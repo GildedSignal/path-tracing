@@ -66,11 +66,14 @@ The long-term target is an AI body and swarm substrate across every dimension of
 - **Flown on `main` (`Load-bearing`):**
   - **Movement law:** `0.6–0.95 µs/tick` on one 7800X3D core (`~5×10⁴×` real time; Fermi floor `~0.1–0.3 µs`).
   - **Exact-tick live flights (`plan-track --mode solve`):** `straight100` `288/288`, `straight300` `845/845`, `straight800` `2,248/2,248`, `stonesimple` `85/85` (human best `86`).
-  - **Warm command latency (`real_time.rs`, 60 commands each):** median `13.5 µs` standing / `12.7 µs` moving (first command on a ground `119 µs`; floor `~1–10 µs`).
+  - **Warm command latency (`real_time.rs`, 60 commands each):** median `16.75 µs` standing / `14.70 µs` moving, `5.20 µs` asked again (first command on a ground `194.5 µs`; floor `~1–10 µs`).
   - **Resident stick mod (`engine/native` + `bot/`):** flies open ground up to `46` blocks; `NeedsJoints` on fences/stairs, air-lag inspection, and direct word execution in the client are the active bottlenecks on `main`.
-- **Port branch `wt/port-fold` (`Sketch`, kept off `main` until compressed & flown):**
-  - `32,252 / 32,366` 26.2 block states modeled (`99.65%`; remaining `114` dynamic shulker/moving-piston states already covered in law code), `31,351` Rust lines across `42` files in `engine/law/src/`, verified by `9,117` bit-exact `server-26.2.jar` rows across `18` TSVs (`tests/jar.rs`).
-- **Active order of work:** close the 3 remaining local GLM dossiers onto `wt/port-fold` -> compress `wt/port-fold` onto the dual-face generator basis -> finish the 21-track & direct-runner pass on `main` -> wire compressed generators & fly tools/edits slice by slice -> scale to `10⁴` lazy bots and `(max, +)` building.
+- **The law, measured (`scripts/yardstick.sh`):**
+  <!-- yardstick -->
+  law 17605 code lines, 26311 raw, 51 files; witnesses 9119 rows in 19 tables
+  <!-- /yardstick -->
+  Every ported state is pinned by bit-exact `server-26.2.jar` rows ([`tests/jar.rs`](engine/law/tests/jar.rs)), replayed against recordings, and flown in his game.
+- **Active order of work:** uncover the generators the port writes out by hand — `scale` (one base under gated factors), the settle cascade after an edit, quantities with capacity — so the law shrinks, new words and cycles surface, and a batch of bots fits a GPU; then wire them into `solve` slice by slice, and scale to `10⁴` lazy bots and `(max, +)` building.
 
 ---
 

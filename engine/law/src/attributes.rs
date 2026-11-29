@@ -1,3 +1,4 @@
+use crate::basis::scale::{self, Modifier, Order, Phase};
 use crate::PlayerState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7,43 +8,21 @@ pub enum SpeedOperation {
     AddMultipliedTotal,
 }
 
+impl SpeedOperation {
+    fn phase(self) -> Phase {
+        match self {
+            SpeedOperation::AddValue => Phase::Add,
+            SpeedOperation::AddMultipliedBase => Phase::AddMultipliedBase,
+            SpeedOperation::AddMultipliedTotal => Phase::MultipliedTotal,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpeedModifier {
     pub id: String,
     pub amount: f64,
     pub operation: SpeedOperation,
-}
-
-// String.hashCode; Identifier.hashCode; fastutil.HashCommon.mix
-fn modifier_hash(id: &str) -> usize {
-    fn java_hash(s: &str) -> u32 {
-        s.encode_utf16().fold(0u32, |hash, c| hash.wrapping_mul(31).wrapping_add(c as u32))
-    }
-    let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
-    let hash = java_hash(namespace).wrapping_mul(31).wrapping_add(java_hash(path));
-    let mixed = hash.wrapping_mul(0x9e3779b9);
-    (mixed ^ (mixed >> 16)) as usize
-}
-
-// AttributeInstance.getModifiers; Object2ObjectOpenHashMap.insert/rehash/MapIterator
-fn operation_order<'a>(modifiers: impl Iterator<Item = &'a SpeedModifier>) -> Vec<&'a SpeedModifier> {
-    let mut slots: Vec<Option<&SpeedModifier>> = vec![None; 32];
-    let mut size = 0;
-    for modifier in modifiers {
-        let insert = |slots: &mut Vec<Option<&'a SpeedModifier>>, modifier: &'a SpeedModifier| {
-            let mut slot = modifier_hash(&modifier.id) & (slots.len() - 1);
-            while slots[slot].is_some() { slot = (slot + 1) & (slots.len() - 1); }
-            slots[slot] = Some(modifier);
-        };
-        insert(&mut slots, modifier);
-        size += 1;
-        if size > slots.len() * 3 / 4 {
-            let mut larger = vec![None; slots.len() * 2];
-            for entry in slots.iter().rev().flatten() { insert(&mut larger, entry); }
-            slots = larger;
-        }
-    }
-    slots.into_iter().rev().flatten().collect()
 }
 
 impl PlayerState {
@@ -175,20 +154,17 @@ impl PlayerState {
 
     // AttributeInstance.calculateValue; LivingEntity.setSprinting; RangedAttribute.sanitizeValue
     pub fn movement_speed_value(&self) -> f64 {
-        let speed = self.profile.speed_effect
-            .filter(|_| !self.profile.speed_modifiers.iter().any(|m| m.id == "minecraft:effect.speed"))
-            .map(|amp| SpeedModifier {
-                id: "minecraft:effect.speed".to_owned(),
-                amount: 0.20000000298023224f64 * ((amp as i32 + 1) as f64),
-                operation: SpeedOperation::AddMultipliedTotal,
-            });
-        let slowness = self.profile.slowness_effect
-            .filter(|_| !self.profile.speed_modifiers.iter().any(|m| m.id == "minecraft:effect.slowness"))
-            .map(|amp| SpeedModifier {
-                id: "minecraft:effect.slowness".to_owned(),
-                amount: -0.15000000596046448f64 * ((amp as i32 + 1) as f64),
-                operation: SpeedOperation::AddMultipliedTotal,
-            });
+        let effect = |id: &str, amplifier: Option<u8>, per_amplifier: f64| {
+            amplifier
+                .filter(|_| !self.profile.speed_modifiers.iter().any(|m| m.id == id))
+                .map(|amp| Modifier {
+                    key: scale::key(id),
+                    amount: per_amplifier * ((amp as i32 + 1) as f64),
+                    phase: Phase::MultipliedTotal,
+                })
+        };
+        let speed = effect("minecraft:effect.speed", self.profile.speed_effect, 0.20000000298023224f64);
+        let slowness = effect("minecraft:effect.slowness", self.profile.slowness_effect, -0.15000000596046448f64);
         if self.profile.speed_modifiers.is_empty() && speed.is_none() && slowness.is_none() {
             let value = if self.sprint_speed_modifier {
                 self.profile.movement_speed_base * (1.0 + 0.3f32 as f64)
@@ -197,22 +173,19 @@ impl PlayerState {
             };
             return if value.is_nan() { 0.0 } else { value.clamp(0.0, 1024.0) };
         }
-        let sprint = SpeedModifier {
-            id: "minecraft:sprinting".to_owned(),
+        let sprint = Modifier {
+            key: scale::key("minecraft:sprinting"),
             amount: 0.3f32 as f64,
-            operation: SpeedOperation::AddMultipliedTotal,
+            phase: Phase::MultipliedTotal,
         };
-        let ordered = |operation| operation_order(
-            self.profile.speed_modifiers.iter()
-                .chain(self.sprint_speed_modifier.then_some(&sprint))
-                .chain(speed.as_ref())
-                .chain(slowness.as_ref())
-                .filter(move |modifier| modifier.operation == operation));
-        let mut base = self.profile.movement_speed_base;
-        for modifier in ordered(SpeedOperation::AddValue) { base += modifier.amount; }
-        let mut value = base;
-        for modifier in ordered(SpeedOperation::AddMultipliedBase) { value += base * modifier.amount; }
-        for modifier in ordered(SpeedOperation::AddMultipliedTotal) { value *= 1.0 + modifier.amount; }
+        let mut modifiers: Vec<Modifier> = Vec::with_capacity(self.profile.speed_modifiers.len() + 3);
+        modifiers.extend(self.profile.speed_modifiers.iter().map(|m| Modifier {
+            key: scale::key(&m.id),
+            amount: m.amount,
+            phase: m.operation.phase(),
+        }));
+        modifiers.extend(self.sprint_speed_modifier.then_some(sprint).into_iter().chain(speed).chain(slowness));
+        let value = scale::calculate(self.profile.movement_speed_base, &modifiers, Order::JavaMap);
         if value.is_nan() { 0.0 } else { value.clamp(0.0, 1024.0) }
     }
 }
