@@ -7,7 +7,7 @@
 //! polls become a schedule.
 
 use law::effects;
-use law::items::{self, Fluid, ItemBody};
+use law::items::{self, Fluid, ItemBody, Rest};
 use law::Vec3;
 use std::fs;
 
@@ -50,15 +50,13 @@ fn observe_rest(kind: &str, id: i32, now: i32, pickup_delay: i32, age: i32, wind
     let mut body = ItemBody {
         position: Vec3::new(0.5, 64.0, 0.5),
         velocity: Vec3::new(0.0, 0.0, 0.0),
-        age,
-        pickup_delay,
         id,
-        tick_count: now,
         on_ground: true,
+        rest: Rest::at_rest(now, id, pickup_delay, age),
     };
     let mut seen = Vec::new();
     for step in 1..=window {
-        let events = items::tick(&mut body, Fluid::None, Some(64.0), 0.6, 0.0);
+        let events = items::tick(&mut body, now + step, Fluid::None, Some(64.0), 0.6, 0.0);
         let hit = match kind {
             "gait" => events.moved,
             "merge" => events.try_merge,
@@ -98,6 +96,31 @@ fn an_at_rest_item_crosses_on_the_ticks_the_table_names() {
         let want = parse_ticks(ticks);
         let got = observe_rest(kind, id, now, pickup_delay, age, window);
         assert_eq!(got, want, "rest {kind} id={id} now={now} delay={pickup_delay} age={age}");
+
+        // The schedule and the per-tick law must name the same ticks, so the row pins BOTH at
+        // once and a later change to either side alone fails here.
+        let rest = Rest::at_rest(now, id, pickup_delay, age);
+        let mut from_schedule = Vec::new();
+        for step in 1..=window {
+            let at = now + step;
+            let hit = match kind {
+                "gait" => rest.is_gait(at),
+                "merge" => rest.is_merge(at),
+                "despawn" => rest.is_despawn(at),
+                "pickup" => rest.is_pickup(at),
+                other => panic!("unknown crossing kind {other}"),
+            };
+            if hit {
+                from_schedule.push(at);
+                if kind == "despawn" || kind == "pickup" {
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            from_schedule, want,
+            "rest {kind} schedule id={id} now={now} delay={pickup_delay} age={age}",
+        );
         // The merge cadence is the item's own interval, and at rest it is the resting one.
         if kind == "merge" {
             for pair in got.windows(2) {
@@ -149,6 +172,12 @@ fn an_effect_period_fires_on_its_schedule_to_the_end() {
                     parse_ticks(offsets),
                     "fires duration={duration} amp={amplifier} base={base}",
                 );
+                // The certificate must expand to exactly the fires the countdown observes.
+                if duration > 0 {
+                    let period = effects::Period::of(duration, amplifier, base).expect("finite duration has a schedule");
+                    let expanded: Vec<i32> = period.offsets().collect();
+                    assert_eq!(expanded, parse_ticks(offsets), "fires certificate duration={duration} amp={amplifier} base={base}");
+                }
                 fired += 1;
             }
             "period" => {

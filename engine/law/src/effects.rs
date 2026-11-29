@@ -41,13 +41,75 @@ impl EffectKind {
     }
 }
 
+/// The first tick at or after `now` in `origin, origin + every, ...`.
+fn on_or_after(origin: i32, every: i32, now: i32) -> i32 {
+    debug_assert!(every > 0);
+    now + (origin - now).rem_euclid(every)
+}
+
+/// A periodic effect's schedule: when it next fires, how often after that, and when the countdown
+/// is spent. Computed once — at `new`, and again in `update` when a stronger dose lands — instead
+/// of asking `duration % interval` on every tick.
+///
+/// `duration % interval == 0` is this schedule's `first_in == 0`: the modulo was the crossing
+/// discovered late, the certificate is the same crossing computed forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Period {
+    /// Ticks from the schedule's origin until the next fire.
+    pub first_in: i32,
+    /// Ticks between fires after the first (`base >> amplifier`).
+    pub every: i32,
+    /// Ticks from the origin until the countdown is spent; a fire needs `offset < ends_in`.
+    pub ends_in: i32,
+}
+
+impl Period {
+    /// `base >> amplifier` ticks. `None` when there is no countdown to schedule: an infinite
+    /// duration reads the entity's tick count, which is the entity's phase, not this effect's.
+    pub const fn of(duration: i32, amplifier: i32, base: i32) -> Option<Self> {
+        if duration < 0 {
+            return None;
+        }
+        let interval = base >> (amplifier & 31);
+        // The jar fires every tick when the shift leaves nothing (`interval <= 0`).
+        if interval <= 0 {
+            return Some(Self { first_in: 0, every: 1, ends_in: duration });
+        }
+        Some(Self { first_in: duration % interval, every: interval, ends_in: duration })
+    }
+
+    /// Ticks until the next fire, or `None` when the countdown ends first.
+    pub fn next_in(&self, now: i32) -> Option<i32> {
+        let at = on_or_after(self.first_in, self.every, now);
+        (at < self.ends_in).then_some(at - now)
+    }
+
+    /// The fire offsets over the whole countdown, for a witness to read.
+    pub fn offsets(&self) -> impl Iterator<Item = i32> + '_ {
+        let mut next = self.first_in;
+        std::iter::from_fn(move || {
+            if next >= self.ends_in {
+                return None;
+            }
+            let at = next;
+            next += self.every;
+            Some(at)
+        })
+    }
+}
+
 /// The periodic row of `MobEffect.shouldApplyEffectTickThisTick`, once for every kind that has
-/// one: `interval = base >> amplifier` ticks of the countdown (Java masks the shift count to 5
-/// bits, and an `interval <= 0` fires every tick).
+/// one, read off [`Period`]: `first_in == 0` is the tick the schedule lands on.
 #[inline]
 pub const fn period_fires(duration: i32, amplifier: i32, base: i32) -> bool {
-    let interval = base >> (amplifier & 31);
-    interval <= 0 || duration % interval == 0
+    match Period::of(duration, amplifier, base) {
+        Some(period) => period.first_in == 0,
+        // An infinite duration reads the entity's tick count, not a countdown.
+        None => {
+            let interval = base >> (amplifier & 31);
+            interval <= 0 || duration % interval == 0
+        }
+    }
 }
 
 /// `net.minecraft.world.effect.MobEffectInstance` in the tick-relevant fields.
