@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/items.rs:1
 # certificates: the four crossings an at-rest item has, and an effect's period
 #
 # Section `rest`: one line per crossing kind, listing every tick of that kind.

@@ -42,7 +42,9 @@ fn row_seat(row: u16) -> Seat {
 }
 
 fn rows() -> Vec<&'static str> {
-    include_str!("data/certificate.tsv").lines().filter(|l| !l.trim().is_empty()).collect()
+    include_str!("data/certificate.tsv").lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .collect()
 }
 
 struct Row {

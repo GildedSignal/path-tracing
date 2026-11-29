@@ -1,3 +1,4 @@
+# source: recording oracles/1.9a-contact-damage-witness/ContactTrace.java
 hot-floor-first	hot_floor	0	-	41a00000	0	00000000	00000000	-	hot_floor	hot_floor	41980000	20	3f800000	00000000	3dcccccd	gate:oracles/1.9a-contact-damage-witness/gate.md
 hot-floor-in-window	hot_floor	1	-	41a00000	20	3f800000	00000000	-	hot_floor	-	41a00000	20	3f800000	00000000	00000000	gate:oracles/1.9a-contact-damage-witness/gate.md
 hot-floor-at-ten	hot_floor	10	-	41a00000	10	3f800000	00000000	-	hot_floor	hot_floor	41980000	20	3f800000	00000000	3dcccccd	gate:oracles/1.9a-contact-damage-witness/gate.md

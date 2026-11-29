@@ -1,3 +1,4 @@
+# source: jar mojang-26.2-server@92fb5b2e
 # charge: an amount owed, grown by a saturating step, read against a ceiling.
 #
 # PROVENANCE. Every row states where its numbers come from in its last column:

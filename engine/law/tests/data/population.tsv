@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/population.rs:1
 # One row, one observation of `population::relax`. Fields are tab separated.
 # PROVENANCE (last field): jar:<lab/results dossier or harness> | recording:<recordings/ or lab/tracks/> | derived:<file:line of an implementation already in this crate>.
 # No jar row and no recording for natural spawning exists here (`lab/results/` holds only README.md; tracks are A/B points), so every row is `derived`, and two families are equality checks against the crate's own jar-pinned code rather than literals.

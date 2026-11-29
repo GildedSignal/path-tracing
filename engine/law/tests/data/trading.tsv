@@ -1,3 +1,4 @@
+# source: jar mojang-26.2-server@6856b104
 DEMAND 0 0 12 -12 derived:trading.rs:update_demand
 DEMAND 0 12 12 12 derived:trading.rs:update_demand
 DEMAND 0 5 12 -2 derived:trading.rs:update_demand

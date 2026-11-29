@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/fluid_flow.rs:1
 # The fluid relaxation's witnesses. Rules and bytecode ranges live in fluid_flow.rs; these rows are
 # transcribed from them, and the B_FLUID walk (8 -> 7 -> 6 -> 5) in the jar-witnessed world_sim.tsv
 # is the same arithmetic in a coupled run.

@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/light.rs:1
 # light.tsv — the plane's witness. One row, one observation, one provenance.
 #
 # LIGHT  <edits> <qx,qy,qz> <sky> <block> <prov>

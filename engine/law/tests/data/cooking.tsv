@@ -1,3 +1,4 @@
+# source: jar mojang-26.2-server@1ee3096e
 # station	inputs (comma separated)	ticks	output	provenance
 # jar: minecraft-26.3-server.jar -> META-INF/versions/26.3/server-26.3.jar
 # derived: the counter is basis/clock.rs:17-26 with step +1, at = ticks, reset 0

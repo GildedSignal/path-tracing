@@ -1,3 +1,4 @@
+# source: jar mojang-26.2-server@e4cecb06
 # containers.tsv — one row per observation of `law::containers` (a place hands one item over).
 #
 # PROVENANCE, first field after the kind.

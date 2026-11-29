@@ -107,6 +107,9 @@ fn provenance(field: &str) -> bool {
 fn one_row_is_one_observation() {
     let mut count = 0;
     for (line, row) in include_str!("data/env_damage.tsv").lines().enumerate() {
+        if row.trim().is_empty() || row.trim_start().starts_with('#') {
+            continue;
+        }
         let f: Vec<&str> = row.split('\t').collect();
         assert_eq!(f.len(), 17, "row {line} has {} fields: {row}", f.len());
         let (sources, asked, landed) = (mask(f[1]), mask(f[9]), mask(f[10]));

@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/sensors.rs:1
 # Sensor rows. Columns: name sense(box|run|neighbour|sky) map(binary|weighted:<max>|level) face(up|state|every)
 # support(below|attached|none) press release flags(ticks or -) feedback(none|level|two_bit) until(edit|deadline|timer) provenance
 # provenance: jar:<table>:<row>… for every column a jar table pins, +derived:<column>:<file>:<line> for a column only the port states. No column is a guess.

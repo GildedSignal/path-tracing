@@ -171,7 +171,7 @@ fn growth_rows() {
     let mut speed_rows = 0usize;
     let mut act_rows = 0usize;
     for (index, raw) in TABLE.lines().enumerate() {
-        if raw.trim().is_empty() || raw.starts_with("##") {
+        if raw.trim().is_empty() || raw.trim_start().starts_with('#') {
             continue;
         }
         let f: Vec<&str> = raw.split('\t').collect();
