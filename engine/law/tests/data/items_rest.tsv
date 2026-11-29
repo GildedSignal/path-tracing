@@ -1,0 +1,39 @@
+# certificates: the four crossings an at-rest item has, and an effect's period
+#
+# Section `rest`: one line per crossing kind, listing every tick of that kind.
+#   rest  kind  id  now  pickup_delay  age  interval  window  ticks...
+# `now` is the tick the item comes to rest with `tick_count == now`; the window is the `window`
+# ticks AFTER it, at absolute ticks now+1 ..= now+window. So a crossing tick is a tick number,
+# never 0, and `-` means the kind crosses nowhere in the window.
+# The same rows must pass with the four per-tick polls and with the schedule that replaces them.
+#
+# Section `period`: one line per effect period row.
+#   period  duration  amplifier  base  first_in  every  ends_in
+# `first_in` is the tick offset of the next fire, `every` the spacing after it, `ends_in` the
+# offset at which the countdown reaches 0 so the effect stops (a fire needs duration >= 1).
+# `duration` -1 reads the entity's tick count, not a countdown, so it has no schedule: `-`.
+#
+# Section `fires`: the expansion of one period row over a whole countdown.
+#   fires  duration  amplifier  base  offsets...
+rest	gait	7	0	0	0	40	12	1,5,9
+rest	gait	0	0	0	0	40	12	4,8,12
+rest	gait	3	4	0	0	40	12	5,9,13
+rest	merge	0	0	0	0	40	100	40,80
+rest	merge	5	3	0	0	40	100	40,80
+rest	pickup	0	0	10	0	40	14	10
+rest	pickup	0	0	1	0	40	5	1
+rest	pickup	0	0	0	0	40	5	-
+rest	pickup	0	0	32767	0	40	5	-
+rest	despawn	0	0	0	5995	40	10	5
+rest	despawn	0	0	0	5990	40	10	10
+rest	despawn	0	0	0	-32768	40	10	-
+period	600	0	25	0	25	600
+period	599	0	25	24	25	599
+period	600	1	25	0	12	600
+period	37	2	40	7	10	37
+period	100	0	50	0	50	100
+period	1	0	25	-	-	1
+period	-1	0	40	-	-	-
+fires	100	0	25	0,25,50,75
+fires	100	1	25	4,16,28,40,52,64,76,88
+fires	37	2	40	7,17,27

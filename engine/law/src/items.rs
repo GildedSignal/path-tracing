@@ -401,12 +401,18 @@ pub struct ItemBody {
     pub on_ground: bool,
 }
 
-/// Events the tick produced (ItemEntity.tick 0-558).
+/// Events the tick produced (ItemEntity.tick 0-558). The last two report a poll rather than a
+/// position: they exist so a witness can pin the gait and the pickup gate, which have no output
+/// of their own. Both go when the polls become a schedule.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TickEvents {
     pub crossed_block_boundary: bool,
     pub try_merge: bool,
     pub despawn: bool,
+    /// The gait `(tickCount + id) % REST_MOVE_MODULUS` passed: the move and drag ran this tick.
+    pub moved: bool,
+    /// `pickup_delay` reached 0 on this tick, so the item became pickupable.
+    pub pickup_opened: bool,
 }
 
 /// One ItemEntity.tick on open ground; `ground` is the y of the support plane
@@ -424,8 +430,10 @@ pub struct TickEvents {
 /// `max(0, restitution * 0.8)` instead of zeroing it.
 pub fn tick(body: &mut ItemBody, fluid: Fluid, ground: Option<f64>, friction: f32, bounce_restitution: f32) -> TickEvents {
     body.tick_count += 1; // Entity.baseTick (super.tick) increments tickCount before the rest
+    let mut pickup_opened = false;
     if body.pickup_delay > 0 && body.pickup_delay != INFINITE_PICKUP_DELAY {
         body.pickup_delay -= 1;
+        pickup_opened = body.pickup_delay == 0;
     }
     let old = body.position;
     match fluid {
@@ -471,7 +479,7 @@ pub fn tick(body: &mut ItemBody, fluid: Fluid, ground: Option<f64>, friction: f3
     if body.age != INFINITE_LIFETIME_AGE {
         body.age += 1;
     }
-    TickEvents { crossed_block_boundary: crossed, try_merge, despawn: body.age >= LIFETIME }
+    TickEvents { crossed_block_boundary: crossed, try_merge, despawn: body.age >= LIFETIME, moved: move_runs, pickup_opened }
 }
 
 /// Spawner-constructor random motion (`ItemEntity.<init>(Level,x,y,z,ItemStack)` 23-61):

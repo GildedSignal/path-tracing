@@ -7,7 +7,7 @@ pub mod footprint;
 pub mod pattern;
 mod attributes;
 pub use attributes::{SpeedModifier, SpeedOperation};
-mod effects;
+pub mod effects;
 pub use effects::{MobEffectInstance, EffectKind};
 pub mod core;
 pub mod face;
