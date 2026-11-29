@@ -1,3 +1,22 @@
+# Two claims the code makes were arguments before this round; both are now measured, and neither
+# is a row of its own, so they are recorded here where the next lane will read them.
+#
+#   NESTING EXISTS. `resolve` can splice twice in one resolve: a search over 2.4M resolves reached
+#   four splices, 43 resolves spliced twice or more. The claim that "two splices cannot nest inside
+#   twelve cells" is FALSE. `nest0..nest3` are shrunken two-splice worlds (10 cells each), and the
+#   pre-port resolver at 2261fc29 answers them with the same sets and verdict as this one, so their
+#   rows are witness, not echo. `nesting_is_witnessed` asserts the two-splice count per case.
+#
+#   THE ORDER IS NOT A SORT. A stable sort of the set by distance along the push direction is not
+#   the commit order: it differs in 20 of the 299 resolvable cases, not one. The test
+#   `position_sort_is_not_the_order` names them: sticky_chain, sweep1r, sweep21r, sweep31,
+#   sweep40, sweep44, sweep55, sweep66, seam0..seam7, nest0..nest3. The order is the traversal with
+#   its splices, and `RUNS`
+#   is what pins it. A sort would make `Set` a sort; it is not.
+#
+# Every family count is asserted in `piston_rows_hold` (RESOLVE 303, RUNS 303, REFUSE 303, CELL 51,
+# STICK 16, TRIGGER 74, PROGRESS 4, PUSH 7, BOX 4, AREA 3, FIX 2, STUCK 4, FLAGS 9, CONST 7), and a
+# one-step change to one row of any of the families was confirmed to fail the test by name.
 # The piston rows: state in, state out, no function named.
 #
 # RESOLVE <case> <piston=x,y,z> <facing> <extend|retract> <bounds> <world cells> <verdict> <push set> <destroy set>
@@ -335,6 +354,10 @@ RESOLVE seam4 0,64,0 up extend d 0,64,-1:slime;0,65,-1:slime;0,64,0:piston;0,65,
 RESOLVE seam5 0,64,0 up extend d 0,64,0:piston;0,65,0:slime;1,65,0:slime;1,63,1:stone;1,64,1:stone;1,65,1:slime;2,63,1:slime;2,64,1:slime;2,65,1:slime 1 0,65,0;1,65,0;1,63,1;1,64,1;1,65,1;2,63,1;2,64,1;2,65,1 -
 RESOLVE seam6 0,64,0 up extend d 0,64,0:piston;0,65,0:slime;1,63,0:slime;1,64,0:stone;1,65,0:slime;2,63,0:slime;2,64,0:slime;2,65,0:slime 1 0,65,0;1,63,0;1,64,0;1,65,0;2,63,0;2,64,0;2,65,0 -
 RESOLVE seam7 0,64,0 east retract d 0,64,0:piston;1,65,-1:slime;1,65,0:slime;2,64,-1:honey;2,65,-1:honey;2,64,0:honey;2,65,0:stone 1 2,64,0;2,65,0;1,65,0;2,64,-1;2,65,-1;1,65,-1 -
+RESOLVE nest0 0,64,0 east retract d 0,64,0:piston;1,63,-1:slime;1,63,0:slime;2,63,-1:slime;2,64,-1:honey;2,63,0:stone;2,64,0:honey;3,63,-1:slime;3,64,-1:slime;3,64,0:slime 1 3,64,0;2,64,0;2,63,0;1,63,0;3,64,-1;2,64,-1;3,63,-1;2,63,-1;1,63,-1 -
+RESOLVE nest1 0,64,0 up extend d 0,64,0:piston;0,65,0:slime;1,64,0:honey;1,65,0:slime;1,63,1:slime;1,64,1:honey;1,65,1:slime;2,63,1:slime;2,64,1:slime;2,65,1:slime 1 0,65,0;1,64,0;1,65,0;1,64,1;1,65,1;2,63,1;2,64,1;2,65,1;1,63,1 -
+RESOLVE nest2 0,64,0 south extend d 0,64,0:piston;0,64,1:slime;1,63,-1:slime;1,64,-1:stone;1,63,0:slime;1,64,0:honey;1,65,0:honey;1,63,1:slime;1,64,1:slime;1,65,1:slime 1 0,64,1;1,64,0;1,64,1;1,63,-1;1,63,0;1,63,1;1,65,0;1,65,1;1,64,-1 -
+RESOLVE nest3 0,64,0 up extend d -1,64,1:slime;-1,65,1:stone;0,64,0:piston;0,65,0:honey;0,63,1:honey;0,64,1:slime;0,65,1:honey;1,63,1:honey;1,64,1:honey;1,65,1:honey 1 0,65,0;0,64,1;0,65,1;-1,64,1;-1,65,1;1,63,1;1,64,1;1,65,1;0,63,1 -
 RUNS depth12 1,64,0;2,64,0;3,64,0;4,64,0;5,64,0;6,64,0;7,64,0;8,64,0;9,64,0;10,64,0;11,64,0;12,64,0
 RUNS depth13 1,64,0;2,64,0;3,64,0;4,64,0;5,64,0;6,64,0;7,64,0;8,64,0;9,64,0;10,64,0;11,64,0;12,64,0
 RUNS destroy_frontier 1,64,0
@@ -634,6 +657,10 @@ RUNS seam4 0,65,0|0,64,-1;0,65,-1|1,63,0;1,64,0;1,65,0|1,63,-1;1,64,-1
 RUNS seam5 0,65,0|1,65,0|1,63,1;1,64,1;1,65,1|2,63,1;2,64,1;2,65,1
 RUNS seam6 0,65,0|1,63,0;1,64,0;1,65,0|2,63,0;2,64,0;2,65,0
 RUNS seam7 2,64,0|2,65,0;1,65,0|2,64,-1|2,65,-1;1,65,-1
+RUNS nest0 3,64,0;2,64,0|2,63,0;1,63,0|3,64,-1;2,64,-1|3,63,-1;2,63,-1;1,63,-1
+RUNS nest1 0,65,0|1,64,0;1,65,0|1,64,1;1,65,1|2,63,1;2,64,1;2,65,1|1,63,1
+RUNS nest2 0,64,1|1,64,0;1,64,1|1,63,-1;1,63,0;1,63,1|1,65,0;1,65,1|1,64,-1
+RUNS nest3 0,65,0|0,64,1;0,65,1|-1,64,1;-1,65,1|1,63,1;1,64,1;1,65,1|0,63,1
 REFUSE depth12 -
 REFUSE depth13 too_deep
 REFUSE destroy_frontier -
@@ -933,6 +960,10 @@ REFUSE seam4 -
 REFUSE seam5 -
 REFUSE seam6 -
 REFUSE seam7 -
+REFUSE nest0 -
+REFUSE nest1 -
+REFUSE nest2 -
+REFUSE nest3 -
 CELL air 1,64,0 east 0 east d 1
 CELL air 1,64,0 east 1 east d 1
 CELL stone 1,64,0 east 0 east d 1

@@ -21,7 +21,7 @@ use law::piston::{
     TICKS_TO_EXTEND, TICK_MOVEMENT,
     TriggerAction, TriggerView, box_at, can_stick_to_each_other, extended_progress,
     fix_entity_within_piston_base, get_movement, is_pushable, move_collided_entities, movement_area,
-    set_block_flags, stuck_entity, trigger, trigger_event,
+    set_block_flags, stuck_entity, trigger, trigger_event, Write,
 };
 use law::piston::Direction;
 use law::{Aabb, BlockPos, Vec3};
@@ -195,31 +195,36 @@ fn resolve_row(cases: &mut Vec<Case>, case: &str, world: &Named, piston: BlockPo
     });
 }
 
+/// What one case's resolve answers: the verdict, the two ordered sets, the runs and the reason.
+struct Answer {
+    verdict: bool,
+    push: Vec<BlockPos>,
+    destroy: Vec<BlockPos>,
+    runs: Vec<Vec<BlockPos>>,
+    refusal: Option<Refusal>,
+    splices: u8,
+    writes: Vec<Write>,
+}
+
+fn answer(case: &Case) -> Answer {
+    let world = Named { cells: case.cells.clone(), bounds: case.bounds };
+    let mut resolver = Resolver::new(case.piston, case.facing, case.extending);
+    let verdict = resolver.resolve(&world);
+    Answer {
+        verdict,
+        push: resolver.to_push().to_vec(),
+        destroy: resolver.to_destroy().to_vec(),
+        runs: resolver.runs().map(|run| run.to_vec()).collect(),
+        refusal: resolver.refusal(),
+        splices: resolver.splices(),
+        writes: resolver.writes().collect(),
+    }
+}
+
 /// A resolve answers three ways: the verdict with its two ordered sets, the runs the order is
 /// made of, and the reason when it refuses.
 fn resolve_rows(cases: &[Case]) -> Vec<String> {
-    struct Answer {
-        verdict: bool,
-        push: Vec<BlockPos>,
-        destroy: Vec<BlockPos>,
-        runs: Vec<Vec<BlockPos>>,
-        refusal: Option<Refusal>,
-    }
-    let answers: Vec<Answer> = cases
-        .iter()
-        .map(|case| {
-            let world = Named { cells: case.cells.clone(), bounds: case.bounds };
-            let mut resolver = Resolver::new(case.piston, case.facing, case.extending);
-            let verdict = resolver.resolve(&world);
-            Answer {
-                verdict,
-                push: resolver.to_push().to_vec(),
-                destroy: resolver.to_destroy().to_vec(),
-                runs: resolver.runs().map(|run| run.to_vec()).collect(),
-                refusal: resolver.refusal(),
-            }
-        })
-        .collect();
+    let answers: Vec<Answer> = cases.iter().map(answer).collect();
     let mut rows = Vec::new();
     for (case, answer) in cases.iter().zip(&answers) {
         rows.push(format!(
@@ -472,8 +477,7 @@ fn geometry_rows() -> Vec<String> {
     rows
 }
 
-fn rows() -> Vec<String> {
-    let mut rows = Vec::new();
+fn cases() -> Vec<Case> {
     let mut cases: Vec<Case> = Vec::new();
 
     // ---- RESOLVE: the anchored facts, then concrete worlds that reach every refusal ----
@@ -562,7 +566,7 @@ fn rows() -> Vec<String> {
 
     // ---- RESOLVE: worlds whose run closes on a cell already collected, so the later run is
     // spliced in before the seam. Found by search and shrunk to the cells the seam needs. ----
-    let seams: [(&str, &[(i32, i32, i32, &str)], &str, bool); 8] = [
+    let held: [(&str, &[(i32, i32, i32, &str)], &str, bool); 12] = [
         (
             "seam0",
             &[
@@ -631,8 +635,53 @@ fn rows() -> Vec<String> {
             ],
             "east", false,
         ),
+        // two splices in one resolve: the second run closes on boundaries the first splice moved
+        (
+            "nest0",
+            &
+                [
+                    (0, 64, 0, "piston"), (1, 63, -1, "slime"), (1, 63, 0, "slime"),
+                    (2, 63, -1, "slime"), (2, 63, 0, "stone"), (2, 64, -1, "honey"),
+                    (2, 64, 0, "honey"), (3, 63, -1, "slime"), (3, 64, -1, "slime"),
+                    (3, 64, 0, "slime"),
+                ],
+            "east", false,
+        ),
+        (
+            "nest1",
+            &
+                [
+                    (0, 64, 0, "piston"), (0, 65, 0, "slime"), (1, 63, 1, "slime"),
+                    (1, 64, 0, "honey"), (1, 64, 1, "honey"), (1, 65, 0, "slime"),
+                    (1, 65, 1, "slime"), (2, 63, 1, "slime"), (2, 64, 1, "slime"),
+                    (2, 65, 1, "slime"),
+                ],
+            "up", true,
+        ),
+        (
+            "nest2",
+            &
+                [
+                    (0, 64, 0, "piston"), (0, 64, 1, "slime"), (1, 63, -1, "slime"),
+                    (1, 63, 0, "slime"), (1, 63, 1, "slime"), (1, 64, -1, "stone"),
+                    (1, 64, 0, "honey"), (1, 64, 1, "slime"), (1, 65, 0, "honey"),
+                    (1, 65, 1, "slime"),
+                ],
+            "south", true,
+        ),
+        (
+            "nest3",
+            &
+                [
+                    (0, 64, 0, "piston"), (-1, 64, 1, "slime"), (-1, 65, 1, "stone"),
+                    (0, 63, 1, "honey"), (0, 64, 1, "slime"), (0, 65, 0, "honey"),
+                    (0, 65, 1, "honey"), (1, 63, 1, "honey"), (1, 64, 1, "honey"),
+                    (1, 65, 1, "honey"),
+                ],
+            "up", true,
+        ),
     ];
-    for (case, cells, facing, extending) in seams {
+    for (case, cells, facing, extending) in held {
         let world = Named {
             cells: cells.iter().map(|&(x, y, z, name)| ([x, y, z], name)).collect(),
             bounds: "d",
@@ -640,8 +689,11 @@ fn rows() -> Vec<String> {
         resolve_row(&mut cases, case, &world, piston, dir_of(facing), extending);
     }
 
-    // the three views of every resolve case: the answer, the runs, the refusal
-    rows.extend(resolve_rows(&cases));
+    cases
+}
+
+fn rows() -> Vec<String> {
+    let mut rows = resolve_rows(&cases());
 
     // ---- CELL: one cell's pushability, under each bounds row ----
     const ALL_KINDS: [&str; 20] = [
@@ -797,15 +849,223 @@ fn table_rows() -> Vec<(usize, String)> {
         .collect()
 }
 
+fn family(row: &str) -> &str {
+    row.split_once(' ').map_or(row, |(head, _)| head)
+}
+
+/// The one comparison the table stands on: every emitted row against its expected row, in order,
+/// with the row named when they differ.
+fn compare(produced: &[String], table: &[(usize, String)]) -> Result<(), String> {
+    if produced.len() != table.len() {
+        return Err(format!(
+            "the table holds {} rows, the law emits {}",
+            table.len(),
+            produced.len()
+        ));
+    }
+    for (index, (made, (line, held))) in produced.iter().zip(table).enumerate() {
+        if made != held {
+            return Err(format!(
+                "row {index} (table line {line}) moved:\n  expected {held}\n  emitted  {made}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every family's row count, fixed here. A runner that only checks that emitted rows match the
+/// table passes a table with a whole family deleted as easily as a full one — audit found 62 of 70
+/// tables in this crate in exactly that state — so the counts are what close that door.
+const FAMILY_COUNTS: [(&str, usize); 14] = [
+    ("RESOLVE", 303),
+    ("RUNS", 303),
+    ("REFUSE", 303),
+    ("CELL", 51),
+    ("STICK", 16),
+    ("TRIGGER", 74),
+    ("PROGRESS", 4),
+    ("PUSH", 7),
+    ("BOX", 4),
+    ("AREA", 3),
+    ("FIX", 2),
+    ("STUCK", 4),
+    ("FLAGS", 9),
+    ("CONST", 7),
+];
+
 #[test]
 fn piston_rows_hold() {
     let produced = rows();
     let table = table_rows();
-    assert_eq!(produced.len(), table.len(), "the table has {} rows, the law emits {}", table.len(), produced.len());
-    for (index, (made, (line, held))) in produced.iter().zip(&table).enumerate() {
-        assert_eq!(made, held, "row {index} (table line {line}) moved");
+    for (name, held) in FAMILY_COUNTS {
+        let in_table = table.iter().filter(|(_, row)| family(row) == name).count();
+        assert_eq!(in_table, held, "{name}: the table holds {in_table} rows, not {held}");
+        let emitted = produced.iter().filter(|row| family(row) == name).count();
+        assert_eq!(emitted, held, "{name}: the law emits {emitted} rows, not {held}");
     }
-    assert!(produced.len() > 300, "the rows must cover the resolver, not one case");
+    let known: usize = FAMILY_COUNTS.iter().map(|(_, n)| n).sum();
+    assert_eq!(known, table.len(), "the table has a row of no known family");
+    compare(&produced, &table).unwrap_or_else(|moved| panic!("{moved}"));
+}
+
+/// The auditor's own check, run every time: one row of each family, moved by one step, must be
+/// rejected — and rejected *at that row*. A comparison that cannot name the row it rejected is not
+/// an audit; a runner that cannot fail is not a test.
+#[test]
+fn one_step_mutations_are_caught() {
+    let produced = rows();
+    let table = table_rows();
+    assert!(compare(&produced, &table).is_ok(), "the table must be clean before it is perturbed");
+
+    // one step per family: a run boundary moved by one cell, a refusal reason moved by one, a
+    // constant moved by one ULP.
+    let mutations: [(&str, fn(&str) -> String); 3] = [
+        ("RUNS", |row| {
+            let (head, rest) = row.split_once(' ').unwrap();
+            let (first_run, tail) = match rest.split_once('|') {
+                Some((run, tail)) => (run, Some(tail)),
+                None => (rest, None),
+            };
+            let split = first_run.replacen(';', "|", 1);
+            match tail {
+                Some(tail) => format!("{head} {split}|{tail}"),
+                None => format!("{head} {split}"),
+            }
+        }),
+        ("REFUSE", |row| {
+            let (head, rest) = row.split_once(' ').unwrap();
+            let (case, reason) = rest.split_once(' ').unwrap();
+            let one_step = if reason == "-" { "blocked" } else { "-" };
+            format!("{head} {case} {one_step}")
+        }),
+        ("CONST", |row| {
+            let mut text = row.to_string();
+            let last = text.pop().unwrap();
+            let bumped = char::from_digit((last.to_digit(16).unwrap() + 1) % 16, 16).unwrap();
+            text.push(bumped);
+            text
+        }),
+    ];
+
+    for (name, mutate) in mutations {
+        // a row the mutation actually changes: a run of two cells, an accepted verdict, a number
+        let index = table
+            .iter()
+            .position(|(_, row)| family(row) == name && (name != "RUNS" || row.contains(';')))
+            .unwrap_or_else(|| panic!("{name}: no row to perturb"));
+        let original = table[index].1.clone();
+        let perturbed = mutate(&original);
+        assert_ne!(perturbed, original, "{name}: the one-step mutation changed nothing");
+
+        // the expected row moves, as a hand edit of the table would move it
+        let mut edited = table.clone();
+        edited[index].1 = perturbed.clone();
+        let err = compare(&produced, &edited)
+            .expect_err(&format!("{name}: a one-step change to the expected row passed the check"));
+        assert!(err.contains(&format!("row {index} ")), "{name}: rejected, but not at row {index}: {err}");
+
+        // the emitted row moves, as a change in the law would move it
+        let mut drifted = produced.clone();
+        drifted[index] = perturbed;
+        let err = compare(&drifted, &table)
+            .expect_err(&format!("{name}: a one-step change in the law passed the check"));
+        assert!(err.contains(&format!("row {index} ")), "{name}: rejected, but not at row {index}: {err}");
+    }
+}
+
+/// The four `nest` cases splice twice in one resolve, and no other case splices at all. The rows
+/// cover a second splice because a search found such worlds, shrank them, and the pre-port
+/// resolver answers them identically; a change that makes them splice once would quietly cost the
+/// table its only nesting coverage, so the count is asserted.
+#[test]
+fn nesting_is_witnessed() {
+    let mut nests = Vec::new();
+    for case in &cases() {
+        let splices = answer(case).splices;
+        if case.case.starts_with("nest") {
+            assert_eq!(splices, 2, "{} must splice twice, it splices {splices}", case.case);
+            nests.push(case.case.clone());
+        } else {
+            assert!(splices <= 1, "{} splices {splices} times, so the nest rows are no longer the nest", case.case);
+        }
+    }
+    assert_eq!(nests, vec!["nest0", "nest1", "nest2", "nest3"]);
+}
+
+/// The order is not a sort on position: this sorts each case's set by distance along the push
+/// direction (stable, so ties keep the commit order) and names the cases where that is not the
+/// order. Measured, not assumed: 20 of the 299 resolvable cases differ (an earlier note claimed
+/// only `seam0` did; that was wrong by 19). The list is asserted, so a later lane inherits the
+/// measurement instead of the claim.
+#[test]
+fn position_sort_is_not_the_order() {
+    let mut differs = Vec::new();
+    for case in &cases() {
+        let answer = answer(case);
+        if answer.push.is_empty() {
+            continue;
+        }
+        let push_direction = if case.extending { case.facing } else { case.facing.opposite() };
+        let step = push_direction.relative_by([0, 0, 0], 1);
+        let distance = |p: BlockPos| {
+            (p[0] - case.piston[0]) * step[0]
+                + (p[1] - case.piston[1]) * step[1]
+                + (p[2] - case.piston[2]) * step[2]
+        };
+        let mut sorted = answer.push.clone();
+        sorted.sort_by_key(|p| distance(*p));
+        if sorted != answer.push {
+            differs.push(case.case.clone());
+        }
+    }
+    assert_eq!(
+        differs,
+        vec![
+            "sticky_chain", "sweep1r", "sweep21r", "sweep31", "sweep40", "sweep44", "sweep55",
+            "sweep66", "seam0", "seam1", "seam2", "seam3", "seam4", "seam5", "seam6", "seam7",
+            "nest0", "nest1", "nest2", "nest3",
+        ],
+        "the cases where a position sort is not the commit order"
+    );
+    assert!(!differs.is_empty(), "a sort on position would then be the order, and `Set` would be a sort");
+}
+
+/// One step of `from` along the case's push direction: the cell a `Move` write targets.
+fn step_case(case: &Case, from: BlockPos) -> BlockPos {
+    let push_direction = if case.extending { case.facing } else { case.facing.opposite() };
+    push_direction.relative_by(from, 1)
+}
+
+/// The two write passes are the table's order walked backwards, and they are what the rows pin:
+/// every resolvable case's `RUNS` give the move order, and the destroy list is its own order. A
+/// `Write` sequence that is not exactly (destroy reversed, push reversed) means the code that
+/// commits has a third order the table does not hold.
+#[test]
+fn writes_are_the_two_passes_backwards() {
+    let mut cases_with_writes = 0;
+    for case in &cases() {
+        let answer = answer(case);
+        if !answer.verdict {
+            continue;
+        }
+        let mut expected: Vec<Write> = answer
+            .destroy
+            .iter()
+            .rev()
+            .map(|&p| Write::Destroy(p))
+            .collect();
+        for &from in answer.push.iter().rev() {
+            expected.push(Write::Move {
+                from,
+                to: step_case(case, from),
+            });
+        }
+        assert_eq!(answer.writes, expected, "{}: the write order", case.case);
+        if !expected.is_empty() {
+            cases_with_writes += 1;
+        }
+    }
+    assert_eq!(cases_with_writes, 86, "the cases that commit at least one write");
 }
 
 #[test]

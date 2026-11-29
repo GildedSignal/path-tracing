@@ -264,6 +264,15 @@ impl Set {
     }
 }
 
+/// One write a resolved edit commits, in the order it must happen. `Destroy` clears the frontier
+/// before anything moves into it; `Move` carries a pushed cell one step along the push direction.
+/// The two write passes the block flags describe are this enum, walked backwards over the answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Write {
+    Destroy(BlockPos),
+    Move { from: BlockPos, to: BlockPos },
+}
+
 /// Stack-allocated zero-heap `PistonStructureResolver`: the candidate set, the destroy list and
 /// the refusal, decided before one cell is written.
 pub struct Resolver {
@@ -277,6 +286,7 @@ pub struct Resolver {
     to_destroy_buf: [BlockPos; MAX_DESTROY_DEPTH],
     to_destroy_len: usize,
     refusal: Option<Refusal>,
+    splices: u8,
 }
 
 impl Resolver {
@@ -301,6 +311,7 @@ impl Resolver {
             to_destroy_buf: [[0; 3]; MAX_DESTROY_DEPTH],
             to_destroy_len: 0,
             refusal: None,
+            splices: 0,
         }
     }
 
@@ -333,6 +344,27 @@ impl Resolver {
         self.refusal
     }
 
+    /// How many splices the last resolve made. One is what the seam rows were found by; two is
+    /// what the `nest` rows are.
+    pub const fn splices(&self) -> u8 {
+        self.splices
+    }
+
+    /// The writes the edit commits, in order: the destroy list backwards, then the pushed cells
+    /// backwards, each into the cell one step along `push_direction`. Two passes, one traversal —
+    /// both walk the answer the other way round, so the cell nearest the piston is written last and
+    /// no cell is overwritten before it has been read. The head is placed after these, by the
+    /// caller, because it is the body's own cell and not part of the set.
+    pub fn writes(&self) -> impl Iterator<Item = Write> + '_ {
+        let step = self.step;
+        let destroy = self.to_destroy().iter().rev().copied().map(Write::Destroy);
+        let moves = self.to_push().iter().rev().copied().map(move |from| Write::Move {
+            from,
+            to: [from[0] + step[0], from[1] + step[1], from[2] + step[2]],
+        });
+        destroy.chain(moves)
+    }
+
     #[inline]
     fn push_destroy(&mut self, pos: BlockPos) {
         if self.to_destroy_len < MAX_DESTROY_DEPTH {
@@ -358,6 +390,7 @@ impl Resolver {
         self.set.clear();
         self.to_destroy_len = 0;
         self.refusal = None;
+        self.splices = 0;
         let state = world.block(self.start_pos);
         if !is_pushable(
             world,
@@ -435,6 +468,7 @@ impl Resolver {
         loop {
             frontier = self.push_direction.relative_by(frontier, 1);
             if let Some(seam) = self.set.cells().iter().position(|p| *p == frontier) {
+                self.splices += 1;
                 self.set.splice(line, seam);
                 let mut j = 0;
                 while j <= seam + line {
