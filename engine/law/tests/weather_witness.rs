@@ -83,7 +83,7 @@ fn weather_witness() {
     let mut rows = 0usize;
     let mut tags = std::collections::BTreeMap::new();
     for (line, text) in include_str!("data/weather.tsv").lines().enumerate() {
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || text.trim_start().starts_with('#') {
             continue;
         }
         rows += 1;
