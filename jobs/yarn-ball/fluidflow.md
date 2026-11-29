@@ -1,159 +1,321 @@
-# One relaxation, with the order as data
+# Dedup item 12: the bounded decrement, and the two debts
 
-Worktree `D:/path-tracing-wt/w6-fluid_flow`, branch `w6/fluid_flow`, base `2261fc29` (session HEAD).
-Changes are in the working tree, uncommitted.
+Branch `w6/fluid_flow`, base `9a56d9f4`. The dedup lands in `fluid.rs` + `fluid_flow.rs`; the
+`neighbor.rs` hunk and the `sim.rs` patch are written out below and **not applied** (other lanes own
+those files).
 
-## The generator
+## 1. Which form survives
 
-A fluid cell is a bounded integer level with three marks (`amount` 0..=8, `falling`, `source`) and a
-turn that reads its neighbourhood once and writes in a fixed order:
-
-```
-turn(kind, cell, around) =
-  order: [ Contact, Settle, Down, Outward ]
-    Contact  lava touching water above/beside, or soul soil under blue ice
-             -> the cell becomes obsidian | cobblestone | basalt, and the turn ends
-    Settle   cell is a source                     -> keeps its level
-             2+ source neighbours && converts && below solid-or-same-source -> becomes a source
-             fed from above                   -> full and falling
-             else                             -> strongest side - drop_off, floored (0 = dries)
-             (a dry cell ends the turn)
-    Down     below takes this fluid              -> the below cell settles too, written below
-    Outward  sides = the nearest-hole mask, ties in N,E,S,W order, replace filtered after
-             downhill took it this turn          -> sides need 3 source neighbours
-             else                                -> a source, or a blocked not-hole, spreads
-             carried = falling ? 7 : amount - drop_off,   None writes nothing
-  write shape per direction: lava into water -> stone (liquid block) | fizz; container -> waterlogged
-  only for a water source; else the settled level.
+```rust
+/// `value - decay`, floored at 0 and capped at `cap`. Total on `u8`.
+#[inline]
+pub const fn relax_level(value: u8, decay: u8, cap: u8) -> u8 {
+    // Rust has no `min` on integers in a `const fn` yet; this is the same cap as `.min(cap)`.
+    let relaxed = value.saturating_sub(decay);
+    if relaxed > cap { cap } else { relaxed }
+}
 ```
 
-The order is `fluid_flow::ORDER`, an array, so a later rule reads what an earlier one decided: the
-settle decides whether the cell is a source before the outward gate reads `source`, and downhill
-feeds the gate's 3-neighbour threshold. `Around`/`Neighbours` are the facts a caller answers once
-(the law asks its cell query, never the world); `Turn` is what one turn writes.
+The saturating-`u8`-plus-cap form survives, for four reasons:
 
-## Files
+1. **Only it can express all three sites.** The wire needs the cap (15); the fluid's level needs the
+   floor. The signed form cannot state a cap at all, and the plain saturating form cannot state one
+   without a second operator at the use site.
+2. **It is total.** No signed intermediate, and no `as` cast whose safety is a *later* comparison's
+   job. Every `u8` in, every `u8` out, for every input.
+3. **The bound is a parameter, not a literal at the use site** — `cap` is where the caller's
+   quantity says how strong it can get, which is the one thing the three copies disagreed about
+   (8 implied, 15 literal, none at all).
+4. **It is the one whose value is consumed.** Of the three sites, only the wire's writes the number
+   it computes (see §3); the fluid's two are a level and a gate.
 
-| file | before | after |
+The fluid now reaches it through one adapter, which keeps the fluid's own absence convention:
+
+```rust
+pub const fn after_drop(amount: Amount, drop_off: u8) -> Option<Amount> {
+    let level = relax_level(amount.amount, drop_off, Amount::CAP);   // CAP = 8
+    if level > 0 { Some(Amount { amount: level, falling: false, source: false }) } else { None }
+}
+```
+
+`settle` (the cell's level) and `side_amount` (the outward gate) both call `after_drop`, so the
+*arithmetic* is stated once and the gate/zero difference is only the caller's convention.
+
+## 2. What the other two did
+
+**`fluid.rs:114` — the signed form (was `side_amount`).** Two defects, one of them invisible to
+every row:
+
+- It computes `from.amount as i8 - drop_off as i8` and then asks `level > 0`. The floor is not in
+  the arithmetic; it is in the test that follows. The `as u8` back is safe only because of that
+  test, and the cast *in* silently reinterprets any amount above 127 (`128 as i8 = -128`), so the
+  same input means "dry" here and "8" after the fix. Unreachable today (`Amount.amount` is 0..=8 by
+  construction), which is exactly why the form was worth retiring rather than documenting.
+- Its **value is dead in the law**: `sim.rs:1552` reads `side_amount(..).is_none()` and throws the
+  amount away; each written direction takes its *own* settle (`compute_new_liquid(np)`). So the
+  forced-7 falling override (`bipush 7`) was arithmetic nobody consumed.
+
+**`fluid.rs:141` — the saturating form (was `get_new_liquid`'s third branch).** The floor was right
+(`max_neighbor.saturating_sub(drop_off)`), but the bound existed only as the representation's
+invariant, written in a comment ("`amount` in `0..=8`"), not in the arithmetic. That is why the same
+value had two spellings: one bounded by construction, one not.
+
+**`neighbor.rs:365` — the third copy.** The most general already (floor + bound), but the floor and
+the bound are two operators in one expression, `15` is a literal at the use site, and the cap is
+applied to a `max` rather than to the level. Its hunk is a one-line swap (§4).
+
+## 3. What writing the `sim.rs` patch found
+
+Two things the wave-6 report could not see before the patch existed:
+
+- **`Turn.outward` carried one amount and wrote four.** `relax` said
+  `outward: Option<(Amount, u8)>` — a carry plus a mask — but the law writes *each direction's own
+  settle*. Fixed in this lane: `Around` now carries the four sides (`side: [Neighbours; 4]`,
+  `side_takes: [bool; 4]`) and `Turn.outward` is `[Option<Amount>; 4]`, so one turn computes each
+  written level once. The rows caught it: `TURN` row 10 (a falling lava cell) writes **6** — the
+  side's lava settle — not the carry's forced 7.
+- **The repayment is smaller than reported.** Wave 6 said "~67 lines" for the `sim.rs` edit. The
+  patch below does not reach that: `fluid_around` must re-express the ~34 query lines the ladder
+  made inline, so the true net is **≈ −40**, not −67. The number is now measured from the patch
+  text, not estimated.
+
+## 4. The `neighbor.rs` hunk (reported, not applied)
+
+`engine/law/src/neighbor.rs`, in `redstone_wire_target_strength` (the function at line ~357; its
+last expression is line 365):
+
+```diff
+     let mut max_wire = 0u8;
+     for s in incoming_wire_signals {
+         if s > max_wire {
+             max_wire = s;
+         }
+     }
+-    block_signal.max(max_wire.saturating_sub(1)).min(15)
++    block_signal.max(crate::fluid_flow::relax_level(max_wire, 1, 15))
+```
+
+and the doc line above it changes `Returns `max(block_signal, max_incoming.saturating_sub(1)).min(15)``
+to `Returns `max(block_signal, relax_level(max_incoming, 1, 15))``.
+
+Identical on every input: the early `if block_signal >= 15 { return 15 }` keeps `block_signal < 15`,
+`relax_level` floors the wire signal at 0 and caps it at 15, and the old outer `.min(15)` capped the
+same maximum.
+
+**Where it should live.** A redstone wire's power is not a fluid, so `neighbor.rs` reaching into
+`fluid_flow` is the wrong direction. The honest home is a basis module for the quantities-with-
+capacity generator the inventory already names (`basis::level::relax`, or `basis::quantity::relax`),
+with `fluid_flow` and `neighbor` both calling it. I did not create that file: it is outside this
+lane, and moving `relax_level` there is a two-line change for whoever owns `basis/`.
+
+## 5. The rows that judge it
+
+`cargo test --offline -p law` (target dir `D:/path-tracing-target/w6-fluid_flow`), green:
+**`--lib` 102, `--test fluid_flow_witness` 11 tests / 85 rows, `--test jar` 21, `--test replay` 31
+passed + 5 ignored.**
+
+| family | rows | what it pins |
 |---|---|---|
-| `engine/law/src/fluid.rs` | **348** | **103** |
-| `engine/law/src/fluid_flow.rs` (new) | — | **318** |
-| `engine/law/src/lib.rs` | 90 | 91 |
-| `engine/law/tests/fluid_flow_witness.rs` (new) | — | test binary, 10 tests |
-| `engine/law/tests/data/fluid_flow.tsv` (new) | — | **74 rows** |
+| `RELAX` (new, 11) | `8/1/8→7`, `7/1/8→6`, `2/1/8→1`, `8/2/8→6`, `1/1/8→0`, `0/2/8→0`, `9/1/8→8`, `255/1/8→8`, `15/1/15→14`, `15/2/15→13`, `255/1/15→15` | the one form: the floor, the cap binding (9 and 15 exceed their cap), the wire's shape (decay 1, cap 15), and the input the signed form got wrong (`255`) |
+| `SIDE` (10) | water/lava/fast-lava drop, amount 1 → `-`, falling → 7 | the gate and the carry that `after_drop` serves |
+| `SETTLE` (15) | source thresholds, fed-from-above, `strongest - drop_off`, dries at 0 | the settle, which is where `get_new_liquid`'s copy of the form lived |
+| `TURN` (11) | order: settle-then-gate (rows 1-2 differ only in `converts`), downhill gates the sides, a contact ends the turn, a dry cell writes nothing, a side takes its own settle (6, not the carry's 7) | the composition, and the new per-side `Turn.outward` |
+| jar | `world_sim.tsv` B_FLUID (the 8→7→6→5 walk) and A_CASCADE (`wire:15` … `wire:8` … `wire:13`) | the same arithmetic through the coupled run: no row moved |
 
-`PER_FILE=1 perl scripts/law-lines.pl`: the crate went **17,352 → 17,426 (+74)**. `fluid.rs` holds
-the quantity (`Amount`), the kind's parameters (`FlowKind`), the write vocabulary (`TargetCell`,
-`SpreadWrite`, `LavaContact`) and a `pub use` block so `sim`, `basis::cell`, `perf_core` and
-`tests/jar.rs` still reach the same names; `fluid_flow.rs` holds every rule that moves the level.
-One line outside my files: `pub mod fluid_flow;` in `lib.rs` — a module that is not registered does
-not exist, and the assignment names a top-level file.
+The `255` and `9`/`15` rows are the only witness the *cap* has; nothing in the fluid's own reachable
+domain makes it bind, so without them the cap would be prose.
 
-**The +74 is the order's price and it has a named repayment.** About 24 of `fluid_flow`'s lines are
-adapters that exist only because `sim` calls the rules one at a time (`get_new_liquid` 12,
-`settle_amount` 5, `waterlogs` 4, `should_spread_liquid`'s flag 3). When a wave owns `sim.rs`, one
-edit pays it back: build `Around` from the six queries `sim` already makes and call `relax` once.
-That deletes those adapters (~24), the `pub use` block (4), the `Tail` of `sim`'s ladder
-(`run_fluid_tick`'s if-chain, ~35) and `can_waterlog_container` (4) — about 67 lines, turning this
-lane's +74 into −0. Splitting the port from the caller is what makes the first half grow the crate;
-that is the one thing I would do differently.
+## 6. The `sim.rs` patch (reported, not applied — `sim.rs` belongs to simlaw)
 
-## Rows
+Imports (near the other `crate::fluid` use):
 
-`cargo test --offline -p law` (target dir `D:/path-tracing-target/w6-fluid_flow`), all green:
+```rust
+use crate::fluid_flow::{relax, Around, Level, Neighbours};
+```
 
-| target | result |
-|---|---|
-| `--test fluid_flow_witness` (new) | **10 passed**, 74 rows |
-| `--lib` (includes the moved maze test + the fluid constants test) | **102 passed** |
-| `--test jar` (world_sim B_FLUID, A_CASCADE, D_FALL, the 21 amount rows) | **21 passed** |
-| `--test replay` (the `rawAmount`/`rawFalling` snapshots) | **31 passed, 5 ignored** |
-| `--perf_core` | 1 ignored (as before) |
+Delete `source_neighbor_count` (sim.rs:1441-1453). Its loop is `fluid_around`'s side loop.
 
-One caveat, measured: a replay run started while three other cargo builds shared the machine failed
-once, and the serialized re-run of the same binary passed 31/31 (389 s). `event_face` is the only
-wall-clock judge in that binary (it compares `face_time`/`step_time` ratios and took over 60 s in
-both runs), so it is the suspect; the failing run's detail is lost to the `tail` filter, so the test
-is not named. Nothing in this lane changes replay: the law's fluid functions were moved, not changed
-(§ "Nothing moved").
+Replace the whole body of `run_fluid_tick` (sim.rs:1499-1607, the settle block, the downhill block,
+the side-candidate loop, and the `compute_spread_directions` call) with:
 
-The families, one rule each: `SETTLE` 15 (source thresholds 1/2, converts, below-solid, fed, the
-decrement, a source keeping its level), `SIDE` 10 (water/lava/fast-lava drop, the falling override
-7), `GATE` 8 (downhill before outward, the 3-source rule), `MASK` 8 (nearest hole, ties N,E,S,W,
-`can_replace` after selection, and the radius: one grid where water reaches a hole three steps east
-and lava does not), `SHAPE` 10, `WATERLOG` 5, `CONTACT` 7, `TURN` 11 (whole turns: settle-then-gate,
-downhill feeding the gate, no directions, a dry cell, a contact ending the turn, falling 7 vs lava
-source 6).
+```rust
+    fn run_fluid_tick(&mut self, pos: BlockPos, tick_kind: FluidTickKind) {
+        let current = self.cell(pos);
+        let Some((kind, fcell)) = current.fluid_info(self.fast_lava) else {
+            return;
+        };
+        if FluidTickKind::from(kind) != tick_kind {
+            return;
+        }
+        let turn = relax(kind, fcell, self.fluid_around(pos, kind));
+        // Settle: the cell's own level, in the order the turn decided it.
+        let settled = match turn.level {
+            Level::Keeps => fcell,
+            Level::Dries => FluidCell::EMPTY,
+            Level::Takes(next) => next,
+        };
+        if settled != fcell {
+            let r4 = self.next_int_4();
+            let delay = kind.spread_delay(fcell, settled, r4) as u32;
+            if settled.amount == 0 {
+                self.set_cell_with_flags(pos, StateId::AIR, update_flags::ALL);
+            } else {
+                let next = self.fluid_cell_from_kind(kind, settled);
+                self.set_cell_with_flags(pos, next, update_flags::ALL);
+                self.schedule_fluid_tick(pos, FluidTickKind::from(kind), delay);
+            }
+        }
+        if settled.amount == 0 {
+            return;
+        }
+        // Down first, then outward: the turn has already decided both, and each written cell takes
+        // its own settle.
+        if let Some(amount) = turn.down {
+            self.spread_fluid_to(Direction::Down.relative_by(pos, 1), Direction::Down, kind, amount);
+        }
+        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
+            if let Some(amount) = turn.outward[i] {
+                self.spread_fluid_to(dir.relative_by(pos, 1), dir, kind, amount);
+            }
+        }
+    }
+```
 
-**Where the rows come from.** They are *transcribed from the decompiled rules already cited in the
-port* (bytecode ranges on each rule) and from the jar-witnessed `B_FLUID` walk 8→7→6→5 in
-`world_sim.tsv` — no server run was made for this lane. Three rows were wrong when first written
-and were fixed against the decompiled rule, not against the code: a `TURN` row expected `7:0` below
-where the below cell's own strongest side was 0 (so it dries), a `CONTACT` row expected a conversion
-from a water cell (water never converts), and a `TURN` row expected obsidian from a flowing lava
-cell (obsidian needs a source). They are the honest deltas: expected against seen, fixed when seen.
+Add, next to the fluid helpers:
 
-## Is the crate's amount handling a second copy of the level arithmetic?
+```rust
+    /// The neighbourhood one turn reads, from the queries the tick already makes. The contact facts
+    /// are left at their default: `LiquidBlock.shouldSpreadLiquid` is the neighbour handler's rule,
+    /// not the tick's, so this turn can never convert the cell.
+    fn fluid_around(&self, pos: BlockPos, kind: FlowKind) -> Around {
+        let neighbours = |at: BlockPos| {
+            let mut around = Neighbours::default();
+            for dir in Direction::HORIZONTAL {
+                let np = dir.relative_by(at, 1);
+                if let Some((nk, nfluid)) = self.cell(np).fluid_info(self.fast_lava) {
+                    if Self::same_fluid_kind(kind, nk) && self.can_pass_through_wall(dir, at, np) {
+                        if nfluid.source {
+                            around.source_neighbors += 1;
+                        }
+                        around.strongest_side = around.strongest_side.max(nfluid.amount);
+                    }
+                }
+            }
+            let above = Direction::Up.relative_by(at, 1);
+            around.fed_from_above = self
+                .cell(above)
+                .fluid_info(self.fast_lava)
+                .is_some_and(|(ak, _)| Self::same_fluid_kind(kind, ak))
+                && self.can_pass_through_wall(Direction::Up, at, above);
+            let below = Direction::Down.relative_by(at, 1);
+            let below_cell = self.cell(below);
+            let rules = below_cell.rules();
+            let solid = rules
+                .fluid_boundary
+                .map_or(!rules.is_air && rules.blocks_motion, |b| b.solid);
+            around.below_solid_or_same_source = solid
+                || below_cell
+                    .fluid_info(self.fast_lava)
+                    .is_some_and(|(bk, bf)| Self::same_fluid_kind(kind, bk) && bf.source);
+            around
+        };
+        let below_pos = Direction::Down.relative_by(pos, 1);
+        let below_cell = self.cell(below_pos);
+        let below_fluid = below_cell.fluid_info(self.fast_lava);
+        let below_takes = !below_fluid
+            .is_some_and(|(bk, bf)| Self::same_fluid_kind(kind, bk) && bf.source)
+            && Self::can_hold_any_fluid(&below_cell)
+            && self.can_pass_through_wall(Direction::Down, pos, below_pos)
+            && Self::fluid_can_be_replaced_with(below_fluid, kind, Direction::Down)
+            && Self::can_hold_specific_fluid(&below_cell, kind);
+        let down_is_hole = self.can_pass_through_wall(Direction::Down, pos, below_pos)
+            && (below_fluid.is_some_and(|(bk, _)| Self::same_fluid_kind(kind, bk))
+                || Self::can_hold_specific_fluid(&below_cell, kind));
+        let y = pos[1];
+        let (sides, _min_dist) = fluid::compute_spread_directions(
+            kind,
+            (pos[0], pos[2]),
+            |x, z| {
+                if x == pos[0] && z == pos[2] {
+                    return true;
+                }
+                let c = self.cell([x, y, z]);
+                let f = c.fluid_info(self.fast_lava);
+                !f.is_some_and(|(fk, fl)| Self::same_fluid_kind(kind, fk) && fl.source)
+                    && Self::can_hold_specific_fluid(&c, kind)
+            },
+            |x, z| {
+                let here = [x, y, z];
+                let below = [x, y - 1, z];
+                let bc = self.cell(below);
+                let bf = bc.fluid_info(self.fast_lava);
+                self.can_pass_through_wall(Direction::Down, here, below)
+                    && (bf.is_some_and(|(fk, _)| Self::same_fluid_kind(kind, fk))
+                        || Self::can_hold_specific_fluid(&bc, kind))
+            },
+            |dir| self.side_takes(pos, kind, dir),
+        );
+        Around {
+            cell: neighbours(pos),
+            below: neighbours(below_pos),
+            side: Direction::HORIZONTAL.map(|dir| neighbours(dir.relative_by(pos, 1))),
+            side_takes: Direction::HORIZONTAL.map(|dir| self.side_takes(pos, kind, dir)),
+            below_takes,
+            down_is_hole,
+            sides,
+            converts: self.fluid_can_convert_to_source(kind),
+            ..Around::default()
+        }
+    }
 
-Three answers, measured.
+    /// One side of a cell: not a same-kind source, holds any fluid, a passable wall, and this fluid
+    /// may be written there.
+    fn side_takes(&self, pos: BlockPos, kind: FlowKind, dir: Direction) -> bool {
+        let np = dir.relative_by(pos, 1);
+        let nc = self.cell(np);
+        let nf = nc.fluid_info(self.fast_lava);
+        !nf.is_some_and(|(nk, nfl)| Self::same_fluid_kind(kind, nk) && nfl.source)
+            && Self::can_hold_any_fluid(&nc)
+            && self.can_pass_through_wall(dir, pos, np)
+            && Self::can_hold_specific_fluid(&nc, kind)
+            && Self::fluid_can_be_replaced_with(nf, kind, dir)
+    }
+```
 
-**1. One dead copy: the level is computed on the write path and never read.**
-`TargetCell::new_legacy_level` is read only to build `SpreadWrite::ReplaceFluid { legacy_level }`,
-and `sim.rs:1480` matches that variant with `{ .. }`. So `new_legacy_level` (4 lines, plus `sim`'s
-`legacy_level()` call) is a second copy of the level that no rule consumes. The patch is small but
-it needs `sim.rs`: drop the field, make the variant a unit variant, and `sim`'s `TargetCell` loses
-one line. It did **not** land here; `spread_write` still fills the payload.
+Then these become dead and go in the same edit: `fluid::side_amount`, `fluid::spreads_to_sides`
+(their bodies are `relax`'s gate and carry now) and the `side_*` arrays. `compute_new_liquid` stays
+only if another caller appears; after this patch `fluid_around` + `relax` cover it, so it goes too,
+together with `fluid::get_new_liquid` and `fluid::can_waterlog_container` (the waterlog rule is
+`waterlogs(kind, amount)`), and `fluid.rs`'s `pub use` block shrinks with them.
 
-**2. One live copy, folded: the decrement.** `side_amount` did `amount - drop_off` behind a `> 0`
-gate; `get_new_liquid` did `max_neighbor - drop_off` behind `saturating_sub`; the level encode capped
-with `8 - min(8, amount)`. All three are "the level minus a decay, floored". They are now one
-`after_drop(amount, drop_off) -> Option<Amount>`, used by the carry and by the settle, with the level
-encode's cap written as the same saturation (`8u8.saturating_sub(amount)`). What stays is the *two
-absence conventions*: the carry says "nothing" with `None`, the settle says it with amount 0 because
-`sim` tests `new_liquid.amount == 0`. That is a `sim.rs` decision too (`run_fluid_tick` lines
-1511-1514), and the `fluid_flow_settle` rows pin the 0.
+Two things the patch does **not** do, deliberately:
 
-**3. Not a copy: the 4/9 cutoff.** `water_replaces_lava(height) >= 4/9` *is* level 4 of 8 seen
-through `own_height`, and Mojang's `canBeReplacedWith` compares heights, so the float comparison is
-the rule, not a duplicate of it. The waste is the caller: `sim.rs:1392` converts a level to a height
-(`ex_cell.own_height()`) only to compare it against 4/9. `ex_cell.amount >= 4` is the same decision
-on every reachable amount (the in-file test pins 1..=8), and it would let `water_replaces_lava` go
-entirely (−4).
+- The contact rule stays in `handle_liquid_block_place_or_neighbor`: the tick is not the neighbour
+  handler, and a turn that fires `Contact` from the tick would convert twice.
+- `TargetCell::new_legacy_level` still fills `SpreadWrite::ReplaceFluid { legacy_level }` with a
+  level nobody reads; that deletion needs `spread_fluid_to` (same file, same visit).
 
-`Amount::legacy_level`/`basis::cell.rs:511` remain the only encode/decode pair of the level itself.
-`from_legacy` is still not written, for the reason the last lane measured: its only caller is
-`cell.rs:511`, and adding it here while that inline decode stays would be two decoders.
+## 7. What is left, and the risk
 
-## Nothing moved
+- **The cap has no witness in the fluid's reachable domain.** `RELAX`'s `9`, `15` and `255` rows are
+  the only thing that pins it; every fluid amount is already ≤ 8, so a cap that was wrong for the
+  fluid alone would stay green. The wire's rows (`world_sim` A_CASCADE) are the coupled witness, and
+  they do not reach the cap either (no wire reads a signal above 15).
+- **`relax_level` sits in the wrong module** for its third caller (§4). Move it to `basis` when that
+  lane opens; the wire's hunk is then `basis::level::relax(max_wire, 1, 15)` with no `fluid_flow`
+  dependency.
+- **`Turn.outward` changed shape in this lane**, so a branch that already took the wave-6 commit
+  needs the `TURN` rows re-read: `outward` is `[Option<Amount>; 4]` and each entry is that side's
+  settle.
 
-`relax` has no caller in the law yet, so the law itself runs exactly the arithmetic it ran before:
-the rules moved between files and `should_spread_liquid` was rewritten from three early returns to
-one `if/else if/else` with the same mapping (`!lava` -> none and keeps ticking; water -> obsidian
-when the source, cobblestone otherwise and stops; soul soil under blue ice -> basalt and stops;
-else -> none and keeps ticking). What changed on purpose: `side_amount`'s gate and
-`get_new_liquid`'s floor are now one `after_drop` (proved identical by the SIDE/SETTLE rows), and
-`slope_distance` (the unmemoized twin) is a test oracle instead of law (−33 law lines, the maze test
-that judges the memoized search moved with it and still passes).
+## Wave 6, corrected numbers
 
-## Riskiest thing touched
-
-The **order itself**, specifically that the settle feeds the outward gate. In `sim`, the spread reads
-`fcell` *after* the level update, so a cell that becomes a source this tick spreads sideways under
-the source rule, and a cell that dries writes nothing. My first `relax` read the cell as it arrived
-and would have spread a source's 7 from a level-2 flowing cell and carried on after a dry settle —
-both silent, because `world_sim.tsv` tags a cell `source:amount` and drops `falling`. Two `TURN` rows
-(`settle-then-gate`, `a dry cell writes nothing`) exist for exactly that; they fail on the first
-version.
-
-## Handoffs
-
-- `sim.rs`'s `run_fluid_tick` ladder → `relax` (the repayment above; also makes the two absence
-  conventions one).
-- `TargetCell::new_legacy_level` + `SpreadWrite::ReplaceFluid { legacy_level }` → delete (the dead
-  copy).
-- `water_replaces_lava` → `Amount::amount >= 4` at `sim.rs:1392` (the float round trip).
-- `basis/cell.rs:487,511` → `fluid_flow`'s names and the `legacy()`/`from_legacy()` pair, when that
-  file is in scope.
-- `scripts/`: `law-lines.pl` reports the moved search's test oracle correctly (`slope_distance` is
-  now `#[cfg(test)]` inside `fluid_flow`, and the maze test that judges the memoized search moved
-  with it).
+`engine/law/src/fluid.rs` **348 → 104**, `engine/law/src/fluid_flow.rs` **331** (was 318 before the
+`Turn.outward` fix, the one form, and the `CAP`), `lib.rs` 90 → 91. Crate **17,343 → 17,431 (+88)**,
+both measured with `PER_FILE=1 perl scripts/law-lines.pl` at `9a56d9f4` (detached worktree) and on
+this branch; tables 19 → 20, with 85 rows added in the new table. `perf_core` unchanged (1 ignored).
+The README quote (`17,352`, `9,119 rows in 19 tables`) was already 9 lines stale at the session
+HEAD, so the yardstick line the integrator must paste is
+`law 17431 code lines, 26622 raw, 52 files; witnesses 9251 rows in 20 tables` — the exact line
+`scripts/yardstick.sh` prints on this branch.
+This lane's work is two commits on `w6/fluid_flow`; nothing was pushed.

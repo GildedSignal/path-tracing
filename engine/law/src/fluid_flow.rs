@@ -53,8 +53,10 @@ pub struct Turn {
     pub level: Level,
     /// What the cell below takes.
     pub down: Option<Amount>,
-    /// What the sides take, and which sides (`Direction::HORIZONTAL` bit order).
-    pub outward: Option<(Amount, u8)>,
+    /// What each side takes, in `Direction::HORIZONTAL` order. A side is `None` when the gate is
+    /// closed, the slope search dropped it, or its own settle is dry — so the amount written beside
+    /// a cell is that side's level, never the carry's (`spreadToSides`'s carry is a gate).
+    pub outward: [Option<Amount>; 4],
 }
 
 /// The facts a level rule reads for one cell.
@@ -77,6 +79,11 @@ pub struct Neighbours {
 pub struct Around {
     pub cell: Neighbours,
     pub below: Neighbours,
+    /// The four sides, in `Direction::HORIZONTAL` order: what each one would settle to.
+    pub side: [Neighbours; 4],
+    /// The four sides may take this fluid at all (replaceable, holds this kind, passable wall, not a
+    /// same-kind source). The slope search's `can_replace` is this same predicate.
+    pub side_takes: [bool; 4],
     /// The cell below can take this fluid, from a non-source, through a passable wall.
     pub below_takes: bool,
     /// Down is passable and holds this fluid, or can hold it.
@@ -123,9 +130,15 @@ pub fn relax(kind: FlowKind, cell: Amount, around: Around) -> Turn {
             }
             Rule::Outward if around.sides != 0
                 && spreads_to_sides(cell.source, turn.down.is_some(), around.down_is_hole,
-                    around.cell.source_neighbors) =>
+                    around.cell.source_neighbors)
+                && side_amount(cell, kind).is_some() =>
             {
-                turn.outward = side_amount(cell, kind).map(|amount| (amount, around.sides));
+                for (i, side) in around.side.into_iter().enumerate() {
+                    if around.sides & (1 << i) != 0 && around.side_takes[i] {
+                        turn.outward[i] = settle_amount(kind, side, around.converts)
+                            .filter(|amount| amount.amount > 0);
+                    }
+                }
             }
             _ => {}
         }
@@ -178,13 +191,29 @@ pub fn settle_amount(kind: FlowKind, around: Neighbours, converts: bool) -> Opti
     }
 }
 
-/// The one decrement of the level: `amount - drop_off`, floored at 0. `None` when nothing is left
-/// to give. Both the level (`settle`) and the outward carry (`side_amount`) are this arithmetic.
+/// One form of a bounded level relaxing by a decay, which is the same value three call sites used to
+/// compute for themselves: a fluid's outward carry, a fluid's settle, and the redstone wire's
+/// `incoming - 1` bounded by 15.
+///
+/// `value - decay`, floored at 0 and capped at `cap`. This is the form that survives because it is
+/// total on `u8` (no signed intermediate, no `as` cast whose reachability depends on a later test),
+/// it states the floor and the bound as the same two operations, and the bound is a parameter
+/// rather than a literal at the use site. The gate (`None` vs amount 0) is the caller's absence
+/// convention, not part of the arithmetic.
+#[inline]
+pub const fn relax_level(value: u8, decay: u8, cap: u8) -> u8 {
+    // Rust has no `min` on integers in a `const fn` yet; this is the same cap as `.min(cap)`.
+    let relaxed = value.saturating_sub(decay);
+    if relaxed > cap { cap } else { relaxed }
+}
+
+/// The fluid's gate on [`relax_level`]: `None` when nothing is left to give. Both the level
+/// (`settle`) and the outward carry (`side_amount`) are this function.
 #[inline]
 pub const fn after_drop(amount: Amount, drop_off: u8) -> Option<Amount> {
-    let level = amount.amount as i8 - drop_off as i8;
+    let level = relax_level(amount.amount, drop_off, Amount::CAP);
     if level > 0 {
-        Some(Amount { amount: level as u8, falling: false, source: false })
+        Some(Amount { amount: level, falling: false, source: false })
     } else {
         None
     }
@@ -535,6 +564,6 @@ mod tests {
         assert_eq!(turn.contact, Some(LavaContact::Obsidian));
         assert_eq!(turn.level, Level::Keeps);
         assert_eq!(turn.down, None);
-        assert_eq!(turn.outward, None);
+        assert_eq!(turn.outward, [None; 4]);
     }
 }

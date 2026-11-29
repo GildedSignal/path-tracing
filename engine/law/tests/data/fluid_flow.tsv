@@ -3,7 +3,8 @@
 # is the same arithmetic in a coupled run.
 #
 # Families: SETTLE (getNewLiquid 126-284), SIDE (spreadToSides 0-10), GATE (spread 23-149),
-# MASK (getSpread 0-231 + getSlopeDistance 0-150), SHAPE (spreadTo 6-65 / LavaFluid.spreadTo 0-81),
+# RELAX (the one form: relax_level, floored at 0 and capped), MASK (getSpread 0-231 + getSlopeDistance
+# 0-150), SHAPE (spreadTo 6-65 / LavaFluid.spreadTo 0-81),
 # WATERLOG (SimpleWaterloggedBlock.canPlaceLiquid 0-13), CONTACT (shouldSpreadLiquid 0-170),
 # TURN (the whole order).
 #
@@ -51,6 +52,22 @@ GATE	0	0	1	0	0
 GATE	0	0	0	0	1
 GATE	1	0	0	0	1
 #
+# RELAX  value  decay  cap  ->  the one form of a bounded level: floored at 0, capped at cap.
+# The first rows are the fluid's own use (cap 8), the last three are the redstone wire's
+# (decay 1, cap 15, the shape neighbor.rs's copy computes inline today). The last row is the one
+# input the retired signed form got wrong: a u8 at its maximum.
+RELAX	8	1	8	7
+RELAX	7	1	8	6
+RELAX	2	1	8	1
+RELAX	8	2	8	6
+RELAX	1	1	8	0
+RELAX	0	2	8	0
+RELAX	9	1	8	8
+RELAX	255	1	8	8
+RELAX	15	1	15	14
+RELAX	15	2	15	13
+RELAX	255	1	15	15
+#
 # MASK  kind  grid  replace_bits  ->  mask  min_distance
 MASK	w	...../...../..@../...../.....	15	15	1000
 MASK	w	...../...../..@o./...../.....	15	2	0
@@ -93,20 +110,23 @@ CONTACT	1	1	0	0	0	none	1
 #
 # TURN  kind  cell  fed  srcN  strongest  below_solid  below_fed  below_srcN  below_strongest
 #       below_solid_of_below  below_takes  down_is_hole  sides  converts  water  soul  ice
-#       ->  contact  level  down  outward
-# The order, row by row: the cell settles before the outward gate reads it (rows 1-2); a source
-# keeps its level and still spreads (3); downhill gates the sides on the source count and gives the
-# below cell its own level (4-5); no directions means no write (6); a dry cell writes nothing (7);
-# a contact ends the turn even with a hole below and a direction open (8-9); a falling cell carries
-# the forced 7 while a lava source carries 6 (10-11).
-TURN	w	0:2:0	0	2	4	1	0	0	0	0	0	0	2	1	0	0	0	none	src	-	7:2
-TURN	w	0:2:0	0	2	4	1	0	0	0	0	0	0	2	0	0	0	0	none	3	-	2:2
-TURN	w	1:8:0	0	0	8	1	0	0	0	0	0	0	2	1	0	0	0	none	keep	-	7:2
-TURN	w	0:8:0	0	0	8	1	0	0	8	0	1	0	2	1	0	0	0	none	7	0:7:0	-
-TURN	w	0:8:0	0	3	8	0	0	0	8	0	1	0	2	0	0	0	0	none	7	0:7:0	6:2
-TURN	w	0:8:0	0	0	8	1	0	0	8	0	1	0	0	1	0	0	0	none	7	0:7:0	-
-TURN	w	0:1:0	0	0	1	1	0	0	0	0	0	0	1	1	0	0	0	none	dries	-	-
-TURN	l	1:8:0	0	0	8	1	0	0	8	0	1	1	1	1	1	0	0	obsidian	keep	-	-
-TURN	l	0:6:0	0	0	6	1	0	0	6	0	1	0	0	1	0	1	1	basalt	keep	-	-
-TURN	l	0:8:1	1	0	8	0	0	0	0	0	0	0	1	1	0	0	0	none	fall	-	7:1
-TURN	l	1:8:0	0	0	8	1	0	0	0	0	0	0	3	1	0	0	0	none	keep	-	6:3
+#       sides_strongest(N,E,S,W)  sides_take  ->  contact  level  down  outward(N,E,S,W)
+# The order, row by row: the cell settles before the outward gate reads it, so the same facts with
+# `converts` 0 and 1 give a different answer (rows 1-2: only the source a settle makes passes a
+# closed, holed downhill); a source keeps its level and still spreads (3); downhill gates the sides
+# on the source count and gives the below cell its own level (4-5); no directions means no write
+# (6); a dry cell writes nothing (7); a contact ends the turn even with a hole below and a side open
+# (8-9); a falling cell passes the gate and its side still takes 6, not the carry's forced 7 (10);
+# a lava source keeps its level and its sides take 6 (11). An amount written beside a cell is that
+# side's own settle, never the carry: rows 4-5 write the side's 7 while the carry is 6.
+TURN	w	0:2:0	0	2	4	1	0	0	0	0	0	1	2	1	0	0	0	0,8,0,0	2	none	src	-	-,7,-,-
+TURN	w	0:2:0	0	2	4	1	0	0	0	0	0	1	2	0	0	0	0	0,8,0,0	2	none	3	-	-,-,-,-
+TURN	w	1:8:0	0	0	8	1	0	0	0	0	0	0	2	1	0	0	0	0,8,0,0	2	none	keep	-	-,7,-,-
+TURN	w	0:8:0	0	0	8	1	0	0	8	0	1	0	2	1	0	0	0	0,8,0,0	2	none	7	0:7:0	-,-,-,-
+TURN	w	0:8:0	0	3	8	0	0	0	8	0	1	0	2	0	0	0	0	0,8,0,0	2	none	7	0:7:0	-,7,-,-
+TURN	w	0:8:0	0	0	8	1	0	0	8	0	1	0	0	1	0	0	0	0,8,0,0	0	none	7	0:7:0	-,-,-,-
+TURN	w	0:1:0	0	0	1	1	0	0	0	0	0	0	1	1	0	0	0	0,0,0,0	0	none	dries	-	-,-,-,-
+TURN	l	1:8:0	0	0	8	1	0	0	8	0	1	1	1	1	1	0	0	0,0,0,0	0	obsidian	keep	-	-,-,-,-
+TURN	l	0:6:0	0	0	6	1	0	0	6	0	1	0	0	1	0	1	1	0,0,0,0	0	basalt	keep	-	-,-,-,-
+TURN	l	0:8:1	1	0	8	0	0	0	0	0	0	0	1	1	0	0	0	8,0,0,0	1	none	fall	-	6,-,-,-
+TURN	l	1:8:0	0	0	8	1	0	0	0	0	0	0	3	1	0	0	0	8,8,0,0	3	none	keep	-	6,6,-,-
