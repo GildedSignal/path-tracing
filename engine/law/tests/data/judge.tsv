@@ -1,0 +1,13 @@
+# The judge lane: the six folds the crate pins by rows, and where each row's provenance lives.
+# One line per fold. `per_row` says whether every data row opens with its own provenance tag
+# (`1`) or the table carries one provenance for the whole corpus (`0`). `run` says whether the
+# judge re-runs the fold over the rows (`values`) or only holds the table and its count, because
+# another test already runs those rows (`presence`). `tag` selects the rows when the table holds
+# several corpora (`-` is the whole table).
+# columns: fold table provenance rows per_row run tag
+crowd	engine/law/tests/data/crowd.tsv	recording:oracles/1.9i-entity-contact/oracle.txt:1	170	1	values	-
+frost	engine/law/tests/data/frost.tsv	derived:engine/law/src/core.rs:966	19	1	values	-
+regen	engine/law/tests/data/regen.tsv	derived:engine/law/src/core.rs:948	15	1	values	-
+effect	engine/law/tests/data/movement_wired.tsv	jar:engine/law/tests/data/movement_wired.tsv:1	38	0	presence	EFFECT
+elytra	engine/law/tests/data/player_elytra_damage.tsv	jar:engine/law/tests/data/player_elytra_damage.tsv:1	157	0	presence	ELYTRA
+daylight	engine/law/tests/data/daylight.tsv	derived:engine/law/src/redstone.rs:461	29	0	presence	-
