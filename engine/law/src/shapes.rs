@@ -241,6 +241,15 @@ impl Aabb {
         false
     }
 
+    /// A box a broad phase can bin and test: ordered on every axis, and finite. A degenerate or
+    /// non-finite box is in no cell, so no bucket holds it and no query can reach it.
+    #[inline]
+    pub(crate) fn is_nonempty_finite(self) -> bool {
+        let (a, b) = (self.min, self.max);
+        a.x < b.x && a.y < b.y && a.z < b.z
+            && [a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite)
+    }
+
     // AABB.intersects
     #[inline(always)]
     pub fn intersects(self, b: Self) -> bool {
@@ -271,6 +280,20 @@ impl Default for VoxelShape {
         EMPTY.get_or_init(|| VoxelShape(std::sync::Arc::new(ShapeData { empty:true,within_cell:true,..ShapeData::default() }))).clone()
     }
 }
+impl ShapeData {
+    /// The four flags both constructors recompute from the planes and the cells: `empty`,
+    /// `Shapes.block`, `collisionWithinCell`, and the single-cell fast path. `Shapes.create` and
+    /// `VoxelShape.move` asked the same four questions of the same data.
+    fn of(coords: [Vec<f64>; 3], full: Vec<bool>) -> Self {
+        let empty = !full.iter().any(|v| *v);
+        let block = coords.iter().all(|c| c.as_slice() == [0.0, 1.0]) && full.as_slice() == [true];
+        let within_cell = empty
+            || coords.iter().all(|c| c.first().is_some_and(|v| *v >= 0.0) && c.last().is_some_and(|v| *v <= 1.0));
+        let single = coords.iter().all(|c| c.len() == 2) && full.as_slice() == [true];
+        Self { coords, full, empty, block, within_cell, single }
+    }
+}
+
 impl VoxelShape {
     // Shapes.create; Shapes.or; BitSetDiscreteVoxelShape
     pub fn boxes(boxes: &[Aabb]) -> Self {
@@ -284,30 +307,19 @@ impl VoxelShape {
             c.sort_by(f64::total_cmp);
             c.dedup();
         }
-        let mut shape = ShapeData {
-            coords,
-            full: Vec::new(),
-            empty: true,
-            block: false,
-            within_cell: false,
-            single: false,
-        };
-        let [nx, ny, nz] = std::array::from_fn(|a| shape.coords[a].len().saturating_sub(1));
+        let [nx, ny, nz] = std::array::from_fn(|a| coords[a].len().saturating_sub(1));
+        let mut full = Vec::with_capacity(nx * ny * nz);
         for x in 0..nx {
             for y in 0..ny {
                 for z in 0..nz {
-                    shape.full.push(boxes.iter().any(|b|
-                    shape.coords[0][x] >= b.min.x && shape.coords[0][x+1] <= b.max.x &&
-                    shape.coords[1][y] >= b.min.y && shape.coords[1][y+1] <= b.max.y &&
-                    shape.coords[2][z] >= b.min.z && shape.coords[2][z+1] <= b.max.z));
+                    full.push(boxes.iter().any(|b|
+                    coords[0][x] >= b.min.x && coords[0][x+1] <= b.max.x &&
+                    coords[1][y] >= b.min.y && coords[1][y+1] <= b.max.y &&
+                    coords[2][z] >= b.min.z && coords[2][z+1] <= b.max.z));
                 }
             }
         }
-        shape.empty=!shape.full.iter().any(|v|*v);
-        shape.block=shape.coords.iter().all(|c|c.as_slice()==[0.0,1.0]) && shape.full.as_slice()==[true];
-        shape.within_cell=shape.empty || shape.coords.iter().all(|c|c.first().is_some_and(|v|*v>=0.0) && c.last().is_some_and(|v|*v<=1.0));
-        shape.single=shape.coords.iter().all(|c|c.len()==2) && shape.full.as_slice()==[true];
-        Self(std::sync::Arc::new(shape))
+        Self(std::sync::Arc::new(ShapeData::of(coords, full)))
     }
 
     // DiscreteVoxelShape.getSize
@@ -323,16 +335,7 @@ impl VoxelShape {
     // VoxelShape.move
     pub fn moved(&self, v: Vec3) -> Self {
         let coords: [Vec<f64>;3] = std::array::from_fn(|a| self.coords[a].iter().map(|c| c + [v.x,v.y,v.z][a]).collect());
-        let block=coords.iter().all(|c|c.as_slice()==[0.0,1.0]) && self.full.as_slice()==[true];
-        let within_cell=self.empty || coords.iter().all(|c|c.first().is_some_and(|v|*v>=0.0) && c.last().is_some_and(|v|*v<=1.0));
-        Self(std::sync::Arc::new(ShapeData {
-            coords,
-            full: self.full.clone(),
-            empty: self.empty,
-            block,
-            within_cell,
-            single: self.single,
-        }))
+        Self(std::sync::Arc::new(ShapeData::of(coords, self.full.clone())))
     }
 
     pub fn view(&self) -> ShapeView<'_> {
@@ -369,10 +372,17 @@ impl VoxelShape {
 
 /// A borrowed shape with lazy world coordinates. Add the offset to each plane,
 /// just as VoxelShape.move does; subtracting it from the body changes rounding.
+///
+/// A view *is* the shape plus an offset, so everything the offset cannot touch — the cell grid,
+/// the emptiness, the flags — is reached through `Deref`; only `coord` is its own.
 #[derive(Clone, Copy, Debug)]
 pub struct ShapeView<'a> {
     pub shape: &'a VoxelShape,
     offset: Option<Vec3>,
+}
+impl std::ops::Deref for ShapeView<'_> {
+    type Target = VoxelShape;
+    fn deref(&self) -> &VoxelShape { self.shape }
 }
 
 pub(crate) struct SharedCollider {
@@ -416,10 +426,6 @@ impl<'a> ShapeView<'a> {
         let c = self.shape.coords[axis][index];
         match self.offset { Some(v) => c + [v.x,v.y,v.z][axis], None => c }
     }
-
-    fn sizes(self) -> [usize;3] { self.shape.sizes() }
-    fn is_empty(self) -> bool { self.shape.is_empty() }
-    fn is_full(self, p: [usize;3]) -> bool { self.shape.is_full(p) }
 
     pub(crate) fn find_index(self, axis: usize, value: f64) -> i32 {
         // Same binary partition and comparisons as the materialized planes.
@@ -609,5 +615,129 @@ mod fast_path_tests {
                 }
             } }
         }
+    }
+}
+
+
+/// A disagreement inherited as evidence, not as a fold.
+///
+/// `ShapeView::intersects` finds its overlap cells with `overlap_range` (the
+/// `IndirectMerger.forMergedIndexes` port); `ShapeView::collide_report` finds the same cells with
+/// `find_index` ± 1. Two index searches over one set of planes, and they **do not agree**: the
+/// `find_index` form is strictly the more permissive at the epsilon.
+///
+/// Measured on every `shapes.tsv` shape against 83,470 bodies — the row's own body, plus a body
+/// landing on every plane of the shape at offsets `0, ±1e-7, ±1e-8, ±0.5`: **exactly 10 disagree,
+/// every one at a ±1e-7 plane offset, and always `overlap_range` = false, `find_index` = true.**
+/// The 1,024 `shapes.tsv` bodies do not decide this on their own; these ten are the whole margin.
+/// `world.rs` and `core.rs` call `intersects` with body corners that land on exact planes, so the
+/// epsilon is reachable, and folding `overlap_range` onto `find_index` would move those calls.
+///
+/// The ten are pinned below by `shapes.tsv` row and by the body's six `f64` bit patterns
+/// (`min.x, min.y, min.z, max.x, max.y, max.z`), so the next lane inherits the evidence instead of
+/// rediscovering it. This is the same epsilon question `rays.tsv` decides for `basis::ray`.
+#[cfg(test)]
+mod known_disagreements {
+    use super::*;
+
+    /// `(shapes.tsv row, body bits)`. Every one: `overlap_range` says no overlap, `find_index` yes.
+    const DISAGREEMENTS: [(usize, [u64; 6]); 10] = [
+        (11, [0xbfe3ffffca501aca, 0x3ff3000000000000, 0x3fe6000000000000, 0x3fd800006b5fca6b, 0x4007e66660000000, 0x3ff49999a0000000]),
+        (42, [0xbfd4000000000000, 0x3fe2000000000000, 0xbfe7ffffca501aca, 0x3fd2666680000000, 0x4002e66660000000, 0x3fd000006b5fca6b]),
+        (104, [0xbfe7ffffca501aca, 0x3fd4000000000000, 0xbfe4000000000000, 0x3fd000006b5fca6b, 0x4000e66660000000, 0xbf99999800000000]),
+        (290, [0x3fec000035afe536, 0x3fe8000000000000, 0x3fd4000000000000, 0x3ffe00001ad7f29b, 0x4004666660000000, 0x3fed333340000000]),
+        (371, [0x3fec000035afe536, 0x3ff0000000000000, 0xbfe2000000000000, 0x3ffe00001ad7f29b, 0x4006666660000000, 0x3fa3333400000000]),
+        (416, [0x3e7ad7f29ac00000, 0x3fd0000000000000, 0x3fd0000000000000, 0x3ff000001ad7f29b, 0x4000666660000000, 0x3feb333340000000]),
+        (444, [0x3fc0000000000000, 0x3fe6000000000000, 0xbfe3ffffca501aca, 0x3fe7333340000000, 0x4003e66660000000, 0x3fd800006b5fca6b]),
+        (461, [0x3fe8000035afe536, 0x3fd8000000000000, 0xbff2000000000000, 0x3ffc00001ad7f29b, 0x4001666660000000, 0xbfe0ccccc0000000]),
+        (464, [0xbfc0000000000000, 0x3fe0000000000000, 0xc001fffff29406b2, 0x3fde666680000000, 0x4002666660000000, 0xbff3ffffe5280d65]),
+        (466, [0x3fb0000000000000, 0xc000fffff29406b2, 0xbfe2000000000000, 0x3fe5333340000000, 0xbff1ffffe5280d65, 0x3fa3333400000000]),
+    ];
+
+    fn corpus() -> Vec<Vec<f64>> {
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/shapes.tsv"))
+            .lines()
+            .map(|row| {
+                row.split_whitespace()
+                    .map(|s| f64::from_bits(u64::from_str_radix(s, 16).unwrap()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn shape_of(v: &[f64]) -> VoxelShape {
+        let boxes: Vec<_> = v[9..27].chunks(6).map(|a| Aabb::new(a[0], a[1], a[2], a[3], a[4], a[5])).collect();
+        VoxelShape::boxes(&boxes)
+    }
+
+    fn bits(body: &[u64; 6]) -> Aabb {
+        let f = |b: u64| f64::from_bits(b);
+        Aabb::ordered(f(body[0]), f(body[1]), f(body[2]), f(body[3]), f(body[4]), f(body[5]))
+    }
+
+    /// The `find_index` ranges `collide_report` uses, written as the predicate the fold would need.
+    fn via_find_index(shape: ShapeView<'_>, bounds: Aabb) -> bool {
+        let axes = [Axis::X, Axis::Y, Axis::Z];
+        let sizes = shape.shape.sizes();
+        let ranges: [std::ops::Range<usize>; 3] = std::array::from_fn(|a| {
+            let lo = shape.find_index(a, bounds.min.get(axes[a]) + 1.0e-7).max(0) as usize;
+            let hi = (shape.find_index(a, bounds.max.get(axes[a]) - 1.0e-7) + 1)
+                .clamp(0, sizes[a] as i32) as usize;
+            lo..hi
+        });
+        for x in ranges[0].clone() {
+            for y in ranges[1].clone() {
+                for z in ranges[2].clone() {
+                    if shape.is_full([x, y, z]) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn ten_bodies_where_the_two_overlap_searches_disagree() {
+        let corpus = corpus();
+        for (row, body) in DISAGREEMENTS {
+            let shape = shape_of(&corpus[row]);
+            let body = bits(&body);
+            assert!(!shape.intersects(body), "row {row}: `overlap_range` used to say no overlap");
+            assert!(via_find_index(shape.view(), body), "row {row}: `find_index` used to say overlap");
+        }
+    }
+
+    /// The whole corpus, so a fourth case cannot appear unnoticed, and so the 10 is a measurement
+    /// rather than a remembered number. Same 83,470 bodies and the same generator that found them.
+    #[test]
+    fn the_corpus_holds_exactly_ten() {
+        let corpus = corpus();
+        let mut differ = Vec::new();
+        for (row, v) in corpus.iter().enumerate() {
+            let shape = shape_of(v);
+            let mut bodies = vec![Aabb::new(v[0], v[1], v[2], v[3], v[4], v[5])];
+            for c in 0..3 {
+                for i in 0..shape.coords[c].len() {
+                    let plane = shape.coords[c][i];
+                    for d in [0.0, 1.0e-7, -1.0e-7, 1.0e-8, -1.0e-8, 0.5, -0.5] {
+                        let axis = [Axis::X, Axis::Y, Axis::Z][c];
+                        let mut b = Aabb::ordered(v[0], v[1], v[2], v[3], v[4], v[5]);
+                        b.min = b.min.with(axis, plane + d - 0.25);
+                        b.max = b.max.with(axis, plane + d + 0.75);
+                        bodies.push(b);
+                    }
+                }
+            }
+            for body in bodies {
+                if shape.intersects(body) != via_find_index(shape.view(), body) {
+                    differ.push((row, [
+                        body.min.x.to_bits(), body.min.y.to_bits(), body.min.z.to_bits(),
+                        body.max.x.to_bits(), body.max.y.to_bits(), body.max.z.to_bits(),
+                    ]));
+                }
+            }
+        }
+        assert_eq!(differ, DISAGREEMENTS, "a new disagreement appeared, or one is gone");
     }
 }

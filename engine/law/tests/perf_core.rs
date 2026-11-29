@@ -47,17 +47,21 @@ fn benchmark_ported_core_laws() {
         }
 
         let mut idx = SpatialCrowdIndex::new();
-        idx.step_crowd_push(&mut parade, 24, |_, _| false, |_| 1, |_, _| {});
+        idx.rebuild(&parade);
+        idx.push_step(&mut parade, 24, |_, _| false, |_| 1, |_, _| {});
         let t0 = Instant::now();
         for _ in 0..50 {
-            idx.step_crowd_push(black_box(&mut parade), 24, |_, _| false, |_| 1, |_, _| {});
+            idx.rebuild(black_box(&parade));
+            idx.push_step(black_box(&mut parade), 24, |_, _| false, |_| 1, |_, _| {});
         }
         let parade_ns = ns_per_op(50, t0.elapsed());
 
-        idx.step_crowd_push(&mut dense, 24, |_, _| false, |_| 1, |_, _| {});
+        idx.rebuild(&dense);
+        idx.push_step(&mut dense, 24, |_, _| false, |_| 1, |_, _| {});
         let t1 = Instant::now();
         for _ in 0..50 {
-            idx.step_crowd_push(black_box(&mut dense), 24, |_, _| false, |_| 1, |_, _| {});
+            idx.rebuild(black_box(&dense));
+            idx.push_step(black_box(&mut dense), 24, |_, _| false, |_| 1, |_, _| {});
         }
         let dense_ns = ns_per_op(50, t1.elapsed());
         println!(
