@@ -40,13 +40,16 @@ pub struct FireworkStep {
 /// Attached `FireworkRocketEntity` tick state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttachedFirework {
+    /// `FireworkRocketEntity.life`: the fuse's own clock, one per tick since it was used.
     pub life: u32,
-    pub lifetime: u32,
+    /// The tick `life` reaches when the rocket fires — `lifetime + 1`, worked out once at birth,
+    /// because `FireworkRocketEntity.tick` pops on `life > lifetime`. The cause, not a countdown.
+    pub fires_at: u32,
 }
 
 impl AttachedFirework {
     pub fn new(lifetime: u32) -> Self {
-        Self { life: 0, lifetime }
+        Self { life: 0, fires_at: lifetime.saturating_add(1) }
     }
 
     /// `FireworkRocketItem.use` (`@0-4,49-57`) only spawns when `isFallFlying()`.
@@ -68,7 +71,7 @@ impl AttachedFirework {
             *vel = firework_boost(*vel, yaw, pitch);
         }
         self.life += 1;
-        let exploded = self.life > self.lifetime;
+        let exploded = self.life >= self.fires_at;
         FireworkStep {
             boosted: attached_fall_flying,
             exploded,

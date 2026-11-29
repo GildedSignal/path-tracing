@@ -25,6 +25,9 @@ pub const BOAT_HURT_MULTIPLIER: f32 = 10.0;
 pub const BOAT_HURT_TIME: i32 = 10;
 /// `AbstractBoat.tick @110`: `damage` decays by `1.0f` per tick while `> 0.0f`.
 pub const BOAT_DAMAGE_DECAY: f32 = 1.0;
+/// `AbstractBoat`: `outOfControlTicks` reaches `60.0f` under water and the passenger is ejected;
+/// `canAddPassenger` refuses while the count is there. One threshold, read by both.
+pub const OUT_OF_CONTROL_TICKS: i32 = 60;
 
 // EntityDimensions.makeBoundingBox for EntityTypes.OAK_BOAT (1.375 x 0.5625).
 pub fn boat_aabb(position: Vec3) -> Aabb {
@@ -277,7 +280,11 @@ pub struct BoatBody {
     pub status: Option<BoatStatus>,
     pub old_status: Option<BoatStatus>,
     pub land_friction: f32,
-    pub out_of_control_ticks: f32,
+    /// `Entity.tickCount`: the clock this body's `due`s are computed in.
+    pub tick: i32,
+    /// The tick this boat first went under water — the arming event of the out-of-control cause.
+    /// `None` while afloat: the reset event clears it, and the count is derived, never stepped.
+    pub sunk_at: Option<i32>,
     pub water_level: f64,
     pub last_yd: f64,
     pub on_ground: bool,
@@ -296,7 +303,8 @@ impl Default for BoatBody {
             status: None,
             old_status: None,
             land_friction: 0.0,
-            out_of_control_ticks: 0.0,
+            tick: 0,
+            sunk_at: None,
             water_level: 0.0,
             last_yd: 0.0,
             on_ground: false,
@@ -545,6 +553,20 @@ fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool)
     }
 }
 
+impl BoatBody {
+    /// The count the jar stores in `outOfControlTicks`, derived from the one arming event: the
+    /// ticks under water since `sunk_at`, `0` while afloat. Nothing steps it.
+    pub fn out_of_control_ticks(&self) -> i32 {
+        self.sunk_at.map_or(0, |at| self.tick - at + 1)
+    }
+
+    /// The cause: this boat has been under water long enough to throw its passenger. `tick_body`
+    /// ejects on it and `can_mount` refuses on it, so the crossing is held once.
+    pub fn out_of_control(&self) -> bool {
+        self.out_of_control_ticks() >= OUT_OF_CONTROL_TICKS
+    }
+}
+
 /// `AbstractBoat.tick` (`@0-209`) + `Entity.move` (`maxUpStep = 0.0f`) +
 /// `Entity.restituteMovementAfterCollisions` (`b = 0.0`).
 /// Returns `true` if a passenger was ejected on this tick (`outOfControlTicks >= 60.0f` server-side).
@@ -556,15 +578,16 @@ pub fn tick_body(
     player_controlling: bool,
     apply_controls: bool,
 ) -> bool {
+    body.tick += 1; // Entity.baseTick
     body.old_status = body.status;
     let status = get_status(body, world);
     body.status = Some(status);
     if matches!(status, BoatStatus::UnderWater | BoatStatus::UnderFlowingWater) {
-        body.out_of_control_ticks += 1.0f32;
+        body.sunk_at.get_or_insert(body.tick);
     } else {
-        body.out_of_control_ticks = 0.0f32;
+        body.sunk_at = None;
     }
-    let ejected = server_side && body.has_passenger && body.out_of_control_ticks >= 60.0f32;
+    let ejected = server_side && body.has_passenger && body.out_of_control();
     if ejected {
         body.has_passenger = false;
     }
@@ -598,13 +621,15 @@ pub fn tick_body(
 }
 
 /// `AbstractBoat.interact` (`@20-35`) + `AbstractBoat.canAddPassenger` (`@0-31`).
+/// `out_of_control` is [`BoatBody::out_of_control`]: `outOfControlTicks < 60.0f`, the same cause
+/// the eject reads, handed in so the crossing lives once.
 pub fn can_mount(
-    out_of_control_ticks: f32,
+    out_of_control: bool,
     passengers_len: usize,
     eye_in_water: bool,
     sneaking: bool,
 ) -> bool {
-    !sneaking && out_of_control_ticks < 60.0f32 && passengers_len < 2 && !eye_in_water
+    !sneaking && !out_of_control && passengers_len < 2 && !eye_in_water
 }
 
 /// `Entity.startRiding` (`@106-110`): forces `Pose::Standing` without altering position, yaw, or sprint.
@@ -904,14 +929,14 @@ mod tests {
         };
         tick_body(&mut b, &water_world, zero, true, false, false);
         assert_eq!(b.status, Some(BoatStatus::UnderWater));
-        assert_eq!(b.out_of_control_ticks.to_bits(), 0x3f80_0000); // evidence.txt:65
+        assert_eq!(b.out_of_control_ticks(), 1); // evidence.txt:65, `1.0f`
         assert_eq!(b.boat.velocity.x.to_bits(), 0x3fc1_47ae_0ccc_cccd); // evidence.txt:65
         assert_eq!(b.boat.velocity.y.to_bits(), 0xbf9e_3f54_994d_fb47); // evidence.txt:65
         for t in 2..=60 {
             let ejected = tick_body(&mut b, &water_world, zero, true, false, false);
             assert_eq!(ejected, t == 60, "tick {t}");
         }
-        assert_eq!(b.out_of_control_ticks.to_bits(), 0x4270_0000); // evidence.txt:82
+        assert_eq!(b.out_of_control_ticks(), OUT_OF_CONTROL_TICKS); // evidence.txt:82, `60.0f`
         assert!(!b.has_passenger);
 
         // 7. UNDER_FLOWING_WATER (check-extra.out:3-12)
@@ -1026,12 +1051,13 @@ mod tests {
     #[test]
     fn boat_mount_clamp_and_dismount_witnesses() {
         // interact / mount gates (adversarial-final.txt:3-6)
-        assert!(can_mount(0.0, 0, false, false)); // A1
-        assert!(!can_mount(0.0, 0, false, true)); // A2 sneaking
-        assert!(!can_mount(60.0f32, 0, false, false)); // A3 outOfControlTicks == 60.0f
-        assert!(can_mount(59.9999f32, 0, false, false)); // A4 outOfControlTicks == 59.9999f
-        assert!(!can_mount(0.0, 2, false, false)); // run1.txt:22 capacity 2
-        assert!(!can_mount(0.0, 0, true, false)); // eye in water
+        assert!(can_mount(false, 0, false, false)); // A1
+        assert!(!can_mount(false, 0, false, true)); // A2 sneaking
+        assert!(!can_mount(true, 0, false, false)); // A3 outOfControlTicks == 60.0f
+        assert!(can_mount(false, 0, false, false)); // A4 outOfControlTicks == 59.9999f: the count is
+                                                   // integral (tick - sunk_at + 1), so A4 is A1
+        assert!(!can_mount(false, 2, false, false)); // run1.txt:22 capacity 2
+        assert!(!can_mount(false, 0, true, false)); // eye in water
 
         // [player, cow] seat-0 priority (run1.txt:18, adversarial-final.txt:13)
         let mut seats = Vec::new();

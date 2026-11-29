@@ -232,7 +232,10 @@ pub struct ArrowState {
     pub pos: Vec3,
     pub vel: Vec3,
     pub in_ground: bool,
-    pub in_ground_time: i32,
+    /// `AbstractArrow.shakeTime`: `ARROW_SHAKE_TIME` on the tick the arrow sticks
+    /// (`ArrowState::on_hit_block`), so the shake ends at `hit_tick + ARROW_SHAKE_TIME`. That is the
+    /// whole cause, and no law reads it — the client's trembling only. It is a length here, not a
+    /// countdown: nothing steps it, and a reader that wants the crossing computes it.
     pub shake_time: i32,
     pub life: i32,
     pub crit: bool,
@@ -246,7 +249,6 @@ impl Default for ArrowState {
             pos: Vec3::default(),
             vel: Vec3::default(),
             in_ground: false,
-            in_ground_time: 0,
             shake_time: 0,
             life: 0,
             crit: false,
@@ -257,9 +259,11 @@ impl Default for ArrowState {
 }
 
 /// `AbstractArrow.tick @13-583` (free flight / grounded ageing, no block or entity hit):
-/// - Decrements `shake_time` if positive.
-/// - Grounded arrows increment `life` (`tickDespawn`, returns `false` at `life >= 1200`)
-///   and `in_ground_time`.
+/// - `shake_time` is *not* stepped here: the shake is the cause `hit + ARROW_SHAKE_TIME` and no law
+///   reads it (see `ArrowState::shake_time`).
+/// - Grounded arrows increment `life` (`tickDespawn`, returns `false` at `life >= 1200`).
+///   `AbstractArrow.inGroundTime` is gone: it is written twice per tick and read nowhere, and no
+///   row pins it.
 /// - Airborne arrows move by the PRE-drag velocity `d` captured at `@13-17`:
 ///   water inertia `0.6f` applies BEFORE the move (`@279-290`), `pos += d` (`@526-546`),
 ///   air drag `0.99f` applies AFTER the move when `!in_water_after` (`@549-561`),
@@ -270,13 +274,10 @@ pub fn arrow_free_tick(
     in_water_before: bool,
     in_water_after: bool,
 ) -> bool {
-    crate::basis::clock::COOLDOWN.cool(&mut arrow.shake_time);
     if arrow.in_ground {
         arrow.life += 1;
-        arrow.in_ground_time += 1;
         return arrow.life < ARROW_DESPAWN_TICKS;
     }
-    arrow.in_ground_time = 0;
     use crate::basis::body::{Medium, Order, ARROW};
     let medium = Medium::Crossing { water_before: in_water_before, water_after: in_water_after };
     arrow.pos = ARROW.advance(Order::GravityMoveDrag, &mut arrow.vel, medium, 1.0, |delta| arrow.pos.plus(delta));

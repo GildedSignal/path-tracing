@@ -493,6 +493,11 @@ pub const TICKS_TO_EXTEND: i32 = 2;
 pub const PUSH_OFFSET: f64 = crate::shapes::ENTITY_PUSH_PADDING;
 pub const TICK_MOVEMENT: f64 = 0.51;
 pub const PROGRESS_STEP: f32 = 0.5;
+/// `MovingPistonBlockEntity.tick`'s `deathTicks < 5`: a client keeps the entity five ticks after
+/// `progress` reaches 1.0, and `progress` itself takes `1.0 / PROGRESS_STEP` = 2 ticks, so the
+/// block dies on tick `2 + 5 + 1 = 8` of its own clock (`age`). One clock, one crossing: the
+/// second counter the entity used to carry (`deathTicks` itself) is this constant's input.
+pub const DEATH_AGE: i32 = 8;
 pub const STUCK_BOX_HEIGHT: f64 = 1.500001;
 
 #[inline]
@@ -717,7 +722,9 @@ pub struct MovingPiston {
     pub is_source_piston: bool,
     pub progress: f32,
     pub progress_o: f32,
-    pub death_ticks: i32,
+    /// `Entity.tickCount` of the moving block entity: the one clock the phase and the death are
+    /// read against. `progress` saturates, so it cannot say how long the block has been at 1.0.
+    pub age: i32,
 }
 
 impl MovingPiston {
@@ -728,7 +735,7 @@ impl MovingPiston {
             is_source_piston,
             progress: 0.0,
             progress_o: 0.0,
-            death_ticks: 0,
+            age: 0,
         }
     }
 
@@ -739,15 +746,12 @@ impl MovingPiston {
 
     pub fn advance(&mut self, client_side: bool) -> bool {
         self.progress_o = self.progress;
-        if self.progress_o >= 1.0 {
-            if client_side && self.death_ticks < 5 {
-                self.death_ticks += 1;
-                return false;
-            }
-            return true;
+        self.age += 1;
+        if self.progress_o < 1.0 {
+            self.progress = self.next_progress();
+            return false;
         }
-        self.progress = self.next_progress();
-        false
+        !client_side || self.age >= DEATH_AGE
     }
 }
 
@@ -934,7 +938,7 @@ mod tests {
         assert_eq!(be.progress, 1.0);
         for i in 0..5 {
             assert!(!be.advance(true), "client keeps entity, tick {i}");
-            assert_eq!(be.death_ticks, i + 1);
+            assert_eq!(be.age, 3 + i, "the clock reaches the death age on the tick after 5");
         }
         assert!(be.advance(true));
 
