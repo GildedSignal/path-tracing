@@ -49,11 +49,47 @@ pub enum MountKind {
     HappyGhast,
 }
 
-/// Attribute bases read from the 26.2 bytecode:
-/// `AbstractHorse.createBaseHorseAttributes` (JUMP_STRENGTH 0.7d, MOVEMENT_SPEED
-/// 0.22499999403953552d, STEP_HEIGHT 1.0d, SAFE_FALL_DISTANCE 6.0d,
-/// FALL_DAMAGE_MULTIPLIER 0.5d), `Pig.createAttributes` (0.25d),
-/// `Strider.createAttributes` (0.17499999701976776d).
+/// What one mount *kind* is: the attribute bases its instances start at, and the parameters
+/// `getRiddenSpeed` runs with. `MountState` is the instance; this row is the whole difference
+/// between the five constructors.
+///
+/// Attribute bases read from the 26.2 bytecode: `AbstractHorse.createBaseHorseAttributes`
+/// (JUMP_STRENGTH 0.7d, MOVEMENT_SPEED 0.22499999403953552d, STEP_HEIGHT 1.0d,
+/// SAFE_FALL_DISTANCE 6.0d, FALL_DAMAGE_MULTIPLIER 0.5d), `Pig.createAttributes` (0.25d),
+/// `Strider.createAttributes` (0.17499999701976776d), `Camel.createAttributes` (0.09d, 0.42d,
+/// SAFE_FALL_DISTANCE 6.0d), `HappyGhast.createAttributes` (0.05d).
+#[derive(Clone, Copy, Debug)]
+pub struct MountBases {
+    /// `MOVEMENT_SPEED`.
+    pub speed: f64,
+    /// `JUMP_STRENGTH`.
+    pub jump: f64,
+    /// `SAFE_FALL_DISTANCE`.
+    pub safe_fall: f64,
+    /// `FALL_DAMAGE_MULTIPLIER`.
+    pub fall_mult: f64,
+    /// `getRiddenSpeed`: `speed * factor * boostFactor`; 1.0 where the attribute is used raw.
+    pub factor: f64,
+    /// The same factor under suffocation (Strider 0.35f); equal to `factor` everywhere else.
+    pub suffocating: f64,
+    /// `ItemBasedSteering` is present, so `boostFactor` multiplies: Pig and Strider only.
+    pub boosts: bool,
+    /// Camel's sprint bonus, added in `f32` when the rider sprints with the dash off cooldown.
+    pub sprint_bonus: f32,
+}
+
+/// The five mounts, one row per `MountKind` **in declaration order** (`kind as usize` is the
+/// index). `factor` and `suffocating` are `f32`-widened where the jar's own code is `float`
+/// (Strider), and the `f64` it is where the jar's code is `double` (Pig's 0.225).
+pub const BASES: [MountBases; 5] = [
+    MountBases { speed: 0.224_999_994_039_535_52, jump: 0.7, safe_fall: 6.0, fall_mult: 0.5, factor: 1.0, suffocating: 1.0, boosts: false, sprint_bonus: 0.0 },
+    MountBases { speed: 0.25, jump: 0.7, safe_fall: 3.0, fall_mult: 1.0, factor: 0.225, suffocating: 0.225, boosts: true, sprint_bonus: 0.0 },
+    MountBases { speed: 0.174_999_997_019_767_76, jump: 0.7, safe_fall: 3.0, fall_mult: 1.0, factor: 0.55f32 as f64, suffocating: 0.35f32 as f64, boosts: true, sprint_bonus: 0.0 },
+    MountBases { speed: 0.090_000_003_576_278_69, jump: 0.419_999_986_886_978_15, safe_fall: 6.0, fall_mult: 0.5, factor: 1.0, suffocating: 1.0, boosts: false, sprint_bonus: 0.1 },
+    MountBases { speed: 0.05, jump: 0.7, safe_fall: 3.0, fall_mult: 1.0, factor: 1.0, suffocating: 1.0, boosts: false, sprint_bonus: 0.0 },
+];
+
+/// One mounted entity: its kind, the attribute instances it rides with, and the ridden state.
 #[derive(Clone, Debug)]
 pub struct MountState {
     pub kind: MountKind,
@@ -82,58 +118,27 @@ pub struct MountState {
 }
 
 impl MountState {
-    pub fn horse() -> Self {
+    /// The row `kind` was built from.
+    pub fn bases(&self) -> MountBases { BASES[self.kind as usize] }
+
+    /// The one constructor: the attribute bases come from the row, everything else is state.
+    pub fn of(kind: MountKind) -> Self {
+        let b = BASES[kind as usize];
         MountState {
-            kind: MountKind::Horse,
-            speed_attribute: 0.224_999_994_039_535_52,
-            jump_strength_attribute: 0.7,
-            safe_fall_distance: 6.0,
-            fall_damage_multiplier: 0.5,
-            player_jump_pending_scale: 0.0,
-            is_standing: false,
-            allow_stand_sliding: false,
-            boosting: false,
-            boost_time: 0,
-            boost_time_total: 0,
-            dash_cooldown: 0,
-            gallop_sound_counter: 0,
-            velocity: Vec3::default(),
-            yaw: 0.0,
-            on_ground: true,
+            kind, speed_attribute: b.speed, jump_strength_attribute: b.jump,
+            safe_fall_distance: b.safe_fall, fall_damage_multiplier: b.fall_mult,
+            player_jump_pending_scale: 0.0, is_standing: false, allow_stand_sliding: false,
+            boosting: false, boost_time: 0, boost_time_total: 0, dash_cooldown: 0,
+            gallop_sound_counter: 0, velocity: Vec3::default(), yaw: 0.0, on_ground: true,
             is_jumping: false,
         }
     }
 
-    pub fn pig() -> Self {
-        let mut m = Self::horse();
-        m.kind = MountKind::Pig;
-        m.speed_attribute = 0.25;
-        m.safe_fall_distance = 3.0;
-        m.fall_damage_multiplier = 1.0;
-        m
-    }
-
-    pub fn strider() -> Self {
-        let mut m = Self::pig();
-        m.kind = MountKind::Strider;
-        m.speed_attribute = 0.174_999_997_019_767_76;
-        m
-    }
-
-    pub fn camel() -> Self {
-        let mut m = Self::horse();
-        m.kind = MountKind::Camel;
-        m.speed_attribute = 0.090_000_003_576_278_69;
-        m.jump_strength_attribute = 0.419_999_986_886_978_15;
-        m
-    }
-
-    pub fn happy_ghast() -> Self {
-        let mut m = Self::pig();
-        m.kind = MountKind::HappyGhast;
-        m.speed_attribute = 0.05;
-        m
-    }
+    pub fn horse() -> Self { MountState::of(MountKind::Horse) }
+    pub fn pig() -> Self { MountState::of(MountKind::Pig) }
+    pub fn strider() -> Self { MountState::of(MountKind::Strider) }
+    pub fn camel() -> Self { MountState::of(MountKind::Camel) }
+    pub fn happy_ghast() -> Self { MountState::of(MountKind::HappyGhast) }
 }
 
 /// `AbstractHorse.getRiddenInput(Player, Vec3)` — offset 0.
@@ -172,25 +177,17 @@ pub fn ridden_input_happy_ghast(xxa: f32, zza: f32, pitch: f32, jumping: bool, f
     Vec3::new(xxa as f64, y as f64, z as f64).scale(3.900_000_095_367_431_6 * flying_speed)
 }
 
-/// `getRiddenSpeed(Player)` per mount — the speed `travel` runs with.
-/// Horse: the raw `MOVEMENT_SPEED` attribute (AbstractHorse offset 0).
-/// Pig: `attr * 0.225d * boostFactor` (Pig offset 0).
-/// Strider: `attr * (suffocating ? 0.35f : 0.55f) * boostFactor`.
-/// Camel: `attr + (player sprinting && jumpCooldown == 0 ? 0.1f : 0.0f)`.
+/// `getRiddenSpeed(Player)` — the speed `travel` runs with. One shape for every mount:
+/// `MOVEMENT_SPEED * factor * boostFactor + sprintBonus`, the row supplying all four columns.
+/// Horse and HappyGhast use the attribute raw (AbstractHorse offset 0, HappyGhast offset 0),
+/// Pig multiplies by `0.225d` and its boost, Strider by `0.35f`/`0.55f` and its boost, Camel
+/// takes `+0.1f` while the rider sprints and `dashCooldown` is 0.
 pub fn ridden_speed(m: &MountState, player_sprinting: bool, suffocating: bool) -> f32 {
-    match m.kind {
-        MountKind::Horse => m.speed_attribute as f32,
-        MountKind::Pig => (m.speed_attribute * 0.225 * boost_factor(m.boosting, m.boost_time, m.boost_time_total) as f64) as f32,
-        MountKind::Strider => {
-            let f = if suffocating { 0.35f32 } else { 0.55f32 };
-            (m.speed_attribute * (f as f64) * boost_factor(m.boosting, m.boost_time, m.boost_time_total) as f64) as f32
-        }
-        MountKind::Camel => {
-            let bonus = if player_sprinting && m.dash_cooldown == 0 { 0.1f32 } else { 0.0f32 };
-            m.speed_attribute as f32 + bonus
-        }
-        MountKind::HappyGhast => m.speed_attribute as f32,
-    }
+    let b = m.bases();
+    let factor = if suffocating { b.suffocating } else { b.factor };
+    let boost = if b.boosts { boost_factor(m.boosting, m.boost_time, m.boost_time_total) as f64 } else { 1.0 };
+    let bonus = if player_sprinting && m.dash_cooldown == 0 { b.sprint_bonus } else { 0.0 };
+    (m.speed_attribute * factor * boost) as f32 + bonus
 }
 
 /// `AbstractHorse.executeRidersJump(float, Vec3)` — offset 0.
