@@ -23,11 +23,35 @@ pub const fn tick_priority_value(priority: TickPriority) -> i32 {
     priority as i32
 }
 
+/// One scheduling law: a delayed block tick is a delay in game ticks and the priority its queue
+/// entry drains at — `LevelTicks.schedule(now + ticks, priority)`, the entry a witness reads back
+/// as `(delay, priority)`. A block names its row, and no rule carries a delay of its own.
+pub type Delay = (i32, TickPriority);
+
+/// The rows, one per delayed block tick redstone schedules, `NORMAL` unless a device ranks it:
+/// `OBSERVER` (`updateShape`/`startSignal`, `tick @64`), `DISPENSER` (`neighborChanged @54-55`),
+/// `COMPARATOR` (`checkTickOnNeighbor @91-114`, `HIGH` when it prioritizes), `TORCH` (`tick`
+/// toggle) and `TORCH_RESTART` (a burnt-out torch). The repeater's delay is its own setting
+/// (`repeater_game_delay`), so its two entries are built at the call: its neighbor tick from
+/// `DIODE_PRIORITY`, its pulse-hold at `VERY_HIGH` (`@95-111`).
+pub const OBSERVER: Delay = (2, TickPriority::Normal);
+pub const DISPENSER: Delay = (4, TickPriority::Normal);
+pub const COMPARATOR: [Delay; 2] = [(2, TickPriority::Normal), (2, TickPriority::High)];
+pub const TORCH: Delay = (2, TickPriority::Normal);
+pub const TORCH_RESTART: Delay = (160, TickPriority::Normal);
+
 /// `RepeaterBlock.getDelay` (`@0-15`): `DELAY * 2` game ticks (setting `1..=4` → `2..=8`).
 #[inline]
 pub const fn repeater_game_delay(delay_setting: i32) -> i32 {
     delay_setting * 2
 }
+
+/// `DiodeBlock.checkTickOnNeighbor`'s priority (`@56..88`): `prioritize` beats `powered` beats the
+/// default — `[prioritize][powered]`, the order the three branches had.
+pub const DIODE_PRIORITY: [[TickPriority; 2]; 2] = [
+    [TickPriority::High, TickPriority::VeryHigh],
+    [TickPriority::ExtremelyHigh, TickPriority::ExtremelyHigh],
+];
 
 /// `DiodeBlock.shouldPrioritize` (`@0-55`): the cell our arrow points into
 /// (`pos.relative(FACING.getOpposite())`; blockstate `FACING` is the input side)
@@ -38,10 +62,10 @@ pub const fn feeds_into_diode(front_is_diode: bool, front_facing_not_my_output: 
     front_is_diode && front_facing_not_my_output
 }
 
-/// `DiodeBlock.checkTickOnNeighbor` (`@0-102`). Returns `(game_delay, priority)`
-/// or `None` when nothing is scheduled.
+/// `DiodeBlock.checkTickOnNeighbor` (`@0-102`). Returns the `(delay, priority)` it schedules, or
+/// `None` when nothing is scheduled.
 /// Guards: `locked` (`@7`), `powered == should_turn_on` (`@24..39`),
-/// `will_tick_this_tick` (`@53`), priority (`@56..88`).
+/// `will_tick_this_tick` (`@53`), priority (`@56..88`, `DIODE_PRIORITY`).
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub const fn diode_neighbor_schedule(
@@ -55,13 +79,7 @@ pub const fn diode_neighbor_schedule(
     if locked || powered == should_turn_on || will_tick_this_tick {
         return None;
     }
-    let priority = if prioritize {
-        TickPriority::ExtremelyHigh
-    } else if powered {
-        TickPriority::VeryHigh
-    } else {
-        TickPriority::High
-    };
+    let priority = DIODE_PRIORITY[prioritize as usize][powered as usize];
     Some((game_delay, priority))
 }
 
@@ -115,7 +133,7 @@ pub const fn observer_arms(
     client_side: bool,
 ) -> Option<(i32, TickPriority)> {
     if change_on_observed_side && !powered && !has_scheduled_tick && !client_side {
-        Some((2, TickPriority::Normal))
+        Some(OBSERVER)
     } else {
         None
     }
@@ -135,7 +153,7 @@ pub const fn observer_tick(powered: bool) -> ObserverTick {
     if powered {
         ObserverTick::PowerOff
     } else {
-        ObserverTick::PowerOn { off_after: 2 }
+        ObserverTick::PowerOn { off_after: OBSERVER.0 }
     }
 }
 
@@ -157,7 +175,7 @@ pub const fn dispenser_neighbor_changed(
 ) -> DispenserEdge {
     let powered = signal_at_dispenser || signal_at_cell_above;
     match (powered, triggered) {
-        (true, false) => DispenserEdge::Arm { dispense_after: 4 },
+        (true, false) => DispenserEdge::Arm { dispense_after: DISPENSER.0 },
         (false, true) => DispenserEdge::Disarm,
         _ => DispenserEdge::NoChange,
     }
@@ -165,13 +183,13 @@ pub const fn dispenser_neighbor_changed(
 
 /// `RedstoneTorchBlock` / `RedstoneWallTorchBlock` (`2`-tick delay, `8`-in-`60` burnout, `160`-tick restart).
 pub mod torch {
-    use super::TickPriority;
+    use super::{binary_signal, TickPriority, TORCH, TORCH_RESTART};
     use crate::neighbor::Direction;
 
-    pub const TOGGLE_DELAY: i32 = 2;
+    pub const TOGGLE_DELAY: i32 = TORCH.0;
     pub const RECENT_TOGGLE_TIMER: i64 = 60;
     pub const MAX_RECENT_TOGGLES: i32 = 8;
-    pub const RESTART_DELAY: i32 = 160;
+    pub const RESTART_DELAY: i32 = TORCH_RESTART.0;
 
     /// Per-torch `RedstoneTorchBlock$Toggle` timestamps; entries are added on turn-offs only.
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -222,11 +240,7 @@ pub mod torch {
         if lit {
             if has_neighbor_signal {
                 let burnt_out = toggles.toggled_too_frequently(game_time, true);
-                let restart_after = if burnt_out {
-                    Some((RESTART_DELAY, TickPriority::Normal))
-                } else {
-                    None
-                };
+                let restart_after = burnt_out.then_some(TORCH_RESTART);
                 return TorchTick {
                     lit: false,
                     burnt_out,
@@ -250,20 +264,17 @@ pub mod torch {
     /// `RedstoneTorchBlock.ownSignal @0-22`: `15` if `lit`, `0` otherwise.
     #[inline]
     pub const fn own_signal(lit: bool) -> i32 {
-        if lit { 15 } else { 0 }
+        binary_signal(lit) as i32
     }
 
-    /// `RedstoneTorchBlock.getSignal @0-19`: `0` when queried with `Direction::Up`, else `own_signal`.
+    /// One rule: a torch answers on every face but its own — `Direction::Up` for a standing torch
+    /// (`RedstoneTorchBlock.getSignal @0-19`), `FACING` for a wall one
+    /// (`RedstoneWallTorchBlock.getSignal @0-23`).
     #[inline]
     pub const fn standing_get_signal(lit: bool, query_dir: Direction) -> i32 {
-        if matches!(query_dir, Direction::Up) {
-            0
-        } else {
-            own_signal(lit)
-        }
+        wall_get_signal(lit, Direction::Up, query_dir)
     }
 
-    /// `RedstoneWallTorchBlock.getSignal @0-23`: `0` when queried with `FACING`, else `own_signal`.
     #[inline]
     pub const fn wall_get_signal(
         lit: bool,
@@ -301,7 +312,7 @@ pub mod comparator {
     use super::TickPriority;
     use crate::math;
 
-    pub const DELAY: i32 = 2;
+    pub const DELAY: i32 = super::COMPARATOR[0].0;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Mode {
@@ -309,15 +320,10 @@ pub mod comparator {
         Subtract,
     }
 
-    /// `ComparatorBlock.checkTickOnNeighbor @91-114`:
-    /// `shouldPrioritize ? TickPriority.HIGH : TickPriority.NORMAL`.
+    /// `ComparatorBlock.checkTickOnNeighbor @91-114`: the row `shouldPrioritize` picks.
     #[inline]
     pub const fn priority(should_prioritize: bool) -> TickPriority {
-        if should_prioritize {
-            TickPriority::High
-        } else {
-            TickPriority::Normal
-        }
+        super::COMPARATOR[should_prioritize as usize].1
     }
 
     /// `ComparatorBlock.calculateOutputSignal @0-55`.
@@ -409,7 +415,7 @@ pub mod copper_bulb {
     /// `CopperBulbBlock.getAnalogOutputSignal @0-26`: `15` when `lit`, `0` when dark.
     #[inline]
     pub const fn analog_output(lit: bool) -> i32 {
-        if lit { 15 } else { 0 }
+        super::binary_signal(lit) as i32
     }
 }
 
