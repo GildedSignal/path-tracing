@@ -5584,3 +5584,409 @@ fn jar_boat_trig_seat_and_tick() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// place: the slab, stair, trapdoor, door, ladder and scaffolding witnesses as rows
+// ---------------------------------------------------------------------------
+
+fn place_dir(token: &str) -> law::interact::Direction {
+    use law::interact::Direction;
+    match token {
+        "N" => Direction::North, "S" => Direction::South, "E" => Direction::East,
+        "W" => Direction::West, "UP" => Direction::Up, "DOWN" => Direction::Down,
+        other => panic!("direction {other}"),
+    }
+}
+
+fn place_dir_token(dir: law::interact::Direction) -> &'static str {
+    use law::interact::Direction;
+    match dir {
+        Direction::North => "N", Direction::South => "S", Direction::East => "E",
+        Direction::West => "W", Direction::Up => "UP", Direction::Down => "DOWN",
+    }
+}
+
+/// The in-file `ctx_at`: a click on the face of `pos` at `click_y`, looking along `yaw`.
+fn place_ctx(pos: [i32; 3], face: &str, click_y: f64, replace: bool, yaw: Option<f64>, held: u16) -> law::place::PlaceContext {
+    law::place::PlaceContext {
+        clicked_pos: pos,
+        clicked_face: place_dir(face),
+        click_location: Vec3::new(pos[0] as f64 + 0.5, click_y, pos[2] as f64 + 0.5),
+        replace_clicked: replace,
+        is_inside: false,
+        is_sneaking: false,
+        player_look_direction: yaw.map(law::interact::Direction::from_y_rot),
+        player_pitch_yaw: (0.0, yaw.unwrap_or(0.0) as f32),
+        held_block_id: law::interact::BlockId(held),
+        is_client_side: false,
+    }
+}
+
+fn place_bits(s: &str) -> f64 { f64::from_bits(u64::from_str_radix(s, 16).unwrap()) }
+fn place_flag(s: &str) -> bool { s == "1" }
+
+fn place_slab_type(token: &str) -> law::place::SlabType {
+    use law::place::SlabType;
+    match token { "BOTTOM" => SlabType::Bottom, "TOP" => SlabType::Top, "DOUBLE" => SlabType::Double, other => panic!("slab {other}") }
+}
+
+fn place_stair_shape(token: &str) -> law::place::StairShape {
+    use law::place::StairShape;
+    match token {
+        "STRAIGHT" => StairShape::Straight, "INNER_LEFT" => StairShape::InnerLeft,
+        "INNER_RIGHT" => StairShape::InnerRight, "OUTER_LEFT" => StairShape::OuterLeft,
+        "OUTER_RIGHT" => StairShape::OuterRight, other => panic!("stair shape {other}"),
+    }
+}
+
+fn place_half(token: &str) -> law::place::Half {
+    match token { "TOP" => law::place::Half::Top, "BOTTOM" => law::place::Half::Bottom, other => panic!("half {other}") }
+}
+
+fn place_hinge(token: &str) -> law::place::DoorHinge {
+    match token { "LEFT" => law::place::DoorHinge::Left, "RIGHT" => law::place::DoorHinge::Right, other => panic!("hinge {other}") }
+}
+
+fn place_door_half(token: &str) -> law::interact::DoorHalf {
+    match token { "LOWER" => law::interact::DoorHalf::Lower, "UPPER" => law::interact::DoorHalf::Upper, other => panic!("door half {other}") }
+}
+
+#[test]
+fn jar_place_slab() {
+    use law::place::{slab_can_be_replaced, slab_get_state_for_placement, SlabState};
+    let pos = |f: &[&str]| -> [i32; 3] { [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()] };
+    // name px py pz face click_y replace held existing water | slab_type block_id waterlogged
+    for (line, row) in include_str!("data/place_slab_state.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 13, "slab state row {line}");
+        let ctx = place_ctx(pos(&f), f[4], place_bits(f[5]), place_flag(f[6]), None, f[7].parse().unwrap());
+        let state = slab_get_state_for_placement(&ctx, law::interact::BlockId(f[8].parse().unwrap()), place_flag(f[9]));
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(state.slab_type, place_slab_type(f[10]), "{at} slab_type");
+        if f[11] != "-" {
+            assert_eq!(state.block_id, law::interact::BlockId(f[11].parse().unwrap()), "{at} block_id");
+        }
+        if f[12] != "-" {
+            assert_eq!(state.waterlogged, place_flag(f[12]), "{at} waterlogged");
+        }
+    }
+    // name slab px py pz face click_y replace held expected
+    for (line, row) in include_str!("data/place_slab_replace.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 10, "slab replace row {line}");
+        let slab = SlabState {
+            block_id: law::interact::BlockId(1),
+            slab_type: place_slab_type(&f[1].to_uppercase()),
+            waterlogged: false,
+        };
+        let cell = [f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap()];
+        let ctx = place_ctx(cell, f[5], place_bits(f[6]), place_flag(f[7]), None, f[8].parse().unwrap());
+        assert_eq!(slab_can_be_replaced(slab, &ctx), place_flag(f[9]), "{} ({line})", f[0]);
+    }
+}
+
+#[test]
+fn jar_place_stairs() {
+    use law::place::{stair_get_state_for_placement, StairState};
+    use std::collections::HashMap;
+    // name face click_y yaw neighbours expected_shape — a neighbour is `dir:facing[:top]`, all of
+    // them Straight; the cell is [0,65,0] and the held block is stone stairs.
+    for (line, row) in include_str!("data/place_stairs.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 6, "stair row {line}");
+        let pos = [0, 65, 0];
+        let mut cells: HashMap<law::BlockPos, StairState> = HashMap::new();
+        if f[4] != "-" {
+            for neighbour in f[4].split(',') {
+                let n: Vec<&str> = neighbour.split(':').collect();
+                cells.insert(place_dir(n[0]).relative(pos), StairState {
+                    facing: place_dir(n[1]),
+                    half: if n.len() > 2 { law::place::Half::Top } else { law::place::Half::Bottom },
+                    shape: law::place::StairShape::Straight,
+                    waterlogged: false,
+                });
+            }
+        }
+        let yaw = if f[3] == "-" { None } else { Some(f[3].parse::<f64>().unwrap()) };
+        let ctx = place_ctx(pos, f[1], place_bits(f[2]), false, yaw, 4);
+        let state = stair_get_state_for_placement(&ctx, false, |p| cells.get(&p).copied());
+        assert_eq!(state.shape, place_stair_shape(f[5]), "{} ({line})", f[0]);
+    }
+}
+
+#[test]
+fn jar_place_trapdoor() {
+    use law::place::trapdoor_get_state_for_placement;
+    // name px py pz face click_y replace water signal yaw | facing half open powered waterlogged
+    let pos = |f: &[&str]| -> [i32; 3] { [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()] };
+    for (line, row) in include_str!("data/place_trapdoor.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 15, "trapdoor row {line}");
+        let yaw = if f[9] == "-" { None } else { Some(f[9].parse::<f64>().unwrap()) };
+        let ctx = place_ctx(pos(&f), f[4], place_bits(f[5]), place_flag(f[6]), yaw, 3);
+        let state = trapdoor_get_state_for_placement(&ctx, place_flag(f[7]), place_flag(f[8]));
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(place_dir_token(state.facing), f[10], "{at} facing");
+        if f[11] != "-" {
+            assert_eq!(state.half, place_half(f[11]), "{at} half");
+            assert_eq!(state.open, place_flag(f[12]), "{at} open");
+            assert_eq!(state.powered, place_flag(f[13]), "{at} powered");
+            assert_eq!(state.waterlogged, place_flag(f[14]), "{at} waterlogged");
+        }
+    }
+}
+
+/// The in-file `door_ctx`: a click on the UP face at `pos + (dx, dz)`, looking along `yaw`.
+fn place_door_ctx(pos: [i32; 3], dx: f64, dz: f64, yaw: f64) -> law::place::PlaceContext {
+    law::place::PlaceContext {
+        clicked_pos: pos,
+        clicked_face: law::interact::Direction::Up,
+        click_location: Vec3::new(pos[0] as f64 + dx, pos[1] as f64, pos[2] as f64 + dz),
+        replace_clicked: false,
+        is_inside: false,
+        is_sneaking: false,
+        player_look_direction: Some(law::interact::Direction::from_y_rot(yaw)),
+        player_pitch_yaw: (0.0, yaw as f32),
+        held_block_id: law::interact::BlockId(10),
+        is_client_side: false,
+    }
+}
+
+fn place_cell(token: &str) -> law::place::DoorCellInfo {
+    match token {
+        "full" => law::place::DoorCellInfo { is_full_collision: true, lower_door: false },
+        "lower" => law::place::DoorCellInfo { is_full_collision: false, lower_door: true },
+        "upperdoor" => law::place::DoorCellInfo { is_full_collision: false, lower_door: false },
+        other => panic!("door cell {other}"),
+    }
+}
+
+#[test]
+fn jar_place_door() {
+    use law::place::{door_get_hinge, door_get_state_for_placement, door_set_placed_by, DoorCellInfo};
+    use std::collections::HashMap;
+    // name px py pz dx dz yaw max_y above signal expected — `signal` is the one cell that answers
+    // `true` to hasNeighborSignal, or `-`.
+    for (line, row) in include_str!("data/place_door_state.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 11, "door state row {line}");
+        let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+        let ctx = place_door_ctx(pos, f[4].parse().unwrap(), f[5].parse().unwrap(), f[6].parse().unwrap());
+        let signal: Option<[i32; 3]> = if f[9] == "-" { None } else {
+            let p: Vec<i32> = f[9].split(',').map(|v| v.parse().unwrap()).collect();
+            Some([p[0], p[1], p[2]])
+        };
+        let placed = door_get_state_for_placement(
+            &ctx, f[7].parse().unwrap(), place_flag(f[8]),
+            |p| signal == Some(p), |_| DoorCellInfo::default(),
+        );
+        assert_eq!(placed.is_some(), f[10] == "SOME", "{} ({line})", f[0]);
+    }
+    // name px py pz dx dz yaw max_y above signal | open powered half upper_pos flags upper_half open_powered
+    for (line, row) in include_str!("data/place_door_signal_set.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 17, "door signal row {line}");
+        let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+        let ctx = place_door_ctx(pos, f[4].parse().unwrap(), f[5].parse().unwrap(), f[6].parse().unwrap());
+        let signal: Vec<i32> = f[9].split(',').map(|v| v.parse().unwrap()).collect();
+        let lower = door_get_state_for_placement(
+            &ctx, f[7].parse().unwrap(), place_flag(f[8]),
+            |p| p == [signal[0], signal[1], signal[2]], |_| DoorCellInfo::default(),
+        ).unwrap();
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(lower.open, place_flag(f[10]), "{at} lower open");
+        assert_eq!(lower.powered, place_flag(f[11]), "{at} lower powered");
+        assert_eq!(lower.half, place_door_half(f[12]), "{at} lower half");
+        let (upper_pos, upper, flags) = door_set_placed_by(lower, pos);
+        let want_pos: Vec<i32> = f[13].split(',').map(|v| v.parse().unwrap()).collect();
+        assert_eq!(upper_pos, [want_pos[0], want_pos[1], want_pos[2]], "{at} upper pos");
+        assert_eq!(flags, f[14].parse::<u8>().unwrap(), "{at} flags");
+        assert_eq!(upper.half, place_door_half(f[15]), "{at} upper half");
+        assert_eq!(upper.open && upper.powered, place_flag(f[16]), "{at} upper open && powered");
+    }
+    // name px py pz dx dz yaw dir cells expected — `cells` is `pos:kind` for the one cell the case
+    // places, or `-` for the default (not full, not a lower door).
+    for (line, row) in include_str!("data/place_door_hinge.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 10, "door hinge row {line}");
+        let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+        let ctx = place_door_ctx(pos, f[4].parse().unwrap(), f[5].parse().unwrap(), f[6].parse().unwrap());
+        let mut cells: HashMap<law::BlockPos, DoorCellInfo> = HashMap::new();
+        if f[8] != "-" {
+            let (cell_pos, kind) = f[8].split_once(':').unwrap();
+            let p: Vec<i32> = cell_pos.split(',').map(|v| v.parse().unwrap()).collect();
+            cells.insert([p[0], p[1], p[2]], place_cell(kind));
+        }
+        let hinge = door_get_hinge(&ctx, place_dir(f[7]), |p| cells.get(&p).copied().unwrap_or_default());
+        assert_eq!(hinge, place_hinge(f[9]), "{} ({line})", f[0]);
+    }
+}
+
+fn place_ladder_sturdy(token: &str, p: law::BlockPos, face: law::interact::Direction) -> bool {
+    match token {
+        "north-wall" => p == [2, 64, 1] && face == law::interact::Direction::South,
+        "none" => false,
+        other => panic!("ladder sturdy {other}"),
+    }
+}
+
+#[test]
+fn jar_place_ladder() {
+    use law::place::{ladder_get_state_for_placement, LadderPlaceState};
+    // name face replace behind water sturdy | none facing waterlogged — the cell is [2,64,2]
+    // clicked at its centre with the player looking north.
+    for (line, row) in include_str!("data/place_ladder.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 9, "ladder row {line}");
+        let ctx = place_ctx([2, 64, 2], f[1], 64.5, place_flag(f[2]), Some(180.0), 11);
+        let behind = if f[3] == "-" { None } else { Some(place_dir(f[3])) };
+        let state = ladder_get_state_for_placement(&ctx, behind, place_flag(f[4]), |p, d| place_ladder_sturdy(f[5], p, d));
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(state.is_none(), f[6] == "1", "{at} none");
+        if let Some(state) = state {
+            assert_eq!(state, LadderPlaceState { facing: place_dir(f[7]), waterlogged: place_flag(f[8]) }, "{at} state");
+        }
+    }
+}
+
+/// The scaffolding grids the in-file cases built, by name.
+fn place_scaffold_grid(spec: &str) -> std::collections::HashMap<law::BlockPos, law::basis::cell::StateId> {
+    use law::basis::cell::BlockId;
+    let mut grid = std::collections::HashMap::new();
+    let scaf0 = BlockId::of("scaffolding").default_state().with("distance", "0");
+    let stone = || BlockId::of("stone").default_state();
+    match spec {
+        "stone-below" => { grid.insert([2, 69, 2], stone()); }
+        "empty" => {}
+        "r6" => { for x in 2..=8 { grid.insert([x, 70, 2], scaf0); } }
+        "r6+stone9" => { for x in 2..=8 { grid.insert([x, 70, 2], scaf0); } grid.insert([9, 70, 2], stone()); }
+        "r6+scaf9" => { for x in 2..=8 { grid.insert([x, 70, 2], scaf0); } grid.insert([9, 70, 2], scaf0); }
+        "column" => { for y in 70..=79 { grid.insert([2, y, 2], scaf0); } }
+        other => panic!("scaffold grid {other}"),
+    }
+    grid
+}
+
+#[test]
+fn jar_place_scaffolding() {
+    use law::basis::cell::BlockId;
+    use law::place::{scaffolding_collision_shape, scaffolding_state, scaffolding_supported,
+        scaffolding_update_placement_context, ScaffoldingCollision, ScaffoldingState};
+    // name grid state_waterlogged | distance bottom waterlogged supported
+    for (line, row) in include_str!("data/place_scaffold_state.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 7, "scaffold state row {line}");
+        let grid = place_scaffold_grid(f[1]);
+        let scaffold = BlockId::of("scaffolding").default_state();
+        let state = scaffolding_state(&grid, [2, 70, 2], scaffold.with_bool("waterlogged", place_flag(f[2])));
+        let want = scaffold.with("distance", f[3]).with_bool("bottom", place_flag(f[4])).with_bool("waterlogged", place_flag(f[5]));
+        assert_eq!(state, want, "{} ({line})", f[0]);
+        assert_eq!(scaffolding_supported(state), place_flag(f[6]), "{} supported ({line})", f[0]);
+    }
+    // name grid face sneaking inside yaw solid | none pos dir
+    for (line, row) in include_str!("data/place_scaffold_context.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 10, "scaffold context row {line}");
+        let grid = place_scaffold_grid(f[1]);
+        let yaw: f64 = f[5].parse().unwrap();
+        let ctx = law::place::PlaceContext {
+            clicked_pos: [2, 70, 2],
+            clicked_face: place_dir(f[2]),
+            click_location: Vec3::new(2.5, 70.5, 2.5),
+            replace_clicked: false,
+            is_inside: place_flag(f[4]),
+            is_sneaking: place_flag(f[3]),
+            player_look_direction: Some(law::interact::Direction::from_y_rot(yaw)),
+            player_pitch_yaw: (0.0, yaw as f32),
+            held_block_id: BlockId::of("scaffolding").default_state().block(),
+            is_client_side: false,
+        };
+        let placed = scaffolding_update_placement_context(&ctx, |_| f[6] == "solid", &grid);
+        let at = format!("{} ({line})", f[0]);
+        if f[7] == "1" {
+            assert!(placed.is_none(), "{at} none");
+        } else {
+            let want: Vec<i32> = f[8].split(',').map(|v| v.parse().unwrap()).collect();
+            assert_eq!(placed, Some(([want[0], want[1], want[2]], place_dir(f[9]))), "{at} placement");
+        }
+    }
+    // name distance bottom waterlogged feet_y block_y descending is_placement expected
+    for (line, row) in include_str!("data/place_scaffold_shape.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 9, "scaffold shape row {line}");
+        let state = ScaffoldingState { distance: f[1].parse().unwrap(), bottom: place_flag(f[2]), waterlogged: place_flag(f[3]) };
+        let shape = scaffolding_collision_shape(state, f[4].parse().unwrap(), f[5].parse().unwrap(), place_flag(f[6]), place_flag(f[7]));
+        let want = match f[8] { "STABLE" => ScaffoldingCollision::Stable, "EMPTY" => ScaffoldingCollision::Empty, "BELOW_LIP" => ScaffoldingCollision::BelowLip, other => panic!("collision {other}") };
+        assert_eq!(shape, want, "{} ({line})", f[0]);
+    }
+}
+
+#[test]
+fn jar_place_one_click_one_half_four_rules() {
+    use law::basis::cell::BlockId;
+    use law::place::*;
+    use std::collections::HashMap;
+    // name kind replace held expected — one click on the north face of [0,64,0] at its centre: the
+    // half one recurrence carries, and the four families that read something else.
+    let click = |replace: bool, held: u16| law::place::PlaceContext {
+        clicked_pos: [0, 64, 0],
+        clicked_face: law::interact::Direction::North,
+        click_location: Vec3::new(0.5, 64.5, 0.5),
+        replace_clicked: replace,
+        is_inside: false,
+        is_sneaking: false,
+        player_look_direction: Some(law::interact::Direction::North),
+        player_pitch_yaw: (0.0, 180.0),
+        held_block_id: law::interact::BlockId(held),
+        is_client_side: false,
+    };
+    for (line, row) in include_str!("data/place_one_click.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 5, "one click row {line}");
+        let ctx = click(place_flag(f[2]), f[3].parse().unwrap());
+        let at = format!("{} ({line})", f[0]);
+        match f[1] {
+            "SLAB" => assert_eq!(
+                slab_get_state_for_placement(&ctx, law::basis::cell::StateId::AIR.block(), false).slab_type,
+                match f[4] { "BOTTOM" => SlabType::Bottom, "TOP" => SlabType::Top, other => panic!("slab {other}") },
+                "{at} slab"
+            ),
+            "STAIR" => assert_eq!(stair_get_state_for_placement(&ctx, false, |_| None).half, place_half(f[4]), "{at} stair"),
+            "TRAPDOOR" => {
+                let state = trapdoor_get_state_for_placement(&ctx, false, false);
+                let want: Vec<&str> = f[4].split(':').collect();
+                if want[0] != "-" { assert_eq!(place_dir_token(state.facing), want[0], "{at} trapdoor facing"); }
+                assert_eq!(state.half, place_half(want[1]), "{at} trapdoor half");
+            }
+            "DOOR" => {
+                let lower = door_get_state_for_placement(&ctx, 319, true, |_| false, |_| DoorCellInfo::default()).unwrap();
+                let want: Vec<&str> = f[4].split(':').collect();
+                assert_eq!(lower.half, place_door_half(want[0]), "{at} door half");
+                let (upper_pos, upper, flags) = door_set_placed_by(lower, [0, 64, 0]);
+                let p: Vec<i32> = want[1].split(',').map(|v| v.parse().unwrap()).collect();
+                assert_eq!((upper_pos, upper.half, flags),
+                    ([p[0], p[1], p[2]], place_door_half(want[2]), want[3].parse::<u8>().unwrap()), "{at} door upper");
+            }
+            "LADDER" => {
+                let north_wall = |p: law::BlockPos, face: law::interact::Direction| p == [0, 64, -1] && face == law::interact::Direction::South;
+                if f[4] == "NONE" {
+                    assert_eq!(ladder_get_state_for_placement(&ctx, None, false, |_, _| false), None, "{at} ladder none");
+                } else {
+                    let want: Vec<&str> = f[4].split(':').collect();
+                    assert_eq!(
+                        ladder_get_state_for_placement(&ctx, None, false, north_wall),
+                        Some(LadderPlaceState { facing: place_dir(want[1]), waterlogged: place_flag(want[2]) }),
+                        "{at} ladder wall"
+                    );
+                }
+            }
+            "SCAFFOLD_AIR" | "SCAFFOLD_STONE" => {
+                let mut grid = HashMap::<law::BlockPos, law::basis::cell::StateId>::new();
+                if f[1] == "SCAFFOLD_STONE" { grid.insert([0, 63, 0], BlockId::of("stone").default_state()); }
+                let supported = scaffolding_supported(scaffolding_state(&grid, [0, 64, 0], BlockId::of("scaffolding").default_state()));
+                assert_eq!(supported, f[4] == "SUPPORTED", "{at} scaffolding over {f1}", f1 = if f[1] == "SCAFFOLD_STONE" { "stone" } else { "air" });
+            }
+            other => panic!("one click kind {other}"),
+        }
+    }
+}
