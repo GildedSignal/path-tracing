@@ -14,6 +14,7 @@
 use crate::interact::{AttachFace, BlockHitResult, BlockId, ClipFluidMode, Direction, Power, direct};
 use crate::basis::cell::{CellState, StateId, WaterContainer, WorldMut, DIRECTION};
 use crate::neighbor::update_flags;
+use crate::sensor_row::{notify_attached, FieldMap, Keep, Sensor, Trigger};
 use crate::{Aabb, BlockPos, Vec3};
 
 /// `pos.relative(dir, n)`.
@@ -390,47 +391,6 @@ pub struct TriggerEntity {
 }
 
 
-fn notify_attached(pos: BlockPos, support: Direction, source_id: BlockId, events: &mut Vec<CellEvent>) {
-    events.extend([pos, support.relative(pos)].map(|pos| CellEvent::UpdateNeighborsAt { pos, source_id }));
-}
-
-struct SensorPulse {
-    pos: BlockPos,
-    support: Direction,
-    state: StateId,
-    signal: u8,
-    delay: u32,
-    flags: i32,
-}
-
-impl SensorPulse {
-    fn emit(self, previous: u8, hand_press: bool, events: &mut Vec<CellEvent>) {
-        let Self { pos, support, state, signal, delay, flags } = self;
-        let block_id = state.block();
-        if signal != previous || hand_press {
-            let next = if state.get("power").is_some() {
-                state.with("power", &signal.to_string())
-            } else {
-                state.with_bool("powered", signal != 0)
-            };
-            events.push(CellEvent::SetBlock { pos, flags, state: next });
-            notify_attached(pos, support, block_id, events);
-        }
-        let activated = signal > 0;
-        let feedback = CellEvent::SensorFeedback { pos, activated };
-        let edge = activated != (previous > 0);
-        if edge && !hand_press {
-            events.push(feedback);
-        }
-        if activated {
-            events.push(CellEvent::ScheduleTick { pos, block_id, delay });
-        }
-        if hand_press {
-            events.push(feedback);
-        }
-    }
-}
-
 impl PressurePlateState {
     #[inline]
     pub const fn pressed_time(self) -> u32 {
@@ -452,39 +412,24 @@ impl PressurePlateState {
     /// `BasePressurePlateBlock.getDirectSignal` (`@0-15`): `signal` only for `Direction::Up`.
     pub const fn direct_signal(self, dir: Direction) -> u8 { direct(self.power(), dir) }
 
-    /// `BasePressurePlateBlock.getEntityCount` (`@0-24`) + `PressurePlateBlock`/`WeightedPressurePlateBlock.getSignalStrength`.
-    pub fn compute_signal_strength(self, pos: BlockPos, entities: &[TriggerEntity]) -> u8 {
-        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
-        let mobs_only = matches!(self.kind, PressurePlateKind::Binary { mobs_only: true });
-        let count = entities
-            .iter()
-            .filter(|e| {
-                !e.is_spectator
-                    && !e.is_ignoring_block_triggers
-                    && (!mobs_only || e.is_living)
-                    && e.bbox.intersects(touch)
-            })
-            .count() as i32;
-        weighted_or_binary_signal(self.kind, count)
+    /// The plate's row: `TOUCH_AABB` at the cell, the kind's source set and bound, a 20- or
+    /// 10-tick hold, and `UPDATE_CLIENTS` — [`sensor_row::pressure_plate`].
+    fn sensor(self, pos: BlockPos) -> (Sensor, Trigger) {
+        let (keep, map) = self.kind.row();
+        let sensor = crate::sensor_row::pressure_plate(self.pressed_time(), map);
+        let trigger = Trigger { box_: PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos)), keep };
+        (sensor, trigger)
     }
 }
 
-/// Exact `PressurePlateBlock` (`> 0 ? 15 : 0`) and `WeightedPressurePlateBlock`
-/// (`Mth.ceil((float) min(count, maxWeight) / (float) maxWeight * 15.0F)`) signal formula.
-#[inline]
-pub fn weighted_or_binary_signal(kind: PressurePlateKind, count: i32) -> u8 {
-    match kind {
-        PressurePlateKind::Binary { .. } => {
-            if count > 0 { 15 } else { 0 }
-        }
-        PressurePlateKind::Weighted { max_weight } => {
-            let i = count.min(max_weight);
-            if i > 0 {
-                let f = (max_weight.min(i) as f32) / (max_weight as f32);
-                (f * 15.0f32).ceil() as u8
-            } else {
-                0
-            }
+impl PressurePlateKind {
+    /// `BasePressurePlateBlock.getEntityCount`'s filter and the plate's signal formula, as the row
+    /// a [`Sensor`] reads: wooden and weighted plates count everything, stone counts the living.
+    const fn row(self) -> (Keep, FieldMap) {
+        match self {
+            Self::Binary { mobs_only: true } => (Keep::LivingPresses, FieldMap::Binary),
+            Self::Binary { mobs_only: false } => (Keep::Presses, FieldMap::Binary),
+            Self::Weighted { max_weight } => (Keep::Presses, FieldMap::Weighted { max: max_weight }),
         }
     }
 }
@@ -494,18 +439,20 @@ fn pressure_plate_check_pressed(
     state: StateId, plate: PressurePlateState, pos: BlockPos, entities: &[TriggerEntity],
     events: &mut Vec<CellEvent>,
 ) {
-    let pulse = SensorPulse {
-        pos,
-        support: Direction::Down,
-        state,
-        signal: plate.compute_signal_strength(pos, entities),
-        delay: plate.pressed_time(),
-        flags: UPDATE_CLIENTS,
-    };
-    pulse.emit(plate.signal, false, events);
+    let (sensor, trigger) = plate.sensor(pos);
+    sensor.emit(pos, state, plate.signal, sensor.map.of(trigger.count(entities)), false, events);
 }
 
-
+/// `affectNeighborsAfterRemoval` for the cells that report a field: a sensor that was reporting a
+/// non-zero field announces its support cell once, unless a piston carried it away.
+fn sensor_after_removal(
+    pos: BlockPos, signal: u8, support: Direction, block_id: BlockId, moved_by_piston: bool,
+    events: &mut Vec<CellEvent>,
+) {
+    if !moved_by_piston && signal > 0 {
+        notify_attached(pos, support, block_id, events);
+    }
+}
 
 /// `BasePressurePlateBlock.affectNeighborsAfterRemoval` (`@0-19`).
 pub fn pressure_plate_after_removal(
@@ -514,9 +461,7 @@ pub fn pressure_plate_after_removal(
     moved_by_piston: bool,
     events: &mut Vec<CellEvent>,
 ) {
-    if !moved_by_piston && plate.own_signal() > 0 {
-        notify_attached(pos, Direction::Down, plate.block_id, events);
-    }
+    sensor_after_removal(pos, plate.own_signal(), Direction::Down, plate.block_id, moved_by_piston, events);
 }
 
 // ============================================================================
@@ -588,6 +533,19 @@ impl ButtonState {
         Aabb::ordered(x0, 0.0, z0, x1, 1.0, z1)
             .on_unit_face(self.connected_direction().opposite(), depth)
     }
+
+    /// The button's row: arrows only, a 20- or 30-tick hold, `UPDATE_ALL`, and the support cell the
+    /// connected face names — [`crate::sensor_row::button`].
+    fn sensor(self) -> Sensor {
+        crate::sensor_row::button(self.ticks_to_stay_pressed, self.connected_direction().opposite())
+    }
+
+    /// `ButtonBlock.entityInside`: an arrow in the button's own shape presses it. Arrows are not
+    /// bodies, so this read is the button's own and not a [`Trigger`].
+    fn pressed_by_arrow(self, pos: BlockPos, arrows: &[Aabb]) -> bool {
+        let bounds = self.shape().moved(Vec3::block_corner(pos));
+        self.arrow_activatable && arrows.iter().any(|arrow| arrow.intersects(bounds))
+    }
 }
 
 const fn wall_sensor_shape(facing: Direction, bottom: f64, top: f64, depth: f64) -> Aabb {
@@ -600,15 +558,8 @@ fn update_button(
     state: StateId, button: ButtonState, pos: BlockPos, pressed: bool, hand_press: bool,
     events: &mut Vec<CellEvent>,
 ) {
-    let pulse = SensorPulse {
-        pos,
-        support: button.connected_direction().opposite(),
-        state,
-        signal: crate::redstone::binary_signal(pressed),
-        delay: button.ticks_to_stay_pressed,
-        flags: UPDATE_ALL,
-    };
-    pulse.emit(button.own_signal(), hand_press, events);
+    let sensor = button.sensor();
+    sensor.emit(pos, state, button.own_signal(), sensor.map.of(pressed as i32), hand_press, events);
 }
 
 pub enum SensorInput<'a> {
@@ -642,8 +593,7 @@ pub(crate) fn sensor_events(
     match sensor {
         CellState::PressurePlate(plate) => pressure_plate_check_pressed(state, plate, pos, bodies, events),
         CellState::Button(button) => {
-            let bounds = button.shape().moved(Vec3::block_corner(pos));
-            let pressed = button.arrow_activatable && arrows.iter().any(|arrow| arrow.intersects(bounds));
+            let pressed = button.pressed_by_arrow(pos, arrows);
             update_button(state, button, pos, pressed, false, events);
         }
         _ => unreachable!(),
@@ -658,9 +608,7 @@ pub fn button_after_removal(
     moved_by_piston: bool,
     events: &mut Vec<CellEvent>,
 ) {
-    if !moved_by_piston && btn.own_signal() > 0 {
-        notify_attached(pos, btn.connected_direction().opposite(), btn.block_id, events);
-    }
+    sensor_after_removal(pos, btn.own_signal(), btn.connected_direction().opposite(), btn.block_id, moved_by_piston, events);
 }
 
 // ============================================================================
@@ -701,6 +649,11 @@ impl TripwireWireState {
         } else {
             TRIPWIRE_SHAPE_UNATTACHED
         }
+    }
+
+    /// The wire's trigger set: its own shape, and the `entityInside` filter (a spectator counts).
+    fn trigger(self, pos: BlockPos) -> Trigger {
+        Trigger { box_: self.shape().moved(Vec3::block_corner(pos)), keep: Keep::Triggers }
     }
 }
 
@@ -755,20 +708,15 @@ fn emit_hook_state(
     powered_old: bool,
     events: &mut Vec<CellEvent>,
 ) {
-    let feedback = if powered_new && !powered_old {
-        Some(TripwireHookFeedback::ClickOn)
-    } else if !powered_new && powered_old {
-        Some(TripwireHookFeedback::ClickOff)
-    } else if attached_new && !attached_old {
-        Some(TripwireHookFeedback::Attach)
-    } else if !attached_new && attached_old {
-        Some(TripwireHookFeedback::Detach)
-    } else {
-        None
+    // One edge is reported, in this priority: the signal before the attachment, and on before off.
+    let feedback = match (powered_new, powered_old, attached_new, attached_old) {
+        (true, false, ..) => TripwireHookFeedback::ClickOn,
+        (false, true, ..) => TripwireHookFeedback::ClickOff,
+        (_, _, true, false) => TripwireHookFeedback::Attach,
+        (_, _, false, true) => TripwireHookFeedback::Detach,
+        _ => return,
     };
-    if let Some(fb) = feedback {
-        events.push(CellEvent::HookFeedback { pos, feedback: fb });
-    }
+    events.push(CellEvent::HookFeedback { pos, feedback });
 }
 
 fn set_tripwire_state(
@@ -941,15 +889,23 @@ fn update_tripwire(
     world: &mut impl WorldMut, pos: BlockPos, mut wire: TripwireWireState, occupied: bool,
     events: &mut Vec<CellEvent>,
 ) {
-    if occupied != wire.powered {
+    // `sensor_row::TRIPWIRE_WIRE`: unchanged means unchanged, the delay-0 echo is the row's
+    // `release`, and the announce is `TripWireBlock.updateSource`, so the caller places it.
+    let row = crate::sensor_row::TRIPWIRE_WIRE;
+    let settled = row.settle(
+        crate::redstone::binary_signal(wire.powered),
+        crate::redstone::binary_signal(occupied),
+    );
+    if settled.changed {
         wire.powered = occupied;
-        set_wire(world, pos, wire, UPDATE_ALL, events);
+        set_wire(world, pos, wire, row.flags, events);
         tripwire_update_source(world, pos, wire, events);
     } else if !occupied {
         return;
     }
-    let delay = if occupied { TRIPWIRE_RECHECK_PERIOD } else { 0 };
-    events.push(CellEvent::ScheduleTick { pos, block_id: wire.block_id, delay });
+    if let Some(delay) = settled.recheck {
+        events.push(CellEvent::ScheduleTick { pos, block_id: wire.block_id, delay });
+    }
 }
 
 /// `TripWireBlock.entityInside` (`@0-50`).
@@ -969,7 +925,7 @@ pub fn tripwire_entity_inside(
     if wire_st.powered || world.has_scheduled_tick(pos, wire_st.block_id) {
         return;
     }
-    update_tripwire(world, pos, wire_st, !entity.is_ignoring_block_triggers, events);
+    update_tripwire(world, pos, wire_st, Keep::Triggers.counts(&entity), events);
 }
 
 /// `TripWireBlock.tick` (`@0-27`) + `TripWireBlock.checkPressed(Level, BlockPos)` (`@0-34`).
@@ -985,12 +941,7 @@ pub fn tripwire_tick(
     if !wire_st.powered {
         return;
     }
-    let shape = wire_st
-        .shape()
-        .moved(Vec3::block_corner(pos));
-    // Spectators count unless they ignore block triggers.
-    let occupied = entities.iter().any(|entity| !entity.is_ignoring_block_triggers && entity.bbox.intersects(shape));
-    update_tripwire(world, pos, wire_st, occupied, events);
+    update_tripwire(world, pos, wire_st, wire_st.trigger(pos).count(entities) > 0, events);
 }
 
 /// `TripWireHookBlock.tick` (`@0-10`).

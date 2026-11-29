@@ -86,6 +86,7 @@ pub mod player;
 pub use player::death::{below_world, respawn, FELL_OUT_OF_WORLD};
 pub mod portal;
 pub mod world_hooks;
+pub mod sensor_row;
 
 pub mod block_hooks;
 pub mod items;

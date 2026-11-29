@@ -398,12 +398,14 @@ pub fn detector_rail_search_bb(pos: BlockPos) -> Aabb {
     )
 }
 
+/// One settle step of the sensor recurrence, in the shape the rail's row can carry: `POWERED` is the
+/// field, `set_block_flags` is `Some` exactly when the field moved (which is also when the connected
+/// power and the two neighbour sets are notified, so those two are the same fact, not two), and
+/// `schedule_tick_delay` is the re-check countdown held while a cart is in the search box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DetectorRailResult {
     pub new_powered: bool,
     pub set_block_flags: Option<i32>,
-    pub update_power_to_connected: bool,
-    pub update_neighbors_here_and_below: bool,
     pub schedule_tick_delay: Option<u32>,
     pub update_comparator_output: bool,
 }
@@ -421,19 +423,19 @@ pub fn detector_rail_check_pressed(
         return DetectorRailResult {
             new_powered: powered,
             set_block_flags: None,
-            update_power_to_connected: false,
-            update_neighbors_here_and_below: false,
             schedule_tick_delay: None,
             update_comparator_output: false,
         };
     }
-    let changed = has_minecart != powered;
+    // The rail is a sensor row: `getSearchBB` at the cell read for a minecart, `flags = 3`, a
+    // 20-tick re-check while one is in the box, and `pos` + `pos.below()` — which is the row's
+    // `support = Down`, the wooden plate's announce. See `sensor_row::DETECTOR_RAIL`.
+    let settled = crate::sensor_row::DETECTOR_RAIL
+        .settle(crate::redstone::binary_signal(powered), crate::redstone::binary_signal(has_minecart));
     DetectorRailResult {
-        new_powered: has_minecart,
-        set_block_flags: changed.then_some(update_flags::ALL),
-        update_power_to_connected: changed,
-        update_neighbors_here_and_below: changed,
-        schedule_tick_delay: has_minecart.then_some(DETECTOR_RAIL_CHECK_PERIOD),
+        new_powered: settled.field > 0,
+        set_block_flags: settled.changed.then_some(update_flags::ALL),
+        schedule_tick_delay: settled.recheck,
         update_comparator_output: true,
     }
 }
