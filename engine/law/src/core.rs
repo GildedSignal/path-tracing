@@ -916,14 +916,15 @@ pub enum ServerResourceEvent {
 pub fn apply_server_resource_event(s: &mut PlayerState, world: &impl World, event: ServerResourceEvent) {
     world.state_footprint(crate::state_reads::StateReads::ALL, crate::state_reads::StateReads(0));
     match event {
-        // LivingEntity.knockback; a NaN strength does not return (dcmpg; ifgt), as in vanilla.
+        // LivingEntity.knockback, the one copy: `combat::living_knockback` runs it against a hit,
+        // this runs it after the fact on the direction the server already resolved. A NaN strength
+        // does not return (dcmpg; ifgt), as in vanilla, and `None` (nothing to knock back) leaves
+        // the velocity alone. The direction carries the server's jitter, so the retry loop inside
+        // cannot run: the assert is its negation and the draw it would make never happens.
         ServerResourceEvent::Knockback { strength, resistance, x, z } => {
-            let strength = strength * (1.0 - resistance);
-            if strength <= 0.0 { return; }
-            debug_assert!(!(x * x + z * z < 1.0e-5f32 as f64), "knockback direction must include server jitter");
-            let (impulse, v) = (Vec3::new(x, 0.0, z).normalize().scale(strength), s.velocity);
-            let y = if !s.on_ground { v.y } else { let y = v.y / 2.0 + strength; if y.is_nan() { y } else { 0.4f64.min(y) } };
-            s.velocity = Vec3::new(v.x / 2.0 - impulse.x, y, v.z / 2.0 - impulse.z);
+            debug_assert!(!(x * x + z * z < crate::combat::KNOCKBACK_DEGENERATE_EPS_SQR), "knockback direction must include server jitter");
+            let jitter = || unreachable!("a resolved knockback direction is never degenerate");
+            s.velocity = crate::combat::living_knockback(s.velocity, s.on_ground, strength, x, z, resistance, jitter).unwrap_or(s.velocity);
         }
         ServerResourceEvent::Exhaustion(amount) => s.exhaustion = (s.exhaustion + amount).min(40.0f32),
         ServerResourceEvent::Damage(amount) => s.health = (s.health - amount).max(0.0),
@@ -1064,7 +1065,7 @@ mod witnesses {
         let mut s = PlayerState { position: Vec3::new(0.5, 0.0, 0.5), remaining_fire_ticks: 10, ..PlayerState::default() };
         let p = s.position;
         let mut seen = std::collections::BTreeSet::new();
-        let mut cross = |s: &mut PlayerState, world: &BoxWorld, seen: &mut std::collections::BTreeSet<BlockPos>| {
+        let cross = |s: &mut PlayerState, world: &BoxWorld, seen: &mut std::collections::BTreeSet<BlockPos>| {
             let mut c = Collector::default();
             segment(s, world, p, p, seen, &mut c, 16, Vec3::default(), &mut None).unwrap();
             c.apply(s);
