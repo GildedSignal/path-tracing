@@ -789,6 +789,21 @@ mod tests {
         block_with_friction(f32::from_bits(0x3f19_999a)) // evidence.txt:1 (0.6f)
     }
 
+    /// A level-8 water source, the block `BoatTestWorld::block` hands out when `all_water` is on.
+    fn water_source_block() -> Block {
+        Block {
+            air: false,
+            fluid: Fluid {
+                kind: FluidKind::Water,
+                raw_amount: Some(8),
+                raw_falling: Some(false),
+                ..Fluid::default()
+            },
+            fluid_flow: Some(FluidFlowBlock::default()),
+            ..Block::default()
+        }
+    }
+
     fn blue_ice_block() -> Block {
         block_with_friction(f32::from_bits(0x3f7d_2f1b)) // evidence.txt:1 (0.989f)
     }
@@ -1021,6 +1036,49 @@ mod tests {
         assert_eq!(b.status, Some(BoatStatus::InAir)); // check-extra.out:40
         assert!(b.on_ground);
         assert_eq!(b.boat.velocity.y.to_bits(), 0x0000_0000_0000_0000); // check-extra.out:40 (+0.0)
+    }
+
+    /// The `InWater` row: the branch nothing witnessed.
+    ///
+    /// Sections 6 and 7 of the test above are **submerged** — the hull is inside water, so
+    /// `is_underwater` returns the status and `check_in_water`'s true branch never runs. The five
+    /// Mojang `BOAT_STATUS` captures are all `ON_LAND`, so the `water_level` that `float_boat`
+    /// reads to compute `d3` has no row at all: the value the boat's buoyancy depends on is
+    /// entirely unwitnessed. Here the hull straddles the surface — water only in column `y = 63`,
+    /// hull bottom at `64.0 - BOAT_HEIGHT` — so `is_underwater` scans `y = 64` (air, `top = 64.001`)
+    /// and finds nothing, and `check_in_water` is the one that decides.
+    ///
+    /// Provenance: **ours**. This is a row we wrote against a world we built, so it pins that
+    /// `check_in_water` and `getWaterLevelAbove` cannot drift apart, but it cannot prove either
+    /// matches vanilla. `vehicles_wormholes.tsv`'s five `BOAT_STATUS` rows stay the only Mojang
+    /// evidence for `get_status`, and they exercise only the `ON_LAND` arm and the `-f64::MAX`
+    /// sentinel.
+    #[test]
+    fn boat_at_the_surface_is_in_water_and_its_level_is_the_surface() {
+        let mut world = BoatTestWorld::new();
+        world.inner.fill([90, 60, 90], [110, 63, 110], water_source_block());
+        let surface = 63.0f32 + 8.0f32 / 9.0f32; // one level-8 source: its own height is amount/9
+        let mut b = BoatBody {
+            boat: Boat {
+                position: Vec3::new(100.5, surface as f64 - BOAT_HEIGHT as f64, 100.5),
+                ..Boat::default()
+            },
+            ..BoatBody::default()
+        };
+        assert_eq!(get_status(&mut b, &world), BoatStatus::InWater);
+        assert_eq!(b.water_level.to_bits(), (surface as f64).to_bits(), "the level is the surface, not the hull");
+        assert!(b.water_level > b.boat.position.y, "the hull floats in it");
+
+        // The same boat one block higher is above the surface: nothing to float on.
+        let mut b = BoatBody {
+            boat: Boat {
+                position: Vec3::new(100.5, 64.5, 100.5),
+                ..Boat::default()
+            },
+            ..BoatBody::default()
+        };
+        assert_ne!(get_status(&mut b, &world), BoatStatus::InWater);
+        assert_eq!(b.water_level.to_bits(), (-f64::MAX).to_bits(), "the sentinel, as the capture row has it");
     }
 
     #[test]
