@@ -16,7 +16,8 @@
 //! | tripwire hook | a run of ≤ 41 cells on `FACING` | any armed wire | `FACING` | attached cell | 10 / – | 3 |
 //! | observer | the cell on `FACING` changed | `> 0 ? 15 : 0` | every | the output cell | 2 / 2 | 2 |
 //! | daylight detector | the sky | a level 0..=15 | every | — | – / – | not ported |
-//! | target | a hit's radial offset | `1..=15` | every | — | 20, 8 / – | 3 |
+//! | target (arrow) | a hit's radial offset | `1..=15` | every | — | 20 / – | 3 |
+//! | target (other) | a hit's radial offset | `1..=15` | every | — | 8 / – | 3 |
 //! | detector rail | minecarts in `getSearchBB` | `> 0 ? 15 : 0` | every | block below | 20 / – | 3 |
 //!
 //! The two parameters that make one table hold all of them are `release` and `support`: a falling
@@ -119,7 +120,7 @@ pub enum Feedback {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Until {
     /// The cell is the size of what it reads, so nothing inside it can move on its own: the plate,
-    /// the button, the wire, the hook, the observer, the target, the daylight detector. The
+    /// the button, the wire, the hook, the observer, the daylight detector. The
     /// certificate ends at an edit of the cell (or, for the hook, at the run changing under it), and
     /// there is no deadline, because that emptiness is the proof.
     Edit,
@@ -129,9 +130,10 @@ pub enum Until {
     /// the deadline alone: a press owes one re-derivation `press` ticks on
     /// (`PRESSED_CHECK_PERIOD = 20`), and only an edit of the cell ends it early.
     Deadline,
-    /// A timed phase: the field's end is the scheduled cause the press put in the queue, and any
-    /// later event that re-arms the phase **cancels** that pending end. The sculk sensor's
-    /// `active_until`.
+    /// A timed phase: the field's end is the scheduled cause the trigger put in the queue, and
+    /// any later event that re-arms the phase **cancels** that pending end. The sculk sensor's
+    /// `active_until`, and the target's: a hit schedules the reset (20 ticks for an arrow, 8 for
+    /// anything else) and a second hit replaces that end rather than adding one.
     Timer,
 }
 
@@ -260,9 +262,14 @@ pub const TRIPWIRE_HOOK: Sensor = Sensor {
 /// (`PowerOn { off_after: 2 }`; `PowerOff` owes nothing, so `release` is empty).
 /// derived: `flags = 2` and the announcement into `FACING.opposite()` — `redstone.rs:142`
 /// (`ObserverBlock.tick`) and `redstone.rs:129` (`startSignal`), neither in a table.
+///
+/// `press` is not restated: the arm and the off are one number, and `redstone::OBSERVER` already
+/// holds it as its `Delay` (`(2, Normal)`), read by `ObserverTick::PowerOn { off_after }` and by
+/// the arm's own schedule. The row projects that constant, so the two cannot drift.
 pub const OBSERVER: Sensor = Sensor {
     sense: Sense::Neighbour, map: Map::Binary, face: Face::Every, support: None,
-    press: Some(2), release: None, flags: Some(2), feedback: Feedback::None, until: Until::Edit,
+    press: Some(crate::redstone::OBSERVER.0 as u32), release: None, flags: Some(2),
+    feedback: Feedback::None, until: Until::Edit,
 };
 
 /// The daylight detector (`DaylightDetectorBlock`): the sky's level, on every face, announced
@@ -275,14 +282,26 @@ pub const DAYLIGHT_DETECTOR: Sensor = Sensor {
     press: None, release: None, flags: None, feedback: Feedback::None, until: Until::Edit,
 };
 
-/// The target (`TargetBlock`): a hit's radial offset as the field, `1..=15`, reset after 20 ticks
-/// for arrows and 8 for anything else.
+/// The target (`TargetBlock`): a hit's radial offset as the field, `1..=15`, ended by the tick the
+/// hit put in the queue. The end's delay is the **trigger's**, not the block's — 20 for an arrow,
+/// 8 for anything else — so the block is two rows that differ in `press` and in nothing else, the
+/// same way the weighted plate is three rows that differ in `map`. A row per trigger kind keeps
+/// `press` one column; one row with a second delay column would make every caller choose, which is
+/// the case the table exists to avoid.
 /// jar: `projectiles_redstone.tsv` `TARGET_STR` (33 rows of the radial offset → strength) and
-/// `TARGET_CONST` (`20`, `8`). derived: `flags = 3` and the announcement — `redstone.rs:423`
-/// documents the two delays and the pulse, and the write is not ported.
-pub const TARGET: Sensor = Sensor {
+/// `TARGET_CONST` (`20`, `8`) — one row with both numbers, split here into the two rows it names.
+/// derived: `flags = 3` and the announcement — `redstone.rs:423` documents the pulse and the
+/// write is not ported; `until = Timer` because the field does move with no edit (see [`Until`]).
+pub const TARGET_ARROW: Sensor = Sensor {
     sense: Sense::Box, map: Map::Level, face: Face::Every, support: None,
-    press: Some(20), release: None, flags: Some(3), feedback: Feedback::None, until: Until::Edit,
+    press: Some(crate::redstone::target::ACTIVATION_TICKS_ARROWS as u32), release: None,
+    flags: Some(3), feedback: Feedback::None, until: Until::Timer,
+};
+
+/// The target, hit by anything that is not an arrow: the same row, the shorter end.
+/// jar: `TARGET_CONST`'s second column. Every other column is `TARGET_ARROW`'s.
+pub const TARGET_OTHER: Sensor = Sensor {
+    press: Some(crate::redstone::target::ACTIVATION_TICKS_OTHER as u32), ..TARGET_ARROW
 };
 
 /// The detector rail (`DetectorRailBlock`, `PRESSED_CHECK_PERIOD = 20`): minecarts in
@@ -316,7 +335,7 @@ pub const SCULK_SENSOR: Sensor = Sensor {
 };
 
 /// The table, by row name: what a call site reads instead of a constant of its own.
-pub const SENSORS: [(&str, Sensor); 12] = [
+pub const SENSORS: [(&str, Sensor); 13] = [
     ("plate_standard", PLATE_STANDARD),
     ("plate_weighted_15", PLATE_WEIGHTED_LIGHT),
     ("plate_weighted_150", PLATE_WEIGHTED_HEAVY),
@@ -326,7 +345,8 @@ pub const SENSORS: [(&str, Sensor); 12] = [
     ("tripwire_hook", TRIPWIRE_HOOK),
     ("observer", OBSERVER),
     ("daylight_detector", DAYLIGHT_DETECTOR),
-    ("target", TARGET),
+    ("target_arrow", TARGET_ARROW),
+    ("target_other", TARGET_OTHER),
     ("detector_rail", DETECTOR_RAIL),
     ("sculk_sensor", SCULK_SENSOR),
 ];
@@ -353,5 +373,84 @@ pub const fn owed(row: Sensor, up: bool) -> Option<u32> {
         row.press
     } else {
         row.release
+    }
+}
+
+/// A row's deadline as an **entry on the wheel**: the one cause a press leaves in the calendar, and
+/// the silence after it.
+///
+/// `pipeline.md`: a sensor does not sense. A press computes forward the tick at which its field can
+/// next move and hands that tick to the calendar; between those ticks nothing runs. [`crate::certificate`]
+/// owns the wheel and the daylight sensor was its first user; this module is the *sensor table's*
+/// half of the same shape, so a row that states `Until::Deadline` or `Until::Timer` is expressible
+/// as an entry and not only as a field.
+///
+/// The entry is [`Form::Crossings`](crate::certificate::Form::Crossings) with **one** crossing at
+/// `pressed_at + owes` — the re-check for a deadline, the end for a timer — and a horizon of that
+/// one period, exactly as the daylight certificate's horizon is one turn of the phase. Past the
+/// crossing the answer depends on an event (a cart still in the box, a second hit) and not on
+/// arithmetic, so no later tick is predicted. After the crossing the entry is spent: an undisturbed
+/// cell therefore owes the wheel nothing at all, which is the zero-wake-up claim measured by
+/// `certificate_witness::an_undisturbed_world_owes_zero_wake_ups` for the daylight row.
+pub mod deadline {
+    use crate::certificate::{Certificate, Crossing, Dep, Deps, Seat};
+    use crate::BlockPos;
+
+    /// What the deadline does when it comes due.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Cause {
+        /// A `Until::Deadline` row: re-read the trigger set. Occupied again, the entry is placed
+        /// again one period on; empty, the field falls and announces.
+        Recheck,
+        /// A `Until::Timer` row: the field ends here, unless a later trigger replaced the end.
+        End,
+    }
+
+    /// The facts an entry is derived from. `owes` is the row's `press` (`press_of`), so the number
+    /// is never restated: a row that changes its press changes every entry derived from it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Facts {
+        pub seat: Seat,
+        pub pos: BlockPos,
+        pub pressed_at: u64,
+        pub owes: u32,
+        /// The last tick the prediction is trusted through. A caller that knows the box will be
+        /// read again can extend it; the row itself does not.
+        pub horizon: u64,
+        /// What the deadline does when it comes due — the row's `until`, as an event.
+        pub cause: Cause,
+    }
+
+    /// What the entry read, and so what breaks it: the cell itself (a player's edit of the sensor,
+    /// or of the state that names it) and the cell the announcement leaves through — a sensor is
+    /// re-derived when the block it powers is edited, because `getDirectSignal` reads it. Not the
+    /// sky, not the weather, not the time: no row in this table reads them.
+    ///
+    /// The **body in the box is not here**, and that is the wheel's one gap for a sensor: a
+    /// minecart entering or leaving is not a [`Dep`]. `Dep::Prediction` can name it only if the
+    /// cart is itself an entry, which it is not yet (`sim.rs` owns its motion).
+    pub fn deps(facts: &Facts) -> Deps {
+        Deps::of(&[Dep::Cell(facts.pos), Dep::Cell(below(facts.pos))])
+    }
+
+    /// The block a sensor announces through, for the rows that announce through one: the plate's
+    /// and the rail's `Up.opposite()`.
+    #[inline]
+    const fn below(pos: BlockPos) -> BlockPos {
+        [pos[0], pos[1] - 1, pos[2]]
+    }
+
+    /// The entry: one crossing at `pressed_at + owes`, ascending by construction, or silence when
+    /// the row owes no tick at all.
+    pub fn derive(facts: &Facts) -> Certificate<Cause, Facts> {
+        let deps = deps(facts);
+        let at = facts.pressed_at.saturating_add(facts.owes as u64);
+        if facts.owes == 0 || at > facts.horizon {
+            // The row owes nothing, or the tick lies past what the caller trusts: either way the
+            // answer inside the horizon is silence, and the emptiness is the certificate.
+            return Certificate::nothing(facts.seat, deps, facts.horizon, derive);
+        }
+        let crossings = [Crossing { at, cause: facts.cause }];
+        Certificate::new(facts.seat, Box::new(crossings), deps, facts.horizon, derive)
     }
 }

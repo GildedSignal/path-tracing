@@ -432,6 +432,10 @@ fn the_observer_row_is_the_jar_rows() {
     }
     assert_eq!(observer.flags, Some(2), "flags=2 is the port's doc, not a table");
     assert_eq!(observer.support, None, "the observer announces the output cell, not a support");
+    // The arm and the off are one number, and the row reads the delay `redstone` already holds
+    // instead of restating it: `OBSERVER_ARMS` pins the constant and the row is its projection.
+    assert_eq!(observer.press, Some(redstone::OBSERVER.0 as u32), "press is the delay, not a copy");
+    assert_eq!(observer.release, None, "a fall owes nothing, so the second half is `press`'s");
 }
 
 // ---------------------------------------------------------------- 6. the detector and the target
@@ -468,13 +472,33 @@ fn the_detector_rows_are_the_jar_tables() {
         let want: i32 = row[5].parse().unwrap();
         let law = redstone::target::redstone_strength(f(2), f(3), f(4), axis);
         assert_eq!(law, want, "TARGET_STR {row:?}");
-        assert_eq!(sensors::TARGET.field(law), want as u8, "the target's field is its strength");
+        assert_eq!(sensors::TARGET_ARROW.field(law), want as u8, "the target's field is its strength");
         target += 1;
     }
     assert_eq!(target, 33);
+    // `TARGET_CONST 20 8`: one jar row with both numbers is the two rows the block is — the end's
+    // delay belongs to the trigger, so the table splits the block rather than growing a second
+    // delay column that every other row would carry empty.
     let constant = rows(PROJECTILES, "TARGET_CONST").remove(0);
-    assert_eq!(sensors::TARGET.press, Some(constant[1].parse().unwrap()), "arrows hold 20");
-    assert_eq!(constant[2], "8", "the row carries one press; the other trigger holds 8");
+    let arrows: u32 = constant[1].parse().unwrap();
+    let other: u32 = constant[2].parse().unwrap();
+    assert_eq!(sensors::TARGET_ARROW.press, Some(arrows), "an arrow's end is 20");
+    assert_eq!(sensors::TARGET_OTHER.press, Some(other), "anything else's end is 8");
+    assert_eq!(
+        redstone::target::ACTIVATION_TICKS_ARROWS as u32,
+        arrows,
+        "the row's press is `redstone::target`'s constant, held once"
+    );
+    assert_eq!(redstone::target::ACTIVATION_TICKS_OTHER as u32, other);
+    assert_eq!(
+        sensors::TARGET_OTHER,
+        law::sensors::Sensor { press: Some(other), ..sensors::TARGET_ARROW },
+        "the two rows differ in `press` and in nothing else"
+    );
+    // The field moves with no edit — the hit queued the end — so the certificate is a timer, and a
+    // second hit replaces the pending end instead of adding one.
+    assert_eq!(sensors::TARGET_ARROW.until, Until::Timer);
+    assert_eq!(sensors::TARGET_OTHER.until, Until::Timer);
 }
 
 // ---------------------------------------------------------------- 7. the detector rail
@@ -556,4 +580,135 @@ fn the_sculk_certificate_is_a_timer_with_a_declared_hole() {
     assert_eq!(law::block_hooks::sculk_phase_until(false), None);
     // The rail's deadline and the row are one number, held once.
     assert_eq!(sensors::DETECTOR_RAIL.press, Some(20));
+}
+
+// ---------------------------------------------------------------- 9. a sensor's deadline on the wheel
+
+/// The seat a sensor's entry is placed with: the sensor column, `NORMAL` priority (every
+/// `SCHED(…)` the jar rows carry is a plain block tick, and `LevelTicks` defaults it to `NORMAL`),
+/// one id per cell, the sensor table as the owner and `sensors.tsv` as the evidence.
+fn sensor_seat(pos: law::BlockPos) -> law::certificate::Seat {
+    use law::certificate::{Class, Evidence, Generator, Local, Seat, Table};
+    Seat {
+        class: Class::Sensor,
+        priority: law::ticks::TickPriority::Normal,
+        // The id is the cell: two rails at one tick have one canonical order, whatever order the
+        // caller placed them in.
+        id: (pos[0] as i64) << 40 | (pos[1] as i64) << 20 | pos[2] as i64,
+        owner: Generator::Sensor,
+        evidence: Evidence { table: Table::Sensors, row: 12 },
+        local: Local::ROOT,
+    }
+}
+
+fn rail(pos: law::BlockPos, pressed_at: u64, horizon: u64) -> law::sensors::deadline::Facts {
+    law::sensors::deadline::Facts {
+        seat: sensor_seat(pos),
+        pos,
+        pressed_at,
+        owes: sensors::press_of(sensors::DETECTOR_RAIL),
+        horizon,
+        cause: law::sensors::deadline::Cause::Recheck,
+    }
+}
+
+/// The rail's deadline is an **entry**, not a field: one crossing at `pressed_at + press`, its key
+/// the canonical `[tick, priority, id]`, and nothing after it. The wheel then owes an undisturbed
+/// world zero wake-ups — the same claim `certificate_witness` makes for the daylight row, made here
+/// for the sensor table's own deadline.
+#[test]
+fn the_rails_deadline_is_one_entry_and_it_fires_once() {
+    use law::certificate::{Crossing, Wheel};
+    use law::sensors::deadline;
+
+    let facts = rail([3, 64, 5], 0, 2_000);
+    let entry = deadline::derive(&facts);
+    assert!(!entry.is_settled(), "a press leaves one cause in the queue");
+    assert_eq!(entry.first_tick(), 20, "PRESSED_CHECK_PERIOD: `pressed_at + press`");
+    assert_eq!(
+        entry.crossings(),
+        [Crossing { at: 20, cause: deadline::Cause::Recheck }].as_slice()
+    );
+    assert_eq!(entry.horizon(), 2_000);
+    assert_eq!(
+        entry.key(),
+        [20, law::ticks::TickPriority::Normal as i64, facts.seat.id],
+        "the key is (tick, priority, id): the tick the re-check is due"
+    );
+
+    let mut wheel: Wheel<deadline::Cause, deadline::Facts> = Wheel::new();
+    let a = wheel.place(deadline::derive(&rail([3, 64, 5], 0, 2_000)));
+    let b = wheel.place(deadline::derive(&rail([40, 64, 5], 5, 2_000)));
+    assert_ne!(a, b);
+
+    let mut fired = Vec::new();
+    for now in 0..100_000u64 {
+        for (_, crossing) in wheel.due(now) {
+            fired.push(crossing.at);
+        }
+    }
+    assert_eq!(fired, vec![20, 25], "one cause per press, in (tick, id) order, and nothing else");
+    assert_eq!(wheel.fired(), 2);
+    assert_eq!(wheel.wakes(), 0, "no edit arrived, so the index was never consulted");
+}
+
+/// What wakes a deadline: an edit of the cell, or of the block it announces through. Nothing else —
+/// and, in particular, **not a cart**: a minecart crossing the box is the one wake the wheel has no
+/// word for.
+#[test]
+fn an_edit_of_the_cell_or_its_support_wakes_the_deadline_and_a_cart_does_not() {
+    use law::certificate::{Edit, Wheel};
+    use law::sensors::deadline;
+
+    let mut wheel: Wheel<deadline::Cause, deadline::Facts> = Wheel::new();
+    let handle = wheel.place(deadline::derive(&rail([3, 64, 5], 0, 2_000)));
+    assert_eq!(wheel.wake(Edit::Player([3, 64, 5])), vec![handle], "the cell itself");
+    assert_eq!(wheel.wake(Edit::Player([3, 63, 5])), vec![handle], "the block it announces through");
+    assert!(wheel.wake(Edit::Player([3, 65, 5])).is_empty(), "nothing above is read");
+    assert!(wheel.wake(Edit::Time).is_empty(), "a sensor's deadline does not read the clock");
+    assert_eq!(wheel.wakes(), 2);
+
+    // The gap, in one line: `Dep` has no variant for a body in a box, so a cart arriving cannot
+    // wake the entry. It can name the cart only as `Dep::Prediction(handle)` — which requires the
+    // cart to be an entry of its own. Until it is (`sim.rs` owns carts), the rail's *crossing* is
+    // an event the wheel cannot see; only its deadline is.
+    let cart = deadline::deps(&rail([3, 64, 5], 0, 2_000));
+    assert!(
+        !cart.cells().any(|d| matches!(d, law::certificate::Dep::Prediction(_))),
+        "a cart is not a dependency: the wheel has no `Edit` for a body crossing a box"
+    );
+}
+
+/// The wheel has no verb for the other half of a timer: **a later event cancels the pending end**.
+/// `place` appends and nothing removes, so re-arming a deadline leaves the old one in the calendar,
+/// where it fires. This test measures that, and it is the exact list of what a sensor's entry needs
+/// before `Until::Timer` is a claim the wheel can keep.
+#[test]
+fn a_re_armed_deadline_has_nowhere_to_go() {
+    use law::certificate::{Edit, Wheel};
+    use law::sensors::deadline;
+
+    let mut wheel: Wheel<deadline::Cause, deadline::Facts> = Wheel::new();
+    let first = wheel.place(deadline::derive(&rail([3, 64, 5], 0, 2_000)));
+    // A second hit (or a cart still in the box) at t = 10 replaces the end: the same cell, one
+    // period on. `Certificate::re_derive` computes the new entry, and no wheel call installs it.
+    let second = wheel.place(deadline::derive(&rail([3, 64, 5], 10, 2_000)));
+    assert_ne!(first, second);
+    assert_eq!(wheel.len(), 2, "one cell, two entries: the wheel cannot replace the first");
+
+    let mut fired = Vec::new();
+    for now in 0..100_000u64 {
+        for (_, crossing) in wheel.due(now) {
+            fired.push(crossing.at);
+        }
+    }
+    assert_eq!(fired, vec![20, 30], "the cancelled end fires anyway: `Timer` is unrepresentable");
+    assert_eq!(wheel.wakes(), 0, "and no edit was needed to see it — the calendar itself is wrong");
+
+    // A spent entry also keeps its old form in its slot (`due` re-inserts only while crossings
+    // remain), so `is_settled()` answers about the past. Two more things a sensor's entry needs:
+    // a `replace(handle, entry)` that re-keys the column, and a slot that empties when it is spent.
+    let spent = wheel.entry(first).expect("the slot is kept");
+    assert!(!spent.is_settled(), "a fired entry still claims its crossing");
+    assert_eq!(wheel.wake(Edit::Player([3, 64, 5])).len(), 2, "both dead entries still wake");
 }
