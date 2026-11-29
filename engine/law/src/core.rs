@@ -63,10 +63,10 @@ pub fn step(s: &mut PlayerState, world: &impl World, input: &Input) -> Result<Ef
     immerse(s, world);
     if s.in_lava { s.fall_distance *= 0.5; }
     swim(s, world);
-    // Cause: the fire clock (%20 checked before the decrement; negative grace untouched).
-    let fire = s.remaining_fire_ticks;
-    let burn = (fire > 0 && fire % 20 == 0 && !s.in_lava).then_some(ContactDamage::OnFire);
-    if fire > 0 { set_fire(s, fire - 1); }
+    // Cause: the fire clock. A burn is a crossing of the countdown, not a modulo read; the count
+    // steps after it (before the decrement, so a count of 20 burns now and one of 19 never does).
+    let burn = (!s.in_lava && fire_burns(s.remaining_fire_ticks)).then_some(ContactDamage::OnFire);
+    fire_tick(s);
     // Cause: the input. The flag machines read the previous input before it is replaced.
     let was_shift = s.shift_key_down;
     let was_jumping = s.profile.mayfly && s.input.jump;
@@ -616,6 +616,29 @@ fn step_on_block(s: &mut PlayerState, block: &Block) -> Option<ContactDamage> {
 // Player.setRemainingFireTicks: creative/invulnerable caps fire at 1 tick.
 fn set_fire(s: &mut PlayerState, ticks: i32) { s.remaining_fire_ticks = if s.profile.invulnerable { ticks.min(1) } else { ticks }; }
 
+/// `Entity.baseTick`'s fire clock, as a schedule: the countdown falls one a tick and the body
+/// burns on the multiples of 20 it passes *through*. The crossings are computed forward here once;
+/// the tick reads the same recurrence at `k = 0` and a caller that wants to skip ticks iterates it.
+const FIRE_BURN_PERIOD: i32 = 20;
+
+/// The ticks a body whose count is `remaining` at `now` asks for fire damage at: the count meets a
+/// multiple of 20 when `remaining - k ≡ 0 (mod 20)`, so they are `now + remaining % 20 + 20j` for
+/// every one that is still above zero. A count below the period, or a negative grace, burns at
+/// none — the empty schedule is the answer, not a suppressed event.
+pub fn fire_burn_crossings(remaining: i32, now: i32) -> impl Iterator<Item = i32> {
+    let first = remaining % FIRE_BURN_PERIOD;
+    let burns = if remaining < FIRE_BURN_PERIOD { 0 } else { (remaining - first) / FIRE_BURN_PERIOD };
+    (0..burns.max(0)).map(move |j| now + first + j * FIRE_BURN_PERIOD)
+}
+
+/// Is this tick one of them? The same recurrence, read at `k = 0`.
+#[inline]
+fn fire_burns(remaining: i32) -> bool { fire_burn_crossings(remaining, 0).next() == Some(0) }
+
+/// One tick of the countdown: it steps only while positive, so the negative grace rests where it is.
+#[inline]
+fn fire_tick(s: &mut PlayerState) { let fire = s.remaining_fire_ticks; if fire > 0 { set_fire(s, fire - 1); } }
+
 /// InsideBlockEffectApplier.StepBasedCollector: per step a set of effect kinds (in APPLY_ORDER:
 /// freeze, clear freeze, fire ignite, lava ignite, extinguish) and the hurts that run after
 /// their kind; flushed when the step changes, run after the whole crossing.
@@ -952,13 +975,39 @@ pub fn tick_server_resources(s: &mut PlayerState, world: &impl World, server_pla
 }
 
 // ServerPlayer.tickRegeneration (peaceful with natural regeneration), before FoodData.tick.
+//
+// The server tick *carries* this cadence, so there is one period and one phase, not two polls: food
+// on every tenth tick, health and saturation on every other one. `next_regeneration` is the same
+// recurrence read forward, for a caller that would rather skip than tick.
+const REGEN_PERIOD: i32 = 10;
+
+/// The phase a server tick carries for regeneration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegenPhase { Food, FoodAndVitals }
+
+/// The crossing a server tick sits on, if any: the twentieths are also tenths, so one period decides.
+pub fn regen_phase(tick: i32) -> Option<RegenPhase> {
+    if tick.rem_euclid(REGEN_PERIOD) != 0 { return None; }
+    Some(if tick.rem_euclid(2 * REGEN_PERIOD) == 0 { RegenPhase::FoodAndVitals } else { RegenPhase::Food })
+}
+
+/// The next tick after `now` at which regeneration changes anything, or `None` when a guard or a
+/// full bar forbids it — the empty answer is the certificate, not a suppressed tick.
+pub fn next_regeneration(s: &PlayerState, world: &impl World, now: i32) -> Option<i32> {
+    if world.difficulty() != 0 || !world.natural_regeneration() { return None; }
+    let vitals = s.health > 0.0 && s.health < 20.0 || s.saturation < 20.0;
+    let period = if s.food_level < 20 { REGEN_PERIOD } else if vitals { 2 * REGEN_PERIOD } else { return None };
+    Some((now.div_euclid(period) + 1) * period)
+}
+
 fn regenerate(s: &mut PlayerState, world: &impl World, tick: i32) {
     if world.difficulty() != 0 || !world.natural_regeneration() { return; }
-    if tick % 20 == 0 {
+    let vitals = match regen_phase(tick) { None => return, Some(RegenPhase::Food) => false, Some(RegenPhase::FoodAndVitals) => true };
+    if vitals {
         if s.health > 0.0 && s.health < 20.0 { s.health = (s.health + 1.0).min(20.0); }
         if s.saturation < 20.0 { s.saturation += 1.0; }
     }
-    if tick % 10 == 0 && s.food_level < 20 { s.food_level += 1; }
+    if s.food_level < 20 { s.food_level += 1; }
 }
 
 /// The server's freeze clock after travel (LivingEntity.aiStep:697-768, removeFrost/tryAddFrost,
