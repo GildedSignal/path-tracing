@@ -1,121 +1,92 @@
-# certificates: the rest schedule, and the effect period as a schedule
+# certificates: items_rest and the effect period, expressed as wheel entries
 
-Branch `w6/certificates`, from session HEAD `9a56d9f4`. Owned: `engine/law/src/items.rs`,
-`engine/law/src/effects.rs`. Two lines outside them, both stated below.
+Branch `w6/certificates`, rebased onto `w4/certificate` (`e4c41dbe`). Owned: `items.rs`,
+`effects.rs`, `tests/certificates.rs`, `tests/data/items_rest.tsv`. `certificate.rs` untouched.
 
-`jobs/yarn-ball/dedup-data.md` **does not exist** — not in the tree, and no commit on any branch
-ever created that path. Per your instruction I worked from the item text in your message, which I
-verified against the code before changing anything: `items.rs:426-472` holds exactly the four
-polls, `effects.rs:48-50` is `duration % interval`, `:168` is the countdown. Row placement: the
-new lane-owned table `tests/data/items_rest.tsv` plus `tests/certificates.rs`; the shared
-`world_items_vehicles.tsv` and `tests/jar.rs` are untouched.
+## Entries
 
-## Item 13 — the at-rest item: four polls → one schedule
+`items_rest` is **four entries per at-rest item**, on the wheel's own forms:
 
-**Polls deleted** (`tick`, was 426-472; `ItemBody` lost `tick_count`, `pickup_delay`, `age`):
+| row kind | form | class | why |
+|---|---|---|---|
+| gait | `Form::Gait { first: gait_at, period: 4 }` | `Gait` | `first + k*period` |
+| merge | `Form::Gait { first: merge_at, period: 40 }` | `Gait` | same |
+| pickup | `Form::Crossings([pickup_at])` | `Sensor` | one-shot |
+| despawn | `Form::Crossings([despawn_at])` | `Sensor` | one-shot; `Form::Settled` when the lifetime is unlimited |
 
-| poll | was | now |
-|---|---|---|
-| count up | `body.tick_count += 1` | gone; `now` is passed in |
-| pickup | `if pickup_delay > 0 && != INFINITE { pickup_delay -= 1 }` | `rest.is_pickup(now)`, one comparison |
-| gait | `(body.tick_count + body.id) % REST_MOVE_MODULUS == 0` | `rest.is_gait(now)` |
-| merge | `body.tick_count % interval == 0` | `rest.is_merge(now)` |
-| age | `if age != INFINITE { age += 1 }` | `rest.is_despawn(now)`; `age(now)` is read |
+**A single `Crossings` entry holding all four would be wrong law.** I read `Wheel::due`: a list
+entry drains its crossings and "keeps the rest in its slot", so once the materialised gait tick
+fired the entry would be empty and every later gait silently dropped. The two periodic kinds must
+be `Form::Gait`; the form is forced by the wheel, not chosen.
 
-`Rest` carries the four crossings as **absolute ticks**, computed once at rest entry:
+`Rest::entries` / `items::rest_entries(RestFacts)` build them; each carries a real deriver
+(`rest_entry`), `Deps::of(&[Dep::Cell(support)])` — the cell under the item — and
+`Evidence { table: Table::ItemsRest, row }`, the row that judged it.
 
-```rust
-fn on_or_after(base: i32, period: i32, now: i32) -> i32 { now + (base - now).rem_euclid(period) }
+Effects: `period_certificate(PeriodFacts)` is **one entry**, `Form::Gait { first: first_in,
+period: every }` with horizon `ends_in`, and an **empty dependency set**: an effect's phase is its
+own state, so no player edit can reach it. That is asserted, not assumed.
 
-pub struct Rest {
-    entered_at: i32, pickup_at: Option<i32>, gait_at: i32,
-    merge_at: i32, merge_every: i32, despawn_at: Option<i32>, age_at_rest: i32,
-}
-Rest::at_rest(now, id, pickup_delay, age) -> Rest   // the schedule
-Rest::is_gait / is_merge / is_pickup / is_despawn(now) -> bool
-Rest::pickup_delay(now) / age(now) -> i32           // read, never counted
-```
+**Counts.** The table is 39 lines; 22 are witness rows (12 `rest`, 7 `period`, 3 `fires`). Placed:
+12 items × 4 = **48 rest entries**, plus **10 effect entries** = **58 entries**.
 
-Every kind that cannot cross is `None`, and that emptiness is the certificate. **Invalidated by**:
-a move (a `crossed_block_boundary` re-times `merge_every` to 2 and re-derives `merge_at`), a
-pickup, a merge, and a block edit under it — each re-runs `Rest::at_rest`.
+## Zero wake-ups
 
-**Rows** — `tests/data/items_rest.tsv`, section `rest`, 12 rows, one per crossing kind, each
-listing the *absolute tick numbers* it fires on: gait ×3 (phases 0, 7 and a shifted origin),
-merge ×2, pickup ×4 (finite, 1, 0, infinite), despawn ×3 (near, exact, unlimited). The two rows
-that did not exist before — the gait and the pickup gate — are the ones your item named first.
-**The same 12 rows pass on both sides**: row-by-row they are asserted against the per-tick law and
-against the schedule in the same test, so neither can drift alone.
+`my_rows_entries_owe_zero_wake_ups_until_a_player_edits_a_named_cell`:
 
-Two facts the rows found, both fixed rather than papered over:
+- The 48 rest entries, run undisturbed to each item's horizon (its lifetime, measured from its own
+  rest tick): **`wakes() == 0`**. They do come due on their own ticks (`due` is non-zero), and
+  after the horizon the wheel is silent.
+- The 10 effect entries, undisturbed to 600 ticks: **`wakes() == 0`**.
+- One `Edit::Player(cell)` at a cell the first item names: **exactly 4 entries wake** — the four
+  that name that cell — and `wakes()` rises by 4.
+- `Edit::Player` at a cell no entry names: **no entry wakes**, and no wake-up is counted.
+- `Edit::Player` at a named cell on the effect wheel: **nothing wakes** (empty deps).
 
-- **`despawn` was a level, not an edge.** `age >= LIFETIME` re-reported on every later tick,
-  because a dead item was still being ticked. An event happens once; the row pins the tick, and
-  the certificate makes it once.
-- **A row claiming merge interval 2 was wrong and was deleted.** At rest the cadence is the
-  resting one, 40; 2 is the moving cadence and is unreachable at rest. The interval column is now
-  an assertion — the observed spacing must equal it.
+`one_entry_one_cell_one_edit_wakes_exactly_one` is the literal reading on a one-item wheel: 0 wakes
+undisturbed, then one edit and `wakes() == 4` for the four entries of that one item.
 
-**Lines**: `items.rs` **495 → 555** (+60). This is growth. The four polls were five expressions
-and three fields; what replaced them is a seven-field schedule with a derivation and five readers,
-and a witness hook. The polls are gone, the line count is not smaller, and I am not going to
-present one as the other.
+## The effect verdict
 
-## Item 1 — the effect period: `duration % interval` → `Period`
+`Period` is now an entry, so the schedule half is done. What remains is a **caller defect**, and
+here is exactly where it is:
 
-**Poll deleted**: `period_fires`'s `interval <= 0 || duration % interval == 0` body. It is now
+- `engine/law/src/core.rs::tick_server_resources` (line 948) never touches effects — `grep
+  "effects::" core.rs` returns nothing. It calls `regenerate` and steps the food clock. **The
+  missing call is there**: it must ask the wheel `due(now)` and dispatch to
+  `MobEffectInstance::tick_server`.
+- Its three callers (`core.rs:1208`, `:1214`, `:1221`) are the loops that would pass `now`, which
+  is the clock the wheel's keys are already in.
+- `MobEffectInstance::update` (`effects.rs`, mine) must `re_derive` the period entry when a
+  stronger dose lands — that is the "re-derived when a stronger effect lands" half, and it belongs
+  in my file, not `core.rs`.
 
-```rust
-pub struct Period { first_in: i32, every: i32, ends_in: i32 }
-Period::of(duration, amplifier, base) -> Option<Period>   // None: infinite reads the tick count
-Period::next_in(now) -> Option<i32>                       // the skip a scheduler takes
-Period::offsets() -> impl Iterator<Item = i32>            // every fire to the end
+So: `core.rs` is the file; `tick_server_resources` is the function; three call sites. Not wired,
+because `core.rs` is not this lane's file.
 
-period_fires(duration, amplifier, base) = Period::of(..).map_or(fallback, |p| p.first_in == 0)
-```
+## Two gaps in the wheel's own registry, for whoever owns `certificate.rs`
 
-`first_in == 0` is exactly the old modulo: the modulo was the crossing discovered late, the
-certificate is the same crossing computed forward. `base >> (amplifier & 31)` survives inside
-`Period::of`, which is where a schedule is derived.
+1. `Generator` is `{ Daylight, RedstoneClock, Gait }`. Neither an item's rest schedule nor an
+   effect's period is any of the three, so all 58 entries borrow `Generator::Gait` to have a
+   value. The honest fix is `Generator::Items` and `Generator::Effect`. `Seat::owner` exists
+   precisely to answer "who re-derives this", and today it answers wrongly for my entries.
+2. `Evidence.row` is `u16` and my rows are tagged by index in the table, which is only meaningful
+   alongside `Table::ItemsRest`; `Table::ItemsRest` already existed, so the wheel anticipated this
+   table and nothing was added.
 
-**Rows** — `items_rest.tsv` sections `period` (7 rows: `first_in`, `every`, `ends_in`) and `fires`
-(3 rows: the full expansion over the countdown). Each row is asserted twice: against the per-tick
-`period_fires` observation and against `Period::offsets()`. `player.rs`'s
-`wither_should_apply_effect_tick` still routes through `period_fires`, and a third test pins the
-two entry points together so they cannot drift.
+## Lines
 
-**Lines**: `effects.rs` **206 → 248** (+42).
+| file | w4/certificate tip | now | delta |
+|---|---|---|---|
+| `items.rs` | 495 | 624 | +129 (60 schedule, 69 wheel entries) |
+| `effects.rs` | 206 | 291 | +85 (42 schedule, 43 wheel entries) |
+| both | 701 | 915 | **+214** |
 
-**What is NOT done here, and I am not claiming it.** The brief asks the schedule to be
-*re-derived when a stronger effect lands*. I did not carry a `Period` on `MobEffectInstance`, so
-`update` does not re-derive one and `should_apply_effect_tick_this_tick` still asks per tick — now
-via the schedule, but still per tick. The skip that `next_in` exists for is taken by no caller:
-`tick_effects` and `tick_server` have **no production caller at all** (only their own in-file
-tests), so wiring the walk means changing `core.rs`, which is outside this lane. Deriving the
-certificate and then storing it on an instance nothing drives would have been the bandaid.
+Growth again, and by a lot: expressing the schedule on the wheel costs more than the schedule did.
+What it buys is that the entries are on the same calendar as every other generator, so the
+zero-wake-up measure is taken by neighbour's code rather than by mine.
 
 ## Rows run
 
-- `cargo test -p law --lib` — **101 passed**.
-- `cargo test -p law --test certificates` — **3 passed** (22 rows: 12 rest, 7 period, 3 fires).
-- `cargo test -p law --test jar` — **21 passed**.
-- `cargo test -p law --test replay` — **31 passed**, 5 ignored.
-- `stone_motion_replays_jar` and `water_float_replays_jar` pin exact f64 velocity bits per tick and
-  both still pass, so the certificate did not move the motion trace.
-
-Law total **17,347 → 17,445** (+98): +60 items, +42 effects, −4 from the two poll bodies.
-
-## The two lines outside my files
-
-- `pub mod effects;` in `lib.rs` (was private): the module's items were already `pub` and the
-  period rows must reach `period_fires` from the integration test.
-- Nothing else. `world_items_vehicles.tsv`, `tests/jar.rs`, `core.rs` and `player.rs` are untouched.
-
-## For another lane
-
-1. **`tick_effects` has no production caller.** The effect certificate cannot be walked until
-   `core.rs` drives it from a schedule; that is where `Period::next_in` gets spent.
-2. **`ItemEntity.tick` has no production caller either.** The rest schedule is the shape a
-   `sim`-side item pass needs; today only the witness runs it.
-3. **`Rest` is re-derived by the caller, not by an edit hook.** A block edit under a resting item
-   must call `Rest::at_rest` again; no such hook exists in this lane's files.
+`--lib` 107 passed · `--test certificates` **5 passed** · `--test jar` 21 passed ·
+`--test certificate_witness` (neighbour's) 10 passed.

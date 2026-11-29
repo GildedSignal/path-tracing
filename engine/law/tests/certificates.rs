@@ -233,3 +233,125 @@ fn the_within_effect_period_is_the_same_schedule_as_the_effects_row() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The wheel: my rows expressed as entries, judged by neighbour's measure.
+// ---------------------------------------------------------------------------
+
+use law::certificate::{Certificate, Class, Dep, Deps, Edit, Form, Generator, Wheel};
+use law::effects::{PeriodCause, PeriodFacts};
+use law::items::{rest_entries, RestCause, RestFacts};
+
+/// Every row of the table, placed on one wheel. The two acceptance properties are read off it:
+/// an undisturbed world owes zero wake-ups, and one player edit wakes exactly what names that cell.
+#[test]
+fn my_rows_entries_owe_zero_wake_ups_until_a_player_edits_a_named_cell() {
+    let mut wheel: Wheel<RestCause, RestFacts> = Wheel::new();
+    let mut support_of: Vec<(usize, [i32; 3])> = Vec::new();
+    let mut placed = 0;
+    let mut horizon = 0u64;
+
+    for (index, row) in rows().into_iter().enumerate() {
+        if row.section != "rest" { continue }
+        let [kind, id, now, pickup_delay, age, _interval, window, _ticks] = &row.fields[..] else {
+            panic!("rest row needs 8 fields")
+        };
+        let _ = kind;
+        let support = [index as i32, 64, 7];
+        let facts = RestFacts {
+            now: now.parse().expect("now"),
+            id: id.parse().expect("id"),
+            pickup_delay: pickup_delay.parse().expect("pickup_delay"),
+            age: age.parse().expect("age"),
+            support,
+            row: index as u16 + 1,
+            // The horizon is the lifetime measured from the rest entry, which is where it ends.
+            horizon: (now.parse::<i32>().expect("now") + items::LIFETIME) as u64,
+        };
+        horizon = horizon.max(facts.horizon);
+        support_of.push((index, support));
+        for entry in rest_entries(&facts) {
+            wheel.place(entry);
+            placed += 1;
+        }
+    }
+    assert_eq!(support_of.len(), 12, "one item per rest row");
+    assert_eq!(placed, 48, "four entries per at-rest item: gait, merge, pickup, despawn");
+
+    // The effect rows are entries too, and their dependency set is empty: no player edit can reach
+    // an effect's phase, which is its own state.
+    let mut effect_entries: Wheel<PeriodCause, PeriodFacts> = Wheel::new();
+    let mut effects_placed = 0;
+    for (index, row) in rows().into_iter().enumerate() {
+        let (duration, amplifier, base) = match row.section.as_str() {
+            "period" => (row.fields[0].clone(), row.fields[1].clone(), row.fields[2].clone()),
+            "fires" => (row.fields[0].clone(), row.fields[1].clone(), row.fields[2].clone()),
+            _ => continue,
+        };
+        let facts = PeriodFacts {
+            duration: duration.parse().expect("duration"),
+            amplifier: amplifier.parse().expect("amplifier"),
+            base: base.parse().expect("base"),
+            row: index as u16 + 1,
+        };
+        let entry = law::effects::period_certificate(&facts);
+        assert!(matches!(entry.class(), Class::Gait | Class::Sensor));
+        effect_entries.place(entry);
+        effects_placed += 1;
+    }
+    assert_eq!(effects_placed, 10, "7 period rows and 3 fires rows, all on the wheel");
+
+    // Undisturbed: run past every horizon in the table. Nothing arrives, so nothing wakes.
+    let mut due_since = 0usize;
+    for now in 0..=horizon {
+        due_since += wheel.due(now).len();
+    }
+    assert_eq!(wheel.wakes(), 0, "an undisturbed world owes zero wake-ups");
+    assert!(due_since > 0, "the gaits and crossings do come due on their own ticks");
+    assert_eq!(wheel.due(horizon + 1).len(), 0, "and after the horizon, silence");
+
+    // The effect wheel, undisturbed, likewise owes nothing.
+    for now in 0..=600u64 {
+        effect_entries.due(now);
+    }
+    assert_eq!(effect_entries.wakes(), 0, "an undisturbed effect owes zero wake-ups");
+
+    // One player edit at a cell the first item names wakes exactly that item's entries.
+    let (_, cell) = support_of[0];
+    let woken = wheel.wake(Edit::Player(cell));
+    assert_eq!(woken.len(), 4, "the four entries that name that cell, and no others");
+    for handle in &woken {
+        let entry = wheel.entry(*handle).expect("a placed entry");
+        assert!(entry.deps().hit(Edit::Player(cell)), "every woken entry names the cell");
+        assert_eq!(entry.seat().evidence.table, law::certificate::Table::ItemsRest);
+    }
+    // A cell no entry names wakes nothing, and costs no wake-up.
+    assert!(wheel.wake(Edit::Player([99, 64, 99])).is_empty(), "an unnamed cell wakes nothing");
+    // The effect wheel is untouched by a player edit: its deps are empty by construction.
+    assert!(effect_entries.wake(Edit::Player(cell)).is_empty(), "a player cannot edit an effect's phase");
+}
+
+/// The literal reading too: one entry, one cell, one edit, exactly one wake-up.
+#[test]
+fn one_entry_one_cell_one_edit_wakes_exactly_one() {
+    let mut wheel: Wheel<RestCause, RestFacts> = Wheel::new();
+    let support = [3, 64, -2];
+    let facts = RestFacts {
+        now: 0, id: 0, pickup_delay: 40, age: 0, support, row: 1, horizon: items::LIFETIME as u64,
+    };
+    let entries = rest_entries(&facts);
+    for entry in entries {
+        assert!(matches!(entry.form(), Form::Gait { .. } | Form::Crossings(_)));
+        wheel.place(entry);
+    }
+    for now in 0..=items::LIFETIME as u64 {
+        wheel.due(now);
+    }
+    assert_eq!(wheel.wakes(), 0, "undisturbed, nothing wakes");
+    let woken = wheel.wake(Edit::Player(support));
+    assert_eq!(woken.len(), 4, "the edit reaches the four entries of this one item");
+    assert_eq!(wheel.wakes(), 4, "and the wheel counted exactly those");
+    assert!(Deps::of(&[Dep::Cell(support)]).hit(Edit::Player(support)));
+    let _: Option<&Certificate<RestCause, RestFacts>> = wheel.entry(0);
+    let _ = Generator::Gait;
+}

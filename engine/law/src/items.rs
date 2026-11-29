@@ -15,6 +15,8 @@
 //! - `Player.startAutoSpinAttack`, `Player.getDesiredPose`, `Avatar.POSES`
 //! - `LivingEntity.aiStep` (`@789-813`), `LivingEntity.checkAutoSpinAttack` (`@0-152`)
 
+use crate::certificate::{Certificate, Class, Crossing, Dep, Deps, Evidence, Generator, Local, Seat, Table};
+use crate::ticks::TickPriority;
 use crate::{math, Aabb, BlockPos, Vec3};
 
 // ============================================================================
@@ -845,6 +847,96 @@ pub fn pickup_box(player_aabb: Aabb, vehicle_aabb: Option<Aabb>) -> Aabb {
 #[inline]
 pub fn can_pickup(player_aabb: Aabb, vehicle_aabb: Option<Aabb>, item_pos: Vec3, pickup_delay: i32) -> bool {
     pickup_delay == 0 && pickup_box(player_aabb, vehicle_aabb).intersects(item_aabb(item_pos))
+}
+
+// ============================================================================
+// The rest schedule as wheel entries (`certificate::Wheel`)
+// ============================================================================
+
+/// Which of the four crossings a wheel entry carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestCause {
+    Gait,
+    Merge,
+    Pickup,
+    Despawn,
+}
+
+/// What re-derives an item's rest entries: the state it came to rest in, the cell beneath it, and
+/// the row that judged it. The support cell is the whole dependency — a block edit there is the
+/// only outside act that can end this schedule.
+#[derive(Clone, Copy, Debug)]
+pub struct RestFacts {
+    pub now: i32,
+    pub id: i32,
+    pub pickup_delay: i32,
+    pub age: i32,
+    pub support: BlockPos,
+    pub row: u16,
+    pub horizon: u64,
+}
+
+/// The seat an item's rest entry sits in. The wheel's `Generator` registry names three owners and
+/// none of them is an item, so this borrows `Gait`; the honest fix is an `Items` variant in
+/// `certificate.rs`, which is not this lane's file and is named in the report.
+fn rest_seat(class: Class, id: i64, row: u16) -> Seat {
+    Seat {
+        class,
+        priority: TickPriority::Normal,
+        id,
+        owner: Generator::Gait,
+        evidence: Evidence { table: Table::ItemsRest, row },
+        local: Local::ROOT,
+    }
+}
+
+/// One entry, rebuilt from its facts: the deriver the wheel calls when an edit breaks it.
+fn rest_entry(facts: &RestFacts, cause: RestCause) -> Certificate<RestCause, RestFacts> {
+    let rest = Rest::at_rest(facts.now, facts.id, facts.pickup_delay, facts.age);
+    let deps = Deps::of(&[Dep::Cell(facts.support)]);
+    let derive: fn(&RestFacts) -> Certificate<RestCause, RestFacts> = match cause {
+        RestCause::Gait => |f| rest_entry(f, RestCause::Gait),
+        RestCause::Merge => |f| rest_entry(f, RestCause::Merge),
+        RestCause::Pickup => |f| rest_entry(f, RestCause::Pickup),
+        RestCause::Despawn => |f| rest_entry(f, RestCause::Despawn),
+    };
+    match cause {
+        // The two periodic kinds ARE gaits: `first + k*period`. As a `Crossings` entry the wheel
+        // would drain the single materialised cause and then owe nothing, silently losing every
+        // later gait, so the form is not a preference here — it is the only correct one.
+        RestCause::Gait => Certificate::gait(
+            rest_seat(Class::Gait, 0, facts.row), deps, facts.horizon, derive,
+            rest.gait_at.max(0) as u64, REST_MOVE_MODULUS as u64, cause,
+        ),
+        RestCause::Merge => Certificate::gait(
+            rest_seat(Class::Gait, 1, facts.row), deps, facts.horizon, derive,
+            rest.merge_at.max(0) as u64, rest.merge_every as u64, cause,
+        ),
+        // The two one-shot kinds are crossing lists of one, and a kind that cannot cross has no
+        // entry at all: the emptiness is the certificate.
+        RestCause::Pickup => match rest.pickup_at {
+            Some(at) => Certificate::new(
+                rest_seat(Class::Sensor, 2, facts.row), Box::new([Crossing { at: at.max(0) as u64, cause }]),
+                deps, facts.horizon, derive,
+            ),
+            None => Certificate::nothing(rest_seat(Class::Sensor, 2, facts.row), deps, facts.horizon, derive),
+        },
+        RestCause::Despawn => match rest.despawn_at {
+            Some(at) => Certificate::new(
+                rest_seat(Class::Sensor, 3, facts.row), Box::new([Crossing { at: at.max(0) as u64, cause }]),
+                deps, facts.horizon, derive,
+            ),
+            None => Certificate::nothing(rest_seat(Class::Sensor, 3, facts.row), deps, facts.horizon, derive),
+        },
+    }
+}
+
+/// The schedule as FOUR wheel entries, one per crossing kind.
+pub fn rest_entries(facts: &RestFacts) -> Vec<Certificate<RestCause, RestFacts>> {
+    [RestCause::Gait, RestCause::Merge, RestCause::Pickup, RestCause::Despawn]
+        .into_iter()
+        .map(|cause| rest_entry(facts, cause))
+        .collect()
 }
 
 #[cfg(test)]

@@ -17,7 +17,9 @@
 //! cooldown in the same pass. A tick here assumes that decrement already
 //! happened (`ServerResourceEvent::HurtCooldownTick`).
 
+use crate::certificate::{Certificate, Class, Deps, Evidence, Generator, Local, Seat, Table};
 use crate::state::PlayerState;
+use crate::ticks::TickPriority;
 
 /// The kit's verbs for the effects the bot's plan consumes. A block is its
 /// answers to the kit's verbs; an effect is its answers to these.
@@ -378,6 +380,67 @@ impl crate::state::Wire for Vec<MobEffectInstance> {
         if count > (b.words.len() - b.at) as u64 / 4 { return Err(crate::BitsRefusal { position: at, reason: "effect count" }); }
         (0..count).map(|_| MobEffectInstance::take(b)).collect()
     }
+}
+
+// ============================================================================
+// The period as a wheel entry (`certificate::Wheel`)
+// ============================================================================
+
+/// The one cause a periodic effect produces: a fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeriodCause {
+    Fire,
+}
+
+/// What re-derives an effect's period entry. An effect's phase is its own state, not a cell fact,
+/// so the dependency set is empty: nothing a player edits can break it. What ends it is the owner
+/// re-deriving — a stronger dose landing in `MobEffectInstance::update`, or the countdown spending.
+#[derive(Clone, Copy, Debug)]
+pub struct PeriodFacts {
+    pub duration: i32,
+    pub amplifier: i32,
+    pub base: i32,
+    pub row: u16,
+}
+
+/// The seat. The wheel's `Generator` registry names three owners and none is an effect, so this
+/// borrows `Gait`; the honest fix is an `Effect` variant in `certificate.rs`, named in the report.
+fn period_seat(row: u16) -> Seat {
+    Seat {
+        class: Class::Gait,
+        priority: TickPriority::Normal,
+        id: 0,
+        owner: Generator::Gait,
+        evidence: Evidence { table: Table::ItemsRest, row },
+        local: Local::ROOT,
+    }
+}
+
+fn period_entry(facts: &PeriodFacts) -> Certificate<PeriodCause, PeriodFacts> {
+    period_derived(facts, facts.row)
+}
+
+fn period_derived(facts: &PeriodFacts, row: u16) -> Certificate<PeriodCause, PeriodFacts> {
+    match Period::of(facts.duration, facts.amplifier, facts.base) {
+        // A period is a gait: `first_in + k*every`, ending when the countdown is spent. The
+        // horizon is that end, so the entry owes nothing past it.
+        Some(period) => Certificate::gait(
+            period_seat(row),
+            Deps::of(&[]),
+            period.ends_in.max(0) as u64,
+            period_entry,
+            period.first_in.max(0) as u64,
+            period.every.max(1) as u64,
+            PeriodCause::Fire,
+        ),
+        // An infinite duration reads the entity's tick count: no countdown, so no schedule.
+        None => Certificate::nothing(period_seat(row), Deps::of(&[]), u64::MAX, period_entry),
+    }
+}
+
+/// The effect's period as one wheel entry.
+pub fn period_certificate(facts: &PeriodFacts) -> Certificate<PeriodCause, PeriodFacts> {
+    period_derived(facts, facts.row)
 }
 
 #[cfg(test)]
