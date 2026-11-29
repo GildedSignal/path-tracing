@@ -1,5 +1,6 @@
 pub mod basis;
 pub mod mining;
+pub mod light;
 include!(concat!(env!("OUT_DIR"),"/law_hash.rs"));
 pub mod codec;
 pub mod footprint;
