@@ -15,7 +15,10 @@ pub mod face;
 
 pub mod math;
 pub mod shapes;
+pub mod anvil;
+pub mod charge;
 pub mod breath;
+pub mod cooking;
 pub mod mounts;
 pub mod trading;
 mod state;
@@ -73,6 +76,7 @@ pub mod combat;
 pub mod entity_contact;
 pub mod explosion;
 
+pub mod climb;
 pub mod falling;
 pub mod fire;
 pub mod fluid;
@@ -89,6 +93,7 @@ pub mod interact;
 pub mod pearl;
 pub mod place;
 pub mod player;
+pub mod population;
 pub use player::death::{below_world, respawn, FELL_OUT_OF_WORLD};
 pub mod portal;
 pub mod portal_wire;
