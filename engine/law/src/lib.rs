@@ -88,6 +88,7 @@ pub mod portal;
 pub mod world_hooks;
 
 pub mod block_hooks;
+pub mod env_damage;
 pub mod items;
 pub mod minecart;
 pub mod projectiles;
