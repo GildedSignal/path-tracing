@@ -5,7 +5,9 @@
 //! - `body`: per tick, velocity += input + gravity, move with `sweep`, velocity × drag.
 //! - `sweep`: an AABB through a box set, axis by axis; step-up is the same sweep lifted.
 //! - `ray`: DDA through cells, each clipped against its boxes.
-//! - `clock`: a counter, a threshold that fires, a reset.
+//! - `clock`: one step toward a bound, read three ways -- a cooldown resting on the pin, a
+//!   crossing that fires and lands, a phase that recurs (asked forward: `next_wake`, which the
+//!   wheel calls to name a gait's next cause).
 //! - `scale`: a base under a list of modifiers, in three phases or one written chain.
 pub mod body;
 pub mod cell;

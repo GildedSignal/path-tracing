@@ -88,7 +88,7 @@ pub fn tick_air(
     let in_water = eye_in_water && !eye_in_bubble_column;
     if in_water && !can_breathe_underwater && !has_water_breathing(effects) && !player_invulnerable {
         let (mut air, step) = (air, decrease_air_supply(air, oxygen_bonus, random) - air);
-        let drowns = crate::basis::clock::Clock { step, ..crate::basis::clock::AIR }.tick(&mut air);
+        let drowns = crate::basis::clock::Crossing { step, ..crate::basis::clock::AIR }.tick(&mut air);
         (air, drowns.then_some(DrownHit { damage: DROWN_DAMAGE }))
     } else if air < MAX_AIR_SUPPLY && (!in_water || effects_refill_air_supply(effects)) {
         (increase_air_supply(air), None)

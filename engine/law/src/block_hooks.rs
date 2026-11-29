@@ -194,7 +194,7 @@ impl ShulkerBoxEntityState {
             Opening => (SHULKER_ANIMATION_STEP, 0.0, 1.0, Opened),
             Closing => (-SHULKER_ANIMATION_STEP, 1.0, 0.0, Closed),
         };
-        let (next, reached) = crate::basis::clock::advance_progress(self.progress, step, end);
+        let (next, reached) = crate::basis::clock::Crossing { step, at: end, land: end }.next(self.progress);
         self.progress = next;
         if reached {
             self.status = settled;

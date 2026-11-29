@@ -467,7 +467,7 @@ pub fn tick(body: &mut ItemBody, fluid: Fluid, ground: Option<f64>, friction: f3
         || old.y.floor() != body.position.y.floor()
         || old.z.floor() != body.position.z.floor();
     let interval = if crossed { MERGE_INTERVAL_MOVING } else { MERGE_INTERVAL_RESTING };
-    let try_merge = body.tick_count % interval == 0; // server-side and isMergable() checked by caller
+    let try_merge = crate::basis::clock::in_phase(body.tick_count, interval); // server-side and isMergable() checked by caller
     if body.age != INFINITE_LIFETIME_AGE {
         body.age += 1;
     }
