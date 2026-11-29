@@ -1,0 +1,186 @@
+CONST	SLEEP_DURATION	100	jar:SleepProbe.txt:208
+CONST	WAKE_TIMER	110	derived:Player.txt:142-153
+CONST	BED_REACH_XZ	3.0	derived:ServerPlayer.txt:2817-2821
+CONST	BED_REACH_Y	2.0	derived:ServerPlayer.txt:2826-2830
+CONST	MONSTER_SEARCH_XZ	8.0	derived:ServerPlayer.txt:184-186
+CONST	MONSTER_SEARCH_Y	5.0	derived:ServerPlayer.txt:189-192
+BEDRULE	WHEN_DARK	ALWAYS	0	jar:SleepProbe.txt:209
+BEDRULE	NEVER	NEVER	1	jar:SleepProbe.txt:210
+BEDRULE_NAMES	ALWAYS	WHEN_DARK	NEVER	jar:SleepProbe.txt:211
+NEEDED	0	0	1	jar:SleepProbe.txt:1
+NEEDED	0	50	1	jar:SleepProbe.txt:4
+NEEDED	0	51	1	jar:SleepProbe.txt:5
+NEEDED	0	100	1	jar:SleepProbe.txt:7
+NEEDED	0	101	1	jar:SleepProbe.txt:8
+NEEDED	1	0	1	jar:SleepProbe.txt:10
+NEEDED	1	50	1	jar:SleepProbe.txt:13
+NEEDED	1	51	1	jar:SleepProbe.txt:14
+NEEDED	1	100	1	jar:SleepProbe.txt:16
+NEEDED	1	101	2	jar:SleepProbe.txt:17
+NEEDED	2	0	1	jar:SleepProbe.txt:19
+NEEDED	2	50	1	jar:SleepProbe.txt:22
+NEEDED	2	51	2	jar:SleepProbe.txt:23
+NEEDED	2	100	2	jar:SleepProbe.txt:25
+NEEDED	2	101	3	jar:SleepProbe.txt:26
+NEEDED	3	0	1	jar:SleepProbe.txt:28
+NEEDED	3	50	2	jar:SleepProbe.txt:31
+NEEDED	3	51	2	jar:SleepProbe.txt:32
+NEEDED	3	100	3	jar:SleepProbe.txt:34
+NEEDED	3	101	4	jar:SleepProbe.txt:35
+NEEDED	4	0	1	jar:SleepProbe.txt:37
+NEEDED	4	50	2	jar:SleepProbe.txt:40
+NEEDED	4	51	3	jar:SleepProbe.txt:41
+NEEDED	4	100	4	jar:SleepProbe.txt:43
+NEEDED	4	101	5	jar:SleepProbe.txt:44
+NEEDED	5	0	1	jar:SleepProbe.txt:46
+NEEDED	5	50	3	jar:SleepProbe.txt:49
+NEEDED	5	51	3	jar:SleepProbe.txt:50
+NEEDED	5	100	5	jar:SleepProbe.txt:52
+NEEDED	5	101	6	jar:SleepProbe.txt:53
+NEEDED	8	0	1	jar:SleepProbe.txt:55
+NEEDED	8	50	4	jar:SleepProbe.txt:58
+NEEDED	8	51	5	jar:SleepProbe.txt:59
+NEEDED	8	100	8	jar:SleepProbe.txt:61
+NEEDED	8	101	9	jar:SleepProbe.txt:62
+NEEDED	17	0	1	jar:SleepProbe.txt:73
+NEEDED	17	50	9	jar:SleepProbe.txt:76
+NEEDED	17	51	9	jar:SleepProbe.txt:77
+NEEDED	17	100	17	jar:SleepProbe.txt:79
+NEEDED	17	101	18	jar:SleepProbe.txt:80
+NEEDED	100	0	1	jar:SleepProbe.txt:82
+NEEDED	100	50	50	jar:SleepProbe.txt:85
+NEEDED	100	51	51	jar:SleepProbe.txt:86
+NEEDED	100	100	100	jar:SleepProbe.txt:88
+NEEDED	100	101	101	jar:SleepProbe.txt:89
+ENOUGH	1	1	50	1	jar:SleepProbe.txt:92
+ENOUGH	1	1	100	1	jar:SleepProbe.txt:93
+ENOUGH	2	1	50	1	jar:SleepProbe.txt:95
+ENOUGH	2	1	100	0	jar:SleepProbe.txt:96
+ENOUGH	2	2	50	1	jar:SleepProbe.txt:98
+ENOUGH	2	2	100	1	jar:SleepProbe.txt:99
+ENOUGH	3	2	50	1	jar:SleepProbe.txt:101
+ENOUGH	3	2	100	0	jar:SleepProbe.txt:102
+ENOUGH	3	3	50	1	jar:SleepProbe.txt:104
+ENOUGH	3	3	100	1	jar:SleepProbe.txt:105
+ENOUGH	4	3	50	1	jar:SleepProbe.txt:113
+ENOUGH	4	3	100	0	jar:SleepProbe.txt:114
+ENOUGH	4	4	50	1	jar:SleepProbe.txt:116
+ENOUGH	4	4	100	1	jar:SleepProbe.txt:117
+ENOUGH	5	4	50	1	jar:SleepProbe.txt:119
+ENOUGH	5	4	100	0	jar:SleepProbe.txt:120
+ENOUGH	5	5	50	1	jar:SleepProbe.txt:122
+ENOUGH	5	5	100	1	jar:SleepProbe.txt:123
+ENOUGH	8	7	50	1	jar:SleepProbe.txt:125
+ENOUGH	8	7	100	0	jar:SleepProbe.txt:126
+ENOUGH	8	8	50	1	jar:SleepProbe.txt:128
+ENOUGH	8	8	100	1	jar:SleepProbe.txt:129
+ENOUGH	16	15	50	1	jar:SleepProbe.txt:131
+ENOUGH	16	15	100	0	jar:SleepProbe.txt:132
+ENOUGH	16	16	50	1	jar:SleepProbe.txt:134
+ENOUGH	16	16	100	1	jar:SleepProbe.txt:135
+MARKER	0	24000	0	24000	jar:SleepProbe.txt:136
+MARKER	0	24000	13000	24000	jar:SleepProbe.txt:138
+MARKER	0	24000	23999	24000	jar:SleepProbe.txt:140
+MARKER	0	24000	24000	48000	jar:SleepProbe.txt:141
+MARKER	0	24000	100000	120000	jar:SleepProbe.txt:143
+MARKER	13000	24000	0	13000	jar:SleepProbe.txt:144
+MARKER	13000	24000	13000	37000	jar:SleepProbe.txt:146
+MARKER	13000	24000	23999	37000	jar:SleepProbe.txt:148
+MARKER	13000	24000	24000	37000	jar:SleepProbe.txt:149
+MARKER	13000	24000	100000	109000	jar:SleepProbe.txt:151
+MARKER	23999	24000	0	23999	jar:SleepProbe.txt:160
+MARKER	23999	24000	13000	23999	jar:SleepProbe.txt:162
+MARKER	23999	24000	23999	47999	jar:SleepProbe.txt:164
+MARKER	23999	24000	24000	47999	jar:SleepProbe.txt:165
+MARKER	23999	24000	100000	119999	jar:SleepProbe.txt:167
+MARKER	24000	24000	0	24000	jar:SleepProbe.txt:168
+MARKER	24000	24000	13000	24000	jar:SleepProbe.txt:170
+MARKER	24000	24000	23999	24000	jar:SleepProbe.txt:172
+MARKER	24000	24000	24000	48000	jar:SleepProbe.txt:173
+MARKER	24000	24000	100000	120000	jar:SleepProbe.txt:175
+MARKER	13000	-1	0	13000	jar:SleepProbe.txt:192
+MARKER	13000	-1	13000	13000	jar:SleepProbe.txt:194
+MARKER	13000	-1	23999	13000	jar:SleepProbe.txt:196
+MARKER	13000	-1	24000	13000	jar:SleepProbe.txt:197
+MARKER	13000	-1	100000	13000	jar:SleepProbe.txt:199
+MARKER	24000	-1	0	24000	jar:SleepProbe.txt:200
+MARKER	24000	-1	13000	24000	jar:SleepProbe.txt:202
+MARKER	24000	-1	23999	24000	jar:SleepProbe.txt:204
+MARKER	24000	-1	24000	24000	jar:SleepProbe.txt:205
+MARKER	24000	-1	100000	24000	jar:SleepProbe.txt:207
+STATE	1	0	Asleep	derived:LivingEntity.txt:10339-10344,Player.txt:125-153
+STATE	1	50	Asleep	derived:LivingEntity.txt:10339-10344,Player.txt:125-153
+STATE	1	100	Asleep	derived:LivingEntity.txt:10339-10344,Player.txt:125-153
+STATE	0	0	Awake	derived:LivingEntity.txt:10339-10344,Player.txt:125-153
+STATE	0	1	Waking	derived:LivingEntity.txt:10339-10344,Player.txt:125-153
+STATE	0	100	Waking	derived:LivingEntity.txt:10339-10344,Player.txt:125-153
+STATE	0	109	Waking	derived:LivingEntity.txt:10339-10344,Player.txt:125-153
+DEEP	1	99	0	derived:Player.txt:3273-3286
+DEEP	1	100	1	derived:Player.txt:3273-3286
+DEEP	1	101	1	derived:Player.txt:3273-3286
+DEEP	0	100	0	derived:Player.txt:3273-3286
+DEEP	0	0	0	derived:Player.txt:3273-3286
+START	1	50	1	DARK	1	1	0	0	0	NONE	OtherProblem	0	0	50	1	derived:ServerPlayer.txt:2623-2776
+START	0	0	0	DARK	1	1	0	0	0	NONE	OtherProblem	0	0	0	0	derived:ServerPlayer.txt:2623-2776
+START	0	0	1	EXPLODES	1	1	0	0	0	NONE	Rule	0	0	0	0	derived:ServerPlayer.txt:2623-2776
+START	0	0	1	DARK	0	1	0	0	0	NONE	Rule	1	1	0	0	derived:ServerPlayer.txt:2623-2776
+START	0	0	1	DARK	1	0	1	0	1	NONE	TooFarAway	0	0	0	0	derived:ServerPlayer.txt:2623-2776
+START	0	0	1	DARK	1	1	1	0	1	NONE	Obstructed	0	0	0	0	derived:ServerPlayer.txt:2623-2776
+START	0	0	1	DARK	1	1	0	0	1	NONE	NotSafe	1	1	0	0	derived:ServerPlayer.txt:2623-2776
+START	0	0	1	DARK	1	1	0	1	1	NONE	OK	1	1	0	1	derived:ServerPlayer.txt:2623-2776
+START	0	0	1	DARK	1	1	0	0	0	SAME	OK	1	0	0	1	derived:ServerPlayer.txt:2623-2776
+START	0	0	1	DARK	1	1	0	0	0	OTHER	OK	1	1	0	1	derived:ServerPlayer.txt:2623-2776
+START	0	0	1	EXPLODES	1	0	1	0	1	NONE	Rule	0	0	0	0	derived:ServerPlayer.txt:2623-2776
+START	0	100	1	DARK	1	1	0	0	0	NONE	OK	1	1	0	1	derived:ServerPlayer.txt:2623-2776
+TICK	1	0	1	1	1	0	Asleep	derived:Player.txt:309-355
+TICK	1	99	1	1	100	0	Asleep	derived:Player.txt:309-355
+TICK	1	100	1	1	100	0	Asleep	derived:Player.txt:309-355
+TICK	1	50	0	0	100	1	Waking	derived:Player.txt:309-355
+TICK	0	100	1	0	101	0	Waking	derived:Player.txt:309-355
+TICK	0	109	0	0	0	0	Awake	derived:Player.txt:309-355
+TICK	0	0	1	0	0	0	Awake	derived:Player.txt:309-355
+STOP	100	1	0	0	Awake	derived:Player.txt:3242-3264
+STOP	37	0	100	0	Waking	derived:Player.txt:3242-3264
+STOP	0	1	0	0	Awake	derived:Player.txt:3242-3264
+STOP	100	0	100	0	Waking	derived:Player.txt:3242-3264
+DEEPCMP	4	3	100	0	derived:SleepStatus.txt:29-47
+DEEPCMP	4	4	100	1	derived:SleepStatus.txt:29-47
+DEEPCMP	4	3	50	1	derived:SleepStatus.txt:29-47
+DEEPCMP	17	9	51	1	derived:SleepStatus.txt:29-47
+DEEPCMP	17	8	51	0	derived:SleepStatus.txt:29-47
+DEEPCMP	1	1	100	1	derived:SleepStatus.txt:29-47
+DEEPCMP	1	0	100	0	derived:SleepStatus.txt:29-47
+DEEPCMP	100	100	100	1	derived:SleepStatus.txt:29-47
+DEEPCMP	100	99	100	0	derived:SleepStatus.txt:29-47
+UPDATE	0	0	AA	2	0	0	derived:SleepStatus.txt:79-121
+UPDATE	0	0	S	1	1	1	derived:SleepStatus.txt:79-121
+UPDATE	1	1	AA	2	0	1	derived:SleepStatus.txt:79-121
+UPDATE	1	1	S	1	1	0	derived:SleepStatus.txt:79-121
+UPDATE	1	1	SX	1	1	0	derived:SleepStatus.txt:79-121
+UPDATE	2	2	SS	2	2	0	derived:SleepStatus.txt:79-121
+UPDATE	0	0	X	0	0	0	derived:SleepStatus.txt:79-121
+UPDATE	1	0	SA	2	1	1	derived:SleepStatus.txt:79-121
+REACH	0.5	64	0.5	0	64	0	1	derived:ServerPlayer.txt:2809-2845
+REACH	3.5	64	0.5	0	64	0	1	derived:ServerPlayer.txt:2809-2845
+REACH	3.5000001	64	0.5	0	64	0	0	derived:ServerPlayer.txt:2809-2845
+REACH	0.5	66	0.5	0	64	0	1	derived:ServerPlayer.txt:2809-2845
+REACH	0.5	66.0001	0.5	0	64	0	0	derived:ServerPlayer.txt:2809-2845
+REACH	0.5	63	0.5	0	64	0	1	derived:ServerPlayer.txt:2809-2845
+REACH	0.5	64	4.5	0	64	0	0	derived:ServerPlayer.txt:2809-2845
+BEDBOX	0	64	0	-7.5	59	-7.5	8.5	69	8.5	derived:ServerPlayer.txt:184-265
+BEDBOX	-3	70	5	-10.5	65	-2.5	5.5	75	13.5	derived:ServerPlayer.txt:184-265
+BEDRANGE	0.5	64	0.5	0	64	0	EAST	1	derived:ServerPlayer.txt:2791-2807
+BEDRANGE	-2.6	64	0.5	0	64	0	EAST	1	derived:ServerPlayer.txt:2791-2807
+BEDRANGE	-2.6	64	0.5	0	64	0	WEST	0	derived:ServerPlayer.txt:2791-2807
+BEDRANGE	4.5	64	0.5	0	64	0	EAST	0	derived:ServerPlayer.txt:2791-2807
+SKIP	1	1	100	1	1	0	24000	24000	13000	1	0	0	24000	1	0	derived:ServerLevel.txt:446-505
+SKIP	1	1	100	1	1	1	24000	24000	13000	1	0	0	24000	1	1	derived:ServerLevel.txt:446-505
+SKIP	1	1	100	0	1	1	24000	24000	13000	1	0	0	-1	1	1	derived:ServerLevel.txt:446-505
+SKIP	1	1	100	1	0	1	24000	24000	13000	1	0	0	24000	1	0	derived:ServerLevel.txt:446-505
+SKIP	2	1	100	1	1	0	24000	24000	13000	1	0	1	-1	0	0	derived:ServerLevel.txt:446-505
+SKIP	1	1	100	1	1	0	24000	24000	13000	0	1	0	-1	0	0	derived:ServerLevel.txt:446-505
+SKIP	2	2	100	1	1	0	24000	24000	24000	2	0	0	48000	2	0	derived:ServerLevel.txt:446-505
+SKIP	1	1	100	1	1	0	-1	24000	13000	1	0	0	-1	1	0	derived:ServerLevel.txt:446-505
+SKIP	5	4	75	1	1	0	13000	-1	100000	4	0	1	13000	4	0	derived:ServerLevel.txt:446-505
+SKIP	5	3	75	1	1	0	13000	-1	100000	3	0	2	-1	0	0	derived:ServerLevel.txt:446-505
+SKIP	100	100	100	1	1	0	24000	24000	23999	100	0	0	24000	100	0	derived:ServerLevel.txt:446-505
