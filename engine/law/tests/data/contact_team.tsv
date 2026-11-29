@@ -1,0 +1,4 @@
+other-teams PushOtherTeams 1 1 0 0
+own-team PushOwnTeam 1 1 0 1
+other-id PushOwnTeam 1 2 0 0
+climbing PushOwnTeam 1 1 1 0

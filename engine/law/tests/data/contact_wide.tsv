@@ -1,0 +1,13 @@
+mover-0 player 0 0 0 -3,0,-3,3,2,3
+neighbour-0-0 player -2.5 0 -1.25 -
+neighbour-0-1 player 0 0 0 -
+neighbour-0-2 player 2.5 0 1.25 -
+mover-1 player -6.5 0 2.25 -10.5,0,-0.75,-2.5,2,5.25
+neighbour-1-0 player -9 0 1 -
+neighbour-1-1 player -6.5 0 2.25 -
+neighbour-1-2 player -4 0 3.5 -
+mover-2 player 7.75 0 -7.5 2.75,0,-10.5,12.75,2,-4.5
+neighbour-2-0 player 5.25 0 -8.75 -
+neighbour-2-1 player 7.75 0 -7.5 -
+neighbour-2-2 player 10.25 0 -6.25 -
+candidate player 0 0 0 -20,0,-20,20,4,20

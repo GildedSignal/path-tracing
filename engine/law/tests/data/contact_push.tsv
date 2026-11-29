@@ -1,0 +1,11 @@
+boat-open boat:0,64,0 player:1,64,0 - push bfa99999a0000000 3fa99999a0000000
+boat-below boat:0,64,0 player:1,63,0 - push bfa99999a0000000 3fa99999a0000000
+boat-gated-stand boat:0,64,0 player:1,64.4,0 - push 0000000000000000 0000000000000000
+boat-gated-touch boat:0,64,0 player:1,64.5625,0 - push 0000000000000000 0000000000000000
+boat-gated-nan boat:0,64,0 player:1,64.4,0 yext:NaN,NaN push 0000000000000000 0000000000000000
+boat-boat-beside boat:0,64,0 boat:1,64,0 - push bfa99999a0000000 3fa99999a0000000
+boat-boat-stacked boat:0,64,0 boat:1,64,0 yext:64.5625,65.125 push 0000000000000000 0000000000000000
+player-no-gate player:1,64.4,0 boat:0,64,0 - push 3fa99999a0000000 bfa99999a0000000
+shulker-immovable shulker:0,64,0 player:1,64,0 - push 0000000000000000 0000000000000000
+threshold-exact player:0,0,0 player:0x3f847ae140000000,0,0 - pair bf747ae148f5c28f 3f747ae148f5c28f
+threshold-under player:0,0,0 player:0x3f847ae11da3e830,0,0 - pair - 0000000000000000
