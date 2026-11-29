@@ -17,6 +17,7 @@ pub mod anvil;
 pub mod breath;
 pub mod cooking;
 pub mod mounts;
+pub mod trading;
 mod state;
 mod world;
 pub use core::{
