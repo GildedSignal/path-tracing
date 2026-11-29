@@ -108,6 +108,33 @@ pub enum Feedback {
     TwoBit,
 }
 
+/// The certificate a row carries: what keeps its field as it stands, and the one event that ends
+/// that early.
+///
+/// Nothing is polled (`pipeline.md`: a schedule is computed forward and carries its certificate).
+/// A row either owes no deadline — nothing inside the cell moves while nothing crosses it, so the
+/// emptiness is the proof — or it owes one, and the certificate names both the deadline and the
+/// crossing that re-derives the row before it. A stored sense with no expiry is a missing
+/// certificate: that is what `DetectorRail`'s `powered` and `SculkSensor`'s `phase_inactive` were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Until {
+    /// The cell is the size of what it reads, so nothing inside it can move on its own: the plate,
+    /// the button, the wire, the hook, the observer, the target, the daylight detector. The
+    /// certificate ends at an edit of the cell (or, for the hook, at the run changing under it), and
+    /// there is no deadline, because that emptiness is the proof.
+    Edit,
+    /// A box larger than its cause, with only a deadline to end it: the rail. `HOOK_DETECTOR_STEP`
+    /// row `1 0 1 0 0 0` is a powered rail whose cart has gone, and the jar answers `NoOp` — so a
+    /// **leave is not an event the port observes** through `entityInside`. What bounds the claim is
+    /// the deadline alone: a press owes one re-derivation `press` ticks on
+    /// (`PRESSED_CHECK_PERIOD = 20`), and only an edit of the cell ends it early.
+    Deadline,
+    /// A timed phase: the field's end is the scheduled cause the press put in the queue, and any
+    /// later event that re-arms the phase **cancels** that pending end. The sculk sensor's
+    /// `active_until`.
+    Timer,
+}
+
 /// One sensor row: the seven columns the six behaviours differ in.
 ///
 /// `press` is the tick a sense owes and a rising field re-reads itself on; `release` is the tick a
@@ -123,6 +150,8 @@ pub struct Sensor {
     pub release: Option<u32>,
     pub flags: Option<i32>,
     pub feedback: Feedback,
+    /// What keeps this row's field as it stands, and what ends that early.
+    pub until: Until,
 }
 
 impl Sensor {
@@ -172,7 +201,7 @@ impl Sensor {
 /// and no tick), and `PLATE_SIGNALS` (`UP=15`, the other five faces 0).
 pub const PLATE_STANDARD: Sensor = Sensor {
     sense: Sense::Box, map: Map::Binary, face: Face::Fixed(Direction::Up), support: Some(Support::Below),
-    press: Some(20), release: None, flags: Some(2), feedback: Feedback::Level,
+    press: Some(20), release: None, flags: Some(2), feedback: Feedback::Level, until: Until::Edit,
 };
 
 /// Light weighted plates (`WeightedPressurePlateBlock`, `max_weight = 15`, pressed 10).
@@ -196,7 +225,7 @@ pub const PLATE_WEIGHTED_HEAVY: Sensor = Sensor {
 /// `SCHED(...,20)`), `stone_tick_release` (a write, no tick), `BUTTON_META` (`2` stone buttons, 20).
 pub const BUTTON_STONE: Sensor = Sensor {
     sense: Sense::Box, map: Map::Binary, face: Face::State, support: Some(Support::Attached),
-    press: Some(20), release: None, flags: Some(3), feedback: Feedback::Level,
+    press: Some(20), release: None, flags: Some(3), feedback: Feedback::Level, until: Until::Edit,
 };
 
 /// The twelve wooden buttons (`ticksToStayPressed = 30`). jar: `BUTTON_META` (`12`, `30`),
@@ -210,7 +239,7 @@ pub const BUTTON_WOOD: Sensor = Sensor { press: Some(30), ..BUTTON_STONE };
 /// destroy path, not this row's write).
 pub const TRIPWIRE_WIRE: Sensor = Sensor {
     sense: Sense::Box, map: Map::Binary, face: Face::Every, support: None,
-    press: Some(10), release: Some(0), flags: Some(3), feedback: Feedback::None,
+    press: Some(10), release: Some(0), flags: Some(3), feedback: Feedback::None, until: Until::Edit,
 };
 
 /// The tripwire hook (`TripWireHookBlock`): the whole answer of a run of cells, announced through
@@ -221,7 +250,7 @@ pub const TRIPWIRE_WIRE: Sensor = Sensor {
 /// (`HookFeedback`).
 pub const TRIPWIRE_HOOK: Sensor = Sensor {
     sense: Sense::Run, map: Map::Binary, face: Face::State, support: Some(Support::Attached),
-    press: Some(10), release: None, flags: Some(3), feedback: Feedback::TwoBit,
+    press: Some(10), release: None, flags: Some(3), feedback: Feedback::TwoBit, until: Until::Edit,
 };
 
 /// The observer (`ObserverBlock`): the cell on `FACING` changed, the field rises two ticks later
@@ -233,7 +262,7 @@ pub const TRIPWIRE_HOOK: Sensor = Sensor {
 /// (`ObserverBlock.tick`) and `redstone.rs:129` (`startSignal`), neither in a table.
 pub const OBSERVER: Sensor = Sensor {
     sense: Sense::Neighbour, map: Map::Binary, face: Face::Every, support: None,
-    press: Some(2), release: None, flags: Some(2), feedback: Feedback::None,
+    press: Some(2), release: None, flags: Some(2), feedback: Feedback::None, until: Until::Edit,
 };
 
 /// The daylight detector (`DaylightDetectorBlock`): the sky's level, on every face, announced
@@ -243,7 +272,7 @@ pub const OBSERVER: Sensor = Sensor {
 /// the table's one hole rather than a guess.
 pub const DAYLIGHT_DETECTOR: Sensor = Sensor {
     sense: Sense::Sky, map: Map::Level, face: Face::Every, support: None,
-    press: None, release: None, flags: None, feedback: Feedback::None,
+    press: None, release: None, flags: None, feedback: Feedback::None, until: Until::Edit,
 };
 
 /// The target (`TargetBlock`): a hit's radial offset as the field, `1..=15`, reset after 20 ticks
@@ -253,7 +282,7 @@ pub const DAYLIGHT_DETECTOR: Sensor = Sensor {
 /// documents the two delays and the pulse, and the write is not ported.
 pub const TARGET: Sensor = Sensor {
     sense: Sense::Box, map: Map::Level, face: Face::Every, support: None,
-    press: Some(20), release: None, flags: Some(3), feedback: Feedback::None,
+    press: Some(20), release: None, flags: Some(3), feedback: Feedback::None, until: Until::Edit,
 };
 
 /// The detector rail (`DetectorRailBlock`, `PRESSED_CHECK_PERIOD = 20`): minecarts in
@@ -264,11 +293,30 @@ pub const TARGET: Sensor = Sensor {
 /// table drives a release through `entityInside`.
 pub const DETECTOR_RAIL: Sensor = Sensor {
     sense: Sense::Box, map: Map::Binary, face: Face::Every, support: Some(Support::Below),
-    press: Some(20), release: None, flags: Some(3), feedback: Feedback::None,
+    press: Some(20), release: None, flags: Some(3), feedback: Feedback::None, until: Until::Deadline,
+};
+
+/// The sculk sensor (`SculkSensorBlock`, `CalibratedSculkSensorBlock`): a body stepping on it, the
+/// phase as the field, one timed cause and no announcement of its own.
+///
+/// The port carries `phase_inactive` — a bool with **no expiry**, which is a stored sense and not a
+/// schedule: it says "the last step has been handled" and nothing says when that stops being true.
+/// The row states the missing half: the phase's end is a **scheduled cause** (`active_until`), and
+/// any later event that re-arms the phase cancels the pending end.
+/// jar: `world_items_vehicles.tsv` `HOOK_SCULK_SENSOR` (3 rows: a step with the phase inactive, a
+/// block entity and `can_receive_step` schedules a vibration; the same step while the phase is
+/// active, or by a warden, does not).
+/// derived: `press = None` — the port does not carry `SculkSensorBlock.getActiveTime()`, so the
+/// held time is this table's **second hole** and is not guessed here; `flags = 3` and the
+/// announcement are the phase write the port does not make yet. `until = Timer` is what the row
+/// states instead of the bool: the timestamp exists, the number does not.
+pub const SCULK_SENSOR: Sensor = Sensor {
+    sense: Sense::Box, map: Map::Binary, face: Face::Every, support: None,
+    press: None, release: None, flags: Some(3), feedback: Feedback::None, until: Until::Timer,
 };
 
 /// The table, by row name: what a call site reads instead of a constant of its own.
-pub const SENSORS: [(&str, Sensor); 11] = [
+pub const SENSORS: [(&str, Sensor); 12] = [
     ("plate_standard", PLATE_STANDARD),
     ("plate_weighted_15", PLATE_WEIGHTED_LIGHT),
     ("plate_weighted_150", PLATE_WEIGHTED_HEAVY),
@@ -280,6 +328,7 @@ pub const SENSORS: [(&str, Sensor); 11] = [
     ("daylight_detector", DAYLIGHT_DETECTOR),
     ("target", TARGET),
     ("detector_rail", DETECTOR_RAIL),
+    ("sculk_sensor", SCULK_SENSOR),
 ];
 
 /// The row by name, for a state that only knows which block it is.

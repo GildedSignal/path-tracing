@@ -8,7 +8,7 @@
 //! cites must exist in the table it names.
 
 use law::interact::Direction;
-use law::sensors::{self, Face, Feedback, Map, Sense, Support};
+use law::sensors::{self, Face, Feedback, Map, Sense, Support, Until};
 use law::{redstone, shapes::Axis};
 
 const TABLE: &str = include_str!("data/sensors.tsv");
@@ -161,6 +161,15 @@ fn support(s: &str) -> Option<Support> {
     }
 }
 
+fn until(s: &str) -> Until {
+    match s {
+        "edit" => Until::Edit,
+        "deadline" => Until::Deadline,
+        "timer" => Until::Timer,
+        other => panic!("not a certificate: {other}"),
+    }
+}
+
 fn feedback(s: &str) -> Feedback {
     match s {
         "none" => Feedback::None,
@@ -187,9 +196,10 @@ fn the_table_in_the_witness_is_the_table_in_the_law() {
         assert_eq!(row.release, num(f[6]), "{} release", f[0]);
         assert_eq!(row.flags, num(f[7]).map(|flags| flags as i32), "{} flags", f[0]);
         assert_eq!(row.feedback, feedback(f[8]), "{} feedback", f[0]);
+        assert_eq!(row.until, until(f[9]), "{} certificate", f[0]);
         // The provenance names rows that must exist in the jar table it cites; a `kind/a,b` group
         // carries its kind to the names that follow it in the same group.
-        let jar = f[9].strip_prefix("jar:").expect("provenance starts with jar:");
+        let jar = f[10].strip_prefix("jar:").expect("provenance starts with jar:");
         let (table, names) = jar.split_once(':').expect("table:rows");
         let mut kind = "";
         for name in names.split(',') {
@@ -497,4 +507,53 @@ fn the_detector_rail_row_is_the_jar_table() {
     }
     assert_eq!(rail.support, Some(Support::Below), "the rail announces the block below");
     assert_eq!(rail.fall_tick(true), None, "block_hooks.rs:431 schedules only while a cart is there");
+}
+
+// ---------------------------------------------------------------- 8. the certificates
+
+/// The two rows whose sense was stored with no expiry, judged against the jar's own answers.
+///
+/// The rail's `powered` is the field the row already holds, not a sense; the certificate a crossing
+/// starts is the row's deadline, and `HOOK_DETECTOR_STEP` says what happens at each of the four
+/// crossings — including the one that proves a cart's **leave is not an event**: `1 0 …` is a
+/// powered rail with no cart and the jar answers `NoOp`.
+#[test]
+fn the_rail_certificate_is_the_jar_rows() {
+    let mut owed_at = Vec::new();
+    for row in rows(ITEMS, "HOOK_DETECTOR_STEP") {
+        let (powered0, has_cart) = (row[1] == "1", row[2] == "1");
+        let cert = law::block_hooks::detector_rail_certificate(powered0, has_cart);
+        assert_eq!(cert.field, has_cart, "{}: the field is the cart", row[1]);
+        assert_eq!(cert.moved, has_cart != powered0, "{}: the move", row[1]);
+        assert_eq!(sensors::DETECTOR_RAIL.until, Until::Deadline, "{}: the certificate", row[1]);
+        // The harness routes a powered cell through `entity_inside`, which is the standing
+        // certificate; an unpressed one through `check_pressed`, which is a fresh crossing.
+        let answer = law::block_hooks::detector_rail_entity_inside(powered0, true, has_cart);
+        if powered0 {
+            assert!(answer.is_none(), "{}: a standing certificate recomputes nothing", row[1]);
+        } else {
+            let result = answer.expect("a fresh crossing computes");
+            let jar_deadline = row[5].parse::<u32>().ok().filter(|d| *d > 0);
+            assert_eq!(result.schedule_tick_delay, jar_deadline, "{}: jar deadline", row[1]);
+            assert_eq!(result.schedule_tick_delay, cert.owed, "{}: row deadline", row[1]);
+            assert_eq!(result.new_powered, row[3] == "1", "{}: jar field", row[1]);
+            assert_eq!(result.set_block_flags.unwrap_or(0), row[4].parse().unwrap(), "{}: jar flags", row[1]);
+            owed_at.push(cert.owed);
+        }
+    }
+    assert_eq!(owed_at, vec![None, Some(20)], "one of the two fresh crossings owes a deadline");
+}
+
+/// The sculk sensor states a timer whose number the port does not carry: the timestamp has a home,
+/// the held time is the table's declared hole and is not guessed.
+#[test]
+fn the_sculk_certificate_is_a_timer_with_a_declared_hole() {
+    assert_eq!(sensors::SCULK_SENSOR.until, Until::Timer);
+    assert_eq!(sensors::SCULK_SENSOR.press, None, "the held time is the hole");
+    assert_eq!(sensors::SCULK_SENSOR.flags, Some(3));
+    // A step in the inactive phase enqueues the phase's end; the number is absent, so is the entry.
+    assert_eq!(law::block_hooks::sculk_phase_until(true), None);
+    assert_eq!(law::block_hooks::sculk_phase_until(false), None);
+    // The rail's deadline and the row are one number, held once.
+    assert_eq!(sensors::DETECTOR_RAIL.press, Some(20));
 }
