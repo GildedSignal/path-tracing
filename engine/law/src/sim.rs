@@ -784,15 +784,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             sensor @ (CellState::Button(_) | CellState::PressurePlate(_) |
             CellState::TripwireWire(_) | CellState::TripwireHook(_)) => {
-                let mut events = Vec::new();
-                match sensor {
-                    CellState::Button(button) => world_hooks::button_after_removal(button, pos, moved_by_piston, &mut events),
-                    CellState::PressurePlate(plate) => world_hooks::pressure_plate_after_removal(plate, pos, moved_by_piston, &mut events),
-                    CellState::TripwireWire(wire) => world_hooks::tripwire_after_removal(&mut Pending::new(self), pos, wire, moved_by_piston, &mut events),
-                    CellState::TripwireHook(hook) => world_hooks::tripwire_hook_after_removal(&mut Pending::new(self), pos, hook, moved_by_piston, &mut events),
+                self.rule(queue, |sim, events| match sensor {
+                    CellState::Button(button) => world_hooks::button_after_removal(button, pos, moved_by_piston, events),
+                    CellState::PressurePlate(plate) => world_hooks::pressure_plate_after_removal(plate, pos, moved_by_piston, events),
+                    CellState::TripwireWire(wire) => world_hooks::tripwire_after_removal(&mut Pending::new(sim), pos, wire, moved_by_piston, events),
+                    CellState::TripwireHook(hook) => world_hooks::tripwire_hook_after_removal(&mut Pending::new(sim), pos, hook, moved_by_piston, events),
                     _ => unreachable!(),
-                }
-                self.apply_cell_events(queue, &events);
+                });
             }
             CellState::RedstoneWire { .. } if !moved_by_piston => {
                 for dir in Direction::ALL {
@@ -1996,18 +1994,10 @@ impl<'a, W: World> SimWorld<'a, W> {
 
             BlockTickKind::TripwireWire => {
                 let triggers = self.trigger_entities();
-                let mut tw =
-                    Pending::new(self);
-                let mut evs = Vec::new();
-                world_hooks::tripwire_tick(&mut tw, pos, &triggers, &mut evs);
-                self.apply_cell_events(None, &evs);
+                self.rule(None, |sim, evs| world_hooks::tripwire_tick(&mut Pending::new(sim), pos, &triggers, evs));
             }
             BlockTickKind::TripwireHook => {
-                let mut tw =
-                    Pending::new(self);
-                let mut evs = Vec::new();
-                world_hooks::tripwire_hook_tick(&mut tw, pos, &mut evs);
-                self.apply_cell_events(None, &evs);
+                self.rule(None, |sim, evs| world_hooks::tripwire_hook_tick(&mut Pending::new(sim), pos, evs));
             }
             BlockTickKind::Scaffolding => {
                 if matches!(cell.kind(), CellState::Scaffolding(_)) {
@@ -2411,11 +2401,23 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn sensor_input(
         &mut self, pos: BlockPos, input: SensorInput<'_>,
     ) -> (Option<ButtonUseResult>, Vec<CellEvent>) {
-        let mut events = Vec::new();
-        let result = world_hooks::sensor_events(self.cell(pos), pos, input, &mut events);
-        self.apply_cell_events(None, &events);
-        (result, events)
+        self.rule(None, |sim, events| world_hooks::sensor_events(sim.cell(pos), pos, input, events))
     }
+
+    /// A rule's run: it holds the sim as its world, and the events it emits *are* its writes —
+    /// the sim applies them here, in its own neighbour queue when it is inside an edit, else in
+    /// a fresh one. One place builds the event list, one place applies it.
+    fn rule<R>(
+        &mut self,
+        queue: Option<&mut NeighborQueue<BlockId>>,
+        run: impl FnOnce(&mut Self, &mut Vec<CellEvent>) -> R,
+    ) -> (R, Vec<CellEvent>) {
+        let mut events = Vec::new();
+        let out = run(self, &mut events);
+        self.apply_cell_events(queue, &events);
+        (out, events)
+    }
+
     fn apply_cell_events(
         &mut self, mut queue: Option<&mut NeighborQueue<BlockId>>, events: &[CellEvent],
     ) {
@@ -2467,17 +2469,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         &mut self, pos: BlockPos, content: BucketContent,
         hit: Option<(BlockPos, Direction)>, is_sneaking: bool,
     ) -> (bool, Vec<CellEvent>) {
-        let mut events = Vec::new();
-        let ok = world_hooks::bucket_empty_contents(self, self.water_evaporates, content, pos, hit, is_sneaking, false, &mut events);
-        self.apply_cell_events(None, &events);
-        (ok, events)
+        self.rule(None, |sim, events| world_hooks::bucket_empty_contents(sim, sim.water_evaporates, content, pos, hit, is_sneaking, false, events))
     }
 
     pub fn pickup_bucket(&mut self, pos: BlockPos) -> (Option<(BucketStack, BucketSound)>, Vec<CellEvent>) {
-        let mut events = Vec::new();
-        let result = world_hooks::bucket_pickup_block(self, pos, &mut events);
-        self.apply_cell_events(None, &events);
-        (result, events)
+        self.rule(None, |sim, events| world_hooks::bucket_pickup_block(sim, pos, events))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2486,12 +2482,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         may_use_item_at_offset: bool, is_sneaking: bool, has_infinite_materials: bool,
         inventory_contains_result: bool, inventory_can_add_result: bool, is_client_side: bool,
     ) -> (BucketUseResult, Vec<CellEvent>) {
-        let mut events = Vec::new();
-        let result = world_hooks::bucket_use(self, self.water_evaporates, held, hit, may_interact,
+        self.rule(None, |sim, events| world_hooks::bucket_use(sim, sim.water_evaporates, held, hit, may_interact,
             may_use_item_at_offset, is_sneaking, has_infinite_materials, inventory_contains_result,
-            inventory_can_add_result, is_client_side, &mut events);
-        self.apply_cell_events(None, &events);
-        (result, events)
+            inventory_can_add_result, is_client_side, events))
     }
 
 
@@ -2511,15 +2504,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             let wires: Vec<BlockPos> = self.tripwire_positions.iter().copied().collect();
             for w in wires {
                 if let CellState::TripwireWire(wire_st) = self.cell(w).kind() {
-                    let box_w = wire_st
-                        .shape()
-                        .moved(Vec3::block_corner(w));
+                    let box_w = wire_st.shape().moved(Vec3::block_corner(w));
                     for &tr in &triggers {
                         if tr.bbox.intersects(box_w) {
-                            let mut tw = Pending::new(self);
-                            let mut evs = Vec::new();
-                            world_hooks::tripwire_entity_inside(&mut tw, w, false, tr, &mut evs);
-                            self.apply_cell_events(None, &evs);
+                            self.rule(None, |sim, evs| world_hooks::tripwire_entity_inside(&mut Pending::new(sim), w, false, tr, evs));
                         }
                     }
                 }
