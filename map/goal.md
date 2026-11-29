@@ -25,7 +25,7 @@ Path tracing here means pathfinding: a bot reaches the point Julien clicks with 
 | thinking per new command (standing, moving), p50 and p99 | `engine/plan/tests/real_time.rs` |
 | first move latency: never waits on thinking when the bracket is closed | the flight log |
 | deviations: expected against seen, per thousand predictions | the deviation tool (`engine/plan/src/bin/deviation.rs`) |
-| cost per bot and server ms per tick at N bots | later (step 9) |
+| cost per bot and server ms per tick at N bots | later |
 
 Each row is shown beside its Fermi floor, with the gap in orders of magnitude. What others publish, checked at the source: [detail/benchmarks.md](detail/benchmarks.md).
 
