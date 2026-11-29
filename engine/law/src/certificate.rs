@@ -339,8 +339,8 @@ pub struct Certificate<C, F> {
 /// The kind of the event an entry carries: the key's last slot.
 ///
 /// A tick, a priority and an id are not an identity for an *event*. One cell can owe two different
-/// things on one tick — the detector rail's re-check and a timer's end, a rest's merge attempt and
-/// its pickup delay running out — and two events that share the first three slots are still two
+/// things on one tick — the detector rail's re-check and a timer's end, a rest's pickup delay
+/// running out and its merge attempt — and two events that share the first three slots are still two
 /// events. Without this slot their order is the placer's, which is not a law: a schedule, a budget
 /// or a thread count would each pop a different sequence. With it, `(tick, priority, id, kind)` is
 /// one array compare and every drain agrees.
