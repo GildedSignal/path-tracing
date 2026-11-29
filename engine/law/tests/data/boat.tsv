@@ -1,0 +1,98 @@
+# boat.tsv — the boat witness, as rows. One row is one case; the harness holds the world each
+# `scene` names and the inputs it starts from (verbatim from the in-file witness these rows
+# replace). A field of `-` is a value that case did not pin.
+#
+# Numbers are written the way the case pinned them: an f64 compared with `f64::to_bits` is a
+# 16-hex-digit bit pattern, an f32 compared with `to_bits` is its decimal `u32`, and a value
+# compared as a literal (the clamp/dismount/mount cases, whose gold prints %.4f/%.6f) is decimal.
+# `nan` is `f64::NAN`; `~x` is `|actual - x| < 1e-6`, the tolerance the original case used.
+# `crc` fields `lrfb` / `0|1|-` are little flag strings: controls, then (on_ground,
+# horizontal_collision, ejected), then (server_side, player_controlling, apply_controls).
+#
+# TICK     <scene> <run> <srvctl> <controls> <status> <vx> <vy> <vz> <px> <py> <pz> <lf> <ooc> <flags>
+# EJECT    <scene> <run> <ticks> <ooc> <has_passenger>
+# FRICTION <scene> <x> <y> <z> <f32 bits, 8 hex>
+# MOUNT    <ooc> <passengers> <eye_in_water> <sneaking> <expect>
+# SEAT     <name:is_player:expect,…> <expected,…>
+# POSE     <expect>
+# CLAMP    <hull_yaw> <ry> <y_rot> <y_rot_o> <y_head_rot> <y_body_rot>
+# PRIDER   <hull_yaw> <delta_rotation> <ry> <can_turn> <y_rot> <y_rot_o> <y_head_rot> <y_body_rot>
+# DISMOUNT <scene> <rider_yaw> <x> <y> <z> <pose>
+# TRIG     <k> <sin_neg> <cos_neg> <sin_pos> <cos_pos> <seat.x> <seat.y> <seat.z> <vx> <vy> <vz> <px> <py> <pz> <yaw>
+# TRACE    <ticks> <controls> <vx> <vy> <vz> <px> <pz> <yaw> <horizontal_speed>
+
+# --- 1-5: the medium and the ground under the hull (evidence.txt:2-53) ---
+FRICTION STONE 100.5 65 100.5 3f199999
+TICK STONE 1 100 ---- ON_LAND 3fc70a3d59999999 0000000000000000 - - - - 3f199999 - 10-
+TICK BLUE_ICE 2 100 ---- - 3fd2fd2206666666 - - - - - 3f7d2f1b - -
+TICK PACKED_ICE 3 100 ---- - 3fd2d0e553333333 - - - - - 3f7ae147 - -
+TICK PACKED_ICE 3 100 ---- - 3fd2708ed78e9f66 - - - - - 3f7ae148 - -
+FRICTION MIXED 100 65 100.5 3f4b645b
+FRICTION AIR 100.5 80 100.5 nan
+TICK AIR 5 100 ---- IN_AIR 3fd147ae0ccccccd 3f847ae147ae147c - - - - - - -
+
+# --- 6: under water, and the ejection at outOfControlTicks 60 (evidence.txt:63-83) ---
+TICK WATER_SRC 6 100 ---- UNDER_WATER 3fc147ae0ccccccd bf9e3f54994dfb47 - - - - - 3f800000 -
+EJECT WATER_SRC 6 59 42700000 0
+
+# --- 7: under flowing water, from v.y 0.05 and from 0 (check-extra.out:3-12) ---
+TICK WATER_FLOW_A 7 100 ---- UNDER_FLOWING_WATER 3fd147ae0ccccccd 3fa93dd97f62b6af - - - - - - -
+TICK WATER_FLOW_B 8 100 ---- - - bf46f0068db8bac7 - - - - - - -
+
+# --- 8-10: walls and a slab, maxUpStep 0.0 (evidence.txt:84-98, check-extra2.out:19-22) ---
+TICK WALL_PX 9 100 ---- - 3fd3333320000000 - - - - - - - -
+TICK WALL_PX 9 100 ---- - 8000000000000000 - - 4059d40000000000 - - - - -1-
+TICK WALL_NX 10 100 ---- - bfd3333320000000 - - - - - - - -
+TICK WALL_NX 10 100 ---- - 0000000000000000 - - 4059ac0000000000 - - - - -1-
+TICK SLAB 11 100 ---- - 8000000000000000 - - 4059540000000000 - - - - -1-
+
+# --- 11: lily pads are skipped, so the ground friction is NaN and the hull is IN_AIR (check-extra.out:27-40) ---
+FRICTION LILY 100.5 65.09375 100.5 nan
+TICK LILY 12 100 ---- IN_AIR - 0000000000000000 - - - - - - 1--
+
+# --- mount gates, seats, pose (run1.txt:18-22, adversarial-final.txt:3-13) ---
+MOUNT 0 0 0 0 1
+MOUNT 0 0 0 1 0
+MOUNT 60 0 0 0 0
+MOUNT 59.9999 0 0 0 1
+MOUNT 0 2 0 0 0
+MOUNT 0 0 1 0 0
+SEAT cow:0:1,player:1:1,pig:0:0 player,cow
+SEAT player:1:1,cow:0:1 player,cow
+POSE Standing
+
+# --- clampRotation (run1.txt:3-12, Harness.java:186-191, adversarial-final.txt:8-10) ---
+CLAMP 0 0 0 0 0 0
+CLAMP 0 90 90 90 90 0
+CLAMP 0 104.9 104.9 104.9 104.9 0
+CLAMP 0 105.0 105.0 105.0 105.0 0
+CLAMP 0 120.0 105.0 105.0 105.0 0
+CLAMP 0 -120.0 -105.0 -105.0 -105.0 0
+CLAMP 0 180.0 255.0 255.0 255.0 0
+CLAMP 0 -180.0 -105.0 -105.0 -105.0 0
+CLAMP 0 480.0 465.0 465.0 465.0 0
+CLAMP 200 0 -55.0 -55.0 -55.0 200
+CLAMP 200 480 480 480 480 200
+CLAMP 200 95 95 95 95 200
+
+# --- positionRider: deltaRotation ±30 before the clamp (run1.txt:15, adversarial-final.txt:12) ---
+PRIDER 0 30 90 0 105.0 - - -
+PRIDER 0 -30 -90 0 -105.0 - - -
+
+# --- dismount (run1.txt:25-28, adversarial-final.txt:15-20) ---
+DISMOUNT DIS_OPEN 0 - 4050000000000000 ~1.272277 Standing
+DISMOUNT DIS_OPEN 90 ~-1.272277 - - Standing
+DISMOUNT DIS_WALLED 0 0000000000000000 4050240000000000 0000000000000000 -
+DISMOUNT DIS_CEIL 0 - 4050000000000000 ~1.272277 Swimming
+DISMOUNT DIS_WATER_BELOW 0 0000000000000000 4050100000000000 0000000000000000 -
+DISMOUNT DIS_SLAB_AT 0 - 4050200000000000 - Standing
+DISMOUNT DIS_OVERHANG 0 - 404f000000000000 - Swimming
+DISMOUNT DIS_SLAB_BELOW 0 - 404fc00000000000 - Standing
+
+# --- the k/32 degree grid: trig, seat and one water tick at three yaws (jar_bits.txt:1-6,445-447) ---
+TRIG 45 3167292080 1065348123 1019808432 1065348163 4636772130339626777 4634198738908427059 13864614689191441235 13816154192835898234 4564737724465753264 4606541637762100491 4636764548250828677 4634204124823846811 13864589042608645331 1074648842
+TRIG 90 3175676720 1065332928 1028193072 1065333007 4636771785160565915 4634198738908427059 13864614695564686258 13816224841784748922 4564737724465753264 4606541187763612939 4636764479257714565 4634204124823846811 13864589044366451923 1080547082
+TRIG 11430 1028193072 1065333007 3175676720 1065333007 4636773166292884325 4634198738908427059 13864614695531551256 13815942014002391930 4564737724465753264 4606541686080482571 4636764755456720773 4634204124823846811 13864589042419901651 1135804334
+
+# --- 800 ticks of W+A: the turn settles (jar_bits.txt:448) ---
+TRACE 800 l-f- 13819241136836653065 4389087690360881152 4591209170509693186 4613697184607451226 4607290419979698702 3321311232 4596625426452742353
