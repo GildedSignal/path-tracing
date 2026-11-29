@@ -38,40 +38,35 @@ pub fn base_damage_scale_factor(strength_scale: f32) -> f32 {
     0.2f32 + strength_scale * strength_scale * 0.8f32
 }
 
-/// `Player.canCriticalAttack(Entity) @0-63`.
-#[inline]
-pub const fn can_critical_attack(
-    fall_distance: f64,
-    on_ground: bool,
-    on_climbable: bool,
-    in_water: bool,
-    mobility_restricted: bool,
-    is_passenger: bool,
-    target_is_living: bool,
-    is_sprinting: bool,
-) -> bool {
-    fall_distance > 0.0
-        && !on_ground
-        && !on_climbable
-        && !in_water
-        && !mobility_restricted
-        && !is_passenger
-        && target_is_living
-        && !is_sprinting
+/// The eight facts `Player.canCriticalAttack(Entity) @0-63` reads: the attacker's fall, its
+/// medium and its state, the target's kind, and sprinting. `fall_distance > 0.0` is
+/// dcmpl/ifle, so a NaN fall does not crit. `blind` is `isMobilityRestricted`, which is
+/// exactly `hasEffect(MobEffects.BLINDNESS)` (`LivingEntity.isMobilityRestricted @0-7`).
+/// The strength gate of `Player.attack @101-115` (`getAttackStrengthScale(0.5f) > 0.9f`) is
+/// the caller's row: this row does not read it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CritGate {
+    pub fall_distance: f64,
+    pub on_ground: bool,
+    pub on_climbable: bool,
+    pub in_water: bool,
+    pub blind: bool,
+    pub passenger: bool,
+    pub target_is_living: bool,
+    pub sprinting: bool,
 }
 
-/// `Player.isSweepAttack(boolean full_strength, boolean critical, boolean sprint_kb) @0-65`.
+/// `Player.canCriticalAttack(Entity) @0-63`: the conjunction of the row's gates.
 #[inline]
-pub fn is_sweep_attack(
-    full_strength: bool,
-    critical: bool,
-    sprint_knockback: bool,
-    on_ground: bool,
-    known_movement: Vec3,
-    speed: f32,
-    holding_sword: bool,
-) -> bool {
-    is_sweep(full_strength, critical, sprint_knockback, on_ground, known_movement.horizontal_sqr(), speed, holding_sword)
+pub const fn can_critical_attack(g: &CritGate) -> bool {
+    g.fall_distance > 0.0
+        && !g.on_ground
+        && !g.on_climbable
+        && !g.in_water
+        && !g.blind
+        && !g.passenger
+        && g.target_is_living
+        && !g.sprinting
 }
 
 /// `LivingEntity.knockback(double strength, double x, double z, ...) @0-184`.
@@ -97,8 +92,10 @@ pub fn living_knockback(
     }
     let delta = Vec3::new(x, 0.0, z).normalize().scale(effective);
     let vx = velocity.x / 2.0 - delta.x;
+    // `Math.min(0.4, y)` propagates a NaN `y`; Rust's `min` would return the 0.4 instead.
     let vy = if on_ground {
-        KNOCKBACK_GROUND_Y_CAP.min(velocity.y / 2.0 + effective)
+        let y = velocity.y / 2.0 + effective;
+        if y.is_nan() { y } else { KNOCKBACK_GROUND_Y_CAP.min(y) }
     } else {
         velocity.y
     };
@@ -123,7 +120,6 @@ pub struct ExtraKnockbackResult {
     pub attacker_sprinting: bool,
     pub target_packet_velocity: Vec3,
     pub target_server_velocity: Vec3,
-    pub knockback_applied: bool,
 }
 
 /// Exact `Player.causeExtraKnockback @0-169`:
@@ -143,7 +139,6 @@ pub fn cause_extra_knockback(
     extra_knockback: f32,
     next_double: impl FnMut() -> f64,
 ) -> ExtraKnockbackResult {
-    let prev_target_velocity = target_velocity;
     let mut new_target_vel = target_velocity;
     let mut target_hurt_marked = false;
     let mut new_attacker_vel = attacker_velocity;
@@ -187,7 +182,7 @@ pub fn cause_extra_knockback(
 
     // @123-169: ServerPlayer restores prev_target_vel after transmitting ClientboundSetEntityMotionPacket.
     let target_server_velocity = if target_is_server_player && target_hurt_marked {
-        prev_target_velocity
+        target_velocity
     } else {
         new_target_vel
     };
@@ -197,7 +192,6 @@ pub fn cause_extra_knockback(
         attacker_sprinting: new_sprinting,
         target_packet_velocity: new_target_vel,
         target_server_velocity,
-        knockback_applied: extra_knockback > 0.0,
     }
 }
 
@@ -242,49 +236,48 @@ pub struct AttackResult {
     pub sprint_knockback: bool,
     pub sweep: bool,
     pub exhaustion_added: f32,
-    pub reset_attack_ticker: bool,
     pub knockback: ExtraKnockbackResult,
 }
 
 /// Evaluates `Player.attack(Entity)` damage scaling, crit/sprint/sweep gates,
-/// `causeExtraKnockback` slowdown/sprint clear, ticker reset, and exhaustion.
+/// `causeExtraKnockback` slowdown/sprint clear, and exhaustion.
 pub fn resolve_player_attack(input: AttackInput, next_double: impl FnMut() -> f64) -> AttackResult {
     let scale = attack_strength_scale(input.attack_strength_ticker, 0.5, input.attack_speed);
     let enchanted_bonus = scale * (input.enchanted_full_damage - input.base_attack_damage);
     let mut base = input.base_attack_damage * base_damage_scale_factor(scale);
-
-    // @76: `onAttack()` resets ticker before deflection / hit checks!
-    let reset_attack_ticker = true;
 
     let mut critical = false;
     let mut sprint_knockback = false;
     let mut sweep = false;
     let mut exhaustion_added = 0.0f32;
 
+    // @76: `onAttack()` resets the ticker before deflection and the hit checks, so the reset is
+    // unconditional. This predicate is read again below, after `base` has taken the item bonus
+    // and the crit multiplier: the two reads are not the same test, so it is not hoisted.
     if base > 0.0 || enchanted_bonus > 0.0 {
         let full_strength = scale > FULL_STRENGTH_THRESHOLD;
         sprint_knockback = input.attacker_sprinting && full_strength;
         base += input.item_damage_bonus;
         critical = full_strength
-            && can_critical_attack(
-                input.attacker_fall_distance,
-                input.attacker_on_ground,
-                input.attacker_on_climbable,
-                input.attacker_in_water,
-                input.attacker_mobility_restricted,
-                input.attacker_is_passenger,
-                input.target_is_living,
-                input.attacker_sprinting,
-            );
+            && can_critical_attack(&CritGate {
+                fall_distance: input.attacker_fall_distance,
+                on_ground: input.attacker_on_ground,
+                on_climbable: input.attacker_on_climbable,
+                in_water: input.attacker_in_water,
+                blind: input.attacker_mobility_restricted,
+                passenger: input.attacker_is_passenger,
+                target_is_living: input.target_is_living,
+                sprinting: input.attacker_sprinting,
+            });
         if critical {
             base *= CRIT_MULTIPLIER;
         }
-        sweep = is_sweep_attack(
+        sweep = is_sweep(
             full_strength,
             critical,
             sprint_knockback,
             input.attacker_on_ground,
-            input.attacker_known_movement,
+            input.attacker_known_movement.horizontal_sqr(),
             input.attacker_speed,
             input.holding_sword,
         );
@@ -313,7 +306,6 @@ pub fn resolve_player_attack(input: AttackInput, next_double: impl FnMut() -> f6
             attacker_sprinting: input.attacker_sprinting,
             target_packet_velocity: input.target_velocity,
             target_server_velocity: input.target_velocity,
-            knockback_applied: false,
         }
     };
 
@@ -326,7 +318,6 @@ pub fn resolve_player_attack(input: AttackInput, next_double: impl FnMut() -> f6
         sprint_knockback,
         sweep,
         exhaustion_added,
-        reset_attack_ticker,
         knockback,
     }
 }
@@ -395,8 +386,10 @@ mod tests {
 // gates of `Player.attack`, and the mace smash (`MaceItem`). Every constant
 // and comparison is cited by class and bytecode offset; boundary values are
 // the jar's own, run by `lab/results/local-20261122-145222-30104-1-0-*
-// /evidence/harness-run.txt`. Knockback itself, attack-cooldown scaling and
-// `causeExtraKnockback` live in `movement.rs` and are not repeated here.
+// /evidence/harness-run.txt`. The two gates this dossier wrote a second time
+// are now the file's only ones: `CritGate` + `can_critical_attack` above, and
+// `is_sweep` below. The knockback, the attack cooldown and `causeExtraKnockback`
+// are above too — there is no `movement.rs`.
 
 
 // ---------------------------------------------------------------- shield ----
@@ -416,10 +409,17 @@ pub const SHIELD_REDUCTION_FACTOR: f32 = 1.0;
 // swords carry 0.0 (they never disable a shield).
 pub const AXE_DISABLES_BLOCKING_FOR_SECONDS: f32 = 5.0;
 
+/// `Math.round(seconds * 20.0f)`: the float overload, `floor(x + 0.5f)` with the addition in
+/// `f32`, as the jar spells it. (`math::round` is the double overload, which widens before the
+/// `+ 0.5`; the two part above 2^23.)
+fn ticks(seconds: f32) -> i32 {
+    (seconds * 20.0f32 + 0.5f32).floor() as i32
+}
+
 /// `BlocksAttacks.blockDelayTicks`: `Math.round(blockDelaySeconds * 20.0f)`.
-/// `Math.round(F)I` is floor(x + 0.5f); the codec pins the input non-negative.
+/// The codec pins the input non-negative.
 pub fn block_delay_ticks(block_delay_seconds: f32) -> i32 {
-    (block_delay_seconds * 20.0f32 + 0.5f32).floor() as i32
+    ticks(block_delay_seconds)
 }
 
 /// `LivingEntity.getItemBlockingWith` offsets 48-53: blocking is active once
@@ -471,11 +471,7 @@ pub fn shield_blocks(angle_rad: f64, amount: f32) -> f32 {
 /// ticks; 0.02 s rounds to 0 and disables nothing, 0.025 s is 1 tick.
 pub fn disable_ticks(disable_seconds: f32, disable_cooldown_scale: f32) -> i32 {
     let s = disable_seconds * disable_cooldown_scale;
-    if s > 0.0f32 {
-        (s * 20.0f32 + 0.5f32).floor() as i32
-    } else {
-        0
-    }
+    if s > 0.0f32 { ticks(s) } else { 0 }
 }
 
 /// The disable side of `Player.blockUsingItem` offsets 37-63: the ATTACKER's
@@ -486,33 +482,13 @@ pub fn disable_ticks(disable_seconds: f32, disable_cooldown_scale: f32) -> i32 {
 /// `stopUsingItem` — while the group is on cooldown the shield cannot be raised.
 pub fn axe_disables_shield(attacker_disable_seconds: f32,
                            victim_disable_cooldown_scale: f32) -> i32 {
-    if attacker_disable_seconds <= 0.0f32 {
-        return 0; // offsets 43-47: seconds > 0f required
-    }
-    disable_ticks(attacker_disable_seconds, victim_disable_cooldown_scale)
+    // offsets 43-47: seconds > 0f required, read before the victim's scale applies.
+    if attacker_disable_seconds <= 0.0f32 { 0 }
+    else { disable_ticks(attacker_disable_seconds, victim_disable_cooldown_scale) }
 }
 
 // ------------------------------------------------------------- crit gate ----
-
-/// `Player.canCriticalAttack` (offsets 0-63) plus the strength gate of
-/// `Player.attack` offsets 101-115 (`getAttackStrengthScale(0.5f) > 0.9f`).
-/// `fallDistance > 0.0` is dcmpl/ifle: NaN compares as less, so NaN does not
-/// crit. `isMobilityRestricted` is exactly `hasEffect(MobEffects.BLINDNESS)`
-/// (`LivingEntity.isMobilityRestricted` offsets 0-7).
-pub struct CritGate {
-    pub fall_distance: f64,
-    pub on_ground: bool,
-    pub on_climbable: bool,
-    pub in_water: bool,
-    pub blind: bool,
-    pub passenger: bool,
-    pub target_is_living: bool,
-    pub sprinting: bool,
-}
-
-pub fn is_critical(g: &CritGate) -> bool {
-    can_critical_attack(g.fall_distance, g.on_ground, g.on_climbable, g.in_water, g.blind, g.passenger, g.target_is_living, g.sprinting)
-}
+// `Player.canCriticalAttack` is one row: `CritGate` + `can_critical_attack`, above.
 
 // ------------------------------------------------------------ sweep gate ----
 
@@ -635,16 +611,16 @@ mod regression {
             fall_distance: 1.0, on_ground: false, on_climbable: false, in_water: false,
             blind: false, passenger: false, target_is_living: true, sprinting: false,
         };
-        assert!(is_critical(&base));
-        assert!(!is_critical(&CritGate { fall_distance: 0.0, ..base }));
-        assert!(!is_critical(&CritGate { fall_distance: f64::NAN, ..base }));
-        assert!(!is_critical(&CritGate { on_ground: true, ..base }));
-        assert!(!is_critical(&CritGate { on_climbable: true, ..base }));
-        assert!(!is_critical(&CritGate { in_water: true, ..base }));
-        assert!(!is_critical(&CritGate { blind: true, ..base }));
-        assert!(!is_critical(&CritGate { passenger: true, ..base }));
-        assert!(!is_critical(&CritGate { target_is_living: false, ..base }));
-        assert!(!is_critical(&CritGate { sprinting: true, ..base }));
+        assert!(can_critical_attack(&base));
+        assert!(!can_critical_attack(&CritGate { fall_distance: 0.0, ..base }));
+        assert!(!can_critical_attack(&CritGate { fall_distance: f64::NAN, ..base }));
+        assert!(!can_critical_attack(&CritGate { on_ground: true, ..base }));
+        assert!(!can_critical_attack(&CritGate { on_climbable: true, ..base }));
+        assert!(!can_critical_attack(&CritGate { in_water: true, ..base }));
+        assert!(!can_critical_attack(&CritGate { blind: true, ..base }));
+        assert!(!can_critical_attack(&CritGate { passenger: true, ..base }));
+        assert!(!can_critical_attack(&CritGate { target_is_living: false, ..base }));
+        assert!(!can_critical_attack(&CritGate { sprinting: true, ..base }));
     }
 
     #[test]
