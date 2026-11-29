@@ -5990,3 +5990,364 @@ fn jar_place_one_click_one_half_four_rules() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// piston: the resolver, the stick table, the trigger contract, the progress clock, the entity
+// pushes and the sweep arithmetic, as rows
+// ---------------------------------------------------------------------------
+
+/// The in-file `PlainWorld`: a sparse map of piston blocks over air.
+struct PistonPlainWorld {
+    blocks: std::collections::HashMap<law::BlockPos, law::piston::PistonBlock>,
+}
+
+impl law::piston::PistonWorld for PistonPlainWorld {
+    fn block(&self, position: law::BlockPos) -> law::piston::PistonBlock {
+        *self.blocks.get(&position).unwrap_or(&law::piston::PistonBlock::air())
+    }
+}
+
+fn piston_block(token: &str) -> law::piston::PistonBlock {
+    use law::piston::{BlockKind, PistonBlock, PushReaction};
+    let stone = PistonBlock::pushable();
+    match token {
+        "stone" => stone,
+        "slime" => PistonBlock { kind: BlockKind::SlimeBlock, ..stone },
+        "honey" => PistonBlock { kind: BlockKind::HoneyBlock, ..stone },
+        "torch" => PistonBlock {
+            air: false,
+            destroy_speed: 0.0,
+            has_block_entity: false,
+            push_reaction: PushReaction::Destroy,
+            kind: BlockKind::Other,
+        },
+        other => panic!("piston block {other}"),
+    }
+}
+
+fn piston_kind(token: &str) -> law::piston::BlockKind {
+    use law::piston::BlockKind;
+    match token {
+        "SLIME" => BlockKind::SlimeBlock,
+        "HONEY" => BlockKind::HoneyBlock,
+        "OTHER" => BlockKind::Other,
+        other => panic!("kind {other}"),
+    }
+}
+
+fn piston_pos(token: &str) -> law::BlockPos {
+    let p: Vec<i32> = token.split(',').map(|v| v.parse().unwrap()).collect();
+    [p[0], p[1], p[2]]
+}
+
+fn piston_positions(token: &str) -> Vec<law::BlockPos> {
+    token.split(';').filter(|s| !s.is_empty()).map(piston_pos).collect()
+}
+
+/// `PlainWorld::line`: `n` blocks of `block` starting one step along `dir` from the piston.
+fn piston_line(dir: law::interact::Direction, from: law::BlockPos, n: i32, block: &str) -> PistonPlainWorld {
+    let mut blocks = std::collections::HashMap::new();
+    for i in 1..=n {
+        blocks.insert(dir.relative_by(from, i), piston_block(block));
+    }
+    PistonPlainWorld { blocks }
+}
+
+#[test]
+fn jar_piston_resolver() {
+    use law::piston::Resolver;
+    // name dir extending line_n line_block extras resolved push_kind pushes destroys — `extras` are
+    // `pos:block` cells the case adds, `;` separated; `pushes` is the expected to_push list (`EQ`
+    // order matters, `HAS` order does not, `-` no list asserted) and `destroys` is the same list
+    // language plus `EMPTY`, which pins an empty destroy list.
+    for (line, row) in include_str!("data/piston_resolve.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 10, "piston resolve row {line}");
+        let piston = [0, 64, 0];
+        let dir = place_dir(f[1]);
+        let mut world = piston_line(dir, piston, f[3].parse().unwrap(), f[4]);
+        if f[5] != "-" {
+            for extra in f[5].split(';') {
+                let (pos, block) = extra.rsplit_once(':').unwrap();
+                world.blocks.insert(piston_pos(pos), piston_block(block));
+            }
+        }
+        let mut resolver = Resolver::new(piston, dir, f[2] == "1");
+        let resolved = resolver.resolve(&world);
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(resolved, f[6] == "1", "{at} resolve");
+        match f[7] {
+            "EQ" => assert_eq!(resolver.to_push(), piston_positions(f[8]).as_slice(), "{at} to_push"),
+            "HAS" => {
+                let want = piston_positions(f[8]);
+                assert_eq!(resolver.to_push().len(), want.len(), "{at} to_push len");
+                for p in want {
+                    assert!(resolver.to_push().contains(&p), "{at} to_push missing {p:?}");
+                }
+            }
+            "-" => {}
+            other => panic!("resolve kind {other}"),
+        }
+        match f[9] {
+            "-" => {}
+            "EMPTY" => assert!(resolver.to_destroy().is_empty(), "{at} empty to_destroy"),
+            list => assert_eq!(resolver.to_destroy(), piston_positions(list).as_slice(), "{at} to_destroy"),
+        }
+    }
+}
+
+#[test]
+fn jar_piston_stick_table() {
+    use law::piston::can_stick_to_each_other;
+    // name a b expected
+    for (line, row) in include_str!("data/piston_stick.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 4, "piston stick row {line}");
+        assert_eq!(
+            can_stick_to_each_other(piston_kind(f[1]), piston_kind(f[2])),
+            f[3] == "1",
+            "{} ({line})",
+            f[0]
+        );
+    }
+}
+
+#[test]
+fn jar_piston_trigger_contract() {
+    use law::piston::{trigger, trigger_event, PistonBlock, TriggerAction, TriggerView};
+    // sticky dir mode neighbor_signal front_moving front2_moving front2_block kind payload — `kind`
+    // is EQ (the whole action list), FIRST (only its head), HAS (all of them appear), NOT (none of
+    // them appear) or NONE (no actions at all); actions are `SET:flags`, `REMOVE_HEAD`,
+    // `STICKY_PULL`.
+    for (line, row) in include_str!("data/piston_trigger.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 10, "piston trigger row {line}");
+        let front2_block = if f[7] == "stone" { piston_block("stone") } else { PistonBlock::air() };
+        let view = TriggerView {
+            neighbor_signal: f[4] == "1",
+            front_moving_piston: f[5] == "1",
+            front2_moving_piston_extending_same_direction: f[6] == "1",
+            front2_block,
+        };
+        let mode = match f[3] {
+            "CONTRACT" => trigger::CONTRACT,
+            "DROP" => trigger::DROP,
+            "EXTEND" => trigger::EXTEND,
+            other => panic!("trigger {other}"),
+        };
+        let actions = trigger_event(f[1] == "1", place_dir(f[2]), [0, 64, 0], mode, view);
+        let at = format!("{} ({line})", f[0]);
+        let action = |t: &str| -> TriggerAction {
+            match t.split_once(':') {
+                Some(("SET", flags)) => TriggerAction::SetBlock { flags: flags.parse().unwrap() },
+                _ => match t {
+                    "REMOVE_HEAD" => TriggerAction::RemoveHead,
+                    "STICKY_PULL" => TriggerAction::StickyPull,
+                    other => panic!("action {other}"),
+                },
+            }
+        };
+        let want: Vec<TriggerAction> = f[9]
+            .split(';')
+            .filter(|s| !s.is_empty() && *s != "-")
+            .map(action)
+            .collect();
+        match f[8] {
+            "NONE" => assert_eq!(actions, None, "{at} no actions"),
+            "FIRST" => assert_eq!(actions.unwrap().as_slice()[0], want[0], "{at} first action"),
+            "EQ" => assert_eq!(actions.unwrap().as_slice(), want.as_slice(), "{at} actions"),
+            "HAS" => {
+                let actions = actions.unwrap();
+                for action in want {
+                    assert!(actions.as_slice().contains(&action), "{at} missing {action:?}");
+                }
+            }
+            "NOT" => {
+                let actions = actions.unwrap();
+                for action in want {
+                    assert!(!actions.as_slice().contains(&action), "{at} unexpected {action:?}");
+                }
+            }
+            other => panic!("trigger kind {other}"),
+        }
+    }
+}
+
+#[test]
+fn jar_piston_progress_clock() {
+    use law::piston::MovingPiston;
+    // case client_side step advance progress_bits death_ticks — step 0 seeds the clock and asserts
+    // the start (progress 0, next_progress 0.5); every later row is one `advance`.
+    let (mut case, mut be) = (
+        String::new(),
+        MovingPiston::new(law::interact::Direction::East, true, true),
+    );
+    for (line, row) in include_str!("data/piston_progress.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 6, "piston progress row {line}");
+        if case != f[0] {
+            be = MovingPiston::new(law::interact::Direction::East, true, true);
+            case = f[0].to_owned();
+        }
+        let at = format!("{} step {} ({line})", f[0], f[2]);
+        if f[2] == "0" {
+            assert_eq!(be.progress.to_bits(), u32::from_str_radix(f[4], 16).unwrap(), "{at} start progress");
+            assert_eq!(be.next_progress().to_bits(), 0.5f32.to_bits(), "{at} next_progress");
+            continue;
+        }
+        assert_eq!(be.advance(f[1] == "1"), f[3] == "1", "{at} advance");
+        if f[4] != "-" {
+            assert_eq!(be.progress.to_bits(), u32::from_str_radix(f[4], 16).unwrap(), "{at} progress");
+        }
+        if f[5] != "-" {
+            assert_eq!(be.death_ticks, f[5].parse::<i32>().unwrap(), "{at} death_ticks");
+        }
+    }
+}
+
+/// The in-file `entity(...)`: a tall box with its feet at `min.y` and its centre on the box centre.
+fn piston_entity(box_: [f64; 6], delta: Vec3, server_player: bool, supported: bool) -> law::piston::PistonEntity {
+    use law::piston::PushReaction;
+    let aabb = law::Aabb::new(box_[0], box_[1], box_[2], box_[3], box_[4], box_[5]);
+    law::piston::PistonEntity {
+        aabb,
+        position: Vec3::new((aabb.min.x + aabb.max.x) / 2.0, aabb.min.y, (aabb.min.z + aabb.max.z) / 2.0),
+        delta_movement: delta,
+        push_reaction: PushReaction::Normal,
+        on_ground: true,
+        server_player,
+        supported_by_block: supported,
+    }
+}
+
+#[test]
+fn jar_piston_entity_pushes() {
+    use law::piston::move_collided_entities;
+    // name server_player box6 delta3 dir slime distance_bits count snap3 — one tall entity on a full
+    // block pushed along `dir` with `slime_moved_state = slime`; `snap3` is the velocity snap bits
+    // or `-`.
+    let d = |s: &str| -> f64 { s.parse().unwrap() };
+    let bits = |s: &str| u64::from_str_radix(s, 16).unwrap();
+    for (line, row) in include_str!("data/piston_entity.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 18, "piston entity row {line}");
+        let box_: [f64; 6] = [d(f[2]), d(f[3]), d(f[4]), d(f[5]), d(f[6]), d(f[7])];
+        let delta = Vec3::new(d(f[8]), d(f[9]), d(f[10]));
+        let mut entities = vec![piston_entity(box_, delta, f[1] == "1", true)];
+        let pushes = move_collided_entities(
+            [5, 65, 5],
+            &[law::Aabb::UNIT],
+            &mut entities,
+            true,
+            place_dir(f[11]),
+            false,
+            0.0,
+            0.5,
+            f[12] == "1",
+        );
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(pushes.len(), f[14].parse::<usize>().unwrap(), "{at} pushes");
+        if pushes.is_empty() {
+            continue;
+        }
+        assert_eq!(place_dir_token(pushes[0].direction), f[11], "{at} direction");
+        assert_eq!(pushes[0].distance.to_bits(), u64::from_str_radix(f[13], 16).unwrap(), "{at} distance");
+        if f[15] == "-" {
+            assert!(pushes[0].velocity_snap.is_none(), "{at} no snap");
+        } else {
+            let snap = pushes[0].velocity_snap.unwrap();
+            assert_eq!(
+                [snap.x.to_bits(), snap.y.to_bits(), snap.z.to_bits()],
+                [bits(f[15]), bits(f[16]), bits(f[17])],
+                "{at} snap"
+            );
+        }
+    }
+}
+
+#[test]
+fn jar_piston_sweep_arithmetic() {
+    use law::piston::{extended_progress, fix_entity_within_piston_base, get_movement, movement_area, stuck_entity};
+    let d = |s: &str| -> f64 { s.parse().unwrap() };
+    let bits = |s: &str| f64::from_bits(u64::from_str_radix(s, 16).unwrap());
+    // name dir distance_bits min_x_bits max_x_bits — movement_area of the unit box along `dir`
+    for (line, row) in include_str!("data/piston_area.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 5, "piston area row {line}");
+        let area = movement_area(law::Aabb::UNIT, place_dir(f[1]), bits(f[2]));
+        assert_eq!(
+            (area.min.x.to_bits(), area.max.x.to_bits()),
+            (u64::from_str_radix(f[3], 16).unwrap(), u64::from_str_radix(f[4], 16).unwrap()),
+            "{} ({line})",
+            f[0]
+        );
+    }
+    // name dir expected_bits — get_movement of the entity box [1.2,0,0..1.7,1,1] in the unit box
+    for (line, row) in include_str!("data/piston_movement.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 3, "piston movement row {line}");
+        let area = movement_area(law::Aabb::UNIT, place_dir(f[1]), 0.5);
+        let moved = get_movement(area, place_dir(f[1]), law::Aabb::new(1.2, 0.0, 0.0, 1.7, 1.0, 1.0));
+        assert_eq!(moved.to_bits(), u64::from_str_radix(f[2], 16).unwrap(), "{} ({line})", f[0]);
+    }
+    // name extending progress_bits expected_bits
+    for (line, row) in include_str!("data/piston_extended.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 4, "piston extended row {line}");
+        let progress = f32::from_bits(u32::from_str_radix(f[2], 16).unwrap());
+        assert_eq!(
+            extended_progress(f[1] == "1", progress).to_bits(),
+            u32::from_str_radix(f[3], 16).unwrap(),
+            "{} ({line})",
+            f[0]
+        );
+    }
+    // name px py pz box6 dir expected_bits — `NONE` is no fix
+    for (line, row) in include_str!("data/piston_base_fix.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 12, "piston base fix row {line}");
+        let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+        let entity = law::Aabb::new(d(f[4]), d(f[5]), d(f[6]), d(f[7]), d(f[8]), d(f[9]));
+        let fixed = fix_entity_within_piston_base(pos, &entity, place_dir(f[10]), 0.5);
+        match f[11] {
+            "NONE" => assert!(fixed.is_none(), "{} ({line})", f[0]),
+            expected => assert_eq!(fixed.unwrap().to_bits(), u64::from_str_radix(expected, 16).unwrap(), "{} ({line})", f[0]),
+        }
+    }
+    // name honey horizontal box6 supported expected — the stuck box is the one-below base's
+    for (line, row) in include_str!("data/piston_stuck.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 11, "piston stuck row {line}");
+        let stuck_box = law::Aabb::new(5.0, 65.0, 5.0, 6.0, 66.500001, 6.0);
+        let box_: [f64; 6] = [d(f[3]), d(f[4]), d(f[5]), d(f[6]), d(f[7]), d(f[8])];
+        let entity = piston_entity(box_, Vec3::default(), false, f[9] == "1");
+        assert_eq!(
+            stuck_entity(f[1] == "1", f[2] == "1", stuck_box, &entity),
+            f[10] == "1",
+            "{} ({line})",
+            f[0]
+        );
+    }
+}
+
+#[test]
+fn jar_piston_constants() {
+    use law::piston::{set_block_flags, MAX_PUSH_DEPTH, PROGRESS_STEP, PUSH_OFFSET, STUCK_BOX_HEIGHT, TICK_MOVEMENT, TICKS_TO_EXTEND};
+    // Not rows: a constant audit is a list of names against values, so a table would only duplicate
+    // the list to look the names up again.
+    assert_eq!(set_block_flags::EXTEND_BODY, 67);
+    assert_eq!(set_block_flags::RETRACT_BODY_TO_MOVING, 276);
+    assert_eq!(set_block_flags::RETRACT_HEAD_TO_AIR, 276);
+    assert_eq!(set_block_flags::DESTROYED_TO_AIR, 18);
+    assert_eq!(set_block_flags::PUSHED_TO_MOVING, 324);
+    assert_eq!(set_block_flags::LEFTOVER_TO_AIR, 82);
+    assert_eq!(set_block_flags::FINAL_RESTORE, 67);
+    assert_eq!(set_block_flags::FINAL_RESTORE_ORPHAN, 340);
+    assert_eq!(set_block_flags::EVENT_CANCEL, 2);
+    assert_eq!(MAX_PUSH_DEPTH, 12);
+    assert_eq!(TICKS_TO_EXTEND, 2);
+    assert_eq!(PUSH_OFFSET, 0.01);
+    assert_eq!(TICK_MOVEMENT, 0.51);
+    assert_eq!(STUCK_BOX_HEIGHT, 1.500001);
+    assert_eq!(PROGRESS_STEP, 0.5);
+}
