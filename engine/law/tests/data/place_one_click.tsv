@@ -1,0 +1,10 @@
+slab-click SLAB 0 1 BOTTOM
+slab-click-replace SLAB 1 1 BOTTOM
+stair-click STAIR 0 4 BOTTOM
+trapdoor-click TRAPDOOR 0 3 N:BOTTOM
+trapdoor-click-replace TRAPDOOR 1 3 -:TOP
+door-click DOOR 0 10 LOWER:0,65,0:UPPER:3
+ladder-click-nothing LADDER 0 11 NONE
+ladder-click-wall LADDER 0 11 SOME:S:0
+scaffold-air SCAFFOLD_AIR 0 0 UNSUPPORTED
+scaffold-stone SCAFFOLD_STONE 0 0 SUPPORTED

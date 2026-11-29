@@ -1,0 +1,5 @@
+b1-north-wall S 0 - 0 north-wall 0 S 0
+b2-fence-ring S 0 - 0 none 1 - -
+b5b-anti-stack N 0 N 0 north-wall 1 - -
+b5c-other-behind N 0 W 0 north-wall 0 S 0
+b5d-replace N 1 N 0 north-wall 0 S 0

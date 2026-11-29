@@ -1,0 +1,15 @@
+stone-ground 1 stone 100.5 65.0 100.5 0.3 0.0 0.0 0 0 ON_LAND 3f199999 3fc70a3d59999999 0000000000000000 - 1 0 - -
+blue-ice 1 blue_ice 100.5 65.0 100.5 0.3 0.0 0.0 0 0 - 3f7d2f1b 3fd2fd2206666666 - - - - - -
+packed-ice 1 ice 100.5 65.0 100.5 0.3 0.0 0.0 0 0 - 3f7ae147 3fd2d0e553333333 - - - - - -
+packed-ice 2 ice - - - - - - 0 0 - 3f7ae148 3fd2708ed78e9f66 - - - - - -
+air 1 air 100.5 80.0 100.5 0.3 0.05 0.0 0 0 IN_AIR - 3fd147ae0ccccccd 3f847ae147ae147c - - - - -
+under-water 1 water_source 100.5 60.0 100.5 0.3 0.0 0.0 1 0 UNDER_WATER - 3fc147ae0ccccccd bf9e3f54994dfb47 - - - 3f800000 -
+under-water 2 water_source - - - - - - 1 59 - - - - - - - 42700000 0
+under-flowing 1 water_flowing 100.5 60.0 100.5 0.3 0.05 0.0 0 0 UNDER_FLOWING - 3fd147ae0ccccccd 3fa93dd97f62b6af - - - - -
+under-flowing-still 1 water_flowing 100.5 60.0 100.5 0.3 0.0 0.0 0 0 - - - bf46f0068db8bac7 - - - - -
+wall-pos-x 1 wall_x 103.0 65.0 100.5 0.5 0.0 0.0 0 0 - - 3fd3333320000000 - - - - - -
+wall-pos-x 2 wall_x - - - - - - 0 0 - - 8000000000000000 - 103.3125 - 1 - -
+wall-neg-x 1 wall_neg_x 103.0 65.0 100.5 -0.5 0.0 0.0 0 0 - - bfd3333320000000 - - - - - -
+wall-neg-x 2 wall_neg_x - - - - - - 0 0 - - 0000000000000000 - 102.6875 - 1 - -
+slab-stop 1 slab 101.3 65.0 100.5 0.5 0.0 0.0 0 0 - - 8000000000000000 - 101.3125 - 1 - -
+lily-float 1 lily 100.5 65.09375 100.5 0.0 0.0 0.0 0 0 IN_AIR - - 0000000000000000 - 1 - - -
