@@ -139,7 +139,10 @@ weakened; no `#[allow]` was added.
 
 ## Commit
 
-`law: the key's last slot is the kind, and one machine runs both ways`
+`a1ffa88` — `law: the key's last slot is the kind, and one machine runs both ways`
+`bcde03a` — `law: the kind's examples, in the order the law reads them` (one doc comment; it passed
+both hooks on its own, `net lines 0` and a `Map: unchanged, because …` line, which is the hooks
+working as designed when `map/` is not touched).
 
 - Net lines of code in `engine/` and `bot/`: **+452** (473 added, 21 deleted) — 388 lines of the new
   `tests/ties.rs`; `certificate.rs` +71/−18; `sensors.rs` +11/−0; `sensors_witness.rs` +3/−3 (the
@@ -167,7 +170,4 @@ weakened; no `#[allow]` was added.
 
 ## Verdict
 
-The wheel's pop order is a law — the kind is in the key, and eight kinds on one cell at one tick pop
-one sequence under 64 insertion orders; and one machine (the item at rest) gives identical bits at
-every one of its 6,000 ticks from certificates made once and from the law stepped — one machine, not a
-dense order.
+The wheel's pop order is a law (kind in the key; 8 kinds on one cell at one tick, one sequence under 64 insertion orders) and one machine — an item at rest, 6,000 ticks — gives identical bits from certificates made once and from the law stepped: one machine, not a dense order.
