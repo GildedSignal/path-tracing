@@ -171,7 +171,7 @@ These facts use the 26.2 jar witnesses. Run `javap -cp <client jar> -c -p -const
 - soul sand: speed 0.4;
 - honey: speed 0.4, jump 0.5.
 
-Every other effect is a code hook. In `net.minecraft.world.level.block`, 25 classes override `entityInside`, 9 override `fallOn` and 7 override `stepOn`.
+Every other effect is a code hook, and the hooks are one table: in `net.minecraft.world.level.block` 25 classes override `entityInside`, 9 override `fallOn` and 7 override `stepOn`, and the law answers `entityInside` and `stepOn` from one rule table where a row is a block class, its guard and the action the guard selects (`block_hooks::evaluate_entity_inside`, `evaluate_step_on`), so a new hook is a row and never an arm.
 
 **Ender pearl:**
 - thrown at 1.5 blocks per tick;
