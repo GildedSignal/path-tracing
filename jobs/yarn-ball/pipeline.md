@@ -1,3 +1,26 @@
+## Before anything else: no ticks (ES 14)
+
+**Minecraft is a causal chain engine, and behaviour is king.** A cause — an input, a contact, a
+cell crossed, a band edge crossed, an edit — fires its effect, and a generator carries the state
+between causes. A tick is a by-product of how Mojang wrote it, not of behaviour. A tick is derived
+only where behaviour is observed per tick: a replay, a server check, a witness. Anything that
+changes no vanilla behaviour goes.
+
+Three rules that follow, and they decide most arguments before they start:
+
+- **Spartan on duplication** (ES 1, 24): every fact is held once and every value computed once. A
+  second copy in memory, or a second computation of the same value, is a defect — even when the
+  two agree.
+- **Store the generator, not the generated** (ES 6, map/principles.md 7): running a generator for
+  one tick gives the exact tick law; running it to an exit event gives the time-skipping word.
+- **A fix signals the wrong representation** (ES 19). One mechanism: no terrain kind gets its own
+  path; a special case means the representation is wrong.
+
+Think from the constraints, not from what is there (ES 8, 18, 35). Existing code — Mojang's or
+ours — is the oracle of *what*, never the template of *how*. And go up a level from the obvious
+similarity: that two things are both clocks is one step short of asking whether they are one phase
+shared by several readers, and whether the thing being read needs to exist as an object at all.
+
 # The pipeline
 
 Parallelism is bounded by verification, not by agents. So: one branch per generator, one gate per
