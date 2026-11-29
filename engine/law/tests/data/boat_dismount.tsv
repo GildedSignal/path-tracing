@@ -1,0 +1,8 @@
+open open 0.0 64.0 0.0 0.0 0.6 - 64.0 1.272277 1e-6 STANDING
+open-yaw90 open 0.0 64.0 0.0 90.0 0.6 -1.272277 - - 1e-6 STANDING
+walled walled 0.0 64.0 0.0 0.0 0.6 0.0 64.5625 0.0 - NONE
+ceil ceil 0.0 64.0 0.0 0.0 0.6 - 64.0 1.272277 1e-6 SWIMMING
+water-below water_below 0.0 63.6875 0.0 0.0 0.6 0.0 64.25 0.0 - NONE
+slab-at slab_at 0.0 64.0 0.0 0.0 0.6 - 64.5 - - STANDING
+overhang overhang 0.0 63.0 0.0 0.0 0.6 - 62.0 - - SWIMMING
+slab-below slab_below 0.0 64.0 0.0 0.0 0.6 - 63.5 - - STANDING
