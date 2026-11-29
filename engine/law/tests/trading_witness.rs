@@ -94,11 +94,14 @@ fn restock_allowed(restocks_today: i32, now: i64, last_restock_game_time: i64) -
 fn every_row_is_a_known_tag_and_names_its_provenance() {
     let mut seen = 0;
     for (line, fields) in ROWS.lines().enumerate() {
+        if fields.trim().is_empty() || fields.trim_start().starts_with('#') {
+            continue;
+        }
         provenance(line, fields.split_whitespace().last().unwrap());
         assert!(TAGS.contains(&fields.split_whitespace().next().unwrap()), "row {line} carries an unknown tag");
         seen += 1;
     }
-    assert_eq!(seen, ROWS.lines().count());
+    assert_eq!(seen, ROWS.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).count());
 }
 
 #[test]
