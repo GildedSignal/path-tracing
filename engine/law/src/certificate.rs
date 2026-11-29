@@ -484,8 +484,13 @@ impl<C, F> Certificate<C, F> {
                 if t > self.horizon {
                     return None;
                 }
-                let k = if t <= first { 0 } else { (t - first).div_ceil(period) };
-                Some(Crossing { at: first + k * period, cause })
+                // The phase's forward form is the clock's, asked in root ticks: the count at `t` is
+                // `t - first`, and the next cause is that count's next wake. One arithmetic, not a
+                // second division written here in the wheel's own words.
+                let since = t.saturating_sub(first);
+                debug_assert!(since <= i64::MAX as u64 && period <= i64::MAX as u64, "a law tick fits i64");
+                let next = crate::basis::clock::next_wake(since as i64, period as i64)?;
+                Some(Crossing { at: first + next as u64, cause })
             }
         }
     }

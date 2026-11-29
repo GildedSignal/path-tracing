@@ -52,11 +52,32 @@ impl Crossing<f32> {
 /// Nothing is stepped and nothing is owned: the count belongs to whoever keeps it (a fire counter,
 /// a game tick, an effect's remaining duration), and `period <= 0` fires every tick.
 ///
-/// The forward form -- ticks until the next multiple -- is deliberately not here: the count and the
-/// period both belong to a caller, so asking "when does it fire next" is the caller's recurrence,
-/// not this reading's. That is `calendar::Wheel`'s `next_wake`, keyed `(tick, id, kind)`.
+/// This is [`next_wake`] asked at the count it is already on: the forward form is the rule, and
+/// "does it fire now" is the case where the next wake is the count itself.
 #[inline]
-pub const fn in_phase(n: i32, period: i32) -> bool { period <= 0 || n % period == 0 }
+pub const fn in_phase(n: i32, period: i32) -> bool {
+    matches!(next_wake(n as i64, period as i64), Some(m) if m == n as i64)
+}
+
+/// The forward form: the next count at or after `n` on which the phase fires, which is `Some(n)`
+/// when it fires at `n` itself. `None` only when the next firing does not fit the law's tick
+/// (`i64`, the type of the key's first slot) -- never for a phase that recurs, because a phase
+/// always recurs. `period <= 0` (an interval an amplifier zeroed) fires at every count, so its next
+/// firing is the count it is on.
+///
+/// This is the wheel's `next_wake`: an entry's `first + k*period` is this arithmetic on the count
+/// since `first`, so `certificate::Certificate::next_at_or_after` asks the clock rather than
+/// dividing a second time in its own words.
+#[inline]
+pub const fn next_wake(n: i64, period: i64) -> Option<i64> {
+    if period <= 0 {
+        return Some(n);
+    }
+    match n.rem_euclid(period) {
+        0 => Some(n),
+        off => n.checked_add(period - off),
+    }
+}
 
 /// The cooldowns: `LivingEntity.noJumpDelay` and `invulnerableTime` (baseTick), `Player.jumpTriggerTime`
 /// (aiStep @0-14), `LocalPlayer.sprintTriggerTime` (aiStep @0-14): -1 a tick while positive.
