@@ -213,3 +213,46 @@ fn a_resting_body_changes_nothing() {
     // skip needs the body's own deadline field and not a per-tick test.
     assert_eq!(changed, vec![1], "a resting body settles on its first tick and moves on none after it");
 }
+
+// ---------------------------------------------------------------------------
+// The hook scan (`check_world_hooks`): the row `world_sim.tsv` does not have.
+// ---------------------------------------------------------------------------
+
+/// A pressure plate's `power` property, read from the cell the sim wrote.
+fn plate_power(sim: &SimWorld<BoxWorld>, pos: law::BlockPos) -> u8 {
+    let cell = sim.cell(pos);
+    // A binary plate carries `powered`; only the weighted ones carry `power`.
+    cell.get("power").map(|p| p.parse::<u8>().unwrap())
+        .unwrap_or_else(|| if cell.get("powered") == Some("true") { 15 } else { 0 })
+}
+
+/// `HOOK_PLATE`: a plate under a body, stepped through `step_tick` — the row `world_sim.tsv` does
+/// not have. Recorded from the polling scan, where `check_world_hooks` walks *every* plate in the
+/// world every tick. It settles the leaving question by measurement: the scan only ever *presses*
+/// (a Contact input on an inactive plate), and the release is the plate's own scheduled tick 20
+/// ticks later, so no last-tick box is needed to clear a plate.
+#[test]
+fn a_plate_follows_the_body_that_stands_on_it() {
+    use law::basis::cell::WorldMut;
+    let base = BoxWorld::default();
+    let mut sim = SimWorld::new(&base);
+    for x in -2..=5i32 { for z in -2..=2i32 { sim.set([x, 63, z], StateId::of(BlockId::of("stone"), &[])); } }
+    let plate = [0, 64, 0];
+    sim.set_cell_raw(plate, BlockId::of("stone_pressure_plate").default_state());
+    let body = sim.spawn_living(law::sim::SimLivingEntity { position: Vec3::new(0.5, 64.0, 0.5), on_ground: true, ..Default::default() });
+
+    let mut powers = Vec::new();
+    for _ in 1..=3 {
+        sim.step_tick();
+        powers.push(plate_power(&sim, plate));
+    }
+    // The body moves off the plate and sits on the floor four blocks away.
+    sim.living_entities[body].position = Vec3::new(4.5, 64.0, 0.5);
+    for _ in 1..=27 {
+        sim.step_tick();
+        powers.push(plate_power(&sim, plate));
+    }
+    // Pressed from the tick the body stands in it, held for `pressed_time` (20 ticks), released by the
+    // plate's own scheduled tick — not by the scan, which only ever presses.
+    assert_eq!(powers, [[15u8; 20].to_vec(), [0u8; 10].to_vec()].concat(), "a plate is pressed by the scan and released by its own tick");
+}
