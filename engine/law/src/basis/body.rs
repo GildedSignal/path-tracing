@@ -1,13 +1,14 @@
 //! `body`: the recurrence every body runs. Per tick, velocity += input + gravity, move
-//! with `sweep`, velocity × drag (the horizontal drag times the friction of the block
-//! under it). A body is a row of parameters (gravity, drags, the water it changes them
-//! in), never its own code, and the order it composes the three steps in is the call
-//! site's; where a class breaks that pattern (an arrow's drag around the move, a body
-//! whose move has side effects, an item's rest cadence) a thin scar at the call site uses
-//! these operations. `tick` is the `k = 1` face of free flight, `after_move` the face of a
-//! body whose move has already run.
+//! with `sweep`, velocity × drag (the whole velocity by the fluid's inertia, or the horizontal
+//! drag times the friction of the block under it). A body is a row of parameters (gravity, air
+//! and vertical drags, the drag it feels in each fluid, the water gravity it changes), never its
+//! own code, and the order it composes the three steps in is the call site's; the medium it moves
+//! through is read from the cell (`Medium::in_cell`), never re-decided by a caller. Where a class
+//! breaks the pattern (an arrow's drag around the move, a body whose move has side effects, an
+//! item's rest cadence) a thin scar at the call site uses these operations. `tick` is the `k = 1`
+//! face of free flight, `after_move` the face of a body whose move has already run.
 
-use crate::Vec3;
+use crate::{Block, FluidKind, Vec3};
 
 /// `BubbleColumnBlock.entityInside`: open air uses the above-column cap;
 /// submersion uses the lower cap and clears fall distance.
@@ -47,33 +48,45 @@ pub struct AffineBody {
     pub air_drag: f32,
     /// The vertical air drag: `air_drag`, except 0.98f for a living body.
     pub drag_y: f32,
-    /// `getWaterInertia` / `applyInertia`'s water branch.
+    /// `getWaterInertia` / `applyInertia`'s water branch: the whole velocity's multiplier in water.
     pub water_drag: f32,
+    /// `setUnderLavaMovement`, where the class overrides it (`ItemEntity` 0.95f); `None` is a class
+    /// the crate states no lava path for, so lava keeps the air rule there.
+    pub lava_drag: Option<f32>,
 }
 
 /// `ItemEntity` and `FallingBlockEntity`: `getDefaultGravity` 0.04, `Entity.getAirDrag` 0.98f
-/// (`tick @893`), the item's water `setUnderwaterMovement` 0.99f. The item's fluids replace
-/// gravity and its rest cadence skips the move (scars in `items::tick`); a falling block reads
-/// neither, it falls through the same row.
-pub const ITEM: AffineBody = AffineBody { gravity: 0.04, water_gravity: None, air_drag: 0.98, drag_y: 0.98, water_drag: 0.99 };
+/// (`tick @893`), the item's water `setUnderwaterMovement` 0.99f and its `setUnderLavaMovement`
+/// 0.95f. The item's fluids replace gravity and its rest cadence skips the move (scars in
+/// `items::tick`); a falling block reads neither, it falls through the same row.
+pub const ITEM: AffineBody = AffineBody { gravity: 0.04, water_gravity: None, air_drag: 0.98, drag_y: 0.98, water_drag: 0.99, lava_drag: Some(0.95) };
 /// `ThrowableProjectile` (snowball, egg, ender pearl): gravity 0.03, `getAirDrag` 0.99f,
 /// `applyInertia @97-100` water 0.8f.
-pub const THROWABLE: AffineBody = AffineBody { gravity: 0.03, water_gravity: None, air_drag: 0.99, drag_y: 0.99, water_drag: 0.8 };
+pub const THROWABLE: AffineBody = AffineBody { gravity: 0.03, water_gravity: None, air_drag: 0.99, drag_y: 0.99, water_drag: 0.8, lava_drag: None };
 /// `AbstractArrow`: `getDefaultGravity` 0.05, `getAirDrag` 0.99f, `getWaterInertia` 0.6f
 /// (its tick splits the drag around the move: the scar lives in `projectiles::arrow_free_tick`).
-pub const ARROW: AffineBody = AffineBody { gravity: 0.05, water_gravity: None, air_drag: 0.99, drag_y: 0.99, water_drag: 0.6 };
+pub const ARROW: AffineBody = AffineBody { gravity: 0.05, water_gravity: None, air_drag: 0.99, drag_y: 0.99, water_drag: 0.6, lava_drag: None };
 /// `AbstractMinecart`: `getDefaultGravity` 0.04, 0.005 in water; `comeOffTrack` air drag and
 /// `applyNaturalSlowdown` water factor 0.95f (its rails and slowdown are scars in `minecart`).
-pub const MINECART: AffineBody = AffineBody { gravity: 0.04, water_gravity: Some(0.005), air_drag: 0.95, drag_y: 0.95, water_drag: 0.95 };
+pub const MINECART: AffineBody = AffineBody { gravity: 0.04, water_gravity: Some(0.005), air_drag: 0.95, drag_y: 0.95, water_drag: 0.95, lava_drag: None };
 /// `LivingEntity.travelInAir`: `Attributes.GRAVITY` 0.08, horizontal drag 0.91f times the ground
 /// friction, vertical 0.98f, both after the move (`AIR_DRAG_MODIFIER` scales the two drags; the
 /// ground friction and the vertical term are the call site's, so `after_move` is its face).
-pub const LIVING: AffineBody = AffineBody { gravity: 0.08, water_gravity: None, air_drag: 0.91, drag_y: 0.98, water_drag: 0.8 };
+pub const LIVING: AffineBody = AffineBody { gravity: 0.08, water_gravity: None, air_drag: 0.91, drag_y: 0.98, water_drag: 0.8, lava_drag: None };
 
+/// The medium a body moves through in one tick, **read from the cell** (`Medium::in_cell`) instead
+/// of a bool decided at each caller: the cell's fluid picks which of the row's drags applies.
 pub(crate) enum Medium {
-    Steady(bool),
+    /// The whole tick in one cell's fluid.
+    Steady(FluidKind),
     /// Move with the entry velocity and apply drag based on both fluid samples.
     Crossing { water_before: bool, water_after: bool },
+}
+
+impl Medium {
+    /// The fluid a cell holds, which is what a body in it moves through: the medium, read once here
+    /// from the cell (`Block.getFluidState().getType()`) rather than re-decided by every caller.
+    pub fn in_cell(cell: &Block) -> FluidKind { cell.fluid.kind }
 }
 
 impl AffineBody {
@@ -90,6 +103,14 @@ impl AffineBody {
         *v = v.scale(self.water_drag as f64);
     }
 
+    /// The whole velocity's multiplier in a fluid, where the row states one: water by its
+    /// `water_drag`, lava only where the class overrides `setUnderLavaMovement`. `None` is a medium
+    /// the row states no drag for, and the air drag of the block under the body applies there.
+    #[inline(always)]
+    pub fn drag_in(&self, medium: FluidKind) -> Option<f64> {
+        match medium { FluidKind::Empty => None, FluidKind::Water => Some(self.water_drag as f64), FluidKind::Lava => self.lava_drag.map(f64::from) }
+    }
+
     /// The air drag with the ground under the body: horizontal × (`friction` × the air
     /// drag), the vertical `vy` × the vertical drag; `friction` is 1 off the ground.
     #[inline(always)]
@@ -98,10 +119,11 @@ impl AffineBody {
         Vec3::new(v.x * h, vy * self.drag_y as f64, v.z * h)
     }
 
-    /// The row's drag of the medium: water the inertia, air the drag of the block under it.
+    /// The row's drag of the medium read from the cell: a fluid the row states drags the whole
+    /// velocity by its multiplier, air is the drag of the block under the body.
     #[inline(always)]
-    fn drag(&self, v: &mut Vec3, in_water: bool, friction: f32) {
-        if in_water { self.inertia(v) } else { *v = self.friction_drag(*v, v.y, friction); }
+    fn drag(&self, v: &mut Vec3, medium: FluidKind, friction: f32) {
+        match self.drag_in(medium) { Some(inertia) => *v = v.scale(inertia), None => *v = self.friction_drag(*v, v.y, friction) }
     }
 
     /// Advance a free body, handing the contact rule the velocity at the move boundary: gravity
@@ -117,18 +139,18 @@ impl AffineBody {
         move_body: impl FnOnce(Vec3) -> R,
     ) -> R {
         match medium {
-            Medium::Steady(water) => {
-                self.gravity(v, water);
-                if order == Order::GravityDragMove { self.drag(v, water, friction); }
+            Medium::Steady(fluid) => {
+                self.gravity(v, fluid == FluidKind::Water);
+                if order == Order::GravityDragMove { self.drag(v, fluid, friction); }
                 let moved = move_body(*v);
-                if order == Order::GravityMoveDrag { self.drag(v, water, friction); }
+                if order == Order::GravityMoveDrag { self.drag(v, fluid, friction); }
                 moved
             }
             Medium::Crossing { water_before, water_after } => {
                 let entry = *v;
                 if water_before { self.inertia(v); }
                 let moved = move_body(entry);
-                if !water_after { self.drag(v, false, friction); }
+                if !water_after { self.drag(v, FluidKind::Empty, friction); }
                 self.gravity(v, false);
                 moved
             }
@@ -144,10 +166,13 @@ impl AffineBody {
         self.friction_drag(v, v.y, friction)
     }
 
-    /// One free tick (`k = 1`).
+    /// One free tick (`k = 1`) through air or water: the face a falling block and a snowball read
+    /// (`tick` is the two-valued free flight; a body that can feel lava uses `advance` with the
+    /// medium read from its cell).
     #[inline(always)]
     pub fn tick(&self, order: Order, p: &mut Vec3, v: &mut Vec3, in_water: bool) {
-        *p = self.advance(order, v, Medium::Steady(in_water), 1.0, |delta| p.plus(delta));
+        let fluid = if in_water { FluidKind::Water } else { FluidKind::Empty };
+        *p = self.advance(order, v, Medium::Steady(fluid), 1.0, |delta| p.plus(delta));
     }
 }
 

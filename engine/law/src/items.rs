@@ -15,7 +15,7 @@
 //! - `Player.startAutoSpinAttack`, `Player.getDesiredPose`, `Avatar.POSES`
 //! - `LivingEntity.aiStep` (`@789-813`), `LivingEntity.checkAutoSpinAttack` (`@0-152`)
 
-use crate::{math, Aabb, BlockPos, Vec3};
+use crate::{math, Aabb, BlockPos, FluidKind, Vec3};
 
 // ============================================================================
 // 0. Quantities with capacity: an amount inside a band
@@ -382,13 +382,7 @@ pub const MERGE_INTERVAL_RESTING: i32 = 40; // same block: merge attempt every 4
 pub const REST_HORIZ_SPEED_SQR: f64 = 9.999999747378752E-6; // tick 235-238 (1.0E-5f as f64)
 pub const FLUID_RISE_VELOCITY: f64 = 0.05999999865889549; // setFluidMovement 20-23 (0.06f as f64)
 pub const FLUID_RISE_ACCEL: f64 = 5.0E-4f32 as f64; // setFluidMovement 27-30
-pub const LAVA_DRAG: f64 = 0.95f32 as f64; // setUnderLavaMovement 1-4
 pub const REST_MOVE_MODULUS: i32 = 4; // tick 251: (tickCount + id) % 4
-
-/// Fluid the body is submerged in with height > `PICKUP_MIN_FLUID_HEIGHT` (caller resolves
-/// `isInWater`/`getFluidHeight`, ItemEntity.tick 75-135; water wins over lava).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Fluid { #[default] None, Water, Lava }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ItemBody {
@@ -422,17 +416,17 @@ pub struct TickEvents {
 /// body on a block with `getBounceRestitution() == 0` (stone, ice, dirt) the collided axis is zeroed,
 /// so the bounce branch is dead on plain ground; bouncy blocks multiply the axis by
 /// `max(0, restitution * 0.8)` instead of zeroing it.
-pub fn tick(body: &mut ItemBody, fluid: Fluid, ground: Option<f64>, friction: f32, bounce_restitution: f32) -> TickEvents {
+pub fn tick(body: &mut ItemBody, fluid: FluidKind, ground: Option<f64>, friction: f32, bounce_restitution: f32) -> TickEvents {
     body.tick_count += 1; // Entity.baseTick (super.tick) increments tickCount before the rest
     if body.pickup_delay > 0 && body.pickup_delay != INFINITE_PICKUP_DELAY {
         body.pickup_delay -= 1;
     }
     let old = body.position;
     match fluid {
-        Fluid::None => crate::basis::body::ITEM.gravity(&mut body.velocity, false), // applyGravity (Entity 3832-3850)
-        Fluid::Water | Fluid::Lava => {
-            // setFluidMovement: x,z *= drag; y += 5e-4f while y < 0.06f (gravity is NOT applied)
-            let drag = if fluid == Fluid::Water { crate::basis::body::ITEM.water_drag as f64 } else { LAVA_DRAG };
+        FluidKind::Empty => crate::basis::body::ITEM.gravity(&mut body.velocity, false), // applyGravity (Entity 3832-3850)
+        FluidKind::Water | FluidKind::Lava => {
+            // setFluidMovement: x,z *= the row's drag in that fluid; y += 5e-4f while y < 0.06f (no gravity)
+            let drag = crate::basis::body::ITEM.drag_in(fluid).expect("ItemEntity states a drag in both fluids");
             body.velocity.x *= drag;
             body.velocity.z *= drag;
             if body.velocity.y < FLUID_RISE_VELOCITY {
@@ -779,12 +773,12 @@ mod item_entity_tests {
             (0x3FA006DE1ECE7435, 0xBFA7D96498C40D11, 0x3FB5F8CC417D9185),
         ];
         for (t, e) in expect.iter().enumerate() {
-            tick(&mut body, Fluid::None, Some(64.0), 0.6, 0.0);
+            tick(&mut body, FluidKind::Empty, Some(64.0), 0.6, 0.0);
             assert_eq!((bits_d(body.velocity.x), bits_d(body.velocity.y), bits_d(body.velocity.z)), *e, "tick {}", t + 1);
         }
         // run to t24: the item has landed and rests at y = 64 exactly (restitution clamps to ground)
         for _ in 7..=24 {
-            tick(&mut body, Fluid::None, Some(64.0), 0.6, 0.0);
+            tick(&mut body, FluidKind::Empty, Some(64.0), 0.6, 0.0);
         }
         assert_eq!(bits_d(body.position.y), 0x4050000000000000);
     }
@@ -798,7 +792,7 @@ mod item_entity_tests {
             (0x3FA8D64D8B2E9CCDu64, 0xBFBDFAEBCDB95AAF, 0xBFA8D64D8B2E9CCD),
             (0x3FA818D35E513B87, 0xBFBD414F689B74C6, 0xBFA818D35E513B87),
         ] {
-            tick(&mut b, Fluid::Water, None, 0.6, 0.0);
+            tick(&mut b, FluidKind::Water, None, 0.6, 0.0);
             assert_eq!((bits_d(b.velocity.x), bits_d(b.velocity.y), bits_d(b.velocity.z)), (ex, ey, ez));
         }
     }

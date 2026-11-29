@@ -109,7 +109,6 @@ pub struct PearlState {
     pub vel: Vec3,
     pub tick_count: i32,
     pub fall_distance: f64,
-    pub in_water: bool,
 }
 
 impl PearlState {
@@ -120,7 +119,6 @@ impl PearlState {
             vel,
             tick_count: 0,
             fall_distance: 0.0,
-            in_water: false,
         }
     }
 }
@@ -234,7 +232,8 @@ pub fn pearl_tick(
     pearl.old_pos = pearl.pos;
     pearl.tick_count += 1;
     use crate::basis::body::{Medium, Order, THROWABLE};
-    let (hit, endpoint) = THROWABLE.advance(Order::GravityDragMove, &mut pearl.vel, Medium::Steady(pearl.in_water), 1.0, |delta| {
+    let medium = Medium::Steady(Medium::in_cell(world.fluid_block(crate::block_pos(pearl.pos))));
+    let (hit, endpoint) = THROWABLE.advance(Order::GravityDragMove, &mut pearl.vel, medium, 1.0, |delta| {
         trace_motion(world, pearl.pos, delta, pearl.tick_count, entities)
     });
     pearl.pos = endpoint;
@@ -257,8 +256,65 @@ mod tests {
     use super::*;
     use crate::{Block, BoxWorld, Fluid, FluidFlowBlock, FluidKind};
 
+    /// The water row, judged before the fix: the medium is **read from the cell**, not carried as a
+    /// flag (`PearlState.in_water` was written by this test and by nothing else, so a pearl in water
+    /// moved as in air). The sea is the scene the trace was recorded in — water fills every cell at
+    /// `y >= 71`, air below it — so the record's t4 is the first tick whose cell is water.
+    ///
+    /// Rows: the recorded wet trace `evidence.txt:155-170` (jar: `lab/results/
+    /// local-20261122-145224-30192-1-0-port-pearl-throw-origin-and-item`); the sea is derived from
+    /// the record (the pearl's own cells at t1-3 are air, at t4-8 water).
     #[test]
-    fn pearl_air_and_water_drag_gravity_order_witnesses() {
+    fn pearl_in_water_reads_the_cell() {
+        let water = Block {
+            air: false,
+            fluid: Fluid { kind: FluidKind::Water, raw_amount: Some(8), raw_falling: Some(false), ..Fluid::default() },
+            fluid_flow: Some(FluidFlowBlock::default()),
+            ..Block::default()
+        };
+        let mut sea = BoxWorld::default();
+        sea.fill([-32, 71, -32], [32, 96, 32], water);
+        let v0 = Vec3::new(0.4, 0.5, -0.2);
+        let p0 = Vec3::new(0.5, 70.0, 0.5);
+        let mut pearl = PearlState::new(p0, v0);
+        // t1-3: the cells the pearl starts in are air, so it flies (the air rows above pin the bits).
+        for _ in 1..=3 {
+            assert_eq!(sea.fluid_block(crate::world::block_pos(pearl.pos)).fluid.kind, FluidKind::Empty, "in air before the surface");
+            assert!(pearl_tick(&sea, &mut pearl, &[], true).is_none());
+        }
+        let wet_expected = [
+            (
+                [0x3fd3_df29_5463_d8c7, 0x3fd2_c986_197d_8450, 0xbfc3_df29_5463_d8c7],
+                [0x3fff_c957_15b6_f4b6, 0x4051_e58d_0f40_c58a, 0xbfcf_255c_56db_d2d9],
+            ),
+            (
+                [0x3fcf_cb75_5bc5_d1c7, 0x3fca_fcce_64c7_8438, 0xbfbf_cb75_5bc5_d1c7],
+                [0x4001_e162_e097_d777, 0x4051_f30b_7673_294c, 0xbfd7_858b_825f_5dde],
+            ),
+            (
+                [0x3fc9_6f91_1c93_bf4b, 0x3fc2_849c_f0e6_a789, 0xbfb9_6f91_1c93_bf4b],
+                [0x4003_785b_f261_136c, 0x4051_fc4d_c4eb_9ca0, 0xbfdd_e16f_c984_4db1],
+            ),
+            (
+                [0x3fc4_5940_e8bf_b60f, 0x3fb7_7c1d_f1cf_0d65, 0xbfb4_5940_e8bf_b60f],
+                [0x4004_bdf0_00ed_0ecd, 0x4052_022c_cc68_1063, 0xbfe1_7be0_01da_1d9a],
+            ),
+            (
+                [0x3fc0_4767_24ab_383b, 0x3fa9_49a8_c49b_a688, 0xbfb0_4767_24ab_383b],
+                [0x4005_c266_7337_c251, 0x4052_0556_0180_a3d8, 0xbfe3_84cc_e66f_84a1],
+            ),
+        ];
+        for (i, (v_exp, p_exp)) in wet_expected.iter().enumerate() {
+            let t = i + 4;
+            assert_eq!(sea.fluid_block(crate::world::block_pos(pearl.pos)).fluid.kind, FluidKind::Water, "in water at t{t}");
+            assert!(pearl_tick(&sea, &mut pearl, &[], true).is_none());
+            assert_eq!([pearl.vel.x.to_bits(), pearl.vel.y.to_bits(), pearl.vel.z.to_bits()], *v_exp, "wet t{t} v");
+            assert_eq!([pearl.pos.x.to_bits(), pearl.pos.y.to_bits(), pearl.pos.z.to_bits()], *p_exp, "wet t{t} pos");
+        }
+    }
+
+    #[test]
+    fn pearl_air_drag_gravity_order_witnesses() {
         let world = BoxWorld::default();
         let v0 = Vec3::new(0.4, 0.5, -0.2);
         let p0 = Vec3::new(0.5, 70.0, 0.5);
@@ -308,42 +364,6 @@ mod tests {
             assert!(pearl_tick(&world, &mut air, &[], true).is_none());
         }
         assert_eq!(air.tick_count, 20);
-
-        // Enters water at t4 (evidence.txt:155-170)
-        let mut wet = PearlState::new(p0, v0);
-        let wet_expected = [
-            (
-                [0x3fd3_df29_5463_d8c7, 0x3fd2_c986_197d_8450, 0xbfc3_df29_5463_d8c7],
-                [0x3fff_c957_15b6_f4b6, 0x4051_e58d_0f40_c58a, 0xbfcf_255c_56db_d2d9],
-            ),
-            (
-                [0x3fcf_cb75_5bc5_d1c7, 0x3fca_fcce_64c7_8438, 0xbfbf_cb75_5bc5_d1c7],
-                [0x4001_e162_e097_d777, 0x4051_f30b_7673_294c, 0xbfd7_858b_825f_5dde],
-            ),
-            (
-                [0x3fc9_6f91_1c93_bf4b, 0x3fc2_849c_f0e6_a789, 0xbfb9_6f91_1c93_bf4b],
-                [0x4003_785b_f261_136c, 0x4051_fc4d_c4eb_9ca0, 0xbfdd_e16f_c984_4db1],
-            ),
-            (
-                [0x3fc4_5940_e8bf_b60f, 0x3fb7_7c1d_f1cf_0d65, 0xbfb4_5940_e8bf_b60f],
-                [0x4004_bdf0_00ed_0ecd, 0x4052_022c_cc68_1063, 0xbfe1_7be0_01da_1d9a],
-            ),
-            (
-                [0x3fc0_4767_24ab_383b, 0x3fa9_49a8_c49b_a688, 0xbfb0_4767_24ab_383b],
-                [0x4005_c266_7337_c251, 0x4052_0556_0180_a3d8, 0xbfe3_84cc_e66f_84a1],
-            ),
-        ];
-        for t in 1..=8 {
-            if t == 4 {
-                wet.in_water = true;
-            }
-            assert!(pearl_tick(&world, &mut wet, &[], true).is_none());
-            if t >= 4 {
-                let (v_exp, p_exp) = wet_expected[t - 4];
-                assert_eq!([wet.vel.x.to_bits(), wet.vel.y.to_bits(), wet.vel.z.to_bits()], v_exp, "wet t{t} v");
-                assert_eq!([wet.pos.x.to_bits(), wet.pos.y.to_bits(), wet.pos.z.to_bits()], p_exp, "wet t{t} pos");
-            }
-        }
     }
 
     #[test]
@@ -437,3 +457,4 @@ mod tests {
         assert_eq!((wall_land.teleport_pos.y - wall.pos.y).to_bits(), 0x3f95_8106_24dd_3000); // 0x1.5810624dd3p-6
     }
 }
+
