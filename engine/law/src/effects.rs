@@ -46,8 +46,7 @@ impl EffectKind {
 /// bits, and an `interval <= 0` fires every tick).
 #[inline]
 pub const fn period_fires(duration: i32, amplifier: i32, base: i32) -> bool {
-    let interval = base >> (amplifier & 31);
-    interval <= 0 || duration % interval == 0
+    crate::basis::clock::in_phase(duration, base >> (amplifier & 31))
 }
 
 /// `net.minecraft.world.effect.MobEffectInstance` in the tick-relevant fields.

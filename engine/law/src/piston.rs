@@ -734,7 +734,7 @@ impl MovingPiston {
 
     #[inline]
     pub fn next_progress(&self) -> f32 {
-        crate::basis::clock::advance_progress(self.progress, PROGRESS_STEP, 1.0).0.min(1.0)
+        crate::basis::clock::Crossing { step: PROGRESS_STEP, at: 1.0, land: 1.0 }.next(self.progress).0.min(1.0)
     }
 
     pub fn advance(&mut self, client_side: bool) -> bool {

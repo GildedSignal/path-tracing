@@ -496,7 +496,7 @@ pub fn update_fall_flying(
     let mut emitted_glide_game_event = false;
     if *flag7_fall_flying && is_server_level {
         let i = fall_fly_ticks + 1;
-        if i % 10 == 0 {
+        if crate::basis::clock::in_phase(i, 10) {
             if (i / 10) % 2 == 0 {
                 for slot in EquipmentSlot::VALUES {
                     if let Some(stack) = slots[slot as usize].as_mut() {

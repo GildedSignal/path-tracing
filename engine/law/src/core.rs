@@ -65,7 +65,7 @@ pub fn step(s: &mut PlayerState, world: &impl World, input: &Input) -> Result<Ef
     swim(s, world);
     // Cause: the fire clock (%20 checked before the decrement; negative grace untouched).
     let fire = s.remaining_fire_ticks;
-    let burn = (fire > 0 && fire % 20 == 0 && !s.in_lava).then_some(ContactDamage::OnFire);
+    let burn = (fire > 0 && clock::in_phase(fire, 20) && !s.in_lava).then_some(ContactDamage::OnFire);
     if fire > 0 { set_fire(s, fire - 1); }
     // Cause: the input. The flag machines read the previous input before it is replaced.
     let was_shift = s.shift_key_down;
@@ -954,11 +954,11 @@ pub fn tick_server_resources(s: &mut PlayerState, world: &impl World, server_pla
 // ServerPlayer.tickRegeneration (peaceful with natural regeneration), before FoodData.tick.
 fn regenerate(s: &mut PlayerState, world: &impl World, tick: i32) {
     if world.difficulty() != 0 || !world.natural_regeneration() { return; }
-    if tick % 20 == 0 {
+    if clock::in_phase(tick, 20) {
         if s.health > 0.0 && s.health < 20.0 { s.health = (s.health + 1.0).min(20.0); }
         if s.saturation < 20.0 { s.saturation += 1.0; }
     }
-    if tick % 10 == 0 && s.food_level < 20 { s.food_level += 1; }
+    if clock::in_phase(tick, 10) && s.food_level < 20 { s.food_level += 1; }
 }
 
 /// The server's freeze clock after travel (LivingEntity.aiStep:697-768, removeFrost/tryAddFrost,
@@ -966,7 +966,7 @@ fn regenerate(s: &mut PlayerState, world: &impl World, tick: i32) {
 pub fn server_freeze_step(ticks_frozen: i32, in_powder_snow: bool, can_freeze: bool, feet_non_air: bool, tick_count: i32) -> (i32, Option<f64>, Option<f32>) {
     let frozen = if in_powder_snow && can_freeze { ticks_frozen } else { (ticks_frozen - 2).max(0) };
     let frost = (feet_non_air && frozen > 0).then(|| (-0.05f32 * (frozen.min(140) as f32 / 140.0f32)) as f64);
-    (frozen, frost, (tick_count % 40 == 0 && frozen >= 140 && can_freeze).then_some(1.0f32))
+    (frozen, frost, (clock::in_phase(tick_count, 40) && frozen >= 140 && can_freeze).then_some(1.0f32))
 }
 
 #[cfg(test)]
