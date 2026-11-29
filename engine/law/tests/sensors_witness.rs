@@ -1,17 +1,31 @@
-//! The sensor table (`engine/law/src/sensors.rs`), judged by the jar's own logs.
+//! The sensor law (`engine/law/src/sensors.rs`), judged by the jar's own logs.
 //!
-//! Every column of `data/sensors.tsv` is re-derived here from the jar-born table that pins it: the
-//! write flags from a `SET(…)` event's flag field, the announcement from the two `NEIGHBOR(…)`
-//! cells that follow it, the delays from `SCHED(…)`, and the maps from the numbers the jar rows
-//! carry. A row is a claim about those tables, so a claim that drifts fails against the jar, not
-//! against itself. `data/sensors.tsv`'s `provenance` column is checked too: every row name it
-//! cites must exist in the table it names.
+//! Every sensor column is re-derived here from the jar-born table that pins it: the write flags
+//! from a `SET(…)` event's flag field, the announcement from the two `NEIGHBOR(…)` cells that
+//! follow it, the delays from `SCHED(…)`, and the maps from the numbers the jar rows carry. A
+//! claim that drifts fails against the jar, not against itself.
+//!
+//! `data/sensors.tsv` — eleven rows transcribing `SENSORS` (src/sensors.rs:271) column by column,
+//! plus one `provenance` cell per row — was deleted as a duplicate: its behaviour columns were a
+//! code dump and its citations named other tables' rows. The citations are kept here, one line per
+//! sensor, so nothing is lost but the copy (a name alone means the cited table's whole row set for
+//! that sensor):
+//!   plate_standard    world_hooks.tsv:PLATE_TRACE/wood_press,wood_held_tick,wood_release_tick,PLATE_SIGNALS
+//!   plate_weighted_15 world_hooks.tsv:PLATE_WEIGHTED(15),PLATE_TRACE/gold_3
+//!   plate_weighted_150 world_hooks.tsv:PLATE_WEIGHTED(150),PLATE_TRACE/iron_11
+//!   button_stone      world_hooks.tsv:BUTTON_TRACE/stone_use_unpowered,stone_tick_release,BUTTON_META
+//!   button_wood       world_hooks.tsv:BUTTON_META,BUTTON_TRACE/oak_arrow_press,oak_arrow_hold
+//!   tripwire_wire     world_hooks.tsv:TRIPWIRE_TRACE/ew_enter,ew_leave_release
+//!   tripwire_hook     world_hooks.tsv:TRIPWIRE_TRACE/ew_enter,TRIPWIRE_HOOK_SIGNAL
+//!   observer          cauldron_redstone.tsv:OBSERVER_ARMS,OBSERVER_TICK + derived: src/redstone.rs:142
+//!   daylight_detector projectiles_redstone.tsv:DAYLIGHT + derived: src/redstone.rs:455
+//!   target            projectiles_redstone.tsv:TARGET_STR,TARGET_CONST + derived: src/redstone.rs:423
+//!   detector_rail     world_items_vehicles.tsv:HOOK_DETECTOR_STEP,HOOK_DETECTOR_BB + derived: src/block_hooks.rs:431
 
 use law::interact::Direction;
-use law::sensors::{self, Face, Feedback, Map, Sense, Support};
+use law::sensors::{self, Feedback, Map, Support};
 use law::{redstone, shapes::Axis};
 
-const TABLE: &str = include_str!("data/sensors.tsv");
 const HOOKS: &str = include_str!("data/world_hooks.tsv");
 const REDSTONE: &str = include_str!("data/cauldron_redstone.tsv");
 const PROJECTILES: &str = include_str!("data/projectiles_redstone.tsv");
@@ -33,8 +47,40 @@ fn table_named(name: &str) -> &'static str {
         "cauldron_redstone.tsv" => REDSTONE,
         "projectiles_redstone.tsv" => PROJECTILES,
         "world_items_vehicles.tsv" => ITEMS,
-        other => panic!("sensors.tsv cites an unknown table {other}"),
+        other => panic!("cites an unknown table {other}"),
     }
+}
+
+/// Every citation in the module doc above names a row that exists in the table it cites: the
+/// citations are the only thing the deleted `data/sensors.tsv` carried that nothing else did, so
+/// they are judged here instead of drifting in a comment.
+#[test]
+fn every_sensor_citation_names_a_row_that_exists() {
+    let citations = [
+        ("world_hooks.tsv", "PLATE_TRACE", &["wood_press", "wood_held_tick", "wood_release_tick"][..]),
+        ("world_hooks.tsv", "PLATE_SIGNALS", &[""][..]),
+        ("world_hooks.tsv", "PLATE_WEIGHTED", &["15", "150"][..]),
+        ("world_hooks.tsv", "PLATE_TRACE", &["gold_3", "iron_11"][..]),
+        ("world_hooks.tsv", "BUTTON_TRACE", &["stone_use_unpowered", "stone_tick_release", "oak_arrow_press", "oak_arrow_hold"][..]),
+        ("world_hooks.tsv", "BUTTON_META", &[""][..]),
+        ("world_hooks.tsv", "TRIPWIRE_TRACE", &["ew_enter", "ew_leave_release"][..]),
+        ("world_hooks.tsv", "TRIPWIRE_HOOK_SIGNAL", &[""][..]),
+        ("cauldron_redstone.tsv", "OBSERVER_ARMS", &[""][..]),
+        ("cauldron_redstone.tsv", "OBSERVER_TICK", &[""][..]),
+        ("projectiles_redstone.tsv", "DAYLIGHT", &[""][..]),
+        ("projectiles_redstone.tsv", "TARGET_STR", &[""][..]),
+        ("projectiles_redstone.tsv", "TARGET_CONST", &[""][..]),
+        ("world_items_vehicles.tsv", "HOOK_DETECTOR_STEP", &[""][..]),
+        ("world_items_vehicles.tsv", "HOOK_DETECTOR_BB", &[""][..]),
+    ];
+    for (table, kind, names) in citations {
+        let found = rows(table_named(table), kind);
+        assert!(!found.is_empty(), "{table}:{kind} is cited but absent");
+        for name in names.iter().filter(|n| !n.is_empty()) {
+            assert!(found.iter().any(|r| r.get(1) == Some(name)), "{table}:{kind}/{name} is cited but absent");
+        }
+    }
+    assert_eq!(sensors::SENSORS.len(), 11, "eleven sensors, eleven citation lines above");
 }
 
 // ---------------------------------------------------------------- a write log, as events
@@ -118,101 +164,6 @@ fn announces(positions: &[[i32; 3]], pos: [i32; 3], beside: Direction) -> bool {
 
 fn last<'a>(row: &[&'a str]) -> &'a str {
     row.last().copied().unwrap()
-}
-
-// ---------------------------------------------------------------- the table's own columns
-
-fn sense(s: &str) -> Sense {
-    match s {
-        "box" => Sense::Box,
-        "run" => Sense::Run,
-        "neighbour" => Sense::Neighbour,
-        "sky" => Sense::Sky,
-        other => panic!("not a sense: {other}"),
-    }
-}
-
-fn map(s: &str) -> Map {
-    match s {
-        "binary" => Map::Binary,
-        "level" => Map::Level,
-        other => match other.strip_prefix("weighted:") {
-            Some(max) => Map::Weighted { max: max.parse().unwrap() },
-            None => panic!("not a map: {other}"),
-        },
-    }
-}
-
-fn face(s: &str) -> Face {
-    match s {
-        "up" => Face::Fixed(Direction::Up),
-        "state" => Face::State,
-        "every" => Face::Every,
-        other => panic!("not a face: {other}"),
-    }
-}
-
-fn support(s: &str) -> Option<Support> {
-    match s {
-        "below" => Some(Support::Below),
-        "attached" => Some(Support::Attached),
-        "none" => None,
-        other => panic!("not a support: {other}"),
-    }
-}
-
-fn feedback(s: &str) -> Feedback {
-    match s {
-        "none" => Feedback::None,
-        "level" => Feedback::Level,
-        "two_bit" => Feedback::TwoBit,
-        other => panic!("not a feedback: {other}"),
-    }
-}
-
-// ---------------------------------------------------------------- 1. the table is the rows
-
-#[test]
-fn the_table_in_the_witness_is_the_table_in_the_law() {
-    let num = |s: &str| if s == "-" { None } else { Some(s.parse::<u32>().unwrap()) };
-    let mut seen = 0;
-    for line in TABLE.lines().filter(|line| !line.starts_with('#') && !line.trim().is_empty()) {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        let row = sensors::row(f[0]).unwrap_or_else(|| panic!("no row named {}", f[0]));
-        assert_eq!(row.sense, sense(f[1]), "{} sense", f[0]);
-        assert_eq!(row.map, map(f[2]), "{} map", f[0]);
-        assert_eq!(row.face, face(f[3]), "{} face", f[0]);
-        assert_eq!(row.support, support(f[4]), "{} support", f[0]);
-        assert_eq!(row.press, num(f[5]), "{} press", f[0]);
-        assert_eq!(row.release, num(f[6]), "{} release", f[0]);
-        assert_eq!(row.flags, num(f[7]).map(|flags| flags as i32), "{} flags", f[0]);
-        assert_eq!(row.feedback, feedback(f[8]), "{} feedback", f[0]);
-        // The provenance names rows that must exist in the jar table it cites; a `kind/a,b` group
-        // carries its kind to the names that follow it in the same group.
-        let jar = f[9].strip_prefix("jar:").expect("provenance starts with jar:");
-        let (table, names) = jar.split_once(':').expect("table:rows");
-        let mut kind = "";
-        for name in names.split(',') {
-            let name = name.split('(').next().unwrap();
-            match name.split_once('/') {
-                Some((k, cited)) => {
-                    kind = k;
-                    let found = rows(table_named(table), kind);
-                    assert!(found.iter().any(|r| r.get(1) == Some(&cited)), "{table}:{kind}/{cited} is cited but absent");
-                }
-                None if !rows(table_named(table), name).is_empty() => {}
-                None if kind.is_empty() => {
-                    panic!("{table}:{name} is cited but absent");
-                }
-                None => {
-                    let found = rows(table_named(table), kind);
-                    assert!(found.iter().any(|r| r.get(1) == Some(&name)), "{table}:{kind}/{name} is cited but absent");
-                }
-            }
-        }
-        seen += 1;
-    }
-    assert_eq!(seen, sensors::SENSORS.len(), "sensors.tsv and SENSORS disagree on how many rows there are");
 }
 
 // ---------------------------------------------------------------- 2. the plate
@@ -503,7 +454,6 @@ fn the_detector_rail_row_is_the_jar_table() {
 /// as it stands.
 #[test]
 fn table_row_counts() {
-    assert_eq!(rows_of(TABLE), 11, "data/sensors.tsv");
     assert_eq!(rows_of(HOOKS), 294, "data/world_hooks.tsv");
     assert_eq!(rows_of(REDSTONE), 326, "data/cauldron_redstone.tsv");
     assert_eq!(rows_of(PROJECTILES), 547, "data/projectiles_redstone.tsv");

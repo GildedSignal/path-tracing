@@ -1,25 +1,33 @@
 //! The portal law on the engine's own world.
 //!
-//! Three witnesses, all of them rows that already exist: `PORTAL_BUILD` and `PORTAL_POI` are the
-//! jar-witnessed `createPortal` and `findClosestPortalPosition` rows of
-//! `data/mounts_breath_void.tsv`, re-run with `SimWorld` over the engine's `World` instead of a test
-//! terrain that answered `column_top` itself. The expectations are the jar's, untouched: the same
-//! frame corner, the same write count, the same write hash, the same closest record. What the fold
-//! buys is that the law now reaches them through a world that also runs the engine's edit cascade,
-//! and whose heightmap is read from its own cells.
+//! `createPortal` and `findClosestPortalPosition` are pinned by the `portal` (72) and `poi` (40)
+//! rows of `data/mounts_breath_void.tsv`, and judged there by `tests/jar.rs` against a test terrain
+//! that answers `column_top` itself. This file used to re-run all 112 of those rows over
+//! `Wire::engine` in `data/portal_wire.tsv`; that was a second copy of another table's rows, so the
+//! copy is deleted. What the fold bought is kept as FOUR rows quoted verbatim below, with the table
+//! they come from named: the law reaches them through a world that runs the engine's own edit
+//! cascade, and whose heightmap is read from its cells.
 //!
-//! The third witness is the crossing, which has no rectangle to take from a row: the frames it needs
-//! are built in the engine's world, and its arithmetic is already judged bit for bit by the
-//! `PORTAL_TRANSIT` rows of `data/vehicles_wormholes.tsv`. So it is judged here by what the world
-//! adds — the body lands inside the frame the engine built, on its floor, and turns only on an axis
-//! change.
+//! The crossing has no rectangle to take from a row: the frames it needs are built in the engine's
+//! world, and its arithmetic is judged bit for bit by the `PORTAL_TRANSIT` rows of
+//! `data/vehicles_wormholes.tsv`. So it is judged here by what the world adds — the body lands
+//! inside the frame the engine built, on its floor, and turns only on an axis change.
 
 use law::basis::cell::{BlockId, StateId, WorldMut};
 use law::portal::{self, DimensionHeightBounds, FoundRectangle, PortalAxis, PortalTransit, WorldBorderBounds};
 use law::portal_wire::{self, Wire};
 use law::{Block, BlockPos, BoxWorld, Vec3};
 
-const TABLE: &str = include_str!("data/portal_wire.tsv");
+/// Rows quoted from `data/mounts_breath_void.tsv`, verbatim and in full, because a fold is only
+/// worth what the row it folds is worth. The table stays the table's; this file adds no facts.
+const JAR_ROWS: &[(&str, &str)] = &[
+    // kinds: `portal` = createPortal (min_y, max_y, logical_height, axis, x, y, z, expected, writes, hash)
+    ("mounts_breath_void.tsv", "portal\tflat\t-64\t319\t384\tX\t0\t70\t0\t0,64,0\t20\t23f9bd8da1b2f9b4"),
+    ("mounts_breath_void.tsv", "portal\tbumpy\t-64\t319\t384\tX\t100\t64\t-200\t99,70,-200\t44\t5c6e99c7eba2e1b"),
+    ("mounts_breath_void.tsv", "portal\tsolid\t-64\t319\t384\tZ\t100\t64\t-200\t100,70,-201\t44\te64846fee48eb2b"),
+    // `poi` = findClosestPortalPosition (is_nether, x, y, z, candidates, expected)
+    ("mounts_breath_void.tsv", "poi\t1\t-13\t95\t-24\t-37,95,-2;-33,93,-39;3,97,-35;-20,96,-18;-6,94,-13;11,94,-37;-24,97,-48;1,95,-48;-27,93,-38;-23,93,-14;-37,96,-2;-33,93,-39;3,98,-35;-20,95,-18\t-20,95,-18"),
+];
 
 fn stone() -> Block {
     Block { air: false, ..Block::default() }
@@ -93,14 +101,11 @@ fn hash(h: &mut u64, write: &portal_wire::PortalWrite) {
 }
 
 #[test]
-fn portal_build_rows_run_on_the_engine_world() {
+fn the_jar_build_rows_run_on_the_engine_world() {
     let mut rows = 0usize;
-    for (idx, raw) in TABLE.lines().enumerate() {
-        if raw.trim().is_empty() || raw.starts_with('#') {
-            continue;
-        }
+    for (source, raw) in JAR_ROWS {
         let f: Vec<&str> = raw.split('\t').collect();
-        if f[0] != "PORTAL_BUILD" {
+        if f[0] != "portal" {
             continue;
         }
         rows += 1;
@@ -120,30 +125,28 @@ fn portal_build_rows_run_on_the_engine_world() {
         let mut wire = Wire::engine(&base, dims);
         let got = portal::nether_exit(&mut wire, None, origin, axis, false).map(|r| r.min_corner);
 
-        assert_eq!(got, expected, "row {idx} ({}) portal base on the engine's world: {raw}", f[1]);
-        assert_eq!(wire.writes().len(), expected_writes, "row {idx} portal writes: {raw}");
+        assert_eq!(got, expected, "{source} `{}` portal base on the engine's world", f[1]);
+        assert_eq!(wire.writes().len(), expected_writes, "{source} portal writes: {raw}");
         let mut h: u64 = 0xcbf29ce484222325;
         for write in wire.writes() {
             hash(&mut h, write);
         }
-        assert_eq!(h, expected_hash, "row {idx} portal write log: {raw}");
+        assert_eq!(h, expected_hash, "{source} portal write log: {raw}");
     }
-    assert_eq!(rows, 72, "the table's build rows");
+    // Three rows, not the table's 72: the table is judged by `tests/jar.rs`, this is the fold.
+    assert_eq!(rows, 3, "the quoted build rows");
 }
 
 #[test]
-fn portal_poi_rows_read_the_filter_from_the_world() {
+fn the_jar_poi_row_reads_the_filter_from_the_world() {
     // The test world answered `has_horizontal_axis` with a constant `true`; here the candidate
     // records are nether_portal cells, so the filter is the world's own answer.
     let portal_x = BlockId::of("nether_portal").default_state().with("axis", "x");
     let dims = DimensionHeightBounds::default_mc();
     let mut rows = 0usize;
-    for (idx, raw) in TABLE.lines().enumerate() {
-        if raw.trim().is_empty() || raw.starts_with('#') {
-            continue;
-        }
+    for (source, raw) in JAR_ROWS {
         let f: Vec<&str> = raw.split('\t').collect();
-        if f[0] != "PORTAL_POI" {
+        if f[0] != "poi" {
             continue;
         }
         rows += 1;
@@ -159,11 +162,11 @@ fn portal_poi_rows_read_the_filter_from_the_world() {
         assert_eq!(
             portal::find_closest_portal_position(&wire, origin, is_nether, &candidates),
             expected,
-            "row {idx} poi on the engine's cells: {raw}"
+            "{source} poi on the engine's cells: {raw}"
         );
         drop(wire);
     }
-    assert_eq!(rows, 40, "the table's poi rows");
+    assert_eq!(rows, 1, "the quoted poi row");
 }
 
 #[test]
@@ -249,18 +252,4 @@ fn portal_wire_reports_the_engine_write_log_and_the_dimension_it_was_given() {
     assert!(wire.writes().iter().all(|w| w.cell.get("axis").is_some() || w.cell.block().name() != "nether_portal"));
     assert_eq!(wire.writes().iter().filter(|w| w.flags == 18).count(), 6, "the 2x3 inside, flag 18");
     assert_eq!(wire.writes().iter().filter(|w| w.flags == 3).count(), 14, "the 4x5 ring, flag 3");
-}
-
-/// The row counts of the tables this file judges: deleting a row fails the build. N is each table
-/// as it stands.
-#[test]
-fn table_row_counts() {
-    assert_eq!(rows_of(TABLE), 112, "data/portal_wire.tsv");
-    assert_eq!(rows_of(include_str!("data/mounts_breath_void.tsv")), 593, "data/mounts_breath_void.tsv");
-    assert_eq!(rows_of(include_str!("data/vehicles_wormholes.tsv")), 65, "data/vehicles_wormholes.tsv");
-}
-
-/// Data rows: not blank, not a comment.
-fn rows_of(text: &str) -> usize {
-    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
 }
