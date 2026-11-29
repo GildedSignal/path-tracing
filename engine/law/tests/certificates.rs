@@ -124,28 +124,43 @@ fn frost_changes(frozen0: i32, in_powder: bool, can_freeze: bool, ticks: i32, fi
     (decayed, damaged, frozen)
 }
 
-/// `FROST_CROSS`: `(frozen, in powder snow, can freeze, first tick, ticks)` -> the tick the counter
-/// reaches 0 at (`None`: never across this span), the ticks damage is asked for, and the counter at
-/// the end. In powder snow the counter is held (the inside-block collector raises it, not this
-/// step) and damage falls on every 40th tick; out of it the counter loses 2 a tick, so a thaw from
-/// 141 takes 71 ticks and never reaches 140.
-const FROST_CROSS: [(i32, bool, bool, i32, i32, Option<i32>, &[i32], i32); 6] = [
-    (140, true, true, 1, 45, None, &[40], 140),
-    (141, false, true, 1, 75, Some(71), &[], 0),
-    (10, false, true, 1, 8, Some(5), &[], 0),
-    (140, false, true, 40, 75, Some(109), &[], 0),
-    (0, true, true, 1, 3, None, &[], 0),
-    (141, false, false, 1, 3, Some(3), &[], 135),
+/// `FROST_CROSS`: `(frozen, in powder snow, can freeze, first tick, ticks)` -> the last tick the
+/// counter moved on inside the window (`None`: it is held), the tick it reached 0 at (`None`: not
+/// inside the window), the ticks damage is asked for, and the counter at the end. In powder snow the
+/// counter is held (the inside-block collector raises it, not this step) and damage falls on every
+/// 40th tick; out of it the counter loses 2 a tick, so a thaw from 141 takes 71 ticks and never
+/// reaches the damage threshold of 140.
+const FROST_CROSS: [(i32, bool, bool, i32, i32, Option<i32>, Option<i32>, &[i32], i32); 6] = [
+    (140, true, true, 1, 45, None, None, &[40], 140),
+    (141, false, true, 1, 75, Some(71), Some(71), &[], 0),
+    (10, false, true, 1, 8, Some(5), Some(5), &[], 0),
+    (140, false, true, 40, 75, Some(109), Some(109), &[], 0),
+    (0, true, true, 1, 3, None, None, &[], 0),
+    (141, false, false, 1, 3, Some(3), None, &[], 135),
 ];
 
 #[test]
 fn frost_holds_in_powder_snow_and_thaws_two_a_tick() {
-    for (frozen0, in_powder, can_freeze, first, ticks, thaw_at, damaged, end) in FROST_CROSS {
+    let last = |first: i32, ticks: i32| first + ticks - 1;
+    for (frozen0, in_powder, can_freeze, first, ticks, moved_to, thaw_at, damaged, end) in FROST_CROSS {
         let (decayed, got_damaged, got_end) = frost_changes(frozen0, in_powder, can_freeze, ticks, first);
-        let expected: Vec<i32> = thaw_at.map_or_else(Vec::new, |thaw| (first..=thaw).collect());
+        let expected: Vec<i32> = moved_to.map_or_else(Vec::new, |last| (first..=last).collect());
         assert_eq!(decayed, expected, "frozen {frozen0}, powder snow {in_powder}, from {first}");
         assert_eq!(got_damaged, damaged.to_vec(), "frozen {frozen0}, powder snow {in_powder}: damage ticks");
         assert_eq!(got_end, end, "frozen {frozen0}, powder snow {in_powder}: counter after {ticks} ticks");
+        // The forward schedules are the same two facts: the thaw tick, and the damage crossings
+        // inside the window this row observes, damning only the ticks the counter is at the
+        // threshold on — the counter's own path read forward, never the loop's return values.
+        if let Some(thaw) = thaw_at {
+            assert_eq!(law::core::frost_thaw_tick(frozen0, first), thaw, "thaw schedule from {frozen0} at {first}");
+        }
+        let held = in_powder && can_freeze;
+        let counter_at = |t: i32| if held { frozen0 } else { (frozen0 - law::core::FROST_THAW_RATE * (t - first + 1)).max(0) };
+        let crossings: Vec<i32> = law::core::frost_damage_crossings(first)
+            .take_while(|t| *t <= last(first, ticks))
+            .filter(|t| counter_at(*t) >= law::core::FROST_THRESHOLD)
+            .collect();
+        assert_eq!(crossings, damaged.to_vec(), "damage schedule from tick {first}");
     }
 }
 
@@ -174,4 +189,27 @@ fn a_falling_block_changes_every_tick() {
         if now != was { changed.push(t); was = now; }
     }
     assert_eq!(changed, (1..=PHASE_FALL_TICKS).collect::<Vec<_>>(), "a falling body's position changes on every tick it is walked");
+}
+
+/// `PHASE_REST`: a body standing on a floor changes nothing, tick after tick — the other half of
+/// item 2's question. Recorded, not asserted away: if a resting body's tick moved it, no certificate
+/// could skip it.
+#[test]
+fn a_resting_body_changes_nothing() {
+    use law::basis::cell::WorldMut;
+    let base = BoxWorld::default();
+    let mut sim = SimWorld::new(&base);
+    for x in -1..=1 { for z in -1..=1 { sim.set([x, 63, z], StateId::of(BlockId::of("stone"), &[])); } }
+    let idx = sim.spawn_living(law::sim::SimLivingEntity { position: Vec3::new(0.5, 64.0, 0.5), on_ground: true, ..Default::default() });
+    let mut changed = Vec::new();
+    let mut was = (sim.living_entities[idx].position, sim.living_entities[idx].velocity);
+    for t in 1..=8 {
+        sim.step_tick();
+        let now = (sim.living_entities[idx].position, sim.living_entities[idx].velocity);
+        if now.0 != was.0 || now.1 != was.1 { changed.push(t); was = now; }
+    }
+    // It settles on the first tick it is walked (the tick sets `on_ground`/`velocity`) and is still
+    // after that: the state a certificate would skip is reached one tick late, which is why the
+    // skip needs the body's own deadline field and not a per-tick test.
+    assert_eq!(changed, vec![1], "a resting body settles on its first tick and moves on none after it");
 }
