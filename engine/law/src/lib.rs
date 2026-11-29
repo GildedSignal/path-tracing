@@ -89,6 +89,7 @@ pub mod world_hooks;
 
 pub mod block_hooks;
 pub mod items;
+pub mod items_law;
 pub mod minecart;
 pub mod projectiles;
 pub mod redstone;
