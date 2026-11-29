@@ -62,22 +62,27 @@ pub enum TeamCollisionRule {
 
 /// `Entity.canBeCollidedWith`: what the kind answers when asked whether it stops a body.
 /// Only a boat is unconditionally solid; a shulker and a grown happy ghast are solid while alive.
-#[derive(Clone, Copy)]
-enum Solid { Never, Alive, Grown, Always }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SolidRule { Never, WhileAlive, WhileGrown, Always }
 
 /// `push(Entity)`'s gate, before the pair law runs: a shulker never moves, a boat is Y-gated,
 /// a living body absorbs nothing while sleeping, everything else pushes.
-#[derive(Clone, Copy)]
-enum Push { Always, Boat, Sleeping, Never }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PushRule { Always, BoatYGate, UnlessSleeping, Never }
 
-/// One row per distinct behaviour — the facts the override classes decided, as data: `live` (a
-/// `LivingEntity` or subclass: the only kinds that run `pushEntities` as a mover, and the only
-/// ones whose `isPushable` reads the life flags), `solid`, and `push`.
+/// One row per distinct behaviour — the facts the override classes decided, as data: `live` (the
+/// only kinds whose `isPushable` reads the life flags), `crowd` (the only kinds that run
+/// `pushEntities` as a mover), `solid`, and `push`.
 ///
-/// The class tree is this table. The three `match`es it replaced were the same six-way
-/// partition written three more times, and each one had to be kept in step with the others.
+/// The class tree is this table. The `match`es it replaced were the same six-way partition written
+/// three more times, and each one had to be kept in step with the others.
+///
+/// `live` and `crowd` coincide on every row this law has, and they are still two columns: one is
+/// `isPushable`'s gate (a property of the body), the other is `pushEntities` running (a property
+/// of `aiStep`). The jar splits them across two declarations, so a kind can join one without the
+/// other; a reader answering a new class fills both, and today's answers are the same boolean.
 #[derive(Clone, Copy)]
-struct ContactRow { live: bool, solid: Solid, push: Push }
+struct ContactRow { live: bool, crowd: bool, solid: SolidRule, push: PushRule }
 
 impl ContactKind {
     const fn index(self) -> usize {
@@ -100,11 +105,11 @@ impl ContactKind {
 /// law — there is no function, no column and no witness for it, so it cannot be the reason to
 /// keep a second row. Adding it later is one column here and one row split.
 const CONTACT_ROWS: [ContactRow; 5] = [
-    ContactRow { live: true,  solid: Solid::Never,  push: Push::Sleeping },
-    ContactRow { live: false, solid: Solid::Always, push: Push::Boat },
-    ContactRow { live: true,  solid: Solid::Alive,  push: Push::Never },
-    ContactRow { live: true,  solid: Solid::Grown,  push: Push::Sleeping },
-    ContactRow { live: false, solid: Solid::Never,  push: Push::Always },
+    ContactRow { live: true,  crowd: true,  solid: SolidRule::Never,      push: PushRule::UnlessSleeping },
+    ContactRow { live: false, crowd: false, solid: SolidRule::Always,     push: PushRule::BoatYGate },
+    ContactRow { live: true,  crowd: true,  solid: SolidRule::WhileAlive, push: PushRule::Never },
+    ContactRow { live: true,  crowd: true,  solid: SolidRule::WhileGrown, push: PushRule::UnlessSleeping },
+    ContactRow { live: false, crowd: false, solid: SolidRule::Never,      push: PushRule::Always },
 ];
 
 /// Inputs for entity pushing, solid collision selection, and `LivingEntity.pushEntities`.
@@ -262,7 +267,8 @@ pub fn pushable_by(source: &ContactEntity, candidate: &ContactEntity) -> bool {
 /// - non-boat vs boat: `other.minY <= boat.minY` (standing on top does not push; NaN -> false)
 #[inline]
 pub fn boat_push_gate(boat: &ContactEntity, other: &ContactEntity) -> bool {
-    if other.kind == ContactKind::Boat {
+    // The pusher counts as a boat exactly when its row pushes with the boat gate.
+    if other.kind.row().push == PushRule::BoatYGate {
         other.aabb.min.y < boat.aabb.max.y
     } else {
         other.aabb.min.y <= boat.aabb.min.y
@@ -275,19 +281,19 @@ pub fn boat_push_gate(boat: &ContactEntity, other: &ContactEntity) -> bool {
 pub fn do_push(receiver: &mut ContactEntity, pusher: &mut ContactEntity, same_vehicle: bool) {
     match receiver.kind.row().push {
         // Shulker.push @0: bare return.
-        Push::Never => {}
-        Push::Boat => {
+        PushRule::Never => {}
+        PushRule::BoatYGate => {
             if boat_push_gate(receiver, pusher) {
                 push_pair(receiver, pusher, same_vehicle);
             }
         }
         // LivingEntity.push @0-12: sleeping bodies absorb no push.
-        Push::Sleeping => {
+        PushRule::UnlessSleeping => {
             if !receiver.sleeping {
                 push_pair(receiver, pusher, same_vehicle);
             }
         }
-        Push::Always => push_pair(receiver, pusher, same_vehicle),
+        PushRule::Always => push_pair(receiver, pusher, same_vehicle),
     }
 }
 
@@ -297,10 +303,10 @@ pub fn do_push(receiver: &mut ContactEntity, pusher: &mut ContactEntity, same_ve
 #[inline]
 pub const fn can_be_collided_with(entity: &ContactEntity) -> bool {
     match entity.kind.row().solid {
-        Solid::Never => false,
-        Solid::Always => true,
-        Solid::Alive => entity.alive,
-        Solid::Grown => entity.alive && !entity.kind.is_baby(),
+        SolidRule::Never => false,
+        SolidRule::Always => true,
+        SolidRule::WhileAlive => entity.alive,
+        SolidRule::WhileGrown => entity.alive && !entity.kind.is_baby(),
     }
 }
 
@@ -808,7 +814,7 @@ impl SpatialCrowdIndex {
         let mut neighbors = std::mem::take(&mut self.neighbor_scratch);
 
         for i in 0..n {
-            if !entities[i].alive || entities[i].spectator || !entities[i].kind.row().live {
+            if !entities[i].alive || entities[i].spectator || !entities[i].kind.row().crowd {
                 continue;
             }
 
@@ -996,12 +1002,25 @@ mod crowd_witness {
         let of = |kind: ContactKind| ContactEntity { kind, ..ContactEntity::player(at, Vec3::default()) };
         let solid = |kind: ContactKind| can_be_collided_with(&of(kind));
 
-        // Column `live`: a `LivingEntity` is the only mover, and the only kind whose
-        // `isPushable` reads the life flags.
+        // Column `live`: a `LivingEntity` is the only kind whose `isPushable` reads the life flags.
         let living = [ContactKind::Living, ContactKind::Shulker, ContactKind::HappyGhast { baby: false }];
         assert!(living.iter().all(|&k| of(k).kind.row().live));
         assert!(![ContactKind::Boat, ContactKind::Minecart, ContactKind::Other]
             .iter().any(|&k| of(k).kind.row().live));
+
+        // Column `crowd`: the same three kinds run `pushEntities` as movers. Two columns, two
+        // questions — `isPushable`'s gate and `aiStep`'s participation — so a kind may join one
+        // without the other; on every row this law has they answer alike, and that is asserted
+        // rather than assumed.
+        assert!(living.iter().all(|&k| of(k).kind.row().crowd));
+        assert!(![ContactKind::Boat, ContactKind::Minecart, ContactKind::Other]
+            .iter().any(|&k| of(k).kind.row().crowd));
+        for kind in [
+            ContactKind::Living, ContactKind::Boat, ContactKind::Shulker,
+            ContactKind::HappyGhast { baby: false }, ContactKind::Minecart, ContactKind::Other,
+        ] {
+            assert_eq!(of(kind).kind.row().live, of(kind).kind.row().crowd, "{kind:?}");
+        }
 
         // The settle: `Minecart` and `Other` are ONE row, because the jar separates them only by
         // `canCollideWith`, which this law does not implement. Pin the identity, so re-splitting
