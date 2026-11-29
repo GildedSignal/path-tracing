@@ -14,9 +14,10 @@
 //!   differ: the cane acts on every random tick and counts, the crop draws and does not count.
 //! - **`basis::cell` answers the neighbourhood**, except the light. Light is not a cell fact:
 //!   `getRawBrightness`, `getMaxLocalRawBrightness` and `getBrightness(BLOCK, …)` are a second
-//!   query, so the row reads [`Light`] from the caller. The same goes for the `GROWS_CROPS` tag
-//!   (farmland) and for the random-tick cadence itself, which is the world model's (three cells
-//!   per section per tick), not the cell's.
+//!   query, so [`around`] reads them from [`crate::light::Brightness`] — the plane a world has, or
+//!   a row's own answers — and never from a number handed alongside. The same goes for the
+//!   `GROWS_CROPS` tag (farmland) and for the random-tick cadence itself, which is the world
+//!   model's (three cells per section per tick), not the cell's.
 //! - **The crop's speed is `basis::scale`** over a 3×3 of the cells below: a base under gated
 //!   factors (moisture, the same crop beside and around it), then one halving.
 //!
@@ -32,6 +33,7 @@
 //!   draws for the same reason.
 
 use crate::basis::cell::{BlockId, StateId};
+use crate::light::{Brightness, Channel};
 use crate::BlockPos;
 
 /// The wait a row draws on each random tick. The draw is the caller's, as every draw in this law
@@ -64,9 +66,9 @@ impl Wait {
     }
 }
 
-/// The light query's answers. A cell does not hold them (`BlockGetter.getRawBrightness`,
-/// `getMaxLocalRawBrightness`, `Level.getBrightness(BLOCK, pos)` and the cell's own
-/// `getLightDampening`), so the caller brings them.
+/// The light query's answers, as `around` reads them from the plane: a cell does not hold them
+/// (`BlockGetter.getRawBrightness`, `getMaxLocalRawBrightness`, `Level.getBrightness(BLOCK, pos)`
+/// and the cell's own `getLightDampening`), so one [`Brightness`] answers all four.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Light {
     /// `getRawBrightness(pos, 0)`: sky light with the ambient floor out to the sides.
@@ -132,13 +134,22 @@ impl Need {
     }
 }
 
-/// The neighbourhood's answers: the cells by the cell query, the light by the caller.
+/// The neighbourhood's answers: the cells by the cell query, the light by the plane.
 ///
 /// The cane and the cactus count with `while (level.getBlockState(pos.below(i)).is(this)) i++`,
-/// so `column` is every cell of the same block down to the world's floor.
-pub fn around(world: &impl crate::basis::cell::WorldMut, pos: BlockPos, light: Light) -> Around {
+/// so `column` is every cell of the same block down to the world's floor. The four light numbers are
+/// asked of [`Brightness`], never handed in: `own` is `getRawBrightness(pos, 0)` (no sky darken),
+/// `above` is `getMaxLocalRawBrightness(pos.above())` (the level's darken), `block` is
+/// `getBrightness(BLOCK, pos)` and `dampening` is the cell's own.
+pub fn around(
+    world: &impl crate::basis::cell::WorldMut,
+    pos: BlockPos,
+    sky_darken: i32,
+    light: &impl Brightness,
+) -> Around {
     let cell = world.cell(pos);
-    let above = world.cell([pos[0], pos[1] + 1, pos[2]]);
+    let above_pos = [pos[0], pos[1] + 1, pos[2]];
+    let above = world.cell(above_pos);
     let mut column = 0;
     while pos[1] - 1 - column >= world.dims().min_y
         && world.cell([pos[0], pos[1] - 1 - column, pos[2]]).block() == cell.block()
@@ -146,7 +157,12 @@ pub fn around(world: &impl crate::basis::cell::WorldMut, pos: BlockPos, light: L
         column += 1;
     }
     Around {
-        light,
+        light: Light {
+            own: i32::from(light.brightness(pos, 0)),
+            above: i32::from(light.brightness(above_pos, sky_darken)),
+            block: i32::from(light.level(Channel::Block, pos)),
+            dampening: i32::from(light.dampening(pos)),
+        },
         age: age(cell).unwrap_or(0),
         column,
         above_empty: above.is_air(),

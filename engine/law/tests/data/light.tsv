@@ -34,6 +34,10 @@ LIGHT 0,70,0,15,0 0,0,0 14 0 jar:LightEngine.getOpacity@0-8
 # shade is still sky.
 LIGHT 0,70,0,15,0 0,70,0 0 0 jar:LightEngine.getLightDampeningInto@69
 LIGHT 0,70,0,15,0 0,71,0 15 0 jar:SkyLightEngine.getLowestSourceY@0-34
+# A column ends at any dampening, not at a motion height: water carries dampening 1, so the sky
+# stops at it and one step under it is 14 (where `Level.getHeight(MOTION_BLOCKING)` would answer
+# the same only by coincidence, and glass — motion, no dampening — the opposite).
+LIGHT 0,70,0,1,0 0,69,0 14 0 jar:ChunkSkyLightSources.isEdgeOccluded@0-8
 # A 3x3 roof at 70: one under its edge is one step from open sky, one under its middle is two.
 LIGHT box,-1,70,-1,1,70,1,15,0 1,69,0 14 0 derived:light.rs:188
 LIGHT box,-1,70,-1,1,70,1,15,0 0,69,0 13 0 derived:light.rs:188

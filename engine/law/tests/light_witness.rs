@@ -11,43 +11,13 @@
 //! nothing but sky. A column's top is the scene's own: one above its highest cell with a dampening,
 //! `-64` where a column has none (`SkyLightEngine.getLowestSourceY`).
 
-use law::light::{cells_in_ball, distance, Cells, Channel, Optics, Plane, MAX, OPAQUE, RADIUS, READ_RADIUS};
-use std::collections::HashMap;
+#[path = "support/scene.rs"]
+mod scene;
 
-/// A world's bottom: a column with no block is open all the way down.
-const FLOOR: i32 = -64;
+use law::light::{cells_in_ball, distance, Channel, Optics, Plane, MAX, OPAQUE, RADIUS, READ_RADIUS};
+use scene::Scene;
 
 type Pos = [i32; 3];
-
-/// A scene: the cells an edit changed, and the column tops they imply. A witness's world.
-struct Scene {
-    cells: HashMap<Pos, Optics>,
-    tops: HashMap<(i32, i32), i32>,
-}
-
-impl Scene {
-    fn of(cells: &[(Pos, Optics)]) -> Self {
-        let mut scene = Scene { cells: HashMap::new(), tops: HashMap::new() };
-        for (pos, optics) in cells {
-            scene.cells.insert(*pos, *optics);
-            if optics.blocks_sky() {
-                let top = scene.tops.entry((pos[0], pos[2])).or_insert(FLOOR);
-                *top = (*top).max(pos[1] + 1);
-            }
-        }
-        scene
-    }
-}
-
-impl Cells for Scene {
-    fn optics(&self, pos: Pos) -> Optics {
-        self.cells.get(&pos).copied().unwrap_or(Optics::AIR)
-    }
-
-    fn column_top(&self, x: i32, z: i32) -> i32 {
-        self.tops.get(&(x, z)).copied().unwrap_or(FLOOR)
-    }
-}
 
 fn int(s: &str) -> i32 {
     s.parse().unwrap_or_else(|_| panic!("not an int: {s}"))

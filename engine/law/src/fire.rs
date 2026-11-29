@@ -19,6 +19,11 @@ use crate::neighbor::Direction;
 
 /// The fire block's `age` values are 0..=15 (`states.tsv:197`), so 15 is the last age and 16 is not
 /// a state a fire can be in.
+///
+/// A fire reads no light, and that is a jar fact, not a gap: `FireBlock` and `BaseFireBlock` name no
+/// brightness at all (zero references to `getBrightness`, `getRawBrightness` or `LightLayer` in
+/// either class), so its rates are flammability of its neighbours and the weather, and the plane has
+/// nothing to answer here. What a fire is *fed* by is `Sight::fed`, which the world decides.
 pub const LAST_AGE: i32 = 15;
 
 /// The age is `basis::clock`'s counter with the fire's row: one a tick, firing on reaching the age

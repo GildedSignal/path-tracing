@@ -64,7 +64,10 @@ impl Optics {
         if self.dampening < 1 { 1 } else { self.dampening }
     }
 
-    /// `Level.getHeight`: a cell with any dampening ends its column's sky.
+    /// `ChunkSkyLightSources.isEdgeOccluded @0-8`: `state.getLightDampening() != 0` ends a column's
+    /// sky. Not `Level.getHeight(MOTION_BLOCKING)`, which this crate also names `column_top`: glass
+    /// blocks motion and carries no dampening, so the sky passes it where a motion height stops, and
+    /// water carries dampening `1`, so it stops the sky — the two are one name for two predicates.
     pub const fn blocks_sky(self) -> bool { self.dampening > 0 }
 
     /// `BlockState.getLightEmission`, clamped to what a level can carry.
@@ -95,8 +98,23 @@ pub enum Channel {
 /// block, not a shape, not a neighbour of a state.
 pub trait Cells {
     fn optics(&self, pos: BlockPos) -> Optics;
-    /// `SkyLightEngine.getLowestSourceY @0-34`: the lowest `y` whose sky is still `MAX`.
+    /// `SkyLightEngine.getLowestSourceY @0-34`: the lowest `y` whose sky is still `MAX`, which
+    /// `ChunkSkyLightSources` keeps as the first cell with a dampening above it — the sky's column,
+    /// not `WorldMut::column_top`'s motion height.
     fn column_top(&self, x: i32, z: i32) -> i32;
+}
+
+/// What a reader asks the plane: how bright a cell is, and what it does to light. `Plane` is the
+/// one implementation a world has; a witness that states its own numbers implements it for the two
+/// cells its row names, and a reader cannot tell the difference, which is the point.
+pub trait Brightness {
+    /// `LevelReader.getMaxLocalRawBrightness(pos, sky_darken)`: `max(block, sky - sky_darken)`,
+    /// and with `0` a crop's `getRawBrightness(pos, 0)`.
+    fn brightness(&self, pos: BlockPos, sky_darken: i32) -> u8;
+    /// `Level.getBrightness(LightLayer, pos)`.
+    fn level(&self, channel: Channel, pos: BlockPos) -> u8;
+    /// `BlockState.getLightDampening` of the cell: ice 1, snow 0, stone 15.
+    fn dampening(&self, pos: BlockPos) -> u8;
 }
 
 /// What a derivation cost: the ball it rewrote, the ball it read, and the cells it touched.
@@ -225,6 +243,20 @@ impl<W: Cells> Plane<W> {
                 self.store(channel).remove(&pos);
             }
         }
+    }
+}
+
+impl<W: Cells> Brightness for Plane<W> {
+    fn brightness(&self, pos: BlockPos, sky_darken: i32) -> u8 {
+        Plane::brightness(self, pos, sky_darken)
+    }
+
+    fn level(&self, channel: Channel, pos: BlockPos) -> u8 {
+        Plane::level(self, channel, pos)
+    }
+
+    fn dampening(&self, pos: BlockPos) -> u8 {
+        self.world.optics(pos).dampening
     }
 }
 
