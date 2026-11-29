@@ -1012,10 +1012,35 @@ fn regenerate(s: &mut PlayerState, world: &impl World, tick: i32) {
 
 /// The server's freeze clock after travel (LivingEntity.aiStep:697-768, removeFrost/tryAddFrost,
 /// getPercentFrozen, isFullyFrozen): the counter, the speed modifier and the damage request.
+///
+/// As a schedule: the counter is held while the body is in powder snow (the inside-block collector
+/// raises it, not this step), it falls `FROST_THAW_RATE` a tick out of it, and the damage falls on
+/// every `FROST_DAMAGE_PERIOD`-th tick once it is at `FROST_THRESHOLD`. One step below is that
+/// schedule's `k = 1` reading; `frost_thaw_tick` and `frost_damage_crossings` are its forward form.
+pub const FROST_THRESHOLD: i32 = 140;
+pub const FROST_THAW_RATE: i32 = 2;
+pub const FROST_DAMAGE_PERIOD: i32 = 40;
+
+/// The tick the counter reaches zero at when nothing holds it: `ceil(frozen / 2)` decrements, the
+/// last of them on this tick.
+pub fn frost_thaw_tick(frozen: i32, now: i32) -> i32 { now + (frozen.max(0) + FROST_THAW_RATE - 1).div_euclid(FROST_THAW_RATE) - 1 }
+
+/// The damage crossings from `now`: `now` itself when it sits on one, then every 40th tick. A body
+/// that stays in powder snow is damaged forever, so the schedule has no last element.
+pub fn frost_damage_crossings(now: i32) -> impl Iterator<Item = i32> {
+    let align = now.rem_euclid(FROST_DAMAGE_PERIOD);
+    let first = if align == 0 { now } else { now + FROST_DAMAGE_PERIOD - align };
+    (0..).map(move |j| first + j * FROST_DAMAGE_PERIOD)
+}
+
+/// Does this tick sit on a damage crossing? The same recurrence, read at `k = 0`.
+#[inline]
+fn frost_damage_due(tick: i32) -> bool { frost_damage_crossings(tick).next() == Some(tick) }
+
 pub fn server_freeze_step(ticks_frozen: i32, in_powder_snow: bool, can_freeze: bool, feet_non_air: bool, tick_count: i32) -> (i32, Option<f64>, Option<f32>) {
-    let frozen = if in_powder_snow && can_freeze { ticks_frozen } else { (ticks_frozen - 2).max(0) };
-    let frost = (feet_non_air && frozen > 0).then(|| (-0.05f32 * (frozen.min(140) as f32 / 140.0f32)) as f64);
-    (frozen, frost, (tick_count % 40 == 0 && frozen >= 140 && can_freeze).then_some(1.0f32))
+    let frozen = if in_powder_snow && can_freeze { ticks_frozen } else { (ticks_frozen - FROST_THAW_RATE).max(0) };
+    let frost = (feet_non_air && frozen > 0).then(|| (-0.05f32 * (frozen.min(FROST_THRESHOLD) as f32 / FROST_THRESHOLD as f32)) as f64);
+    (frozen, frost, (frost_damage_due(tick_count) && frozen >= FROST_THRESHOLD && can_freeze).then_some(1.0f32))
 }
 
 #[cfg(test)]
