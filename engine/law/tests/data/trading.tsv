@@ -1,0 +1,91 @@
+DEMAND 0 0 12 -12 derived:trading.rs:update_demand
+DEMAND 0 12 12 12 derived:trading.rs:update_demand
+DEMAND 0 5 12 -2 derived:trading.rs:update_demand
+DEMAND 3 7 12 5 derived:trading.rs:update_demand
+DEMAND -12 2 12 -20 derived:trading.rs:update_demand
+DEMAND 0 1 2 0 derived:trading.rs:update_demand
+DEMAND 5 0 3 2 derived:trading.rs:update_demand
+PRICE 1 0 3d4ccccd 0 64 1 derived:trading.rs:price
+PRICE 1 0 3d4ccccd -3 64 1 derived:trading.rs:price
+PRICE 2 0 3d4ccccd 3 64 5 derived:trading.rs:price
+PRICE 10 5 3d4ccccd 0 64 12 derived:trading.rs:price
+PRICE 10 -12 3d4ccccd 0 64 10 derived:trading.rs:price
+PRICE 2 1 3e19999a 0 64 2 derived:trading.rs:price
+PRICE 3 1 3eb33333 0 64 4 derived:trading.rs:price
+PRICE 5 3 3e4ccccd 0 64 8 derived:trading.rs:price
+PRICE 1 12 3d4ccccd 0 64 1 derived:trading.rs:price
+PRICE 16 100 3d4ccccd 0 16 16 derived:trading.rs:price
+PRICE 64 200 3d4ccccd 0 64 64 derived:trading.rs:price
+PRICE 1 1000000 3d4ccccd 0 64 64 derived:trading.rs:price
+PRICE 4 3 3d4ccccd -20 64 1 derived:trading.rs:price
+REP 10 3d4ccccd 0 derived:trading.rs:reputation_diff
+REP 1 3d4ccccd 0 derived:trading.rs:reputation_diff
+REP 20 3d4ccccd -1 derived:trading.rs:reputation_diff
+REP 5 3e4ccccd -1 derived:trading.rs:reputation_diff
+REP 10 3e19999a -1 derived:trading.rs:reputation_diff
+REP 3 3f000000 -1 derived:trading.rs:reputation_diff
+REP -1 3d4ccccd 1 derived:trading.rs:reputation_diff
+REP -10 3d4ccccd 1 derived:trading.rs:reputation_diff
+REP -20 3d4ccccd 1 derived:trading.rs:reputation_diff
+HERO 0 1 -1 derived:trading.rs:hero_diff
+HERO 0 4 -1 derived:trading.rs:hero_diff
+HERO 0 7 -2 derived:trading.rs:hero_diff
+HERO 0 10 -3 derived:trading.rs:hero_diff
+HERO 3 4 -1 derived:trading.rs:hero_diff
+HERO 5 10 -6 derived:trading.rs:hero_diff
+OUT_OF_STOCK 12 0 false jar:MerchantOffer.isOutOfStock@0-16
+OUT_OF_STOCK 12 11 false jar:MerchantOffer.isOutOfStock@0-16
+OUT_OF_STOCK 12 12 true jar:MerchantOffer.isOutOfStock@0-16
+OUT_OF_STOCK 2 3 true jar:MerchantOffer.isOutOfStock@0-16
+NEEDS_RESTOCK 0 false jar:MerchantOffer.needsRestock@0-12
+NEEDS_RESTOCK 1 true jar:MerchantOffer.needsRestock@0-12
+NEEDS_RESTOCK 12 true jar:MerchantOffer.needsRestock@0-12
+FORCE_OUT_OF_STOCK 12 3 12 true derived:trading.rs:set_out_of_stock
+FORCE_OUT_OF_STOCK 0 0 0 false derived:trading.rs:set_out_of_stock
+FORCE_OUT_OF_STOCK 5 11 5 true derived:trading.rs:set_out_of_stock
+RESTOCK 12 4 0 -4 0 derived:trading.rs:restock
+RESTOCK 12 12 0 12 0 derived:trading.rs:restock
+RESTOCK 12 0 5 -7 0 derived:trading.rs:restock
+RESTOCK 3 1 5 4 0 derived:trading.rs:restock
+CATCHUP 0 12 5 0 -24 0 derived:trading.rs:catch_up_demand
+CATCHUP 1 12 3 4 -8 0 derived:trading.rs:catch_up_demand
+CATCHUP 2 12 3 4 4 3 derived:trading.rs:catch_up_demand
+CATCHUP 3 12 3 4 4 3 derived:trading.rs:catch_up_demand
+CATCHUP 0 2 1 7 3 0 derived:trading.rs:catch_up_demand
+CATCHUP 1 2 0 7 5 0 derived:trading.rs:catch_up_demand
+RESTOCK_ALLOWED 0 0 0 true jar:Villager.allowedToRestock@0-40
+RESTOCK_ALLOWED 1 2401 0 true jar:Villager.allowedToRestock@0-40
+RESTOCK_ALLOWED 1 2400 0 false jar:Villager.allowedToRestock@0-40
+RESTOCK_ALLOWED 1 5000 3000 false jar:Villager.allowedToRestock@0-40
+RESTOCK_ALLOWED 1 5401 3000 true jar:Villager.allowedToRestock@0-40
+RESTOCK_ALLOWED 2 100000 0 false jar:Villager.allowedToRestock@0-40
+RESTOCK_ALLOWED 3 100000 0 false jar:Villager.allowedToRestock@0-40
+SATISFIED 2 0 3d4ccccd 0 -1 2 0 true derived:trading.rs:satisfied_by
+SATISFIED 2 0 3d4ccccd 0 -1 1 0 false derived:trading.rs:satisfied_by
+SATISFIED 2 0 3d4ccccd 0 -1 2 5 false derived:trading.rs:satisfied_by
+SATISFIED 2 0 3d4ccccd -1 -1 1 0 true derived:trading.rs:satisfied_by
+SATISFIED 2 0 3d4ccccd 0 1 2 1 true derived:trading.rs:satisfied_by
+SATISFIED 2 0 3d4ccccd 0 1 2 0 false derived:trading.rs:satisfied_by
+SATISFIED 10 5 3d4ccccd 0 -1 11 0 false derived:trading.rs:satisfied_by
+SATISFIED 10 5 3d4ccccd 0 -1 12 0 true derived:trading.rs:satisfied_by
+TAKE 2 0 3d4ccccd 0 -1 5 0 true 3 0 derived:trading.rs:take
+TAKE 2 0 3d4ccccd 0 -1 1 0 false 1 0 derived:trading.rs:take
+TAKE 2 0 3d4ccccd 0 1 5 4 true 3 3 derived:trading.rs:take
+TAKE 2 0 3d4ccccd 0 1 5 0 false 5 0 derived:trading.rs:take
+TAKE 2 0 3d4ccccd 0 -1 2 3 false 2 3 derived:trading.rs:take
+TAKE 10 5 3d4ccccd 0 -1 15 0 true 3 0 derived:trading.rs:take
+USE_ONE 12 11 12 jar:MerchantOffer.increaseUses@0-10
+USE_ONE 2 2 3 jar:MerchantOffer.increaseUses@0-10
+USE_ONE 0 0 1 jar:MerchantOffer.increaseUses@0-10
+NEXT_RESTOCK 0 0 500 500 jar:Villager.allowedToRestock@0-40
+NEXT_RESTOCK 1 0 2401 2401 jar:Villager.allowedToRestock@0-40
+NEXT_RESTOCK 1 3000 5000 5401 jar:Villager.allowedToRestock@0-40
+NEXT_RESTOCK 1 0 0 2401 jar:Villager.allowedToRestock@0-40
+NEXT_RESTOCK 2 0 100000 none jar:Villager.allowedToRestock@0-40
+NEXT_RESTOCK 3 0 100000 none jar:Villager.allowedToRestock@0-40
+TABLE 0 minecraft:wheat 20 - 0 minecraft:emerald 1 16 3d4ccccd jar:data/minecraft/villager_trade/farmer/1/wheat_emerald.json
+TABLE 1 minecraft:potato 26 - 0 minecraft:emerald 1 16 3d4ccccd jar:data/minecraft/villager_trade/farmer/1/potato_emerald.json
+TABLE 2 minecraft:carrot 22 - 0 minecraft:emerald 1 16 3d4ccccd jar:data/minecraft/villager_trade/farmer/1/carrot_emerald.json
+TABLE 3 minecraft:beetroot 15 - 0 minecraft:emerald 1 16 3d4ccccd jar:data/minecraft/villager_trade/farmer/1/beetroot_emerald.json
+TABLE 4 minecraft:emerald 1 - 0 minecraft:bread 6 16 3d4ccccd jar:data/minecraft/villager_trade/farmer/1/emerald_bread.json
+TABLE 5 minecraft:cod 6 minecraft:emerald 1 minecraft:cooked_cod 6 16 3d4ccccd jar:data/minecraft/villager_trade/fisherman/1/raw_cod_and_emerald_cooked_cod.json
