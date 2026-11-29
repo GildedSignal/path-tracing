@@ -1,0 +1,36 @@
+# source: jar net.minecraft.world.level.block.FireBlock + BaseFireBlock, server-26.2.jar sha256 183c0499c5f855570ee487dd38e141a53f0121f83a0b07a3bac2d8b6698823e8
+ENTRY	fire	30	10	jar:FireBlock.getFireTickDelay@0-11+FireBlock.tick@0-10
+AGES	fire	0	15	derived:engine/world/data/states.tsv:197
+STATES	fire	512	derived:engine/world/data/census.tsv:408
+REACH	fire	east,north,south,up,west	derived:engine/world/data/states.tsv:197
+MODEL	fire	empty	cell	fire	derived:engine/world/data/models.tsv:4
+MODEL	soul_fire	empty	cell	soulFire	derived:engine/world/data/models.tsv:116
+RULES	fire	0	true	DESTROY	derived:engine/world/data/rules.tsv:198
+STEP	fire	3	2	15	jar:FireBlock.tick@128-143
+CATCH_AGE	fire	5	4	15	jar:FireBlock.tick@600-615
+RAIN	fire	0.2	0.03	jar:FireBlock.tick@100-117
+RAIN_SIDES	fire	west,east,north,south	jar:FireBlock.isNearRain@8-49
+SURVIVE	fire	3	jar:FireBlock.canSurvive@0-40+FireBlock.tick@213-228
+LATE	fire	4	jar:FireBlock.tick@233-273
+CHECK	fire	east:300,west:300,below:250,above:250,north:300,south:300	jar:FireBlock.tick@306-412
+BURNOUT	fire	-50	jar:FireBlock.tick@295-303
+SPREAD	fire	-1	1	-1	1	-1	4	53	jar:FireBlock.tick@429-468
+TAKE	fire	100	100	jar:FireBlock.tick@474-493
+CHANCE	fire	40	7	30	jar:FireBlock.tick@526-547
+CATCH	fire	0	jar:FireBlock.tick@561-577
+IGNITE	fire	max	jar:FireBlock.getIgniteOdds@0-73
+BURN	fire	10	5	jar:FireBlock.checkBurnOut@14-96
+ODDS	oak_planks	5	20	jar:FireBlock.bootStrap@8-14
+ODDS	oak_log	5	5	jar:FireBlock.bootStrap@538-544
+ODDS	short_grass	60	100	jar:FireBlock.bootStrap@1011-1017
+ODDS	pale_moss_block	5	100	jar:FireBlock.bootStrap@1440-1446
+ODDS	target	15	20	jar:FireBlock.bootStrap@1417-1423
+ODDS	cave_vines	15	60	jar:FireBlock.bootStrap@1578-1584
+ODDS	tnt	15	100	jar:FireBlock.bootStrap@1000-1006
+ODDS	bookshelf	30	20	jar:FireBlock.bootStrap@989-995
+ODDS	oak_leaves	30	60	jar:FireBlock.bootStrap@890-896
+ODDS	hay_block	60	20	jar:FireBlock.bootStrap@1406-1412
+ODDS	bamboo	60	60	jar:FireBlock.bootStrap@1481-1487
+ODDS	white_wool	30	60	jar:FireBlock.bootStrap@1373-1382
+ODDS	white_carpet	60	20	jar:FireBlock.bootStrap@1427-1436
+ODDS	stone	0	0	jar:FireBlock.getBurnOdds@28-41
