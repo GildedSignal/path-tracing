@@ -90,6 +90,7 @@ pub mod world_hooks;
 pub mod block_hooks;
 pub mod items;
 pub mod minecart;
+pub mod rail_wire;
 pub mod projectiles;
 pub mod redstone;
 
