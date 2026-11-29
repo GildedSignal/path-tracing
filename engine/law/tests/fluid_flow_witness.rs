@@ -6,7 +6,7 @@
 
 use law::fluid::{Amount, FlowKind, LavaContact, SpreadWrite, TargetBlock, TargetCell};
 use law::fluid_flow::{
-    after_drop, can_waterlog_container, compute_spread_directions, get_new_liquid, relax,
+    after_drop, can_waterlog_container, compute_spread_directions, get_new_liquid, relax, relax_level,
     settle, should_spread_liquid, side_amount, spread_write, spreads_to_sides, waterlogs, Around,
     Level, Neighbours, Turn, NO_HOLE, ORDER, Rule,
 };
@@ -95,14 +95,13 @@ fn carried(text: &str) -> Option<Amount> {
     if text == "-" { None } else { Some(amount(text)) }
 }
 
-/// An outward write prints `<amount>:<mask>`: outward flow is never a source and never falling.
-fn outward(text: &str) -> Option<(Amount, u8)> {
+/// A written level prints as its bare amount: a write is never a source and never falling.
+fn bare_amount(text: &str) -> Option<Amount> {
     if text == "-" {
         return None;
     }
-    let (count, mask) = text.split_once(':').expect("outward amount and mask");
-    let count: u8 = count.parse().expect("outward amount");
-    Some((Amount { source: false, amount: count, falling: false }, mask.parse().expect("outward mask")))
+    let count: u8 = text.parse().expect("written amount");
+    Some(Amount { source: false, amount: count, falling: false })
 }
 
 fn level_of(text: &str) -> String {
@@ -184,6 +183,18 @@ fn gate_rows() {
 }
 
 #[test]
+fn the_one_form_of_a_bounded_level() {
+    for (line, fields) in rows().filter(|(_, f)| family(f) == "RELAX") {
+        assert_eq!(fields.len(), 5, "line {line}");
+        let value: u8 = fields[1].parse().expect("value");
+        let decay: u8 = fields[2].parse().expect("decay");
+        let cap: u8 = fields[3].parse().expect("cap");
+        let expected: u8 = fields[4].parse().expect("relaxed");
+        assert_eq!(relax_level(value, decay, cap), expected, "line {line}: {fields:?}");
+    }
+}
+
+#[test]
 fn a_hole_is_the_priority_and_replace_filters_after() {
     for (line, fields) in rows().filter(|(_, f)| family(f) == "MASK") {
         assert_eq!(fields.len(), 6, "line {line}");
@@ -241,7 +252,14 @@ fn lava_meets_water_once() {
 #[test]
 fn one_turn_in_order() {
     for (line, fields) in rows().filter(|(_, f)| family(f) == "TURN") {
-        assert_eq!(fields.len(), 22, "line {line}");
+        assert_eq!(fields.len(), 24, "line {line}");
+        let sides_strongest: Vec<u8> = fields[18].split(',').map(|v| v.parse().expect("side strongest")).collect();
+        assert_eq!(sides_strongest.len(), 4, "line {line}");
+        let sides_take: u8 = fields[19].parse().expect("sides take");
+        let side = [Neighbours { strongest_side: sides_strongest[0], ..Neighbours::default() },
+            Neighbours { strongest_side: sides_strongest[1], ..Neighbours::default() },
+            Neighbours { strongest_side: sides_strongest[2], ..Neighbours::default() },
+            Neighbours { strongest_side: sides_strongest[3], ..Neighbours::default() }];
         let around = Around {
             cell: Neighbours {
                 fed_from_above: on(fields[3]),
@@ -255,6 +273,8 @@ fn one_turn_in_order() {
                 strongest_side: fields[9].parse().expect("below strongest side"),
                 below_solid_or_same_source: on(fields[10]),
             },
+            side,
+            side_takes: [0, 1, 2, 3].map(|i| sides_take & (1 << i) != 0),
             below_takes: on(fields[11]),
             down_is_hole: on(fields[12]),
             sides: fields[13].parse().expect("sides"),
@@ -263,25 +283,27 @@ fn one_turn_in_order() {
             soul_soil_below: on(fields[16]),
             blue_ice_touches: on(fields[17]),
         };
+        let outward_rows: Vec<&str> = fields[23].split(',').collect();
+        assert_eq!(outward_rows.len(), 4, "line {line}");
         let turn = relax(kind(fields[1]), amount(fields[2]), around);
         let expected = Turn {
-            contact: if fields[18] == "none" { None } else {
-                Some(match fields[18] {
+            contact: if fields[20] == "none" { None } else {
+                Some(match fields[20] {
                     "obsidian" => LavaContact::Obsidian,
                     "cobblestone" => LavaContact::Cobblestone,
                     "basalt" => LavaContact::Basalt,
                     other => panic!("contact {other} on line {line}"),
                 })
             },
-            level: match fields[19] {
+            level: match fields[21] {
                 "keep" => Level::Keeps,
                 "dries" => Level::Dries,
                 "src" => Level::Takes(Amount::WATER_SOURCE),
                 "fall" => Level::Takes(Amount { source: false, amount: 8, falling: true }),
                 number => Level::Takes(Amount { source: false, amount: number.parse().expect("level"), falling: false }),
             },
-            down: carried(fields[20]),
-            outward: outward(fields[21]),
+            down: carried(fields[22]),
+            outward: [0, 1, 2, 3].map(|i| bare_amount(outward_rows[i])),
         };
         assert_eq!(turn, expected, "line {line}: {fields:?}");
     }

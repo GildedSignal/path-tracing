@@ -22,6 +22,8 @@ pub struct Amount {
 pub type FluidCell = Amount;
 
 impl Amount {
+    /// The capacity of a level: the strongest amount, and the cap the relaxation floors and caps at.
+    pub const CAP: u8 = 8;
     pub const EMPTY: Self = Self { amount: 0, falling: false, source: false };
     pub const WATER_SOURCE: Self = Self { amount: 8, falling: false, source: true };
 
@@ -32,13 +34,13 @@ impl Amount {
     }
 
     /// `FlowingFluid.getLegacyLevel 0-44`: source 0, else `8 - min(8, amount) + 8 * falling`.
-    /// The cap is the decrement's own saturation, so no amount falls outside `0..=8`.
+    /// The cap is the capacity, so no amount falls outside `0..=8`.
     #[inline]
     pub const fn legacy_level(self) -> u8 {
         if self.source {
             0
         } else {
-            8u8.saturating_sub(self.amount) + if self.falling { 8 } else { 0 }
+            Self::CAP.saturating_sub(self.amount) + if self.falling { 8 } else { 0 }
         }
     }
 }
