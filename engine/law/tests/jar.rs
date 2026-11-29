@@ -6673,3 +6673,205 @@ fn jar_core_hurt_window() {
         assert_eq!(s.exhaustion.to_bits(), f[8].parse::<f32>().unwrap().to_bits(), "{at} exhaustion");
     }
 }
+
+// ---------------------------------------------------------------------------
+// the row-count guard: every table's row count is pinned, so a deleted row fails, and the set of
+// tables on disk is compared against the pinned list, so a new table cannot arrive without one
+// ---------------------------------------------------------------------------
+
+/// One entry per file in `tests/data`, in name order. The count is data rows — not blank, not a
+/// comment — which is the filter the runners use to skip a `#` line.
+const TABLE_ROWS: &[(&str, usize)] = &[
+    ("attributes.tsv", 12),
+    ("blast.tsv", 21),
+    ("boat_dismount.tsv", 8),
+    ("boat_ground_friction.tsv", 4),
+    ("boat_mount.tsv", 6),
+    ("boat_physics.tsv", 15),
+    ("boat_rider.tsv", 15),
+    ("boat_seats.tsv", 5),
+    ("boat_trace.tsv", 1),
+    ("boat_trig.tsv", 3),
+    ("cauldron_redstone.tsv", 326),
+    ("combat_explosion.tsv", 16),
+    ("contact_cram.tsv", 4),
+    ("contact_crowd.tsv", 400),
+    ("contact_push.tsv", 11),
+    ("contact_solid.tsv", 7),
+    ("contact_team.tsv", 4),
+    ("contact_wide.tsv", 13),
+    ("core_flying_speed.tsv", 4),
+    ("core_food_seeds.tsv", 7),
+    ("core_food_ticks.tsv", 19),
+    ("core_hurt_window.tsv", 3),
+    ("core_knockback.tsv", 5),
+    ("core_sprint_states.tsv", 7),
+    ("core_sprint_steps.tsv", 11),
+    ("epsilons.tsv", 4),
+    ("falling.tsv", 20),
+    ("fluid_flow.tsv", 85),
+    ("growth.tsv", 31),
+    ("intersections.tsv", 512),
+    ("items_law.tsv", 22),
+    ("landings.tsv", 15),
+    ("mining_action_restricted.tsv", 5),
+    ("mining_can_destroy.tsv", 4),
+    ("mining_destroy_block.tsv", 7),
+    ("mining_destroy_speed.tsv", 23),
+    ("mining_durability.tsv", 3),
+    ("mining_exhaustion.tsv", 4),
+    ("mining_reach.tsv", 6),
+    ("mining_remove_block.tsv", 4),
+    ("mining_tool_rules.tsv", 3),
+    ("mounts_breath_void.tsv", 593),
+    ("movement_wired.tsv", 270),
+    ("pearl_momentum.tsv", 2),
+    ("piston_area.tsv", 2),
+    ("piston_base_fix.tsv", 2),
+    ("piston_entity.tsv", 3),
+    ("piston_extended.tsv", 4),
+    ("piston_movement.tsv", 1),
+    ("piston_progress.tsv", 12),
+    ("piston_resolve.tsv", 7),
+    ("piston_stick.tsv", 4),
+    ("piston_stuck.tsv", 4),
+    ("piston_trigger.tsv", 8),
+    ("place_door_hinge.tsv", 9),
+    ("place_door_signal_set.tsv", 1),
+    ("place_door_state.tsv", 3),
+    ("place_ladder.tsv", 5),
+    ("place_one_click.tsv", 10),
+    ("place_scaffold_context.tsv", 6),
+    ("place_scaffold_shape.tsv", 5),
+    ("place_scaffold_state.tsv", 2),
+    ("place_slab_replace.tsv", 7),
+    ("place_slab_state.tsv", 5),
+    ("place_stairs.tsv", 9),
+    ("place_trapdoor.tsv", 8),
+    ("player_elytra_damage.tsv", 280),
+    ("portal_wire.tsv", 112),
+    ("projectiles_redstone.tsv", 547),
+    ("rail_wire.tsv", 46),
+    ("rays.tsv", 512),
+    ("sensors.tsv", 11),
+    ("shapes.tsv", 1024),
+    ("sprint.tsv", 4096),
+    ("vehicles_wormholes.tsv", 65),
+    ("world_hooks.tsv", 294),
+    ("world_items_vehicles.tsv", 467),
+    ("world_sim.tsv", 63),
+];
+
+fn pinned_rows(table: &str) -> usize {
+    match TABLE_ROWS.iter().find(|(name, _)| *name == table) {
+        Some((_, rows)) => *rows,
+        None => panic!("data/{table} has no pinned row count in TABLE_ROWS"),
+    }
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+}
+
+/// The count of every table this file's loops read. Each loop below pins the values of its rows;
+/// this pins the set of rows itself, so deleting one fails the build. `include_str!` also means a
+/// table that is deleted outright fails to compile.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows_of(include_str!("data/attributes.tsv")), pinned_rows("attributes.tsv"), "data/attributes.tsv");
+    assert_eq!(rows_of(include_str!("data/blast.tsv")), pinned_rows("blast.tsv"), "data/blast.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_dismount.tsv")), pinned_rows("boat_dismount.tsv"), "data/boat_dismount.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_ground_friction.tsv")), pinned_rows("boat_ground_friction.tsv"), "data/boat_ground_friction.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_mount.tsv")), pinned_rows("boat_mount.tsv"), "data/boat_mount.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_physics.tsv")), pinned_rows("boat_physics.tsv"), "data/boat_physics.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_rider.tsv")), pinned_rows("boat_rider.tsv"), "data/boat_rider.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_seats.tsv")), pinned_rows("boat_seats.tsv"), "data/boat_seats.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_trace.tsv")), pinned_rows("boat_trace.tsv"), "data/boat_trace.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_trig.tsv")), pinned_rows("boat_trig.tsv"), "data/boat_trig.tsv");
+    assert_eq!(rows_of(include_str!("data/cauldron_redstone.tsv")), pinned_rows("cauldron_redstone.tsv"), "data/cauldron_redstone.tsv");
+    assert_eq!(rows_of(include_str!("data/combat_explosion.tsv")), pinned_rows("combat_explosion.tsv"), "data/combat_explosion.tsv");
+    assert_eq!(rows_of(include_str!("data/contact_cram.tsv")), pinned_rows("contact_cram.tsv"), "data/contact_cram.tsv");
+    assert_eq!(rows_of(include_str!("data/contact_crowd.tsv")), pinned_rows("contact_crowd.tsv"), "data/contact_crowd.tsv");
+    assert_eq!(rows_of(include_str!("data/contact_push.tsv")), pinned_rows("contact_push.tsv"), "data/contact_push.tsv");
+    assert_eq!(rows_of(include_str!("data/contact_solid.tsv")), pinned_rows("contact_solid.tsv"), "data/contact_solid.tsv");
+    assert_eq!(rows_of(include_str!("data/contact_team.tsv")), pinned_rows("contact_team.tsv"), "data/contact_team.tsv");
+    assert_eq!(rows_of(include_str!("data/contact_wide.tsv")), pinned_rows("contact_wide.tsv"), "data/contact_wide.tsv");
+    assert_eq!(rows_of(include_str!("data/core_flying_speed.tsv")), pinned_rows("core_flying_speed.tsv"), "data/core_flying_speed.tsv");
+    assert_eq!(rows_of(include_str!("data/core_food_seeds.tsv")), pinned_rows("core_food_seeds.tsv"), "data/core_food_seeds.tsv");
+    assert_eq!(rows_of(include_str!("data/core_food_ticks.tsv")), pinned_rows("core_food_ticks.tsv"), "data/core_food_ticks.tsv");
+    assert_eq!(rows_of(include_str!("data/core_hurt_window.tsv")), pinned_rows("core_hurt_window.tsv"), "data/core_hurt_window.tsv");
+    assert_eq!(rows_of(include_str!("data/core_knockback.tsv")), pinned_rows("core_knockback.tsv"), "data/core_knockback.tsv");
+    assert_eq!(rows_of(include_str!("data/core_sprint_states.tsv")), pinned_rows("core_sprint_states.tsv"), "data/core_sprint_states.tsv");
+    assert_eq!(rows_of(include_str!("data/core_sprint_steps.tsv")), pinned_rows("core_sprint_steps.tsv"), "data/core_sprint_steps.tsv");
+    assert_eq!(rows_of(include_str!("data/epsilons.tsv")), pinned_rows("epsilons.tsv"), "data/epsilons.tsv");
+    assert_eq!(rows_of(include_str!("data/falling.tsv")), pinned_rows("falling.tsv"), "data/falling.tsv");
+    assert_eq!(rows_of(include_str!("data/fluid_flow.tsv")), pinned_rows("fluid_flow.tsv"), "data/fluid_flow.tsv");
+    assert_eq!(rows_of(include_str!("data/growth.tsv")), pinned_rows("growth.tsv"), "data/growth.tsv");
+    assert_eq!(rows_of(include_str!("data/intersections.tsv")), pinned_rows("intersections.tsv"), "data/intersections.tsv");
+    assert_eq!(rows_of(include_str!("data/items_law.tsv")), pinned_rows("items_law.tsv"), "data/items_law.tsv");
+    assert_eq!(rows_of(include_str!("data/landings.tsv")), pinned_rows("landings.tsv"), "data/landings.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_action_restricted.tsv")), pinned_rows("mining_action_restricted.tsv"), "data/mining_action_restricted.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_can_destroy.tsv")), pinned_rows("mining_can_destroy.tsv"), "data/mining_can_destroy.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_destroy_block.tsv")), pinned_rows("mining_destroy_block.tsv"), "data/mining_destroy_block.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_destroy_speed.tsv")), pinned_rows("mining_destroy_speed.tsv"), "data/mining_destroy_speed.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_durability.tsv")), pinned_rows("mining_durability.tsv"), "data/mining_durability.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_exhaustion.tsv")), pinned_rows("mining_exhaustion.tsv"), "data/mining_exhaustion.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_reach.tsv")), pinned_rows("mining_reach.tsv"), "data/mining_reach.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_remove_block.tsv")), pinned_rows("mining_remove_block.tsv"), "data/mining_remove_block.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_tool_rules.tsv")), pinned_rows("mining_tool_rules.tsv"), "data/mining_tool_rules.tsv");
+    assert_eq!(rows_of(include_str!("data/mounts_breath_void.tsv")), pinned_rows("mounts_breath_void.tsv"), "data/mounts_breath_void.tsv");
+    assert_eq!(rows_of(include_str!("data/movement_wired.tsv")), pinned_rows("movement_wired.tsv"), "data/movement_wired.tsv");
+    assert_eq!(rows_of(include_str!("data/pearl_momentum.tsv")), pinned_rows("pearl_momentum.tsv"), "data/pearl_momentum.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_area.tsv")), pinned_rows("piston_area.tsv"), "data/piston_area.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_base_fix.tsv")), pinned_rows("piston_base_fix.tsv"), "data/piston_base_fix.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_entity.tsv")), pinned_rows("piston_entity.tsv"), "data/piston_entity.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_extended.tsv")), pinned_rows("piston_extended.tsv"), "data/piston_extended.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_movement.tsv")), pinned_rows("piston_movement.tsv"), "data/piston_movement.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_progress.tsv")), pinned_rows("piston_progress.tsv"), "data/piston_progress.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_resolve.tsv")), pinned_rows("piston_resolve.tsv"), "data/piston_resolve.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_stick.tsv")), pinned_rows("piston_stick.tsv"), "data/piston_stick.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_stuck.tsv")), pinned_rows("piston_stuck.tsv"), "data/piston_stuck.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_trigger.tsv")), pinned_rows("piston_trigger.tsv"), "data/piston_trigger.tsv");
+    assert_eq!(rows_of(include_str!("data/place_door_hinge.tsv")), pinned_rows("place_door_hinge.tsv"), "data/place_door_hinge.tsv");
+    assert_eq!(rows_of(include_str!("data/place_door_signal_set.tsv")), pinned_rows("place_door_signal_set.tsv"), "data/place_door_signal_set.tsv");
+    assert_eq!(rows_of(include_str!("data/place_door_state.tsv")), pinned_rows("place_door_state.tsv"), "data/place_door_state.tsv");
+    assert_eq!(rows_of(include_str!("data/place_ladder.tsv")), pinned_rows("place_ladder.tsv"), "data/place_ladder.tsv");
+    assert_eq!(rows_of(include_str!("data/place_one_click.tsv")), pinned_rows("place_one_click.tsv"), "data/place_one_click.tsv");
+    assert_eq!(rows_of(include_str!("data/place_scaffold_context.tsv")), pinned_rows("place_scaffold_context.tsv"), "data/place_scaffold_context.tsv");
+    assert_eq!(rows_of(include_str!("data/place_scaffold_shape.tsv")), pinned_rows("place_scaffold_shape.tsv"), "data/place_scaffold_shape.tsv");
+    assert_eq!(rows_of(include_str!("data/place_scaffold_state.tsv")), pinned_rows("place_scaffold_state.tsv"), "data/place_scaffold_state.tsv");
+    assert_eq!(rows_of(include_str!("data/place_slab_replace.tsv")), pinned_rows("place_slab_replace.tsv"), "data/place_slab_replace.tsv");
+    assert_eq!(rows_of(include_str!("data/place_slab_state.tsv")), pinned_rows("place_slab_state.tsv"), "data/place_slab_state.tsv");
+    assert_eq!(rows_of(include_str!("data/place_stairs.tsv")), pinned_rows("place_stairs.tsv"), "data/place_stairs.tsv");
+    assert_eq!(rows_of(include_str!("data/place_trapdoor.tsv")), pinned_rows("place_trapdoor.tsv"), "data/place_trapdoor.tsv");
+    assert_eq!(rows_of(include_str!("data/player_elytra_damage.tsv")), pinned_rows("player_elytra_damage.tsv"), "data/player_elytra_damage.tsv");
+    assert_eq!(rows_of(include_str!("data/portal_wire.tsv")), pinned_rows("portal_wire.tsv"), "data/portal_wire.tsv");
+    assert_eq!(rows_of(include_str!("data/projectiles_redstone.tsv")), pinned_rows("projectiles_redstone.tsv"), "data/projectiles_redstone.tsv");
+    assert_eq!(rows_of(include_str!("data/rail_wire.tsv")), pinned_rows("rail_wire.tsv"), "data/rail_wire.tsv");
+    assert_eq!(rows_of(include_str!("data/rays.tsv")), pinned_rows("rays.tsv"), "data/rays.tsv");
+    assert_eq!(rows_of(include_str!("data/sensors.tsv")), pinned_rows("sensors.tsv"), "data/sensors.tsv");
+    assert_eq!(rows_of(include_str!("data/shapes.tsv")), pinned_rows("shapes.tsv"), "data/shapes.tsv");
+    assert_eq!(rows_of(include_str!("data/sprint.tsv")), pinned_rows("sprint.tsv"), "data/sprint.tsv");
+    assert_eq!(rows_of(include_str!("data/vehicles_wormholes.tsv")), pinned_rows("vehicles_wormholes.tsv"), "data/vehicles_wormholes.tsv");
+    assert_eq!(rows_of(include_str!("data/world_hooks.tsv")), pinned_rows("world_hooks.tsv"), "data/world_hooks.tsv");
+    assert_eq!(rows_of(include_str!("data/world_items_vehicles.tsv")), pinned_rows("world_items_vehicles.tsv"), "data/world_items_vehicles.tsv");
+    assert_eq!(rows_of(include_str!("data/world_sim.tsv")), pinned_rows("world_sim.tsv"), "data/world_sim.tsv");
+}
+
+/// The pinned list must name exactly the tables that exist, so a lane that adds a `.tsv` has to add
+/// its count here in the same commit. Deleting a row is caught by `table_row_counts`; adding a table
+/// without a count is caught here.
+#[test]
+fn every_table_has_a_row_count() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data");
+    let mut on_disk: Vec<String> = std::fs::read_dir(dir)
+        .expect("tests/data is missing")
+        .map(|entry| entry.expect("tests/data entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tsv"))
+        .collect();
+    on_disk.sort();
+    let mut pinned: Vec<String> = TABLE_ROWS.iter().map(|(name, _)| (*name).to_owned()).collect();
+    pinned.sort();
+    assert_eq!(pinned, on_disk, "every table in tests/data needs an entry in TABLE_ROWS");
+}
