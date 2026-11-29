@@ -1,4 +1,4 @@
-// The witness for `env_damage`: what a hit costs, and when the next one is due.
+// The witness for `env_damage`: what a hit costs, and which of the body's facts may ask for one.
 //
 // `data/env_damage.tsv` — one observation per row: a body in a state, and what one call to the
 // driver does to it. Columns (tab separated), in order:
@@ -20,11 +20,6 @@
 //  16  exhaustion_after   f32 bits
 //  17  provenance         see below
 //
-// `data/env_damage_schedule.tsv` — the schedule: one observation per row, the tick the body's
-// presence next lands a hit on. Columns:
-//   1  tag   2  sources   3  now (`Exposure::tick`)   4  cooldown   5  last (f32 bits)
-//   6  health (f32 bits)   7  wall   8  due (a tick, or `-` for none)   9  mask   10  provenance
-//
 // **Provenance.** Every row says where its expectation came from, as one or more
 // `scheme:path[:line]` items joined by `+`; an item with no scheme inherits the previous one. A
 // scheme is `jar` (a row of `tests/data/*.tsv`, captured from the server jar), `recording`,
@@ -32,8 +27,11 @@
 // the crate; the cite is where that code is). Every path must exist. A line number is checked for a
 // table (data does not move when code does) and **not** for a `.rs` file, so a citation cannot
 // break when another lane inserts a line.
+//
+// There is no schedule table: the forward schedule was deleted because nothing in the tree can call
+// it (see `src/env_damage.rs`'s module doc). What survives here is the table and the rate.
 
-use law::env_damage::{ask, due, Exposure, Source};
+use law::env_damage::{ask, Exposure, Source};
 use law::{HurtCooldown, PlayerState, Profile};
 
 fn h32(s: &str) -> f32 {
@@ -44,10 +42,9 @@ fn h64(s: &str) -> f64 {
     f64::from_bits(u64::from_str_radix(s.trim_start_matches("0x"), 16).unwrap())
 }
 
-const NAMES: [(Source, &str); 7] = [
+const NAMES: [(Source, &str); 6] = [
     (Source::Cactus, "cactus"),
     (Source::HotFloor, "hot_floor"),
-    (Source::InWall, "in_wall"),
     (Source::OutOfWorld, "out_of_world"),
     (Source::FlyIntoWall, "fly_into_wall"),
     (Source::Drown, "drown"),
@@ -141,30 +138,7 @@ fn one_row_is_one_observation() {
         assert!(provenance(f[16]), "row {line} {}: provenance {} does not resolve", f[0], f[16]);
         count += 1;
     }
-    assert_eq!(count, 16, "rows in env_damage.tsv");
-}
-
-#[test]
-fn the_schedule_is_the_windows_deadline() {
-    let mut count = 0;
-    for (line, row) in include_str!("data/env_damage_schedule.tsv").lines().enumerate() {
-        let f: Vec<&str> = row.split('\t').collect();
-        assert_eq!(f.len(), 10, "schedule row {line} has {} fields: {row}", f.len());
-        let state = PlayerState {
-            health: h32(f[5]),
-            hurt_cooldown: HurtCooldown { remaining_ticks: f[3].parse().unwrap(), last_raw_hit: h32(f[4]) },
-            ..PlayerState::default()
-        };
-        let exposure = Exposure { sources: mask(f[1]), wall: wall(f[6]), tick: f[2].parse().unwrap() };
-
-        let actual = due(&state, exposure);
-
-        let expected = if f[7] == "-" { None } else { Some((f[7].parse::<i32>().unwrap(), mask(f[8]))) };
-        assert_eq!(actual, expected, "schedule row {line} {}: due {actual:?} != {expected:?}", f[0]);
-        assert!(provenance(f[9]), "schedule row {line} {}: provenance {} does not resolve", f[0], f[9]);
-        count += 1;
-    }
-    assert_eq!(count, 11, "rows in env_damage_schedule.tsv");
+    assert_eq!(count, 15, "rows in env_damage.tsv");
 }
 
 /// The rate itself, end to end: a per-tick source under the shared window hurts one hit in ten
@@ -184,45 +158,4 @@ fn the_window_makes_a_per_tick_source_a_rate() {
     }
     assert_eq!(accepted, vec![0, 10, 20, 30]);
     assert_eq!(s.health.to_bits(), 16.0f32.to_bits());
-}
-
-/// The row that makes the schedule sound: `due` is the inverse of the gate, not a second copy of
-/// it. For every cooldown state in a domain that covers the window, the amount and the period, the
-/// first tick at which `ask` actually lands a hit is the tick `due` names — so the schedule can
-/// never move a hit earlier or later than the pipeline would have put it.
-#[test]
-fn the_schedule_agrees_with_the_window() {
-    let landing = |source: Source, remaining: i32, last: f32, now: i32| -> Option<i32> {
-        let mut s = PlayerState {
-            hurt_cooldown: HurtCooldown { remaining_ticks: remaining, last_raw_hit: last },
-            ..PlayerState::default()
-        };
-        for tick in now..now + 61 {
-            if ask(&mut s, Exposure { sources: source.bit(), wall: None, tick }).1 != 0 { return Some(tick); }
-            law::basis::clock::COOLDOWN.cool(&mut s.hurt_cooldown.remaining_ticks);
-        }
-        None
-    };
-    let mut checked = 0;
-    for source in [Source::HotFloor, Source::Drown, Source::Freeze, Source::OutOfWorld] {
-        for remaining in 0..=30 {
-            for last in [0.0f32, 1.0, 2.0] {
-                for now in [0, 5, 39, 160] {
-                    let state = PlayerState {
-                        hurt_cooldown: HurtCooldown { remaining_ticks: remaining, last_raw_hit: last },
-                        ..PlayerState::default()
-                    };
-                    let exposure = Exposure { sources: source.bit(), wall: None, tick: now };
-                    let scheduled = due(&state, exposure).map(|(tick, _)| tick);
-                    assert_eq!(
-                        scheduled,
-                        landing(source, remaining, last, now),
-                        "{} remaining {remaining} last {last} now {now}", names(source.bit())
-                    );
-                    checked += 1;
-                }
-            }
-        }
-    }
-    assert_eq!(checked, 4 * 31 * 3 * 4);
 }

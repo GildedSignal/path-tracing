@@ -1,11 +1,11 @@
 //! A place in the world hurts you at a rate. One driver, one row per source.
 //!
-//! Seven sources exist in 26.2 and the law wrote each where Mojang's class tree put it: a cell
-//! walk (`core::inside_block` → `ContactDamage`), a grounded step (`core::step_on_block`), a
-//! counter (`core::server_freeze_step`), an air clock (`breath::tick_air`), a world event
-//! (`ServerResourceEvent::FellOutOfWorld`), a collision (`elytra::fly_into_wall_damage`) — and
-//! suffocation only as a predicate with no damage attached. They are one behaviour: *the body
-//! occupies somewhere, the somewhere asks for an amount*.
+//! Six sources, each written where Mojang's class tree put it: a cell walk
+//! (`core::inside_block` → `ContactDamage`), a grounded step (`core::step_on_block`), a counter
+//! (`core::server_freeze_step`), an air clock (`breath::tick_air`), a world event
+//! (`ServerResourceEvent::FellOutOfWorld`) and a collision (`elytra::fly_into_wall_damage`). They
+//! are one behaviour: *the body occupies somewhere, the somewhere asks for an amount*. A seventh,
+//! suffocation, has a predicate and no amount and is not a row here — the table's doc says why.
 //!
 //! What differs between them is three things, and each is a field of the row:
 //!
@@ -21,40 +21,36 @@
 //!   pipeline needs, and it already exists: a per-tick source therefore hurts one hit in **ten**
 //!   ticks, not one per tick (`core::window`: above 10 remaining ticks the same amount is refused).
 //!
-//! Nothing here re-implements the pipeline. [`ask`] calls `core::hurt` for six rows and, for
+//! Nothing here re-implements the pipeline. [`ask`] calls `core::hurt` for five rows and, for
 //! `out_of_world`, the window plus the health debit — because that damage type bypasses armour,
 //! resistance and invulnerability, creative included (`core.rs` `FellOutOfWorld`).
 //!
-//! **Nothing is polled.** [`due`] is the schedule: the earliest tick the body's presence may land a
-//! hit on, computed forward from the window and the row's period, and empty when nothing is
-//! present. Its certificate is the body's presence in the cell, and it needs no invalidation
-//! machinery because it stores nothing: a move, an edit of the cell and death are all changes to its
-//! inputs, and the caller re-derives. Between two due ticks nothing runs. [`ask`] stays the cause
-//! handler, and firing it early changes nothing — the window refuses the same ticks either way,
-//! which is what makes the schedule safe to add rather than a second rule.
-//!
-//! The window's own quantity is the rate: its counter must fall to 10 before the same amount lands
-//! again, so a per-tick source hurts one hit in **ten** ticks, not one per tick. A body that leaves
-//! the cell and re-enters does not get a hit earlier — the deadline is the body's, never the dwell
-//! time's (`left-and-re-entered-early` in `data/env_damage_schedule.tsv`, and the agreement test
-//! that makes [`due`] the inverse of the gate rather than a second copy of it).
+//! **There is no schedule here, and that is a finding, not an omission.** A forward schedule was
+//! written and proved the gate's inverse (`b3857a53`), then deleted: nothing in the tree can call
+//! it. The whole damage path has no engine caller — the engine's tick is `law::try_tick`, called
+//! from `mind/src/pool.rs` and `native/src/resident.rs`, and it *drops* the contact request that
+//! `tick_with_contact` returns. `ServerResourceEvent` (the event that carries a contact, the void
+//! and the hurt-cooldown tick), `tick_server_resources`, `PlayerState::tick_effects`,
+//! `breath::tick_air` and `core::server_freeze_step` have **no caller outside `tests/`**. And
+//! `try_tick` carries no world tick, so the `every` column below cannot be evaluated inside the
+//! law's tick at all, even by a caller that wanted to. What the schedule must become is a
+//! `calendar::Wheel` entry (class: the body's presence; key: the body; invalidated by any move, an
+//! edit inside its box, death), and the calendar does not exist in the law yet. Writing the second
+//! under the first's name is the mistake `jobs/yarn-ball/pipeline.md` warns about.
 //!
 //! Every amount is joined to its provenance in `tests/data/env_damage.tsv`, and the witness
 //! (`tests/env_damage_witness.rs`) fails if a cited path does not exist.
 
 use crate::core::{window, Hit};
-use crate::{ContactDamage, HurtCooldown, PlayerState};
+use crate::{ContactDamage, PlayerState};
 
-/// The seven sources the body's place in the world hurts it with.
+/// The six sources the body's place in the world hurts it with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// `CactusBlock.entityInside`, on a crossing.
     Cactus,
     /// `MagmaBlock.stepOn`, `GroundedContact`, while not stepping carefully.
     HotFloor,
-    /// `Entity.isInWall` / `LivingEntity.baseTick`, every tick. No applying site yet: the crate
-    /// has the predicate (`core.rs` `collides_with_suffocating_block`) and the damage nowhere.
-    InWall,
     /// `Entity.checkBelowWorld`, below the minimum Y less 64.
     OutOfWorld,
     /// `LivingEntity.handleFallFlyingCollisions`, on a collided glide tick.
@@ -107,9 +103,9 @@ impl Damage {
 
 /// A damage type with no bypass tag: armour, resistance and protection all apply, nothing burns,
 /// and the fall term is off. The two contacts this table uses come through `Hit::contact` and never
-/// reach this helper. `in_wall`, `drown` and `freeze` have no applying site in the crate at all, so
-/// for those three these flags are the row's own reading of a normal damage type, and no witness
-/// here can separate them from a bypassing one.
+/// reach this helper. `drown` and `freeze` have no applying site in the crate at all, so for those
+/// two these flags are the row's own reading of a normal damage type, and no witness here can
+/// separate them from a bypassing one.
 fn plain(amount: f32, exhaustion: f32) -> Hit {
     Hit { amount, fire: false, armor: true, effects: true, fall: false, exhaustion }
 }
@@ -127,10 +123,15 @@ pub struct Rate {
 }
 
 /// The table. The order is the order the sources ask within one tick, and it is the order the jar
-/// runs them in: the base-tick rules first (in the wall, then air), then `aiStep`'s freeze clock,
-/// then the cell walk of the move, then the two events.
-pub const RATES: [Rate; 7] = [
-    Rate { source: Source::InWall, damage: Damage::Type { amount: 1.0, exhaustion: 0.0 }, every: 0, window_only: false },
+/// runs them in: the base-tick rules first (air), then `aiStep`'s freeze clock, then the cell walk
+/// of the move, then the two events.
+///
+/// `in_wall` is not a row. The crate has the predicate (`collides_with_suffocating_block`, the
+/// client push-out) and no amount anywhere; no table names it and nothing in the tree can judge
+/// it, so it was unwitnessed law sitting where it looked witnessed (principles 15 and 27). A
+/// capture in the `oracles/1.9a` shape with the case's block swapped for a suffocating one is the
+/// row that would bring it back, and it would also settle the damage type's flags.
+pub const RATES: [Rate; 6] = [
     Rate { source: Source::Drown, damage: Damage::Type { amount: crate::breath::DROWN_DAMAGE, exhaustion: 0.0 }, every: 0, window_only: false },
     Rate { source: Source::Freeze, damage: Damage::Type { amount: 1.0, exhaustion: 0.0 }, every: 40, window_only: false },
     Rate { source: Source::Cactus, damage: Damage::Contact(ContactDamage::Cactus), every: 0, window_only: false },
@@ -172,52 +173,6 @@ pub fn ask(s: &mut PlayerState, exposure: Exposure) -> (u8, u8) {
         if accepted { landed |= bit; }
     }
     (asked, landed)
-}
-
-/// The hurt window (`core::window`) read as a **deadline** rather than as a gate: it accepts while
-/// `remaining_ticks <= 10`, and that counter falls by one a tick until 0, so the first tick it
-/// accepts is the crossing of 10. An amount larger than `last_raw_hit` takes the excess at once,
-/// so it is due now. This is the inverse of the gate, not a second copy of it: the witness
-/// (`the_schedule_agrees_with_the_window`) walks every cooldown state and requires the first tick
-/// `ask` lands to be the tick this names.
-pub fn next_hit(cooldown: &HurtCooldown, now: i32, amount: f32) -> i32 {
-    if cooldown.remaining_ticks <= 10 || amount > cooldown.last_raw_hit { now }
-    else { now + cooldown.remaining_ticks - 10 }
-}
-
-/// The first tick at or after `at` that a row with `every` may ask on (`every = 0` is any tick).
-fn on_beat(at: i32, every: i32) -> i32 {
-    if every == 0 { at } else { at + (every - at.rem_euclid(every)) % every }
-}
-
-/// The schedule: the earliest tick at which the body's presence may land a hit, and the mask of
-/// rows that become due then. `None` when nothing is present or the body is dead.
-///
-/// **The certificate is the body's presence in the cell**, and this is a pure function of it and of
-/// the body's window — so there is nothing stored to invalidate: any move (which changes the mask,
-/// and for a cell walk is what re-runs the row), an edit that changes the cell (which changes the
-/// mask) and death (which empties it) are all just inputs changing, and the caller re-derives.
-/// The empty answer is the certificate: nothing can happen until something breaks it.
-///
-/// Between two due ticks nothing runs, and the quantity is the window's, so the crossings of a
-/// per-tick source are ten ticks apart, not one. A body that leaves the cell and re-enters does
-/// **not** get a hit earlier: the deadline is a property of the body's window, never of the time
-/// spent in the cell (the witness's `left-and-re-entered-early` row).
-pub fn due(s: &PlayerState, exposure: Exposure) -> Option<(i32, u8)> {
-    if s.health <= 0.0 { return None; }
-    let mut best: Option<(i32, u8)> = None;
-    for row in RATES {
-        let bit = row.source.bit();
-        if exposure.sources & bit == 0 { continue; }
-        let Some(hit) = row.damage.hit(exposure.wall) else { continue };
-        let at = on_beat(next_hit(&s.hurt_cooldown, exposure.tick, hit.amount), row.every);
-        best = Some(match best {
-            Some((tick, mask)) if tick < at => (tick, mask),
-            Some((tick, mask)) if tick == at => (tick, mask | bit),
-            _ => (at, bit),
-        });
-    }
-    best
 }
 
 /// `ServerResourceEvent::FellOutOfWorld`: the window, then the health debit, with no armour,
