@@ -1,6 +1,7 @@
 pub mod basis;
 pub mod mining;
 include!(concat!(env!("OUT_DIR"),"/law_hash.rs"));
+pub mod certificate;
 pub mod codec;
 pub mod footprint;
 pub mod pattern;
