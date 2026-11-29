@@ -50,10 +50,29 @@ pub enum MountKind {
 }
 
 /// Attribute bases read from the 26.2 bytecode:
-/// `AbstractHorse.createBaseHorseAttributes` (JUMP_STRENGTH 0.7d, MOVEMENT_SPEED
-/// 0.22499999403953552d, STEP_HEIGHT 1.0d, SAFE_FALL_DISTANCE 6.0d,
-/// FALL_DAMAGE_MULTIPLIER 0.5d), `Pig.createAttributes` (0.25d),
-/// `Strider.createAttributes` (0.17499999701976776d).
+/// One row of the mount attribute table: the four attributes a mount's `createAttributes` sets.
+/// `AbstractHorse.createBaseHorseAttributes` is the horse row (JUMP_STRENGTH 0.7d, MOVEMENT_SPEED
+/// 0.22499999403953552d, STEP_HEIGHT 1.0d, SAFE_FALL_DISTANCE 6.0d, FALL_DAMAGE_MULTIPLIER 0.5d);
+/// every other kind redefines only what its own `createAttributes` redefines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MountAttributes { pub speed: f64, pub jump_strength: f64, pub safe_fall_distance: f64, pub fall_damage_multiplier: f64 }
+
+impl MountKind {
+    /// The kind's row. `Pig.createAttributes` (0.25d) and `Strider.createAttributes`
+    /// (0.17499999701976776d) move the speed; `Camel` moves speed and jump strength.
+    pub const fn attributes(self) -> MountAttributes {
+        const HORSE: MountAttributes = MountAttributes { speed: 0.224_999_994_039_535_52, jump_strength: 0.7, safe_fall_distance: 6.0, fall_damage_multiplier: 0.5 };
+        const PIG: MountAttributes = MountAttributes { speed: 0.25, safe_fall_distance: 3.0, fall_damage_multiplier: 1.0, ..HORSE };
+        match self {
+            Self::Horse => HORSE,
+            Self::Pig => PIG,
+            Self::Strider => MountAttributes { speed: 0.174_999_997_019_767_76, ..PIG },
+            Self::Camel => MountAttributes { speed: 0.090_000_003_576_278_69, jump_strength: 0.419_999_986_886_978_15, ..HORSE },
+            Self::HappyGhast => MountAttributes { speed: 0.05, ..PIG },
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MountState {
     pub kind: MountKind,
@@ -82,13 +101,15 @@ pub struct MountState {
 }
 
 impl MountState {
-    pub fn horse() -> Self {
+    /// A mount of one kind at rest: its row's attributes, every clock and flag at zero.
+    pub fn of(kind: MountKind) -> Self {
+        let row = kind.attributes();
         MountState {
-            kind: MountKind::Horse,
-            speed_attribute: 0.224_999_994_039_535_52,
-            jump_strength_attribute: 0.7,
-            safe_fall_distance: 6.0,
-            fall_damage_multiplier: 0.5,
+            kind,
+            speed_attribute: row.speed,
+            jump_strength_attribute: row.jump_strength,
+            safe_fall_distance: row.safe_fall_distance,
+            fall_damage_multiplier: row.fall_damage_multiplier,
             player_jump_pending_scale: 0.0,
             is_standing: false,
             allow_stand_sliding: false,
@@ -104,36 +125,15 @@ impl MountState {
         }
     }
 
-    pub fn pig() -> Self {
-        let mut m = Self::horse();
-        m.kind = MountKind::Pig;
-        m.speed_attribute = 0.25;
-        m.safe_fall_distance = 3.0;
-        m.fall_damage_multiplier = 1.0;
-        m
-    }
+    pub fn horse() -> Self { Self::of(MountKind::Horse) }
 
-    pub fn strider() -> Self {
-        let mut m = Self::pig();
-        m.kind = MountKind::Strider;
-        m.speed_attribute = 0.174_999_997_019_767_76;
-        m
-    }
+    pub fn pig() -> Self { Self::of(MountKind::Pig) }
 
-    pub fn camel() -> Self {
-        let mut m = Self::horse();
-        m.kind = MountKind::Camel;
-        m.speed_attribute = 0.090_000_003_576_278_69;
-        m.jump_strength_attribute = 0.419_999_986_886_978_15;
-        m
-    }
+    pub fn strider() -> Self { Self::of(MountKind::Strider) }
 
-    pub fn happy_ghast() -> Self {
-        let mut m = Self::pig();
-        m.kind = MountKind::HappyGhast;
-        m.speed_attribute = 0.05;
-        m
-    }
+    pub fn camel() -> Self { Self::of(MountKind::Camel) }
+
+    pub fn happy_ghast() -> Self { Self::of(MountKind::HappyGhast) }
 }
 
 /// `AbstractHorse.getRiddenInput(Player, Vec3)` — offset 0.
