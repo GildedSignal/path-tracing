@@ -124,3 +124,112 @@ Also worth knowing: `TestPortalWorld::stone` caches the one stone state in a `On
 `BlockId::of` allocates a `String` per call and the forcer reads ~10⁶ cells per 72 rows. Measured on
 `jar_mounts_breath_void`: **5.53 s / 5.61 s** with the allocating form, **0.63 s / 0.53 s** with the
 cache (same binary, same run conditions).
+
+## CERTIFICATE (wave 6): "what the body was in last tick"
+
+The audit's items 9 and 10 are `dedup-data.md` **1.10** and **1.11** (that file exists only at
+`130d2097`; at HEAD 9a56d9f4 it is gone), and both name the same defect: the body's medium is
+stored and passed as a bool per medium instead of as one row.
+
+**The behaviour.** A body's medium one step ago decides whether a sprint may start
+(`core.rs:162,164` through `underwater`) and whether a powder-snow climb lifts it (`core.rs:365`),
+so the step reads the medium of the position the body stood at *before* this step moved it.
+
+### The decision, with the rows
+
+*It is not derivable from the crossing, and it is not state either — it is a second copy of a
+field the state already holds.*
+
+- The eye's value read at `core.rs:584` (`underwater = was_eye_in_water && in_water`) and again
+  at `core.rs:496`'s second `immerse` is `eye_in_water` **as of step entry**. `core.rs:61` copies
+  it before this step's own writers clobber it (`core.rs:583`, once per `immerse` call). The value
+  itself is the eye answered at the *previous* step's entry position — two positions old — so no
+  query of the present world rebuilds it: **the crossing cannot answer its own before half, which
+  is why vanilla stores `wasEyeInWater` at all** (`bot/src/pathtracing/PlayerSnapshot.java:93`).
+- But the port already stores that answer under its own name: `eye_in_water` is a wire field
+  (`state.rs:139`, wire `state.rs:232`). `was_eye_in_water` is the same bit in a second slot.
+  The crate says so itself: `state_reads.rs:31` declares both "was" fields in
+  **`TICK_WRITES_FIRST` — overwritten whole before the law reads them**, and
+  `engine/words/src/segment.rs:17` cuts state changes on `underwater, eye_in_water,
+  in_powder_snow` and never on the mirrors. No part of the law reads an incoming `was_*` value.
+- `was_in_powder_snow` is weaker still: `core.rs:60` *moves* `in_powder_snow` into it, and the
+  collector wrote `in_powder_snow` at `core.rs:647` **after** the previous step's move — so the
+  bit is the body's `inside` answer at the position it still occupies at the start of this step.
+  That is a cached **cell query at the current position**, not history: the certifying invalidator
+  is an edit to the cell the body stands in (pipeline.md: "what breaks a certificate is an edit:
+  the cell itself"). The crossing needs nothing from the past for it.
+
+Rows, measured by mutating one line at a time in a scratch tree (reverted; `git status` clean, no
+code committed):
+
+| mutation | result |
+|---|---|
+| `core.rs:61` → `s.was_eye_in_water = false` | `--lib` 101 green; `--test jar` **20/21 tables green, exactly one row fails**: `data/player_elytra_damage.tsv:188` (`EFFECT_DOLPHIN 0 0 1 3f800000 …`, `jar.rs:2908` "sprint preserved") — the row where a seeded underwater sprint must survive the gate at `core.rs:162` |
+| `core.rs:60` → `s.was_in_powder_snow = false; s.in_powder_snow = false` | `--lib` 101 green; `--test jar` **21/21 green, 9,231 rows in 34 tables unchanged** — no row in the corpus drives the powder-snow climb (`core.rs:365`), which needs `leather_boots` and powder snow across two ticks and has no column in any table |
+
+Provenance: `player_elytra_damage.tsv:188` is **jar** (the `EFFECT_DOLPHIN` harness case, read by
+`jar_player_elytra_damage`). The two fields themselves are **jar** observations
+(`bot/src/pathtracing/PlayerSnapshot.java:93,99`; bool order `bot/src/pathtracing/StateBits.java:43`),
+and `lab/fixtures/README.md` says no live recordings are in-tree, so no replay row exercises them.
+Everything else above is **derived** from the crate (`core.rs:60,61,365,496,583,584,647`;
+`state.rs:139,143,232,233`; `state_reads.rs:31`; `words/src/segment.rs:17`).
+
+### The fold
+
+One row type, taken twice. `basis/body.rs` already has the crossing **shape** —
+`Medium::Steady(bool)` / `Medium::Crossing { water_before, water_after }` (`body.rs:73-77`), applied
+before the move as inertia and after it as drag (`body.rs:127-132`) — and it is fed a bool, which is
+the defect: `body.rs:149` (`tick(…, in_water)`), `pearl.rs:112,237,338` (`PearlState.in_water`,
+written only at 338), `items.rs:433` (water vs `LAVA_DRAG`). `underwater`, `eye_in_water`,
+`in_water`, `in_lava`, `in_powder_snow`, `water_height` and `lava_height` are seven folds of the
+same row, computed in one place (`core.rs:559-593` walks the box three ways: `has_fluid_in`, then
+`loaded` per column, then `fluid_block` per cell).
+
+So the recurrence is **`basis::cell` + a one-step lag**, and the two "was" bits are that lag written
+twice. The primitive it decomposes into is the cell query, read at two positions; of the existing
+generators, `body::Medium` is the one I suspect is compound: it is the cell row at the crossing,
+collapsed to a bool per medium.
+
+### The schema bump, written out and not performed
+
+`engine/law`'s codec is another lane's, so nothing below is edited:
+
+1. `state.rs:232-233` — two entries leave the wire list, so `PlayerState::bits` (`state.rs:254`)
+   loses two words and **every wire index above 37 shifts**. `engine/plan/src/deviation.rs:25`
+   indexes its `FIELDS` table by that fixed prefix (`was_eye_in_water` 37, `was_in_powder_snow` 39)
+   and must be renumbered; the recorded columns `wasEyeInWater`/`wasInPowderSnow` become
+   `unobserved` unless a mirror keeps writing them.
+2. `codec.rs:12` — `SCHEMA = LAW_HASH`, and `build.rs:7-13` hashes `engine/law/src/**`,
+   `build.rs`, `engine/world/src/**` and `engine/law/tests/data/**`. The bump is not a number to
+   increment: it is automatic, and every stored record then answers `Refusal::Version`
+   (`codec_proof.rs:138`) — all `CorridorProof`s (`solve.rs:308,489`) and every `codec_proof`
+   witness go stale.
+3. `engine/native/examples/state-fixture.rs:10-11` (round-trip text) and
+   `engine/law/tests/replay.rs:121-123` (seed map) lose two names.
+
+**Recommendation: do not bump.** Keep the two slots as pure mirrors — they are already declared
+write-before-read — and delete the *reads*, which is where the fold above lands. That needs no new
+field and no wire change, and it keeps the recorder comparison that is the only witness either
+field has.
+
+### Item 1.11: what a medium row must be, and what it needs from me
+
+The crossing certificate wants **one row per cell**, and the body's bool becomes a row parameter:
+
+```
+medium(pos) -> { loaded: bool, fluid: FluidKind, level: f32, flow: Vec3, inside: Inside }
+mediums(lo, hi) -> the same rows for a box, walked once
+```
+
+- `basis/cell.rs` at HEAD answers **states**, not media: `StateId`, `Rules` (`is_solid`,
+  `replaceable`, `has_horizontal_axis`, `rail_info`, `water_container`, `fluid_boundary`), and the
+  whole 13-field `Block` through `World::fluid_block`. There is no fluid *fold* and no medium view.
+- What I would add, if `basis/cell.rs` were still mine: `medium(pos)` as above plus the region
+  walk, so `immerse` makes one call instead of `has_fluid_in` + `loaded` per column +
+  `fluid_block` per cell (`core.rs:563-582`), and the eye cell falls out of the same walk instead
+  of the coordinate test at `core.rs:575`.
+- Why the bool cannot be `water`: powder snow is a block's `inside` (`Inside::PowderSnow`,
+  `world.rs:148-164`), not a fluid, so a water-only crossing can never carry `core.rs:365`; the row
+  must carry `inside` as well as `fluid`. And `Medium::Crossing`'s before half must stay a carried
+  bit for the eye (history, above) and may become a fresh row for the body (cache, above) — the two
+  halves are not symmetric, which is exactly what a bool per medium hides.
