@@ -6636,3 +6636,40 @@ fn against_mojang(base: Vec<law::entity_contact::ContactEntity>) -> Vec<(usize, 
     }
     actual_crams
 }
+
+// ---------------------------------------------------------------------------
+// core: the hurt window, as rows
+// ---------------------------------------------------------------------------
+
+#[test]
+fn jar_core_hurt_window() {
+    use law::{HurtCooldown, PlayerState, core::{hurt, Hit}};
+    // name hit remaining_ticks last_raw_hit damaged health remaining_after last_raw_after
+    // exhaustion — the dodge window is strict > 10 ticks, then only the excess over the last raw
+    // hit; `-` is not asserted. probe-output.txt:3-18, mycheck-output.txt:1-7.
+    for (line, row) in include_str!("data/core_hurt_window.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 9, "hurt window row {line}");
+        let at = format!("{} ({line})", f[0]);
+        let hit = match f[1] {
+            "LAVA" => Hit::LAVA,
+            other => panic!("hit {other}"),
+        };
+        let cooldown = HurtCooldown {
+            remaining_ticks: f[2].parse().unwrap(),
+            last_raw_hit: f[3].parse().unwrap(),
+        };
+        let mut s = PlayerState { hurt_cooldown: cooldown, ..Default::default() };
+        assert_eq!(hurt(&mut s, hit), f[4] == "1", "{at} damaged");
+        assert_eq!(s.health.to_bits(), f[5].parse::<f32>().unwrap().to_bits(), "{at} health");
+        assert_eq!(s.hurt_cooldown.remaining_ticks, f[6].parse::<i32>().unwrap(), "{at} remaining");
+        if f[7] != "-" {
+            assert_eq!(
+                s.hurt_cooldown.last_raw_hit.to_bits(),
+                f[7].parse::<f32>().unwrap().to_bits(),
+                "{at} last raw hit"
+            );
+        }
+        assert_eq!(s.exhaustion.to_bits(), f[8].parse::<f32>().unwrap().to_bits(), "{at} exhaustion");
+    }
+}
