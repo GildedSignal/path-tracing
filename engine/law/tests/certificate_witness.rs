@@ -19,12 +19,27 @@
 //! certificate that finds nothing. `label` is prose for the reader and is not otherwise used.
 
 use law::certificate::{
-    daylight, Certificate, Class, Crossing, Dep, Deps, Edit, Phase, Seat, Wheel,
+    daylight, Certificate, Class, Crossing, Dep, Deps, Edit, Evidence, Generator, Local, Phase,
+    Seat, Table, Wheel,
 };
 use law::ticks::{LevelTicks, SubTickCounter, TickPriority};
 
-/// The entry every row is placed as: the sensor column, normal priority, one id.
-const SEAT: Seat = Seat { class: Class::Sensor, priority: TickPriority::Normal, id: 0 };
+/// The entry every row is placed as: the sensor column, normal priority, one id, the daylight
+/// generator as owner, the certificate table as evidence, the law's own root clock.
+const SEAT: Seat = Seat {
+    class: Class::Sensor,
+    priority: TickPriority::Normal,
+    id: 0,
+    owner: Generator::Daylight,
+    evidence: Evidence { table: Table::Certificate, row: 1 },
+    local: Local::ROOT,
+};
+
+/// The same seat, but naming the row that judged it: an entry with no evidence is a defect, and
+/// [`Table::Unwitnessed`] exists so that it can be found rather than hidden.
+fn row_seat(row: u16) -> Seat {
+    Seat { evidence: Evidence { table: Table::Certificate, row }, ..SEAT }
+}
 
 fn rows() -> Vec<&'static str> {
     include_str!("data/certificate.tsv").lines().filter(|l| !l.trim().is_empty()).collect()
@@ -37,11 +52,11 @@ struct Row {
     crossings: Vec<Crossing<i32>>,
 }
 
-fn parse(line: &str) -> Row {
+fn parse(index: u16, line: &str) -> Row {
     let f: Vec<&str> = line.split('\t').collect();
     assert_eq!(f.len(), 10, "certificate.tsv: ten columns, got {}", f.len());
     let facts = daylight::Facts {
-        seat: SEAT,
+        seat: row_seat(index),
         pos: [2, 64, 5],
         sky_brightness: f[0].parse().expect("sky"),
         inverted: f[1] == "1",
@@ -95,7 +110,7 @@ fn facts(from: u64, horizon: u64) -> daylight::Facts {
 #[test]
 fn every_row_is_the_scan_and_the_certificate() {
     for (i, line) in rows().iter().enumerate() {
-        let row = parse(line);
+        let row = parse(i as u16 + 1, line);
         let label = line.split('\t').nth(9).unwrap_or("?");
         let cert = daylight::derive(&row.facts);
 
@@ -118,6 +133,24 @@ fn every_row_is_the_scan_and_the_certificate() {
             assert!(!cert.is_settled());
             assert_eq!(cert.first_tick(), row.crossings[0].at, "row {i} ({label}): the wheel's key");
         }
+
+        // Evidence and owner: the claim names the row that judged it and the generator that owns
+        // it, so "who re-derives this" and "what says it is right" are both answerable.
+        assert_eq!(cert.seat().evidence.table.file(), "tests/data/certificate.tsv", "row {i}: table");
+        assert_eq!(cert.seat().evidence.row as usize, i + 1, "row {i} ({label}): evidence row");
+        assert_eq!(cert.seat().owner, Generator::Daylight, "row {i} ({label}): owner");
+        assert_ne!(cert.seat().evidence.table, Table::Unwitnessed, "row {i} ({label}): witnessed");
+
+        // The key is a root-clock key: `[tick, priority, id]`, the `SchedKey` order `ticks.rs`
+        // owns. The law's own clock is identity, so the tick is the first crossing itself.
+        let key = cert.key();
+        assert_eq!(key[1], TickPriority::Normal as i64, "row {i} ({label}): priority slot");
+        assert_eq!(key[2], SEAT.id, "row {i} ({label}): id slot");
+        if row.crossings.is_empty() {
+            assert_eq!(key[0], i64::MAX, "row {i} ({label}): a settled entry never sorts due");
+        } else {
+            assert_eq!(key[0], row.crossings[0].at as i64, "row {i} ({label}): root tick");
+        }
     }
     assert_eq!(rows().len(), 11, "the table's rows");
 }
@@ -126,7 +159,7 @@ fn every_row_is_the_scan_and_the_certificate() {
 /// coarse phase, and the three ways of predicting nothing.
 #[test]
 fn the_table_covers_the_shapes() {
-    let rows: Vec<Row> = rows().iter().map(|l| parse(l)).collect();
+    let rows: Vec<Row> = rows().iter().enumerate().map(|(i, l)| parse(i as u16 + 1, l)).collect();
     assert!(rows.iter().any(|r| r.crossings.len() >= 10), "a busy row");
     assert!(rows.iter().any(|r| r.crossings.len() == 2), "the smallest live sensor");
     assert_eq!(rows.iter().filter(|r| r.crossings.is_empty()).count(), 5, "the settled rows");
@@ -209,7 +242,13 @@ fn an_undisturbed_world_owes_zero_wake_ups() {
             daylight::derive(&f)
         } else {
             Certificate::gait(
-                Seat { class: Class::Gait, priority: TickPriority::Normal, id: i as i64 },
+                Seat {
+                    class: Class::Gait,
+                    id: i as i64,
+                    owner: Generator::RedstoneClock,
+                    evidence: Evidence { table: Table::WorldSim, row: i as u16 + 1 },
+                    ..SEAT
+                },
                 Deps::of(&[Dep::Cell([i as i32, 64, 1])]),
                 100_000,
                 daylight::derive as fn(&daylight::Facts) -> Certificate<i32, daylight::Facts>,
@@ -278,4 +317,61 @@ fn the_cost_is_one_and_per_edit_and_log_per_horizon() {
     for x in -64..64 {
         assert!(cert.survives(Edit::Player([x, 64, 5 - x])), "a stranger in another column");
     }
+}
+
+/// The key is **root-clock**: two entries that are simultaneous in root time sort together even
+/// when the doll clocks they were computed in differ (ES: 15-1,400 ticks at a sphere's edge). The
+/// local transform is a field the entry carries, never something folded into the key.
+#[test]
+fn the_key_is_root_clock_so_simultaneous_is_simultaneous() {
+    let slow = row_seat(1);
+    let fast = Seat { local: Local { origin: -40 }, id: 1, ..row_seat(1) };
+
+    // The same claim in two clocks: `first_tick` is 100 in the slow doll and 140 in the fast one.
+    let a = Certificate::gait(
+        slow,
+        Deps::of(&[Dep::Cell([0, 64, 0])]),
+        1000,
+        daylight::derive as fn(&daylight::Facts) -> Certificate<i32, daylight::Facts>,
+        100,
+        4,
+        15,
+    );
+    let b = Certificate::gait(
+        fast,
+        Deps::of(&[Dep::Cell([1, 64, 0])]),
+        1000,
+        daylight::derive as fn(&daylight::Facts) -> Certificate<i32, daylight::Facts>,
+        140,
+        4,
+        15,
+    );
+
+    assert_eq!(a.key()[0], 100, "the law's own clock is identity");
+    assert_eq!(b.key()[0], 100, "140 local in a clock 40 ticks behind root is root 100");
+    assert_eq!(a.key()[0], b.key()[0], "simultaneous in root time, and the key says so");
+    assert!(a.key() < b.key(), "and the tie is broken by id, not by the doll's clock");
+
+    // The transform is carried, so a caller can read either clock without touching the key.
+    assert_eq!(fast.local.to_root(140), 100);
+    assert_eq!(fast.local.from_root(100), 140);
+    assert_eq!(Local::ROOT.to_root(7), 7);
+}
+
+/// The size target: ES measured its class-major calendar at 4.4 bytes per body at 10^6. An entry
+/// here is a seat, a form, a dependency set and a function pointer — a few words, not a heap of
+/// per-tick state. This asserts the shape, and prints the number the owner asked for.
+#[test]
+fn an_entry_is_a_few_words() {
+    use std::mem::size_of;
+    let cert = size_of::<Certificate<i32, daylight::Facts>>();
+    let seat = size_of::<Seat>();
+    let dep = size_of::<Dep>();
+    let crossing = size_of::<Crossing<i32>>();
+    println!("certificate = {cert} B, seat = {seat} B, dep = {dep} B, crossing = {crossing} B");
+    // The entry is the slot: seat + form + deps + horizon + fn. Nothing per tick, nothing per body.
+    assert!(cert <= 96, "an entry is {cert} B; more than a few words means the shape is wrong");
+    assert!(seat <= 48, "a seat is {seat} B: class, priority, id, owner, evidence, local");
+    assert!(dep <= 24, "a dep is {dep} B: a kind and a position");
+    assert!(crossing <= 16, "a crossing is {crossing} B: a tick and its cause");
 }

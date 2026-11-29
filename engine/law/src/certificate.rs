@@ -1,4 +1,4 @@
-//! `certificate`: an entry on the class-major calendar. Nothing is polled.
+//! Everything between events is a formula with a certificate saying how long the formula stays exact.
 //!
 //! This is the ES `calendar::Wheel` shape in the law's own vocabulary, not a new scheduler. The
 //! map already said it (`map/detail/engine.md` "Class-major calendar & canonical ties",
@@ -58,6 +58,33 @@
 //! The crossing computation is bounded by the *value's* range, not by the horizon: the daylight
 //! sensor has at most 16 steps per monotone branch, so a horizon of 100,000 ticks costs what one
 //! of 1,440 does.
+//!
+//! # Evidence and owner: a claim that says who judged it
+//!
+//! ES's definition (`docs/method.md` §2) is a claim *plus its conditions, evidence, origin and
+//! owner*, valid until a condition breaks — and sight's finding was that 64 of 70 witness tables
+//! state no source. So [`Seat`] carries both: [`Evidence`] names the table and the 1-based row that
+//! judged the entry ([`Table::Unwitnessed`] exists so an unwitnessed entry is findable, not
+//! hidden), and [`Generator`] names the function that owns it, which is the answer to ES's "who
+//! re-derives this". Two fields, and the certificate can be audited without reading its generator.
+//!
+//! # The key is root-clock, and a local clock is carried
+//!
+//! ES's handoff is explicit that **one tick is not the same time in every doll** (15-1,400 ticks at
+//! a sphere's edge) and that fast dolls need root-clock event keys. So [`Certificate::key`] is
+//! `[root_tick, priority, id]` — the `SchedKey` order — and a dimension's own time, or a slowed
+//! cell, is the [`Local`] field on the seat: read when a caller wants a local time, **never folded
+//! into the key**, because folding it would sort two simultaneous entries apart and move the drain.
+//!
+//! # What an entry weighs
+//!
+//! `size_of::<Certificate<i32, daylight::Facts>>()` is **88 bytes** — seat 24, form 24, deps 24 (a
+//! bloom word and a boxed list), horizon 8, derive 8 — and each dependency behind it is 16 bytes, so
+//! the daylight sensor (four deps) is 152 bytes all in. That is eleven words of entry, not three:
+//! the honest comparison with ES's 172 → 4.4 bytes per body at 10^6 is per *body in a column*, and
+//! the difference here is the owned dependency list plus the derive pointer. Sharing the dep lists
+//! in an arena keyed by handle is the representation change that would close it; shrinking the
+//! constants is not, and this note is the measurement, not the licence to skip it.
 
 use crate::ticks::{SchedKey, ScheduledTick, SubTickCounter, TickPriority};
 use crate::BlockPos;
@@ -91,11 +118,86 @@ impl Class {
 }
 
 /// Where an entry sits: its column, its priority, and its id (the tie slot of the key).
+/// What judged this entry, and where the row is: the evidence half of a claim. `Table::Unwitnessed`
+/// exists so an entry with no row is *findable*, not so it can hide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    pub table: Table,
+    /// The table's row tag, 1-based, exactly as the table counts it.
+    pub row: u16,
+}
+
+/// The witness tables a claim can be judged by. The names are the files' own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Table {
+    Certificate,
+    WorldSim,
+    WorldHooks,
+    Sensors,
+    ItemsRest,
+    EnvDamage,
+    /// No row: a defect, named so that it can be found and closed.
+    Unwitnessed,
+}
+
+impl Table {
+    pub const fn file(self) -> &'static str {
+        match self {
+            Table::Certificate => "tests/data/certificate.tsv",
+            Table::WorldSim => "tests/data/world_sim.tsv",
+            Table::WorldHooks => "tests/data/world_hooks.tsv",
+            Table::Sensors => "tests/data/sensors.tsv",
+            Table::ItemsRest => "tests/data/items_rest.tsv",
+            Table::EnvDamage => "tests/data/env_damage.tsv",
+            Table::Unwitnessed => "",
+        }
+    }
+}
+
+/// The generator that owns the entry — the answer to "who re-derives this". The deriver is the
+/// entry's own function pointer; this is its name, so a registry or a log can say whose it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Generator {
+    Daylight,
+    RedstoneClock,
+    Gait,
+}
+
+/// A local clock, **carried** and never folded into the key: root = `origin + local`. ES's handoff
+/// is explicit that one tick is not the same time in every doll (15-1,400 ticks at a sphere's edge)
+/// and that fast dolls need root-clock keys; so the key is `[root, priority, id]` and a dimension's
+/// time or a slowed cell is this field, read only when a caller wants a local time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Local {
+    /// The root tick at which this entry's local time reads zero.
+    pub origin: i32,
+}
+
+impl Local {
+    /// The law's own clock: local and root are the same tick.
+    pub const ROOT: Local = Local { origin: 0 };
+
+    #[inline]
+    pub const fn to_root(self, local: i64) -> i64 {
+        local + self.origin as i64
+    }
+
+    #[inline]
+    pub const fn from_root(self, root: i64) -> i64 {
+        root - self.origin as i64
+    }
+}
+
+/// Where an entry sits: its column, its priority, its id (the tie slot of the key), the generator
+/// that owns it, the row that judged it, and the local clock its ticks are named in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seat {
     pub class: Class,
     pub priority: TickPriority,
     pub id: i64,
+    pub owner: Generator,
+    pub evidence: Evidence,
+    pub local: Local,
 }
 
 /// One fact a prediction read. An edit names the same shape.
@@ -156,7 +258,7 @@ fn mix(a: i64, b: i64) -> u64 {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Deps {
     mask: u64,
-    list: Vec<Dep>,
+    list: Box<[Dep]>,
 }
 
 impl Deps {
@@ -168,7 +270,7 @@ impl Deps {
             }
         }
         let mask = deps.iter().fold(0, |m, d| m | d.bit());
-        Self { mask, list }
+        Self { mask, list: list.into_boxed_slice() }
     }
 
     /// Does this edit touch what the certificate read? `false` costs one AND for a cell edit;
@@ -212,7 +314,7 @@ pub enum Form<C> {
     /// says *nothing*, which is a result and not a miss.
     Settled,
     /// Discrete causes, ascending, inside the horizon.
-    Crossings(Vec<Crossing<C>>),
+    Crossings(Box<[Crossing<C>]>),
     /// The state returns after `period` ticks and the k-th cause is `first + k*period`. The wheel
     /// materialises the first cause and then owes nothing: the law carries the phase.
     Gait { first: u64, period: u64, cause: C },
@@ -239,7 +341,7 @@ impl<C, F> Certificate<C, F> {
     /// unsorted has a bug, not a variant.
     pub fn new(
         seat: Seat,
-        crossings: Vec<Crossing<C>>,
+        crossings: Box<[Crossing<C>]>,
         deps: Deps,
         horizon: u64,
         derive: fn(&F) -> Self,
@@ -318,9 +420,21 @@ impl<C, F> Certificate<C, F> {
     }
 
     /// The canonical key: the `SchedKey` order `ticks.rs` already owns, with this entry's id in the
-    /// tie slot. `(tick, id, kind)` is therefore one array compare, not a second comparator.
+    /// tie slot — so `(tick, id, kind)` is one array compare, not a second comparator.
+    ///
+    /// The tick is a **root-clock** tick: the claim is computed in the entry's own `local` clock
+    /// and converted here, so two entries that are simultaneous in root time sort together even
+    /// when their doll clocks differ (15-1,400 ticks at a sphere's edge). A local transform is
+    /// never folded into the key.
     pub fn key(&self) -> SchedKey {
-        [self.first_tick() as i64, self.seat.priority as i64, self.seat.id]
+        let first = self.first_tick();
+        // A settled entry never comes due, and `u64::MAX` must not wrap into a small tick.
+        let root = if first == u64::MAX {
+            i64::MAX
+        } else {
+            self.seat.local.to_root(first as i64)
+        };
+        [root, self.seat.priority as i64, self.seat.id]
     }
 
     pub fn horizon(&self) -> u64 {
@@ -657,7 +771,7 @@ impl<C, F> Wheel<C, F> {
                         }
                         if !keep.is_empty() {
                             let slot = self.slots[handle as usize].as_mut().expect("a live slot");
-                            slot.form = Form::Crossings(keep);
+                            slot.form = Form::Crossings(keep.into_boxed_slice());
                             let key = slot.key();
                             let at = self.insert_at(class.column(), key);
                             self.columns[class.column()].insert(at, handle);
@@ -799,7 +913,7 @@ pub mod daylight {
         if setting_from < horizon {
             changes_in(facts, setting_from, horizon, &mut crossings);
         }
-        Certificate::new(facts.seat, crossings, deps, horizon, derive)
+        Certificate::new(facts.seat, crossings.into_boxed_slice(), deps, horizon, derive)
     }
 }
 
@@ -809,7 +923,7 @@ mod tests {
 
     fn facts(from: u64, horizon: u64) -> daylight::Facts {
         daylight::Facts {
-            seat: Seat { class: Class::Sensor, priority: TickPriority::Normal, id: 7 },
+            seat: SEAT,
             pos: [3, 64, 7],
             sky_brightness: 6,
             inverted: false,
@@ -819,8 +933,19 @@ mod tests {
         }
     }
 
+    /// The identity row every test entry is placed with: sensor column, normal priority, the
+    /// daylight generator as owner, the certificate table as evidence, the law's own clock.
+    pub(super) const SEAT: Seat = Seat {
+        class: Class::Sensor,
+        priority: TickPriority::Normal,
+        id: 7,
+        owner: Generator::Daylight,
+        evidence: Evidence { table: Table::Certificate, row: 1 },
+        local: Local::ROOT,
+    };
+
     fn seat(class: Class, id: i64) -> Seat {
-        Seat { class, priority: TickPriority::Normal, id }
+        Seat { class, id, ..SEAT }
     }
 
     fn clock(id: i64, first: u64, period: u64) -> Certificate<i32, daylight::Facts> {
@@ -934,11 +1059,12 @@ mod tests {
 #[cfg(test)]
 mod grid {
     use super::daylight::*;
+    use super::tests::SEAT;
     use super::*;
 
     fn cases() -> Vec<Facts> {
         let mut out = Vec::new();
-        let seat = Seat { class: Class::Sensor, priority: TickPriority::Normal, id: 0 };
+        let seat = Seat { class: Class::Sensor, id: 0, ..SEAT };
         for sky in [0, 1, 2, 3, 6, 10, 15, 20, -3] {
             for inv in [false, true] {
                 for (start, step) in [
