@@ -2,6 +2,7 @@
 //! and cooldown handling (Mojang 26.2 `PortalForcer`, `NetherPortalBlock`, `PortalShape`,
 //! `PositionMoveRotation`, `Entity.handlePortal`).
 
+use crate::basis::cell::{BlockId, StateId, WorldMut};
 use crate::{math, Vec3};
 
 pub type BlockPos = [i32; 3];
@@ -26,6 +27,13 @@ pub struct DimensionHeightBounds {
     pub min_y: i32,
     pub max_y: i32,
     pub logical_height: i32,
+}
+
+impl DimensionHeightBounds {
+    /// The overworld: the level's Y bounds and its logical height.
+    pub const fn default_mc() -> Self {
+        Self { min_y: -64, max_y: 319, logical_height: 384 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -385,28 +393,10 @@ pub fn dist_sqr(a: BlockPos, b: BlockPos) -> f64 {
     Vec3::new((a[0] - b[0]) as f64, (a[1] - b[1]) as f64, (a[2] - b[2]) as f64).length_sqr()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PortalBlock {
-    Obsidian,
-    Air,
-    /// NetherPortalBlock with the createPortal axis.
-    Portal(PortalAxis),
-}
-
-/// What `PortalForcer` asks of the world; answers are the kit-class answers.
-pub trait PortalWorld {
-    fn dims(&self) -> DimensionHeightBounds;
-    fn border(&self) -> WorldBorderBounds;
-    /// MOTION_BLOCKING heightmap value at the column.
-    fn height(&self, x: i32, z: i32) -> i32;
-    fn within_border(&self, pos: BlockPos) -> bool;
-    /// canPortalReplaceBlock: canBeReplaced && fluid empty.
-    fn replaceable(&self, pos: BlockPos) -> bool;
-    /// BlockState.isSolid.
-    fn solid(&self, pos: BlockPos) -> bool;
-    /// BlockState.hasProperty(HORIZONTAL_AXIS), the POI filter.
-    fn has_horizontal_axis(&self, pos: BlockPos) -> bool;
-    fn set_block(&mut self, pos: BlockPos, block: PortalBlock, flag: i32);
+/// The inside cell a `createPortal` writes: NETHER_PORTAL carrying the frame's axis.
+fn portal_cell(axis: PortalAxis) -> StateId {
+    let axis = match axis { PortalAxis::X => "x", PortalAxis::Z => "z" };
+    BlockId::of("nether_portal").default_state().with("axis", axis)
 }
 
 fn axis_step(axis: PortalAxis) -> (i32, i32) {
@@ -426,7 +416,7 @@ fn clockwise_step(axis: PortalAxis) -> (i32, i32) {
 
 /// `candidates` are the NETHER_PORTAL POI records of the engine's store.
 pub fn find_closest_portal_position(
-    world: &impl PortalWorld,
+    world: &impl WorldMut,
     pos: BlockPos,
     is_nether: bool,
     candidates: &[BlockPos],
@@ -485,7 +475,7 @@ pub fn spiral_around(center: BlockPos, radius: i32) -> Vec<BlockPos> {
     out
 }
 
-fn can_host_frame(world: &impl PortalWorld, pos: BlockPos, dir: PortalAxis, offset: i32) -> bool {
+fn can_host_frame(world: &impl WorldMut, pos: BlockPos, dir: PortalAxis, offset: i32) -> bool {
     let (dx, dz) = axis_step(dir);
     let (cx, cz) = clockwise_step(dir);
     for a in -1..3i32 {
@@ -505,7 +495,7 @@ fn can_host_frame(world: &impl PortalWorld, pos: BlockPos, dir: PortalAxis, offs
 /// `NetherPortalBlock.getExitPortal`: the caller reconstructs the existing POI's
 /// rectangle. Only an admitted entity without an existing exit can request a build.
 pub fn nether_exit(
-    world: &mut impl PortalWorld, existing: Option<FoundRectangle>, destination: BlockPos,
+    world: &mut impl WorldMut, existing: Option<FoundRectangle>, destination: BlockPos,
     entry_axis: PortalAxis, spectator: bool,
 ) -> Option<FoundRectangle> {
     existing.or_else(|| {
@@ -515,7 +505,7 @@ pub fn nether_exit(
 }
 
 /// `PortalForcer.createPortal(BlockPos, Axis)`: every block write in the jar's order.
-pub fn create_portal(world: &mut impl PortalWorld, pos: BlockPos, axis: PortalAxis) -> Option<FoundRectangle> {
+pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis) -> Option<FoundRectangle> {
     let (dx, dz) = axis_step(axis);
     let dims = world.dims();
     let mut d0 = -1.0f64;
@@ -524,7 +514,7 @@ pub fn create_portal(world: &mut impl PortalWorld, pos: BlockPos, axis: PortalAx
     let mut fallback_best: Option<BlockPos> = None;
     let top = top_usable(dims);
     for m in spiral_around(pos, CREATE_PORTAL_SPIRAL_RADIUS) {
-        let j = top.min(world.height(m[0], m[2]));
+        let j = top.min(world.column_top(m[0], m[2]));
         if !world.within_border(m) || !world.within_border([m[0] + dx, m[1], m[2] + dz]) {
             continue;
         }
@@ -574,27 +564,30 @@ pub fn create_portal(world: &mut impl PortalWorld, pos: BlockPos, axis: PortalAx
         None => {
             let p = create_portal_fallback_base(pos, [dx, dz], dims, world.border())?;
             let (cx, cz) = clockwise_step(axis);
+            let floor = BlockId::of("obsidian").default_state();
             for b in -1..2i32 {
                 for a in 0..2i32 {
                     for y in -1..3i32 {
-                        let block = if y < 0 { PortalBlock::Obsidian } else { PortalBlock::Air };
-                        world.set_block([p[0] + a * dx + b * cx, p[1] + y, p[2] + a * dz + b * cz], block, 3);
+                        let cell = if y < 0 { floor } else { StateId::AIR };
+                        world.set_flags([p[0] + a * dx + b * cx, p[1] + y, p[2] + a * dz + b * cz], cell, 3);
                     }
                 }
             }
             p
         }
     };
+    let obsidian = BlockId::of("obsidian").default_state();
     for a in -1..3i32 {
         for y in -1..4i32 {
             if a == -1 || a == 2 || y == -1 || y == 3 {
-                world.set_block([base[0] + a * dx, base[1] + y, base[2] + a * dz], PortalBlock::Obsidian, 3);
+                world.set_flags([base[0] + a * dx, base[1] + y, base[2] + a * dz], obsidian, 3);
             }
         }
     }
+    let inside = portal_cell(axis);
     for a in 0..2i32 {
         for y in 0..3i32 {
-            world.set_block([base[0] + a * dx, base[1] + y, base[2] + a * dz], PortalBlock::Portal(axis), 18);
+            world.set_flags([base[0] + a * dx, base[1] + y, base[2] + a * dz], inside, 18);
         }
     }
     Some(FoundRectangle { min_corner: base, axis1_size: 2, axis2_size: 3 })

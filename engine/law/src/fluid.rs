@@ -52,7 +52,7 @@ impl FlowKind {
     /// (`next_int_4 != 0`) when both fluids are non-empty, neither is falling, and
     /// `new_cell.amount > old_cell.amount` (drain/rise case).
     #[inline]
-    pub const fn spread_delay(self, old_cell: FluidCell, new_cell: FluidCell, random_next_int_4: i32) -> u8 {
+    pub const fn spread_delay(self, old_cell: Amount, new_cell: Amount, random_next_int_4: i32) -> u8 {
         let base = self.tick_delay();
         match self {
             Self::Water => base,
@@ -73,15 +73,19 @@ impl FlowKind {
     }
 }
 
-/// A fluid cell: `amount` in `0..=8` (0 = empty, 8 = source-strength), `falling`, `source`.
+/// One fluid quantity: vanilla's `LEVEL` 0..=15 read as an `amount` in `0..=8` with `falling`
+/// (levels 8..=15) and `source` (level 0). Amount 0 is no fluid, not a level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FluidCell {
+pub struct Amount {
     pub amount: u8,
     pub falling: bool,
     pub source: bool,
 }
 
-impl FluidCell {
+/// The name `sim` and `basis::cell` call the same amount; dies when they say `Amount`.
+pub type FluidCell = Amount;
+
+impl Amount {
     pub const EMPTY: Self = Self { amount: 0, falling: false, source: false };
     pub const WATER_SOURCE: Self = Self { amount: 8, falling: false, source: true };
 
@@ -91,28 +95,25 @@ impl FluidCell {
         self.amount as f32 / 9.0f32
     }
 
-
     /// `FlowingFluid.getLegacyLevel 0-44`: source 0, else `8 - min(8, amount) + 8 * falling`.
+    /// The cap is the decrement's own saturation, so no amount falls outside `0..=8`.
     #[inline]
     pub const fn legacy_level(self) -> u8 {
         if self.source {
             0
         } else {
-            8 - (if self.amount > 8 { 8 } else { self.amount }) + if self.falling { 8 } else { 0 }
+            8u8.saturating_sub(self.amount) + if self.falling { 8 } else { 0 }
         }
     }
 }
 
-/// `FlowingFluid.spreadToSides 0-10`: amount spread sideways into an open cell.
-/// Falling cells spread sideways at forced level 7 (`bipush 7`); `<= 0` stops spread.
+/// `FlowingFluid.spreadToSides 0-10`: the amount spread sideways into an open cell, or `None` when
+/// the cell does not spread. A falling cell spreads at forced level 7 (`bipush 7`).
 #[inline]
-pub const fn side_amount(from: FluidCell, kind: FlowKind) -> Option<u8> {
-    let mut level = from.amount as i8 - kind.drop_off() as i8;
-    if from.falling {
-        level = 7;
-    }
+pub const fn side_amount(from: Amount, kind: FlowKind) -> Option<Amount> {
+    let level = if from.falling { 7 } else { from.amount as i8 - kind.drop_off() as i8 };
     if level > 0 {
-        Some(level as u8)
+        Some(Amount { amount: level as u8, falling: false, source: false })
     } else {
         None
     }
@@ -120,8 +121,8 @@ pub const fn side_amount(from: FluidCell, kind: FlowKind) -> Option<u8> {
 
 /// `FlowingFluid.getNewLiquid 126-284`:
 /// - When `source_neighbors >= 2 && can_convert_to_source && below_solid_or_same_source`: becomes a source!
-/// - Else if `fed_from_above`: `(amount: 8, falling: true, source: false)`.
-/// - Else: horizontal max minus `drop_off` (`amount: 0` drains to air).
+/// - Else if `fed_from_above`: full and falling.
+/// - Else: the strongest side minus `drop_off`, floored at 0 (amount 0 drains the cell to air).
 #[inline]
 pub fn get_new_liquid(
     kind: FlowKind,
@@ -130,18 +131,14 @@ pub fn get_new_liquid(
     fed_from_above: bool,
     can_convert_to_source: bool,
     below_solid_or_same_source: bool,
-) -> FluidCell {
+) -> Amount {
     if source_neighbors >= 2 && can_convert_to_source && below_solid_or_same_source {
-        return FluidCell { amount: 8, falling: false, source: true };
+        return Amount::WATER_SOURCE;
     }
     if fed_from_above {
-        return FluidCell { amount: 8, falling: true, source: false };
+        return Amount { amount: 8, falling: true, source: false };
     }
-    FluidCell {
-        amount: max_neighbor_amount.saturating_sub(kind.drop_off()),
-        falling: false,
-        source: false,
-    }
+    Amount { amount: max_neighbor_amount.saturating_sub(kind.drop_off()), falling: false, source: false }
 }
 
 /// `FlowingFluid.spread 23-149`: falling-below priority over horizontal spread.
@@ -448,14 +445,23 @@ mod tests {
         assert_eq!(FlowKind::Lava { fast: true }.tick_delay(), 10);
 
         // Flat channel length 7 flowing + 1 source (B)
+        let flow = |amount| Amount { amount, falling: false, source: false };
         let mut cell = FluidCell::WATER_SOURCE;
         let mut levels = vec![cell.legacy_level()];
-        while let Some(amt) = side_amount(cell, FlowKind::Water) {
-            cell = FluidCell { amount: amt, falling: false, source: false };
+        while let Some(next) = side_amount(cell, FlowKind::Water) {
+            cell = next;
             levels.push(cell.legacy_level());
         }
         assert_eq!(levels, [0, 1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(FluidCell { amount: 8, falling: true, source: false }.legacy_level(), 8);
+
+        // `world_sim.tsv` tags a cell `source:amount` and drops `falling`, so the two rules the tag
+        // cannot see are pinned here: the fed-from-above cell is the level-8 falling one, and a
+        // falling cell spreads sideways at the forced level 7 (lava's `drop_off` 2 would give 6).
+        let falling = get_new_liquid(FlowKind::Water, 0, 0, true, false, false);
+        assert_eq!(falling, Amount { amount: 8, falling: true, source: false });
+        assert_eq!(falling.legacy_level(), 8);
+        assert_eq!(side_amount(falling, FlowKind::Lava { fast: false }), Some(flow(7)));
+        assert_eq!(side_amount(flow(1), FlowKind::Water), None);
 
         // Slope distance 1..4 pulls, 5 = NO_HOLE (1000) (C)
         for hole_x in 1..=5i32 {
@@ -496,7 +502,7 @@ mod tests {
 
         // Water-lava height cutoff 4/9 & Lava-into-water stone vs fizz (E/F)
         for amt in 1..=8u8 {
-            let h = FluidCell { amount: amt, falling: false, source: false }.own_height();
+            let h = flow(amt).own_height();
             assert_eq!(water_replaces_lava(h), amt >= 4, "amt={amt}");
         }
         assert_eq!(
@@ -515,14 +521,14 @@ mod tests {
         assert_eq!(should_spread_liquid(true, false, true, false, false), (LavaContact::Cobblestone, false));
         assert_eq!(should_spread_liquid(true, false, false, true, true), (LavaContact::Basalt, false));
         assert_eq!(should_spread_liquid(true, true, false, false, false), (LavaContact::None, true));
+        // `getSpreadDelay` x4 is gated on neither cell falling and on the growth; the falling cell
+        // keeps the base delay, and a zero `next_int_4` keeps it too.
         assert_eq!(
-            FlowKind::Lava { fast: false }.spread_delay(
-                FluidCell { amount: 2, falling: false, source: false },
-                FluidCell { amount: 4, falling: false, source: false },
-                1
-            ),
+            FlowKind::Lava { fast: false }.spread_delay(flow(2), flow(4), 1),
             120
         );
+        assert_eq!(FlowKind::Lava { fast: false }.spread_delay(flow(2), falling, 1), 30);
+        assert_eq!(FlowKind::Lava { fast: false }.spread_delay(flow(2), flow(4), 0), 30);
     }
 
     #[test]

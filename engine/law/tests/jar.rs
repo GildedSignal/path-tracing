@@ -151,8 +151,8 @@ fn jar_falling_block_flight() {
             assert!(!falling::discards(tick, 1000, -64, 320), "jar falling discard {_block} case {line}");
         }
     }
-    assert_eq!((-law::basis::body::FALLING_BLOCK.gravity * law::basis::body::FALLING_BLOCK.air_drag as f64).to_bits(), 0xbfa41205c28f5c29);
-    assert_ne!((-law::basis::body::FALLING_BLOCK.gravity * 0.98f64).to_bits(), 0xbfa41205c28f5c29);
+    assert_eq!((-law::basis::body::ITEM.gravity * law::basis::body::ITEM.air_drag as f64).to_bits(), 0xbfa41205c28f5c29);
+    assert_ne!((-law::basis::body::ITEM.gravity * 0.98f64).to_bits(), 0xbfa41205c28f5c29);
     assert!(falling::discards(101, -65, -64, 320));
     assert!(falling::discards(101, 321, -64, 320));
     assert!(falling::discards(601, 100, -64, 320));
@@ -1974,29 +1974,35 @@ fn jar_world_items_vehicles() {
         GROUNDED_HOP, HONEY_BOTTLE, POTION, SPIN_ATTACK_POSE_EYE_HEIGHT, SPIN_ATTACK_POSE_HEIGHT,
         SPIN_ATTACK_POSE_WIDTH,
     };
-    use law::minecart::{CartConditions, Minecart, RailInfo, RailShape, Rails};
+    use law::basis::cell::WorldMut;
+    use law::minecart::{CartConditions, Minecart, RailShape};
     use law::{Block, BlockPos, BoxWorld};
     use std::collections::{HashMap, HashSet};
 
     #[derive(Default)]
     struct TestRails {
-        rails: HashMap<BlockPos, RailInfo>,
+        cells: HashMap<BlockPos, StateId>,
+        /// A redstone conductor beside the rail at rail level: a stone cell, so `cell` answers it.
         conductors: HashSet<BlockPos>,
     }
     impl TestRails {
         fn add_rail(&mut self, pos: BlockPos, shape: RailShape, powered: bool, is_powered: bool) {
-            self.rails.insert(pos, RailInfo::new(shape, powered, is_powered));
+            let block = law::basis::cell::BlockId::of(if is_powered { "powered_rail" } else { "rail" });
+            let state = block.default_state().with("shape", shape.property());
+            let state = if is_powered { state.with_bool("powered", powered) } else { state };
+            self.cells.insert(pos, state);
         }
+        /// A stone cell: `BlockState.isRedstoneConductor`.
+        fn stone() -> StateId { law::basis::cell::BlockId::of("stone").default_state() }
     }
-    impl Rails for TestRails {
-        fn rail_at(&self, pos: BlockPos) -> Option<RailInfo> {
-            self.rails.get(&pos).copied()
+    impl WorldMut for TestRails {
+        fn cell(&self, pos: BlockPos) -> StateId {
+            self.cells.get(&pos).copied().unwrap_or_else(|| {
+                if self.conductors.contains(&pos) { TestRails::stone() } else { StateId::AIR }
+            })
         }
-        fn rails_tag_below(&self, pos: BlockPos) -> bool {
-            self.rails.contains_key(&[pos[0], pos[1] - 1, pos[2]])
-        }
-        fn is_redstone_conductor(&self, pos: BlockPos) -> bool {
-            self.conductors.contains(&pos)
+        fn set(&mut self, pos: BlockPos, cell: StateId) {
+            self.cells.insert(pos, cell);
         }
     }
 
@@ -3712,7 +3718,7 @@ fn jar_projectiles_and_redstone() {
                     *slot = Some((Vec3::new(0.5, 65.52, -0.5), init.velocity));
                 }
                 let (p, v) = slot.as_mut().unwrap();
-                law::basis::body::THROWABLE.tick(p, v, water);
+                law::basis::body::THROWABLE.tick(law::basis::body::Order::GravityDragMove, p, v, water);
                 vec3_bits(*p, &c[3..6], &format!("row {line} throw pos"));
                 vec3_bits(*v, &c[6..9], &format!("row {line} throw vel"));
             }
@@ -4507,9 +4513,10 @@ fn jar_mounts_breath_void() {
         BED_BOUNCE_RESTITUTION, BED_FALL_DISTANCE_MULTIPLIER, FELL_OUT_OF_WORLD,
         RESPAWN_ANCHOR_MAX_CHARGES, RESPAWN_ANCHOR_MIN_CHARGES,
     };
+    use law::basis::cell::{StateId, WorldMut};
     use law::portal::{
         create_portal, find_closest_portal_position, nether_exit, spiral_around, DimensionHeightBounds,
-        PortalAxis, PortalBlock, PortalWorld, WorldBorderBounds,
+        PortalAxis, WorldBorderBounds,
     };
     use law::{apply_server_resource_event, BlockPos, BoxWorld, PlayerState, ServerResourceEvent};
 
@@ -4541,39 +4548,45 @@ fn jar_mounts_breath_void() {
                 TerrainKind::Solid => 318,
             }
         }
+        /// The terrain's one block: `BlockState.isSolid` and not replaceable.
+        fn stone() -> StateId {
+            static STONE: std::sync::OnceLock<StateId> = std::sync::OnceLock::new();
+            *STONE.get_or_init(|| law::basis::cell::BlockId::of("stone").default_state())
+        }
     }
-    impl PortalWorld for TestPortalWorld {
-        fn dims(&self) -> DimensionHeightBounds { self.dims }
-        fn border(&self) -> WorldBorderBounds { self.border }
-        fn height(&self, x: i32, z: i32) -> i32 { self.ground(x, z) }
-        fn within_border(&self, _pos: BlockPos) -> bool { true }
-        fn replaceable(&self, pos: BlockPos) -> bool {
+    impl WorldMut for TestPortalWorld {
+        /// The terrain as cells: stone below the ground, air at and above it (`Solid`: all stone).
+        fn cell(&self, pos: BlockPos) -> StateId {
             match self.kind {
-                TerrainKind::Solid => false,
-                _ => pos[1] >= self.ground(pos[0], pos[2]),
+                TerrainKind::Solid => Self::stone(),
+                _ if pos[1] >= self.ground(pos[0], pos[2]) => StateId::AIR,
+                _ => Self::stone(),
             }
         }
-        fn solid(&self, pos: BlockPos) -> bool {
-            match self.kind {
-                TerrainKind::Solid => true,
-                _ => pos[1] < self.ground(pos[0], pos[2]),
-            }
+        /// The build's writes, with the jar's flags: the witness is their log.
+        fn set(&mut self, pos: BlockPos, cell: StateId) {
+            self.set_flags(pos, cell, law::neighbor::update_flags::ALL)
         }
-        fn has_horizontal_axis(&self, _pos: BlockPos) -> bool { true }
-        fn set_block(&mut self, pos: BlockPos, block: PortalBlock, flag: i32) {
+        fn set_flags(&mut self, pos: BlockPos, cell: StateId, flags: i32) {
             self.writes += 1;
-            let b = match block {
-                PortalBlock::Obsidian => "OBSIDIAN",
-                PortalBlock::Air => "AIR",
-                PortalBlock::Portal(PortalAxis::X) => "PORTAL_X",
-                PortalBlock::Portal(PortalAxis::Z) => "PORTAL_Z",
+            let b = match cell.block().name() {
+                "obsidian" => "OBSIDIAN",
+                "air" => "AIR",
+                "nether_portal" => if cell.get("axis") == Some("x") { "PORTAL_X" } else { "PORTAL_Z" },
+                other => panic!("unexpected portal write {other}"),
             };
-            let line = format!("{flag}|{b}|{}|{}|{}\n", pos[0], pos[1], pos[2]);
+            let line = format!("{flags}|{b}|{}|{}|{}\n", pos[0], pos[1], pos[2]);
             for byte in line.as_bytes() {
                 self.hash ^= *byte as u64;
                 self.hash = self.hash.wrapping_mul(0x100000001b3);
             }
         }
+        fn dims(&self) -> DimensionHeightBounds { self.dims }
+        fn border(&self) -> WorldBorderBounds { self.border }
+        fn column_top(&self, x: i32, z: i32) -> i32 { self.ground(x, z) }
+        /// The rows' NETHER_PORTAL POI records are the world's portals, and this terrain holds
+        /// none. No row makes the filter refuse a record, so the record is the answer.
+        fn has_horizontal_axis(&self, _pos: BlockPos) -> bool { true }
     }
 
     let version = law::basis::cell::DATA_VERSION.to_string();

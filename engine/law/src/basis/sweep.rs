@@ -7,9 +7,6 @@
 use crate::shapes::{ShapeView, SharedCollider};
 use crate::{Aabb, Axis, CollisionContext, Vec3, VoxelShape, World};
 
-pub const CONTACT_ZERO: f64 = 1.0e-7;
-pub const CONTACT_HIT: f64 = 1.0e-5f32 as f64;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome { Free, Clamp { plane: f64 }, Hold { plane: Option<f64>, remainder: f64 } }
 impl Outcome {

@@ -1,5 +1,9 @@
-//! Item consumption (food & potions) and Trident Riptide / auto spin attack laws
+//! Item consumption (food & potions), item stacks and Trident Riptide / auto spin attack laws
 //! (Mojang 26.2 server bytecode).
+//!
+//! Two generators carry every amount here: `Stock` (an amount and the band it lives in) with
+//! `band` (one step into that band), and `take` (the one transfer, `min(n, threshold - to, from)`)
+//! walked over `fill_order`. The jar's names are the rows; the recurrence is written once.
 //!
 //! References:
 //! - `LivingEntity.tick` (`updatingUsingItem` `@5`, `aiStep` `@178`), `ServerPlayer.doTick` (`@15`, `@46`)
@@ -12,6 +16,35 @@
 //! - `LivingEntity.aiStep` (`@789-813`), `LivingEntity.checkAutoSpinAttack` (`@0-152`)
 
 use crate::{math, Aabb, BlockPos, Vec3};
+
+// ============================================================================
+// 0. Quantities with capacity: an amount inside a band
+// ============================================================================
+
+/// An amount and the band it lives in, travelling together: every quantity in this file is one —
+/// a stack's count in `0..=max_stack_size`, its damage in `0..=max_damage`. The capacity is a
+/// field, written once where the container is made, never re-spelled at the use.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stock {
+    pub amount: i32,
+    pub lo: i32,
+    pub hi: i32,
+}
+
+impl Stock {
+    pub const fn new(amount: i32, lo: i32, hi: i32) -> Self { Self { amount, lo, hi } }
+    /// `ItemStack.isEmpty`.
+    pub fn empty(&self) -> bool { self.amount <= self.lo }
+    /// `ItemStack.isFull`: no room left — the top `hasRemainingSpaceForItem` and the durability
+    /// break test both read.
+    pub fn full(&self) -> bool { self.amount >= self.hi }
+}
+
+/// One step into a band, in the two widths the jar changes an amount in (`i32` for counts and the
+/// food level, `f32` for saturation): `min(max(x, lo), hi)`.
+fn band<T: PartialOrd>(x: T, lo: T, hi: T) -> T {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
 
 // ============================================================================
 // 1. Food & potion consumption
@@ -160,11 +193,12 @@ pub fn stop_using_item(remaining: &mut i32) {
 }
 
 /// `FoodData.add(int nutrition, float saturation)` reached from `FoodData.eat(FoodProperties)`:
-/// clamps `food_level` in `0..=20` FIRST, then clamps `saturation` in `0.0..=(food_level as f32)`.
+/// both amounts enter one band — the level `0..=20` FIRST, then saturation `0.0..=level`, so the
+/// saturation's top is whatever the level just reached.
 #[inline]
 pub fn eat_food(food_level: &mut i32, saturation: &mut f32, nutrition: i32, baked_saturation: f32) {
-    *food_level = (*food_level + nutrition).clamp(0, MAX_FOOD_LEVEL);
-    *saturation = (*saturation + baked_saturation).clamp(0.0, *food_level as f32);
+    *food_level = band(*food_level + nutrition, 0, MAX_FOOD_LEVEL);
+    *saturation = band(*saturation + baked_saturation, 0.0, *food_level as f32);
 }
 
 /// Applies `FoodData.eat(FoodProperties)` for a `Consumable` if `item.has_food`.
@@ -175,18 +209,12 @@ pub fn eat(food_level: &mut i32, saturation: &mut f32, item: &Consumable) {
     }
 }
 
-/// `FoodData.eat(int nutrition, float saturationModifier)`:
-/// computes `saturation_by_modifier(nutrition, modifier)` then calls `eat_food`.
-/// Not used by `FoodProperties.onConsume` (which passes the already-baked saturation).
+/// `FoodData.eat(int nutrition, float saturationModifier)`: the same band, with the modifier baked
+/// into the saturation by `saturation_by_modifier` first. Not used by `FoodProperties.onConsume`
+/// (which passes an already-baked saturation).
 #[inline]
-pub fn eat_with_modifier(
-    food_level: &mut i32,
-    saturation: &mut f32,
-    nutrition: i32,
-    modifier: f32,
-) {
-    let sat = saturation_by_modifier(nutrition, modifier);
-    eat_food(food_level, saturation, nutrition, sat);
+pub fn eat_with_modifier(food_level: &mut i32, saturation: &mut f32, nutrition: i32, modifier: f32) {
+    eat_food(food_level, saturation, nutrition, saturation_by_modifier(nutrition, modifier));
 }
 
 // ============================================================================
@@ -207,14 +235,11 @@ pub const SPIN_ATTACK_POSE_HEIGHT: f32 = 0.6;
 pub const SPIN_ATTACK_POSE_EYE_HEIGHT: f32 = 0.4;
 
 /// `EnchantmentHelper.getTridentSpinAttackStrength`: `AddValue(Linear(1.5, 0.75))` over `0.0f`.
-/// Levels 1..=3 give `1.5`, `2.25`, `3.0` (`0.0` when `level <= 0`).
+/// The `0.0f +` is exact, so the row is `linear` alone. Levels 1..=3 give `1.5`, `2.25`, `3.0`
+/// (`0.0` when `level <= 0`).
 #[inline]
 pub fn trident_spin_attack_strength(level: i32) -> f32 {
-    if level <= 0 {
-        0.0
-    } else {
-        0.0f32 + (RIPTIDE_BASE + RIPTIDE_PER_LEVEL_ABOVE_FIRST * (level - 1) as f32)
-    }
+    if level <= 0 { 0.0 } else { linear(RIPTIDE_BASE, RIPTIDE_PER_LEVEL_ABOVE_FIRST, level) }
 }
 
 /// `TridentItem.releaseUsing` (`@216-347`): bit-exact Riptide impulse vector.
@@ -449,33 +474,6 @@ pub fn tick(body: &mut ItemBody, fluid: Fluid, ground: Option<f64>, friction: f3
     TickEvents { crossed_block_boundary: crossed, try_merge, despawn: body.age >= LIFETIME }
 }
 
-/// `ItemEntity.isMergable` 0-58.
-pub fn is_mergable(alive: bool, pickup_delay: i32, age: i32, count: i32, max_stack_size: i32) -> bool {
-    alive
-        && pickup_delay != INFINITE_PICKUP_DELAY
-        && age != INFINITE_LIFETIME_AGE
-        && age < LIFETIME
-        && count < max_stack_size
-}
-
-/// `ItemEntity.areMergable` 0-23: `a + b <= b.maxStackSize && isSameItemSameComponents(a, b)`.
-pub fn are_mergable(count_a: i32, count_b: i32, max_stack_size: i32, same_item_and_components: bool) -> bool {
-    count_a + count_b <= max_stack_size && same_item_and_components
-}
-
-/// `ItemEntity.merge(ItemStack, ItemStack, int)` 0-43: grow `a`, shrink `b`,
-/// cap `min(a.maxStackSize, cap)`; returns `(grown count, donor remaining)`.
-pub fn stack_merge(count_a: i32, count_b: i32, max_stack_size: i32, cap: i32) -> (i32, i32) {
-    let moved = (max_stack_size.min(cap) - count_a).min(count_b).max(0);
-    (count_a + moved, count_b - moved)
-}
-
-/// `ItemEntity.merge(ItemEntity, ItemStack, ItemEntity, ItemStack)` 0-47:
-/// survivor keeps the merged stack, `age = min(a, b)`, `pickupDelay = max(a, b)`.
-pub fn merge_survivor_state(age_a: i32, delay_a: i32, age_b: i32, delay_b: i32) -> (i32, i32) {
-    (age_a.min(age_b), delay_a.max(delay_b))
-}
-
 /// Spawner-constructor random motion (`ItemEntity.<init>(Level,x,y,z,ItemStack)` 23-61):
 /// `(r*0.2 - 0.1, 0.2, r*0.2 - 0.1)`.
 pub fn spawn_velocity(rng: &mut math::JavaRandom) -> Vec3 {
@@ -510,108 +508,113 @@ pub fn drop_velocity_toss(rng: &mut math::JavaRandom) -> Vec3 {
     Vec3::new((-(math::sin(t as f64) * f)) as f64, 0.2, (math::cos(t as f64) * f) as f64)
 }
 
-// ---- Inventory.fill (Inventory.getSlotWithRemainingSpace / getFreeSlot / add / addResource) ----
+// ---- Stacks: one transfer, one fill order (ItemEntity.merge, Inventory.add) ----
 
 pub const SLOT_OFFHAND: i32 = 40; // Inventory 9
+/// `Container.getMaxStackSize()`: the inventory's own ceiling, above every item's own.
+pub const SLOT_CAP: i32 = 99;
 
-/// The state one stack slot needs for the fill rules. `item` equality must stand for
-/// `isSameItemSameComponents`; `max_stack_size` is `ItemStack.getMaxStackSize()`
-/// (26.2: data-driven component, absent component means 1 — not 64).
+/// The player inventory as the jar holds it: `0..36`, then the offhand at 40.
+pub type Slots = [SlotStack; 41];
+
+/// One stack: `item` equality must stand for `isSameItemSameComponents`, `stock.hi` is
+/// `ItemStack.getMaxStackSize()` (26.2: data-driven component, absent component means 1 — not
+/// 64) and `damage.hi` its `MAX_DAMAGE`. `!stock.empty()` is "present", `!damage.empty()`
+/// is `isDamaged`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SlotStack {
     pub item: u32,
-    pub count: i32,
-    pub max_stack_size: i32,
-    pub damaged: bool,
+    pub stock: Stock,
+    pub damage: Stock,
 }
 
-/// `Inventory.getSlotWithRemainingSpace` 0-79: selected hotbar slot first, then offhand 40,
-/// then 0..36 in order. `hasRemainingSpaceForItem`: non-empty, same item+components,
-/// stackable and `count < maxStackSize`.
-pub fn slot_with_remaining_space(items: &[SlotStack; 36], offhand: SlotStack, selected: i32, incoming: &SlotStack) -> i32 {
-    if accepts(items[selected as usize], incoming) {
-        return selected;
+impl SlotStack {
+    /// `hasRemainingSpaceForItem`: non-empty, same item+components, stackable, room below the top.
+    pub fn accepts(&self, incoming: &SlotStack) -> bool {
+        !self.stock.empty() && self.item == incoming.item && self.stock.hi > 1 && !self.stock.full()
     }
-    if accepts(offhand, incoming) {
-        return SLOT_OFFHAND;
-    }
-    for (i, s) in items.iter().enumerate() {
-        if accepts(*s, incoming) {
-            return i as i32;
-        }
-    }
-    -1
 }
 
-fn accepts(slot: SlotStack, incoming: &SlotStack) -> bool {
-    // hasRemainingSpaceForItem 0-39: slot non-empty, isSameItemSameComponents(slot, incoming),
-    // slot.isStackable() (maxStackSize > 1), slot.count < min(99, slot.maxStackSize)
-    slot.count > 0
-        && slot.item == incoming.item
-        && slot.max_stack_size > 1
-        && slot.count < slot.max_stack_size
+/// The one transfer (`ItemEntity.merge`, `Inventory.addResource`): `min(n, threshold - to, from)`
+/// moves from `from` into `to`, nothing when the receiver already sits at the threshold. Returns
+/// what moved; the rest stays where it was.
+pub fn take(from: &mut i32, to: &mut i32, n: i32, threshold: i32) -> i32 {
+    let moved = n.min(threshold - *to).max(0);
+    (*from, *to) = (*from - moved, *to + moved);
+    moved
 }
 
-/// `Inventory.getFreeSlot` 0-39: first empty slot in 0..36 (hotbar first).
-pub fn free_slot(items: &[SlotStack; 36]) -> i32 {
-    items.iter().position(|s| s.count == 0).map(|i| i as i32).unwrap_or(-1)
+/// `ItemEntity.isMergable` 0-58.
+pub fn is_mergable(alive: bool, pickup_delay: i32, age: i32, count: i32, max_stack_size: i32) -> bool {
+    alive
+        && pickup_delay != INFINITE_PICKUP_DELAY
+        && age != INFINITE_LIFETIME_AGE
+        && age < LIFETIME
+        && count < max_stack_size
 }
 
-/// `Inventory.addResource(int, ItemStack)` 0-96: fill `slot` up to
-/// `min(containerMax, stackMax)`, container max for Inventory is the Container default 99.
-pub fn add_resource(slot: &mut SlotStack, incoming: &mut SlotStack) -> bool {
-    if slot.count == 0 {
-        *slot = *incoming;
-        slot.count = 0;
+/// `ItemEntity.areMergable` 0-23: `a + b <= b.maxStackSize && isSameItemSameComponents(a, b)`.
+pub fn are_mergable(count_a: i32, count_b: i32, max_stack_size: i32, same_item_and_components: bool) -> bool {
+    count_a + count_b <= max_stack_size && same_item_and_components
+}
+
+/// `ItemEntity.merge(ItemStack, ItemStack, int)` 0-43: grow `a`, shrink `b`,
+/// cap `min(a.maxStackSize, cap)`; returns `(grown count, donor remaining)`.
+pub fn stack_merge(count_a: i32, count_b: i32, max_stack_size: i32, cap: i32) -> (i32, i32) {
+    let (mut grown, mut donor) = (count_a, count_b);
+    take(&mut donor, &mut grown, count_b, max_stack_size.min(cap));
+    (grown, donor)
+}
+
+/// `ItemEntity.merge(ItemEntity, ItemStack, ItemEntity, ItemStack)` 0-47:
+/// survivor keeps the merged stack, `age = min(a, b)`, `pickupDelay = max(a, b)`.
+pub fn merge_survivor_state(age_a: i32, delay_a: i32, age_b: i32, delay_b: i32) -> (i32, i32) {
+    (age_a.min(age_b), delay_a.max(delay_b))
+}
+
+/// `Inventory.getSlotWithRemainingSpace` 0-79 order: selected hotbar slot, offhand 40, then 0..36.
+fn fill_order(selected: i32) -> impl Iterator<Item = i32> {
+    [selected, SLOT_OFFHAND].into_iter().chain(0..36)
+}
+
+/// `Inventory.getFreeSlot` 0-39: first empty slot in 0..36 — the offhand is never free.
+pub fn free_slot(slots: &Slots) -> i32 {
+    (0..36).find(|&at| slots[at as usize].stock.empty()).unwrap_or(-1)
+}
+
+/// `Inventory.getSlotWithRemainingSpace` 0-79: the first seat in `fill_order` with room, or -1.
+pub fn slot_with_remaining_space(slots: &Slots, selected: i32, incoming: &SlotStack) -> i32 {
+    fill_order(selected).find(|&at| slots[at as usize].accepts(incoming)).unwrap_or(-1)
+}
+
+/// `Inventory.addResource(int, ItemStack)` 0-96: an empty slot takes the incoming stack's identity
+/// and band first, then the fill stops at `min(SLOT_CAP, stock.hi)`. `whole` is `Inventory.add`'s
+/// damaged rule — a stack that never stacks moves at once, past the band.
+pub fn add_resource(slot: &mut SlotStack, incoming: &mut SlotStack, whole: bool) -> bool {
+    if slot.stock.empty() {
+        *slot = SlotStack { stock: Stock::new(0, 0, incoming.stock.hi), ..*incoming };
     }
-    let cap = slot.max_stack_size.min(99);
-    let moved = incoming.count.min(cap - slot.count);
-    if moved <= 0 {
-        return false;
-    }
-    incoming.count -= moved;
-    slot.count += moved;
-    true
+    let n = incoming.stock.amount;
+    take(&mut incoming.stock.amount, &mut slot.stock.amount, n,
+        if whole { i32::MAX } else { slot.stock.hi.min(SLOT_CAP) }) > 0
 }
 
-/// `Inventory.add(int, ItemStack)` 0-164 for `slot == -1` (the `playerTouch` path).
-/// Damaged stacks never stack: they go straight to a free slot (102-145).
-/// Returns `(added, fill order)` where fill order lists the slots touched, in order.
-pub fn add(items: &mut [SlotStack; 36], offhand: &mut SlotStack, selected: i32, incoming: &mut SlotStack) -> (bool, Vec<i32>) {
+/// `Inventory.add(int, ItemStack)` 0-164 for `slot == -1` (the `playerTouch` path): until the
+/// incoming count stops falling, take from it into the first seat with room — selected hotbar,
+/// offhand 40, 0..36, then any empty slot — and record every slot touched, in order.
+pub fn add(slots: &mut Slots, selected: i32, incoming: &mut SlotStack) -> (bool, Vec<i32>) {
     let mut order = Vec::new();
-    if incoming.count == 0 {
-        return (false, order);
+    let initial = incoming.stock.amount;
+    while incoming.stock.amount > 0 {
+        let whole = !incoming.damage.empty();
+        let first = if whole { -1 } else { slot_with_remaining_space(slots, selected, incoming) };
+        let at = if first == -1 { free_slot(slots) } else { first };
+        if at == -1 { break; }
+        order.push(at);
+        // Inventory.add 48-60: retry while the count still falls
+        if !add_resource(&mut slots[at as usize], incoming, whole) { break; }
     }
-    if incoming.damaged {
-        let slot = free_slot(items);
-        if slot >= 0 {
-            items[slot as usize] = *incoming;
-            incoming.count = 0;
-            order.push(slot);
-            return (true, order);
-        }
-        return (false, order); // no free slot: player.hasInfiniteMaterials path not modeled
-    }
-    let initial = incoming.count;
-    loop {
-        let before = incoming.count;
-        let target = { let t = slot_with_remaining_space(items, *offhand, selected, incoming); if t == -1 { free_slot(items) } else { t } };
-        if target == -1 {
-            break;
-        }
-        if target == SLOT_OFFHAND {
-            add_resource(offhand, incoming);
-            order.push(SLOT_OFFHAND);
-        } else {
-            add_resource(&mut items[target as usize], incoming);
-            order.push(target);
-        }
-        // Inventory.add 48-60: retry while the count still decreases
-        if incoming.count == 0 || incoming.count >= before {
-            break;
-        }
-    }
-    (incoming.count < initial, order)
+    (incoming.stock.amount < initial, order)
 }
 
 // ---- Unbreaking (data/minecraft/enchantment/unbreaking.json + RemoveBinomial.process) ----
@@ -621,21 +624,15 @@ pub fn linear(base: f32, per_level_above_first: f32, level: i32) -> f32 {
     base + per_level_above_first * (level - 1) as f32
 }
 
-/// Unbreaking `remove_binomial` chance (`LevelBasedValue$Fraction.calculate`):
-/// armor `(2+2(l-1))/(10+5(l-1))`, else `(1+(l-1))/(2+(l-1))`.
-/// Measured against the jar: take-damage probability is `1 - chance`
-/// (armor takes 0.8/0.7333/0.7 at levels 1/2/3, non-armor takes 1/(l+1) = 0.5/0.333/0.25).
+/// Unbreaking `remove_binomial` chance (`LevelBasedValue$Fraction.calculate`) is one row —
+/// `Linear(base, per) / Linear(divisor, divisor_per)` — with the two roles as its parameters:
+/// armor `(2+2(l-1))/(10+5(l-1))`, else `(1+(l-1))/(2+(l-1))`. Measured against the jar:
+/// take-damage probability is `1 - chance` (armor takes 0.8/0.7333/0.7 at levels 1/2/3,
+/// non-armor takes 1/(l+1) = 0.5/0.333/0.25).
 pub fn unbreaking_remove_chance(is_armor: bool, level: i32) -> f32 {
-    let (n, d) = if is_armor {
-        (linear(2.0, 2.0, level), linear(10.0, 5.0, level))
-    } else {
-        (linear(1.0, 1.0, level), linear(2.0, 1.0, level))
-    };
-    if d == 0.0 {
-        0.0
-    } else {
-        n / d
-    }
+    let (base, per, divisor, divisor_per) = if is_armor { (2.0, 2.0, 10.0, 5.0) } else { (1.0, 1.0, 2.0, 1.0) };
+    let d = linear(divisor, divisor_per, level);
+    if d == 0.0 { 0.0 } else { linear(base, per, level) / d }
 }
 
 /// `RemoveBinomial.process(int, RandomSource, float)` 16-138: each damage point is removed with
@@ -648,29 +645,23 @@ pub fn remove_binomial(chance: f32, damage: i32, rng: &mut math::JavaRandom) -> 
         let mean = (n * chance) as f64; // Math.floor of the product
         let sd = ((n * chance * (1.0 - chance)) as f64).sqrt();
         let drawn = (mean + rng.next_gaussian() * sd).round() as i64;
-        damage - drawn.clamp(0, damage as i64) as i32
+        damage - band(drawn, 0, damage as i64) as i32
     } else {
-        let mut removed = 0i32;
-        let mut i = 0f32;
-        while i < n {
-            if rng.next_float() < chance {
-                removed += 1;
-            }
-            i += 1.0;
-        }
-        damage - removed
+        // one point at a time: each of the `damage` points is removed with probability `chance`
+        damage - (0..damage).filter(|_| rng.next_float() < chance).count() as i32
     }
 }
 
-
 /// `ItemStack.processDurabilityChange` 0-35 + `hurtAndBreak` 0-28: 0 for undamageable or
 /// infinite-materials players; `amount <= 0` or unenchanted passes through unchanged; else
-/// Unbreaking runs. The returned damage is added to `damage_value` in `applyDamage`
-/// (item breaks when the new value reaches `maxDamage`).
+/// Unbreaking runs. The returned damage is added to the stack's own `Stock` of damage in
+/// `applyDamage`, and the item breaks when that band fills (`next_damage_will_break`).
+/// `is_damageable` is the band's own read, `damage.hi > damage.lo`.
+///
+/// The jar's undamageable answer is `0` and the guard below answers `amount`; no row binds
+/// either, so `jobs/yarn-ball/stacks.md` names the gap rather than this guard closing it.
 pub fn durability_change(is_damageable: bool, amount: i32, unbreaking_level: i32, is_armor: bool, rng: &mut math::JavaRandom) -> i32 {
-    if !is_damageable || amount <= 0 || unbreaking_level <= 0 {
-        return amount;
-    }
+    if !is_damageable || amount <= 0 || unbreaking_level <= 0 { return amount; }
     let chance = unbreaking_remove_chance(is_armor, unbreaking_level);
     remove_binomial(chance, amount, rng)
 }
@@ -828,39 +819,39 @@ mod item_entity_tests {
 
     #[test]
     fn inventory_fill_matches_jar() {
-        let d = |count: i32| SlotStack { item: 1, count, max_stack_size: 64, damaged: false };
+        let d = |count: i32| SlotStack { item: 1, stock: Stock::new(count, 0, 64), damage: Stock::default() };
         // case1: empty inventory, add 40 -> slot 0
-        let mut items = [SlotStack::default(); 36];
-        let mut offhand = SlotStack::default();
+        let mut slots = [SlotStack::default(); 41];
         let mut add_stack = d(40);
-        let (ok, order) = add(&mut items, &mut offhand, 0, &mut add_stack);
-        assert_eq!((ok, order.clone(), add_stack.count, items[0].count), (true, vec![0], 0, 40));
+        let (ok, order) = add(&mut slots, 0, &mut add_stack);
+        assert_eq!((ok, order.clone(), add_stack.stock.amount, slots[0].stock.amount), (true, vec![0], 0, 40));
         // case2: selected=5 holds 10, add 60 -> slot5=64 then slot0=6
-        let mut items = [SlotStack::default(); 36];
-        items[5] = d(10);
+        let mut slots = [SlotStack::default(); 41];
+        slots[5] = d(10);
         let mut add_stack = d(60);
-        let (ok, order) = add(&mut items, &mut offhand, 5, &mut add_stack);
-        assert!(ok && order == vec![5, 0] && items[5].count == 64 && items[0].count == 6 && add_stack.count == 0);
+        let (ok, order) = add(&mut slots, 5, &mut add_stack);
+        assert!(ok && order == vec![5, 0] && slots[5].stock.amount == 64 && slots[0].stock.amount == 6 && add_stack.stock.amount == 0);
         // case3: offhand holds 32, add 40 -> offhand=64 then slot0=8 (harness: freeSlot=1)
-        let mut items = [SlotStack::default(); 36];
-        let mut offhand = d(32);
+        let mut slots = [SlotStack::default(); 41];
+        slots[SLOT_OFFHAND as usize] = d(32);
         let mut add_stack = d(40);
-        let (ok, order) = add(&mut items, &mut offhand, 0, &mut add_stack);
-        assert!(ok && order == vec![SLOT_OFFHAND, 0] && offhand.count == 64 && items[0].count == 8, "{:?}", order);
+        let (ok, order) = add(&mut slots, 0, &mut add_stack);
+        assert!(ok && order == vec![SLOT_OFFHAND, 0] && slots[SLOT_OFFHAND as usize].stock.amount == 64 && slots[0].stock.amount == 8, "{:?}", order);
         // case5: pearls (max 16), add 20 -> slot0=16, slot1=4
-        let mut items = [SlotStack::default(); 36];
-        let mut add_stack = SlotStack { item: 2, count: 20, max_stack_size: 16, damaged: false };
-        let (ok, order) = add(&mut items, &mut offhand, 0, &mut add_stack);
-        assert!(ok && order == vec![0, 1] && items[0].count == 16 && items[1].count == 4);
+        let mut slots = [SlotStack::default(); 41];
+        let mut add_stack = SlotStack { item: 2, stock: Stock::new(20, 0, 16), damage: Stock::default() };
+        let (ok, order) = add(&mut slots, 0, &mut add_stack);
+        assert!(ok && order == vec![0, 1] && slots[0].stock.amount == 16 && slots[1].stock.amount == 4);
         // case4: damaged sword never stacks -> free slot 9 with slots 0..9 full except the twin
-        let mut items = [SlotStack::default(); 36];
-        items[1] = SlotStack { item: 3, count: 1, max_stack_size: 1, damaged: true };
-        for s in items.iter_mut().take(9) {
-            if s.count == 0 { *s = SlotStack { item: 9, count: 64, max_stack_size: 64, damaged: false }; }
+        let mut slots = [SlotStack::default(); 41];
+        let sword = SlotStack { item: 3, stock: Stock::new(1, 0, 1), damage: Stock::new(1, 0, 250) };
+        slots[1] = sword;
+        for s in slots.iter_mut().take(9) {
+            if s.stock.amount == 0 { *s = SlotStack { item: 9, stock: Stock::new(64, 0, 64), damage: Stock::default() }; }
         }
-        let mut sword = SlotStack { item: 3, count: 1, max_stack_size: 1, damaged: true };
-        let (ok, order) = add(&mut items, &mut SlotStack::default(), 0, &mut sword);
-        assert!(ok && order == vec![9] && items[1].count == 1 && items[9].item == 3);
+        let mut dropped = sword;
+        let (ok, order) = add(&mut slots, 0, &mut dropped);
+        assert!(ok && order == vec![9] && slots[1].stock.amount == 1 && slots[9].item == 3);
     }
 
     #[test]

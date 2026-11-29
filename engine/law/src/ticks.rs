@@ -88,7 +88,7 @@ impl SubTickCounter {
 }
 
 /// `ScheduledTick<T>`: immutable value entry stored in `LevelChunkTicks`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct ScheduledTick<T: Copy> {
     pub kind: T,
     pub pos: BlockPos,
@@ -97,16 +97,39 @@ pub struct ScheduledTick<T: Copy> {
     pub sub_tick_order: i64,
 }
 
-impl<T: Copy> ScheduledTick<T> {
-    /// `ScheduledTick.DRAIN_ORDER`: `(triggerTick, priority, subTickOrder)` ascending.
-    #[inline]
-    pub fn cmp_drain_order(&self, other: &Self) -> Ordering {
-        self.trigger_tick
-            .cmp(&other.trigger_tick)
-            .then_with(|| self.priority.cmp(&other.priority))
-            .then_with(|| self.sub_tick_order.cmp(&other.sub_tick_order))
-    }
+/// The drain key: `DRAIN_ORDER`'s fields, in that order, as one comparable value.
+pub type SchedKey = [i64; 3];
 
+impl<T: Copy> ScheduledTick<T> {
+    /// `ScheduledTick.DRAIN_ORDER` as one key: `(triggerTick, priority, subTickOrder)` ascending.
+    /// An array compares lexicographically, so the field order *is* the data — a fourth key field
+    /// or a new order is an edit to this array, not to a comparison chain.
+    #[inline]
+    pub fn key(&self) -> SchedKey {
+        [self.trigger_tick, self.priority as i64, self.sub_tick_order]
+    }
+}
+
+// `DRAIN_ORDER` is the key, so equality and ordering are the key's: two queued ticks with the
+// same key are one value (a `subTickOrder` is unique per schedule, so that never happens).
+impl<T: Copy> PartialEq for ScheduledTick<T> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+impl<T: Copy> Eq for ScheduledTick<T> {}
+impl<T: Copy> PartialOrd for ScheduledTick<T> {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.key().cmp(&other.key()))
+    }
+}
+impl<T: Copy> Ord for ScheduledTick<T> {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key().cmp(&other.key())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -119,34 +142,11 @@ impl ChunkPos {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct DrainEntry<T: Copy>(ScheduledTick<T>);
-
-impl<T: Copy> PartialEq for DrainEntry<T> {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.0.cmp_drain_order(&other.0) == Ordering::Equal
-    }
-}
-impl<T: Copy> Eq for DrainEntry<T> {}
-impl<T: Copy> PartialOrd for DrainEntry<T> {
-    #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl<T: Copy> Ord for DrainEntry<T> {
-    #[inline]
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.cmp_drain_order(&other.0)
-    }
-}
-
 /// Mojang `LevelChunkTicks<T>`: min-heap ordered by `DRAIN_ORDER` plus a
 /// first-wins `(kind, pos)` dedup set (`ticksPerPosition`).
 #[derive(Clone, Debug)]
 pub struct LevelChunkTicks<T: Copy + Eq + Hash> {
-    queue: BinaryHeap<Reverse<DrainEntry<T>>>,
+    queue: BinaryHeap<Reverse<ScheduledTick<T>>>,
     ticks_per_pos: HashSet<(T, BlockPos), FastBuildHasher>,
 }
 
@@ -180,7 +180,7 @@ impl<T: Copy + Eq + Hash> LevelChunkTicks<T> {
     #[inline]
     pub fn schedule(&mut self, tick: ScheduledTick<T>) -> bool {
         if self.ticks_per_pos.insert((tick.kind, tick.pos)) {
-            self.queue.push(Reverse(DrainEntry(tick)));
+            self.queue.push(Reverse(tick));
             true
         } else {
             false
@@ -189,12 +189,12 @@ impl<T: Copy + Eq + Hash> LevelChunkTicks<T> {
 
     #[inline]
     pub fn peek(&self) -> Option<&ScheduledTick<T>> {
-        self.queue.peek().map(|r| &r.0 .0)
+        self.queue.peek().map(|r| &r.0)
     }
 
     #[inline]
     pub fn poll(&mut self) -> Option<ScheduledTick<T>> {
-        let tick = self.queue.pop()?.0 .0;
+        let tick = self.queue.pop()?.0;
         self.ticks_per_pos.remove(&(tick.kind, tick.pos));
         Some(tick)
     }
@@ -203,11 +203,11 @@ impl<T: Copy + Eq + Hash> LevelChunkTicks<T> {
     pub fn remove_if(&mut self, mut pred: impl FnMut(&ScheduledTick<T>) -> bool) {
         let mut kept = Vec::with_capacity(self.queue.len());
         for entry in self.queue.drain() {
-            let tick = entry.0 .0;
+            let tick = entry.0;
             if pred(&tick) {
                 self.ticks_per_pos.remove(&(tick.kind, tick.pos));
             } else {
-                kept.push(Reverse(DrainEntry(tick)));
+                kept.push(Reverse(tick));
             }
         }
         self.queue = BinaryHeap::from(kept);
@@ -219,8 +219,9 @@ impl<T: Copy + Eq + Hash> LevelChunkTicks<T> {
 pub struct LevelTicks<T: Copy + Eq + Hash> {
     chunks: HashMap<ChunkPos, LevelChunkTicks<T>, FastBuildHasher>,
     wakes: BTreeSet<(i64, ChunkPos)>,
-    ready: BinaryHeap<Reverse<(TickPriority, i64, ChunkPos)>>,
+    ready: BinaryHeap<Reverse<(SchedKey, ChunkPos)>>,
     drain_scratch: Vec<ScheduledTick<T>>,
+    seed_scratch: Vec<(i64, ChunkPos)>,
 }
 
 impl<T: Copy + Eq + Hash> Default for LevelTicks<T> {
@@ -234,6 +235,7 @@ impl<T: Copy + Eq + Hash> LevelTicks<T> {
             wakes: BTreeSet::new(),
             ready: BinaryHeap::new(),
             drain_scratch: Vec::new(),
+            seed_scratch: Vec::new(),
         }
     }
 
@@ -261,6 +263,12 @@ impl<T: Copy + Eq + Hash> LevelTicks<T> {
         true
     }
 
+    /// The merge: seed the heap with every chunk whose head is due, then repeatedly take the
+    /// smallest `DRAIN_ORDER` key and poll that chunk, re-arming it with its next head. A chunk
+    /// re-enters the heap after each of its ticks, so this *is* the global
+    /// `(triggerTick, priority, subTickOrder)` merge; the per-chunk heaps only keep each chunk's
+    /// due ticks in time order. Ticks past `cap` and ticks in chunks `tick_check` refuses stay
+    /// queued, unchanged, for the next tick.
     pub fn collect_due(
         &mut self,
         game_time: i64,
@@ -270,38 +278,39 @@ impl<T: Copy + Eq + Hash> LevelTicks<T> {
     ) {
         out.clear();
         let last_due = (game_time, ChunkPos(i32::MAX, i32::MAX));
-        for &(_, chunk) in self.wakes.range(..=last_due) {
+        let mut seeds = std::mem::take(&mut self.seed_scratch);
+        seeds.clear();
+        for &(due, chunk) in self.wakes.range(..=last_due) {
             if tick_check(chunk) {
-                let head = self.chunks[&chunk].peek().unwrap();
-                self.ready.push(Reverse((head.priority, head.sub_tick_order, chunk)));
+                seeds.push((due, chunk));
+                self.ready.push(Reverse((self.chunks[&chunk].peek().unwrap().key(), chunk)));
             }
         }
         while out.len() < cap {
-            let Some(Reverse((_, _, chunk))) = self.ready.pop() else { break };
+            let Some(Reverse((_, chunk))) = self.ready.pop() else { break };
             let ticks = self.chunks.get_mut(&chunk).unwrap();
-            let before = ticks.peek().unwrap().trigger_tick;
-            let competing = self.ready.peek().map(|&Reverse((priority, order, _))| (priority, order));
-            while out.len() < cap {
-                let Some(head) = ticks.peek() else { break };
-                if head.trigger_tick > game_time {
-                    break;
-                }
-                let order = (head.priority, head.sub_tick_order);
-                if competing.is_some_and(|next| order > next) {
-                    self.ready.push(Reverse((order.0, order.1, chunk)));
-                    break;
-                }
-                out.push(ticks.poll().unwrap());
+            let Some(head) = ticks.peek() else { continue };
+            if head.trigger_tick > game_time {
+                continue;
             }
-            let after = ticks.peek().map(|head| head.trigger_tick);
-            if after != Some(before) {
-                self.wakes.remove(&(before, chunk));
-                if let Some(time) = after {
-                    self.wakes.insert((time, chunk));
+            out.push(ticks.poll().unwrap());
+            if let Some(head) = ticks.peek() {
+                self.ready.push(Reverse((head.key(), chunk)));
+            }
+        }
+        // A seeded chunk's head moved (or it emptied): re-arm it at its new due tick. A chunk the
+        // cap never reached kept the head it was seeded with, and a refused chunk was never seeded.
+        for (due, chunk) in seeds.drain(..) {
+            let now = self.chunks[&chunk].peek().map(|head| head.trigger_tick);
+            if now != Some(due) {
+                self.wakes.remove(&(due, chunk));
+                if let Some(due) = now {
+                    self.wakes.insert((due, chunk));
                 }
             }
         }
         self.ready.clear();
+        self.seed_scratch = seeds;
     }
 
     pub fn tick(

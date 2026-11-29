@@ -43,12 +43,8 @@ pub struct BowRelease {
 /// No lower clamp is applied here.
 #[inline]
 pub fn bow_power_for_time(draw_ticks: i32) -> f32 {
-    let mut f = draw_ticks as f32 / 20.0f32;
-    f = (f * f + f * 2.0f32) / 3.0f32;
-    if f > 1.0f32 {
-        f = 1.0f32;
-    }
-    f
+    let f = draw_ticks as f32 / 20.0f32;
+    ((f * f + f * 2.0f32) / 3.0f32).min(1.0f32)
 }
 
 /// `BowItem.releaseUsing @54-65`: releases iff `(double)power >= 0.1d`.
@@ -281,9 +277,9 @@ pub fn arrow_free_tick(
         return arrow.life < ARROW_DESPAWN_TICKS;
     }
     arrow.in_ground_time = 0;
-    use crate::basis::body::{Medium, ARROW};
+    use crate::basis::body::{Medium, Order, ARROW};
     let medium = Medium::Crossing { water_before: in_water_before, water_after: in_water_after };
-    arrow.pos = ARROW.advance(&mut arrow.vel, medium, |delta| arrow.pos.plus(delta));
+    arrow.pos = ARROW.advance(Order::GravityMoveDrag, &mut arrow.vel, medium, 1.0, |delta| arrow.pos.plus(delta));
     true
 }
 

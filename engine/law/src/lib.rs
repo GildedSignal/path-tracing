@@ -34,7 +34,6 @@ pub use core::{
     tick_server_resources
 };
 pub use shapes::{
-    face_comparisons,
     Aabb,
     Axis,
     Vec3,

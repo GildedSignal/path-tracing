@@ -6,6 +6,7 @@
 //! - `lab/results/local-20261118-2344-1-0-port-falling-block-flight-and-anvil/dossier.md`
 //! - `lab/results/local-20261114-1226-1-0-port-falling-block-landing-place/dossier.md`
 
+use crate::basis::body::{Order, ITEM};
 use crate::neighbor::update_flags;
 use crate::{math, Vec3};
 
@@ -20,7 +21,7 @@ pub fn spawn(x: i32, y: i32, z: i32) -> (f64, f64, f64) {
 #[inline]
 pub fn flight_tick(y: f64, vy: f64) -> (f64, f64) {
     let (mut p, mut v) = (Vec3::new(0.0, y, 0.0), Vec3::new(0.0, vy, 0.0));
-    crate::basis::body::FALLING_BLOCK.tick(&mut p, &mut v, false);
+    ITEM.tick(Order::GravityMoveDrag, &mut p, &mut v, false);
     (p.y, v.y)
 }
 

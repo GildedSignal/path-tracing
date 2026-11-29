@@ -233,8 +233,8 @@ pub fn pearl_tick(
 ) -> Option<PearlLanding> {
     pearl.old_pos = pearl.pos;
     pearl.tick_count += 1;
-    use crate::basis::body::{Medium, THROWABLE};
-    let (hit, endpoint) = THROWABLE.advance(&mut pearl.vel, Medium::Steady(pearl.in_water), |delta| {
+    use crate::basis::body::{Medium, Order, THROWABLE};
+    let (hit, endpoint) = THROWABLE.advance(Order::GravityDragMove, &mut pearl.vel, Medium::Steady(pearl.in_water), 1.0, |delta| {
         trace_motion(world, pearl.pos, delta, pearl.tick_count, entities)
     });
     pearl.pos = endpoint;

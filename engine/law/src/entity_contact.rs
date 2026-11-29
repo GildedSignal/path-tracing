@@ -262,13 +262,19 @@ pub const fn can_be_collided_with(entity: &ContactEntity) -> bool {
     }
 }
 
-/// Convenience summary for `ContactKind` solidity (alive, grown).
+/// `LivingEntity.pushEntities @141-156`, the one cramming gate: fires only when the rule is on,
+/// the neighbour list reaches the cap, the 1-in-4 roll comes up zero, and enough neighbours are
+/// standing. The roll and the count are read only once the earlier gates pass, so both arrive as
+/// thunks — a roll drawn early moves every later draw.
 #[inline]
-pub const fn is_solid_collider(kind: ContactKind) -> bool {
-    matches!(
-        kind,
-        ContactKind::Boat | ContactKind::Shulker | ContactKind::HappyGhast { baby: false }
-    )
+fn crammed(
+    max: i32,
+    len: usize,
+    roll: impl FnOnce() -> i32,
+    standing: impl FnOnce() -> usize,
+) -> Option<f32> {
+    (max > 0 && len as i32 >= max && roll() == 0 && standing() as i32 >= max)
+        .then_some(CRAMMING_DAMAGE)
 }
 
 /// `LivingEntity.pushEntities @0-191` (`aiStep @817`, after `travel @617`).
@@ -283,26 +289,9 @@ pub fn push_entities(
     max_entity_cramming: i32,
     random_next_int_4: i32,
 ) -> Option<f32> {
-    if neighbors.is_empty() {
-        return None;
-    }
-    let cramming = if max_entity_cramming > 0
-        && neighbors.len() as i32 >= max_entity_cramming
-        && random_next_int_4 == 0
-    {
-        let standing = neighbors
-            .iter()
-            .filter(|(e, _)| !e.is_passenger)
-            .count() as i32;
-        if standing >= max_entity_cramming {
-            Some(CRAMMING_DAMAGE)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
+    let cramming = crammed(max_entity_cramming, neighbors.len(), || random_next_int_4, || {
+        neighbors.iter().filter(|(e, _)| !e.is_passenger).count()
+    });
     for (other, same_vehicle) in neighbors.iter_mut() {
         do_push(other, this, *same_vehicle);
     }
@@ -582,102 +571,60 @@ impl SpatialCrowdIndex {
         let max_sz = section_coord(q.max.z + 2.0);
 
         self.hit_scratch.clear();
+        // One candidate scan, three routes into it: the mover's own dense cell buckets, a
+        // per-cell probe when the mover spans more than one 2x2 cell (its bucket list is then
+        // empty, so only the probe reaches its neighbours), and the oversized entities held
+        // outside the CSR grid. `(sx, zy, j)` is a total order, so the sort below is exact.
+        let scan = |hit: &mut Vec<(i32, u64, usize)>, ids: &[usize]| {
+            for &j in ids {
+                if j == mover_idx {
+                    continue;
+                }
+                let (sx, sy, sz, zy) = self.entity_sections[j];
+                if sx < min_sx
+                    || sx > max_sx
+                    || sy < min_sy
+                    || sy > max_sy
+                    || sz < min_sz
+                    || sz > max_sz
+                {
+                    continue;
+                }
+                let cand = &entities[j];
+                if q.intersects(cand.aabb) && pushable_by(mover, cand) {
+                    hit.push((sx, zy, j));
+                }
+            }
+        };
+        let span = |bucket: usize| self.offsets[bucket] as usize..self.offsets[bucket + 1] as usize;
         let blen = self.entity_bucket_lens[mover_idx] as usize;
         if blen > 0 {
             for k in 0..blen {
                 let bucket = self.entity_buckets[mover_idx][k] as usize;
-                let start = self.offsets[bucket] as usize;
-                let end = self.offsets[bucket + 1] as usize;
-                for &j in &self.entries[start..end] {
-                    if j == mover_idx {
-                        continue;
-                    }
-                    let (sx, sy, sz, zy) = self.entity_sections[j];
-                    if sx < min_sx
-                        || sx > max_sx
-                        || sy < min_sy
-                        || sy > max_sy
-                        || sz < min_sz
-                        || sz > max_sz
-                    {
-                        continue;
-                    }
-                    let cand = &entities[j];
-                    if q.intersects(cand.aabb) && pushable_by(mover, cand) {
-                        self.hit_scratch.push((sx, zy, j));
-                    }
-                }
+                scan(&mut self.hit_scratch, &self.entries[span(bucket)]);
             }
         } else {
             // Mover exceeded 2x2 cell span: probe cells across mover's XZ span.
-            let min_cx = math::floor(q.min.x) >> 1;
-            let max_cx = math::floor(q.max.x) >> 1;
-            let min_cz = math::floor(q.min.z) >> 1;
-            let max_cz = math::floor(q.max.z) >> 1;
+            let (min_cx, max_cx) = (math::floor(q.min.x) >> 1, math::floor(q.max.x) >> 1);
+            let (min_cz, max_cz) = (math::floor(q.min.z) >> 1, math::floor(q.max.z) >> 1);
             for cx in min_cx..=max_cx {
                 for cz in min_cz..=max_cz {
                     if let Some(bucket) = self.lookup_bucket(cx, cz) {
-                        let start = self.offsets[bucket] as usize;
-                        let end = self.offsets[bucket + 1] as usize;
-                        for &j in &self.entries[start..end] {
-                            if j == mover_idx {
-                                continue;
-                            }
-                            let (sx, sy, sz, zy) = self.entity_sections[j];
-                            if sx < min_sx
-                                || sx > max_sx
-                                || sy < min_sy
-                                || sy > max_sy
-                                || sz < min_sz
-                                || sz > max_sz
-                            {
-                                continue;
-                            }
-                            let cand = &entities[j];
-                            if q.intersects(cand.aabb) && pushable_by(mover, cand) {
-                                self.hit_scratch.push((sx, zy, j));
-                            }
-                        }
+                        scan(&mut self.hit_scratch, &self.entries[span(bucket)]);
                     }
                 }
             }
         }
+        // Oversized entities are in no bucket, so they are candidates for every mover.
+        scan(&mut self.hit_scratch, &self.large_entities);
 
-        // Also test any oversized entities not in CSR buckets.
-        for &j in &self.large_entities {
-            if j == mover_idx {
-                continue;
+        self.hit_scratch.sort_unstable();
+        let mut prev = usize::MAX;
+        for &(.., j) in &self.hit_scratch {
+            if j != prev {
+                out.push(j);
+                prev = j;
             }
-            let (sx, sy, sz, zy) = self.entity_sections[j];
-            if sx < min_sx
-                || sx > max_sx
-                || sy < min_sy
-                || sy > max_sy
-                || sz < min_sz
-                || sz > max_sz
-            {
-                continue;
-            }
-            let cand = &entities[j];
-            if q.intersects(cand.aabb) && pushable_by(mover, cand) {
-                self.hit_scratch.push((sx, zy, j));
-            }
-        }
-
-        if self.hit_scratch.is_empty() {
-            return;
-        }
-        if self.hit_scratch.len() > 1 {
-            self.hit_scratch.sort_unstable();
-            let mut prev = usize::MAX;
-            for &(.., j) in &self.hit_scratch {
-                if j != prev {
-                    out.push(j);
-                    prev = j;
-                }
-            }
-        } else {
-            out.push(self.hit_scratch[0].2);
         }
     }
 
@@ -711,17 +658,13 @@ impl SpatialCrowdIndex {
                 continue;
             }
 
-            if max_entity_cramming > 0
-                && neighbors.len() as i32 >= max_entity_cramming
-                && random_next_int_4(i) == 0
-            {
-                let standing = neighbors
-                    .iter()
-                    .filter(|&&j| !entities[j].is_passenger)
-                    .count() as i32;
-                if standing >= max_entity_cramming {
-                    on_cram(i, CRAMMING_DAMAGE);
-                }
+            if let Some(damage) = crammed(
+                max_entity_cramming,
+                neighbors.len(),
+                || random_next_int_4(i),
+                || neighbors.iter().filter(|&&j| !entities[j].is_passenger).count(),
+            ) {
+                on_cram(i, damage);
             }
 
             for &j in &neighbors {
@@ -844,12 +787,22 @@ mod crowd_witness {
 
     #[test]
     fn solid_colliders_and_teams_match_26_2() {
-        assert!(is_solid_collider(ContactKind::Boat));
-        assert!(is_solid_collider(ContactKind::Shulker));
-        assert!(is_solid_collider(ContactKind::HappyGhast { baby: false }));
-        assert!(!is_solid_collider(ContactKind::HappyGhast { baby: true }));
-        assert!(!is_solid_collider(ContactKind::Minecart));
-        assert!(!is_solid_collider(ContactKind::Living));
+        let at = Vec3::new(0.0, 64.0, 0.0);
+        let solid = |kind: ContactKind, alive: bool| {
+            let e = ContactEntity {
+                kind,
+                alive,
+                ..ContactEntity::player(at, Vec3::default())
+            };
+            can_be_collided_with(&e)
+        };
+        assert!(solid(ContactKind::Boat, true));
+        assert!(solid(ContactKind::Shulker, true));
+        assert!(!solid(ContactKind::Shulker, false));
+        assert!(solid(ContactKind::HappyGhast { baby: false }, true));
+        assert!(!solid(ContactKind::HappyGhast { baby: true }, true));
+        assert!(!solid(ContactKind::Minecart, true));
+        assert!(!solid(ContactKind::Living, true));
 
         let mut s = ContactEntity::shulker(Vec3::new(0.0, 64.0, 0.0));
         let mut p = player(64.0, 1.0);
@@ -912,7 +865,37 @@ mod crowd_witness {
             base.push(e);
         }
 
-        // Literal Mojang reference O(N^2) section scan
+        let crams = against_mojang(base);
+        assert!(!crams.is_empty(), "test should exercise cramming");
+    }
+
+    /// A mover wider than one 2x2 cell has no bucket of its own (`blen == 0`), so only the
+    /// `lookup_bucket` probe reaches its neighbours; an oversized entity is in no bucket at all,
+    /// so only `large_entities` reaches it. Dropping either route returns a silently short list.
+    #[test]
+    fn wide_mover_and_oversized_candidate_take_their_routes() {
+        let mut base = Vec::new();
+        for (i, (x, z)) in [(0.0, 0.0), (-6.5, 2.25), (7.75, -7.5)].into_iter().enumerate() {
+            let half = 3.0 + i as f64;
+            base.push(ContactEntity {
+                aabb: Aabb::new(x - half, 0.0, z - 3.0, x + half, 2.0, z + 3.0),
+                ..ContactEntity::player(Vec3::new(x, 0.0, z), Vec3::default())
+            });
+            for d in [-2.5, 0.0, 2.5] {
+                base.push(ContactEntity::player(Vec3::new(x + d, 0.0, z + d * 0.5), Vec3::default()));
+            }
+        }
+        // One candidate every mover is inside: no bucket holds it.
+        base.push(ContactEntity {
+            aabb: Aabb::new(-20.0, 0.0, -20.0, 20.0, 4.0, 20.0),
+            ..ContactEntity::player(Vec3::new(0.0, 0.0, 0.0), Vec3::default())
+        });
+        against_mojang(base);
+    }
+
+    /// The literal Mojang reference O(N^2) section scan, route-agnostic: it judges the mover's
+    /// own buckets, the cell probe and the oversized list alike. Returns the cram events.
+    fn against_mojang(base: Vec<ContactEntity>) -> Vec<(usize, f32)> {
         let mut expected = base.clone();
         let mut expected_crams = Vec::new();
         for i in 0..expected.len() {
@@ -977,11 +960,11 @@ mod crowd_witness {
         );
 
         assert_eq!(actual_crams, expected_crams);
-        assert!(!actual_crams.is_empty(), "test should exercise cramming");
         for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
             assert_eq!(a.velocity.x.to_bits(), e.velocity.x.to_bits(), "vx mismatch at {i}");
             assert_eq!(a.velocity.y.to_bits(), e.velocity.y.to_bits(), "vy mismatch at {i}");
             assert_eq!(a.velocity.z.to_bits(), e.velocity.z.to_bits(), "vz mismatch at {i}");
         }
+        actual_crams
     }
 }

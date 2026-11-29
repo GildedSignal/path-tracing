@@ -357,18 +357,15 @@ fn travel_air<'w>(
         if v.y < 0.0 && !world.hook_block(block_pos(s.position)).scaffolding && s.shift_key_down { s.velocity.y = 0.0; }
     }
     let result = move_body(s, world, s.velocity)?;
-    let mut v = s.velocity;
-    let pre_bump_vy = v.y;
-    if (s.horizontal_collision || s.input.jump) && (climbable_cached(s, world, climb_cache) || s.was_in_powder_snow && s.profile.leather_boots) { v.y = 0.2; }
-    // The unloaded-chunk fallback of travelInAir is client-only: the server goes to gravity.
-    let vy = match s.profile.levitation {
-        Some(amp) => v.y + (0.05 * ((amp as i32 + 1) as f64) - v.y) * 0.2,
-        None => v.y - gravity(s, pre_bump_vy),
-    };
     let m = s.profile.air_drag_modifier;
     let row = AffineBody { air_drag: math::modified_friction(LIVING.air_drag, m), drag_y: math::modified_friction(LIVING.drag_y, m), ..LIVING };
     world.observe_air_travel(movement.z * acceleration as f64, f * row.air_drag);
-    s.velocity = row.friction_drag(v, vy, f);
+    s.velocity = row.after_move(s.velocity, f, |v| {
+        let pre_bump_vy = v.y;
+        if (s.horizontal_collision || s.input.jump) && (climbable_cached(s, world, climb_cache) || s.was_in_powder_snow && s.profile.leather_boots) { v.y = 0.2; }
+        // The unloaded-chunk fallback of travelInAir is client-only: the server goes to gravity.
+        v.y = match s.profile.levitation { Some(amp) => v.y + (0.05 * ((amp as i32 + 1) as f64) - v.y) * 0.2, None => v.y - gravity(s, pre_bump_vy) };
+    });
     Ok(result)
 }
 
@@ -504,7 +501,7 @@ fn move_body<'w>(s: &mut PlayerState, world: &'w impl World, mut wanted: Vec3) -
         let bounce = if shift { 0.0 } else { s.profile.bounciness };
         let vertical = if !m.below() { bounce } else if -s.velocity.y < s.profile.gravity || shift || block.suppresses_bounce { 0.0 } else { bounce.max(block.bounce as f64) };
         let mut v = s.velocity;
-        m.restitute(&mut v, bounce, vertical, || (s.profile.gravity, math::modified_friction(0.98, s.profile.air_drag_modifier)));
+        m.restitute(&mut v, bounce, vertical, || (s.profile.gravity, math::modified_friction(LIVING.drag_y, s.profile.air_drag_modifier)));
         s.velocity = v;
     }
     let factor = speed_factor(s, world);

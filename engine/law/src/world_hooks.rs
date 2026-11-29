@@ -11,7 +11,7 @@
 //!
 //! Block identity is strictly data-driven (`BlockId` and properties, never block-name strings).
 
-use crate::interact::{AttachFace, BlockHitResult, BlockId, ClipFluidMode, Direction};
+use crate::interact::{AttachFace, BlockHitResult, BlockId, ClipFluidMode, Direction, Power, direct};
 use crate::basis::cell::{CellState, StateId, WaterContainer, WorldMut, DIRECTION};
 use crate::neighbor::update_flags;
 use crate::{Aabb, BlockPos, Vec3};
@@ -441,17 +441,16 @@ impl PressurePlateState {
     }
 
 
-    /// `BasePressurePlateBlock.ownSignal`.
-    #[inline]
-    pub const fn own_signal(self) -> u8 {
-        self.signal
+    /// `BasePressurePlateBlock`'s row: `ownSignal` on its one emitting face, `Direction::Up`.
+    pub const fn power(self) -> Power {
+        (self.signal, Some(Direction::Up))
     }
 
+    /// `BasePressurePlateBlock.ownSignal`: `.0` of the row.
+    pub const fn own_signal(self) -> u8 { self.power().0 }
+
     /// `BasePressurePlateBlock.getDirectSignal` (`@0-15`): `signal` only for `Direction::Up`.
-    #[inline]
-    pub const fn direct_signal(self, dir: Direction) -> u8 {
-        crate::redstone::signal_on_face(self.signal, Direction::Up, dir)
-    }
+    pub const fn direct_signal(self, dir: Direction) -> u8 { direct(self.power(), dir) }
 
     /// `BasePressurePlateBlock.getEntityCount` (`@0-24`) + `PressurePlateBlock`/`WeightedPressurePlateBlock.getSignalStrength`.
     pub fn compute_signal_strength(self, pos: BlockPos, entities: &[TriggerEntity]) -> u8 {
@@ -560,17 +559,16 @@ impl ButtonState {
         self.connected_direction().opposite().relative(pos)
     }
 
-    /// `ButtonBlock.ownSignal` (`@0-22`).
-    #[inline]
-    pub const fn own_signal(self) -> u8 {
-        crate::redstone::binary_signal(self.powered)
+    /// `ButtonBlock`'s row: `15` when powered, from `getConnectedDirection(state)`.
+    pub const fn power(self) -> Power {
+        (crate::redstone::binary_signal(self.powered), Some(self.connected_direction()))
     }
 
+    /// `ButtonBlock.ownSignal` (`@0-22`): `.0` of the row.
+    pub const fn own_signal(self) -> u8 { self.power().0 }
+
     /// `ButtonBlock.getDirectSignal` (`@0-29`): 15 toward `getConnectedDirection(state)`.
-    #[inline]
-    pub const fn direct_signal(self, dir: Direction) -> u8 {
-        crate::redstone::signal_on_face(self.own_signal(), self.connected_direction(), dir)
-    }
+    pub const fn direct_signal(self, dir: Direction) -> u8 { direct(self.power(), dir) }
 
     /// `ButtonBlock.getShape` (`@0-13`, `makeShapes` `@0-45`).
     pub const fn shape(self) -> Aabb {
@@ -715,17 +713,16 @@ pub struct TripwireHookState {
 }
 
 impl TripwireHookState {
-    /// `TripWireHookBlock.ownSignal` (`@0-22`).
-    #[inline]
-    pub const fn own_signal(self) -> u8 {
-        crate::redstone::binary_signal(self.powered)
+    /// `TripWireHookBlock`'s row: `15` when powered, from `FACING`.
+    pub const fn power(self) -> Power {
+        (crate::redstone::binary_signal(self.powered), Some(self.facing))
     }
 
+    /// `TripWireHookBlock.ownSignal` (`@0-22`): `.0` of the row.
+    pub const fn own_signal(self) -> u8 { self.power().0 }
+
     /// `TripWireHookBlock.getDirectSignal` (`@0-34`): 15 only toward `FACING` when `POWERED`.
-    #[inline]
-    pub const fn direct_signal(self, dir: Direction) -> u8 {
-        crate::redstone::signal_on_face(self.own_signal(), self.facing, dir)
-    }
+    pub const fn direct_signal(self, dir: Direction) -> u8 { direct(self.power(), dir) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -52,12 +52,11 @@ pub fn farmland_trample_threshold(width: f32, height: f32, fall_distance: f64, r
 /// `WitherMobEffect.DAMAGE_INTERVAL` (`40` ticks at amplifier 0) and `applyEffectTick` damage (`1.0f`).
 pub const WITHER_DAMAGE_BASE_INTERVAL: i32 = 40;
 
-/// `WitherMobEffect.shouldApplyEffectTickThisTick` (`@0-43`):
-/// `interval = 40 >> amplifier`; true when `interval <= 0 || duration % interval == 0`.
+/// `WitherMobEffect.shouldApplyEffectTickThisTick` (`@0-43`): the effects period row at base 40,
+/// named here for the `WITHER_EFFECT_TICK` rows that drive it.
 #[inline]
 pub const fn wither_should_apply_effect_tick(duration: i32, amplifier: i32) -> bool {
-    let interval = WITHER_DAMAGE_BASE_INTERVAL.wrapping_shr(amplifier as u32);
-    interval <= 0 || duration % interval == 0
+    crate::effects::period_fires(duration, amplifier, WITHER_DAMAGE_BASE_INTERVAL)
 }
 
 // ============================================================================

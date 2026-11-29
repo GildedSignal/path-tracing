@@ -408,16 +408,36 @@ fn parse_model(line: &str) -> (Block, Option<f32>) {
 use crate::falling::AnvilStage;
 use crate::fluid::{FlowKind, FluidCell};
 use crate::interact::{AttachFace, DoorHalf, LeverState};
+use crate::minecart::{RailInfo, RailShape};
 use crate::neighbor::Direction;
 use crate::piston::PistonBlock;
 use crate::place::{DoorHinge, DoorPlaceState, Half, ScaffoldingState};
+use crate::portal::{DimensionHeightBounds, WorldBorderBounds};
 use crate::world_hooks::{ButtonState, PressurePlateKind, PressurePlateState, TripwireHookState, TripwireWireState};
 use crate::BlockPos;
 
-/// The edit side of the world: one cell representation, read and written by every rule.
+/// The edit side of the world: one cell representation, read and written by every rule. Every
+/// question a rule asks is either the state of one cell or one of the level's bounds, so a rule is
+/// parameterised by this trait and nothing else: the port's class-shaped world adapters are these
+/// two methods and their projections.
 pub trait WorldMut {
     fn cell(&self, pos: BlockPos) -> StateId;
+    /// `Level.setBlock(pos, state)`: the edit a rule makes, updating the shape and the neighbours.
     fn set(&mut self, pos: BlockPos, cell: StateId);
+    /// The same edit with Mojang's flags: `18` writes the cell and leaves the neighbours alone
+    /// (a portal's inside), `3` updates them (its obsidian ring). A world with no cascade to
+    /// withhold (a rule's scratch buffer, a map) answers `set`.
+    fn set_flags(&mut self, pos: BlockPos, cell: StateId, _flags: i32) { self.set(pos, cell) }
+    /// `Level.getMinY`/`getMaxY`/`getLogicalHeight`.
+    fn dims(&self) -> DimensionHeightBounds { DimensionHeightBounds::default_mc() }
+    /// `WorldBorder.clampToBounds`'s bounds.
+    fn border(&self) -> WorldBorderBounds { WorldBorderBounds::default_mc() }
+    /// `Level.getHeight(MOTION_BLOCKING, x, z)`: the Y a column's blocks stop at. Not a projection
+    /// of cells: the engine's `World` carries no heightmap, and a scan of `cell` is another query.
+    /// A world without one answers the sky, so the read starts above every block it has.
+    fn column_top(&self, _x: i32, _z: i32) -> i32 { self.dims().max_y }
+    /// `WorldBorder.isWithinBounds`.
+    fn within_border(&self, _pos: BlockPos) -> bool { true }
     fn sturdy(&self, pos: BlockPos, face: Direction) -> bool { self.cell(pos).is_sturdy(face) }
     fn can_survive(&self, pos: BlockPos, state: StateId) -> bool {
         let support = match state.survive_rule() {
@@ -436,6 +456,21 @@ pub trait WorldMut {
     fn has_scheduled_tick(&self, _pos: BlockPos, _block: BlockId) -> bool {
         false
     }
+    /// `BlockState.isSolid`, as a portal's frame host asks it.
+    fn solid(&self, pos: BlockPos) -> bool { self.cell(pos).is_solid() }
+    /// `NetherPortalBlock.canPortalReplaceBlock`: `canBeReplaced() && fluidState.isEmpty()`.
+    fn replaceable(&self, pos: BlockPos) -> bool {
+        let cell = self.cell(pos);
+        cell.rules().can_be_replaced && cell.fluid_info(false).is_none()
+    }
+    /// `BlockState.hasProperty(BlockStateProperties.HORIZONTAL_AXIS)`, the POI record filter.
+    fn has_horizontal_axis(&self, pos: BlockPos) -> bool { matches!(self.cell(pos).get("axis"), Some("x" | "z")) }
+    /// `BlockGetter.getBlockState(pos).is(BlockTags.RAILS)`, the rail law's rail at the cell.
+    fn rail_at(&self, pos: BlockPos) -> Option<RailInfo> { self.cell(pos).rail_info() }
+    /// `BlockGetter.getBlockState(pos.below()).is(BlockTags.RAILS)`.
+    fn rails_tag_below(&self, pos: BlockPos) -> bool { self.rail_at([pos[0], pos[1] - 1, pos[2]]).is_some() }
+    /// `BlockState.isRedstoneConductor` beside a powered rail.
+    fn is_redstone_conductor(&self, pos: BlockPos) -> bool { self.cell(pos).is_redstone_conductor() }
 }
 
 /// A plain map world (unset cells are air), for rules run on their own.
@@ -545,6 +580,25 @@ impl StateId {
     }
 
     pub fn is_air(self) -> bool { self.rules().is_air }
+
+    /// `BlockState.isSolid`. The table carries the getter only where the jar has a fluid admission
+    /// tag; without the column, air is not solid and nothing else moves a body.
+    pub fn is_solid(self) -> bool {
+        let rules = self.rules();
+        rules.fluid_boundary.map_or(!rules.is_air && rules.blocks_motion, |boundary| boundary.solid)
+    }
+
+    /// `BaseRailBlock`'s evaluated rail: `None` unless the cell is in `BlockTags.RAILS`.
+    pub fn rail_info(self) -> Option<RailInfo> {
+        let (name, shape) = (self.block().name(), self.get("shape")?);
+        let is_powered_rail = name == "powered_rail";
+        let is_rail = is_powered_rail || matches!(name, "rail" | "detector_rail" | "activator_rail");
+        is_rail.then(|| RailInfo {
+            shape: RailShape::of_property(shape).expect("a rail's shape"),
+            powered: self.get("powered") == Some("true"),
+            is_powered_rail,
+        })
+    }
 
     pub fn is_redstone_conductor(self) -> bool {
         self.rules().redstone_conductor.expect("redstone conductor needs a world context")

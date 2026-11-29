@@ -32,6 +32,7 @@ use crate::piston::{
     Push, PushReaction, Resolver, TriggerAction, set_block_flags, trigger as piston_trigger,
 };
 use crate::place;
+use crate::portal::DimensionHeightBounds;
 use crate::basis::cell::{DIRECTION, StateId};
 use crate::basis::sweep::shapes as collide_with_shapes;
 use crate::ticks::{
@@ -2080,7 +2081,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 continue;
             }
             fb.time += 1;
-            crate::basis::body::FALLING_BLOCK.gravity(&mut fb.vel, false);
+            crate::basis::body::ITEM.gravity(&mut fb.vel, false);
 
             let bounds = fb.aabb();
             let wanted = fb.vel;
@@ -2227,7 +2228,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     if falling::discards(fb.time, bpos[1], self.min_y, self.max_y) {
                         fb.removed = true;
                     } else {
-                        crate::basis::body::FALLING_BLOCK.drag(&mut fb.vel, false);
+                        fb.vel = crate::basis::body::ITEM.friction_drag(fb.vel, fb.vel.y, 1.0);
                     }
                 }
             }
@@ -2366,7 +2367,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     em.on_ground = crate::basis::body::settle(&mut em.position, &mut em.velocity, moved).below();
                     // The default block friction 0.6 under it.
                     let row = crate::basis::body::LIVING;
-                    em.velocity = row.friction_drag(em.velocity, em.velocity.y - row.gravity, if was_on_ground { 0.6 } else { 1.0 });
+                    em.velocity = row.after_move(em.velocity, if was_on_ground { 0.6 } else { 1.0 }, |v| v.y -= row.gravity);
                 }
             }
 
@@ -2644,8 +2645,19 @@ impl<'a, W: World> SimWorld<'a, W> {
 impl<W: World> WorldMut for SimWorld<'_, W> {
     fn cell(&self, pos: BlockPos) -> StateId { SimWorld::cell(self, pos) }
 
+    fn set_flags(&mut self, pos: BlockPos, state: StateId, flags: i32) {
+        self.set_cell_with_flags(pos, state, flags);
+    }
+
+    /// The edit a rule makes: shape and neighbours.
     fn set(&mut self, pos: BlockPos, state: StateId) {
-        self.set_cell_with_flags(pos, state, update_flags::ALL);
+        self.set_flags(pos, state, update_flags::ALL);
+    }
+
+    /// `Level.getMinY`/`getMaxY`/`getLogicalHeight`: a vanilla dimension's logical height is its
+    /// height span, and the base world carries only `getMinY`.
+    fn dims(&self) -> DimensionHeightBounds {
+        DimensionHeightBounds { min_y: self.min_y, max_y: self.max_y, logical_height: self.max_y - self.min_y + 1 }
     }
 
     fn has_scheduled_tick(&self, pos: BlockPos, block: BlockId) -> bool {

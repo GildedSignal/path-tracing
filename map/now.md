@@ -19,7 +19,7 @@ What is in flight and what comes next. Rewritten freely; history lives in git.
 - **26.2 Law & `16³` `StateId` world spine on `main` (`Flying` offline):**
   - Full 26.2 law over canonical `StateId(u16)` `16³` sections with `WorldDelta` rollback, `9/9` suites, `<= 1.00089` paired hot-path ratio with identical benchmark `.text` ([yarn-cold-fold report](../jobs/yarn-cold-fold/report.md)). Quoted by both docs ([`yardstick.sh`](../scripts/yardstick.sh)):
     <!-- yardstick -->
-    law 17567 code lines, 26272 raw, 51 files; witnesses 9119 rows in 19 tables
+    law 17451 code lines, 26332 raw, 51 files; witnesses 9119 rows in 19 tables
     <!-- /yardstick -->
   - **Companions:** GLM & Vibe 26.2 jar dossiers landed in `lab/results/` (boat, swim/shore, shulker/climb, item pickup, face touch; [handoff](../jobs/handoff-2026-11-27/report.md)).
   - **RX 7900 XTX GPU ([engine/gpu](../engine/gpu/src/lib.rs)):** zero-dep OpenCL 2.1 (`gfx1100`, `63.8 µs` round-trip), gated (`>= 8,192` crowd / `250k` min-plus / `1M` rollout ticks), wired into [WorkerPool](../engine/mind/src/pool.rs) (crowd, `min_plus_batch`, `rollout_batch`) with VRAM caches keyed by `provenance_version`. `gpu-bench`: `min_plus` `15.81×` vs 1T / `2.40×` vs 8T, `crowd_push` `22.22×` / `4.14×`, `rollout` `104.43×` / `13.90×`.
@@ -36,7 +36,7 @@ What is in flight and what comes next. Rewritten freely; history lives in git.
 0. **A gap is the gait's arc, not a defect** ([Spiral](../jobs/spiral-session/report.md): 10⁵ learn ticks a jump, refused; floor 1 µs). Detour: least T-to-go, learn while moving.
 
 1. **Remaining live gaps:** empty-hotbar (`blocks=0`) `ametwoodbox` live check and a face-track flight (B on a wall or ceiling face).
-2. **Further law compression & gaps:** close remaining law behavior toward the `7,920`-line Fermi floor plus client 5-tick break cooldown in the law. Generators to find: [inventory](../jobs/yarn-ball/inventory.md).
+2. **Further law compression & gaps:** Two waves landed toward the `7,920`-line Fermi floor plus client 5-tick break cooldown in the law. Generators to find: [inventory](../jobs/yarn-ball/inventory.md).
 3. **Far map & ES-native `10⁹` bots (`scales.md`, `server.md`):** shared goals, `Wheel`, `(max, +)` building, and melee singularity handoff ([pvp-strategy-2026-11-22.txt](../archive/research/pvp-strategy-2026-11-22.txt)).
 
 ## Derived component state (ES rule)

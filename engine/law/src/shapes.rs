@@ -91,16 +91,6 @@ pub enum Axis {
     Z = 2
 }
 
-/// Spatial comparison thresholds used by shape collision/intersection and
-/// supporting-block ownership. Set compilation pulls these predicates back
-/// through its exact addition maps; their constants remain owned by the law.
-pub fn face_comparisons(body:Aabb,axis:Axis,plane:f64)->[bool;9] {
-    let lo=body.min.get(axis);let hi=body.max.get(axis);
-    [lo+1.0e-7>=plane,hi-1.0e-7>=plane,lo>=plane,hi>=plane,
-     (lo+hi)*0.5>=plane,plane-hi<crate::basis::sweep::CONTACT_ZERO,lo-plane<crate::basis::sweep::CONTACT_ZERO,
-     plane-hi<crate::basis::sweep::CONTACT_HIT,lo-plane<crate::basis::sweep::CONTACT_HIT]
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Aabb {
     pub min: Vec3,

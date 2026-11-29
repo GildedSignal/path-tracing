@@ -41,6 +41,15 @@ impl EffectKind {
     }
 }
 
+/// The periodic row of `MobEffect.shouldApplyEffectTickThisTick`, once for every kind that has
+/// one: `interval = base >> amplifier` ticks of the countdown (Java masks the shift count to 5
+/// bits, and an `interval <= 0` fires every tick).
+#[inline]
+pub const fn period_fires(duration: i32, amplifier: i32, base: i32) -> bool {
+    let interval = base >> (amplifier & 31);
+    interval <= 0 || duration % interval == 0
+}
+
 /// `net.minecraft.world.effect.MobEffectInstance` in the tick-relevant fields.
 /// `duration` -1 is infinite; `hidden` is the stack of weaker, longer effects
 /// kept when a stronger, shorter one is merged over it (`MobEffectInstance.update`).
@@ -89,18 +98,14 @@ impl MobEffectInstance {
         self.duration > 0 || self.duration == -1
     }
 
-    /// `MobEffect.shouldApplyEffectTickThisTick(int duration, int amplifier)`.
+    /// `MobEffect.shouldApplyEffectTickThisTick(int duration, int amplifier)`: each kind is a row
+    /// of this match — a period, every tick, once (instantaneous), or never.
     pub fn should_apply_effect_tick_this_tick(&self, duration: i32) -> bool {
-        let amp = self.amplifier;
-        // Java int shifts mask the count to 5 bits; j <= 0 means every tick.
-        let interval = |base: i32| base >> (amp & 31);
         match self.kind {
-            // PoisonMobEffect: 25 >> amp, min 1 tick.
-            EffectKind::Poison => { let j = interval(25); j <= 0 || duration % j == 0 }
-            // WitherMobEffect: 40 >> amp, min 1 tick.
-            EffectKind::Wither => { let j = interval(40); j <= 0 || duration % j == 0 }
-            // RegenerationMobEffect: 50 >> amp, min 1 tick.
-            EffectKind::Regeneration => { let j = interval(50); j <= 0 || duration % j == 0 }
+            // PoisonMobEffect 25, WitherMobEffect 40, RegenerationMobEffect 50.
+            EffectKind::Poison => period_fires(duration, self.amplifier, 25),
+            EffectKind::Wither => period_fires(duration, self.amplifier, 40),
+            EffectKind::Regeneration => period_fires(duration, self.amplifier, 50),
             // HungerMobEffect / AbsorptionMobEffect: every tick.
             EffectKind::Hunger | EffectKind::Absorption => true,
             // InstantaneousMobEffect: duration >= 1.

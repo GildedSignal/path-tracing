@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use crate::basis::cell::{ModelId, StateId};
+use crate::fluid::Amount;
 use crate::{
     math,
     Aabb,
@@ -59,12 +60,22 @@ pub struct Fluid {
 const HORIZONTAL: [[i32; 2]; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
 impl Fluid {
+    /// The one decode of a raw state; `None` is a snapshot that supplies the evaluated height or
+    /// flow instead. A raw state carries both `raw_amount` and `raw_falling` (the replay reader
+    /// writes them together), and its amount is 1..=8, so no raw state is the ambiguous level 8.
+    fn raw(self, position: BlockPos) -> Amount {
+        match (self.raw_amount, self.raw_falling) {
+            (Some(amount @ 1..=8), Some(falling)) => Amount { amount, falling, source: amount == 8 && !falling },
+            _ => panic!("raw fluid state needs an amount in 1..=8 and FALLING at {position:?}"),
+        }
+    }
+
     // FlowingFluid.getHeight; FlowingFluid.hasSameAbove; FlowingFluid.getOwnHeight
     pub fn surface_height(self, world: &(impl World + ?Sized), [x, y, z]: BlockPos) -> f32 {
         if self.raw_amount.is_none() {
             return self.height;
         }
-        let own_height = self.own_height([x, y, z]);
+        let own_height = self.raw([x, y, z]).own_height();
         if raw_fluid_block(world, [x, y + 1, z]).fluid.kind == self.kind {
             1.0
         } else {
@@ -72,36 +83,26 @@ impl Fluid {
         }
     }
 
-    fn own_height(self, position: BlockPos) -> f32 {
-        match self.raw_amount {
-            Some(amount @ 1..=8) => amount as f32 / 9.0,
-            _ => panic!("raw fluid current or height needs a valid amount at {position:?}"),
-        }
-    }
-
     // FlowingFluid.getFlow; FlowingFluid.affectsFlow; FlowingFluid.isSolidFace
     pub fn current(self, world: &(impl World + ?Sized), [x, y, z]: BlockPos) -> Vec3 {
-        let position = [x, y, z];
         if self.raw_amount.is_none() && self.raw_falling.is_none() {
             return self.flow;
         }
-        let falling = self.raw_falling.unwrap_or_else(|| {
-            panic!("raw fluid current needs FALLING at {position:?}")
-        });
-        let height = self.own_height(position);
+        let raw = self.raw([x, y, z]);
+        let height = raw.own_height();
         let mut velocity = Vec3::default();
         for [dx, dz] in HORIZONTAL {
             let side = [x + dx, y, z + dz];
             let neighbor = raw_fluid_block(world, side);
             let difference = if neighbor.fluid.kind == self.kind {
-                height - neighbor.fluid.own_height(side)
+                height - neighbor.fluid.raw(side).own_height()
             } else if neighbor.fluid.kind == FluidKind::Empty && !neighbor.flow_properties(side).blocks_motion {
                 let below = [side[0], y - 1, side[2]];
                 let fluid = raw_fluid_block(world, below).fluid;
                 if fluid.kind != self.kind {
                     continue;
                 }
-                height - (fluid.own_height(below) - 0.8888889f32)
+                height - (fluid.raw(below).own_height() - 0.8888889f32)
             } else {
                 continue;
             };
@@ -110,7 +111,7 @@ impl Fluid {
                 velocity.z += (dz as f32 * difference) as f64;
             }
         }
-        if falling {
+        if raw.falling {
             for (direction, [dx, dz]) in HORIZONTAL.into_iter().enumerate() {
                 let wall = |p| {
                     let block = raw_fluid_block(world, p);

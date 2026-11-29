@@ -1,9 +1,11 @@
 //! `body`: the recurrence every body runs. Per tick, velocity += input + gravity, move
 //! with `sweep`, velocity × drag (the horizontal drag times the friction of the block
-//! under it). A body is a row of parameters (gravity, drags, the order Java composes
-//! them in), never its own code; where a class breaks the pattern (an arrow's drag
-//! around the move, an item's rest cadence) a thin scar at the call site uses these
-//! operations. `tick` is the `k = 1` face of free flight; `run` takes `k` ticks.
+//! under it). A body is a row of parameters (gravity, drags, the water it changes them
+//! in), never its own code, and the order it composes the three steps in is the call
+//! site's; where a class breaks that pattern (an arrow's drag around the move, a body
+//! whose move has side effects, an item's rest cadence) a thin scar at the call site uses
+//! these operations. `tick` is the `k = 1` face of free flight, `after_move` the face of a
+//! body whose move has already run.
 
 use crate::Vec3;
 
@@ -25,49 +27,48 @@ pub fn bubble_column_contact(
         }
     }
 }
-/// The order a class composes gravity (G), drag (D) and move (M) in one tick.
+/// The order a free body composes gravity (G), drag (D) and move (M) in one tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
-    /// `FallingBlockEntity.tick`, `ItemEntity.tick`: G, M, D.
+    /// `FallingBlockEntity.tick`, `ItemEntity.tick`, `AbstractArrow.tick`: G, M, D.
     GravityMoveDrag,
     /// `ThrowableProjectile.tick`: G, D, M (the move uses the post-drag velocity).
     GravityDragMove,
-    /// `LivingEntity.travelInAir`: M, G, D (the input is added before the move).
-    MoveGravityDrag,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AffineBody {
     /// `getDefaultGravity`.
     pub gravity: f64,
-    /// `getDefaultGravity` while in water, where the class changes it.
-    pub water_gravity: f64,
+    /// `getDefaultGravity` where the body returns another number in water (`AbstractMinecart`);
+    /// `None` is the same gravity in both media.
+    pub water_gravity: Option<f64>,
     /// `getAirDrag` (horizontal, for a living body), widened to `f64` where it multiplies.
     pub air_drag: f32,
     /// The vertical air drag: `air_drag`, except 0.98f for a living body.
     pub drag_y: f32,
     /// `getWaterInertia` / `applyInertia`'s water branch.
     pub water_drag: f32,
-    pub order: Order,
 }
 
-/// `FallingBlockEntity`: `getDefaultGravity 0-3` 0.04, `Entity.getAirDrag` 0.98f (`tick @893`).
-pub const FALLING_BLOCK: AffineBody = AffineBody { gravity: 0.04, water_gravity: 0.04, air_drag: 0.98, drag_y: 0.98, water_drag: 0.98, order: Order::GravityMoveDrag };
+/// `ItemEntity` and `FallingBlockEntity`: `getDefaultGravity` 0.04, `Entity.getAirDrag` 0.98f
+/// (`tick @893`), the item's water `setUnderwaterMovement` 0.99f. The item's fluids replace
+/// gravity and its rest cadence skips the move (scars in `items::tick`); a falling block reads
+/// neither, it falls through the same row.
+pub const ITEM: AffineBody = AffineBody { gravity: 0.04, water_gravity: None, air_drag: 0.98, drag_y: 0.98, water_drag: 0.99 };
 /// `ThrowableProjectile` (snowball, egg, ender pearl): gravity 0.03, `getAirDrag` 0.99f,
 /// `applyInertia @97-100` water 0.8f.
-pub const THROWABLE: AffineBody = AffineBody { gravity: 0.03, water_gravity: 0.03, air_drag: 0.99, drag_y: 0.99, water_drag: 0.8, order: Order::GravityDragMove };
+pub const THROWABLE: AffineBody = AffineBody { gravity: 0.03, water_gravity: None, air_drag: 0.99, drag_y: 0.99, water_drag: 0.8 };
 /// `AbstractArrow`: `getDefaultGravity` 0.05, `getAirDrag` 0.99f, `getWaterInertia` 0.6f
 /// (its tick splits the drag around the move: the scar lives in `projectiles::arrow_free_tick`).
-pub const ARROW: AffineBody = AffineBody { gravity: 0.05, water_gravity: 0.05, air_drag: 0.99, drag_y: 0.99, water_drag: 0.6, order: Order::GravityMoveDrag };
-/// `ItemEntity`: `getDefaultGravity` 0.04, `Entity.getAirDrag` 0.98f, water `setUnderwaterMovement` 0.99f
-/// (its fluids replace gravity and its rest cadence skips the move: scars in `items::tick`).
-pub const ITEM: AffineBody = AffineBody { gravity: 0.04, water_gravity: 0.04, air_drag: 0.98, drag_y: 0.98, water_drag: 0.99, order: Order::GravityMoveDrag };
+pub const ARROW: AffineBody = AffineBody { gravity: 0.05, water_gravity: None, air_drag: 0.99, drag_y: 0.99, water_drag: 0.6 };
 /// `AbstractMinecart`: `getDefaultGravity` 0.04, 0.005 in water; `comeOffTrack` air drag and
 /// `applyNaturalSlowdown` water factor 0.95f (its rails and slowdown are scars in `minecart`).
-pub const MINECART: AffineBody = AffineBody { gravity: 0.04, water_gravity: 0.005, air_drag: 0.95, drag_y: 0.95, water_drag: 0.95, order: Order::GravityMoveDrag };
+pub const MINECART: AffineBody = AffineBody { gravity: 0.04, water_gravity: Some(0.005), air_drag: 0.95, drag_y: 0.95, water_drag: 0.95 };
 /// `LivingEntity.travelInAir`: `Attributes.GRAVITY` 0.08, horizontal drag 0.91f times the ground
-/// friction, vertical 0.98f, both after the move (`AIR_DRAG_MODIFIER` scales the two drags).
-pub const LIVING: AffineBody = AffineBody { gravity: 0.08, water_gravity: 0.08, air_drag: 0.91, drag_y: 0.98, water_drag: 0.8, order: Order::MoveGravityDrag };
+/// friction, vertical 0.98f, both after the move (`AIR_DRAG_MODIFIER` scales the two drags; the
+/// ground friction and the vertical term are the call site's, so `after_move` is its face).
+pub const LIVING: AffineBody = AffineBody { gravity: 0.08, water_gravity: None, air_drag: 0.91, drag_y: 0.98, water_drag: 0.8 };
 
 pub(crate) enum Medium {
     Steady(bool),
@@ -76,18 +77,20 @@ pub(crate) enum Medium {
 }
 
 impl AffineBody {
-    /// `Entity.applyGravity`: `setDeltaMovement(getDeltaMovement().add(0.0, -g, 0.0))`.
+    /// `Entity.getDefaultGravity` (`applyGravity`): the velocity loses the gravity of the medium.
     #[inline(always)]
     pub fn gravity(&self, v: &mut Vec3, in_water: bool) {
-        *v = v.plus(Vec3::new(0.0, -if in_water { self.water_gravity } else { self.gravity }, 0.0));
+        let g = if in_water { self.water_gravity.unwrap_or(self.gravity) } else { self.gravity };
+        *v = v.plus(Vec3::new(0.0, -g, 0.0));
     }
 
+    /// `applyInertia`'s water branch: the whole velocity × the water inertia.
     #[inline(always)]
-    pub fn drag(&self, v: &mut Vec3, in_water: bool) {
-        *v = if in_water { v.scale(self.water_drag as f64) } else { self.friction_drag(*v, v.y, 1.0) };
+    pub fn inertia(&self, v: &mut Vec3) {
+        *v = v.scale(self.water_drag as f64);
     }
 
-    /// The drag with the ground under the body: horizontal × (`friction` × the air
+    /// The air drag with the ground under the body: horizontal × (`friction` × the air
     /// drag), the vertical `vy` × the vertical drag; `friction` is 1 off the ground.
     #[inline(always)]
     pub fn friction_drag(&self, v: Vec3, vy: f64, friction: f32) -> Vec3 {
@@ -95,52 +98,57 @@ impl AffineBody {
         Vec3::new(v.x * h, vy * self.drag_y as f64, v.z * h)
     }
 
-    /// Advance a body, handing the contact rule the velocity at the move boundary.
+    /// The row's drag of the medium: water the inertia, air the drag of the block under it.
+    #[inline(always)]
+    fn drag(&self, v: &mut Vec3, in_water: bool, friction: f32) {
+        if in_water { self.inertia(v) } else { *v = self.friction_drag(*v, v.y, friction); }
+    }
+
+    /// Advance a free body, handing the contact rule the velocity at the move boundary: gravity
+    /// first, the drag after the move (`G M D`) or before it (`G D M`) by the caller's order;
+    /// `friction` is the block under the body, 1 off the ground.
     #[inline]
     pub(crate) fn advance<R>(
         &self,
-        velocity: &mut Vec3,
+        order: Order,
+        v: &mut Vec3,
         medium: Medium,
+        friction: f32,
         move_body: impl FnOnce(Vec3) -> R,
     ) -> R {
         match medium {
             Medium::Steady(water) => {
-                if self.order != Order::MoveGravityDrag {
-                    self.gravity(velocity, water);
-                }
-                if self.order == Order::GravityDragMove {
-                    self.drag(velocity, water);
-                }
-                let moved = move_body(*velocity);
-                if self.order == Order::MoveGravityDrag {
-                    self.gravity(velocity, water);
-                }
-                if self.order != Order::GravityDragMove {
-                    self.drag(velocity, water);
-                }
+                self.gravity(v, water);
+                if order == Order::GravityDragMove { self.drag(v, water, friction); }
+                let moved = move_body(*v);
+                if order == Order::GravityMoveDrag { self.drag(v, water, friction); }
                 moved
             }
             Medium::Crossing { water_before, water_after } => {
-                let entry = *velocity;
-                if water_before {
-                    self.drag(velocity, true);
-                }
+                let entry = *v;
+                if water_before { self.inertia(v); }
                 let moved = move_body(entry);
-                if !water_after {
-                    self.drag(velocity, false);
-                }
-                self.gravity(velocity, false);
+                if !water_after { self.drag(v, false, friction); }
+                self.gravity(v, false);
                 moved
             }
         }
     }
 
-    /// One free tick (`k = 1`).
-    #[inline(always)]
-    pub fn tick(&self, p: &mut Vec3, v: &mut Vec3, in_water: bool) {
-        *p = self.advance(v, Medium::Steady(in_water), |delta| p.plus(delta));
+    /// `M V D` for a body whose move has side effects and has already run: the caller's vertical
+    /// term stands where gravity does (a climbable bump, levitation, slow-falling gravity), then
+    /// the drag of the block under the body.
+    #[inline]
+    pub(crate) fn after_move(&self, mut v: Vec3, friction: f32, vertical: impl FnOnce(&mut Vec3)) -> Vec3 {
+        vertical(&mut v);
+        self.friction_drag(v, v.y, friction)
     }
 
+    /// One free tick (`k = 1`).
+    #[inline(always)]
+    pub fn tick(&self, order: Order, p: &mut Vec3, v: &mut Vec3, in_water: bool) {
+        *p = self.advance(order, v, Medium::Steady(in_water), 1.0, |delta| p.plus(delta));
+    }
 }
 
 /// `Entity.getInputVector`: the input, normalised past length 1, scaled by the

@@ -8,6 +8,7 @@
 //! - `OldMinecartBehavior.tick` (`@58-240`), `moveAlongTrack` (`@242-970`),
 //!   `getPos` (`@1140-1359`), `getPosOffs` (`@972-1138`), `getSlowdownFactor` (`@1533-1542`)
 
+use crate::basis::cell::WorldMut;
 use crate::{math, BlockPos, Vec3};
 
 /// `RailShape` ordinals 0..=9 (`RailShape`); slopes are `2..=5`.
@@ -72,28 +73,27 @@ pub struct RailInfo {
     pub is_powered_rail: bool,
 }
 
-impl RailInfo {
-    #[inline]
-    pub const fn new(shape: RailShape, powered: bool, is_powered_rail: bool) -> Self {
-        Self {
-            shape,
-            powered,
-            is_powered_rail,
-        }
+impl RailShape {
+    /// Ordinal order, which is the state table's `shape` property order.
+    const ALL: [RailShape; 10] = [
+        RailShape::NorthSouth, RailShape::EastWest, RailShape::AscendingEast, RailShape::AscendingWest,
+        RailShape::AscendingNorth, RailShape::AscendingSouth, RailShape::SouthEast, RailShape::SouthWest,
+        RailShape::NorthWest, RailShape::NorthEast,
+    ];
+
+    /// The `shape` property value the state table holds for this shape.
+    pub const fn property(self) -> &'static str {
+        const NAMES: [&str; 10] = [
+            "north_south", "east_west", "ascending_east", "ascending_west", "ascending_north",
+            "ascending_south", "south_east", "south_west", "north_west", "north_east",
+        ];
+        NAMES[self as usize]
     }
 
-}
-
-/// World queries required by `OldMinecartBehavior` (`getCurrentBlockPosOrRailBelow`,
-/// `moveAlongTrack`, `getPos`, and `isRedstoneConductor`).
-pub trait Rails {
-    fn rail_at(&self, pos: BlockPos) -> Option<RailInfo>;
-
-    /// `BlockGetter.getBlockState(pos.below()).is(BlockTags.RAILS)`.
-    fn rails_tag_below(&self, pos: BlockPos) -> bool;
-
-    /// `BlockState.isRedstoneConductor(level, pos)` beside a powered rail at rail level.
-    fn is_redstone_conductor(&self, pos: BlockPos) -> bool;
+    /// The shape a `shape` property value names: the inverse of [`property`](Self::property).
+    pub fn of_property(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|shape| shape.property() == value)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -147,24 +147,24 @@ fn clamp_f64(v: f64, min: f64, max: f64) -> f64 {
     }
 }
 
-fn rail_at_position(rails: &(impl Rails + ?Sized), position: Vec3) -> (BlockPos, Option<RailInfo>) {
+fn rail_at_position(world: &impl WorldMut, position: Vec3) -> (BlockPos, Option<RailInfo>) {
     let mut pos = crate::world::block_pos(position);
-    if rails.rails_tag_below(pos) {
+    if world.rails_tag_below(pos) {
         pos[1] -= 1;
     }
-    (pos, rails.rail_at(pos))
+    (pos, world.rail_at(pos))
 }
 
 impl Minecart {
     /// Steps one server tick of `OldMinecartBehavior` motion (collision-free; caller supplies
     /// `c.on_ground` for `comeOffTrack`).
-    pub fn tick(&mut self, rails: &(impl Rails + ?Sized), c: CartConditions) {
+    pub fn tick(&mut self, world: &impl WorldMut, c: CartConditions) {
         if !c.no_gravity {
             crate::basis::body::MINECART.gravity(&mut self.velocity, c.in_water);
         }
-        let (rail_pos, rail) = rail_at_position(rails, self.position);
+        let (rail_pos, rail) = rail_at_position(world, self.position);
         match rail {
-            Some(rail) => self.move_along_track(rails, rail, rail_pos, c),
+            Some(rail) => self.move_along_track(world, rail, rail_pos, c),
             None => self.come_off_track(c),
         }
     }
@@ -172,13 +172,13 @@ impl Minecart {
     /// `OldMinecartBehavior.moveAlongTrack` (`@242-970`).
     fn move_along_track(
         &mut self,
-        rails: &(impl Rails + ?Sized),
+        world: &impl WorldMut,
         rail: RailInfo,
         rail_pos: BlockPos,
         c: CartConditions,
     ) {
         let [bx, by, bz] = rail_pos;
-        let pre = self.get_pos(rails, self.position.x, self.position.y, self.position.z);
+        let pre = self.get_pos(world, self.position.x, self.position.y, self.position.z);
         let mut target_y = by as f64;
         let powered = rail.is_powered_rail && rail.powered;
         let mut brake = rail.is_powered_rail && !rail.powered;
@@ -296,11 +296,11 @@ impl Minecart {
             self.velocity.z * slowdown,
         );
         if c.in_water {
-            crate::basis::body::MINECART.drag(&mut self.velocity, true);
+            crate::basis::body::MINECART.inertia(&mut self.velocity);
         }
 
         // Rail-height y adjust (@1112-1237).
-        let post = self.get_pos(rails, self.position.x, self.position.y, self.position.z);
+        let post = self.get_pos(world, self.position.x, self.position.y, self.position.z);
         if let (Some(post), Some(pre)) = (post, pre) {
             let dy = (pre.y - post.y) * 0.05;
             let h = self.velocity.horizontal_sqr().sqrt();
@@ -338,18 +338,18 @@ impl Minecart {
                 let mut vz = self.velocity.z;
                 match rail.shape {
                     RailShape::EastWest => {
-                        if rails.is_redstone_conductor([bx - 1, by, bz]) {
+                        if world.is_redstone_conductor([bx - 1, by, bz]) {
                             vx = WALL_PUSH_SPEED;
-                        } else if rails.is_redstone_conductor([bx + 1, by, bz]) {
+                        } else if world.is_redstone_conductor([bx + 1, by, bz]) {
                             vx = -WALL_PUSH_SPEED;
                         } else {
                             return;
                         }
                     }
                     RailShape::NorthSouth => {
-                        if rails.is_redstone_conductor([bx, by, bz - 1]) {
+                        if world.is_redstone_conductor([bx, by, bz - 1]) {
                             vz = WALL_PUSH_SPEED;
-                        } else if rails.is_redstone_conductor([bx, by, bz + 1]) {
+                        } else if world.is_redstone_conductor([bx, by, bz + 1]) {
                             vz = -WALL_PUSH_SPEED;
                         } else {
                             return;
@@ -376,14 +376,14 @@ impl Minecart {
         }
         self.position = self.position.plus(self.velocity);
         if !c.on_ground {
-            crate::basis::body::MINECART.drag(&mut self.velocity, false);
+            self.velocity = crate::basis::body::MINECART.friction_drag(self.velocity, self.velocity.y, 1.0);
         }
     }
 
     /// `OldMinecartBehavior.getPos` (`@1140-1359`): projects `(x, y, z)` onto the rail line at
     /// `blockY + 0.0625`, lifting slopes so the low end sits at `blockY + 0.0625`.
-    pub fn get_pos(&self, rails: &(impl Rails + ?Sized), x: f64, y: f64, z: f64) -> Option<Vec3> {
-        let ([bx, by, bz], rail) = rail_at_position(rails, Vec3::new(x, y, z));
+    pub fn get_pos(&self, world: &impl WorldMut, x: f64, y: f64, z: f64) -> Option<Vec3> {
+        let ([bx, by, bz], rail) = rail_at_position(world, Vec3::new(x, y, z));
         let rail = rail?;
         let (a, b) = rail.shape.exits();
         let ax = bx as f64 + 0.5 + a[0] as f64 * 0.5;
@@ -417,13 +417,13 @@ impl Minecart {
     /// along the unit rail exit tangent.
     pub fn get_pos_offs(
         &self,
-        rails: &(impl Rails + ?Sized),
+        world: &impl WorldMut,
         mut x: f64,
         mut y: f64,
         mut z: f64,
         offset: f64,
     ) -> Option<Vec3> {
-        let ([bx, by, bz], rail) = rail_at_position(rails, Vec3::new(x, y, z));
+        let ([bx, by, bz], rail) = rail_at_position(world, Vec3::new(x, y, z));
         let rail = rail?;
         y = by as f64;
         if rail.shape.is_slope() {
@@ -444,6 +444,6 @@ impl Minecart {
         } else if b[1] != 0 && fx - bx == b[0] && fz - bz == b[2] {
             y += b[1] as f64;
         }
-        self.get_pos(rails, x, y, z)
+        self.get_pos(world, x, y, z)
     }
 }

@@ -231,6 +231,20 @@ pub enum DoorHalf {
     Upper,
 }
 
+/// A redstone source row: `.0` is the signal every side sees (`getSignal`/`ownSignal`), `.1` the
+/// one face `getDirectSignal` answers on (`None`: no face, so no direct signal). A lever, a
+/// button, a pressure plate and a tripwire hook are this row with a different `(signal, face)`;
+/// only the face expression is theirs.
+pub type Power = (u8, Option<Direction>);
+
+/// `getDirectSignal(d)` of a [`Power`] row: `.0` when `Some(d) == .1`, otherwise `0`.
+pub const fn direct(power: Power, dir: Direction) -> u8 {
+    match power.1 {
+        Some(face) => crate::redstone::signal_on_face(power.0, face, dir),
+        None => 0,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeverState {
     pub block_id: BlockId,
@@ -250,15 +264,16 @@ impl LeverState {
         self.connected_direction().opposite().relative(pos)
     }
 
-    /// `LeverBlock.getSignal` (`@0-22`): `15` to all sides when powered.
-    pub const fn signal(self) -> u8 {
-        crate::redstone::binary_signal(self.powered)
+    /// `LeverBlock`'s row: `15` when powered, from `getConnectedDirection`.
+    pub const fn power(self) -> Power {
+        (crate::redstone::binary_signal(self.powered), Some(self.connected_direction()))
     }
 
+    /// `LeverBlock.getSignal` (`@0-22`): `15` to all sides when powered.
+    pub const fn signal(self) -> u8 { self.power().0 }
+
     /// `LeverBlock.getDirectSignal` (`@0-29`): `15` only toward `getConnectedDirection`.
-    pub const fn direct_signal(self, dir: Direction) -> u8 {
-        crate::redstone::signal_on_face(self.signal(), self.connected_direction(), dir)
-    }
+    pub const fn direct_signal(self, dir: Direction) -> u8 { direct(self.power(), dir) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
