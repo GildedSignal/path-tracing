@@ -1,0 +1,41 @@
+## growth.tsv: one observation per row. Columns: the row kind, its fields, then provenance.
+##   speed <name> <f32 bits> <bound> <provenance>
+##     the crop's speed chain (CropBlock.getGrowthSpeed) and the nextInt bound (int)(25.0f/speed)+1,
+##     over the arrangement the test builds for <name>.
+##   act <rule> <age> <light> <light_above> <block_light> <dampening> <column> <above_empty>
+##       <above_growable> <next_int> <next_double> <own> <own_flag> <above> <above_flag> <provenance>
+##     one random tick at a cell of the rule's block at <age>. own/above: "-" nothing, "age+1",
+##     "age0", "same_age+cyc", or a block name; a flag of 0 is "-".
+## provenance: jar (harness: GrowthRows.java over server-26.2.jar / bytecode: <class>.<method>
+## @<offsets>) | derived (<file>:<line>, rebuilt from what this crate already holds).
+speed	bare	3f800000	26	jar (harness speed/bare: no GROWS_CROPS below, no crop beside)
+speed	both-neighbours	3f000000	51	jar (harness speed/both: a crop west, east, north and south; one halving)
+speed	diagonal	3f000000	51	jar (harness speed/diagonal: no crop in line, one north-west; one halving)
+speed	single-column	3f800000	26	jar (harness speed/column: a crop north and south only; no halving)
+speed	dry-centre	40000000	13	jar (bytecode CropBlock.getGrowthSpeed @58-107: dry 1.0, the centre cell not quartered)
+speed	wet-centre	40800000	7	jar (bytecode CropBlock.getGrowthSpeed @82-107: wet 3.0)
+speed	wet-nine	41200000	3	jar (bytecode CropBlock.getGrowthSpeed @58-117: 1 + 3 + 8 * 0.75)
+speed	wet-nine-both	40a00000	6	jar (bytecode CropBlock.getGrowthSpeed @218-231: the one halving of 10.0)
+speed	wet-centre-dry-ring-column	40c00000	5	jar (bytecode CropBlock.getGrowthSpeed @58-231: 1 + 3 + 8 * 0.25 = 6.0, no halving)
+act	crop/wheat	3	9	0	0	0	1	1	0	0	0.0	age+1	2	-	0	jar (bytecode CropBlock.randomTick @6-64: light 9, nextInt bound, flag 2)
+act	crop/wheat	3	9	0	0	0	1	1	0	1	0.0	-	-	-	-	jar (bytecode CropBlock.randomTick @44-50: nextInt(n) != 0 draws nothing)
+act	crop/wheat	7	9	0	0	0	1	1	0	0	0.0	-	-	-	-	jar (bytecode CropBlock.randomTick @20-24 with getMaxAge 7, harness max_age/wheat)
+act	crop/wheat	3	8	0	0	0	1	1	0	0	0.0	-	-	-	-	jar (bytecode CropBlock.randomTick @6-8: bipush 9)
+act	crop/beetroots	3	9	0	0	0	1	1	0	0	0.0	-	-	-	-	jar (bytecode BeetrootBlock.MAX_AGE 3, harness max_age/beetroots)
+act	cane_step	5	0	0	0	0	1	1	0	0	0.0	age+1	260	-	-	jar (bytecode SugarCaneBlock.randomTick @104-129)
+act	cane_grow	15	0	0	0	0	1	1	0	0	0.0	age0	260	sugar_cane	3	jar (bytecode SugarCaneBlock.randomTick @58-100)
+act	cane_grow	15	0	0	0	0	3	1	0	0	0.0	-	-	-	-	jar (bytecode SugarCaneBlock.randomTick @37-40: iconst_3)
+act	cane_grow	15	0	0	0	0	1	0	0	0	0.0	-	-	-	-	jar (bytecode SugarCaneBlock.randomTick @0-8: isEmptyBlock(above))
+act	cactus_step	5	0	0	0	0	1	1	0	0	0.0	age+1	260	-	-	jar (bytecode CactusBlock.randomTick @199-228)
+act	cactus_grow	15	0	0	0	0	1	1	0	0	0.0	age0	260	cactus	3	jar (bytecode CactusBlock.randomTick @137-187)
+act	cactus_flower_short	8	0	0	0	0	1	1	0	0	0.05	-	-	cactus_flower	3	jar (bytecode CactusBlock.randomTick @91-133: 0.1 under a cactus shorter than 3)
+act	cactus_flower_tall	8	0	0	0	0	3	1	0	0	0.2	-	-	cactus_flower	3	jar (bytecode CactusBlock.randomTick @91-133: 0.25 from 3 tall)
+act	cactus_flower_short	8	0	0	0	0	1	1	0	0	0.2	-	-	-	-	jar (bytecode CactusBlock.randomTick @108-117: nextDouble() <= the chance)
+act	kelp	10	0	0	0	0	1	0	1	0	0.13	-	-	same_age+cyc	3	jar (bytecode GrowingPlantHeadBlock.randomTick @13-68; KelpBlock.GROW_PER_TICK_PROBABILITY 0.14)
+act	kelp	10	0	0	0	0	1	0	1	0	0.14	-	-	-	-	jar (bytecode GrowingPlantHeadBlock.randomTick @25-30: nextDouble() < 0.14)
+act	kelp	25	0	0	0	0	1	0	1	0	0.0	-	-	-	-	jar (bytecode GrowingPlantHeadBlock.randomTick @13-15: bipush 25, harness age_count/kelp 26)
+act	kelp	10	0	0	0	0	1	0	0	0	0.0	-	-	-	-	jar (bytecode GrowingPlantHeadBlock.randomTick @43-53: canGrowInto)
+act	ice	0	0	0	11	1	1	0	0	0	0.0	water	3	-	-	jar (bytecode IceBlock.randomTick @0-22: brightness > 11 - dampening; harness dampening/ice 1)
+act	ice	0	0	0	10	1	1	0	0	0	0.0	-	-	-	-	jar (bytecode IceBlock.randomTick @8-15)
+act	snow	0	0	0	12	0	1	0	0	0	0.0	air	3	-	-	jar (bytecode SnowLayerBlock.randomTick @0-25; harness dampening/snow 0)
+act	snow	0	0	0	11	0	1	0	0	0	0.0	-	-	-	-	jar (bytecode SnowLayerBlock.randomTick @8-10)
