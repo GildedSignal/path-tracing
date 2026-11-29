@@ -32,6 +32,9 @@ Base `main` `ee0a4a6e`; worktree `D:\path-tracing-wt\derived`; branch `w9/derive
 
 ## The census
 
+Two grains: the player's hot struct (`state.rs`, sections A and B — 69 hot fields, 42 profile fields),
+and the world and the bodies under it (`sim.rs` and the entity modules, sections C and D).
+
 ### A. The generator's own variables — the largest write mass, no derivation available
 
 | field | writes (law lines) | readers | verdict | derive fn |
@@ -104,7 +107,7 @@ last column is why a row is still standing.
 
 | # | field(s) | W | D | = | derive fn | file | free? | why not taken / kept |
 |---|---|---|---|---|---|---|---|---|
-| 1 | `fall_distance` | 17 | 1 | **17** | the geometric sum of `−Δy` since the reset event (ratio 0.98); no such function in the tree | `core.rs` 11, `sim.rs` 3 | no — `core.rs` | the top row overall, in the one file three lanes touch; its resets are events (`landing`, water, levitation, flying) and the readers are `calculate_fall_power` + `defect.rs` |
+| 1 | `fall_distance` | 17 | 1 | **17** | the geometric sum of `−Δy` since the reset event (ratio 0.98); no such function in the tree | `core.rs` 11, `sim.rs` 3 | no — `core.rs` | the top row overall, in the one file three lanes touch; its resets are events (landing, water, levitation, flying) and its readers are the step gate at `core.rs:444`, fall damage at `core.rs:540`, and `defect.rs:763` |
 | 2 | `pressure_plate_positions`, `tripwire_positions` | 6 | 2 | **12** | `CellState::PressurePlate` / `TripwireWire` per cell, and the nearest entities' footprints instead of the registry | `sim.rs` | no — `sim.rs` | the only poll in the law; the projection exists, the query does not. Tied at 12 with rank 3 and placed first because a poll is what D=2 is for |
 | 3 | `in_water`, `in_lava`, `eye_in_water`, `underwater`, `water_height`, `lava_height` | 12 | 1 | **12** | `immerse`'s one query | `core.rs` | no — `core.rs` | a memo for ~40 reads a tick: the derivation costs more than the field |
 | 4 | the 11 `Profile` effect flags | 11 | 1 | **11** | `effect_book.iter().find(\|i\| i.kind == kind).map(\|i\| i.amplifier)` | writes `attributes.rs` (free), reads `core.rs` | half | reads are in `core.rs`; the write side alone cannot delete the field |
@@ -203,12 +206,5 @@ was deleted; it is a control, not a witness.
 
 ## Verdict
 
-The law's write mass is the generator's own phase (`velocity` 89, `position` 28 — the second already
-derived one grain up by `advance_cycles`), not a store of derived values; the derivable residue is one
-poll (`sim.rs`'s plate and tripwire registry), one damped sum (`fall_distance`), eleven book rows held
-as fields, and a handful of two-line copies in the cold files — of which the mount attributes (8 sites,
-`mounts.rs`) were the best inside a file no lane owns, converted to one row per kind with all 20
-attribute bits `diff`-identical before and after, every suite unchanged (96 + 21 + 31 + 2 passed, 6
-ignored, exit 0), and the law 6 code lines smaller; what stays unproven is that any of the three
-contended rows pays in ticks, which no measurement here claims.
+**The law's write mass is the generator's own phase, not a store of derived values** — `velocity` 89 and `position` 28, the second already derived one grain up by `advance_cycles` — so what is left to derive is one poll (`sim.rs`'s plate and tripwire registry, 6 × 2), one damped sum (`fall_distance`, 17 × 1) and eleven book rows held as fields (11 × 1), all in files other lanes hold; the best inside a free file was the mount attribute copy chain (`mounts.rs`, 8 × 1), now one row per kind, 166 → 160 law code lines and raw ±0, 20 attribute values and every suite unmoved (96 + 21 + 31 + 2 passed, 6 ignored, exit 0), no row touched — and whether any of the three contended rows pays in ticks is not claimed.
 
