@@ -551,7 +551,22 @@ impl SpatialCrowdIndex {
     /// Call it for exactly the bodies whose box or position changed since the last `rebuild` or
     /// `relocate`, before any mover queries. `push_pair` writes velocity only, so a push never
     /// needs a relocate.
+    /// Edits the index to match body `i`'s current section, box and existence, in O(1).
+    ///
+    /// One function for a move and for a spawn, because they are one edit: the index does not know
+    /// *why* a body changed, only that what it recorded for `i` is stale. A body that left goes
+    /// through the same call with its box emptied; a body that appeared arrives with `i` past the
+    /// old length and the arrays grow. Call it once per body whose box or position changed since
+    /// the last `rebuild`/`relocate`, before any mover queries. `push_pair` writes velocity only,
+    /// so a push never needs a relocate.
     pub fn relocate(&mut self, entities: &[ContactEntity], i: usize) {
+        if i >= self.spans.len() {
+            self.sections.resize(i + 1, [0; 3]);
+            self.spans.resize(i + 1, 0);
+            self.next.resize((i + 1) * SLOTS, NO_SLOT);
+            self.prev.resize((i + 1) * SLOTS, NO_SLOT);
+            self.slot_bucket.resize((i + 1) * SLOTS, NO_SLOT);
+        }
         self.unlink(i);
         self.bin(entities, i);
     }
@@ -738,7 +753,13 @@ impl SpatialCrowdIndex {
 
     /// Runs `LivingEntity.pushEntities` across all living/mob entities in `entities[0..n]`
     /// with O(N) spatial lookup and Mojang-identical per-pair commit order.
-    pub fn step_crowd_push(
+    /// One step of the crowd, on an index the caller has kept current.
+    ///
+    /// This does **not** re-derive the index from the positions. The certificate is that the index
+    /// is edited once per move or spawn, by `relocate`, so a step costs one query per mover and
+    /// nothing else. Between those edits the answer cannot change: the only things a query reads
+    /// are a body's section, its box, and which bucket it is in.
+    pub fn push_step(
         &mut self,
         entities: &mut [ContactEntity],
         max_entity_cramming: i32,
@@ -746,7 +767,6 @@ impl SpatialCrowdIndex {
         mut random_next_int_4: impl FnMut(usize) -> i32,
         mut on_cram: impl FnMut(usize, f32),
     ) {
-        self.rebuild(entities);
         let n = entities.len();
         let mut neighbors = std::mem::take(&mut self.neighbor_scratch);
 
@@ -789,6 +809,21 @@ impl SpatialCrowdIndex {
 
         neighbors.clear();
         self.neighbor_scratch = neighbors;
+    }
+
+    /// The cold path: build the index from every body, then take one step. Kept for a caller that
+    /// has no certificate yet (a bench, a first tick). A caller that maintains the index calls
+    /// `rebuild` once and `relocate` per edit, and then `push_step` — never this.
+    pub fn step_crowd_push(
+        &mut self,
+        entities: &mut [ContactEntity],
+        max_entity_cramming: i32,
+        same_vehicle: impl Fn(usize, usize) -> bool,
+        random_next_int_4: impl FnMut(usize) -> i32,
+        on_cram: impl FnMut(usize, f32),
+    ) {
+        self.rebuild(entities);
+        self.push_step(entities, max_entity_cramming, same_vehicle, random_next_int_4, on_cram);
     }
 }
 #[cfg(test)]
@@ -934,6 +969,77 @@ mod crowd_witness {
         b.on_climbable = true;
         b.team_id = Some(1);
         assert!(!pushable_by(&a, &b));
+    }
+
+    /// The crowd index's certificate, as a row: an index **edited once per move or spawn** answers
+    /// exactly as one **re-derived from every position**, step after step, bit for bit.
+    ///
+    /// This is the row the poll is judged against. The cold path below — `rebuild` from all
+    /// positions, then `push_step` — is what `step_crowd_push` does internally; the maintained path
+    /// is `rebuild` once, then `relocate` for the one body that changed, then `push_step`. Six
+    /// steps of a walking crowd, a spawn part-way through, cramming on, and every velocity compared
+    /// by `to_bits` plus the cram events in order.
+    #[test]
+    fn a_maintained_index_answers_exactly_as_the_cold_path() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next_f = |lo: f64, hi: f64| -> f64 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            lo + (((seed >> 11) as f64) / ((1u64 << 53) as f64)) * (hi - lo)
+        };
+        let new_body = |next_f: &mut dyn FnMut(f64, f64) -> f64, i: usize| {
+            let pos = Vec3::new(next_f(-1.2, 1.2), next_f(-0.5, 0.5), next_f(-1.2, 1.2));
+            let mut e = match i % 9 {
+                0 => ContactEntity::boat(pos, Vec3::new(next_f(-0.1, 0.1), 0.0, next_f(-0.1, 0.1))),
+                4 => ContactEntity::shulker(pos),
+                _ => ContactEntity::player(pos, Vec3::new(next_f(-0.1, 0.1), 0.0, next_f(-0.1, 0.1))),
+            };
+            if i % 7 == 0 {
+                e.is_passenger = true;
+            }
+            e
+        };
+
+        let mut maintained: Vec<ContactEntity> = (0..40).map(|i| new_body(&mut next_f, i)).collect();
+        let mut index = SpatialCrowdIndex::new();
+        index.rebuild(&maintained);
+
+        for step in 0..6 {
+            // A spawn: the slice grows and the index learns of the new body the same way it learns
+            // of a move. `relocate` is the one edit for both.
+            if step == 3 {
+                let born = new_body(&mut next_f, maintained.len());
+                maintained.push(born);
+                index.relocate(&maintained, maintained.len() - 1);
+            }
+            // A move for every body, in place, then one edit each.
+            for i in 0..maintained.len() {
+                maintained[i].position = maintained[i].position.plus(Vec3::new(0.35, 0.0, -0.2));
+                maintained[i].aabb = Aabb::player(maintained[i].position, 1.8);
+                index.relocate(&maintained, i);
+            }
+
+            // The cold path on a copy of the same state: rebuild from every position.
+            let mut cold = maintained.clone();
+            let mut cold_index = SpatialCrowdIndex::new();
+            cold_index.rebuild(&cold);
+            let mut cold_crams = Vec::new();
+            cold_index.push_step(&mut cold, 24, |_, _| false, |i| (i % 4) as i32, |i, d| {
+                cold_crams.push((i, d.to_bits()))
+            });
+
+            let mut warm_crams = Vec::new();
+            index.push_step(&mut maintained, 24, |_, _| false, |i| (i % 4) as i32, |i, d| {
+                warm_crams.push((i, d.to_bits()))
+            });
+
+            assert_eq!(warm_crams, cold_crams, "cram events on step {step}");
+            for (i, (warm, cold)) in maintained.iter().zip(cold.iter()).enumerate() {
+                assert_eq!(warm.velocity.x.to_bits(), cold.velocity.x.to_bits(), "vx {i} step {step}");
+                assert_eq!(warm.velocity.y.to_bits(), cold.velocity.y.to_bits(), "vy {i} step {step}");
+                assert_eq!(warm.velocity.z.to_bits(), cold.velocity.z.to_bits(), "vz {i} step {step}");
+            }
+        }
+        assert!(!maintained.is_empty());
     }
 
     /// Proves `SpatialCrowdIndex::step_crowd_push` is bit-identical to a literal
