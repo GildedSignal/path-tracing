@@ -1057,37 +1057,38 @@ impl<'a, W: World> SimWorld<'a, W> {
     // Redstone signals & wire evaluation (reusing interact.rs & neighbor.rs)
     // ------------------------------------------------------------------------
 
+    /// A wire's four horizontal sides, each as the three cells its connection and its power both
+    /// read: the side itself, the cell above it and the cell below it (`RedStoneWireBlock`).
+    fn wire_sides(&self, pos: BlockPos) -> [(StateId, StateId, StateId); 4] {
+        Direction::HORIZONTAL.map(|dir| {
+            let side = dir.relative_by(pos, 1);
+            (
+                self.cell(side),
+                self.cell(Direction::Up.relative_by(side, 1)),
+                self.cell(Direction::Down.relative_by(side, 1)),
+            )
+        })
+    }
+
     fn wire_has_connections(&self, pos: BlockPos) -> [bool; 4] {
         let above_conductor = self
             .cell(Direction::Up.relative_by(pos, 1))
             .is_redstone_conductor();
-        let mut conn = [false; 4];
-        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-            let side = dir.relative_by(pos, 1);
-            let sc = self.cell(side);
-            let flat = matches!(sc.kind(), CellState::RedstoneWire { .. }) || sc.rules().is_signal_source;
-            if flat {
-                conn[i] = true;
-            } else if sc.is_redstone_conductor() {
-                if !above_conductor {
-                    let up = Direction::Up.relative_by(side, 1);
-                    conn[i] = matches!(self.cell(up).kind(), CellState::RedstoneWire { .. });
-                }
+        let wire = |c: StateId| matches!(c.kind(), CellState::RedstoneWire { .. });
+        let conn = self.wire_sides(pos).map(|(side, up, down)| {
+            if wire(side) || side.rules().is_signal_source {
+                true
+            } else if side.is_redstone_conductor() {
+                !above_conductor && wire(up)
             } else {
-                let down = Direction::Down.relative_by(side, 1);
-                conn[i] = matches!(self.cell(down).kind(), CellState::RedstoneWire { .. });
+                wire(down)
             }
-        }
+        });
         // Straight-line and cross connection rules (`RedStoneWireBlock.getConnectionState`):
         let [n, e, s, w] = conn;
         let ns_empty = !n && !s;
         let ew_empty = !e && !w;
-        [
-            n || ew_empty,
-            e || ns_empty,
-            s || ew_empty,
-            w || ns_empty,
-        ]
+        [n || ew_empty, e || ns_empty, s || ew_empty, w || ns_empty]
     }
 
     pub fn get_signal(&self, pos: BlockPos, dir: Direction, wire_should_signal: bool) -> u8 {
@@ -1191,30 +1192,19 @@ impl<'a, W: World> SimWorld<'a, W> {
         let above_conductor = self
             .cell(Direction::Up.relative_by(pos, 1))
             .is_redstone_conductor();
-        let mut incoming = [0u8; 4];
-        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-            let side = dir.relative_by(pos, 1);
-            let side_cell = self.cell(side);
-            let flat = match side_cell.kind() {
-                CellState::RedstoneWire { power: p } => Some(p),
-                _ => None,
-            };
-            let up_wire = match self.cell(Direction::Up.relative_by(side, 1)).kind() {
-                CellState::RedstoneWire { power: p } => Some(p),
-                _ => None,
-            };
-            let down_wire = match self.cell(Direction::Down.relative_by(side, 1)).kind() {
-                CellState::RedstoneWire { power: p } => Some(p),
-                _ => None,
-            };
-            incoming[i] = neighbor::redstone_wire_side_signal(
-                flat,
-                side_cell.is_redstone_conductor(),
+        let wire_power = |c: StateId| match c.kind() {
+            CellState::RedstoneWire { power } => Some(power),
+            _ => None,
+        };
+        let incoming = self.wire_sides(pos).map(|(side, up, down)| {
+            neighbor::redstone_wire_side_signal(
+                wire_power(side),
+                side.is_redstone_conductor(),
                 above_conductor,
-                up_wire,
-                down_wire,
-            );
-        }
+                wire_power(up),
+                wire_power(down),
+            )
+        });
         let target = neighbor::redstone_wire_target_strength(block_sig, incoming);
         if target != power {
             let wire_id = wire.block();
