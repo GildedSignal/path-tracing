@@ -2,6 +2,21 @@
 //!
 //! Block identity is passed as opaque `BlockId` / table properties; no block name
 //! branches appear in code.
+//!
+//! One recurrence, one field generator, and four rules that are four.
+//!
+//! The recurrence is `click -> state`: a click reads three facets off itself and the cell it
+//! lands in — the half it enters through ([`PlaceContext::click_half`]), the direction it looks
+//! ([`PlaceContext::horizontal_direction`]), and whether that cell holds water (the `waterlogged`
+//! of every family that has the property) — and each family maps those facets into its own state.
+//! What is shared is the facets, not the choice: `slab` and `stairs` take the same half from the
+//! same click, `stairs`/`trapdoor`/`door` differ in which direction they take (look, clicked
+//! face, look) and trapdoor's second branch takes a different half from the same click, so its
+//! half is not [`PlaceContext::click_half`] (the `one_click` test pins both statements).
+//!
+//! `scaffolding_state` is not a click rule at all: it is the field generator — a bounded integer
+//! relaxing over the cell graph (`distance`, capped at [`SCAFFOLDING_MAX_DISTANCE`], plus
+//! `bottom`), which the block tick re-runs to its fixed point. It takes no `PlaceContext`.
 
 use crate::basis::cell::{CellState, StateId, WorldMut};
 use crate::interact::{nearest_looking_directions, BlockId, Direction, DoorHalf};
@@ -27,9 +42,14 @@ impl PlaceContext {
         self.player_look_direction.unwrap_or(Direction::North)
     }
 
-    fn click_top_half(&self) -> bool {
-        self.clicked_face == Direction::Down
-            || (self.clicked_face != Direction::Up && self.click_y_offset() > 0.5)
+    /// The half the click enters through: the `DOWN` face enters the top half, `UP` the bottom,
+    /// and a face in between takes the half the ray crossed. This is the placement recurrence's
+    /// one shared facet rule — `SlabBlock.getStateForPlacement` and `StairBlock.getStateForPlacement`
+    /// both read it, and no other family does.
+    fn click_half(&self) -> Half {
+        let top = self.clicked_face == Direction::Down
+            || (self.clicked_face != Direction::Up && self.click_y_offset() > 0.5);
+        if top { Half::Top } else { Half::Bottom }
     }
 
     fn click_y_offset(&self) -> f64 {
@@ -71,10 +91,9 @@ pub fn slab_get_state_for_placement(
             waterlogged: false,
         };
     }
-    let is_top = ctx.click_top_half();
     SlabState {
         block_id: ctx.held_block_id,
-        slab_type: if is_top { SlabType::Top } else { SlabType::Bottom },
+        slab_type: if ctx.click_half() == Half::Top { SlabType::Top } else { SlabType::Bottom },
         waterlogged: cell_is_water,
     }
 }
@@ -152,11 +171,7 @@ pub fn stair_get_state_for_placement(
     get_stair: impl Fn(BlockPos) -> Option<StairState>,
 ) -> StairState {
     let facing = ctx.horizontal_direction();
-    let half = if ctx.click_top_half() {
-        Half::Top
-    } else {
-        Half::Bottom
-    };
+    let half = ctx.click_half();
     let shape = get_stairs_shape(facing, half, ctx.clicked_pos, get_stair);
     StairState {
         facing,
@@ -337,7 +352,8 @@ pub fn ladder_get_state_for_placement(
         ctx.replace_clicked,
     );
     for d in dirs {
-        if d.is_horizontal() && ladder_can_survive(ctx.clicked_pos, d.opposite(), &is_face_sturdy_at) {
+        // A vertical candidate is refused by the survive test itself, so the scan does not filter.
+        if ladder_can_survive(ctx.clicked_pos, d.opposite(), &is_face_sturdy_at) {
             return Some(LadderPlaceState {
                 facing: d.opposite(),
                 waterlogged: cell_is_water,
@@ -795,6 +811,77 @@ mod part3_tests {
         assert_eq!(scaffolding_collision_shape(dist4_bottom, 71.0, 70, true, false), ScaffoldingCollision::BelowLip);
         assert_eq!(scaffolding_collision_shape(dist4_nobottom, 71.0, 70, true, false), ScaffoldingCollision::Empty);
         assert_eq!(scaffolding_collision_shape(dist0, 71.0, 70, false, true), ScaffoldingCollision::Empty);
+    }
+}
+
+/// The four rules and the field generator against one click. Every value here is already pinned
+/// by a row above — slab and trapdoor at `North`/`64.5` (`part2_tests`), trapdoor's
+/// `replace_clicked` row, the door's two cells, the ladder behind a north wall, stone under
+/// scaffolding (`part3_tests`) — brought onto one click so that a fold of any two of them meets
+/// both rows at once. It answers: one recurrence for the half, four rules for the rest.
+#[cfg(test)]
+mod one_click {
+    use super::*;
+    use std::collections::HashMap;
+
+    const SLAB: BlockId = BlockId(1);
+    const TRAPDOOR: BlockId = BlockId(3);
+    const STAIRS: BlockId = BlockId(4);
+    const DOOR: BlockId = BlockId(10);
+    const LADDER: BlockId = BlockId(11);
+
+    /// A player looking north, clicking the north face of `pos` at the cell's centre height.
+    fn click(pos: BlockPos, replace_clicked: bool, held: BlockId) -> PlaceContext {
+        PlaceContext {
+            clicked_pos: pos,
+            clicked_face: Direction::North,
+            click_location: Vec3::new(pos[0] as f64 + 0.5, pos[1] as f64 + 0.5, pos[2] as f64 + 0.5),
+            replace_clicked,
+            is_inside: false,
+            is_sneaking: false,
+            player_look_direction: Some(Direction::North),
+            player_pitch_yaw: (0.0, 180.0),
+            held_block_id: held,
+            is_client_side: false,
+        }
+    }
+
+    #[test]
+    fn one_click_gives_one_half_and_four_rules() {
+        let pos = [0, 64, 0];
+        // One recurrence: the click's half, carried unchanged by slab, stairs and trapdoor.
+        assert_eq!(slab_get_state_for_placement(&click(pos, false, SLAB), StateId::AIR.block(), false).slab_type, SlabType::Bottom);
+        assert_eq!(stair_get_state_for_placement(&click(pos, false, STAIRS), false, |_| None).half, Half::Bottom);
+        let trapdoor = trapdoor_get_state_for_placement(&click(pos, false, TRAPDOOR), false, false);
+        assert_eq!((trapdoor.facing, trapdoor.half), (Direction::North, Half::Bottom));
+
+        // ... and the same click with `replace_clicked` moves trapdoor's half alone: its second
+        // branch has a second half rule, so no one family parameter can carry its half.
+        assert_eq!(slab_get_state_for_placement(&click(pos, true, SLAB), StateId::AIR.block(), false).slab_type, SlabType::Bottom);
+        assert_eq!(trapdoor_get_state_for_placement(&click(pos, true, TRAPDOOR), false, false).half, Half::Top);
+
+        // The door is two cells, not one state, and its half is fixed whatever the click says.
+        let lower = door_get_state_for_placement(&click(pos, false, DOOR), 319, true, |_| false, |_| DoorCellInfo::default()).unwrap();
+        assert_eq!(lower.half, DoorHalf::Lower);
+        let (upper_pos, upper, flags) = door_set_placed_by(lower, pos);
+        assert_eq!((upper_pos, upper.half, flags), ([0, 65, 0], DoorHalf::Upper, 3));
+
+        // The ladder takes its facing from the cell behind it: the same click places nothing, or
+        // a ladder facing south, depending only on which face is sturdy.
+        let north_wall = |p: BlockPos, face: Direction| p == [0, 64, -1] && face == Direction::South;
+        assert_eq!(ladder_get_state_for_placement(&click(pos, false, LADDER), None, false, |_, _| false), None);
+        assert_eq!(
+            ladder_get_state_for_placement(&click(pos, false, LADDER), None, false, north_wall),
+            Some(LadderPlaceState { facing: Direction::South, waterlogged: false })
+        );
+
+        // Scaffolding takes no click at all: `distance` is the field over the cell graph, so the
+        // same state is stable over stone and unsupported over air.
+        let mut grid = HashMap::<BlockPos, StateId>::new();
+        let scaffold = BlockId::of("scaffolding").default_state();
+        assert!(!scaffolding_supported(scaffolding_state(&grid, pos, scaffold)));
+        grid.insert([0, 63, 0], BlockId::of("stone").default_state());
+        assert!(scaffolding_supported(scaffolding_state(&grid, pos, scaffold)));
     }
 }
 
