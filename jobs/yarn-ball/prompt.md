@@ -1,3 +1,25 @@
+## The scheduler is `calendar::Wheel`, and a certificate is an entry on it
+
+Do not invent a timing structure. The map already names it (`detail/engine.md` 98, `detail/scales.md`
+124): a **class-major calendar, ES `calendar::Wheel`**, with canonical **`(tick, id, kind)`**
+tie-breaking instead of per-entity heaps, keeping sparse certificates so lockstep SIMD and GPU runs
+stay bit-identical.
+
+- **Periodic machines are not cascades.** A redstone clock, a moving fluid, a crop's wait, a
+  `WorldGait`: register the period, and the wheel owes **zero wake-ups while undisturbed**. It
+  materialises only on an edit shock. Draining a queue until it empties is what we are deleting.
+- **Invalidation is a lookup, not a scan.** A block edit finds the certificates it intersects
+  through the `16³` section / `64`-bit `4×4×4` subcell `SpaceTimeIndex`, waking intersecting
+  streams, flying arrows and periodic gait clocks in `O(1)` per handle. A wildcard's cone is one
+  entry, checked at the earliest tick it can reach a world tube — never every tick.
+- **Ties are canonical.** The order a tick's causes run in is `(tick, id, kind)`, and it decides
+  rows; it is not a float comparison and not "whatever the heap returns".
+
+So when a lane says "certificate", it means: one entry on the wheel, its class, its key, the
+dependencies the index can wake it by, and — the part that makes it a certificate — what an edit
+must intersect to break it. Something that cannot name its class and its invalidation set is not a
+certificate; it is a poll with extra words.
+
 ## Nothing is polled: a schedule is computed forward and carries its certificate
 
 A sensor does not sense. When it is placed — and again whenever something invalidates it — the law
