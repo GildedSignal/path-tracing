@@ -1214,15 +1214,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                 update_flags::CLIENTS,
                 update_flags::DEFAULT_LIMIT,
             );
-            let mut fan = Vec::with_capacity(7);
-            fan.push(pos);
-            for dir in Direction::ALL {
-                let np = dir.relative_by(pos, 1);
-                if !fan.contains(&np) {
-                    fan.push(np);
-                }
-            }
-            for target_pos in fan {
+            // The wire's own cell and its six neighbours; no direction repeats a position.
+            for target_pos in std::iter::once(pos).chain(Direction::ALL.map(|dir| dir.relative_by(pos, 1))) {
                 self.enqueue_update_neighbors(queue.as_deref_mut(), target_pos, wire_id, None);
             }
         }
@@ -1243,13 +1236,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let mut water_above_or_beside = false;
         let mut blue_ice_above_or_beside = false;
         if is_lava {
-            for dir in [
-                Direction::Up,
-                Direction::North,
-                Direction::South,
-                Direction::East,
-                Direction::West,
-            ] {
+            for dir in Direction::ALL.into_iter().filter(|d| *d != Direction::Down) {
                 let nc = self.cell(dir.relative_by(pos, 1));
                 if nc.fluid_info(self.fast_lava).is_some_and(|(k, _)| matches!(k, FlowKind::Water)) {
                     water_above_or_beside = true;
