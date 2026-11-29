@@ -91,7 +91,9 @@ pub fn bamboo_outline_aabb(pos: BlockPos, leaves: BambooLeaves) -> Aabb {
 pub const SHULKER_ANIMATION_STEP: f32 = 0.1;
 pub const SHULKER_CAN_OPEN_DEFLATE: f64 = 1.0e-6;
 pub const SHULKER_ENTITY_PUSH_PADDING: f64 = crate::shapes::ENTITY_PUSH_PADDING;
-const FULL_CUBE: Aabb = Aabb::UNIT;
+/// The shape's own frame, `Shulker.getProgressAabb` at `width = 1` with the pivot not yet added:
+/// the cell's unit cube about its bottom centre, which the lid slides out of along `facing`.
+const SHULKER_FRAME: Aabb = Aabb::ordered(-0.5, 0.0, -0.5, 0.5, 1.0, 0.5);
 
 /// `ShulkerBoxBlockEntity$AnimationStatus` ordinals (`0..=3`).
 #[repr(u8)]
@@ -125,58 +127,51 @@ pub fn aabb_contract(box_: Aabb, x: f64, y: f64, z: f64) -> Aabb {
     box_.contract(Vec3::new(x, y, z))
 }
 
-/// `Shulker.getProgressDeltaAabb(float width, Direction dir, float from, float to, Vec3 pivot)`
-/// (`Shulker.txt:551-657`).
-pub fn shulker_progress_delta_aabb(
-    width: f32,
-    facing: Direction,
-    from: f32,
-    to: f32,
-    pivot: Vec3,
-) -> Aabb {
-    let wf = width as f64;
-    let half = (-width) as f64 * 0.5;
-    let base = Aabb::new(half, 0.0, half, wf * 0.5, wf, wf * 0.5);
-    let max_progress = from.max(to) as f64;
-    let min_progress = from.min(to) as f64;
+/// The shape in its own frame: the lid slides `progress` of a cell along `facing` out of
+/// `SHULKER_FRAME`, so `progress = 0` is the cell's unit cube and `progress = 1` overhangs by one.
+#[inline]
+fn shulker_frame(facing: Direction, progress: f32) -> Aabb {
     let [sx, sy, sz] = facing.step();
-    let expanded = base.expand(Vec3::new(
-        sx as f64 * max_progress * wf,
-        sy as f64 * max_progress * wf,
-        sz as f64 * max_progress * wf,
-    ));
-    let contracted = aabb_contract(
-        expanded,
-        (-sx) as f64 * (1.0 + min_progress) * wf,
-        (-sy) as f64 * (1.0 + min_progress) * wf,
-        (-sz) as f64 * (1.0 + min_progress) * wf,
-    );
-    contracted.moved(pivot)
+    let p = progress as f64;
+    SHULKER_FRAME.expand(Vec3::new(sx as f64 * p, sy as f64 * p, sz as f64 * p))
 }
 
-/// `Shulker.getProgressAabb(float width, Direction dir, float progress, Vec3 pivot)`
-/// (`Shulker.txt:541-549`).
+/// `Shulker.getProgressAabb(1.0f, dir, progress, bottomCentre(cell))` — **the one shape**: how far
+/// the lid has slid, in the cell it belongs to. The collision box, the box a closed box needs to
+/// open into and the animation sweep are all this function at one or two progresses; the shape
+/// belongs to the block entity, not the cell, so `progress` is what places it.
 #[inline]
-pub fn shulker_progress_aabb(width: f32, facing: Direction, progress: f32, pivot: Vec3) -> Aabb {
-    shulker_progress_delta_aabb(width, facing, -1.0, progress, pivot)
+pub fn shulker_shape(facing: Direction, progress: f32, cell: BlockPos) -> Aabb {
+    shulker_frame(facing, progress).moved(Vec3::block_bottom_center(cell))
+}
+
+/// `Shulker.getProgressDeltaAabb(1.0f, dir, from, to, bottomCentre(cell))`: the band the lid's face
+/// sweeps between two progresses — the shape at the further progress, less the part the nearer
+/// progress already covers. `from = -1` contracts nothing, so that is the closed-to-`to` shape.
+pub fn shulker_sweep(facing: Direction, from: f32, to: f32, cell: BlockPos) -> Aabb {
+    let [sx, sy, sz] = facing.step();
+    let covered = 1.0 + from.min(to) as f64;
+    aabb_contract(
+        shulker_frame(facing, from.max(to)),
+        -(sx as f64) * covered,
+        -(sy as f64) * covered,
+        -(sz as f64) * covered,
+    )
+    .moved(Vec3::block_bottom_center(cell))
 }
 
 impl ShulkerBoxEntityState {
-    /// `ShulkerBoxBlockEntity.getProgress(float partialTick)`: `Mth.lerp(partialTick, progressOld, progress)`.
+    /// `ShulkerBoxBlockEntity.getProgress(float partialTick)`: `Mth.lerp(partialTick, progressOld, progress)`,
+    /// in f32 as in the jar (`math::lerp` rounds in f64 and would move the box).
     #[inline]
     pub fn get_progress(&self, partial_tick: f32) -> f32 {
         self.progress_old + partial_tick * (self.progress - self.progress_old)
     }
 
-    /// `ShulkerBoxBlockEntity.getBoundingBox(BlockState)` (`@192-213`):
-    /// `Shulker.getProgressAabb(1.0f, facing, 0.5f * getProgress(1.0f), Vec3(0.5, 0, 0.5))`.
+    /// `ShulkerBoxBlockEntity.getBoundingBox(BlockState)` (`@192-213`): the one shape at half the
+    /// entity's progress (the lid is drawn across two cells) in the cell's own coordinates.
     pub fn local_bounding_box(&self, facing: Direction) -> Aabb {
-        shulker_progress_aabb(
-            1.0,
-            facing,
-            0.5f32 * self.get_progress(1.0),
-            Vec3::new(0.5, 0.0, 0.5),
-        )
+        shulker_shape(facing, 0.5f32 * self.get_progress(1.0), [0, 0, 0])
     }
 
     /// `ShulkerBoxBlockEntity.updateAnimation` (`@94-184`): exact f32 step, neighbor-update
@@ -206,11 +201,8 @@ impl ShulkerBoxEntityState {
         }
         ShulkerAnimationTickResult {
             do_neighbor_updates: self.progress_old == start || reached,
-            move_collided_sweep: (step > 0.0).then(|| {
-                shulker_progress_delta_aabb(
-                    1.0, facing, self.progress_old, next, Vec3::block_bottom_center(pos),
-                )
-            }),
+            move_collided_sweep: (step > 0.0)
+                .then(|| shulker_sweep(facing, self.progress_old, next, pos)),
         }
     }
 }
@@ -219,27 +211,21 @@ impl ShulkerBoxEntityState {
 /// full unit cube when the block entity is absent or `Closed`, else `be.local_bounding_box(facing)`.
 #[inline]
 pub fn shulker_collision_aabb(facing: Direction, be: Option<ShulkerBoxEntityState>) -> Aabb {
-    match be {
-        Some(entity) => entity.local_bounding_box(facing),
-        None => FULL_CUBE,
-    }
+    be.map_or(Aabb::UNIT, |entity| entity.local_bounding_box(facing))
 }
 
-/// `ShulkerBoxBlock.getBlockSupportShape`: `SHAPES_OPEN_SUPPORT[facing.opposite()]`
-/// (1/16 plate on the closed back face) when `!closed`, else the full unit cube.
+/// `ShulkerBoxBlock.getBlockSupportShape`: the block's own shape while closed — the one shape at
+/// `progress = 0` — else `SHAPES_OPEN_SUPPORT[facing.opposite()]`, a 1/16 plate on the back face.
 #[inline]
-pub const fn shulker_open_support_aabb(facing: Direction, closed: bool) -> Aabb {
-    if closed {
-        return FULL_CUBE;
-    }
-    Aabb::unit_face(facing.opposite(), 1.0 / 16.0)
+pub fn shulker_open_support_aabb(facing: Direction, closed: bool) -> Aabb {
+    if closed { shulker_shape(facing, 0.0, [0, 0, 0]) } else { Aabb::unit_face(facing.opposite(), 1.0 / 16.0) }
 }
 
-/// `ShulkerBoxBlock.canOpen` (`@12-39`): `getProgressDeltaAabb(1.0, facing, 0.0, 0.5, bottomCenter).deflate(1.0e-6)`.
+/// `ShulkerBoxBlock.canOpen` (`@12-39`): the band from closed to half open
+/// (`getProgressDeltaAabb(1.0, facing, 0.0, 0.5, bottomCenter).deflate(1.0e-6)`).
 #[inline]
 pub fn shulker_can_open_box(pos: BlockPos, facing: Direction) -> Aabb {
-    let pivot = Vec3::block_bottom_center(pos);
-    shulker_progress_delta_aabb(1.0, facing, 0.0, 0.5, pivot).deflate(SHULKER_CAN_OPEN_DEFLATE)
+    shulker_sweep(facing, 0.0, 0.5, pos).deflate(SHULKER_CAN_OPEN_DEFLATE)
 }
 
 /// `ShulkerBoxBlock.canOpen`: returns `true` unconditionally if `status != Closed`, otherwise
