@@ -411,6 +411,10 @@ mod tests {
         assert!(landing.reset_fall_distance);
         assert_eq!(landing.damage, 5.0);
         assert_eq!(p2.fall_distance.to_bits(), 0);
+        // The table as it stands: deleting a row fails the build.
+        assert_eq!(include_str!("../tests/data/pearl_momentum.tsv").lines()
+            .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty()).count(),
+            2, "pearl_momentum.tsv rows");
         let version = crate::basis::cell::DATA_VERSION.to_string();
         let expected = include_str!("../tests/data/pearl_momentum.tsv").lines()
             .find_map(|line| line.split_once('\t').filter(|(id, _)| *id == version).map(|(_, bits)| bits))

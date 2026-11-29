@@ -498,3 +498,19 @@ fn the_detector_rail_row_is_the_jar_table() {
     assert_eq!(rail.support, Some(Support::Below), "the rail announces the block below");
     assert_eq!(rail.fall_tick(true), None, "block_hooks.rs:431 schedules only while a cart is there");
 }
+
+/// The row counts of the tables this file judges: deleting a row fails the build. N is each table
+/// as it stands.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows_of(TABLE), 11, "data/sensors.tsv");
+    assert_eq!(rows_of(HOOKS), 294, "data/world_hooks.tsv");
+    assert_eq!(rows_of(REDSTONE), 326, "data/cauldron_redstone.tsv");
+    assert_eq!(rows_of(PROJECTILES), 547, "data/projectiles_redstone.tsv");
+    assert_eq!(rows_of(ITEMS), 467, "data/world_items_vehicles.tsv");
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+}

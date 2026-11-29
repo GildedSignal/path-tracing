@@ -154,3 +154,16 @@ fn rail_wire_witness() {
     assert_eq!(rail_under(&cells, Vec3::new(7.5, 5.0625, 7.5)).map(|(cell, _)| cell), None,
         "two cells up is not a rail");
 }
+
+/// The row count of every table this file judges. The loops above pin the values of each row;
+/// this pins the set of rows itself, so deleting a row fails the build. N is the table as it stands.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows_of(include_str!("data/rail_wire.tsv")), 46, "data/rail_wire.tsv");
+    assert_eq!(rows_of(include_str!("data/world_items_vehicles.tsv")), 467, "data/world_items_vehicles.tsv");
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+}

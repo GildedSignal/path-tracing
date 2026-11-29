@@ -146,3 +146,15 @@ fn blast_rows() {
         }
     }
 }
+
+/// The row count of every table this file judges. The loops above pin the values of each row;
+/// this pins the set of rows itself, so deleting a row fails the build. N is the table as it stands.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows_of(include_str!("data/blast.tsv")), 21, "data/blast.tsv");
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+}

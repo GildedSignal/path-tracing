@@ -228,3 +228,15 @@ fn growth_around_the_cell() {
     assert_eq!(growth::age(block("wheat")), Some(0), "a fresh crop is age 0");
     assert_eq!(growth::age(block("stone")), None, "a block without the property");
 }
+
+/// The row count of the table this file judges: deleting a row fails the build. N is the table as
+/// it stands.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows_of(TABLE), 31, "data/growth.tsv");
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+}

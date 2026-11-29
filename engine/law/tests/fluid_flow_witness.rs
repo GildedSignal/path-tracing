@@ -305,3 +305,15 @@ fn one_decrement_two_absences() {
     assert_eq!(get_new_liquid(FlowKind::Water, 8, 0, false, false, false).amount, 7);
     assert_eq!(get_new_liquid(FlowKind::Water, 0, 2, false, true, true), Amount::WATER_SOURCE);
 }
+
+/// The row count of the table this file judges: deleting a row fails the build. N is the table as
+/// it stands.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows_of(include_str!("data/fluid_flow.tsv")), 74, "data/fluid_flow.tsv");
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+}

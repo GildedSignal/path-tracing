@@ -250,3 +250,17 @@ fn portal_wire_reports_the_engine_write_log_and_the_dimension_it_was_given() {
     assert_eq!(wire.writes().iter().filter(|w| w.flags == 18).count(), 6, "the 2x3 inside, flag 18");
     assert_eq!(wire.writes().iter().filter(|w| w.flags == 3).count(), 14, "the 4x5 ring, flag 3");
 }
+
+/// The row counts of the tables this file judges: deleting a row fails the build. N is each table
+/// as it stands.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows_of(TABLE), 112, "data/portal_wire.tsv");
+    assert_eq!(rows_of(include_str!("data/mounts_breath_void.tsv")), 593, "data/mounts_breath_void.tsv");
+    assert_eq!(rows_of(include_str!("data/vehicles_wormholes.tsv")), 65, "data/vehicles_wormholes.tsv");
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+}

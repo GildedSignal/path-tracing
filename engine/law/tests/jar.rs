@@ -6351,3 +6351,77 @@ fn jar_piston_constants() {
     assert_eq!(STUCK_BOX_HEIGHT, 1.500001);
     assert_eq!(PROGRESS_STEP, 0.5);
 }
+
+/// The row count of every table this file judges. The loops above pin the values of each row;
+/// this pins the set of rows itself, so deleting a row fails the build. N is the table as it stands.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows_of(include_str!("data/attributes.tsv")), 12, "data/attributes.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_dismount.tsv")), 8, "data/boat_dismount.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_ground_friction.tsv")), 4, "data/boat_ground_friction.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_mount.tsv")), 6, "data/boat_mount.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_physics.tsv")), 15, "data/boat_physics.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_rider.tsv")), 15, "data/boat_rider.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_seats.tsv")), 5, "data/boat_seats.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_trace.tsv")), 1, "data/boat_trace.tsv");
+    assert_eq!(rows_of(include_str!("data/boat_trig.tsv")), 3, "data/boat_trig.tsv");
+    assert_eq!(rows_of(include_str!("data/cauldron_redstone.tsv")), 326, "data/cauldron_redstone.tsv");
+    assert_eq!(rows_of(include_str!("data/combat_explosion.tsv")), 16, "data/combat_explosion.tsv");
+    assert_eq!(rows_of(include_str!("data/core_flying_speed.tsv")), 4, "data/core_flying_speed.tsv");
+    assert_eq!(rows_of(include_str!("data/core_food_seeds.tsv")), 7, "data/core_food_seeds.tsv");
+    assert_eq!(rows_of(include_str!("data/core_food_ticks.tsv")), 19, "data/core_food_ticks.tsv");
+    assert_eq!(rows_of(include_str!("data/core_knockback.tsv")), 5, "data/core_knockback.tsv");
+    assert_eq!(rows_of(include_str!("data/core_sprint_states.tsv")), 7, "data/core_sprint_states.tsv");
+    assert_eq!(rows_of(include_str!("data/core_sprint_steps.tsv")), 11, "data/core_sprint_steps.tsv");
+    assert_eq!(rows_of(include_str!("data/epsilons.tsv")), 4, "data/epsilons.tsv");
+    assert_eq!(rows_of(include_str!("data/falling.tsv")), 20, "data/falling.tsv");
+    assert_eq!(rows_of(include_str!("data/intersections.tsv")), 512, "data/intersections.tsv");
+    assert_eq!(rows_of(include_str!("data/landings.tsv")), 15, "data/landings.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_action_restricted.tsv")), 5, "data/mining_action_restricted.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_can_destroy.tsv")), 4, "data/mining_can_destroy.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_destroy_block.tsv")), 7, "data/mining_destroy_block.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_destroy_speed.tsv")), 23, "data/mining_destroy_speed.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_durability.tsv")), 3, "data/mining_durability.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_exhaustion.tsv")), 4, "data/mining_exhaustion.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_reach.tsv")), 6, "data/mining_reach.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_remove_block.tsv")), 4, "data/mining_remove_block.tsv");
+    assert_eq!(rows_of(include_str!("data/mining_tool_rules.tsv")), 3, "data/mining_tool_rules.tsv");
+    assert_eq!(rows_of(include_str!("data/mounts_breath_void.tsv")), 593, "data/mounts_breath_void.tsv");
+    assert_eq!(rows_of(include_str!("data/movement_wired.tsv")), 270, "data/movement_wired.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_area.tsv")), 2, "data/piston_area.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_base_fix.tsv")), 2, "data/piston_base_fix.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_entity.tsv")), 3, "data/piston_entity.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_extended.tsv")), 4, "data/piston_extended.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_movement.tsv")), 1, "data/piston_movement.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_progress.tsv")), 12, "data/piston_progress.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_resolve.tsv")), 7, "data/piston_resolve.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_stick.tsv")), 4, "data/piston_stick.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_stuck.tsv")), 4, "data/piston_stuck.tsv");
+    assert_eq!(rows_of(include_str!("data/piston_trigger.tsv")), 8, "data/piston_trigger.tsv");
+    assert_eq!(rows_of(include_str!("data/place_door_hinge.tsv")), 9, "data/place_door_hinge.tsv");
+    assert_eq!(rows_of(include_str!("data/place_door_signal_set.tsv")), 1, "data/place_door_signal_set.tsv");
+    assert_eq!(rows_of(include_str!("data/place_door_state.tsv")), 3, "data/place_door_state.tsv");
+    assert_eq!(rows_of(include_str!("data/place_ladder.tsv")), 5, "data/place_ladder.tsv");
+    assert_eq!(rows_of(include_str!("data/place_one_click.tsv")), 10, "data/place_one_click.tsv");
+    assert_eq!(rows_of(include_str!("data/place_scaffold_context.tsv")), 6, "data/place_scaffold_context.tsv");
+    assert_eq!(rows_of(include_str!("data/place_scaffold_shape.tsv")), 5, "data/place_scaffold_shape.tsv");
+    assert_eq!(rows_of(include_str!("data/place_scaffold_state.tsv")), 2, "data/place_scaffold_state.tsv");
+    assert_eq!(rows_of(include_str!("data/place_slab_replace.tsv")), 7, "data/place_slab_replace.tsv");
+    assert_eq!(rows_of(include_str!("data/place_slab_state.tsv")), 5, "data/place_slab_state.tsv");
+    assert_eq!(rows_of(include_str!("data/place_stairs.tsv")), 9, "data/place_stairs.tsv");
+    assert_eq!(rows_of(include_str!("data/place_trapdoor.tsv")), 8, "data/place_trapdoor.tsv");
+    assert_eq!(rows_of(include_str!("data/player_elytra_damage.tsv")), 280, "data/player_elytra_damage.tsv");
+    assert_eq!(rows_of(include_str!("data/projectiles_redstone.tsv")), 547, "data/projectiles_redstone.tsv");
+    assert_eq!(rows_of(include_str!("data/rays.tsv")), 512, "data/rays.tsv");
+    assert_eq!(rows_of(include_str!("data/shapes.tsv")), 1024, "data/shapes.tsv");
+    assert_eq!(rows_of(include_str!("data/sprint.tsv")), 4096, "data/sprint.tsv");
+    assert_eq!(rows_of(include_str!("data/vehicles_wormholes.tsv")), 65, "data/vehicles_wormholes.tsv");
+    assert_eq!(rows_of(include_str!("data/world_hooks.tsv")), 294, "data/world_hooks.tsv");
+    assert_eq!(rows_of(include_str!("data/world_items_vehicles.tsv")), 467, "data/world_items_vehicles.tsv");
+    assert_eq!(rows_of(include_str!("data/world_sim.tsv")), 63, "data/world_sim.tsv");
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+}
