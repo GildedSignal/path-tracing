@@ -17,7 +17,9 @@
 //! cooldown in the same pass. A tick here assumes that decrement already
 //! happened (`ServerResourceEvent::HurtCooldownTick`).
 
+use crate::certificate::{Certificate, Class, Deps, Evidence, Generator, Local, Seat, Table};
 use crate::state::PlayerState;
+use crate::ticks::TickPriority;
 
 /// The kit's verbs for the effects the bot's plan consumes. A block is its
 /// answers to the kit's verbs; an effect is its answers to these.
@@ -41,12 +43,75 @@ impl EffectKind {
     }
 }
 
+/// The first tick at or after `now` in `origin, origin + every, ...`.
+fn on_or_after(origin: i32, every: i32, now: i32) -> i32 {
+    debug_assert!(every > 0);
+    now + (origin - now).rem_euclid(every)
+}
+
+/// A periodic effect's schedule: when it next fires, how often after that, and when the countdown
+/// is spent. Computed once — at `new`, and again in `update` when a stronger dose lands — instead
+/// of asking `duration % interval` on every tick.
+///
+/// `duration % interval == 0` is this schedule's `first_in == 0`: the modulo was the crossing
+/// discovered late, the certificate is the same crossing computed forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Period {
+    /// Ticks from the schedule's origin until the next fire.
+    pub first_in: i32,
+    /// Ticks between fires after the first (`base >> amplifier`).
+    pub every: i32,
+    /// Ticks from the origin until the countdown is spent; a fire needs `offset < ends_in`.
+    pub ends_in: i32,
+}
+
+impl Period {
+    /// `base >> amplifier` ticks. `None` when there is no countdown to schedule: an infinite
+    /// duration reads the entity's tick count, which is the entity's phase, not this effect's.
+    pub const fn of(duration: i32, amplifier: i32, base: i32) -> Option<Self> {
+        if duration < 0 {
+            return None;
+        }
+        let interval = base >> (amplifier & 31);
+        // The jar fires every tick when the shift leaves nothing (`interval <= 0`).
+        if interval <= 0 {
+            return Some(Self { first_in: 0, every: 1, ends_in: duration });
+        }
+        Some(Self { first_in: duration % interval, every: interval, ends_in: duration })
+    }
+
+    /// Ticks until the next fire, or `None` when the countdown ends first.
+    pub fn next_in(&self, now: i32) -> Option<i32> {
+        let at = on_or_after(self.first_in, self.every, now);
+        (at < self.ends_in).then_some(at - now)
+    }
+
+    /// The fire offsets over the whole countdown, for a witness to read.
+    pub fn offsets(&self) -> impl Iterator<Item = i32> + '_ {
+        let mut next = self.first_in;
+        std::iter::from_fn(move || {
+            if next >= self.ends_in {
+                return None;
+            }
+            let at = next;
+            next += self.every;
+            Some(at)
+        })
+    }
+}
+
 /// The periodic row of `MobEffect.shouldApplyEffectTickThisTick`, once for every kind that has
-/// one: `interval = base >> amplifier` ticks of the countdown (Java masks the shift count to 5
-/// bits, and an `interval <= 0` fires every tick).
+/// one, read off [`Period`]: `first_in == 0` is the tick the schedule lands on.
 #[inline]
 pub const fn period_fires(duration: i32, amplifier: i32, base: i32) -> bool {
-    crate::basis::clock::in_phase(duration, base >> (amplifier & 31))
+    match Period::of(duration, amplifier, base) {
+        Some(period) => period.first_in == 0,
+        // An infinite duration reads the entity's tick count, not a countdown.
+        None => {
+            let interval = base >> (amplifier & 31);
+            interval <= 0 || duration % interval == 0
+        }
+    }
 }
 
 /// `net.minecraft.world.effect.MobEffectInstance` in the tick-relevant fields.
@@ -315,6 +380,67 @@ impl crate::state::Wire for Vec<MobEffectInstance> {
         if count > (b.words.len() - b.at) as u64 / 4 { return Err(crate::BitsRefusal { position: at, reason: "effect count" }); }
         (0..count).map(|_| MobEffectInstance::take(b)).collect()
     }
+}
+
+// ============================================================================
+// The period as a wheel entry (`certificate::Wheel`)
+// ============================================================================
+
+/// The one cause a periodic effect produces: a fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeriodCause {
+    Fire,
+}
+
+/// What re-derives an effect's period entry. An effect's phase is its own state, not a cell fact,
+/// so the dependency set is empty: nothing a player edits can break it. What ends it is the owner
+/// re-deriving — a stronger dose landing in `MobEffectInstance::update`, or the countdown spending.
+#[derive(Clone, Copy, Debug)]
+pub struct PeriodFacts {
+    pub duration: i32,
+    pub amplifier: i32,
+    pub base: i32,
+    pub row: u16,
+}
+
+/// The seat. The wheel's `Generator` registry names three owners and none is an effect, so this
+/// borrows `Gait`; the honest fix is an `Effect` variant in `certificate.rs`, named in the report.
+fn period_seat(row: u16) -> Seat {
+    Seat {
+        class: Class::Gait,
+        priority: TickPriority::Normal,
+        id: 0,
+        owner: Generator::Gait,
+        evidence: Evidence { table: Table::ItemsRest, row },
+        local: Local::ROOT,
+    }
+}
+
+fn period_entry(facts: &PeriodFacts) -> Certificate<PeriodCause, PeriodFacts> {
+    period_derived(facts, facts.row)
+}
+
+fn period_derived(facts: &PeriodFacts, row: u16) -> Certificate<PeriodCause, PeriodFacts> {
+    match Period::of(facts.duration, facts.amplifier, facts.base) {
+        // A period is a gait: `first_in + k*every`, ending when the countdown is spent. The
+        // horizon is that end, so the entry owes nothing past it.
+        Some(period) => Certificate::gait(
+            period_seat(row),
+            Deps::of(&[]),
+            period.ends_in.max(0) as u64,
+            period_entry,
+            period.first_in.max(0) as u64,
+            period.every.max(1) as u64,
+            PeriodCause::Fire,
+        ),
+        // An infinite duration reads the entity's tick count: no countdown, so no schedule.
+        None => Certificate::nothing(period_seat(row), Deps::of(&[]), u64::MAX, period_entry),
+    }
+}
+
+/// The effect's period as one wheel entry.
+pub fn period_certificate(facts: &PeriodFacts) -> Certificate<PeriodCause, PeriodFacts> {
+    period_derived(facts, facts.row)
 }
 
 #[cfg(test)]
