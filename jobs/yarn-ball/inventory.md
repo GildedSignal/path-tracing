@@ -129,3 +129,23 @@ Ranked by code lines removed per unit of risk. Every number is `PER_FILE=1 perl 
 the food or exhaustion cap bind; the fluid witness tag omits `falling`; the cross-chunk
 `(priority, sub_tick_order)` merge is unwitnessed (every due fluid cell in `B_FLUID` sits at `z ≥ 0`);
 and `attributes.tsv` pins a JVM sum order that `Order::Key` misses by 1 ULP on the sprint row.
+
+## Where the mass is now (measured on `e4d1d8d0`, not remembered)
+
+`PER_FILE=1 perl scripts/law-lines.pl` counts a `#[cfg(test)]` module as law code, so a file
+with an in-file witness log is not comparable with one without. Split by the line where
+`cfg(test)` starts:
+
+| file | code | law body | in-file test log | what it is |
+|---|---|---|---|---|
+| `sim` | 2,465 | 2,465 | **0** | one impl, ~76 methods — the whole remaining cascade |
+| `neighbor` | 423 | 423 | 125 | the settle recurrence, one function per class |
+| `combat` | 334 | 334 | 181 | damage as a pipeline over an amount |
+| `core` | 815 | 175 | 872 | 84 % test log |
+| `mining` | 518 | 177 | 925 | 84 % test log |
+
+Two lessons, both measured. The "off-basis surface" is **1,232 code lines**, not the 2,596 the
+handoff carried — that figure was raw lines. And of that, `sim` alone is 2,465 lines with no test
+module: the yarn ball is not three files at equal weight, it is one file and two helpers. Reading
+`mining` or `core` for its generator is impossible until the test log is data, which is why the
+`tables` lane comes before any fold in those files.
