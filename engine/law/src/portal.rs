@@ -2,6 +2,7 @@
 //! and cooldown handling (Mojang 26.2 `PortalForcer`, `NetherPortalBlock`, `PortalShape`,
 //! `PositionMoveRotation`, `Entity.handlePortal`).
 
+use std::sync::OnceLock;
 use crate::basis::cell::{BlockId, StateId, WorldMut};
 use crate::{math, Vec3};
 
@@ -394,9 +395,14 @@ pub fn dist_sqr(a: BlockPos, b: BlockPos) -> f64 {
 }
 
 /// The inside cell a `createPortal` writes: NETHER_PORTAL carrying the frame's axis.
+/// The two states are a row indexed by the axis, resolved once: `BlockId::of` formats its key
+/// and hashes it, so building the cell per call allocates on every portal write.
 fn portal_cell(axis: PortalAxis) -> StateId {
-    let axis = match axis { PortalAxis::X => "x", PortalAxis::Z => "z" };
-    BlockId::of("nether_portal").default_state().with("axis", axis)
+    static CELLS: [OnceLock<StateId>; 2] = [OnceLock::new(), OnceLock::new()];
+    *CELLS[axis as usize].get_or_init(|| {
+        let axis = match axis { PortalAxis::X => "x", PortalAxis::Z => "z" };
+        BlockId::of("nether_portal").default_state().with("axis", axis)
+    })
 }
 
 fn axis_step(axis: PortalAxis) -> (i32, i32) {
