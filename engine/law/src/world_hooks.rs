@@ -465,17 +465,84 @@ impl PressurePlateState {
     pub fn compute_signal_strength(self, pos: BlockPos, entities: &[TriggerEntity]) -> u8 {
         let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
         let mobs_only = matches!(self.kind, PressurePlateKind::Binary { mobs_only: true });
-        let count = entities
-            .iter()
-            .filter(|e| {
-                !e.is_spectator
-                    && !e.is_ignoring_block_triggers
-                    && (!mobs_only || e.is_living)
-                    && e.bbox.intersects(touch)
-            })
-            .count() as i32;
+        let count = entities.iter().filter(|e| counts_on_plate(e, touch, mobs_only)).count() as i32;
         weighted_or_binary_signal(self.kind, count)
     }
+}
+
+/// `BasePressurePlateBlock.getEntityCount`'s one predicate: not a spectator, not ignoring block
+/// triggers, a mob if the plate only senses mobs, and the box touching the plate's touch box.
+///
+/// The poll and the occupancy set both call this, so a fast path cannot drift from its oracle.
+#[inline]
+pub fn counts_on_plate(entity: &TriggerEntity, touch: Aabb, mobs_only: bool) -> bool {
+    !entity.is_spectator
+        && !entity.is_ignoring_block_triggers
+        && (!mobs_only || entity.is_living)
+        && entity.bbox.intersects(touch)
+}
+
+/// What a pressure plate can count, kept as the set the movement path edits.
+///
+/// `compute_signal_strength` filters **every entity in the world** on every step, which makes a
+/// plate world-proportional per bot tick. The count can change only when an entity crosses the
+/// plate's touch box, or when the set changes (a spawn, a despawn): so the plate holds the indices
+/// of the bodies whose box touches it, and a step reads those bodies only.
+///
+/// The flags are read **live** off `entities`, so a flag flip on a body already inside needs no
+/// edit. A body that *moved* does, because its box may have left — that is the one thing the write
+/// path must report, and it already knows it (it is moving the box).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlateOccupancy {
+    /// Indices into the caller's entity slice, ascending. An index means "this body's box touched
+    /// the plate's box at its last edit".
+    touching: Vec<u32>,
+}
+
+impl PlateOccupancy {
+    /// An entity crossed into the box, or a body spawned inside it.
+    #[inline]
+    pub fn enter(&mut self, i: u32) {
+        if let Err(at) = self.touching.binary_search(&i) {
+            self.touching.insert(at, i);
+        }
+    }
+
+    /// An entity crossed out of the box, or left the world.
+    #[inline]
+    pub fn leave(&mut self, i: u32) {
+        if let Ok(at) = self.touching.binary_search(&i) {
+            self.touching.remove(at);
+        }
+    }
+
+    /// A whole set changed at once — a section load, a dimension change, a spawn batch. The caller
+    /// passes everything that touches the box now.
+    pub fn cleared_to(&mut self, indices: impl IntoIterator<Item = u32>) {
+        self.touching = indices.into_iter().collect();
+        self.touching.sort_unstable();
+        self.touching.dedup();
+    }
+
+    /// How many occupants the plate counts. `O(occupants)`, and the same predicate the poll uses.
+    pub fn count(&self, kind: PressurePlateKind, pos: BlockPos, entities: &[TriggerEntity]) -> i32 {
+        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
+        let mobs_only = matches!(kind, PressurePlateKind::Binary { mobs_only: true });
+        self.touching
+            .iter()
+            .filter_map(|&i| entities.get(i as usize))
+            .filter(|e| counts_on_plate(e, touch, mobs_only))
+            .count() as i32
+    }
+
+    /// `BasePressurePlateBlock.getSignalStrength` over the occupants — equal to
+    /// `compute_signal_strength` whenever the set is current, which is the certificate.
+    pub fn signal(&self, kind: PressurePlateKind, pos: BlockPos, entities: &[TriggerEntity]) -> u8 {
+        weighted_or_binary_signal(kind, self.count(kind, pos, entities))
+    }
+
+    /// The indices this plate believes are inside, for the write path to diff against.
+    pub fn touching(&self) -> &[u32] { &self.touching }
 }
 
 /// Exact `PressurePlateBlock` (`> 0 ? 15 : 0`) and `WeightedPressurePlateBlock`
@@ -1057,5 +1124,125 @@ pub fn tripwire_hook_after_removal(
 ) {
     if !moved_by_piston {
         hook_on_removed(old_hook, world, pos, events);
+    }
+}
+
+/// The plate's certificate, as a row: a set edited only on a crossing answers exactly as the poll.
+///
+/// `compute_signal_strength` is the oracle here — it filters every entity, so it cannot be wrong
+/// about the rule. The row walks a sequence of edits a tick really makes (a body walks in, a second
+/// follows, one flips a flag while standing on it, one leaves, one spawns inside, one despawns) and
+/// asserts after **every** step that `PlateOccupancy::signal` equals the poll. That is the whole
+/// claim: the count changes only on a crossing or a set change, so the edits are enough.
+///
+/// Provenance: **ours** — an equality between the law's fast path and the law's own slow path.
+/// `world_hooks.tsv` is the Mojang evidence for the *signal formula* (`weighted_or_binary_signal`),
+/// The plate's certificate, as a row: a set edited only on a crossing answers exactly as the poll.
+///
+/// `compute_signal_strength` is the oracle here — it filters every entity, so it cannot be wrong
+/// about the rule. The row starts with nobody on the plate, then walks the edits a tick really
+/// makes (two bodies step on, a spectator steps on, one flips a flag while standing there, one
+/// stops being a mob, one steps off, one spawns inside, one despawns, a section reload) and after
+/// **every** step asserts three things: the set's count is the hardcoded number the edit predicts,
+/// its signal is that count through the formula, and the poll agrees. The hardcoded count keeps the
+/// equality from being vacuous — two empty sets agree for free, and a body at y = 0 misses the
+/// quarter-block touch box, so every count would be a free zero.
+///
+/// Provenance: **ours** — an equality between the law's fast path and the law's own slow path.
+/// `world_hooks.tsv` is the Mojang evidence for the *signal formula* (`weighted_or_binary_signal`),
+/// not for the occupancy; the two rows answer different questions and neither replaces the other.
+#[cfg(test)]
+mod plate_occupancy {
+    use super::*;
+
+    /// A standing body on the plate's own layer, at a box whose low corner is `x, z`.
+    fn at(x: f64, z: f64) -> TriggerEntity {
+        TriggerEntity {
+            bbox: Aabb::ordered(x, 64.0, z, x + 0.6, 65.8, z + 0.6),
+            is_living: true,
+            is_spectator: false,
+            is_ignoring_block_triggers: false,
+        }
+    }
+
+    #[test]
+    fn occupancy_signal_equals_the_poll_after_every_edit() {
+        let pos = [10, 64, 10];
+        let heavy = PressurePlateState { block_id: BlockId::of("heavy_weighted_pressure_plate"), kind: PressurePlateKind::Weighted { max_weight: 150 }, signal: 0 };
+        let stone = PressurePlateState { block_id: BlockId::of("stone_pressure_plate"), kind: PressurePlateKind::Binary { mobs_only: true }, signal: 0 };
+
+        // Nobody on the plate yet: two bodies nearby, one far off, one spectator nearby. Each plate
+        // gets its own copy, because the edits mutate the world as they go.
+        let nobody_on_it = || vec![at(13.4, 10.4), at(13.5, 10.6), at(16.5, 10.5), {
+            let mut s = at(13.45, 10.45);
+            s.is_spectator = true;
+            s
+        }];
+
+        // (heavy's count, stone's count) after each edit. The two differ only once a body stops
+        // being a mob, which is the whole of `mobs_only`.
+        let steps: [(&str, i32, i32); 9] = [
+            ("nobody on it", 0, 0),
+            ("two walked on", 2, 2),
+            ("a spectator walked on", 2, 2),
+            ("a flag flipped while standing", 1, 1),
+            ("no longer a mob", 2, 1),
+            ("one walked off", 1, 0),
+            ("spawned on the plate", 2, 1),
+            ("gone again", 1, 0),
+            ("cleared to one", 1, 0),
+        ];
+        // The edit that runs before each observation, in order; `None` is the untouched start.
+        let edits: [Option<fn(&mut PlateOccupancy, &mut Vec<TriggerEntity>)>; 9] = [
+            None,
+            Some(|occ, e| { e[0].bbox = at(10.4, 10.4).bbox; e[1].bbox = at(10.5, 10.6).bbox; occ.enter(0); occ.enter(1); }),
+            Some(|occ, e| { e[3].bbox = at(10.45, 10.45).bbox; occ.enter(3); }),
+            Some(|_, e| e[1].is_ignoring_block_triggers = true),
+            Some(|_, e| { e[1].is_ignoring_block_triggers = false; e[1].is_living = false; }),
+            Some(|occ, e| { occ.leave(0); e[0].bbox = at(13.0, 13.0).bbox; }),
+            Some(|occ, e| { e.push(at(10.2, 10.2)); occ.enter(4); }),
+            Some(|occ, e| { e[4].bbox = at(0.0, 0.0).bbox; occ.leave(4); }),
+            Some(|occ, _| occ.cleared_to([1])),
+        ];
+
+        for (plate, heavy_row) in [(heavy, true), (stone, false)] {
+            let mut occ = PlateOccupancy::default();
+            let mut entities = nobody_on_it();
+            for (k, (step, heavy_count, stone_count)) in steps.iter().enumerate() {
+                if let Some(edit) = edits[k] {
+                    edit(&mut occ, &mut entities);
+                }
+                let want = if heavy_row { *heavy_count } else { *stone_count };
+                assert_eq!(
+                    occ.count(plate.kind, pos, &entities),
+                    want,
+                    "{step}: the set has the wrong number of counted occupants"
+                );
+                let expected = weighted_or_binary_signal(plate.kind, want);
+                assert_eq!(occ.signal(plate.kind, pos, &entities), expected, "{step}: fast path");
+                assert_eq!(
+                    plate.compute_signal_strength(pos, &entities),
+                    expected,
+                    "{step}: the poll disagrees with the prediction"
+                );
+            }
+        }
+    }
+
+    /// The write path's job, stated as the diff a move already gives it: the one predicate answers
+    /// "inside before" and "outside after", so nothing new is needed to drive `enter`/`leave`.
+    #[test]
+    fn the_crossing_diff_is_the_write_paths_whole_job() {
+        let pos = [10, 64, 10];
+        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
+        let before = at(10.4, 10.4);
+        let after = at(10.4, 14.4);
+        assert!(counts_on_plate(&before, touch, false));
+        assert!(!counts_on_plate(&after, touch, false));
+        let mut occ = PlateOccupancy::default();
+        occ.enter(0);
+        assert_eq!(occ.touching(), &[0]);
+        occ.leave(0);
+        assert!(occ.touching().is_empty());
     }
 }
