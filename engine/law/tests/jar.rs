@@ -6351,3 +6351,325 @@ fn jar_piston_constants() {
     assert_eq!(STUCK_BOX_HEIGHT, 1.500001);
     assert_eq!(PROGRESS_STEP, 0.5);
 }
+
+// ---------------------------------------------------------------------------
+// entity contact: the push gates, the solid colliders, the team rules, the cramming gate and the
+// two crowd corpora, as rows
+// ---------------------------------------------------------------------------
+
+/// A coordinate token: decimal when the value came from a decimal literal, `0x<bits>` when the case
+/// pins a value that does not round-trip through text (an `f32` widened to `f64`).
+fn contact_f(token: &str) -> f64 {
+    match token.strip_prefix("0x") {
+        Some(hex) => f64::from_bits(u64::from_str_radix(hex, 16).unwrap()),
+        None => token.parse().unwrap(),
+    }
+}
+
+fn contact_bits(token: &str) -> f64 {
+    f64::from_bits(u64::from_str_radix(token, 16).unwrap())
+}
+
+fn contact_kind(token: &str) -> law::entity_contact::ContactKind {
+    use law::entity_contact::ContactKind;
+    match token {
+        "living" => ContactKind::Living,
+        "boat" => ContactKind::Boat,
+        "shulker" => ContactKind::Shulker,
+        "ghast" => ContactKind::HappyGhast { baby: false },
+        "ghast-baby" => ContactKind::HappyGhast { baby: true },
+        "minecart" => ContactKind::Minecart,
+        other => panic!("contact kind {other}"),
+    }
+}
+
+/// `kind:x,y,z` — the constructor gives the box — or `kind:x,y,z:x0,y0,z0,x1,y1,z1` when the case
+/// patches the box itself.
+fn contact_entity(spec: &str) -> law::entity_contact::ContactEntity {
+    use law::entity_contact::ContactEntity;
+    let mut parts = spec.split(':');
+    let kind = parts.next().unwrap();
+    let position: Vec<f64> = parts.next().unwrap().split(',').map(contact_f).collect();
+    let position = Vec3::new(position[0], position[1], position[2]);
+    let mut e = match kind {
+        "boat" => ContactEntity::boat(position, Vec3::default()),
+        "shulker" => ContactEntity::shulker(position),
+        "player" => ContactEntity::player(position, Vec3::default()),
+        other => panic!("contact entity {other}"),
+    };
+    if let Some(box_) = parts.next() {
+        let b: Vec<f64> = box_.split(',').map(contact_f).collect();
+        e.aabb = Aabb::new(b[0], b[1], b[2], b[3], b[4], b[5]);
+    }
+    e
+}
+
+#[test]
+fn jar_contact_push_gates() {
+    use law::entity_contact::{do_push, push_pair};
+    // name recv push pusher_yext fn recv_vx pusher_vx — `recv`/`push` are entity specs; the yext
+    // column is `yext:<min_y>,<max_y>` when the case patches the pusher's vertical extent (`NaN` is
+    // how the "no push at NaN" case is written) and `-` otherwise; `fn` is `push` (`do_push`) or
+    // `pair` (`push_pair`); the last two are the expected x velocities in bits, `-` not asserted.
+    for (line, row) in include_str!("data/contact_push.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 7, "contact push row {line}");
+        let mut receiver = contact_entity(f[1]);
+        let mut pusher = contact_entity(f[2]);
+        if f[3] != "-" {
+            let (low, high) = f[3].strip_prefix("yext:").unwrap().split_once(',').unwrap();
+            pusher.aabb.min.y = low.parse().unwrap();
+            pusher.aabb.max.y = high.parse().unwrap();
+        }
+        let at = format!("{} ({line})", f[0]);
+        match f[4] {
+            "push" => do_push(&mut receiver, &mut pusher, false),
+            "pair" => push_pair(&mut receiver, &mut pusher, false),
+            other => panic!("contact fn {other}"),
+        }
+        if f[5] != "-" {
+            assert_eq!(receiver.velocity.x.to_bits(), contact_bits(f[5]).to_bits(), "{at} receiver vx");
+        }
+        if f[6] != "-" {
+            assert_eq!(pusher.velocity.x.to_bits(), contact_bits(f[6]).to_bits(), "{at} pusher vx");
+        }
+    }
+}
+
+#[test]
+fn jar_contact_solid_colliders() {
+    use law::entity_contact::{can_be_collided_with, ContactEntity};
+    // name kind alive expected
+    for (line, row) in include_str!("data/contact_solid.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 4, "contact solid row {line}");
+        let at = Vec3::new(0.0, 64.0, 0.0);
+        let entity = ContactEntity {
+            kind: contact_kind(f[1]),
+            alive: f[2] == "1",
+            ..ContactEntity::player(at, Vec3::default())
+        };
+        assert_eq!(can_be_collided_with(&entity), f[3] == "1", "{} ({line})", f[0]);
+    }
+}
+
+#[test]
+fn jar_contact_team_rules() {
+    use law::entity_contact::{pushable_by, ContactEntity, TeamCollisionRule};
+    // name rule a_team b_team b_on_climbable expected
+    for (line, row) in include_str!("data/contact_team.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 6, "contact team row {line}");
+        let mut a = ContactEntity::player(Vec3::new(0.0, 64.0, 0.0), Vec3::default());
+        let mut b = ContactEntity::player(Vec3::new(0.5, 64.0, 0.0), Vec3::default());
+        a.team_id = Some(f[2].parse().unwrap());
+        b.team_id = Some(f[3].parse().unwrap());
+        a.team_rule = match f[1] {
+            "Always" => TeamCollisionRule::Always,
+            "Never" => TeamCollisionRule::Never,
+            "PushOwnTeam" => TeamCollisionRule::PushOwnTeam,
+            "PushOtherTeams" => TeamCollisionRule::PushOtherTeams,
+            other => panic!("team rule {other}"),
+        };
+        b.on_climbable = f[4] == "1";
+        assert_eq!(pushable_by(&a, &b), f[5] == "1", "{} ({line})", f[0]);
+    }
+}
+
+#[test]
+fn jar_contact_cramming_gate() {
+    use law::entity_contact::{push_entities, ContactEntity, CRAMMING_DEFAULT_MAX};
+    // name neighbours passengers roll expected — `passengers` of the neighbours are seated; the
+    // expected column is `NONE` or the cramming damage.
+    for (line, row) in include_str!("data/contact_cram.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 5, "contact cram row {line}");
+        let neighbours: usize = f[1].parse().unwrap();
+        let passengers: usize = f[2].parse().unwrap();
+        let mut this = ContactEntity::player(Vec3::new(0.0, 64.0, 0.0), Vec3::default());
+        let mut crowd: Vec<(ContactEntity, bool)> = (0..neighbours)
+            .map(|i| {
+                let mut p = ContactEntity::player(Vec3::new(i as f64 + 1.0, 64.0, 0.0), Vec3::default());
+                p.is_passenger = i < passengers;
+                (p, false)
+            })
+            .collect();
+        let cram = push_entities(&mut this, &mut crowd, CRAMMING_DEFAULT_MAX, f[3].parse().unwrap());
+        let at = format!("{} ({line})", f[0]);
+        match f[4] {
+            "NONE" => assert_eq!(cram, None, "{at} no cram"),
+            damage => assert_eq!(cram, Some(damage.parse::<f32>().unwrap()), "{at} cram"),
+        }
+    }
+}
+
+/// Reads an entity corpus: `name kind px py pz vx vz passenger on_climbable`, six hex f64 bits and
+/// two flags.
+fn contact_corpus(data: &str) -> Vec<law::entity_contact::ContactEntity> {
+    use law::entity_contact::ContactEntity;
+    let mut base = Vec::new();
+    for (line, row) in data.lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 9, "contact corpus row {line}");
+        let position = Vec3::new(contact_bits(f[2]), contact_bits(f[3]), contact_bits(f[4]));
+        let velocity = Vec3::new(contact_bits(f[5]), Vec3::default().y, contact_bits(f[6]));
+        let mut e = match f[1] {
+            "boat" => ContactEntity::boat(position, velocity),
+            "shulker" => ContactEntity::shulker(position),
+            "player" => ContactEntity::player(position, velocity),
+            other => panic!("corpus kind {other}"),
+        };
+        e.is_passenger = f[7] == "1";
+        e.on_climbable = f[8] == "1";
+        base.push(e);
+    }
+    base
+}
+
+#[test]
+fn jar_contact_crowd_corpus() {
+    // name kind px py pz vx vz passenger on_climbable — the frozen 400-entity corpus the in-file
+    // case built from its LCG: the first 60 rows are the dense cramming cluster straddling the x=0
+    // and z=0 section borders, the rest are spread over +/-36 x +/-20 x +/-36.
+    let base = contact_corpus(include_str!("data/contact_crowd.tsv"));
+    assert_eq!(base.len(), 400);
+    let crams = against_mojang(base);
+    assert!(!crams.is_empty(), "test should exercise cramming");
+}
+
+#[test]
+fn jar_contact_wide_mover_routes() {
+    use law::entity_contact::ContactEntity;
+    // name kind px py pz box6 — three movers wider than one 2x2 cell (so no bucket of their own
+    // holds them) with their three neighbours each, then one oversized candidate that only the
+    // `large_entities` list reaches. `box6` is `-` for the constructor's box.
+    let mut base = Vec::new();
+    for (line, row) in include_str!("data/contact_wide.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 6, "contact wide row {line}");
+        let position = Vec3::new(contact_f(f[2]), contact_f(f[3]), contact_f(f[4]));
+        let mut e = match f[1] {
+            "player" => ContactEntity::player(position, Vec3::default()),
+            other => panic!("contact wide kind {other}"),
+        };
+        if f[5] != "-" {
+            let b: Vec<f64> = f[5].split(',').map(contact_f).collect();
+            e.aabb = Aabb::new(b[0], b[1], b[2], b[3], b[4], b[5]);
+        }
+        base.push(e);
+    }
+    against_mojang(base);
+}
+
+/// The literal Mojang reference O(N^2) section scan, route-agnostic: it judges the mover's own
+/// buckets, the cell probe and the oversized list alike. Returns the cram events.
+fn against_mojang(base: Vec<law::entity_contact::ContactEntity>) -> Vec<(usize, f32)> {
+    use law::entity_contact::{do_push, mojang_section_zy_key, pushable_by, section_coord, ContactKind, SpatialCrowdIndex};
+    let mut expected = base.clone();
+    let mut expected_crams = Vec::new();
+    for i in 0..expected.len() {
+        if !expected[i].alive
+            || expected[i].spectator
+            || !matches!(expected[i].kind, ContactKind::Living | ContactKind::Shulker | ContactKind::HappyGhast { .. })
+        {
+            continue;
+        }
+        let q = expected[i].aabb;
+        let min_sx = section_coord(q.min.x - 2.0);
+        let min_sy = section_coord(q.min.y - 4.0);
+        let min_sz = section_coord(q.min.z - 2.0);
+        let max_sx = section_coord(q.max.x + 2.0);
+        let max_sy = section_coord(q.max.y);
+        let max_sz = section_coord(q.max.z + 2.0);
+
+        let mut hits = Vec::new();
+        for j in 0..expected.len() {
+            if i == j {
+                continue;
+            }
+            let p = expected[j].position;
+            let (sx, sy, sz) = (section_coord(p.x), section_coord(p.y), section_coord(p.z));
+            if sx < min_sx || sx > max_sx || sy < min_sy || sy > max_sy || sz < min_sz || sz > max_sz {
+                continue;
+            }
+            if q.intersects(expected[j].aabb) && pushable_by(&expected[i], &expected[j]) {
+                hits.push((sx, mojang_section_zy_key(sy, sz), j));
+            }
+        }
+        if hits.is_empty() {
+            continue;
+        }
+        hits.sort_unstable();
+        if hits.len() >= 24 && (i % 4 == 0) {
+            let standing = hits.iter().filter(|&&(.., j)| !expected[j].is_passenger).count();
+            if standing >= 24 {
+                expected_crams.push((i, 6.0f32));
+            }
+        }
+        for &(.., j) in &hits {
+            if j < i {
+                let (l, r) = expected.split_at_mut(i);
+                do_push(&mut l[j], &mut r[0], false);
+            } else {
+                let (l, r) = expected.split_at_mut(j);
+                do_push(&mut r[0], &mut l[i], false);
+            }
+        }
+    }
+
+    let mut actual = base;
+    let mut actual_crams = Vec::new();
+    let mut index = SpatialCrowdIndex::new();
+    index.step_crowd_push(
+        &mut actual,
+        24,
+        |_, _| false,
+        |i| (i % 4) as i32,
+        |i, dmg| actual_crams.push((i, dmg)),
+    );
+
+    assert_eq!(actual_crams, expected_crams);
+    for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert_eq!(a.velocity.x.to_bits(), e.velocity.x.to_bits(), "vx mismatch at {i}");
+        assert_eq!(a.velocity.y.to_bits(), e.velocity.y.to_bits(), "vy mismatch at {i}");
+        assert_eq!(a.velocity.z.to_bits(), e.velocity.z.to_bits(), "vz mismatch at {i}");
+    }
+    actual_crams
+}
+
+// ---------------------------------------------------------------------------
+// core: the hurt window, as rows
+// ---------------------------------------------------------------------------
+
+#[test]
+fn jar_core_hurt_window() {
+    use law::{HurtCooldown, PlayerState, core::{hurt, Hit}};
+    // name hit remaining_ticks last_raw_hit damaged health remaining_after last_raw_after
+    // exhaustion — the dodge window is strict > 10 ticks, then only the excess over the last raw
+    // hit; `-` is not asserted. probe-output.txt:3-18, mycheck-output.txt:1-7.
+    for (line, row) in include_str!("data/core_hurt_window.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 9, "hurt window row {line}");
+        let at = format!("{} ({line})", f[0]);
+        let hit = match f[1] {
+            "LAVA" => Hit::LAVA,
+            other => panic!("hit {other}"),
+        };
+        let cooldown = HurtCooldown {
+            remaining_ticks: f[2].parse().unwrap(),
+            last_raw_hit: f[3].parse().unwrap(),
+        };
+        let mut s = PlayerState { hurt_cooldown: cooldown, ..Default::default() };
+        assert_eq!(hurt(&mut s, hit), f[4] == "1", "{at} damaged");
+        assert_eq!(s.health.to_bits(), f[5].parse::<f32>().unwrap().to_bits(), "{at} health");
+        assert_eq!(s.hurt_cooldown.remaining_ticks, f[6].parse::<i32>().unwrap(), "{at} remaining");
+        if f[7] != "-" {
+            assert_eq!(
+                s.hurt_cooldown.last_raw_hit.to_bits(),
+                f[7].parse::<f32>().unwrap().to_bits(),
+                "{at} last raw hit"
+            );
+        }
+        assert_eq!(s.exhaustion.to_bits(), f[8].parse::<f32>().unwrap().to_bits(), "{at} exhaustion");
+    }
+}

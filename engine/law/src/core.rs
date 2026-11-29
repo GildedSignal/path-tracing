@@ -1005,16 +1005,8 @@ mod witnesses {
         let mut s = PlayerState::default();
         lava(&mut s, &[0]);
         assert_eq!((s.health.to_bits(), s.remaining_fire_ticks), (0x4180_0000, 300));
-        // The window: strict > 10 ticks, then only the excess over the last raw hit.
-        let mut s = PlayerState { hurt_cooldown: HurtCooldown { remaining_ticks: 10, last_raw_hit: 100.0 }, ..Default::default() };
-        assert!(hurt(&mut s, Hit::LAVA));
-        assert_eq!((s.health, s.hurt_cooldown.remaining_ticks, s.hurt_cooldown.last_raw_hit, s.exhaustion), (16.0, 20, 4.0, 0.1));
-        let mut s = PlayerState { hurt_cooldown: HurtCooldown { remaining_ticks: 11, last_raw_hit: 4.0 }, ..Default::default() };
-        assert!(!hurt(&mut s, Hit::LAVA));
-        assert_eq!((s.health, s.hurt_cooldown.remaining_ticks, s.exhaustion), (20.0, 11, 0.0));
-        let mut s = PlayerState { hurt_cooldown: HurtCooldown { remaining_ticks: 11, last_raw_hit: 2.0 }, ..Default::default() };
-        assert!(hurt(&mut s, Hit::LAVA));
-        assert_eq!((s.health, s.hurt_cooldown.remaining_ticks, s.hurt_cooldown.last_raw_hit, s.exhaustion), (18.0, 11, 4.0, 0.1));
+        // The window's three value cases are `core_hurt_window.tsv`, read by tests/jar.rs: `hurt`'s
+        // window is public, so they need no code here.
         // Two cells in one step or in two: two hurts, the window takes one.
         for cells in [&[0, 0][..], &[0, 1][..]] {
             let mut s = PlayerState::default();
