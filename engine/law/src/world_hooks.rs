@@ -30,6 +30,8 @@ pub const fn step_n(dir: Direction, [x, y, z]: BlockPos, n: i32) -> BlockPos {
 /// `Block.UPDATE_ALL` (`3`): used by `SimpleWaterloggedBlock.{placeLiquid,pickupBlock}`,
 /// `ButtonBlock`, `TripWireBlock` (normal writes), and `TripWireHookBlock`.
 pub const UPDATE_ALL: i32 = update_flags::ALL;
+/// `Block.UPDATE_CLIENTS` (`2`): used by `BasePressurePlateBlock.checkPressed`.
+pub const UPDATE_CLIENTS: i32 = update_flags::CLIENTS;
 /// `Block.UPDATE_ALL_IMMEDIATE` (`11`): used by `BucketItem.emptyContents` and `LiquidBlock.pickupBlock`.
 pub const UPDATE_ALL_IMMEDIATE: i32 = update_flags::ALL_IMMEDIATE;
 /// `Block.UPDATE_NONE` (`260 = 4 | 256`): used by `TripWireBlock.playerWillDestroy` (shears disarm).
@@ -349,6 +351,10 @@ pub(crate) fn bucket_use(
 // 2. Pressure plates (`BasePressurePlateBlock`, `PressurePlateBlock`, `WeightedPressurePlateBlock`)
 // ============================================================================
 
+/// `BasePressurePlateBlock.getPressedTime`: 20 ticks (wood, stone, polished blackstone).
+pub const PRESSURE_PLATE_PRESSED_TIME_STANDARD: u32 = 20;
+/// `WeightedPressurePlateBlock.getPressedTime`: 10 ticks (light/gold, heavy/iron).
+pub const PRESSURE_PLATE_PRESSED_TIME_WEIGHTED: u32 = 10;
 
 /// `BasePressurePlateBlock.TOUCH_AABB`: `Block.column(14.0, 0.0, 4.0)`.
 pub const PRESSURE_PLATE_TOUCH_AABB: Aabb = Aabb::block_column(14.0, 0.0, 4.0);
@@ -387,42 +393,14 @@ pub struct TriggerEntity {
 fn notify_attached(pos: BlockPos, support: Direction, source_id: BlockId, events: &mut Vec<CellEvent>) {
     events.extend([pos, support.relative(pos)].map(|pos| CellEvent::UpdateNeighborsAt { pos, source_id }));
 }
-/// The read half of a sensor row: which bodies its box counts. `sensors::Sensor` states the rest —
-/// the sense's kind, the map, the face, the announcement, the two delays, the flags and the
-/// certificate — and `sensors` leaves the geometry to the caller because a box needs a shape in
-/// level space and a run needs a direction.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Keep {
-    /// `Sensitivity.EVERYTHING` (wooden and weighted plates): everything that can stand on a block.
-    Presses,
-    /// `Sensitivity.MOBS` (stone and polished blackstone plates): the same, living only.
-    LivingPresses,
-    /// `entityInside` (the tripwire): everything but what ignores block triggers. A spectator counts.
-    Triggers,
-}
 
-impl Keep {
-    fn counts(self, body: &TriggerEntity) -> bool {
-        let eligible = !body.is_ignoring_block_triggers;
-        match self {
-            Self::Presses => eligible && !body.is_spectator,
-            Self::LivingPresses => body.is_living && !body.is_spectator && eligible,
-            Self::Triggers => eligible,
-        }
-    }
-}
-
-/// The write log of one sensor cell: the row it reads, the cell it acts on, and the field.
-///
-/// `support` is the announcement *resolved* by the row's caller — `sensors::Support::Below` is
-/// `Direction::Down`, `Attached` is the cell the state names — and is `None` for a row that
-/// announces by its own rule (the wire's `updateSource`).
 struct SensorPulse {
     pos: BlockPos,
+    support: Direction,
     state: StateId,
-    row: crate::sensors::Sensor,
-    support: Option<Direction>,
     signal: u8,
+    delay: u32,
+    flags: i32,
 }
 
 impl SensorPulse {
@@ -436,25 +414,25 @@ impl SensorPulse {
         }
     }
 
-    /// A block whose state is its own signal: write on an edge with the row's flags, announce
-    /// through the cell it hangs off, report the row's feedback, hold the row's tick.
+    /// The row's write and its two neighbours: the composed state, then `pos` and its support.
+    fn write(&self, next: StateId, events: &mut Vec<CellEvent>) {
+        events.push(CellEvent::SetBlock { pos: self.pos, flags: self.flags, state: next });
+        notify_attached(self.pos, self.support, self.state.block(), events);
+    }
+
+    /// A block whose state is its own signal: write on an edge, one feedback, a recheck while pressed.
     fn emit(self, previous: u8, hand_press: bool, events: &mut Vec<CellEvent>) {
         if self.signal != previous || hand_press {
-            let flags = self.row.flags.unwrap_or(0);
-            events.push(CellEvent::SetBlock { pos: self.pos, flags, state: self.pressed() });
-            if let Some(support) = self.support {
-                notify_attached(self.pos, support, self.state.block(), events);
-            }
+            self.write(self.pressed(), events);
         }
         let activated = self.signal > 0;
         let feedback = CellEvent::SensorFeedback { pos: self.pos, activated };
         let edge = activated != (previous > 0);
-        let reports = self.row.feedback == crate::sensors::Feedback::Level;
-        if reports && edge && !hand_press {
+        if edge && !hand_press {
             events.push(feedback);
         }
-        if let (true, Some(delay)) = (activated, self.row.press) {
-            events.push(CellEvent::ScheduleTick { pos: self.pos, block_id: self.state.block(), delay });
+        if activated {
+            events.push(CellEvent::ScheduleTick { pos: self.pos, block_id: self.state.block(), delay: self.delay });
         }
         if hand_press {
             events.push(feedback);
@@ -462,41 +440,15 @@ impl SensorPulse {
     }
 }
 
-/// `affectNeighborsAfterRemoval` for the cells that report a field: a sensor that was reporting a
-/// non-zero field announces its support cell once, unless a piston carried it away.
-fn sensor_after_removal(
-    pos: BlockPos, signal: u8, support: Direction, block_id: BlockId, moved_by_piston: bool,
-    events: &mut Vec<CellEvent>,
-) {
-    if !moved_by_piston && signal > 0 {
-        notify_attached(pos, support, block_id, events);
-    }
-}
-
 impl PressurePlateState {
-    /// The plate's row, from the table: the bound, the hold, the flags and the announcement. Only
-    /// the source set is the plate's own, because `sensors` leaves the geometry to the caller.
-    const fn row(self) -> crate::sensors::Sensor {
-        match self.kind {
-            PressurePlateKind::Binary { .. } => crate::sensors::PLATE_STANDARD,
-            PressurePlateKind::Weighted { max_weight: 15 } => crate::sensors::PLATE_WEIGHTED_LIGHT,
-            PressurePlateKind::Weighted { .. } => crate::sensors::PLATE_WEIGHTED_HEAVY,
-        }
-    }
-
-    /// The count `BasePressurePlateBlock.getEntityCount` (`@0-24`) takes.
-    fn source(self) -> Keep {
-        if matches!(self.kind, PressurePlateKind::Binary { mobs_only: true }) {
-            Keep::LivingPresses
-        } else {
-            Keep::Presses
-        }
-    }
-
     #[inline]
     pub const fn pressed_time(self) -> u32 {
-        crate::sensors::press_of(self.row())
+        match self.kind {
+            PressurePlateKind::Binary { .. } => PRESSURE_PLATE_PRESSED_TIME_STANDARD,
+            PressurePlateKind::Weighted { .. } => PRESSURE_PLATE_PRESSED_TIME_WEIGHTED,
+        }
     }
+
 
     /// `BasePressurePlateBlock`'s row: `ownSignal` on its one emitting face, `Direction::Up`.
     pub const fn power(self) -> Power {
@@ -508,6 +460,109 @@ impl PressurePlateState {
 
     /// `BasePressurePlateBlock.getDirectSignal` (`@0-15`): `signal` only for `Direction::Up`.
     pub const fn direct_signal(self, dir: Direction) -> u8 { direct(self.power(), dir) }
+
+    /// `BasePressurePlateBlock.getEntityCount` (`@0-24`) + `PressurePlateBlock`/`WeightedPressurePlateBlock.getSignalStrength`.
+    pub fn compute_signal_strength(self, pos: BlockPos, entities: &[TriggerEntity]) -> u8 {
+        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
+        let mobs_only = matches!(self.kind, PressurePlateKind::Binary { mobs_only: true });
+        let count = entities.iter().filter(|e| counts_on_plate(e, touch, mobs_only)).count() as i32;
+        weighted_or_binary_signal(self.kind, count)
+    }
+}
+
+/// `BasePressurePlateBlock.getEntityCount`'s one predicate: not a spectator, not ignoring block
+/// triggers, a mob if the plate only senses mobs, and the box touching the plate's touch box.
+///
+/// The poll and the occupancy set both call this, so a fast path cannot drift from its oracle.
+#[inline]
+pub fn counts_on_plate(entity: &TriggerEntity, touch: Aabb, mobs_only: bool) -> bool {
+    !entity.is_spectator
+        && !entity.is_ignoring_block_triggers
+        && (!mobs_only || entity.is_living)
+        && entity.bbox.intersects(touch)
+}
+
+/// What a pressure plate can count, kept as the set the movement path edits.
+///
+/// `compute_signal_strength` filters **every entity in the world** on every step, which makes a
+/// plate world-proportional per bot tick. The count can change only when an entity crosses the
+/// plate's touch box, or when the set changes (a spawn, a despawn): so the plate holds the indices
+/// of the bodies whose box touches it, and a step reads those bodies only.
+///
+/// The flags are read **live** off `entities`, so a flag flip on a body already inside needs no
+/// edit. A body that *moved* does, because its box may have left — that is the one thing the write
+/// path must report, and it already knows it (it is moving the box).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlateOccupancy {
+    /// Indices into the caller's entity slice, ascending. An index means "this body's box touched
+    /// the plate's box at its last edit".
+    touching: Vec<u32>,
+}
+
+impl PlateOccupancy {
+    /// An entity crossed into the box, or a body spawned inside it.
+    #[inline]
+    pub fn enter(&mut self, i: u32) {
+        if let Err(at) = self.touching.binary_search(&i) {
+            self.touching.insert(at, i);
+        }
+    }
+
+    /// An entity crossed out of the box, or left the world.
+    #[inline]
+    pub fn leave(&mut self, i: u32) {
+        if let Ok(at) = self.touching.binary_search(&i) {
+            self.touching.remove(at);
+        }
+    }
+
+    /// A whole set changed at once — a section load, a dimension change, a spawn batch. The caller
+    /// passes everything that touches the box now.
+    pub fn cleared_to(&mut self, indices: impl IntoIterator<Item = u32>) {
+        self.touching = indices.into_iter().collect();
+        self.touching.sort_unstable();
+        self.touching.dedup();
+    }
+
+    /// How many occupants the plate counts. `O(occupants)`, and the same predicate the poll uses.
+    pub fn count(&self, kind: PressurePlateKind, pos: BlockPos, entities: &[TriggerEntity]) -> i32 {
+        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
+        let mobs_only = matches!(kind, PressurePlateKind::Binary { mobs_only: true });
+        self.touching
+            .iter()
+            .filter_map(|&i| entities.get(i as usize))
+            .filter(|e| counts_on_plate(e, touch, mobs_only))
+            .count() as i32
+    }
+
+    /// `BasePressurePlateBlock.getSignalStrength` over the occupants — equal to
+    /// `compute_signal_strength` whenever the set is current, which is the certificate.
+    pub fn signal(&self, kind: PressurePlateKind, pos: BlockPos, entities: &[TriggerEntity]) -> u8 {
+        weighted_or_binary_signal(kind, self.count(kind, pos, entities))
+    }
+
+    /// The indices this plate believes are inside, for the write path to diff against.
+    pub fn touching(&self) -> &[u32] { &self.touching }
+}
+
+/// Exact `PressurePlateBlock` (`> 0 ? 15 : 0`) and `WeightedPressurePlateBlock`
+/// (`Mth.ceil((float) min(count, maxWeight) / (float) maxWeight * 15.0F)`) signal formula.
+#[inline]
+pub fn weighted_or_binary_signal(kind: PressurePlateKind, count: i32) -> u8 {
+    match kind {
+        PressurePlateKind::Binary { .. } => {
+            if count > 0 { 15 } else { 0 }
+        }
+        PressurePlateKind::Weighted { max_weight } => {
+            let i = count.min(max_weight);
+            if i > 0 {
+                let f = (max_weight.min(i) as f32) / (max_weight as f32);
+                (f * 15.0f32).ceil() as u8
+            } else {
+                0
+            }
+        }
+    }
 }
 
 /// `BasePressurePlateBlock.checkPressed`.
@@ -515,11 +570,14 @@ fn pressure_plate_check_pressed(
     state: StateId, plate: PressurePlateState, pos: BlockPos, entities: &[TriggerEntity],
     events: &mut Vec<CellEvent>,
 ) {
-    let row = plate.row();
-    let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
-    let keep = plate.source();
-    let count = entities.iter().filter(|b| keep.counts(b) && b.bbox.intersects(touch)).count() as i32;
-    let pulse = SensorPulse { pos, state, row, support: Some(Direction::Down), signal: row.map.of(count) };
+    let pulse = SensorPulse {
+        pos,
+        support: Direction::Down,
+        state,
+        signal: plate.compute_signal_strength(pos, entities),
+        delay: plate.pressed_time(),
+        flags: UPDATE_CLIENTS,
+    };
     pulse.emit(plate.signal, false, events);
 }
 
@@ -532,7 +590,9 @@ pub fn pressure_plate_after_removal(
     moved_by_piston: bool,
     events: &mut Vec<CellEvent>,
 ) {
-    sensor_after_removal(pos, plate.own_signal(), Direction::Down, plate.block_id, moved_by_piston, events);
+    if !moved_by_piston && plate.own_signal() > 0 {
+        notify_attached(pos, Direction::Down, plate.block_id, events);
+    }
 }
 
 // ============================================================================
@@ -540,9 +600,9 @@ pub fn pressure_plate_after_removal(
 // ============================================================================
 
 /// Stone and polished blackstone buttons (`ticksToStayPressed = 20`).
-pub const BUTTON_STAY_STONE: u32 = crate::sensors::press_of(crate::sensors::BUTTON_STONE);
+pub const BUTTON_STAY_STONE: u32 = 20;
 /// All 12 wooden buttons (`ticksToStayPressed = 30`).
-pub const BUTTON_STAY_WOOD: u32 = crate::sensors::press_of(crate::sensors::BUTTON_WOOD);
+pub const BUTTON_STAY_WOOD: u32 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ButtonState {
@@ -563,16 +623,6 @@ pub enum ButtonUseResult {
 
 
 impl ButtonState {
-    /// The button's row, from the table: the material picks it, and `ticks_to_stay_pressed` is
-    /// the material. The flags, the hold and the announcement are the row's.
-    const fn row(self) -> crate::sensors::Sensor {
-        if self.ticks_to_stay_pressed == crate::sensors::press_of(crate::sensors::BUTTON_WOOD) {
-            crate::sensors::BUTTON_WOOD
-        } else {
-            crate::sensors::BUTTON_STONE
-        }
-    }
-
     /// `FaceAttachedHorizontalDirectionalBlock.getConnectedDirection` (`CEILING->DOWN, FLOOR->UP, WALL->FACING`).
     #[inline]
     pub const fn connected_direction(self) -> Direction {
@@ -626,9 +676,14 @@ fn update_button(
     state: StateId, button: ButtonState, pos: BlockPos, pressed: bool, hand_press: bool,
     events: &mut Vec<CellEvent>,
 ) {
-    let row = button.row();
-    let support = Some(button.connected_direction().opposite());
-    let pulse = SensorPulse { pos, state, row, support, signal: row.map.of(pressed as i32) };
+    let pulse = SensorPulse {
+        pos,
+        support: button.connected_direction().opposite(),
+        state,
+        signal: crate::redstone::binary_signal(pressed),
+        delay: button.ticks_to_stay_pressed,
+        flags: UPDATE_ALL,
+    };
     pulse.emit(button.own_signal(), hand_press, events);
 }
 
@@ -679,8 +734,9 @@ pub fn button_after_removal(
     moved_by_piston: bool,
     events: &mut Vec<CellEvent>,
 ) {
-    let support = btn.connected_direction().opposite();
-    sensor_after_removal(pos, btn.own_signal(), support, btn.block_id, moved_by_piston, events);
+    if !moved_by_piston && btn.own_signal() > 0 {
+        notify_attached(pos, btn.connected_direction().opposite(), btn.block_id, events);
+    }
 }
 
 // ============================================================================
@@ -745,14 +801,15 @@ impl TripwireHookState {
     pub const fn direct_signal(self, dir: Direction) -> u8 { direct(self.power(), dir) }
 
     /// The hook's row of the pressed-block generator: its signal, the cell it hangs on
-    /// (`FACING.opposite()`), and the table's hold and flags — `sensors::TRIPWIRE_HOOK`.
+    /// (`FACING.opposite()`), the recheck delay, and the flags every hook write carries.
     fn pulse(self, pos: BlockPos, cell: StateId) -> SensorPulse {
         SensorPulse {
             pos,
-            support: Some(self.facing.opposite()),
+            support: self.facing.opposite(),
             state: cell,
             signal: self.own_signal(),
-            row: crate::sensors::TRIPWIRE_HOOK,
+            delay: TRIPWIRE_RECHECK_PERIOD,
+            flags: UPDATE_ALL,
         }
     }
 }
@@ -849,9 +906,9 @@ fn set_hook(
     world: &mut impl WorldMut, pos: BlockPos, hook: TripwireHookState, events: &mut Vec<CellEvent>,
 ) {
     let cell = world.cell(pos);
-    let pulse = hook.pulse(pos, if cell.block() == hook.block_id { cell } else { hook.block_id.default_state() });
-    let next = pulse.pressed().with("facing", DIRECTION[hook.facing as usize]).with_bool("attached", hook.attached);
-    set_tripwire_state(world, pos, next, pulse.row.flags.unwrap_or(0), events);
+    let row = hook.pulse(pos, if cell.block() == hook.block_id { cell } else { hook.block_id.default_state() });
+    let next = row.pressed().with("facing", DIRECTION[hook.facing as usize]).with_bool("attached", hook.attached);
+    set_tripwire_state(world, pos, next, row.flags, events);
 }
 
 /// `TripWireHookBlock.affectNeighborsAfterRemoval` (`@0-12`).
@@ -957,19 +1014,15 @@ fn update_tripwire(
     world: &mut impl WorldMut, pos: BlockPos, mut wire: TripwireWireState, occupied: bool,
     events: &mut Vec<CellEvent>,
 ) {
-    // The wire's row, from the table: the flags it writes with, and the countdown it owes — `press`
-    // while it holds, `release` (the delay-0 echo) when it falls.
-    let row = crate::sensors::TRIPWIRE_WIRE;
     if occupied != wire.powered {
         wire.powered = occupied;
-        set_wire(world, pos, wire, row.flags.unwrap_or(0), events);
+        set_wire(world, pos, wire, UPDATE_ALL, events);
         tripwire_update_source(world, pos, wire, events);
     } else if !occupied {
         return;
     }
-    if let Some(delay) = crate::sensors::owed(row, occupied) {
-        events.push(CellEvent::ScheduleTick { pos, block_id: wire.block_id, delay });
-    }
+    let delay = if occupied { TRIPWIRE_RECHECK_PERIOD } else { 0 };
+    events.push(CellEvent::ScheduleTick { pos, block_id: wire.block_id, delay });
 }
 
 /// `TripWireBlock.entityInside` (`@0-50`).
@@ -1071,5 +1124,125 @@ pub fn tripwire_hook_after_removal(
 ) {
     if !moved_by_piston {
         hook_on_removed(old_hook, world, pos, events);
+    }
+}
+
+/// The plate's certificate, as a row: a set edited only on a crossing answers exactly as the poll.
+///
+/// `compute_signal_strength` is the oracle here — it filters every entity, so it cannot be wrong
+/// about the rule. The row walks a sequence of edits a tick really makes (a body walks in, a second
+/// follows, one flips a flag while standing on it, one leaves, one spawns inside, one despawns) and
+/// asserts after **every** step that `PlateOccupancy::signal` equals the poll. That is the whole
+/// claim: the count changes only on a crossing or a set change, so the edits are enough.
+///
+/// Provenance: **ours** — an equality between the law's fast path and the law's own slow path.
+/// `world_hooks.tsv` is the Mojang evidence for the *signal formula* (`weighted_or_binary_signal`),
+/// The plate's certificate, as a row: a set edited only on a crossing answers exactly as the poll.
+///
+/// `compute_signal_strength` is the oracle here — it filters every entity, so it cannot be wrong
+/// about the rule. The row starts with nobody on the plate, then walks the edits a tick really
+/// makes (two bodies step on, a spectator steps on, one flips a flag while standing there, one
+/// stops being a mob, one steps off, one spawns inside, one despawns, a section reload) and after
+/// **every** step asserts three things: the set's count is the hardcoded number the edit predicts,
+/// its signal is that count through the formula, and the poll agrees. The hardcoded count keeps the
+/// equality from being vacuous — two empty sets agree for free, and a body at y = 0 misses the
+/// quarter-block touch box, so every count would be a free zero.
+///
+/// Provenance: **ours** — an equality between the law's fast path and the law's own slow path.
+/// `world_hooks.tsv` is the Mojang evidence for the *signal formula* (`weighted_or_binary_signal`),
+/// not for the occupancy; the two rows answer different questions and neither replaces the other.
+#[cfg(test)]
+mod plate_occupancy {
+    use super::*;
+
+    /// A standing body on the plate's own layer, at a box whose low corner is `x, z`.
+    fn at(x: f64, z: f64) -> TriggerEntity {
+        TriggerEntity {
+            bbox: Aabb::ordered(x, 64.0, z, x + 0.6, 65.8, z + 0.6),
+            is_living: true,
+            is_spectator: false,
+            is_ignoring_block_triggers: false,
+        }
+    }
+
+    #[test]
+    fn occupancy_signal_equals_the_poll_after_every_edit() {
+        let pos = [10, 64, 10];
+        let heavy = PressurePlateState { block_id: BlockId::of("heavy_weighted_pressure_plate"), kind: PressurePlateKind::Weighted { max_weight: 150 }, signal: 0 };
+        let stone = PressurePlateState { block_id: BlockId::of("stone_pressure_plate"), kind: PressurePlateKind::Binary { mobs_only: true }, signal: 0 };
+
+        // Nobody on the plate yet: two bodies nearby, one far off, one spectator nearby. Each plate
+        // gets its own copy, because the edits mutate the world as they go.
+        let nobody_on_it = || vec![at(13.4, 10.4), at(13.5, 10.6), at(16.5, 10.5), {
+            let mut s = at(13.45, 10.45);
+            s.is_spectator = true;
+            s
+        }];
+
+        // (heavy's count, stone's count) after each edit. The two differ only once a body stops
+        // being a mob, which is the whole of `mobs_only`.
+        let steps: [(&str, i32, i32); 9] = [
+            ("nobody on it", 0, 0),
+            ("two walked on", 2, 2),
+            ("a spectator walked on", 2, 2),
+            ("a flag flipped while standing", 1, 1),
+            ("no longer a mob", 2, 1),
+            ("one walked off", 1, 0),
+            ("spawned on the plate", 2, 1),
+            ("gone again", 1, 0),
+            ("cleared to one", 1, 0),
+        ];
+        // The edit that runs before each observation, in order; `None` is the untouched start.
+        let edits: [Option<fn(&mut PlateOccupancy, &mut Vec<TriggerEntity>)>; 9] = [
+            None,
+            Some(|occ, e| { e[0].bbox = at(10.4, 10.4).bbox; e[1].bbox = at(10.5, 10.6).bbox; occ.enter(0); occ.enter(1); }),
+            Some(|occ, e| { e[3].bbox = at(10.45, 10.45).bbox; occ.enter(3); }),
+            Some(|_, e| e[1].is_ignoring_block_triggers = true),
+            Some(|_, e| { e[1].is_ignoring_block_triggers = false; e[1].is_living = false; }),
+            Some(|occ, e| { occ.leave(0); e[0].bbox = at(13.0, 13.0).bbox; }),
+            Some(|occ, e| { e.push(at(10.2, 10.2)); occ.enter(4); }),
+            Some(|occ, e| { e[4].bbox = at(0.0, 0.0).bbox; occ.leave(4); }),
+            Some(|occ, _| occ.cleared_to([1])),
+        ];
+
+        for (plate, heavy_row) in [(heavy, true), (stone, false)] {
+            let mut occ = PlateOccupancy::default();
+            let mut entities = nobody_on_it();
+            for (k, (step, heavy_count, stone_count)) in steps.iter().enumerate() {
+                if let Some(edit) = edits[k] {
+                    edit(&mut occ, &mut entities);
+                }
+                let want = if heavy_row { *heavy_count } else { *stone_count };
+                assert_eq!(
+                    occ.count(plate.kind, pos, &entities),
+                    want,
+                    "{step}: the set has the wrong number of counted occupants"
+                );
+                let expected = weighted_or_binary_signal(plate.kind, want);
+                assert_eq!(occ.signal(plate.kind, pos, &entities), expected, "{step}: fast path");
+                assert_eq!(
+                    plate.compute_signal_strength(pos, &entities),
+                    expected,
+                    "{step}: the poll disagrees with the prediction"
+                );
+            }
+        }
+    }
+
+    /// The write path's job, stated as the diff a move already gives it: the one predicate answers
+    /// "inside before" and "outside after", so nothing new is needed to drive `enter`/`leave`.
+    #[test]
+    fn the_crossing_diff_is_the_write_paths_whole_job() {
+        let pos = [10, 64, 10];
+        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
+        let before = at(10.4, 10.4);
+        let after = at(10.4, 14.4);
+        assert!(counts_on_plate(&before, touch, false));
+        assert!(!counts_on_plate(&after, touch, false));
+        let mut occ = PlateOccupancy::default();
+        occ.enter(0);
+        assert_eq!(occ.touching(), &[0]);
+        occ.leave(0);
+        assert!(occ.touching().is_empty());
     }
 }
