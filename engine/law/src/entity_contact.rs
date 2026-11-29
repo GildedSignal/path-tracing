@@ -50,6 +50,47 @@ pub enum ContactKind {
     Other,
 }
 
+/// How `push(Entity)` treats a receiver: `Never` is a bare return, `BoatYGate` is
+/// `AbstractBoat.push`, `UnlessSleeping` is `LivingEntity.push`, `Always` is `Entity.push`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushRule { Never, BoatYGate, UnlessSleeping, Always }
+
+/// How `canBeCollidedWith(Entity)` answers for a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolidRule { Never, Always, WhileAlive, WhileGrown }
+
+/// One row per entity class: the jar's four overrider lists folded into four columns.
+/// A new class is a new line here, not a new arm at the four consumers.
+#[derive(Clone, Copy, Debug)]
+pub struct ContactRow { pub living_gate: bool, pub crowd: bool, pub push: PushRule, pub solid: SolidRule }
+
+// Ordinal order: Living, Boat, Shulker, HappyGhast, Minecart, Other.
+const CONTACT_ROWS: [ContactRow; 6] = [
+    ContactRow { living_gate: true, crowd: true, push: PushRule::UnlessSleeping, solid: SolidRule::Never },
+    ContactRow { living_gate: false, crowd: false, push: PushRule::BoatYGate, solid: SolidRule::Always },
+    ContactRow { living_gate: true, crowd: true, push: PushRule::Never, solid: SolidRule::WhileAlive },
+    ContactRow { living_gate: true, crowd: true, push: PushRule::UnlessSleeping, solid: SolidRule::WhileGrown },
+    ContactRow { living_gate: false, crowd: false, push: PushRule::Always, solid: SolidRule::Never },
+    ContactRow { living_gate: false, crowd: false, push: PushRule::Always, solid: SolidRule::Never },
+];
+
+impl ContactKind {
+    /// The row. The only place a kind name becomes behaviour; a new kind is a line in
+    /// `CONTACT_ROWS` plus its number here, and no consumer changes.
+    pub const fn row(self) -> ContactRow {
+        match self {
+            ContactKind::Living => CONTACT_ROWS[0], ContactKind::Boat => CONTACT_ROWS[1],
+            ContactKind::Shulker => CONTACT_ROWS[2], ContactKind::HappyGhast { .. } => CONTACT_ROWS[3],
+            ContactKind::Minecart => CONTACT_ROWS[4], ContactKind::Other => CONTACT_ROWS[5],
+        }
+    }
+
+    /// The class payload, which stays data and never switches behaviour.
+    pub const fn is_baby(self) -> bool {
+        matches!(self, ContactKind::HappyGhast { baby: true })
+    }
+}
+
 /// `Team.CollisionRule` used by `EntitySelector.pushableBy`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TeamCollisionRule {
@@ -177,12 +218,10 @@ pub fn push_pair(this: &mut ContactEntity, other: &mut ContactEntity, same_vehic
 /// `LivingEntity.isPushable @0-26`, `AbstractBoat.isPushable`, `Entity.isPushable`.
 #[inline]
 pub fn is_pushable(entity: &ContactEntity) -> bool {
-    match entity.kind {
-        ContactKind::Living | ContactKind::Shulker | ContactKind::HappyGhast { .. } => {
-            entity.pushable && entity.alive && !entity.spectator && !entity.on_climbable
-        }
-        ContactKind::Boat | ContactKind::Minecart | ContactKind::Other => entity.pushable,
-    }
+    let row = entity.kind.row();
+    entity.pushable
+        && (!row.living_gate
+            || (entity.alive && !entity.spectator && !entity.on_climbable))
 }
 
 /// `EntitySelector.pushableBy(source)` (@0-47) + `lambda$pushableBy$0` (@0-141).
@@ -218,7 +257,8 @@ pub fn pushable_by(source: &ContactEntity, candidate: &ContactEntity) -> bool {
 /// - non-boat vs boat: `other.minY <= boat.minY` (standing on top does not push; NaN -> false)
 #[inline]
 pub fn boat_push_gate(boat: &ContactEntity, other: &ContactEntity) -> bool {
-    if other.kind == ContactKind::Boat {
+    // The pusher counts as a boat exactly when its row pushes with the boat gate.
+    if other.kind.row().push == PushRule::BoatYGate {
         other.aabb.min.y < boat.aabb.max.y
     } else {
         other.aabb.min.y <= boat.aabb.min.y
@@ -229,23 +269,21 @@ pub fn boat_push_gate(boat: &ContactEntity, other: &ContactEntity) -> bool {
 /// is the neighbor and `pusher` (`this`) is the entity running `pushEntities`.
 #[inline]
 pub fn do_push(receiver: &mut ContactEntity, pusher: &mut ContactEntity, same_vehicle: bool) {
-    match receiver.kind {
+    match receiver.kind.row().push {
         // Shulker.push @0: bare return.
-        ContactKind::Shulker => {}
-        ContactKind::Boat => {
+        PushRule::Never => {}
+        PushRule::BoatYGate => {
             if boat_push_gate(receiver, pusher) {
                 push_pair(receiver, pusher, same_vehicle);
             }
         }
         // LivingEntity.push @0-12: sleeping bodies absorb no push.
-        ContactKind::Living | ContactKind::HappyGhast { .. } => {
+        PushRule::UnlessSleeping => {
             if !receiver.sleeping {
                 push_pair(receiver, pusher, same_vehicle);
             }
         }
-        ContactKind::Minecart | ContactKind::Other => {
-            push_pair(receiver, pusher, same_vehicle);
-        }
+        PushRule::Always => push_pair(receiver, pusher, same_vehicle),
     }
 }
 
@@ -254,11 +292,12 @@ pub fn do_push(receiver: &mut ContactEntity, pusher: &mut ContactEntity, same_ve
 /// Minecarts are NOT solid.
 #[inline]
 pub const fn can_be_collided_with(entity: &ContactEntity) -> bool {
-    match entity.kind {
-        ContactKind::Boat => true,
-        ContactKind::Shulker => entity.alive,
-        ContactKind::HappyGhast { baby } => entity.alive && !baby,
-        ContactKind::Living | ContactKind::Minecart | ContactKind::Other => false,
+    match entity.kind.row().solid {
+        SolidRule::Never => false,
+        SolidRule::Always => true,
+        SolidRule::WhileAlive => entity.alive,
+        // `HappyGhast.canBeCollidedWith`: grown (not a baby) and alive.
+        SolidRule::WhileGrown => entity.alive && !entity.kind.is_baby(),
     }
 }
 
@@ -643,13 +682,7 @@ impl SpatialCrowdIndex {
         let mut neighbors = std::mem::take(&mut self.neighbor_scratch);
 
         for i in 0..n {
-            if !entities[i].alive
-                || entities[i].spectator
-                || !matches!(
-                    entities[i].kind,
-                    ContactKind::Living | ContactKind::Shulker | ContactKind::HappyGhast { .. }
-                )
-            {
+            if !entities[i].alive || entities[i].spectator || !entities[i].kind.row().crowd {
                 continue;
             }
 

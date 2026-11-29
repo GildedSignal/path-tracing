@@ -27,41 +27,65 @@ pub enum RailShape {
     NorthEast = 9,
 }
 
+/// One row per `RailShape`: the exit pair, whether it ascends, the horizontal its slope
+/// gravity pushes along, the axis of its straight run, and its property name.
+/// A new shape is a new line here; the four consumers (`exits`, `is_slope`, the slope
+/// gravity and the powered wall push) read these columns and never the name.
+#[derive(Clone, Copy, Debug)]
+pub struct RailRow {
+    /// `EXITS` entry A, already carrying the `.below()` step of a slope side.
+    pub a: BlockPos,
+    pub b: BlockPos,
+    /// `RailShape.isSlope()`.
+    pub rise: bool,
+    /// Unit horizontal of the downhill pull; zero for a shape that does not rise.
+    pub fall: [i32; 2],
+    /// Unit axis of the straight run the wall push reads; zero when there is no such run.
+    pub wall: [i32; 3],
+    /// The `shape` property value in the state table.
+    pub name: &'static str,
+}
+
+const RAIL_ROWS: [RailRow; 10] = [
+    // NorthSouth
+    RailRow { a: [0, 0, -1], b: [0, 0, 1], rise: false, fall: [0, 0], wall: [0, 0, 1], name: "north_south" },
+    // EastWest
+    RailRow { a: [-1, 0, 0], b: [1, 0, 0], rise: false, fall: [0, 0], wall: [1, 0, 0], name: "east_west" },
+    // AscendingEast
+    RailRow { a: [-1, -1, 0], b: [1, 0, 0], rise: true, fall: [-1, 0], wall: [0, 0, 0], name: "ascending_east" },
+    // AscendingWest
+    RailRow { a: [-1, 0, 0], b: [1, -1, 0], rise: true, fall: [1, 0], wall: [0, 0, 0], name: "ascending_west" },
+    // AscendingNorth
+    RailRow { a: [0, 0, -1], b: [0, -1, 1], rise: true, fall: [0, 1], wall: [0, 0, 0], name: "ascending_north" },
+    // AscendingSouth
+    RailRow { a: [0, -1, -1], b: [0, 0, 1], rise: true, fall: [0, -1], wall: [0, 0, 0], name: "ascending_south" },
+    // SouthEast
+    RailRow { a: [0, 0, 1], b: [1, 0, 0], rise: false, fall: [0, 0], wall: [0, 0, 0], name: "south_east" },
+    // SouthWest
+    RailRow { a: [0, 0, 1], b: [-1, 0, 0], rise: false, fall: [0, 0], wall: [0, 0, 0], name: "south_west" },
+    // NorthWest
+    RailRow { a: [0, 0, -1], b: [-1, 0, 0], rise: false, fall: [0, 0], wall: [0, 0, 0], name: "north_west" },
+    // NorthEast
+    RailRow { a: [0, 0, -1], b: [1, 0, 0], rise: false, fall: [0, 0], wall: [0, 0, 0], name: "north_east" },
+];
+
 impl RailShape {
+    /// The row. The enum's ordinal is the row index and the state table's property order.
+    pub const fn row(self) -> RailRow {
+        RAIL_ROWS[self as usize]
+    }
+
     /// `AbstractMinecart.lambda$static$0` (`EXITS` map):
     /// exit pairs from unit horizontal vectors and their `.below()` variants.
     pub const fn exits(self) -> (BlockPos, BlockPos) {
-        const W: BlockPos = [-1, 0, 0];
-        const E: BlockPos = [1, 0, 0];
-        const N: BlockPos = [0, 0, -1];
-        const S: BlockPos = [0, 0, 1];
-        const fn below([x, y, z]: BlockPos) -> BlockPos {
-            [x, y - 1, z]
-        }
-        match self {
-            Self::NorthSouth => (N, S),
-            Self::EastWest => (W, E),
-            Self::AscendingEast => (below(W), E),
-            Self::AscendingWest => (W, below(E)),
-            Self::AscendingNorth => (N, below(S)),
-            Self::AscendingSouth => (below(N), S),
-            Self::SouthEast => (S, E),
-            Self::SouthWest => (S, W),
-            Self::NorthWest => (N, W),
-            Self::NorthEast => (N, E),
-        }
+        let row = self.row();
+        (row.a, row.b)
     }
 
     /// `RailShape.isSlope()`: true for the four ascending shapes.
     #[inline]
     pub const fn is_slope(self) -> bool {
-        matches!(
-            self,
-            Self::AscendingEast
-                | Self::AscendingWest
-                | Self::AscendingNorth
-                | Self::AscendingSouth
-        )
+        self.row().rise
     }
 }
 
@@ -83,11 +107,7 @@ impl RailShape {
 
     /// The `shape` property value the state table holds for this shape.
     pub const fn property(self) -> &'static str {
-        const NAMES: [&str; 10] = [
-            "north_south", "east_west", "ascending_east", "ascending_west", "ascending_north",
-            "ascending_south", "south_east", "south_west", "north_west", "north_east",
-        ];
-        NAMES[self as usize]
+        self.row().name
     }
 
     /// The shape a `shape` property value names: the inverse of [`property`](Self::property).
@@ -183,29 +203,21 @@ impl Minecart {
         let powered = rail.is_powered_rail && rail.powered;
         let mut brake = rail.is_powered_rail && !rail.powered;
 
-        // Slope gravity (@113-287).
+        // Slope gravity (@113-287): the row says which horizontal pulls and whether the
+        // exit sits one block up; a flat shape touches no axis, so its zero signs survive.
         let mut slope = SLOPE_ACCEL;
         if c.in_water {
             slope *= WATER_SLOPE_FACTOR;
         }
-        match rail.shape {
-            RailShape::AscendingEast => {
-                self.velocity.x -= slope;
-                target_y += 1.0;
-            }
-            RailShape::AscendingWest => {
-                self.velocity.x += slope;
-                target_y += 1.0;
-            }
-            RailShape::AscendingNorth => {
-                self.velocity.z += slope;
-                target_y += 1.0;
-            }
-            RailShape::AscendingSouth => {
-                self.velocity.z -= slope;
-                target_y += 1.0;
-            }
-            _ => {}
+        let row = rail.shape.row();
+        if row.fall[0] != 0 {
+            self.velocity.x += row.fall[0] as f64 * slope;
+        }
+        if row.fall[1] != 0 {
+            self.velocity.z += row.fall[1] as f64 * slope;
+        }
+        if row.rise {
+            target_y += 1.0;
         }
 
         // Rail-line velocity projection (@287-459).
@@ -334,28 +346,24 @@ impl Minecart {
                     self.velocity.z / h * POWERED_BOOST,
                 ));
             } else {
+                // Only a straight shape has a wall to push off; the row carries its axis.
+                let [ax, ay, az] = rail.shape.row().wall;
+                if ax == 0 && az == 0 {
+                    return;
+                }
+                let dir = if world.is_redstone_conductor([bx - ax, by - ay, bz - az]) {
+                    1.0
+                } else if world.is_redstone_conductor([bx + ax, by + ay, bz + az]) {
+                    -1.0
+                } else {
+                    return;
+                };
                 let mut vx = self.velocity.x;
                 let mut vz = self.velocity.z;
-                match rail.shape {
-                    RailShape::EastWest => {
-                        if world.is_redstone_conductor([bx - 1, by, bz]) {
-                            vx = WALL_PUSH_SPEED;
-                        } else if world.is_redstone_conductor([bx + 1, by, bz]) {
-                            vx = -WALL_PUSH_SPEED;
-                        } else {
-                            return;
-                        }
-                    }
-                    RailShape::NorthSouth => {
-                        if world.is_redstone_conductor([bx, by, bz - 1]) {
-                            vz = WALL_PUSH_SPEED;
-                        } else if world.is_redstone_conductor([bx, by, bz + 1]) {
-                            vz = -WALL_PUSH_SPEED;
-                        } else {
-                            return;
-                        }
-                    }
-                    _ => return,
+                if ax != 0 {
+                    vx = dir * WALL_PUSH_SPEED;
+                } else {
+                    vz = dir * WALL_PUSH_SPEED;
                 }
                 self.velocity = Vec3::new(vx, self.velocity.y, vz);
             }
