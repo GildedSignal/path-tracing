@@ -1,14 +1,21 @@
-//! The fluid relaxation's witnesses: one family per rule of `fluid_flow::ORDER`, then whole turns.
+//! The fluid level rules, judged row by row by `data/fluid_flow.tsv`.
 //!
-//! Every row is state in -> state out at the rule's boundary. The rules are transcribed from the
-//! decompiled bytecode ranges cited in `fluid_flow.rs`; the coupled run that judges them as a whole
-//! is `world_sim.tsv` (B_FLUID), which reads the same arithmetic through `sim`.
+//! The table used to hold seven families (74 rows) transcribed from `fluid_flow.rs`, including a
+//! MASK family that restated `getSpread`'s own constants and a SETTLE family that walked the same
+//! decrement `world_sim.tsv`'s jar-witnessed B_FLUID walk already pins. It is now one row per rule
+//! **crossing**: the columns are the call's parameters, the answer is one level, and a new case is
+//! a new line. The rules the table does not carry (contact, the spread mask, the write's shape,
+//! waterlogging, a whole turn) are judged below as inline assertions, because they are one rule
+//! each and a table for them was the code written out at length.
+//!
+//! The level is compared bit for bit (`amount | falling << 8 | source << 9`): no epsilon, no field
+//! compared loosely.
 
 use law::fluid::{Amount, FlowKind, LavaContact, SpreadWrite, TargetBlock, TargetCell};
 use law::fluid_flow::{
-    after_drop, can_waterlog_container, compute_spread_directions, get_new_liquid, relax, relax_level,
-    settle, should_spread_liquid, side_amount, spread_write, spreads_to_sides, waterlogs, Around,
-    Level, Neighbours, Turn, NO_HOLE, ORDER, Rule,
+    after_drop, can_waterlog_container, compute_spread_directions, get_new_liquid, relax, settle,
+    side_amount, should_spread_liquid, spread_write, spreads_to_sides, waterlogs, Around, Level,
+    Neighbours, NO_HOLE, ORDER, Rule,
 };
 use law::neighbor::Direction;
 
@@ -19,8 +26,6 @@ fn rows() -> impl Iterator<Item = (usize, Vec<&'static str>)> {
         .filter(|(_, line)| !line.starts_with('#') && !line.trim().is_empty())
         .map(|(line, row)| (line + 1, row.split('\t').collect()))
 }
-
-fn family<'a>(fields: &[&'a str]) -> &'a str { fields[0] }
 
 fn kind(name: &str) -> FlowKind {
     match name {
@@ -39,274 +44,159 @@ fn on(flag: &str) -> bool {
     }
 }
 
-fn amount(text: &str) -> Amount {
-    let parts: Vec<u8> = text.split(':').map(|p| p.parse().expect("amount part")).collect();
-    assert_eq!(parts.len(), 3, "amount {text}");
-    Amount { source: parts[0] == 1, amount: parts[1], falling: parts[2] == 1 }
+/// The level as one integer: `amount | falling << 8 | source << 9`. A bit pattern, so comparing two
+/// levels compares every field and nothing is compared with a tolerance.
+fn bits(level: Amount) -> u16 {
+    u16::from(level.amount) | (u16::from(level.falling) << 8) | (u16::from(level.source) << 9)
 }
 
-fn level_name(level: Level) -> String {
-    match level {
-        Level::Keeps => "keep".to_owned(),
-        Level::Dries => "dries".to_owned(),
-        Level::Takes(taken) if taken.source => "src".to_owned(),
-        Level::Takes(taken) if taken.falling => "fall".to_owned(),
-        Level::Takes(taken) => taken.amount.to_string(),
-    }
-}
-
-fn write_name(write: SpreadWrite) -> &'static str {
-    match write {
-        SpreadWrite::PlaceLiquid => "liquid",
-        SpreadWrite::ReplaceFluid { .. } => "replace",
-        SpreadWrite::Stone => "stone",
-        SpreadWrite::FizzOnly => "fizz",
-    }
-}
-
-fn contact_name(conversion: LavaContact) -> &'static str {
-    match conversion {
-        LavaContact::None => "none",
-        LavaContact::Cobblestone => "cobblestone",
-        LavaContact::Obsidian => "obsidian",
-        LavaContact::Basalt => "basalt",
-    }
-}
-
-fn direction(name: &str) -> Direction {
-    match name {
-        "down" => Direction::Down,
-        "side" => Direction::East,
-        other => panic!("unknown direction {other}"),
-    }
-}
-
-fn target(name: &str) -> TargetBlock {
-    match name {
-        "air" => TargetBlock::Air,
-        "container" => TargetBlock::Container,
-        "solid" => TargetBlock::Solid,
-        "destroyable" => TargetBlock::Destroyable,
-        other => panic!("unknown target {other}"),
-    }
-}
-
-fn carried(text: &str) -> Option<Amount> {
-    if text == "-" { None } else { Some(amount(text)) }
-}
-
-/// A written level prints as its bare amount: a write is never a source and never falling.
-fn bare_amount(text: &str) -> Option<Amount> {
+/// A written level, read from the table: `8`, `8s` (a source), `8f` (falling), `-` (nothing).
+fn level_of(text: &str) -> Option<Amount> {
     if text == "-" {
         return None;
     }
-    let count: u8 = text.parse().expect("written amount");
-    Some(Amount { source: false, amount: count, falling: false })
+    let (number, source, falling) = match text.strip_suffix('s') {
+        Some(number) => (number, true, false),
+        None => match text.strip_suffix('f') {
+            Some(number) => (number, false, true),
+            None => (text, false, false),
+        },
+    };
+    Some(Amount { amount: number.parse().expect("level"), falling, source })
 }
 
-fn level_of(text: &str) -> String {
-    match text {
-        "keep" | "dries" | "src" | "fall" => text.to_owned(),
-        number => {
-            let value: u8 = number.parse().expect("level");
-            value.to_string()
-        }
+fn written(level: Amount) -> String {
+    if level.amount == 0 {
+        return "-".to_owned();
     }
+    shown(Some(level))
 }
 
-/// A 5x5 grid as `passable` and `hole` closures, with the origin wherever `@` sits.
-fn grid(text: &str) -> ((i32, i32), Vec<char>) {
-    let lines: Vec<&str> = text.split('/').collect();
-    assert_eq!(lines.len(), 5, "grid rows {text}");
-    let mut cells = Vec::new();
-    let mut origin = (0, 0);
-    for (z, line) in lines.iter().enumerate() {
-        assert_eq!(line.chars().count(), 5, "grid row {line}");
-        for (x, cell) in line.chars().enumerate() {
-            if cell == '@' {
-                origin = (x as i32, z as i32);
-            }
-            cells.push(cell);
-        }
+fn shown(level: Option<Amount>) -> String {
+    match level {
+        None => "-".to_owned(),
+        Some(level) => match (level.source, level.falling) {
+            (true, _) => format!("{}s", level.amount),
+            (false, true) => format!("{}f", level.amount),
+            (false, false) => level.amount.to_string(),
+        },
     }
-    (origin, cells)
-}
-
-fn at(origin: (i32, i32), cells: &[char], x: i32, z: i32) -> Option<char> {
-    let (gx, gz) = (x + origin.0, z + origin.1);
-    if !(0..5).contains(&gx) || !(0..5).contains(&gz) {
-        return None;
-    }
-    Some(cells[(gz * 5 + gx) as usize])
-}
-
-fn bit(direction: Direction) -> u8 {
-    let index = Direction::HORIZONTAL.iter().position(|d| *d == direction).expect("horizontal");
-    1 << index
 }
 
 #[test]
-fn settle_rows() {
-    for (line, fields) in rows().filter(|(_, f)| family(f) == "SETTLE") {
-        assert_eq!(fields.len(), 9, "line {line}");
-        let around = Neighbours {
-            fed_from_above: on(fields[6]),
-            source_neighbors: fields[3].parse().expect("source neighbours"),
-            strongest_side: fields[7].parse().expect("strongest side"),
-            below_solid_or_same_source: on(fields[5]),
-        };
-        let cell = Amount { source: on(fields[2]), amount: 8, falling: false };
-        let level = settle(kind(fields[1]), cell, around, on(fields[4]));
-        assert_eq!(level_name(level), level_of(fields[8]), "line {line}: {fields:?}");
+fn level_rows() {
+    let mut seen = 0;
+    for (line, f) in rows().filter(|(_, f)| f[0] == "level") {
+        assert_eq!(f.len(), 11, "line {line}");
+        seen += 1;
+        let kind = kind(f[1]);
+        // The decrement the row exercises is the kind's own: a table row cannot say `w` and drop 2.
+        assert_eq!(kind.drop_off().to_string(), f[3], "line {line}: the kind's drop_off");
+        let got = get_new_liquid(kind, f[2].parse().expect("from"), f[4].parse().expect("sources"),
+            on(f[5]), on(f[6]), on(f[7]));
+        let want = level_of(f[9]);
+        assert_eq!(written(got), f[9], "line {line}: {f:?}");
+        assert_eq!(bits(got), want.map(bits).unwrap_or(0), "line {line}: the level's bits");
     }
+    assert_eq!(seen, 19, "the level crossings");
 }
 
 #[test]
 fn side_rows() {
-    for (line, fields) in rows().filter(|(_, f)| family(f) == "SIDE") {
-        assert_eq!(fields.len(), 5, "line {line}");
-        let cell = Amount { source: false, amount: fields[2].parse().expect("amount"), falling: on(fields[3]) };
-        let carried = side_amount(cell, kind(fields[1])).map(|amount| amount.amount.to_string())
-            .unwrap_or_else(|| "-".to_owned());
-        assert_eq!(carried, fields[4], "line {line}: {fields:?}");
+    let mut seen = 0;
+    for (line, f) in rows().filter(|(_, f)| f[0] == "side") {
+        assert_eq!(f.len(), 11, "line {line}");
+        seen += 1;
+        let kind = kind(f[1]);
+        assert_eq!(kind.drop_off().to_string(), f[3], "line {line}: the kind's drop_off");
+        let cell = Amount { amount: f[2].parse().expect("amount"), falling: on(f[8]), source: false };
+        let got = side_amount(cell, kind);
+        assert_eq!(shown(got), f[9], "line {line}: {f:?}");
+        assert_eq!(got.map(bits).unwrap_or(0), level_of(f[9]).map(bits).unwrap_or(0), "line {line}");
     }
+    assert_eq!(seen, 4, "the side crossings");
 }
 
 #[test]
-fn gate_rows() {
-    for (line, fields) in rows().filter(|(_, f)| family(f) == "GATE") {
-        assert_eq!(fields.len(), 6, "line {line}");
-        let spreads = spreads_to_sides(on(fields[1]), on(fields[2]), on(fields[3]),
-            fields[4].parse().expect("source neighbours"));
-        assert_eq!(spreads, on(fields[5]), "line {line}: {fields:?}");
+fn spread_rows() {
+    let mut seen = 0;
+    for (line, f) in rows().filter(|(_, f)| f[0] == "spread") {
+        assert_eq!(f.len(), 11, "line {line}");
+        seen += 1;
+        // `conv` is the cell's own source-ness, `fed` the downhill, `solid` the hole below it.
+        let spreads = spreads_to_sides(on(f[6]), on(f[5]), on(f[7]), f[4].parse().expect("sources"));
+        assert_eq!(u8::from(spreads).to_string(), f[9], "line {line}: {f:?}");
     }
+    assert_eq!(seen, 5, "the spread gate's crossings");
 }
 
+/// The four rules the old families carried: one assertion per branch, no transcript.
 #[test]
-fn the_one_form_of_a_bounded_level() {
-    for (line, fields) in rows().filter(|(_, f)| family(f) == "RELAX") {
-        assert_eq!(fields.len(), 5, "line {line}");
-        let value: u8 = fields[1].parse().expect("value");
-        let decay: u8 = fields[2].parse().expect("decay");
-        let cap: u8 = fields[3].parse().expect("cap");
-        let expected: u8 = fields[4].parse().expect("relaxed");
-        assert_eq!(relax_level(value, decay, cap), expected, "line {line}: {fields:?}");
-    }
+fn the_rules_the_table_does_not_carry() {
+    // `LiquidBlock.shouldSpreadLiquid`: a source makes obsidian, a flow makes cobblestone, and the
+    // flag is `conversion == None`.
+    assert_eq!(should_spread_liquid(true, true, true, false, false), (LavaContact::Obsidian, false));
+    assert_eq!(should_spread_liquid(true, false, true, false, false), (LavaContact::Cobblestone, false));
+    assert_eq!(should_spread_liquid(true, true, false, true, true), (LavaContact::Basalt, false));
+    assert_eq!(should_spread_liquid(false, true, true, false, false), (LavaContact::None, true));
+
+    // `spreadTo`: the four shapes of one write.
+    let cell = |block, fluid_is_water, block_is_liquid| TargetCell {
+        block, fluid_is_water, block_is_liquid, new_legacy_level: 0,
+    };
+    assert_eq!(spread_write(true, Direction::Down, cell(TargetBlock::Air, true, true)), SpreadWrite::Stone);
+    assert_eq!(spread_write(true, Direction::Down, cell(TargetBlock::Air, true, false)), SpreadWrite::FizzOnly);
+    assert_eq!(spread_write(false, Direction::North, cell(TargetBlock::Container, false, false)), SpreadWrite::PlaceLiquid);
+    assert_eq!(spread_write(false, Direction::North, cell(TargetBlock::Air, false, false)),
+        SpreadWrite::ReplaceFluid { legacy_level: 0 });
+
+    // `SimpleWaterloggedBlock.canPlaceLiquid`: only a water source takes a container.
+    assert!(waterlogs(FlowKind::Water, Amount::WATER_SOURCE));
+    assert!(!waterlogs(FlowKind::Water, Amount { amount: 7, falling: false, source: false }));
+    assert!(!waterlogs(FlowKind::Lava { fast: false }, Amount::WATER_SOURCE));
+    assert!(can_waterlog_container(true));
+
+    // `getSpread`: the nearest hole wins and nothing outside the kind's radius is reported.
+    let open = |_x: i32, _z: i32| true;
+    let (mask, distance) = compute_spread_directions(FlowKind::Water, (0, 0), open, |x, z| (x, z) == (0, 1), |_| true);
+    assert_eq!(mask, 0b0100, "the hole is due south");
+    assert_eq!(distance, 0, "an adjacent hole is distance 0");
+    let (_, far) = compute_spread_directions(FlowKind::Lava { fast: false }, (0, 0), open, |x, z| (x, z) == (0, 9), |_| true);
+    assert_eq!(far, NO_HOLE, "lava's radius is 2, so a hole at 9 is no hole");
 }
 
+/// One turn: the contact rule ends it, and the downhill presence tightens the outward gate.
 #[test]
-fn a_hole_is_the_priority_and_replace_filters_after() {
-    for (line, fields) in rows().filter(|(_, f)| family(f) == "MASK") {
-        assert_eq!(fields.len(), 6, "line {line}");
-        let (origin, cells) = grid(fields[2]);
-        let passable = |x: i32, z: i32| matches!(at(origin, &cells, x, z), Some(cell) if cell != '#');
-        let hole = |x: i32, z: i32| matches!(at(origin, &cells, x, z), Some('o'));
-        let replace: u8 = fields[3].parse().expect("replace bits");
-        let (mask, distance) = compute_spread_directions(kind(fields[1]), (0, 0), passable, hole,
-            |direction| replace & bit(direction) != 0);
-        assert_eq!(mask, fields[4].parse::<u8>().expect("mask"), "line {line} mask: {fields:?}");
-        assert_eq!(distance, fields[5].parse::<u16>().expect("distance"), "line {line} distance: {fields:?}");
-        assert!(distance == NO_HOLE || distance <= kind(fields[1]).slope_find_distance() as u16,
-            "line {line}: a found hole is inside the kind's radius, {distance}");
-    }
-}
+fn a_turn_reads_its_rules_in_order() {
+    let lava_source = Amount { amount: 8, falling: false, source: true };
+    let beside_water = Around {
+        water_touches: true,
+        down_is_hole: true,
+        sides: 0b1111,
+        converts: true,
+        ..Around::default()
+    };
+    let turn = relax(FlowKind::Lava { fast: false }, lava_source, beside_water);
+    assert_eq!(turn.contact, Some(LavaContact::Obsidian));
+    assert_eq!(turn.level, Level::Keeps, "a contact ends the turn: nothing settles");
+    assert_eq!(turn.down, None, "and nothing flows");
+    assert_eq!(turn.outward, None);
 
-#[test]
-fn the_write_takes_its_shape_from_the_target() {
-    for (line, fields) in rows().filter(|(_, f)| family(f) == "SHAPE") {
-        assert_eq!(fields.len(), 7, "line {line}");
-        let cell = TargetCell {
-            block: target(fields[3]),
-            fluid_is_water: on(fields[4]),
-            block_is_liquid: on(fields[5]),
-            new_legacy_level: 0,
-        };
-        let write = spread_write(on(fields[1]), direction(fields[2]), cell);
-        assert_eq!(write_name(write), fields[6], "line {line}: {fields:?}");
-    }
-}
-
-#[test]
-fn only_a_water_source_waterlogs() {
-    for (line, fields) in rows().filter(|(_, f)| family(f) == "WATERLOG") {
-        assert_eq!(fields.len(), 5, "line {line}");
-        let cell = Amount { source: on(fields[2]), amount: fields[3].parse().expect("amount"), falling: false };
-        let takes = waterlogs(kind(fields[1]), cell);
-        assert_eq!(takes, on(fields[4]), "line {line}: {fields:?}");
-        // `sim` hands the conjunction in; the adapter must agree with the rule.
-        assert_eq!(can_waterlog_container(takes), takes, "line {line}");
-    }
-}
-
-#[test]
-fn lava_meets_water_once() {
-    for (line, fields) in rows().filter(|(_, f)| family(f) == "CONTACT") {
-        assert_eq!(fields.len(), 8, "line {line}");
-        let (conversion, ticks) = should_spread_liquid(on(fields[1]), on(fields[2]), on(fields[3]),
-            on(fields[4]), on(fields[5]));
-        assert_eq!((contact_name(conversion), ticks), (fields[6], on(fields[7])),
-            "line {line}: the conversion and the flag are one rule");
-    }
-}
-
-#[test]
-fn one_turn_in_order() {
-    for (line, fields) in rows().filter(|(_, f)| family(f) == "TURN") {
-        assert_eq!(fields.len(), 24, "line {line}");
-        let sides_strongest: Vec<u8> = fields[18].split(',').map(|v| v.parse().expect("side strongest")).collect();
-        assert_eq!(sides_strongest.len(), 4, "line {line}");
-        let sides_take: u8 = fields[19].parse().expect("sides take");
-        let side = [Neighbours { strongest_side: sides_strongest[0], ..Neighbours::default() },
-            Neighbours { strongest_side: sides_strongest[1], ..Neighbours::default() },
-            Neighbours { strongest_side: sides_strongest[2], ..Neighbours::default() },
-            Neighbours { strongest_side: sides_strongest[3], ..Neighbours::default() }];
-        let around = Around {
-            cell: Neighbours {
-                fed_from_above: on(fields[3]),
-                source_neighbors: fields[4].parse().expect("source neighbours"),
-                strongest_side: fields[5].parse().expect("strongest side"),
-                below_solid_or_same_source: on(fields[6]),
-            },
-            below: Neighbours {
-                fed_from_above: on(fields[7]),
-                source_neighbors: fields[8].parse().expect("below source neighbours"),
-                strongest_side: fields[9].parse().expect("below strongest side"),
-                below_solid_or_same_source: on(fields[10]),
-            },
-            side,
-            side_takes: [0, 1, 2, 3].map(|i| sides_take & (1 << i) != 0),
-            below_takes: on(fields[11]),
-            down_is_hole: on(fields[12]),
-            sides: fields[13].parse().expect("sides"),
-            converts: on(fields[14]),
-            water_touches: on(fields[15]),
-            soul_soil_below: on(fields[16]),
-            blue_ice_touches: on(fields[17]),
-        };
-        let outward_rows: Vec<&str> = fields[23].split(',').collect();
-        assert_eq!(outward_rows.len(), 4, "line {line}");
-        let turn = relax(kind(fields[1]), amount(fields[2]), around);
-        let expected = Turn {
-            contact: if fields[20] == "none" { None } else {
-                Some(match fields[20] {
-                    "obsidian" => LavaContact::Obsidian,
-                    "cobblestone" => LavaContact::Cobblestone,
-                    "basalt" => LavaContact::Basalt,
-                    other => panic!("contact {other} on line {line}"),
-                })
-            },
-            level: match fields[21] {
-                "keep" => Level::Keeps,
-                "dries" => Level::Dries,
-                "src" => Level::Takes(Amount::WATER_SOURCE),
-                "fall" => Level::Takes(Amount { source: false, amount: 8, falling: true }),
-                number => Level::Takes(Amount { source: false, amount: number.parse().expect("level"), falling: false }),
-            },
-            down: carried(fields[22]),
-            outward: [0, 1, 2, 3].map(|i| bare_amount(outward_rows[i])),
-        };
-        assert_eq!(turn, expected, "line {line}: {fields:?}");
-    }
+    // A water source with fluid downhill may spread sideways only with three source neighbours.
+    let mut around = Around {
+        cell: Neighbours { source_neighbors: 2, ..Neighbours::default() },
+        below_takes: true,
+        below: Neighbours { strongest_side: 8, ..Neighbours::default() },
+        down_is_hole: false,
+        sides: 0b0001,
+        ..Around::default()
+    };
+    let two = relax(FlowKind::Water, Amount::WATER_SOURCE, around);
+    assert_eq!(two.down, Some(Amount { amount: 7, falling: false, source: false }), "the cell below takes the decrement");
+    assert_eq!(two.outward, None, "two source neighbours is not three");
+    around.cell.source_neighbors = 3;
+    let three = relax(FlowKind::Water, Amount::WATER_SOURCE, around);
+    assert_eq!(three.outward, Some((Amount { amount: 7, falling: false, source: false }, 0b0001)));
 }
 
 #[test]
@@ -326,4 +216,17 @@ fn one_decrement_two_absences() {
     assert_eq!(get_new_liquid(FlowKind::Water, 1, 0, false, false, false), Amount::EMPTY);
     assert_eq!(get_new_liquid(FlowKind::Water, 8, 0, false, false, false).amount, 7);
     assert_eq!(get_new_liquid(FlowKind::Water, 0, 2, false, true, true), Amount::WATER_SOURCE);
+    assert_eq!(settle(FlowKind::Water, Amount::WATER_SOURCE, Neighbours::default(), true), Level::Keeps);
+}
+
+/// The row count of the table this file judges: deleting a row fails the build. N is the table as
+/// it stands.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows().count(), 28, "data/fluid_flow.tsv");
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
 }

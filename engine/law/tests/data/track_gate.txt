@@ -1,3 +1,4 @@
+# source: recording recordings/track-*.jsonl
 track-butoonpressureplates-PathBot-1.jsonl
 track-carpetwater-PathBot-1.jsonl
 track-fencestraightbridge-PathBot-1.jsonl

@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/place.rs:1
 cfg1-outer-right UP 4050200000000000 - N:E OUTER_RIGHT
 cfg2-outer-left UP 4050200000000000 - N:W OUTER_LEFT
 cfg3-inner-right UP 4050200000000000 - S:E INNER_RIGHT

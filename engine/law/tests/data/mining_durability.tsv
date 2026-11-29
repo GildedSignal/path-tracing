@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/mining.rs:1
 non-server-level 1 1 3fc00000 0 0 0
 server-level 1 2 3fc00000 0 1 2
 zero-speed 1 2 00000000 0 1 0

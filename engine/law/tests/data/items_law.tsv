@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/items_law.rs:1
 # items_law: an item is a row, and the tool rule scan is one first-match table
 #
 # Section `item`: one line per item row.

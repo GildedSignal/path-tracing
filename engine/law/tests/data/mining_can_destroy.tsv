@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/mining.rs:1
 creative-tool-refuses FALSE 1 0
 survival-tool FALSE 0 1
 creative-plain-tool TRUE 1 1

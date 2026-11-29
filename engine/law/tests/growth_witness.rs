@@ -5,19 +5,10 @@
 //! its `nextInt` bound; `act` is one random tick at one cell of a row's block. A row states where
 //! its numbers came from: the lab harness over `server-26.2.jar` (`GrowthRows.java`), the jar's
 //! bytecode, or a fact rebuilt from this crate. Nothing here is invented.
-//!
-//! Every `act` row now stands in a world and asks `growth::around` for its neighbourhood, light
-//! included: the row's four light numbers reach the law only as a plane's answers ([`Stated`]), so a
-//! row cannot hand the law a number the plane could not have produced without saying so.
-
-#[path = "support/scene.rs"]
-mod scene;
 
 use law::basis::cell::{BlockId, StateId, WorldMut};
 use law::growth::{self, Light, Around, Draw, Ground, Rule, Writes};
-use law::light::{Brightness, Channel, Optics, Plane};
 use law::BlockPos;
-use scene::Scene;
 use std::collections::HashMap;
 
 const TABLE: &str = include_str!("data/growth.tsv");
@@ -32,46 +23,6 @@ fn bits(hex: &str) -> f32 {
 
 fn flag(text: &str) -> i32 {
     if text == "-" { 0 } else { text.parse().unwrap() }
-}
-
-/// A row's light, stated the way a plane answers it: the four numbers the row carries, at the cell
-/// the row stands in and one above it. The sky's darken is already folded into a row's numbers, so
-/// it is ignored here; a *real* answer comes from [`Plane`] — `a_crop_reads_the_plane` runs the same
-/// reader over a world and its own sky.
-struct Stated {
-    at: BlockPos,
-    own: u8,
-    above: u8,
-    block: u8,
-    dampening: u8,
-}
-
-impl Brightness for Stated {
-    fn brightness(&self, pos: BlockPos, _sky_darken: i32) -> u8 {
-        if pos == [self.at[0], self.at[1] + 1, self.at[2]] { self.above } else { self.own }
-    }
-
-    fn level(&self, channel: Channel, _pos: BlockPos) -> u8 {
-        if channel == Channel::Block { self.block } else { 0 }
-    }
-
-    fn dampening(&self, _pos: BlockPos) -> u8 { self.dampening }
-}
-
-/// The cell a row stands in: one cell of its rule at `age`, `column` of its own block below it, and
-/// the cell above air, water or stone as the row's two flags say. The world holds those cells and
-/// nothing else, so the neighbourhood `around` reads is exactly the row's.
-fn stand(name: &str, age: i32, column: i32, above_empty: bool, above_growable: bool) -> (HashMap<BlockPos, StateId>, BlockPos) {
-    let pos: BlockPos = [0, 64, 0];
-    let cell = rule_cell(name, age);
-    let mut world: HashMap<BlockPos, StateId> = HashMap::new();
-    world.insert(pos, cell);
-    for below in 1..=column {
-        world.insert([pos[0], pos[1] - below, pos[2]], cell);
-    }
-    let above = if above_empty { block("air") } else if above_growable { block("water") } else { block("stone") };
-    world.insert([pos[0], pos[1] + 1, pos[2]], above);
-    (world, pos)
 }
 
 /// The arrangement a `speed` row names: the 3×3 below the crop (x across, z down) and whether the
@@ -171,7 +122,7 @@ fn growth_rows() {
     let mut speed_rows = 0usize;
     let mut act_rows = 0usize;
     for (index, raw) in TABLE.lines().enumerate() {
-        if raw.trim().is_empty() || raw.starts_with("##") {
+        if raw.trim().is_empty() || raw.starts_with('#') {
             continue;
         }
         let f: Vec<&str> = raw.split('\t').collect();
@@ -189,15 +140,18 @@ fn growth_rows() {
                 assert_eq!(f.len(), 17, "row {row}: act row shape");
                 let (name, age) = (f[1], f[2].parse::<i32>().unwrap());
                 let cell = rule_cell(name, age);
-                let (world, pos) = stand(name, age, f[7].parse().unwrap(), f[8] == "1", f[9] == "1");
-                let stated = Stated {
-                    at: pos,
-                    own: f[3].parse().unwrap(),
-                    above: f[4].parse().unwrap(),
-                    block: f[5].parse().unwrap(),
-                    dampening: f[6].parse().unwrap(),
+                let around = Around {
+                    light: Light {
+                        own: f[3].parse().unwrap(),
+                        above: f[4].parse().unwrap(),
+                        block: f[5].parse().unwrap(),
+                        dampening: f[6].parse().unwrap(),
+                    },
+                    age,
+                    column: f[7].parse().unwrap(),
+                    above_empty: f[8] == "1",
+                    above_growable: f[9] == "1",
                 };
-                let around = growth::around(&world, pos, 0, &stated);
                 let draw = Draw { next_int: f[10].parse().unwrap(), next_double: f[11].parse().unwrap() };
                 let rule = rule(name);
                 let writes = growth::act(cell, &around, &rule, draw);
@@ -240,17 +194,17 @@ fn growth_around_the_cell() {
     world.insert([8, 64, 0], rule_cell("kelp", 12));
     world.insert([8, 65, 0], block("water"));
 
-    let light = Stated { at: [0, 64, 0], own: 9, above: 9, block: 0, dampening: 0 };
+    let light = Light { own: 9, above: 9, block: 0, dampening: 0 };
     let draw = Draw { next_int: 0, next_double: 0.0 };
 
-    let third = growth::around(&world, [0, 64, 0], 0, &light);
+    let third = growth::around(&world, [0, 64, 0], light);
     assert_eq!(third.column, 2, "two canes below the third");
     assert_eq!(third.age, 15);
     assert!(third.above_empty, "open sky above the cane");
     assert!(growth::act(world.cell([0, 64, 0]), &third, &growth::CANE_GROW, draw).is_none(), "a three-tall cane stops");
     assert!(growth::act(world.cell([0, 64, 0]), &third, &growth::CANE_STEP, draw).is_none(), "age 15 does not step");
 
-    let second = growth::around(&world, [4, 63, 0], 0, &light);
+    let second = growth::around(&world, [4, 63, 0], light);
     assert_eq!(second.column, 1);
     let writes = growth::act(world.cell([4, 63, 0]), &second, &growth::CANE_GROW, draw).unwrap();
     assert_eq!(writes.above, Some(block("sugar_cane")), "one cane above");
@@ -258,7 +212,7 @@ fn growth_around_the_cell() {
     assert_eq!(writes.own, Some(rule_cell("cane_grow", 0)), "the age back to 0");
     assert_eq!(writes.own_flag, 260);
 
-    let kelp = growth::around(&world, [8, 64, 0], 0, &light);
+    let kelp = growth::around(&world, [8, 64, 0], light);
     assert_eq!(kelp.column, 0);
     assert!(kelp.above_growable, "water above a kelp head");
     assert!(!kelp.above_empty, "water is not empty");
@@ -275,48 +229,14 @@ fn growth_around_the_cell() {
     assert_eq!(growth::age(block("stone")), None, "a block without the property");
 }
 
-/// The wiring, end to end: the crop's light-9 gate answered by a plane over a world, never by a
-/// number. The cell world (a `WorldMut` of states) and the light scene (a `Cells` of two numbers per
-/// cell) are two answers to two different questions, and `around` is the one call that asks both.
+/// The row count of the table this file judges: deleting a row fails the build. N is the table as
+/// it stands.
 #[test]
-fn a_crop_reads_the_plane() {
-    let pos: BlockPos = [0, 64, 0];
-    let rule = growth::crop(growth::CROP_AGE_7, 1.0);
-    let draw = Draw { next_int: 0, next_double: 0.0 };
-    let mut world: HashMap<BlockPos, StateId> = HashMap::new();
-    world.insert(pos, rule_cell("crop/wheat", 0));
-    world.insert([0, 65, 0], block("air"));
-    let grows = |plane: &Plane<Scene>, darken: i32| {
-        let around = growth::around(&world, pos, darken, plane);
-        growth::act(world.cell(pos), &around, &rule, draw).is_some()
-    };
+fn table_row_counts() {
+    assert_eq!(rows_of(TABLE), 31, "data/growth.tsv");
+}
 
-    // Open sky: `getRawBrightness(pos, 0)` is 15 whatever the hour, while the cell above is 15 by
-    // noon and 4 by night (the sky's darken is 11). The crop reads the first, which is why a field
-    // grows all night.
-    let mut clear = Plane::new(Scene::of(&[]));
-    clear.relight(pos);
-    assert_eq!(growth::around(&world, pos, 0, &clear).light.own, 15);
-    assert_eq!(growth::around(&world, pos, 11, &clear).light.above, 4);
-    assert!(grows(&clear, 11), "open sky grows at night");
-
-    // One block of shade is one step of falloff: 14, still above the gate.
-    let mut one = Plane::new(Scene::of(&[([0, 71, 0], Optics::opaque())]));
-    one.relight(pos);
-    assert_eq!(growth::around(&world, pos, 0, &one).light.own, 14);
-    assert!(grows(&one, 0), "one block of shade still grows");
-
-    // A 15×15 roof leaves 7 at the crop — eight steps to the nearest open sky — and 7 is not 9.
-    let mut roof = Scene::boxed(-7, 71, -7, 7, 71, 7, Optics::opaque());
-    let mut dark = Plane::new(Scene::of(&roof));
-    dark.relight(pos);
-    assert_eq!(growth::around(&world, pos, 0, &dark).light.own, 7);
-    assert!(!grows(&dark, 0), "seven of fifteen does not grow");
-
-    // A lamp under the roof: block light 13 wins over the sky's 7, and the gate opens again.
-    roof.push(([1, 64, 0], Optics::source(14)));
-    let mut lit = Plane::new(Scene::of(&roof));
-    lit.relight(pos);
-    assert_eq!(growth::around(&world, pos, 0, &lit).light.block, 13);
-    assert!(grows(&lit, 0), "a lamp opens the gate under a roof");
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
 }

@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/place.rs:1
 north-below 0 64 -1 N 4050200000000000 0 1 0 0 BOTTOM - -
 north-exact 0 64 -1 N 4050200000000000 0 1 0 0 BOTTOM - -
 north-above 0 64 -1 N 4050200000000001 0 1 0 0 TOP - -

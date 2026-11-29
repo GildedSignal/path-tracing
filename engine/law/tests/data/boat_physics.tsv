@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/boat.rs:1
 stone-ground 1 stone 100.5 65.0 100.5 0.3 0.0 0.0 0 0 ON_LAND 3f199999 3fc70a3d59999999 0000000000000000 - 1 0 - -
 blue-ice 1 blue_ice 100.5 65.0 100.5 0.3 0.0 0.0 0 0 - 3f7d2f1b 3fd2fd2206666666 - - - - - -
 packed-ice 1 ice 100.5 65.0 100.5 0.3 0.0 0.0 0 0 - 3f7ae147 3fd2d0e553333333 - - - - - -

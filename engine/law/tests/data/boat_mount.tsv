@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/boat.rs:1
 A1-clear 00000000 0 0 0 1
 A2-sneaking 00000000 0 0 1 0
 A3-exactly-sixty 42700000 0 0 0 0

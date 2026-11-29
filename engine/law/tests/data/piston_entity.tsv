@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/piston.rs:1
 tall-normal 0 5.2 65.0 5.2 5.8 66.8 5.8 0.3 -0.08 0.2 UP 1 3fe051eb851eb852 1 3fd3333333333333 3ff0000000000000 3fc999999999999a
 tall-server-player 1 5.2 65.0 5.2 5.8 66.8 5.8 0.0 0.0 0.0 UP 1 3fe051eb851eb852 0 - - -
 tall-player-no-snap 1 5.2 65.0 5.2 5.8 66.8 5.8 0.0 0.0 0.0 UP 0 3fe051eb851eb852 1 - - -

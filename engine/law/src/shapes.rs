@@ -657,6 +657,7 @@ mod known_disagreements {
     fn corpus() -> Vec<Vec<f64>> {
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/shapes.tsv"))
             .lines()
+            .filter(|row| !row.starts_with('#'))
             .map(|row| {
                 row.split_whitespace()
                     .map(|s| f64::from_bits(u64::from_str_radix(s, 16).unwrap()))

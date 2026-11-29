@@ -79,7 +79,7 @@ fn cells(fields: &[&str], at: usize) -> (BoxWorld, usize) {
 fn blast_rows() {
     let context = CollisionContext::empty(0.0);
     for (line, row) in include_str!("data/blast.tsv").lines().enumerate() {
-        if row.trim().is_empty() { continue; }
+        if row.trim().is_empty() || row.starts_with('#') { continue; }
         let fields: Vec<&str> = row.split_whitespace().collect();
         let provenance = *fields.last().unwrap();
         assert!(
@@ -145,4 +145,16 @@ fn blast_rows() {
             other => panic!("row {line}: unknown kind {other}"),
         }
     }
+}
+
+/// The row count of every table this file judges. The loops above pin the values of each row;
+/// this pins the set of rows itself, so deleting a row fails the build. N is the table as it stands.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows_of(include_str!("data/blast.tsv")), 21, "data/blast.tsv");
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
 }

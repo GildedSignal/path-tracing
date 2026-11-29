@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/place.rs:1
 c4b2-east-walk r6 UP 0 0 270.0 solid 0 9,70,2 E
 c4b3-stone-blocks r6+stone9 UP 0 0 270.0 solid 1 - -
 wf-scaffold-blocks r6+scaf9 UP 0 0 270.0 solid 1 - -

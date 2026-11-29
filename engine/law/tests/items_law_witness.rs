@@ -236,3 +236,15 @@ fn use_on_cell_is_derived_from_the_block_table_and_the_two_buckets() {
         assert_eq!(items_law::row(name).expect("row").use_on_cell, items_law::use_on_cell(name), "{name}");
     }
 }
+
+/// The row count of the table this file judges: deleting a row fails the build. N is the table as
+/// it stands.
+#[test]
+fn table_row_counts() {
+    assert_eq!(rows_of(&fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/items_law.tsv")).expect("items_law.tsv")), 22, "data/items_law.tsv");
+}
+
+/// Data rows: not blank, not a comment.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+}

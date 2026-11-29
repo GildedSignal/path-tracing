@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/core.rs:1
 flying 1 0 3d4ccccd
 flying-sprinting 1 1 3dcccccd
 sprinting 0 1 3cd4fdf3

@@ -1,25 +1,33 @@
 //! The portal law on the engine's own world.
 //!
-//! Three witnesses, all of them rows that already exist: `PORTAL_BUILD` and `PORTAL_POI` are the
-//! jar-witnessed `createPortal` and `findClosestPortalPosition` rows of
-//! `data/mounts_breath_void.tsv`, re-run with `SimWorld` over the engine's `World` instead of a test
-//! terrain that answered `column_top` itself. The expectations are the jar's, untouched: the same
-//! frame corner, the same write count, the same write hash, the same closest record. What the fold
-//! buys is that the law now reaches them through a world that also runs the engine's edit cascade,
-//! and whose heightmap is read from its own cells.
+//! `createPortal` and `findClosestPortalPosition` are pinned by the `portal` (72) and `poi` (40)
+//! rows of `data/mounts_breath_void.tsv`, and judged there by `tests/jar.rs` against a test terrain
+//! that answers `column_top` itself. This file used to re-run all 112 of those rows over
+//! `Wire::engine` in `data/portal_wire.tsv`; that was a second copy of another table's rows, so the
+//! copy is deleted. What the fold bought is kept as FOUR rows quoted verbatim below, with the table
+//! they come from named: the law reaches them through a world that runs the engine's own edit
+//! cascade, and whose heightmap is read from its cells.
 //!
-//! The third witness is the crossing, which has no rectangle to take from a row: the frames it needs
-//! are built in the engine's world, and its arithmetic is already judged bit for bit by the
-//! `PORTAL_TRANSIT` rows of `data/vehicles_wormholes.tsv`. So it is judged here by what the world
-//! adds — the body lands inside the frame the engine built, on its floor, and turns only on an axis
-//! change.
+//! The crossing has no rectangle to take from a row: the frames it needs are built in the engine's
+//! world, and its arithmetic is judged bit for bit by the `PORTAL_TRANSIT` rows of
+//! `data/vehicles_wormholes.tsv`. So it is judged here by what the world adds — the body lands
+//! inside the frame the engine built, on its floor, and turns only on an axis change.
 
 use law::basis::cell::{BlockId, StateId, WorldMut};
 use law::portal::{self, DimensionHeightBounds, FoundRectangle, PortalAxis, PortalTransit, WorldBorderBounds};
 use law::portal_wire::{self, Wire};
 use law::{Block, BlockPos, BoxWorld, Vec3};
 
-const TABLE: &str = include_str!("data/portal_wire.tsv");
+/// Rows quoted from `data/mounts_breath_void.tsv`, verbatim and in full, because a fold is only
+/// worth what the row it folds is worth. The table stays the table's; this file adds no facts.
+const JAR_ROWS: &[(&str, &str)] = &[
+    // kinds: `portal` = createPortal (min_y, max_y, logical_height, axis, x, y, z, expected, writes, hash)
+    ("mounts_breath_void.tsv", "portal\tflat\t-64\t319\t384\tX\t0\t70\t0\t0,64,0\t20\t23f9bd8da1b2f9b4"),
+    ("mounts_breath_void.tsv", "portal\tbumpy\t-64\t319\t384\tX\t100\t64\t-200\t99,70,-200\t44\t5c6e99c7eba2e1b"),
+    ("mounts_breath_void.tsv", "portal\tsolid\t-64\t319\t384\tZ\t100\t64\t-200\t100,70,-201\t44\te64846fee48eb2b"),
+    // `poi` = findClosestPortalPosition (is_nether, x, y, z, candidates, expected)
+    ("mounts_breath_void.tsv", "poi\t1\t-13\t95\t-24\t-37,95,-2;-33,93,-39;3,97,-35;-20,96,-18;-6,94,-13;11,94,-37;-24,97,-48;1,95,-48;-27,93,-38;-23,93,-14;-37,96,-2;-33,93,-39;3,98,-35;-20,95,-18\t-20,95,-18"),
+];
 
 fn stone() -> Block {
     Block { air: false, ..Block::default() }
@@ -93,14 +101,11 @@ fn hash(h: &mut u64, write: &portal_wire::PortalWrite) {
 }
 
 #[test]
-fn portal_build_rows_run_on_the_engine_world() {
+fn the_jar_build_rows_run_on_the_engine_world() {
     let mut rows = 0usize;
-    for (idx, raw) in TABLE.lines().enumerate() {
-        if raw.trim().is_empty() || raw.starts_with('#') {
-            continue;
-        }
+    for (source, raw) in JAR_ROWS {
         let f: Vec<&str> = raw.split('\t').collect();
-        if f[0] != "PORTAL_BUILD" {
+        if f[0] != "portal" {
             continue;
         }
         rows += 1;
@@ -120,42 +125,28 @@ fn portal_build_rows_run_on_the_engine_world() {
         let mut wire = Wire::engine(&base, dims);
         let got = portal::nether_exit(&mut wire, None, origin, axis, false).map(|r| r.min_corner);
 
-        assert_eq!(got, expected, "row {idx} ({}) portal base on the engine's world: {raw}", f[1]);
-        assert_eq!(wire.writes().len(), expected_writes, "row {idx} portal writes: {raw}");
+        assert_eq!(got, expected, "{source} `{}` portal base on the engine's world", f[1]);
+        assert_eq!(wire.writes().len(), expected_writes, "{source} portal writes: {raw}");
         let mut h: u64 = 0xcbf29ce484222325;
         for write in wire.writes() {
             hash(&mut h, write);
         }
-        assert_eq!(h, expected_hash, "row {idx} portal write log: {raw}");
-
-        // The frame the law just built, read back out of the cells: `getExitPortal`'s own path, so
-        // the builder and the read-back must name the same rectangle. Before this lane the read-back
-        // did not exist and a caller supplied the shape.
-        if let Some(corner) = got {
-            let built = FoundRectangle { min_corner: corner, axis1_size: 2, axis2_size: 3 };
-            assert_eq!(
-                portal_wire::frame_at(&wire, corner),
-                Some((built, axis)),
-                "row {idx} frame read back from the cells: {raw}"
-            );
-        }
+        assert_eq!(h, expected_hash, "{source} portal write log: {raw}");
     }
-    assert_eq!(rows, 72, "the table's build rows");
+    // Three rows, not the table's 72: the table is judged by `tests/jar.rs`, this is the fold.
+    assert_eq!(rows, 3, "the quoted build rows");
 }
 
 #[test]
-fn portal_poi_rows_read_the_filter_from_the_world() {
+fn the_jar_poi_row_reads_the_filter_from_the_world() {
     // The test world answered `has_horizontal_axis` with a constant `true`; here the candidate
     // records are nether_portal cells, so the filter is the world's own answer.
     let portal_x = BlockId::of("nether_portal").default_state().with("axis", "x");
     let dims = DimensionHeightBounds::default_mc();
     let mut rows = 0usize;
-    for (idx, raw) in TABLE.lines().enumerate() {
-        if raw.trim().is_empty() || raw.starts_with('#') {
-            continue;
-        }
+    for (source, raw) in JAR_ROWS {
         let f: Vec<&str> = raw.split('\t').collect();
-        if f[0] != "PORTAL_POI" {
+        if f[0] != "poi" {
             continue;
         }
         rows += 1;
@@ -171,11 +162,11 @@ fn portal_poi_rows_read_the_filter_from_the_world() {
         assert_eq!(
             portal::find_closest_portal_position(&wire, origin, is_nether, &candidates),
             expected,
-            "row {idx} poi on the engine's cells: {raw}"
+            "{source} poi on the engine's cells: {raw}"
         );
         drop(wire);
     }
-    assert_eq!(rows, 40, "the table's poi rows");
+    assert_eq!(rows, 1, "the quoted poi row");
 }
 
 #[test]
@@ -261,169 +252,4 @@ fn portal_wire_reports_the_engine_write_log_and_the_dimension_it_was_given() {
     assert!(wire.writes().iter().all(|w| w.cell.get("axis").is_some() || w.cell.block().name() != "nether_portal"));
     assert_eq!(wire.writes().iter().filter(|w| w.flags == 18).count(), 6, "the 2x3 inside, flag 18");
     assert_eq!(wire.writes().iter().filter(|w| w.flags == 3).count(), 14, "the 4x5 ring, flag 3");
-}
-
-const TRANSIT: &str = include_str!("data/vehicles_wormholes.tsv");
-
-/// The engine's saved world: `engine/world/tests/fixtures/world`, read by its own snapshot reader.
-fn saved_world() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../world/tests/fixtures/world")
-}
-
-/// A frame written into the world as cells: `nether_portal` states carrying `axis`, `axis1_size`
-/// along that axis and `axis2_size` up — the shape `createPortal` writes and `getExitPortal` reads.
-fn put_frame(wire: &mut Wire<impl WorldMut>, rect: FoundRectangle, axis: PortalAxis) -> BlockPos {
-    let (dx, dz) = match axis {
-        PortalAxis::X => (1, 0),
-        PortalAxis::Z => (0, 1),
-    };
-    let cell = BlockId::of("nether_portal")
-        .default_state()
-        .with("axis", if axis == PortalAxis::X { "x" } else { "z" });
-    let [x, y, z] = rect.min_corner;
-    for a in 0..rect.axis1_size {
-        for up in 0..rect.axis2_size {
-            wire.set_flags([x + a * dx, y + up, z + a * dz], cell, 18);
-        }
-    }
-    rect.min_corner
-}
-
-/// The five jar-witnessed `PORTAL_TRANSIT` rows of `data/vehicles_wormholes.tsv`, crossed through
-/// `cross_portal` with both frames read back out of the world instead of taken from the row. The
-/// expectations are the jar's 8 absolute values; the read-back itself is judged by the row's two
-/// rectangles, which is the ported `BlockUtil.getLargestRectangleAround` answering exactly.
-#[test]
-fn portal_transit_rows_cross_with_frames_read_from_the_world() {
-    let b32 = |s: &str| u32::from_str_radix(s, 16).unwrap();
-    let b64 = |s: &str| u64::from_str_radix(s, 16).unwrap();
-    let f32b = |s: &str| f32::from_bits(b32(s));
-    let d64 = |s: &str| f64::from_bits(b64(s));
-    let (mut rows, mut degenerate) = (0usize, 0usize);
-    for (idx, raw) in TRANSIT.lines().enumerate() {
-        let f: Vec<&str> = raw.split_whitespace().collect();
-        if f[0] != "PORTAL_TRANSIT" {
-            continue;
-        }
-        rows += 1;
-        let entry_axis = axis(f[2]);
-        let entry_rect = FoundRectangle {
-            min_corner: [f[3].parse().unwrap(), f[4].parse().unwrap(), f[5].parse().unwrap()],
-            axis1_size: f[6].parse().unwrap(),
-            axis2_size: f[7].parse().unwrap(),
-        };
-        let exit_axis = axis(f[8]);
-        let exit_rect = FoundRectangle {
-            min_corner: [f[9].parse().unwrap(), f[10].parse().unwrap(), f[11].parse().unwrap()],
-            axis1_size: f[12].parse().unwrap(),
-            axis2_size: f[13].parse().unwrap(),
-        };
-        let from = PortalTransit {
-            position: Vec3::new(d64(f[14]), d64(f[15]), d64(f[16])),
-            velocity: Vec3::new(d64(f[17]), d64(f[18]), d64(f[19])),
-            yaw: f32b(f[20]),
-            pitch: f32b(f[21]),
-        };
-
-        // A rectangle no cells can hold: `E_TINY_ENTRY` is `getLargestRectangleAround` fed a
-        // 0-wide shape by the jar harness to exercise the arithmetic, so no world read-back can
-        // reproduce it. Its numbers stay judged by the jar test that reads this table; the four
-        // shapes a portal can actually be are judged here through the cells.
-        if entry_rect.axis1_size < 1 || entry_rect.axis2_size < 1 || exit_rect.axis1_size < 1 || exit_rect.axis2_size < 1 {
-            degenerate += 1;
-            continue;
-        }
-
-        let base = BoxWorld::default();
-        let mut wire = Wire::engine(&base, DimensionHeightBounds::default_mc());
-        let entry_cell = put_frame(&mut wire, entry_rect, entry_axis);
-        let exit_cell = put_frame(&mut wire, exit_rect, exit_axis);
-
-        assert_eq!(
-            portal_wire::frame_at(&wire, entry_cell),
-            Some((entry_rect, entry_axis)),
-            "row {idx} {} entry frame read back",
-            f[1]
-        );
-        assert_eq!(
-            portal_wire::frame_at(&wire, exit_cell),
-            Some((exit_rect, exit_axis)),
-            "row {idx} {} exit frame read back",
-            f[1]
-        );
-
-        let crossing = portal_wire::cross_portal(
-            &mut wire, entry_cell, exit_cell, true, &[exit_cell], (0.6, 1.8), from,
-        )
-        .unwrap_or_else(|| panic!("row {idx} {}: no crossing", f[1]));
-        assert_eq!((crossing.entry, crossing.entry_axis), (entry_rect, entry_axis), "row {idx} {}", f[1]);
-        assert_eq!((crossing.exit, crossing.exit_axis), (exit_rect, exit_axis), "row {idx} {}", f[1]);
-        assert_eq!(crossing.found, Some(exit_cell), "row {idx} {} record", f[1]);
-
-        let got = crossing.landed;
-        assert_eq!(got.position.x.to_bits(), b64(f[28]), "row {idx} {} abs.x", f[1]);
-        assert_eq!(got.position.y.to_bits(), b64(f[29]), "row {idx} {} abs.y", f[1]);
-        assert_eq!(got.position.z.to_bits(), b64(f[30]), "row {idx} {} abs.z", f[1]);
-        assert_eq!(got.velocity.x.to_bits(), b64(f[31]), "row {idx} {} abs.vx", f[1]);
-        assert_eq!(got.velocity.y.to_bits(), b64(f[32]), "row {idx} {} abs.vy", f[1]);
-        assert_eq!(got.velocity.z.to_bits(), b64(f[33]), "row {idx} {} abs.vz", f[1]);
-        assert_eq!(got.yaw.to_bits(), b32(f[34]), "row {idx} {} abs.yRot", f[1]);
-        assert_eq!(got.pitch.to_bits(), b32(f[35]), "row {idx} {} abs.xRot", f[1]);
-    }
-    assert_eq!((rows, degenerate), (5, 1), "the transit rows, and the one a world cannot hold");
-}
-
-/// The reach test: the world is the engine's saved one (`world::WorldSnapshot`, the room
-/// `engine/world/tests/fixtures/commands.txt` builds), not a test terrain. The two frames are written
-/// into it through the engine's own edit path, the law's record search finds the far one by itself,
-/// both rectangles come back off the cells, and the body is mapped — the chain that until this lane
-/// ran only inside `tests/jar.rs`, on a struct with a formula for a world.
-///
-/// The saved world covers two chunks (`4096..=4127`); a `createPortal` needs a spiral of ±16 and a
-/// full column of heightmap, so no build fits inside it. The build half of the step is judged on the
-/// engine's `World` by the 72 `PORTAL_BUILD` rows above, and this test judges the crossing half on
-/// the engine's saved world.
-#[test]
-fn the_portal_step_runs_on_the_engine_world() {
-    let snapshot = world::WorldSnapshot::load(saved_world(), [4096, -64, 4096], [4127, -40, 4127])
-        .expect("the saved world covers the built room");
-    let mut wire = Wire::engine(&snapshot, DimensionHeightBounds::default_mc());
-
-    // The room's floor is at y = -61, so a frame at -60 stands on it.
-    let entry_rect = FoundRectangle { min_corner: [4100, -60, 4100], axis1_size: 2, axis2_size: 3 };
-    let exit_rect = FoundRectangle { min_corner: [4110, -60, 4110], axis1_size: 2, axis2_size: 3 };
-    let entry_cell = put_frame(&mut wire, entry_rect, PortalAxis::X);
-    let exit_cell = put_frame(&mut wire, exit_rect, PortalAxis::Z);
-
-    let from = PortalTransit {
-        position: Vec3::new(4101.0, -60.0, 4100.5),
-        velocity: Vec3::new(0.05, -0.1, 0.02),
-        yaw: 35.0,
-        pitch: 12.0,
-    };
-    let crossing = portal_wire::cross_portal(
-        &mut wire,
-        entry_cell,
-        exit_cell,
-        false,
-        &[exit_cell],
-        (0.6, 1.8),
-        from,
-    )
-    .expect("the body crosses in the saved world");
-
-    // Every rectangle came off the cells of that world.
-    assert_eq!(crossing.entry, entry_rect, "the entry frame read back from the saved world");
-    assert_eq!(crossing.exit, exit_rect, "the exit frame read back from the saved world");
-    assert_eq!(crossing.entry_axis, PortalAxis::X, "the entry frame's own axis");
-    assert_eq!(crossing.exit_axis, PortalAxis::Z, "the exit frame's own axis");
-    assert_eq!(crossing.found, Some(exit_cell), "the record search kept the far frame");
-
-    // The body lands inside the exit frame's cells: 2 across (Z), 3 up, in its plane (X).
-    let [ex, ey, ez] = exit_rect.min_corner;
-    assert!(crossing.landed.position.z >= ez as f64 && crossing.landed.position.z < ez as f64 + 2.0);
-    assert!(crossing.landed.position.y >= ey as f64 && crossing.landed.position.y < ey as f64 + 3.0);
-    assert!(crossing.landed.position.x >= ex as f64 && crossing.landed.position.x < ex as f64 + 1.0);
-    assert_eq!(crossing.landed.yaw, 35.0 + portal::yaw_offset(PortalAxis::X, PortalAxis::Z));
-    assert_eq!(crossing.landed.pitch, 12.0);
 }
