@@ -1,27 +1,85 @@
 #!/usr/bin/perl
 # Code lines of the law: non-blank, non-comment, outside #[cfg(test)] items.
 # perl scripts/law-lines.pl [files...]  (default: every .rs under engine/law/src), prints code / total.
+#
+# A #[cfg(test)] item is removed by finding its extent, not by watching the next line: the
+# attribute may be followed by further attributes, a blank line, or a multi-line signature.
+# Braces inside strings, char literals and comments are blanked first, so they cannot unbalance
+# the match. `total` still counts every line, test or not.
 use strict; use warnings; use File::Find;
+
+sub blanked {
+    # Same length as the input, with string/char/comment contents replaced by spaces, so that
+    # byte offsets stay valid for the caller.
+    my $s = shift;
+    $s =~ s{(//[^\n]*)}{' ' x length $1}ge;
+    $s =~ s{("(?:\\.|[^"\\])*")}{' ' x length $1}ge;
+    $s =~ s{('(?:\\.|[^'\\])')}{' ' x length $1}ge;
+    return $s;
+}
+
+sub strip_test_items {
+    my $src = shift;
+    my $blank = blanked($src);
+    my @spans;
+    my $from = 0;
+    while (1) {
+        my $at = index($blank, '#[cfg(test)]', $from);
+        last if $at < 0;
+        # Skip any further attribute lines that belong to the same item.
+        my $p = $at + length('#[cfg(test)]');
+        while (1) {
+            $p++ while $p < length($blank) && substr($blank, $p, 1) =~ /\s/;
+            last unless substr($blank, $p, 2) eq '#[';
+            my $close = index($blank, ']', $p);
+            last if $close < 0;
+            $p = $close + 1;
+        }
+        # The item ends at the first ';' at depth 0, or at the matching '}' of its body.
+        my $depth = 0;
+        my $finish;
+        for (my $i = $p; $i < length($blank); $i++) {
+            my $ch = substr($blank, $i, 1);
+            if ($ch eq '{') { $depth++ }
+            elsif ($ch eq '}') {
+                $depth--;
+                if ($depth == 0) { $finish = $i; last }
+            } elsif ($ch eq ';' && $depth == 0) { $finish = $i; last }
+        }
+        $finish = length($blank) - 1 if !defined $finish;
+        push @spans, [$at, $finish];
+        $from = $finish + 1;
+    }
+    return @spans;
+}
+
 my @files = @ARGV;
 find(sub { push @files, $File::Find::name if /\.rs$/ }, 'engine/law/src') unless @files;
 my ($code, $total) = (0, 0);
 for my $file (sort @files) {
     open my $fh, '<', $file or die "$file: $!";
-    my ($skip, $depth, $armed, $c) = (0, 0, 0, 0);
-    while (my $line = <$fh>) {
-        $total++;
-        (my $bare = $line) =~ s{//.*}{}; $bare =~ s/"(?:\\.|[^"\\])*"//g; $bare =~ s/'(?:\\.|[^'\\])'//g;
-        if (!$skip && $line =~ /^\s*#\[cfg\(test\)\]/) { $armed = 1; next; }
-        if ($armed) {
-            my $open = () = $bare =~ /\{/g; my $close = () = $bare =~ /\}/g;
-            if ($open) { $armed = 0; $skip = 1; $depth = $open - $close; $skip = 0 if $depth <= 0; next; }
-            $armed = 0 if $bare =~ /;\s*$/; next;
+    local $/;
+    my $src = <$fh>;
+    close $fh;
+    my $raw = () = $src =~ /\n/g;
+    $raw++ if length($src) && $src !~ /\n\z/;
+    $total += $raw;
+
+    my @spans = strip_test_items($src);
+    my @line_starts = (0);
+    while ($src =~ /\n/g) { push @line_starts, pos($src) }
+    my $c = 0;
+    for my $i (0 .. $#line_starts) {
+        my $start = $line_starts[$i];
+        my $end = $i < $#line_starts ? $line_starts[$i + 1] - 1 : length($src);
+        my $in_test = 0;
+        for my $s (@spans) {
+            if ($start <= $s->[1] && $end > $s->[0]) { $in_test = 1; last }
         }
-        if ($skip) {
-            my $open = () = $bare =~ /\{/g; my $close = () = $bare =~ /\}/g;
-            $depth += $open - $close; $skip = 0 if $depth <= 0; next;
-        }
-        next if $line =~ /^\s*$/ || $line =~ m{^\s*//};
+        next if $in_test;
+        my $line = substr($src, $start, $end - $start);
+        next if $line =~ /^\s*$/;
+        next if $line =~ m{^\s*//};
         $c++;
     }
     $code += $c;

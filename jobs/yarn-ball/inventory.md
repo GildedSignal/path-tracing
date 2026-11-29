@@ -130,22 +130,33 @@ the food or exhaustion cap bind; the fluid witness tag omits `falling`; the cros
 `(priority, sub_tick_order)` merge is unwitnessed (every due fluid cell in `B_FLUID` sits at `z ≥ 0`);
 and `attributes.tsv` pins a JVM sum order that `Order::Key` misses by 1 ULP on the sprint row.
 
-## Where the mass is now (measured on `e4d1d8d0`, not remembered)
+## Where the mass is now (measured on the session branch, not remembered)
 
-`PER_FILE=1 perl scripts/law-lines.pl` counts a `#[cfg(test)]` module as law code, so a file
-with an in-file witness log is not comparable with one without. Split by the line where
-`cfg(test)` starts:
+`law-lines.pl` counts law code: non-blank, non-comment, **outside** `#[cfg(test)]` items. A file
+therefore has two numbers, and they are not interchangeable:
 
-| file | code | law body | in-file test log | what it is |
-|---|---|---|---|---|
-| `sim` | 2,465 | 2,465 | **0** | one impl, ~76 methods — the whole remaining cascade |
-| `neighbor` | 423 | 423 | 125 | the settle recurrence, one function per class |
-| `combat` | 334 | 334 | 181 | damage as a pipeline over an amount |
-| `core` | 815 | 175 | 872 | 84 % test log |
-| `mining` | 518 | 177 | 925 | 84 % test log |
+| file | law | test | note |
+|---|---|---|---|
+| `sim` | 2,465 | 0 | one impl, ~76 methods — the whole remaining cascade |
+| `world_hooks` | 865 | 0 | the settle step at one cell; contested by three lanes |
+| `core` | 815 | 231 | **not** a test log: 22 % test |
+| `piston` | 679 | 270 | |
+| `block_hooks` | 669 | 0 | a contact table already; nothing beneath it to fold |
+| `boat` | 616 | 511 | the worst ratio: 45 % of the file is its own witness |
+| `world` | 596 | 0 | |
+| `entity_contact` | 556 | 246 | |
+| `basis/cell` | 551 | 0 | the one query |
+| `mining` | 518 | 583 | 53 % test — the real case for the `tables` lane |
+| `items` | 495 | 167 | |
+| `shapes` | 486 | 30 | |
+| `portal` | 484 | 95 | |
+| `elytra` | 417 | 190 | |
+| `place` | 395 | 334 | 46 % test |
 
-Two lessons, both measured. The "off-basis surface" is **1,232 code lines**, not the 2,596 the
-handoff carried — that figure was raw lines. And of that, `sim` alone is 2,465 lines with no test
-module: the yarn ball is not three files at equal weight, it is one file and two helpers. Reading
-`mining` or `core` for its generator is impossible until the test log is data, which is why the
-`tables` lane comes before any fold in those files.
+Law total **17,352**; in-file test code **4,342** across the crate — 20 % of everything the count
+sees, and the single largest reducible block that is not law at all.
+
+Two corrections, both measured. The "off-basis surface" is 1,232 law lines, not the 2,596 the
+handoff carried (that was raw). And an earlier reading of this table said `core` was 84 % test log
+— wrong: it cut at the *first* `#[cfg(test)]`, which in `core.rs` is a twenty-line helper, not
+the `witnesses` module. `law-lines.pl` was right; the heuristic reading it was not.
