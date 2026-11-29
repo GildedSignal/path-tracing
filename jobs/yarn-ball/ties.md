@@ -144,9 +144,10 @@ weakened; no `#[allow]` was added.
 both hooks on its own, `net lines 0` and a `Map: unchanged, because …` line, which is the hooks
 working as designed when `map/` is not touched).
 
-- Net lines of code in `engine/` and `bot/`: **+452** (473 added, 21 deleted) — 388 lines of the new
-  `tests/ties.rs`; `certificate.rs` +71/−18; `sensors.rs` +11/−0; `sensors_witness.rs` +3/−3 (the
-  key's arity, nothing else); `bot/` untouched.
+- Net lines of code in `engine/` and `bot/`, `a1ffa88` against the base: **+452** (473 added, 21
+  deleted) — 388 lines of the new `tests/ties.rs`; `certificate.rs` +71/−18; `sensors.rs` +11/−0;
+  `sensors_witness.rs` +3/−3 (the key's arity, nothing else); `bot/` untouched. The follow-up moves two
+  comment lines in and two out, so the branch's net is still **+452**.
   `Bought:` the tie is a law (one array compare, no second comparator) and the first bit-for-bit check
   that a certificate's silence equals the law stepped, with six mutations that make it fail.
 - Yardstick, measured after the change: `law 18222 code lines, 28087 raw, 53 files; witnesses 9146 rows
