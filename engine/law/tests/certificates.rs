@@ -1,0 +1,172 @@
+//! The certificates' rows: the *crossings* of four per-tick behaviours, recorded from the law at
+//! session HEAD (`9a56d9f4`, when all four were polled) and asserted unchanged afterwards.
+//!
+//! A row here is a sequence, not a step: `(initial state) -> the ticks at which the observable
+//! changes`. That is the only shape that pins a cadence — the single-step tables
+//! (`FIRE_BASETICK`, `REGEN_GUARD`, `FREEZE_STEP` in `tests/data/*.tsv`) pin one call each and
+//! cannot see whether the law fires at tick 10 or at every tick.
+//!
+//! Each table below was produced by the polling code and is the witness the certificate must
+//! reproduce bit for bit. Nothing here is derived from the certificate's own arithmetic.
+
+use law::basis::cell::StateId;
+use law::interact::BlockId;
+use law::sim::SimWorld;
+use law::{BoxWorld, ContactDamage, Input, PlayerState, Profile, Vec3};
+
+/// A player with physics off: every row here observes a cadence, not a trajectory.
+fn still(fire: i32) -> PlayerState {
+    PlayerState {
+        remaining_fire_ticks: fire,
+        profile: Profile { no_physics: true, ..Default::default() }.into(),
+        ..PlayerState::default()
+    }
+}
+
+/// The ticks at which a burning body asks for fire damage, in `1..=ticks`, and its count after.
+fn fire_burns(fire: i32, ticks: i32) -> (Vec<i32>, i32) {
+    let world = BoxWorld::default();
+    let mut s = still(fire);
+    let mut burns = Vec::new();
+    for t in 1..=ticks {
+        if law::tick_with_contact(&mut s, &world, &Input::default()) == Some(ContactDamage::OnFire) {
+            burns.push(t);
+        }
+    }
+    (burns, s.remaining_fire_ticks)
+}
+
+/// `FIRE_BURN`: the ignition count, the ticks it burns at, the count at the end of 45 ticks.
+/// The crossings are the multiples of 20 the count passes *through*: 300 burns at 1/21/41,
+/// 41 at 2/22 (40 then 20), 39 only at 20, and a count below 20 never burns at all.
+/// A negative count is the grace and is not stepped.
+const FIRE_BURN: [(i32, &[i32], i32); 9] = [
+    (300, &[1, 21, 41], 255),
+    (41, &[2, 22], 0),
+    (21, &[2], 0),
+    (20, &[1], 0),
+    (40, &[1, 21], 0),
+    (39, &[20], 0),
+    (19, &[], 0),
+    (0, &[], 0),
+    (-20, &[], -20),
+];
+
+#[test]
+fn fire_crossings_are_the_multiples_of_twenty_it_passes() {
+    for (fire, burns, after) in FIRE_BURN {
+        assert_eq!(fire_burns(fire, 45), (burns.to_vec(), after), "ignition count {fire}");
+        // The schedule the certificate hands a caller, cut to the window this row observes, is the
+        // same list the tick produced.
+        assert_eq!(
+            law::core::fire_burn_crossings(fire, 1).take_while(|t| *t <= 45).collect::<Vec<_>>(),
+            burns.to_vec(),
+            "the forward schedule of ignition count {fire}"
+        );
+    }
+}
+
+/// The regeneration triple: `(health, food, saturation)`.
+fn resources(s: &PlayerState) -> (u32, i32, u32) { (s.health.to_bits(), s.food_level, s.saturation.to_bits()) }
+
+fn regen_changes(difficulty: u8, natural: bool, health: f32, food: i32, saturation: f32, ticks: i32) -> (Vec<i32>, (u32, i32, u32)) {
+    let mut world = BoxWorld::default();
+    world.difficulty = difficulty;
+    world.natural_regeneration = natural;
+    let mut s = PlayerState { health, food_level: food, saturation, ..PlayerState::default() };
+    let mut changes = Vec::new();
+    let mut was = resources(&s);
+    for t in 1..=ticks {
+        law::tick_server_resources(&mut s, &world, t);
+        let now = resources(&s);
+        if now != was { changes.push(t); was = now; }
+    }
+    (changes, was)
+}
+
+/// `REGEN_CROSS`: `(difficulty, natural regeneration, health, food, saturation)` -> the ticks the
+/// triple changes at, and the triple after 40 ticks. Two periods, not two polls: food every 10,
+/// health and saturation every 20, and the food clock (a `Clock`, not a poll) heals in between —
+/// hence the 1/6 at tick 10 in the first row. A guard that refuses leaves the triple untouched.
+const REGEN_CROSS: [(u8, bool, u32, i32, u32, &[i32], u32, i32, u32); 6] = [
+    (0, true, 0x4198_0000, 19, 0x3F80_0000, &[10, 20, 40], 0x41A0_0000, 20, 0x4040_0000),
+    (0, true, 0x4198_0000, 20, 0x4198_0000, &[10, 11, 20, 40], 0x41A0_0000, 20, 0x41A0_0000),
+    (0, true, 0x4120_0000, 21, 0x0000_0000, &[20, 30, 40], 1_095_412_395, 21, 1_073_741_824),
+    (2, true, 0x4198_0000, 19, 0x3F80_0000, &[], 0x4198_0000, 19, 0x3F80_0000),
+    (0, false, 0x4198_0000, 19, 0x3F80_0000, &[], 0x4198_0000, 19, 0x3F80_0000),
+    (0, true, 0x41A0_0000, 20, 0x41A0_0000, &[], 0x41A0_0000, 20, 0x41A0_0000),
+];
+
+#[test]
+fn regeneration_changes_at_the_multiples_of_ten_and_twenty() {
+    for (difficulty, natural, health, food, saturation, changes, end_health, end_food, end_saturation) in REGEN_CROSS {
+        let got = regen_changes(difficulty, natural, f32::from_bits(health), food, f32::from_bits(saturation), 40);
+        assert_eq!(got, (changes.to_vec(), (end_health, end_food, end_saturation)),
+            "difficulty {difficulty}, natural regeneration {natural}, food {food}");
+    }
+}
+
+/// The freeze counter and its damage, stepped by a caller that stores the counter each tick.
+fn frost_changes(frozen0: i32, in_powder: bool, can_freeze: bool, ticks: i32, first_tick: i32) -> (Vec<i32>, Vec<i32>, i32) {
+    let mut frozen = frozen0;
+    let (mut decayed, mut damaged) = (Vec::new(), Vec::new());
+    for t in first_tick..first_tick + ticks {
+        let (next, _, damage) = law::server_freeze_step(frozen, in_powder, can_freeze, true, t);
+        if next != frozen { decayed.push(t); }
+        if damage.is_some() { damaged.push(t); }
+        frozen = next;
+    }
+    (decayed, damaged, frozen)
+}
+
+/// `FROST_CROSS`: `(frozen, in powder snow, can freeze, first tick, ticks)` -> the tick the counter
+/// reaches 0 at (`None`: never across this span), the ticks damage is asked for, and the counter at
+/// the end. In powder snow the counter is held (the inside-block collector raises it, not this
+/// step) and damage falls on every 40th tick; out of it the counter loses 2 a tick, so a thaw from
+/// 141 takes 71 ticks and never reaches 140.
+const FROST_CROSS: [(i32, bool, bool, i32, i32, Option<i32>, &[i32], i32); 6] = [
+    (140, true, true, 1, 45, None, &[40], 140),
+    (141, false, true, 1, 75, Some(71), &[], 0),
+    (10, false, true, 1, 8, Some(5), &[], 0),
+    (140, false, true, 40, 75, Some(109), &[], 0),
+    (0, true, true, 1, 3, None, &[], 0),
+    (141, false, false, 1, 3, Some(3), &[], 135),
+];
+
+#[test]
+fn frost_holds_in_powder_snow_and_thaws_two_a_tick() {
+    for (frozen0, in_powder, can_freeze, first, ticks, thaw_at, damaged, end) in FROST_CROSS {
+        let (decayed, got_damaged, got_end) = frost_changes(frozen0, in_powder, can_freeze, ticks, first);
+        let expected: Vec<i32> = thaw_at.map_or_else(Vec::new, |thaw| (first..=thaw).collect());
+        assert_eq!(decayed, expected, "frozen {frozen0}, powder snow {in_powder}, from {first}");
+        assert_eq!(got_damaged, damaged.to_vec(), "frozen {frozen0}, powder snow {in_powder}: damage ticks");
+        assert_eq!(got_end, end, "frozen {frozen0}, powder snow {in_powder}: counter after {ticks} ticks");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Item 2: the entity phase. Nothing here is a cadence that can be skipped.
+// ---------------------------------------------------------------------------
+
+/// `PHASE_FALL`: the ticks a falling block's carried position changes at, from `1..=ticks`, and the
+/// tick it lands on. Recorded from `step_tick`, which walks every entity every tick.
+const PHASE_FALL_TICKS: i32 = 6;
+
+#[test]
+fn a_falling_block_changes_every_tick() {
+    let base = BoxWorld::default();
+    let mut sim = SimWorld::new(&base);
+    let pos = [0, 100, 0];
+    let sand = StateId::of(BlockId::of("sand"), &[]);
+    sim.set_cell_raw(pos, sand);
+    sim.spawn_falling_block(pos, sand);
+    sim.set_cell_with_flags(pos, StateId::AIR, law::neighbor::update_flags::ALL);
+    let mut changed = Vec::new();
+    let mut was = sim.falling_blocks[0].pos;
+    for t in 1..=PHASE_FALL_TICKS {
+        sim.step_tick();
+        let now = sim.falling_blocks.first().map(|fb| fb.pos).unwrap_or(Vec3::default());
+        if now != was { changed.push(t); was = now; }
+    }
+    assert_eq!(changed, (1..=PHASE_FALL_TICKS).collect::<Vec<_>>(), "a falling body's position changes on every tick it is walked");
+}
