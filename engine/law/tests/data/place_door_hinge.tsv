@@ -1,0 +1,9 @@
+north-left 2 64 2 0.5 0.5 180.0 N - LEFT
+north-right 2 64 2 0.5000000000000004 0.5 180.0 N - RIGHT
+west-left 2 64 2 0.5 0.5 90.0 W - LEFT
+west-right 2 64 2 0.5 0.49 90.0 W - RIGHT
+south-left 2 64 2 0.5 0.5 0.0 S - LEFT
+south-left-51 2 64 2 0.51 0.5 0.0 S - LEFT
+score-left-upper 2 64 2 0.6 0.5 180.0 N 1,65,2:full LEFT
+score-right-lower 2 64 2 0.4 0.5 180.0 N 1,64,2:lower RIGHT
+upper-door-ignored 2 64 2 0.4 0.5 180.0 N 1,65,2:upperdoor LEFT
