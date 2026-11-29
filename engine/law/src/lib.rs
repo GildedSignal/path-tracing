@@ -14,6 +14,7 @@ pub mod face;
 pub mod math;
 pub mod shapes;
 pub mod breath;
+pub mod cooking;
 pub mod mounts;
 mod state;
 mod world;
