@@ -810,21 +810,6 @@ impl SpatialCrowdIndex {
         neighbors.clear();
         self.neighbor_scratch = neighbors;
     }
-
-    /// The cold path: build the index from every body, then take one step. Kept for a caller that
-    /// has no certificate yet (a bench, a first tick). A caller that maintains the index calls
-    /// `rebuild` once and `relocate` per edit, and then `push_step` — never this.
-    pub fn step_crowd_push(
-        &mut self,
-        entities: &mut [ContactEntity],
-        max_entity_cramming: i32,
-        same_vehicle: impl Fn(usize, usize) -> bool,
-        random_next_int_4: impl FnMut(usize) -> i32,
-        on_cram: impl FnMut(usize, f32),
-    ) {
-        self.rebuild(entities);
-        self.push_step(entities, max_entity_cramming, same_vehicle, random_next_int_4, on_cram);
-    }
 }
 #[cfg(test)]
 mod crowd_witness {
@@ -1288,7 +1273,8 @@ mod crowd_witness {
         let mut actual = base;
         let mut actual_crams = Vec::new();
         let mut index = SpatialCrowdIndex::new();
-        index.step_crowd_push(
+        index.rebuild(&actual);
+        index.push_step(
             &mut actual,
             24,
             |_, _| false,
