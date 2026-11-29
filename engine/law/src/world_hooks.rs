@@ -11,8 +11,10 @@
 //!
 //! Block identity is strictly data-driven (`BlockId` and properties, never block-name strings).
 
+use std::sync::OnceLock;
 use crate::interact::{AttachFace, BlockHitResult, BlockId, ClipFluidMode, Direction, Power, direct};
 use crate::basis::cell::{CellState, StateId, WaterContainer, WorldMut, DIRECTION};
+use crate::fluid::FlowKind;
 use crate::neighbor::update_flags;
 use crate::{Aabb, BlockPos, Vec3};
 
@@ -179,12 +181,16 @@ pub enum BucketUseResult {
     Success(FilledResult),
 }
 
+/// `BucketItem`'s source state per content, resolved once. `BlockId::of` formats its key
+/// (`minecraft:water`) and hashes it, so a per-use lookup is an allocation per bucket; the row
+/// here is the state itself, indexed by the content's ordinal.
 fn bucket_source(content: BucketContent) -> StateId {
-    match content {
+    static SOURCES: [OnceLock<StateId>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    *SOURCES[content as usize].get_or_init(|| match content {
         BucketContent::Water => BlockId::of("water").default_state(),
         BucketContent::Lava => BlockId::of("lava").default_state(),
         BucketContent::Empty => StateId::AIR,
-    }
+    })
 }
 
 /// `BucketPickup.pickupBlock` for liquid blocks and waterlogged blocks.
@@ -194,9 +200,12 @@ pub(crate) fn bucket_pickup_block(
     events: &mut Vec<CellEvent>,
 ) -> Option<(BucketStack, BucketSound)> {
     let cell = world.cell(pos);
-    let (content, sound) = match cell.block().name() {
-        "water" if cell.get("level") == Some("0") => (BucketContent::Water, BucketSound::PickupWater),
-        "lava" if cell.get("level") == Some("0") => (BucketContent::Lava, BucketSound::PickupLava),
+    // The state's own fluid row (kind + amount), not its name: a source is `amount.source`.
+    let (content, sound) = match cell.kind() {
+        CellState::Fluid { kind, cell: amount } if amount.source => match kind {
+            FlowKind::Water => (BucketContent::Water, BucketSound::PickupWater),
+            FlowKind::Lava { .. } => (BucketContent::Lava, BucketSound::PickupLava),
+        },
         _ if cell.is_waterlogged_container() && cell.get("waterlogged") == Some("true") => {
             let dry = cell.with_bool("waterlogged", false);
             events.push(CellEvent::SetBlock { pos, state: dry, flags: UPDATE_ALL });
@@ -262,7 +271,7 @@ pub(crate) fn bucket_empty_contents(
             events.push(CellEvent::ScheduleFluidTick { pos, fluid: content, delay: WATER_TICK_DELAY });
         }
     } else {
-        if !is_client_side && can_replace && !rules.is_air && !matches!(state.block().name(), "water" | "lava") {
+        if !is_client_side && can_replace && !rules.is_air && !matches!(state.kind(), CellState::Fluid { .. }) {
             events.push(CellEvent::DestroyBlock { pos, drop: true });
         }
         let source = bucket_source(content);
@@ -693,37 +702,114 @@ pub enum SensorInput<'a> {
     Scheduled { bodies: &'a [TriggerEntity], arrows: &'a [Aabb] },
 }
 
+/// Which bodies a trigger's recheck reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    /// `BasePressurePlateBlock`: the entity count through its sensitivity and weight.
+    Bodies,
+    /// `ButtonBlock`: only arrows that are activatable.
+    Arrows,
+}
+
+/// One row per trigger class: what `Use` does to it and what its recheck reads. The write
+/// itself is `SensorPulse` for every row, so a new trigger class (a diode, a lever) is a line
+/// here plus its payload case, and `sensor_events` grows no arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TriggerRow {
+    /// `Use` on an idle trigger presses it by hand (`ButtonBlock.use`); a plate has no `Use`.
+    pub hand_press: bool,
+    pub reads: Reads,
+}
+
+const TRIGGER_ROWS: [TriggerRow; 2] = [
+    TriggerRow { hand_press: false, reads: Reads::Bodies },
+    TriggerRow { hand_press: true, reads: Reads::Arrows },
+];
+
+/// The payload a trigger class carries, classified once from the cell.
+#[derive(Clone, Copy)]
+pub enum Trigger {
+    Plate(PressurePlateState),
+    Button(ButtonState),
+}
+
+impl CellState {
+    /// The trigger row and payload, or `None` for a cell that answers no sensor input.
+    pub const fn trigger(self) -> Option<Trigger> {
+        match self {
+            CellState::PressurePlate(plate) => Some(Trigger::Plate(plate)),
+            CellState::Button(button) => Some(Trigger::Button(button)),
+            _ => None,
+        }
+    }
+}
+
+impl Trigger {
+    pub const fn row(self) -> TriggerRow {
+        match self {
+            Trigger::Plate(_) => TRIGGER_ROWS[0],
+            Trigger::Button(_) => TRIGGER_ROWS[1],
+        }
+    }
+
+    /// The signal it is already emitting: the plate's `signal`, the button's `powered`.
+    pub const fn own_signal(self) -> u8 {
+        match self {
+            Trigger::Plate(plate) => plate.own_signal(),
+            Trigger::Button(button) => button.own_signal(),
+        }
+    }
+
+    /// What a recheck writes, chosen by the row's `reads`: bodies for a plate, arrows for a button.
+    fn recheck(
+        self, state: StateId, pos: BlockPos, input: SensorInput<'_>, events: &mut Vec<CellEvent>,
+    ) {
+        let (bodies, arrows) = match input {
+            SensorInput::Contact { bodies, arrows, .. } | SensorInput::Scheduled { bodies, arrows } => (bodies, arrows),
+            SensorInput::Use => return,
+        };
+        match (self.row().reads, self) {
+            (Reads::Bodies, Trigger::Plate(plate)) => {
+                pressure_plate_check_pressed(state, plate, pos, bodies, events)
+            }
+            (Reads::Arrows, Trigger::Button(button)) => {
+                let bounds = button.shape().moved(Vec3::block_corner(pos));
+                let pressed = button.arrow_activatable && arrows.iter().any(|arrow| arrow.intersects(bounds));
+                update_button(state, button, pos, pressed, false, events);
+            }
+            _ => {}
+        }
+    }
+
+    /// `ButtonBlock.use` on an idle trigger: the row says whether this class has a `Use` at all.
+    fn press(self, state: StateId, pos: BlockPos, events: &mut Vec<CellEvent>) -> Option<ButtonUseResult> {
+        let Trigger::Button(button) = self else { return None };
+        update_button(state, button, pos, true, true, events);
+        Some(ButtonUseResult::Success)
+    }
+}
+
 pub(crate) fn sensor_events(
     state: StateId, pos: BlockPos, input: SensorInput<'_>, events: &mut Vec<CellEvent>,
 ) -> Option<ButtonUseResult> {
-    let sensor = state.kind();
-    let active = match sensor {
-        CellState::Button(button) => button.powered,
-        CellState::PressurePlate(plate) => plate.signal > 0,
-        _ => return None,
-    };
-    let (bodies, arrows) = match input {
+    let sensor = state.kind().trigger()?;
+    let active = sensor.own_signal() > 0;
+    match input {
         SensorInput::Use => {
-            let CellState::Button(button) = sensor else { return None };
+            // A class with no `Use` answers nothing, active or not (the button's own test).
+            if !sensor.row().hand_press {
+                return None;
+            }
             if active {
                 return Some(ButtonUseResult::Consume);
             }
-            update_button(state, button, pos, true, true, events);
-            return Some(ButtonUseResult::Success);
+            return sensor.press(state, pos, events);
         }
-        SensorInput::Contact { bodies, arrows, client: false } if !active => (bodies, arrows),
-        SensorInput::Scheduled { bodies, arrows } if active => (bodies, arrows),
+        SensorInput::Contact { client: false, .. } if !active => {}
+        SensorInput::Scheduled { .. } if active => {}
         _ => return None,
-    };
-    match sensor {
-        CellState::PressurePlate(plate) => pressure_plate_check_pressed(state, plate, pos, bodies, events),
-        CellState::Button(button) => {
-            let bounds = button.shape().moved(Vec3::block_corner(pos));
-            let pressed = button.arrow_activatable && arrows.iter().any(|arrow| arrow.intersects(bounds));
-            update_button(state, button, pos, pressed, false, events);
-        }
-        _ => unreachable!(),
     }
+    sensor.recheck(state, pos, input, events);
     None
 }
 
@@ -814,6 +900,71 @@ impl TripwireHookState {
     }
 }
 
+/// A cell's role on the line a hook owns, with the payload the walkers need.
+#[derive(Clone, Copy)]
+pub enum LineRole {
+    /// Carries the line.
+    Wire(TripwireWireState),
+    /// Ends the line: the far hook.
+    Hook(TripwireHookState),
+    /// Anything else: the line stops here.
+    Off,
+}
+
+/// What a role answers. The hook's write set, in `writeHook` order, is: the recheck tick, the far
+/// hook, its neighbour notify, the far feedback, this feedback, this hook, then every wire whose
+/// `attached` moved — so `takes_attached` is the last of those, and only a wire takes it.
+/// A new cell class that joins a line is one line here plus its payload case, not a new arm at
+/// the seven walkers.
+#[derive(Clone, Copy)]
+pub struct LineRow {
+    /// the walk stops here (a hook)
+    pub ends: bool,
+    /// takes the hook's `attached` write
+    pub takes_attached: bool,
+}
+
+const LINE_ROWS: [LineRow; 3] = [
+    LineRow { ends: false, takes_attached: true },
+    LineRow { ends: true, takes_attached: false },
+    LineRow { ends: false, takes_attached: false },
+];
+
+impl LineRole {
+    pub const fn row(self) -> LineRow {
+        match self {
+            LineRole::Wire(_) => LINE_ROWS[0],
+            LineRole::Hook(_) => LINE_ROWS[1],
+            LineRole::Off => LINE_ROWS[2],
+        }
+    }
+
+    pub const fn hook(self) -> Option<TripwireHookState> {
+        match self {
+            LineRole::Hook(hook) => Some(hook),
+            _ => None,
+        }
+    }
+
+    pub const fn wire(self) -> Option<TripwireWireState> {
+        match self {
+            LineRole::Wire(wire) => Some(wire),
+            _ => None,
+        }
+    }
+}
+
+impl CellState {
+    /// The line role. The only place a cell name becomes a walker's behaviour.
+    pub const fn line_role(self) -> LineRole {
+        match self {
+            CellState::TripwireHook(hook) => LineRole::Hook(hook),
+            CellState::TripwireWire(wire) => LineRole::Wire(wire),
+            _ => LineRole::Off,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TripwireHookFeedback {
     ClickOn,
@@ -841,14 +992,12 @@ impl TripwireLine {
         changed_dist: i32, changed: Option<TripwireWireState>,
     ) -> Self {
         for i in from..TRIPWIRE_DIST_MAX {
-            let wire = match world.cell(step_n(dir, pos, i)).kind() {
-                CellState::TripwireHook(hook) => {
-                    self.far = if hook.facing == dir.opposite() { i } else { 0 };
-                    break;
-                }
-                CellState::TripwireWire(wire) => Some(wire),
-                _ => None,
-            };
+            let role = world.cell(step_n(dir, pos, i)).kind().line_role();
+            if let Some(hook) = role.hook() {
+                self.far = if hook.facing == dir.opposite() { i } else { 0 };
+                break;
+            }
+            let wire = role.wire();
             let Some(wire) = (if i == changed_dist { changed.or(wire) } else { wire }) else {
                 self.attached = false;
                 continue;
@@ -956,7 +1105,7 @@ fn write_hook_line(
         let far_pos = step_n(dir, pos, line.far);
         set_hook(world, far_pos, TripwireHookState { facing: dir.opposite(), ..hook_new }, events);
         notify_attached(far_pos, dir, state.block_id, events);
-        if !matches!(world.cell(pos).kind(), CellState::TripwireHook(_)) {
+        if !matches!(world.cell(pos).kind().line_role(), LineRole::Hook(_)) {
             return hook_on_removed(hook_new, world, pos, events);
         }
         emit_hook_state(far_pos, hook_new, state, events);
@@ -970,7 +1119,11 @@ fn write_hook_line(
     }
     if state.attached != hook_new.attached {
         for j in 1..line.far {
-            if let CellState::TripwireWire(mut wire) = world.cell(step_n(dir, pos, j)).kind() {
+            let role = world.cell(step_n(dir, pos, j)).kind().line_role();
+            if !role.row().takes_attached {
+                continue;
+            }
+            if let Some(mut wire) = role.wire() {
                 wire.attached = hook_new.attached;
                 set_wire(world, step_n(dir, pos, j), wire, UPDATE_ALL, events);
             }
@@ -985,12 +1138,14 @@ fn owning_hook(
     world: &impl WorldMut, pos: BlockPos, dir: Direction, line: &mut TripwireLine,
 ) -> Option<(BlockPos, TripwireHookState, i32)> {
     for i in 1..TRIPWIRE_DIST_MAX {
-        match world.cell(step_n(dir, pos, i)).kind() {
-            CellState::TripwireHook(hook) => {
-                return (hook.facing == dir.opposite()).then_some((step_n(dir, pos, i), hook, i));
-            }
-            CellState::TripwireWire(wire) => line.powered |= !wire.disarmed && wire.powered,
-            _ => return None,
+        let role = world.cell(step_n(dir, pos, i)).kind().line_role();
+        if role.row().ends {
+            let Some(hook) = role.hook() else { return None };
+            return (hook.facing == dir.opposite()).then_some((step_n(dir, pos, i), hook, i));
+        }
+        match role.wire() {
+            Some(wire) => line.powered |= !wire.disarmed && wire.powered,
+            None => return None,
         }
     }
     None
@@ -1036,7 +1191,7 @@ pub fn tripwire_entity_inside(
     if is_client_side {
         return;
     }
-    let CellState::TripwireWire(wire_st) = world.cell(pos).kind() else {
+    let Some(wire_st) = world.cell(pos).kind().line_role().wire() else {
         return;
     };
     if wire_st.powered || world.has_scheduled_tick(pos, wire_st.block_id) {
@@ -1052,7 +1207,7 @@ pub fn tripwire_tick(
     entities: &[TriggerEntity],
     events: &mut Vec<CellEvent>,
 ) {
-    let CellState::TripwireWire(wire_st) = world.cell(pos).kind() else {
+    let Some(wire_st) = world.cell(pos).kind().line_role().wire() else {
         return;
     };
     if !wire_st.powered {
@@ -1072,7 +1227,7 @@ pub fn tripwire_hook_tick(
     pos: BlockPos,
     events: &mut Vec<CellEvent>,
 ) {
-    let CellState::TripwireHook(hook_st) = world.cell(pos).kind() else {
+    let Some(hook_st) = world.cell(pos).kind().line_role().hook() else {
         return;
     };
     tripwire_hook_calculate_state(world, pos, hook_st, false, true, -1, None, events);
@@ -1089,7 +1244,7 @@ pub fn tripwire_player_will_destroy(
     if is_client_side || !main_hand_is_shears {
         return;
     }
-    let CellState::TripwireWire(mut wire_st) = world.cell(pos).kind() else {
+    let Some(mut wire_st) = world.cell(pos).kind().line_role().wire() else {
         return;
     };
     wire_st.disarmed = true;

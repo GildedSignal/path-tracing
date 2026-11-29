@@ -85,6 +85,40 @@ pub enum BoatStatus {
     InAir,
 }
 
+/// Where the buoyancy spring `d3` comes from for a status row.
+#[derive(Clone, Copy, Debug)]
+pub enum Spring {
+    None,
+    Level,
+    Fixed(f64),
+}
+
+/// What `f` (the per-tick horizontal and rotation drag) is for a status row.
+#[derive(Clone, Copy, Debug)]
+pub enum Drag { Constant(f32), Ground }
+
+/// One row per `BoatStatus`: the four numbers `AbstractBoat.floatBoat` reads, plus the
+/// submerged flag the out-of-control count uses. A new status is a line here, not a
+/// branch at each consumer.
+#[derive(Clone, Copy, Debug)]
+pub struct StatusRow { pub gravity: Option<f64>, pub spring: Spring, pub drag: Drag, pub submerged: bool }
+
+// Ordinal order: InWater, UnderWater, UnderFlowingWater, OnLand, InAir.
+const STATUS_ROWS: [StatusRow; 5] = [
+    StatusRow { gravity: None, spring: Spring::Level, drag: Drag::Constant(0.9), submerged: false },
+    StatusRow { gravity: None, spring: Spring::Fixed(0.01f32 as f64), drag: Drag::Constant(0.45), submerged: true },
+    StatusRow { gravity: Some(-7.0e-4), spring: Spring::None, drag: Drag::Constant(0.9), submerged: true },
+    StatusRow { gravity: None, spring: Spring::None, drag: Drag::Ground, submerged: false },
+    StatusRow { gravity: None, spring: Spring::None, drag: Drag::Constant(0.9), submerged: false },
+];
+
+impl BoatStatus {
+    /// The row. The only place a status name becomes behaviour.
+    pub const fn row(self) -> StatusRow {
+        STATUS_ROWS[self as usize]
+    }
+}
+
 /// `FluidState.isSource` for water, read by `AbstractBoat.isUnderwater`.
 fn is_water_source(world: &impl World, pos: BlockPos) -> bool {
     let fluid = world.fluid_block(pos).fluid;
@@ -490,12 +524,12 @@ pub fn water_entry(
 
 // AbstractBoat.floatBoat @0-362
 fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool) {
-    let mut d1 = if body.no_gravity { 0.0 } else { -0.04 };
-    let mut d3 = 0.0;
-    let f;
     let Some(status) = body.status else {
         return;
     };
+    let row = status.row();
+    let d1 = row.gravity.unwrap_or(if body.no_gravity { 0.0 } else { -0.04 });
+    let mut d3 = 0.0;
     if body.old_status == Some(BoatStatus::InAir)
         && !matches!(status, BoatStatus::InAir | BoatStatus::OnLand)
     {
@@ -513,29 +547,23 @@ fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool)
         body.status = Some(BoatStatus::InWater);
         return;
     }
-    match status {
-        BoatStatus::InWater => {
+    match row.spring {
+        Spring::Level => {
             d3 = (body.water_level - body.boat.position.y) / (BOAT_HEIGHT as f64);
-            f = 0.9f32;
         }
-        BoatStatus::UnderFlowingWater => {
-            d1 = -7.0e-4;
-            f = 0.9f32;
-        }
-        BoatStatus::UnderWater => {
-            d3 = 0.01f32 as f64;
-            f = 0.45f32;
-        }
-        BoatStatus::InAir => {
-            f = 0.9f32;
-        }
-        BoatStatus::OnLand => {
-            f = body.land_friction;
+        Spring::Fixed(k) => d3 = k,
+        Spring::None => {}
+    }
+    let f = match row.drag {
+        Drag::Constant(f) => f,
+        Drag::Ground => {
+            let friction = body.land_friction;
             if player_controlling {
                 body.land_friction /= 2.0f32;
             }
+            friction
         }
-    }
+    };
     body.boat.velocity.x *= f as f64;
     body.boat.velocity.y += d1;
     body.boat.velocity.z *= f as f64;
@@ -559,7 +587,7 @@ pub fn tick_body(
     body.old_status = body.status;
     let status = get_status(body, world);
     body.status = Some(status);
-    if matches!(status, BoatStatus::UnderWater | BoatStatus::UnderFlowingWater) {
+    if status.row().submerged {
         body.out_of_control_ticks += 1.0f32;
     } else {
         body.out_of_control_ticks = 0.0f32;
