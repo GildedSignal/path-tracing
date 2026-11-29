@@ -1,0 +1,11 @@
+S2 base - - 1 0 0 0 0 0 7 0
+S2 base 1 0 1 0 0 0 0 0 0 0
+S3 trigger7 1 1 0 0 0 0 0 1 6 0
+S3 trigger7 - - 1 0 0 0 0 0 5 1
+S5 base-food6 - - 1 0 0 1 0 0 0 0
+S6 base-food7 - - 1 0 0 1 0 0 - 1
+S6b base-food6-mayfly - - 1 0 0 0 0 0 7 -
+S6b base-food6-mayfly - - 0 0 0 0 0 1 - -
+S6b base-food6-mayfly - - 1 0 0 0 0 0 - 1
+A1 active5 1 0 1 0 0 0 0 1 0 1
+A3 window6 - - 0 1 0 0 0 0 0 -
