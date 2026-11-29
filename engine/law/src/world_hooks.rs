@@ -5,9 +5,9 @@
 //!    (`BasePressurePlateBlock`, `PressurePlateBlock`, `WeightedPressurePlateBlock`).
 //! 3. Button press, support-cell neighbor updates, arrow hold re-arm, and exact shapes
 //!    (`ButtonBlock`, `FaceAttachedHorizontalDirectionalBlock`).
-//! 4. Tripwire hook & string line scan (`SOUTH`/`WEST`, `i < 42`), `farDist > 1`, gap `astate[i] = null`,
-//!    shears disarm (`flags = 260`), delay-0 echo, and removal phantom-powered trigger
-//!    (`TripWireBlock`, `TripWireHookBlock`).
+//! 4. Tripwire hook & string line scan, one walk per line in `SOUTH`/`WEST` and in the hook's
+//!    facing (`i < 42`), `farDist > 1`, a gap clearing `ATTACHED`, shears disarm (`flags = 260`),
+//!    delay-0 echo, and removal phantom-powered trigger (`TripWireBlock`, `TripWireHookBlock`).
 //!
 //! Block identity is strictly data-driven (`BlockId` and properties, never block-name strings).
 
@@ -404,26 +404,35 @@ struct SensorPulse {
 }
 
 impl SensorPulse {
-    fn emit(self, previous: u8, hand_press: bool, events: &mut Vec<CellEvent>) {
-        let Self { pos, support, state, signal, delay, flags } = self;
-        let block_id = state.block();
-        if signal != previous || hand_press {
-            let next = if state.get("power").is_some() {
-                state.with("power", &signal.to_string())
-            } else {
-                state.with_bool("powered", signal != 0)
-            };
-            events.push(CellEvent::SetBlock { pos, flags, state: next });
-            notify_attached(pos, support, block_id, events);
+    /// The state the row's signal composes: `power` on a weighted plate, `powered` on everything
+    /// else. The plate, the button and the hook differ in nothing here.
+    fn pressed(&self) -> StateId {
+        if self.state.get("power").is_some() {
+            self.state.with("power", &self.signal.to_string())
+        } else {
+            self.state.with_bool("powered", self.signal != 0)
         }
-        let activated = signal > 0;
-        let feedback = CellEvent::SensorFeedback { pos, activated };
+    }
+
+    /// The row's write and its two neighbours: the composed state, then `pos` and its support.
+    fn write(&self, next: StateId, events: &mut Vec<CellEvent>) {
+        events.push(CellEvent::SetBlock { pos: self.pos, flags: self.flags, state: next });
+        notify_attached(self.pos, self.support, self.state.block(), events);
+    }
+
+    /// A block whose state is its own signal: write on an edge, one feedback, a recheck while pressed.
+    fn emit(self, previous: u8, hand_press: bool, events: &mut Vec<CellEvent>) {
+        if self.signal != previous || hand_press {
+            self.write(self.pressed(), events);
+        }
+        let activated = self.signal > 0;
+        let feedback = CellEvent::SensorFeedback { pos: self.pos, activated };
         let edge = activated != (previous > 0);
         if edge && !hand_press {
             events.push(feedback);
         }
         if activated {
-            events.push(CellEvent::ScheduleTick { pos, block_id, delay });
+            events.push(CellEvent::ScheduleTick { pos: self.pos, block_id: self.state.block(), delay: self.delay });
         }
         if hand_press {
             events.push(feedback);
@@ -723,6 +732,19 @@ impl TripwireHookState {
 
     /// `TripWireHookBlock.getDirectSignal` (`@0-34`): 15 only toward `FACING` when `POWERED`.
     pub const fn direct_signal(self, dir: Direction) -> u8 { direct(self.power(), dir) }
+
+    /// The hook's row of the pressed-block generator: its signal, the cell it hangs on
+    /// (`FACING.opposite()`), the recheck delay, and the flags every hook write carries.
+    fn pulse(self, pos: BlockPos, cell: StateId) -> SensorPulse {
+        SensorPulse {
+            pos,
+            support: self.facing.opposite(),
+            state: cell,
+            signal: self.own_signal(),
+            delay: TRIPWIRE_RECHECK_PERIOD,
+            flags: UPDATE_ALL,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -733,42 +755,67 @@ pub enum TripwireHookFeedback {
     Detach,
 }
 
+/// The line a hook owns, as one walk reads it: the far hook's distance (`0` = none in range, or a
+/// hook facing away), whether every cell on the line is a wire, and whether the cell this update is
+/// about resolved to a wire — which is what asks for the recheck tick and re-arms the line.
+#[derive(Clone, Copy)]
+struct TripwireLine {
+    far: i32,
+    powered: bool,
+    attached: bool,
+    recheck: bool,
+}
+
+impl TripwireLine {
+    /// `TripWireHookBlock.calculateState`'s scan, continued from `from`: the cells before it are
+    /// already folded in, which is where `update_source`'s own walk to the hook hands over.
+    fn walk(
+        mut self, world: &impl WorldMut, pos: BlockPos, dir: Direction, from: i32,
+        changed_dist: i32, changed: Option<TripwireWireState>,
+    ) -> Self {
+        for i in from..TRIPWIRE_DIST_MAX {
+            let wire = match world.cell(step_n(dir, pos, i)).kind() {
+                CellState::TripwireHook(hook) => {
+                    self.far = if hook.facing == dir.opposite() { i } else { 0 };
+                    break;
+                }
+                CellState::TripwireWire(wire) => Some(wire),
+                _ => None,
+            };
+            let Some(wire) = (if i == changed_dist { changed.or(wire) } else { wire }) else {
+                self.attached = false;
+                continue;
+            };
+            self.powered |= !wire.disarmed && wire.powered;
+            if i == changed_dist {
+                self.recheck = true;
+                self.attached &= !wire.disarmed;
+            }
+        }
+        self.attached &= self.far > TRIPWIRE_DIST_MIN;
+        self.powered &= self.attached;
+        self
+    }
+}
 
 fn wire_state(state: StateId, wire: TripwireWireState) -> StateId {
     let base = if state.block() == wire.block_id { state } else { wire.block_id.default_state() };
     base.with_bool("powered", wire.powered).with_bool("attached", wire.attached).with_bool("disarmed", wire.disarmed)
 }
 
-fn hook_state(state: StateId, hook: TripwireHookState) -> StateId {
-    let base = if state.block() == hook.block_id { state } else { hook.block_id.default_state() };
-    base.with("facing", DIRECTION[hook.facing as usize]).with_bool("powered", hook.powered).with_bool("attached", hook.attached)
-}
-
-
-
-
+/// `TripWireHookBlock.emitState`: the edge of the two bits, `POWERED` before `ATTACHED`.
 fn emit_hook_state(
-    pos: BlockPos,
-    attached_new: bool,
-    powered_new: bool,
-    attached_old: bool,
-    powered_old: bool,
+    pos: BlockPos, hook_new: TripwireHookState, hook_old: TripwireHookState,
     events: &mut Vec<CellEvent>,
 ) {
-    let feedback = if powered_new && !powered_old {
-        Some(TripwireHookFeedback::ClickOn)
-    } else if !powered_new && powered_old {
-        Some(TripwireHookFeedback::ClickOff)
-    } else if attached_new && !attached_old {
-        Some(TripwireHookFeedback::Attach)
-    } else if !attached_new && attached_old {
-        Some(TripwireHookFeedback::Detach)
+    let feedback = if hook_new.powered != hook_old.powered {
+        if hook_new.powered { TripwireHookFeedback::ClickOn } else { TripwireHookFeedback::ClickOff }
+    } else if hook_new.attached != hook_old.attached {
+        if hook_new.attached { TripwireHookFeedback::Attach } else { TripwireHookFeedback::Detach }
     } else {
-        None
+        return;
     };
-    if let Some(fb) = feedback {
-        events.push(CellEvent::HookFeedback { pos, feedback: fb });
-    }
+    events.push(CellEvent::HookFeedback { pos, feedback });
 }
 
 fn set_tripwire_state(
@@ -787,152 +834,111 @@ fn set_wire(
     set_tripwire_state(world, pos, wire_state(world.cell(pos), wire), flags, events);
 }
 
+/// The hook's write through its row: the signal, then the hook's second bit (`attached`).
 fn set_hook(
     world: &mut impl WorldMut, pos: BlockPos, hook: TripwireHookState, events: &mut Vec<CellEvent>,
 ) {
-    set_tripwire_state(world, pos, hook_state(world.cell(pos), hook), UPDATE_ALL, events);
+    let cell = world.cell(pos);
+    let row = hook.pulse(pos, if cell.block() == hook.block_id { cell } else { hook.block_id.default_state() });
+    let next = row.pressed().with("facing", DIRECTION[hook.facing as usize]).with_bool("attached", hook.attached);
+    set_tripwire_state(world, pos, next, row.flags, events);
 }
 
+/// `TripWireHookBlock.affectNeighborsAfterRemoval` (`@0-12`).
 fn hook_on_removed(
-    hook_state: TripwireHookState,
-    world: &mut impl WorldMut,
-    pos: BlockPos,
-    events: &mut Vec<CellEvent>,
+    hook: TripwireHookState, world: &mut impl WorldMut, pos: BlockPos, events: &mut Vec<CellEvent>,
 ) {
-    if hook_state.attached || hook_state.powered {
-        tripwire_hook_calculate_state(world, pos, hook_state, true, false, -1, None, events);
+    if hook.attached || hook.powered {
+        tripwire_hook_calculate_state(world, pos, hook, true, false, -1, None, events);
     }
-    if hook_state.powered {
-        notify_attached(pos, hook_state.facing.opposite(), hook_state.block_id, events);
+    if hook.powered {
+        notify_attached(pos, hook.facing.opposite(), hook.block_id, events);
     }
 }
 
 /// `TripWireHookBlock.calculateState` (`@0-609`).
 #[allow(clippy::too_many_arguments)]
 pub fn tripwire_hook_calculate_state(
-    world: &mut impl WorldMut,
-    pos: BlockPos,
-    state: TripwireHookState,
-    is_being_destroyed: bool,
-    notify_neighbors: bool,
-    changed_dist: i32,
-    changed_wire_state: Option<TripwireWireState>,
+    world: &mut impl WorldMut, pos: BlockPos, state: TripwireHookState, is_being_destroyed: bool,
+    notify_neighbors: bool, changed_dist: i32, changed_wire_state: Option<TripwireWireState>,
     events: &mut Vec<CellEvent>,
 ) {
     let dir = state.facing;
     if !dir.is_horizontal() {
         return;
     }
-    let attached_old = state.attached;
-    let powered_old = state.powered;
-    let mut attached_new = !is_being_destroyed;
-    let mut powered_new = false;
-    let mut far_dist: i32 = 0;
-    let mut astate: [Option<TripwireWireState>; 42] = [None; 42];
+    let line = TripwireLine { far: 0, powered: false, attached: !is_being_destroyed, recheck: false }
+        .walk(world, pos, dir, 1, changed_dist, changed_wire_state);
+    write_hook_line(world, pos, state, line, is_being_destroyed, notify_neighbors, events);
+}
 
-    for i in 1..TRIPWIRE_DIST_MAX {
-        let cell = world.cell(step_n(dir, pos, i)).kind();
-        if let CellState::TripwireHook(hook) = cell {
-            if hook.facing == dir.opposite() {
-                far_dist = i;
-            }
-            break;
-        }
-        let wire = match cell {
-            CellState::TripwireWire(wire) => Some(wire),
-            _ => None,
-        };
-        let wire = if i == changed_dist { changed_wire_state.or(wire) } else { wire };
-        if let Some(wire) = wire {
-            let armed = !wire.disarmed;
-            powered_new |= armed && wire.powered;
-            astate[i as usize] = Some(wire);
-            if i == changed_dist {
-                events.push(CellEvent::ScheduleTick { pos, block_id: state.block_id, delay: TRIPWIRE_RECHECK_PERIOD });
-                attached_new &= armed;
-            }
-        } else {
-            attached_new = false;
-        }
-    }
-
-    attached_new &= far_dist > TRIPWIRE_DIST_MIN;
-    powered_new &= attached_new;
-
+/// `calculateState`'s writes, in its order: the recheck tick, the far hook, its feedback, this
+/// hook's feedback, this hook, then every wire whose `attached` moved.
+fn write_hook_line(
+    world: &mut impl WorldMut, pos: BlockPos, state: TripwireHookState, line: TripwireLine,
+    is_being_destroyed: bool, notify_neighbors: bool, events: &mut Vec<CellEvent>,
+) {
+    let dir = state.facing;
     let hook_new = TripwireHookState {
-        block_id: state.block_id,
-        facing: dir,
-        powered: powered_new,
-        attached: attached_new,
+        block_id: state.block_id, facing: dir, powered: line.powered, attached: line.attached,
     };
-
-    if far_dist > 0 {
-        let far_pos = step_n(dir, pos, far_dist);
-        let opp = dir.opposite();
-        let far_new = TripwireHookState {
-            facing: opp,
-            ..hook_new
-        };
-        set_hook(world, far_pos, far_new, events);
-        notify_attached(far_pos, opp.opposite(), state.block_id, events);
-        if !matches!(world.cell(pos).kind(), CellState::TripwireHook(_)) {
-            hook_on_removed(hook_new, world, pos, events);
-            return;
-        }
-        emit_hook_state(far_pos, attached_new, powered_new, attached_old, powered_old, events);
+    if line.recheck {
+        events.push(CellEvent::ScheduleTick { pos, block_id: state.block_id, delay: TRIPWIRE_RECHECK_PERIOD });
     }
-
-    emit_hook_state(pos, attached_new, powered_new, attached_old, powered_old, events);
+    if line.far > 0 {
+        let far_pos = step_n(dir, pos, line.far);
+        set_hook(world, far_pos, TripwireHookState { facing: dir.opposite(), ..hook_new }, events);
+        notify_attached(far_pos, dir, state.block_id, events);
+        if !matches!(world.cell(pos).kind(), CellState::TripwireHook(_)) {
+            return hook_on_removed(hook_new, world, pos, events);
+        }
+        emit_hook_state(far_pos, hook_new, state, events);
+    }
+    emit_hook_state(pos, hook_new, state, events);
     if !is_being_destroyed {
         set_hook(world, pos, hook_new, events);
         if notify_neighbors {
             notify_attached(pos, dir.opposite(), state.block_id, events);
         }
     }
-
-    if attached_old != attached_new {
-        for j in 1..far_dist {
-            if let Some(mut wire_st) = astate[j as usize] {
-                let wire_pos = step_n(dir, pos, j);
-                if matches!(world.cell(wire_pos).kind(), CellState::TripwireWire(_) | CellState::TripwireHook(_)) {
-                    wire_st.attached = attached_new;
-                    set_wire(world, wire_pos, wire_st, UPDATE_ALL, events);
-                }
+    if state.attached != hook_new.attached {
+        for j in 1..line.far {
+            if let CellState::TripwireWire(mut wire) = world.cell(step_n(dir, pos, j)).kind() {
+                wire.attached = hook_new.attached;
+                set_wire(world, step_n(dir, pos, j), wire, UPDATE_ALL, events);
             }
         }
     }
 }
 
+/// The hook that owns the line through `pos`: the first hook in `dir` facing back, over an unbroken
+/// run of wires. `line` takes the signal those wires carry, so the hook's walk starts where this one
+/// stopped and no cell of the line is read twice.
+fn owning_hook(
+    world: &impl WorldMut, pos: BlockPos, dir: Direction, line: &mut TripwireLine,
+) -> Option<(BlockPos, TripwireHookState, i32)> {
+    for i in 1..TRIPWIRE_DIST_MAX {
+        match world.cell(step_n(dir, pos, i)).kind() {
+            CellState::TripwireHook(hook) => {
+                return (hook.facing == dir.opposite()).then_some((step_n(dir, pos, i), hook, i));
+            }
+            CellState::TripwireWire(wire) => line.powered |= !wire.disarmed && wire.powered,
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// `TripWireBlock.updateSource` (`@0-136`): walks `SOUTH` and `WEST` rays only, `i < 42`.
 pub fn tripwire_update_source(
-    world: &mut impl WorldMut,
-    pos: BlockPos,
-    changed_wire_state: TripwireWireState,
+    world: &mut impl WorldMut, pos: BlockPos, changed_wire_state: TripwireWireState,
     events: &mut Vec<CellEvent>,
 ) {
     for dir in [Direction::South, Direction::West] {
-        for i in 1..TRIPWIRE_DIST_MAX {
-            let p = step_n(dir, pos, i);
-            match world.cell(p).kind() {
-                CellState::TripwireHook(hook_st) => {
-                    if hook_st.facing == dir.opposite() {
-                        tripwire_hook_calculate_state(
-                            world,
-                            p,
-                            hook_st,
-                            false,
-                            true,
-                            i,
-                            Some(changed_wire_state),
-                            events,
-                        );
-                    }
-                    break;
-                }
-                CellState::TripwireWire(_) => {}
-                _ => break,
-            }
-        }
+        let mut line = TripwireLine { far: 0, powered: false, attached: true, recheck: false };
+        let Some((hook_pos, hook, at)) = owning_hook(world, pos, dir, &mut line) else { continue };
+        let line = line.walk(world, hook_pos, hook.facing, at, at, Some(changed_wire_state));
+        write_hook_line(world, hook_pos, hook, line, false, true, events);
     }
 }
 
