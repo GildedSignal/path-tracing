@@ -5219,3 +5219,368 @@ fn jar_server_resource_cadences_precede_food_data() {
         if f[7] != "-" { assert_eq!(s.food_tick_timer, f[7].parse::<u32>().unwrap(), "{name} food_tick_timer"); }
     }
 }
+
+// ---------------------------------------------------------------------------
+// boat: physics, ground friction, the rider clamp, the mount gates, the seats and the dismount
+// candidates, as rows. The world doubles below are the in-file module's, moved here: `World` is
+// public, so a witness world belongs beside the other witness worlds, not under the law.
+// ---------------------------------------------------------------------------
+
+struct BoatTestWorld {
+    inner: law::BoxWorld,
+    all_water: bool,
+    water_source: bool,
+}
+
+impl BoatTestWorld {
+    fn new() -> Self { Self { inner: law::BoxWorld::default(), all_water: false, water_source: true } }
+}
+
+impl law::World for BoatTestWorld {
+    fn block(&self, position: law::BlockPos) -> &law::Block {
+        if self.all_water {
+            static SOURCE: std::sync::OnceLock<law::Block> = std::sync::OnceLock::new();
+            static FLOWING: std::sync::OnceLock<law::Block> = std::sync::OnceLock::new();
+            if self.water_source {
+                return SOURCE.get_or_init(|| boat_water(Some(8)));
+            } else {
+                return FLOWING.get_or_init(|| boat_water(Some(1)));
+            }
+        }
+        self.inner.block(position)
+    }
+
+    fn visit_collision_cells(
+        &self,
+        bounds: law::Aabb,
+        lo: law::BlockPos,
+        hi: law::BlockPos,
+        visit: impl FnMut(law::BlockPos) -> bool,
+    ) -> bool {
+        if self.all_water { return true; }
+        self.inner.visit_collision_cells(bounds, lo, hi, visit)
+    }
+}
+
+fn boat_water(amount: Option<u8>) -> law::Block {
+    law::Block {
+        air: false,
+        fluid: law::Fluid { kind: law::FluidKind::Water, raw_amount: amount, raw_falling: Some(false), ..law::Fluid::default() },
+        fluid_flow: Some(law::FluidFlowBlock::default()),
+        ..law::Block::default()
+    }
+}
+
+fn boat_block(friction: f32) -> law::Block {
+    law::Block { friction, ..law::Block::full() }
+}
+
+fn boat_slab() -> law::Block {
+    law::Block { friction: f32::from_bits(0x3f19_999a), ..law::Block::boxes(&[law::Aabb::new(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)]) }
+}
+
+/// The worlds the in-file boat witnesses used, by name. `stone`/`blue_ice`/`ice` are the 21x5x21
+/// floor the boat sits on; the rest add the one cell a case is about.
+fn boat_world(spec: &str) -> BoatTestWorld {
+    let mut w = BoatTestWorld::new();
+    let stone = boat_block(f32::from_bits(0x3f19_999a));
+    match spec {
+        "stone" => w.inner.fill([90, 60, 90], [110, 64, 110], stone),
+        "blue_ice" => w.inner.fill([90, 60, 90], [110, 64, 110], boat_block(f32::from_bits(0x3f7d_2f1b))),
+        "ice" => w.inner.fill([90, 60, 90], [110, 64, 110], boat_block(f32::from_bits(0x3f7a_e148))),
+        "mixed" => {
+            w.inner.fill([90, 60, 90], [99, 64, 110], stone);
+            w.inner.fill([100, 60, 90], [110, 64, 110], boat_block(f32::from_bits(0x3f7d_2f1b)));
+        }
+        "air" => {}
+        "water_source" => { w.all_water = true; w.water_source = true; }
+        "water_flowing" => { w.all_water = true; w.water_source = false; }
+        "wall_x" => {
+            w.inner.fill([90, 60, 90], [110, 64, 110], stone.clone());
+            w.inner.fill([104, 65, 98], [104, 70, 103], stone.clone());
+        }
+        "wall_neg_x" => {
+            w.inner.fill([90, 60, 90], [110, 64, 110], stone.clone());
+            w.inner.fill([101, 65, 98], [101, 70, 103], stone.clone());
+        }
+        "slab" => {
+            w.inner.fill([90, 60, 90], [110, 64, 110], stone.clone());
+            w.inner.set([102, 65, 100], boat_slab());
+        }
+        "lily" => {
+            let lily = law::Block { lily_pad: true, ..law::Block::boxes(&[law::Aabb::new(0.0625, 0.0, 0.0625, 0.9375, 0.09375, 0.9375)]) };
+            for x in 99..=101 { for z in 99..=101 { w.inner.set([x, 65, z], lily.clone()); } }
+        }
+        other => panic!("boat world {other}"),
+    }
+    w
+}
+
+fn boat_status_token(status: Option<law::boat::BoatStatus>) -> &'static str {
+    use law::boat::BoatStatus;
+    match status {
+        Some(BoatStatus::InWater) => "IN_WATER",
+        Some(BoatStatus::UnderWater) => "UNDER_WATER",
+        Some(BoatStatus::UnderFlowingWater) => "UNDER_FLOWING",
+        Some(BoatStatus::OnLand) => "ON_LAND",
+        Some(BoatStatus::InAir) => "IN_AIR",
+        None => "NONE",
+    }
+}
+
+#[test]
+fn jar_boat_physics() {
+    use law::boat::{tick_body, Boat, BoatBody, Controls};
+    // name step world px py pz vx vy vz has_passenger repeat | status land_friction vx vy pos_x
+    // on_ground horizontal_collision out_of_control_ticks has_passenger_after. Positions and the
+    // input velocity are the decimals the case wrote (f64 parses them identically); every pinned
+    // output is bits; `-` is a field the case never pinned. A new case name starts from its world
+    // and its initial body; `repeat` runs that many more ticks and requires the ejection on the
+    // last only (the 60-tick under-water case).
+    let d = |s: &str| -> f64 { s.parse().unwrap() };
+    let (mut case, mut world, mut body) = (String::new(), BoatTestWorld::new(), BoatBody::default());
+    for (line, row) in include_str!("data/boat_physics.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 20, "boat physics row {line}");
+        if case != f[0] {
+            world = boat_world(f[2]);
+            body = BoatBody {
+                boat: Boat {
+                    position: Vec3::new(d(f[3]), d(f[4]), d(f[5])),
+                    velocity: Vec3::new(d(f[6]), d(f[7]), d(f[8])),
+                    ..Boat::default()
+                },
+                has_passenger: f[9] == "1",
+                ..BoatBody::default()
+            };
+            case = f[0].to_owned();
+        }
+        let repeat: usize = f[10].parse().unwrap();
+        if repeat == 0 {
+            tick_body(&mut body, &world, Controls::default(), true, false, false);
+        } else {
+            for i in 0..repeat {
+                let ejected = tick_body(&mut body, &world, Controls::default(), true, false, false);
+                assert_eq!(ejected, i + 1 == repeat, "{} ejected on tick {}", f[0], i + 2);
+            }
+        }
+        let at = format!("{} step {} ({line})", f[0], f[1]);
+        if f[11] != "-" {
+            assert_eq!(boat_status_token(body.status), f[11], "{at} status");
+        }
+        if f[12] != "-" {
+            assert_eq!(body.land_friction.to_bits(), u32::from_str_radix(f[12], 16).unwrap(), "{at} land_friction");
+        }
+        if f[13] != "-" {
+            assert_eq!(body.boat.velocity.x.to_bits(), u64::from_str_radix(f[13], 16).unwrap(), "{at} velocity.x");
+        }
+        if f[14] != "-" {
+            assert_eq!(body.boat.velocity.y.to_bits(), u64::from_str_radix(f[14], 16).unwrap(), "{at} velocity.y");
+        }
+        if f[15] != "-" {
+            assert_eq!(body.boat.position.x, d(f[15]), "{at} position.x");
+        }
+        if f[16] != "-" {
+            assert_eq!(body.on_ground, f[16] == "1", "{at} on_ground");
+        }
+        if f[17] != "-" {
+            assert_eq!(body.horizontal_collision, f[17] == "1", "{at} horizontal_collision");
+        }
+        if f[18] != "-" {
+            assert_eq!(body.out_of_control_ticks.to_bits(), u32::from_str_radix(f[18], 16).unwrap(), "{at} out_of_control_ticks");
+        }
+        if f[19] != "-" {
+            assert_eq!(body.has_passenger, f[19] == "1", "{at} has_passenger");
+        }
+    }
+}
+
+#[test]
+fn jar_boat_ground_friction() {
+    use law::boat::get_ground_friction;
+    // name world px py pz expected — `NAN` is the case asserting `is_nan()`, which no bit pattern
+    // can express without pinning a payload the law never promised.
+    let d = |s: &str| -> f64 { s.parse().unwrap() };
+    for (line, row) in include_str!("data/boat_ground_friction.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let friction = get_ground_friction(&boat_world(f[1]), Vec3::new(d(f[2]), d(f[3]), d(f[4])));
+        if f[5] == "NAN" {
+            assert!(friction.is_nan(), "{} ({line})", f[0]);
+        } else {
+            assert_eq!(friction.to_bits(), u32::from_str_radix(f[5], 16).unwrap(), "{} ({line})", f[0]);
+        }
+    }
+}
+
+#[test]
+fn jar_boat_rider_rotation() {
+    use law::boat::{clamp_rotation, position_rider_rotation, RiderRotation};
+    // name fn hull delta y_rot | y_rot y_rot_o y_head_rot y_body_rot — f32 bits, `-` not pinned.
+    // Every case feeds the same value into y_rot/y_rot_o/y_head_rot and 0.0 into y_body_rot.
+    let b = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
+    for (line, row) in include_str!("data/boat_rider.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 9, "boat rider row {line}");
+        let y_rot = b(f[4]);
+        let rot = RiderRotation { y_rot, y_rot_o: y_rot, y_head_rot: y_rot, y_body_rot: 0.0 };
+        let out = match f[1] {
+            "CLAMP" => clamp_rotation(b(f[2]), rot),
+            "APPLY" => position_rider_rotation(b(f[2]), b(f[3]), rot, false),
+            other => panic!("boat rider fn {other}"),
+        };
+        let at = format!("{} ({line})", f[0]);
+        for (got, want, field) in [
+            (out.y_rot, f[5], "y_rot"), (out.y_rot_o, f[6], "y_rot_o"),
+            (out.y_head_rot, f[7], "y_head_rot"), (out.y_body_rot, f[8], "y_body_rot"),
+        ] {
+            if want != "-" {
+                assert_eq!(got.to_bits(), u32::from_str_radix(want, 16).unwrap(), "{at} {field}");
+            }
+        }
+    }
+}
+
+#[test]
+fn jar_boat_mount_and_seats() {
+    use law::boat::{add_passenger_seat, can_mount, start_riding_pose};
+    // name out_of_control_ticks passengers_len eye_in_water sneaking expected
+    let b = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
+    for (line, row) in include_str!("data/boat_mount.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(can_mount(b(f[1]), f[2].parse().unwrap(), f[3] == "1", f[4] == "1"), f[5] == "1",
+            "{} can_mount ({line})", f[0]);
+    }
+    // case step name expected seats_after — one live seat list per case; `seats_after` is checked
+    // only where the case checked it, and the seat-player predicate is always `s == "player"`.
+    let (mut case, mut seats) = (String::new(), Vec::new());
+    for (line, row) in include_str!("data/boat_seats.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        if case != f[0] { seats = Vec::new(); case = f[0].to_owned(); }
+        let added = add_passenger_seat(&mut seats, f[2], f[2] == "player", |s: &str| s == "player");
+        assert_eq!(added, f[3] == "1", "{} step {} return ({line})", f[0], f[1]);
+        if f[4] != "-" {
+            let want: Vec<&str> = f[4].split(',').collect();
+            assert_eq!(seats, want, "{} step {} seats ({line})", f[0], f[1]);
+        }
+    }
+    // A constant, not a case: `Entity.startRiding` forces one pose and reads nothing.
+    assert_eq!(start_riding_pose(), law::Pose::Standing);
+}
+
+#[test]
+fn jar_boat_dismount_candidates() {
+    use law::boat::dismount_location;
+    // name world px py pz yaw ride_height | exit x y z eps pose — `eps` is the tolerance the case
+    // itself used (`-` = exact bits), serialised as f64 bits; `pose` NONE is `(pos, None)`.
+    let d = |s: &str| -> f64 { s.parse().unwrap() };
+    for (line, row) in include_str!("data/boat_dismount.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 12, "boat dismount row {line}");
+        let world = boat_dismount_world(f[1]);
+        let (exit, pose) = dismount_location(&world, Vec3::new(d(f[2]), d(f[3]), d(f[4])), d(f[5]) as f32, d(f[6]) as f32);
+        let at = format!("{} ({line})", f[0]);
+        let eps = if f[10] == "-" { None } else { Some(d(f[10])) };
+        for (got, index, axis) in [(exit.x, 7, "x"), (exit.y, 8, "y"), (exit.z, 9, "z")] {
+            if f[index] == "-" { continue; }
+            let want = d(f[index]);
+            match eps {
+                Some(eps) => assert!((got - want).abs() < eps, "{at} exit.{axis} {got} vs {want}"),
+                None => assert_eq!(got.to_bits(), want.to_bits(), "{at} exit.{axis} {got} vs {want}"),
+            }
+        }
+        let want_pose = match f[11] {
+            "NONE" => None,
+            "STANDING" => Some(law::Pose::Standing),
+            "SWIMMING" => Some(law::Pose::Swimming),
+            "CROUCHING" => Some(law::Pose::Crouching),
+            other => panic!("boat dismount pose {other}"),
+        };
+        assert_eq!(pose, want_pose, "{at} pose");
+    }
+}
+
+/// `AbstractBoat.getDismountLocationForPassenger`'s candidate worlds: `open` is the 9x9 floor at
+/// y=63 every case starts from, and each name adds or replaces exactly one feature.
+fn boat_dismount_world(spec: &str) -> law::BoxWorld {
+    use law::{Block, BoxWorld};
+    let mut open = BoxWorld::default();
+    open.fill([-4, 63, -4], [4, 63, 4], Block::full());
+    match spec {
+        "open" => open,
+        "walled" => { open.set([0, 64, 1], Block::full()); open }
+        "ceil" => { open.fill([-1, 65, 0], [1, 65, 2], Block::full()); open }
+        "water_below" => {
+            let mut w = BoxWorld::default();
+            w.fill([-4, 61, -4], [4, 63, 4], boat_water(Some(8)));
+            w
+        }
+        "slab_at" => { open.set([0, 64, 1], boat_slab()); open }
+        "overhang" => {
+            let mut w = BoxWorld::default();
+            w.fill([-4, 61, -4], [4, 61, 4], Block::full());
+            w.set([0, 63, 1], Block::full());
+            w
+        }
+        "slab_below" => {
+            for c in [[-1, 0], [-1, 1], [0, 0], [0, 1]] { open.set([c[0], 63, c[1]], boat_slab()); }
+            open
+        }
+        other => panic!("boat dismount world {other}"),
+    }
+}
+
+#[test]
+fn jar_boat_trig_seat_and_tick() {
+    use law::boat::{seat, tick, Boat, Controls};
+    // k | sin_neg cos_neg sin_pos cos_pos | seat x y z | after one forward tick: vx vy vz px py pz
+    // | yaw. The yaw is `k / 32`; the body is the case's fixed start, held here because all three
+    // rows share it.
+    for (line, row) in include_str!("data/boat_trig.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 15, "boat trig row {line}");
+        let k: i32 = f[0].parse().unwrap();
+        let u64at = |i: usize| -> u64 { f[i].parse().unwrap() };
+        let yaw = k as f32 / 32.0f32;
+        let rad_neg = (-yaw * 0.017453292f32) as f64;
+        let rad_pos = (yaw * 0.017453292f32) as f64;
+        let trig = [
+            law::math::sin(rad_neg).to_bits(), law::math::cos(rad_neg).to_bits(),
+            law::math::sin(rad_pos).to_bits(), law::math::cos(rad_pos).to_bits(),
+        ];
+        assert_eq!(trig, [u64at(1) as u32, u64at(2) as u32, u64at(3) as u32, u64at(4) as u32], "trig k={k}");
+        let s = seat(Vec3::new(100.5, 64.0, -200.25), yaw, 0.5625, 0.2f32);
+        assert_eq!([s.x.to_bits(), s.y.to_bits(), s.z.to_bits()], [u64at(5), u64at(6), u64at(7)], "seat k={k}");
+        let mut b = Boat {
+            position: Vec3::new(100.5, 64.0, -200.25),
+            velocity: Vec3::new(-0.123456789012345, -0.04, 0.987654321098765),
+            yaw,
+            delta_rotation: 0.9f32,
+        };
+        tick(&mut b, 64.75, Controls { forward: true, ..Default::default() });
+        assert_eq!([
+            b.velocity.x.to_bits(), b.velocity.y.to_bits(), b.velocity.z.to_bits(),
+            b.position.x.to_bits(), b.position.y.to_bits(), b.position.z.to_bits(),
+        ], [u64at(8), u64at(9), u64at(10), u64at(11), u64at(12), u64at(13)], "tick1 k={k}");
+        assert_eq!(b.yaw.to_bits(), u64at(14) as u32, "yaw k={k}");
+    }
+    // name ticks left forward water_level | vx vy vz px pz yaw horizontal_speed — the 800-tick
+    // W+A turn, whose whole point is that the drift does not walk.
+    for (line, row) in include_str!("data/boat_trace.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 12, "boat trace row {line}");
+        let mut b = Boat { position: Vec3::new(0.0, 64.0, 0.0), ..Default::default() };
+        let water_level: f64 = f[4].parse().unwrap();
+        let controls = Controls { left: f[2] == "1", forward: f[3] == "1", ..Default::default() };
+        for _ in 0..f[1].parse::<u32>().unwrap() {
+            tick(&mut b, water_level, controls);
+        }
+        let hs = (b.velocity.x * b.velocity.x + b.velocity.z * b.velocity.z).sqrt();
+        let u = |i: usize| -> u64 { f[i].parse().unwrap() };
+        assert_eq!(
+            [b.velocity.x.to_bits(), b.velocity.y.to_bits(), b.velocity.z.to_bits(), b.position.x.to_bits(),
+             b.position.z.to_bits(), b.yaw.to_bits() as u64, hs.to_bits()],
+            [u(5), u(6), u(7), u(8), u(9), u(10), u(11)],
+            "{} ({line})", f[0]
+        );
+    }
+}
