@@ -1,0 +1,41 @@
+# items_law: an item is a row, and the tool rule scan is one first-match table
+#
+# Section `item`: one line per item row.
+#   item  name  max_stack  max_damage  consumable  consume_ticks  nutrition  saturation_bits  use_on_cell
+# `consumable` is `-` for none. `saturation_bits` is the f32 as hex so the row is exact.
+# `use_on_cell` is the cell-use answer the row carries: place, fluid, nothing.
+#
+# Section `rule`: one line per Tool.Rule row of one case, all rows of a case sharing the case's
+# default and its expected result.
+#   rule  case  row  matches  speed_bits|-  correct|-  default_bits  expect_speed_bits  expect_correct
+# A row's `matches` is block-tag membership. The two columns are scanned independently: a case
+# where `expect_speed_bits` comes from one row and `expect_correct` from another is the proof.
+item	minecraft:stone	64	0	-	-	-	-	place
+item	minecraft:ender_pearl	16	0	-	-	-	-	nothing
+item	minecraft:elytra	1	432	-	-	-	-	nothing
+item	minecraft:water_bucket	1	0	-	-	-	-	fluid
+item	minecraft:potion	1	0	potion	32	0	00000000	nothing
+item	minecraft:golden_carrot	64	0	golden_carrot	32	6	41666667	nothing
+item	minecraft:cooked_beef	64	0	cooked_beef	32	8	414ccccd	nothing
+item	minecraft:golden_apple	64	0	golden_apple	32	4	4119999a	nothing
+item	minecraft:dried_kelp	64	0	dried_kelp	16	1	3f19999a	nothing
+# case 1: the two columns take different rows. Row 0 answers `correct` only, row 1 `speed` only.
+# This is the iron pickaxe on obsidian (incorrect_for_iron_tool, then mineable/pickaxe).
+rule	decoy_before_correct	0	true	-	false	3f800000	40c00000	false
+rule	decoy_before_correct	1	true	40c00000	true	3f800000	40c00000	false
+# case 2: both columns from row 0 — the first match wins, not the larger speed.
+rule	both_from_first	0	true	40000000	false	3f800000	40000000	false
+rule	both_from_first	1	true	40c00000	true	3f800000	40000000	false
+# case 3: a non-matching row is skipped even though it would have said `correct = true`.
+rule	unmatched_row_skipped	0	false	42c60000	true	3f800000	3fc00000	false
+rule	unmatched_row_skipped	1	true	3fc00000	-	3f800000	3fc00000	false
+# case 4: nothing matches — both columns fall to their own default.
+rule	no_match	0	false	40000000	true	3f800000	3f800000	false
+rule	no_match	1	false	40400000	false	3f800000	3f800000	false
+# case 5: a matching row that sets neither column contributes to neither.
+rule	silent_row	0	true	-	-	3f800000	40800000	true
+rule	silent_row	1	true	40800000	true	3f800000	40800000	true
+# case 6: the speed column stops at row 0, the correct column runs on to row 1.
+rule	speed_stops_early	0	true	41100000	-	3f800000	41100000	true
+rule	speed_stops_early	1	true	40c00000	true	3f800000	41100000	true
+rule	speed_stops_early	2	true	3f800000	false	3f800000	41100000	true
