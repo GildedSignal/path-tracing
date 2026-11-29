@@ -601,20 +601,15 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.world.set(pos, cell);
     }
 
+    /// The two classes the entity phase polls are indexed by position: a cell claims its index
+    /// when written and gives up every index when another class overwrites it.
     fn update_hook_tracking(&mut self, pos: BlockPos, cell: &StateId) {
+        self.pressure_plate_positions.remove(&pos);
+        self.tripwire_positions.remove(&pos);
         match cell.kind() {
-            CellState::PressurePlate(_) => {
-                self.pressure_plate_positions.insert(pos);
-                self.tripwire_positions.remove(&pos);
-            }
-            CellState::TripwireWire(_) => {
-                self.tripwire_positions.insert(pos);
-                self.pressure_plate_positions.remove(&pos);
-            }
-            _ => {
-                self.pressure_plate_positions.remove(&pos);
-                self.tripwire_positions.remove(&pos);
-            }
+            CellState::PressurePlate(_) => { self.pressure_plate_positions.insert(pos); }
+            CellState::TripwireWire(_) => { self.tripwire_positions.insert(pos); }
+            _ => {}
         }
     }
 
@@ -844,12 +839,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
                 self.update_wire_neighbors(queue, pos, new_cell.block());
             }
-            CellState::Piston {
-                sticky,
-                facing,
-                extended,
-            } if old_cell.block() != new_cell.block() => {
-                self.piston_check_if_extend(pos, new_cell.block(), sticky, facing, extended);
+            CellState::Piston { .. } if old_cell.block() != new_cell.block() => {
+                self.piston_check_if_extend(pos, *new_cell);
             }
             _ => {}
         }
@@ -922,20 +913,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.apply_redstone_event(queue, event);
                         }
                     }
-                    CellState::Piston {
-                        sticky,
-                        facing,
-                        extended,
-                    } => {
-                        self.piston_check_if_extend(pos, cell.block(), sticky, facing, extended);
+                    CellState::Piston { .. } => {
+                        self.piston_check_if_extend(pos, cell);
                     }
                     CellState::Fluid { kind, cell: fcell } => {
-                        self.handle_liquid_block_place_or_neighbor(
-                            Some(queue),
-                            pos,
-                            kind,
-                            fcell,
-                        );
+                        self.handle_liquid_block_place_or_neighbor(Some(queue), pos, kind, fcell);
                     }
                     _ => {}
                 }
@@ -1297,41 +1279,27 @@ impl<'a, W: World> SimWorld<'a, W> {
             soul_soil_below,
             blue_ice_above_or_beside,
         );
-        match contact {
-            LavaContact::Obsidian => {
-                let obs = BlockId::of("obsidian").default_state();
-                self.apply_set_cell(
-                    queue,
-                    pos,
-                    obs,
-                    update_flags::ALL,
-                    update_flags::DEFAULT_LIMIT,
-                );
-            }
-            LavaContact::Cobblestone => {
-                let cobble = BlockId::of("cobblestone").default_state();
-                self.apply_set_cell(
-                    queue,
-                    pos,
-                    cobble,
-                    update_flags::ALL,
-                    update_flags::DEFAULT_LIMIT,
-                );
-            }
-            LavaContact::Basalt => {
-                let basalt = BlockId::of("basalt").default_state();
-                self.apply_set_cell(
-                    queue,
-                    pos,
-                    basalt,
-                    update_flags::ALL,
-                    update_flags::DEFAULT_LIMIT,
-                );
-            }
-            LavaContact::None => {}
+        // `LiquidBlock.shouldSpreadLiquid`: a contact is one row — the block the lava becomes.
+        if let Some(block) = Self::lava_contact_block(contact) {
+            self.apply_set_cell(
+                queue,
+                pos,
+                block.default_state(),
+                update_flags::ALL,
+                update_flags::DEFAULT_LIMIT,
+            );
         }
         if should_sched {
             self.schedule_fluid_tick(pos, FluidTickKind::from(kind), kind.tick_delay() as u32);
+        }
+    }
+
+    fn lava_contact_block(contact: LavaContact) -> Option<BlockId> {
+        match contact {
+            LavaContact::Obsidian => Some(BlockId::of("obsidian")),
+            LavaContact::Cobblestone => Some(BlockId::of("cobblestone")),
+            LavaContact::Basalt => Some(BlockId::of("basalt")),
+            LavaContact::None => None,
         }
     }
 
@@ -1620,14 +1588,13 @@ impl<'a, W: World> SimWorld<'a, W> {
     // Pistons & MovingPistonBlockEntity (reusing piston.rs)
     // ------------------------------------------------------------------------
 
-    fn piston_check_if_extend(
-        &mut self,
-        pos: BlockPos,
-        block_id: BlockId,
-        sticky: bool,
-        facing: Direction,
-        extended: bool,
-    ) {
+    /// `PistonBaseBlock`: the piston class's row on a change — extend on a signal, retract
+    /// without one. `sticky` is not a parameter: the head and the pull are the event's.
+    fn piston_check_if_extend(&mut self, pos: BlockPos, cell: StateId) {
+        let CellState::Piston { facing, extended, .. } = cell.kind() else {
+            return;
+        };
+        let block_id = cell.block();
         let has_signal = self.piston_has_neighbor_signal(pos, facing);
         if has_signal && !extended {
             let mut resolver = Resolver::new(pos, facing, true);
@@ -1647,7 +1614,6 @@ impl<'a, W: World> SimWorld<'a, W> {
                     event = piston_trigger::DROP;
                 }
             }
-            let _ = sticky;
             self.queue_block_event(pos, block_id, event, facing as i32);
         }
     }
