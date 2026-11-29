@@ -371,8 +371,6 @@ pub enum NonPlayerHookBlock {
 }
 
 
-/// `DetectorRailBlock.PRESSED_CHECK_PERIOD` (`20` ticks).
-pub const DETECTOR_RAIL_CHECK_PERIOD: u32 = 20;
 /// `SculkShriekerBlockEntity.shriek` tick delay (`90` ticks).
 pub const SCULK_SHRIEKER_DELAY: u32 = 90;
 
@@ -408,10 +406,41 @@ pub struct DetectorRailResult {
     pub update_comparator_output: bool,
 }
 
+/// The certificate a rail's crossing starts, and what ends it.
+///
+/// `POWERED` is not a stored sense; it is the field the row already holds (`was`). A cart entering
+/// `getSearchBB` is the cause, and the cause does not stand forever: it owes one re-derivation
+/// `sensors::DETECTOR_RAIL.press` ticks on, and that deadline is the whole of the certificate —
+/// [`sensors::Until::Deadline`]. `HOOK_DETECTOR_STEP` row `1 0 1 0 0 0` is what proves the leave is
+/// not the cancelling event: a powered rail whose cart has gone answers `NoOp`, so only an edit of
+/// the cell ends the certificate early.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RailCertificate {
+    /// The field the cell holds after the cause.
+    pub field: bool,
+    /// Whether it moved — the only thing that makes a write.
+    pub moved: bool,
+    /// The deadline the crossing owes, in ticks. `None` when nothing is owed beyond an edit.
+    pub owed: Option<u32>,
+}
+
+/// The rail's certificate, read off the row rather than a flag.
+pub fn detector_rail_certificate(powered: bool, has_minecart: bool) -> RailCertificate {
+    let row = crate::sensors::DETECTOR_RAIL;
+    RailCertificate {
+        field: has_minecart,
+        moved: has_minecart != powered,
+        owed: if has_minecart { row.press } else { None },
+    }
+}
+
 /// `DetectorRailBlock.checkPressed(Level, BlockPos, BlockState)` (`@116-231`):
 /// ignores passing entity, checks `canSurvive`, polls `AbstractMinecart` in `getSearchBB`,
 /// updates `POWERED` (`flags = 3`), neighbors (`pos` and `pos.below()`), schedules tick `20`,
 /// and always calls `updateNeighbourForOutputSignal`.
+///
+/// Every number here is the row's: the field, the move, the deadline and the flags come from
+/// `sensors::DETECTOR_RAIL`, so the rail states nothing twice.
 pub fn detector_rail_check_pressed(
     powered: bool,
     can_survive: bool,
@@ -427,19 +456,24 @@ pub fn detector_rail_check_pressed(
             update_comparator_output: false,
         };
     }
-    let changed = has_minecart != powered;
+    let certificate = detector_rail_certificate(powered, has_minecart);
+    let flags = crate::sensors::DETECTOR_RAIL.flags.unwrap_or(0);
     DetectorRailResult {
-        new_powered: has_minecart,
-        set_block_flags: changed.then_some(update_flags::ALL),
-        update_power_to_connected: changed,
-        update_neighbors_here_and_below: changed,
-        schedule_tick_delay: has_minecart.then_some(DETECTOR_RAIL_CHECK_PERIOD),
+        new_powered: certificate.field,
+        set_block_flags: certificate.moved.then_some(flags),
+        update_power_to_connected: certificate.moved,
+        update_neighbors_here_and_below: certificate.moved,
+        schedule_tick_delay: certificate.owed,
         update_comparator_output: true,
     }
 }
 
 /// `DetectorRailBlock.entityInside` (`@0-29`): returns `None` immediately when already `powered`;
 /// otherwise delegates to `checkPressed` (never inspects the passing entity).
+///
+/// The `powered` guard is the certificate: a field that is already up has a deadline outstanding, so
+/// a second crossing recomputes nothing and the emptiness is the proof. The jar agrees — row
+/// `1 0 1 0 0 0` is `NoOp`.
 #[inline]
 pub fn detector_rail_entity_inside(
     powered: bool,
@@ -450,6 +484,25 @@ pub fn detector_rail_entity_inside(
         None
     } else {
         Some(detector_rail_check_pressed(false, can_survive, has_minecart))
+    }
+}
+
+/// The sculk sensor's phase as a certificate rather than a stored flag.
+///
+/// `phase_inactive` is a sense with no expiry: it says the last step was handled and nothing says
+/// when that stops being true. The certificate form is `active_until` — a step in the inactive phase
+/// **enqueues** the phase's end, and a later step that re-arms the phase **cancels** the pending end
+/// (the one event a bare flag cannot express). `sensors::SCULK_SENSOR.until` is
+/// [`crate::sensors::Until::Timer`] for exactly that reason.
+///
+/// The port does not carry `SculkSensorBlock.getActiveTime()`, so `sensors::SCULK_SENSOR.press` is
+/// `None` and this answers `None`: the timestamp now has a home, and the number is the table's
+/// declared hole — `daylight_detector`'s `flags` is the first one, and no column here is a guess.
+pub const fn sculk_phase_until(step_starts_phase: bool) -> Option<u32> {
+    if step_starts_phase {
+        crate::sensors::SCULK_SENSOR.press
+    } else {
+        None
     }
 }
 

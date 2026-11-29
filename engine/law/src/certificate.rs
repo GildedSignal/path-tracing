@@ -161,6 +161,10 @@ pub enum Generator {
     Daylight,
     RedstoneClock,
     Gait,
+    /// A row of the sensor table (`crate::sensors::SENSORS`): the press's own deadline, re-derived
+    /// by `crate::sensors::deadline::derive`. The daylight detector has its own row above because
+    /// it was the wheel's first user, before the table existed.
+    Sensor,
 }
 
 /// A local clock, **carried** and never folded into the key: root = `origin + local`. ES's handoff
