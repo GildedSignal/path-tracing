@@ -77,8 +77,13 @@ fn regen_changes(difficulty: u8, natural: bool, health: f32, food: i32, saturati
     let mut changes = Vec::new();
     let mut was = resources(&s);
     for t in 1..=ticks {
+        // The schedule, read from the state as it stands before the tick: when it names this tick,
+        // this tick must change the triple. A certificate may under-promise no event; it may never
+        // invent one.
+        let predicted = law::core::next_regeneration(&s, &world, t - 1) == Some(t);
         law::tick_server_resources(&mut s, &world, t);
         let now = resources(&s);
+        if predicted { assert_ne!(now, was, "the schedule named tick {t} and nothing changed"); }
         if now != was { changes.push(t); was = now; }
     }
     (changes, was)
