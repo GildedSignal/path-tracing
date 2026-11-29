@@ -1,14 +1,15 @@
 # Sensor rows. Columns: name sense(box|run|neighbour|sky) map(binary|weighted:<max>|level) face(up|state|every)
-# support(below|attached|none) press release flags(ticks or -) feedback(none|level|two_bit) provenance
+# support(below|attached|none) press release flags(ticks or -) feedback(none|level|two_bit) until(edit|deadline|timer) provenance
 # provenance: jar:<table>:<row>… for every column a jar table pins, +derived:<column>:<file>:<line> for a column only the port states. No column is a guess.
-plate_standard box binary up below 20 - 2 level jar:world_hooks.tsv:PLATE_TRACE/wood_press,wood_held_tick,wood_release_tick,PLATE_SIGNALS +derived:none
-plate_weighted_15 box weighted:15 up below 10 - 2 level jar:world_hooks.tsv:PLATE_WEIGHTED(15),PLATE_TRACE/gold_3 +derived:none
-plate_weighted_150 box weighted:150 up below 10 - 2 level jar:world_hooks.tsv:PLATE_WEIGHTED(150),PLATE_TRACE/iron_11 +derived:none
-button_stone box binary state attached 20 - 3 level jar:world_hooks.tsv:BUTTON_TRACE/stone_use_unpowered,stone_tick_release,BUTTON_META +derived:none
-button_wood box binary state attached 30 - 3 level jar:world_hooks.tsv:BUTTON_META,BUTTON_TRACE/oak_arrow_press,oak_arrow_hold +derived:none
-tripwire_wire box binary every none 10 0 3 none jar:world_hooks.tsv:TRIPWIRE_TRACE/ew_enter,ew_leave_release +derived:none
-tripwire_hook run binary state attached 10 - 3 two_bit jar:world_hooks.tsv:TRIPWIRE_TRACE/ew_enter,TRIPWIRE_HOOK_SIGNAL +derived:none
-observer neighbour binary every none 2 - 2 none jar:cauldron_redstone.tsv:OBSERVER_ARMS,OBSERVER_TICK +derived:flags,announce:engine/law/src/redstone.rs:142
-daylight_detector sky level every none - - - none jar:projectiles_redstone.tsv:DAYLIGHT +derived:flags:engine/law/src/redstone.rs:455
-target box level every none 20 - 3 none jar:projectiles_redstone.tsv:TARGET_STR,TARGET_CONST +derived:flags:engine/law/src/redstone.rs:423
-detector_rail box binary every below 20 - 3 none jar:world_items_vehicles.tsv:HOOK_DETECTOR_STEP,HOOK_DETECTOR_BB +derived:release:engine/law/src/block_hooks.rs:431
+plate_standard box binary up below 20 - 2 level edit jar:world_hooks.tsv:PLATE_TRACE/wood_press,wood_held_tick,wood_release_tick,PLATE_SIGNALS +derived:none
+plate_weighted_15 box weighted:15 up below 10 - 2 level edit jar:world_hooks.tsv:PLATE_WEIGHTED(15),PLATE_TRACE/gold_3 +derived:none
+plate_weighted_150 box weighted:150 up below 10 - 2 level edit jar:world_hooks.tsv:PLATE_WEIGHTED(150),PLATE_TRACE/iron_11 +derived:none
+button_stone box binary state attached 20 - 3 level edit jar:world_hooks.tsv:BUTTON_TRACE/stone_use_unpowered,stone_tick_release,BUTTON_META +derived:none
+button_wood box binary state attached 30 - 3 level edit jar:world_hooks.tsv:BUTTON_META,BUTTON_TRACE/oak_arrow_press,oak_arrow_hold +derived:none
+tripwire_wire box binary every none 10 0 3 none edit jar:world_hooks.tsv:TRIPWIRE_TRACE/ew_enter,ew_leave_release +derived:none
+tripwire_hook run binary state attached 10 - 3 two_bit edit jar:world_hooks.tsv:TRIPWIRE_TRACE/ew_enter,TRIPWIRE_HOOK_SIGNAL +derived:none
+observer neighbour binary every none 2 - 2 none edit jar:cauldron_redstone.tsv:OBSERVER_ARMS,OBSERVER_TICK +derived:flags,announce:engine/law/src/redstone.rs:142
+daylight_detector sky level every none - - - none edit jar:projectiles_redstone.tsv:DAYLIGHT +derived:flags:engine/law/src/redstone.rs:455
+target box level every none 20 - 3 none edit jar:projectiles_redstone.tsv:TARGET_STR,TARGET_CONST +derived:flags:engine/law/src/redstone.rs:423
+detector_rail box binary every below 20 - 3 none deadline jar:world_items_vehicles.tsv:HOOK_DETECTOR_STEP,HOOK_DETECTOR_BB +derived:release:engine/law/src/block_hooks.rs:431
+sculk_sensor box binary every none - - 3 none timer jar:world_items_vehicles.tsv:HOOK_SCULK_SENSOR +derived:press:engine/law/src/block_hooks.rs:362,until
