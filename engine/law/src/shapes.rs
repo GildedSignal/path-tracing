@@ -241,6 +241,15 @@ impl Aabb {
         false
     }
 
+    /// A box a broad phase can bin and test: ordered on every axis, and finite. A degenerate or
+    /// non-finite box is in no cell, so no bucket holds it and no query can reach it.
+    #[inline]
+    pub(crate) fn is_nonempty_finite(self) -> bool {
+        let (a, b) = (self.min, self.max);
+        a.x < b.x && a.y < b.y && a.z < b.z
+            && [a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite)
+    }
+
     // AABB.intersects
     #[inline(always)]
     pub fn intersects(self, b: Self) -> bool {
@@ -271,6 +280,20 @@ impl Default for VoxelShape {
         EMPTY.get_or_init(|| VoxelShape(std::sync::Arc::new(ShapeData { empty:true,within_cell:true,..ShapeData::default() }))).clone()
     }
 }
+impl ShapeData {
+    /// The four flags both constructors recompute from the planes and the cells: `empty`,
+    /// `Shapes.block`, `collisionWithinCell`, and the single-cell fast path. `Shapes.create` and
+    /// `VoxelShape.move` asked the same four questions of the same data.
+    fn of(coords: [Vec<f64>; 3], full: Vec<bool>) -> Self {
+        let empty = !full.iter().any(|v| *v);
+        let block = coords.iter().all(|c| c.as_slice() == [0.0, 1.0]) && full.as_slice() == [true];
+        let within_cell = empty
+            || coords.iter().all(|c| c.first().is_some_and(|v| *v >= 0.0) && c.last().is_some_and(|v| *v <= 1.0));
+        let single = coords.iter().all(|c| c.len() == 2) && full.as_slice() == [true];
+        Self { coords, full, empty, block, within_cell, single }
+    }
+}
+
 impl VoxelShape {
     // Shapes.create; Shapes.or; BitSetDiscreteVoxelShape
     pub fn boxes(boxes: &[Aabb]) -> Self {
@@ -284,30 +307,19 @@ impl VoxelShape {
             c.sort_by(f64::total_cmp);
             c.dedup();
         }
-        let mut shape = ShapeData {
-            coords,
-            full: Vec::new(),
-            empty: true,
-            block: false,
-            within_cell: false,
-            single: false,
-        };
-        let [nx, ny, nz] = std::array::from_fn(|a| shape.coords[a].len().saturating_sub(1));
+        let [nx, ny, nz] = std::array::from_fn(|a| coords[a].len().saturating_sub(1));
+        let mut full = Vec::with_capacity(nx * ny * nz);
         for x in 0..nx {
             for y in 0..ny {
                 for z in 0..nz {
-                    shape.full.push(boxes.iter().any(|b|
-                    shape.coords[0][x] >= b.min.x && shape.coords[0][x+1] <= b.max.x &&
-                    shape.coords[1][y] >= b.min.y && shape.coords[1][y+1] <= b.max.y &&
-                    shape.coords[2][z] >= b.min.z && shape.coords[2][z+1] <= b.max.z));
+                    full.push(boxes.iter().any(|b|
+                    coords[0][x] >= b.min.x && coords[0][x+1] <= b.max.x &&
+                    coords[1][y] >= b.min.y && coords[1][y+1] <= b.max.y &&
+                    coords[2][z] >= b.min.z && coords[2][z+1] <= b.max.z));
                 }
             }
         }
-        shape.empty=!shape.full.iter().any(|v|*v);
-        shape.block=shape.coords.iter().all(|c|c.as_slice()==[0.0,1.0]) && shape.full.as_slice()==[true];
-        shape.within_cell=shape.empty || shape.coords.iter().all(|c|c.first().is_some_and(|v|*v>=0.0) && c.last().is_some_and(|v|*v<=1.0));
-        shape.single=shape.coords.iter().all(|c|c.len()==2) && shape.full.as_slice()==[true];
-        Self(std::sync::Arc::new(shape))
+        Self(std::sync::Arc::new(ShapeData::of(coords, full)))
     }
 
     // DiscreteVoxelShape.getSize
@@ -323,16 +335,7 @@ impl VoxelShape {
     // VoxelShape.move
     pub fn moved(&self, v: Vec3) -> Self {
         let coords: [Vec<f64>;3] = std::array::from_fn(|a| self.coords[a].iter().map(|c| c + [v.x,v.y,v.z][a]).collect());
-        let block=coords.iter().all(|c|c.as_slice()==[0.0,1.0]) && self.full.as_slice()==[true];
-        let within_cell=self.empty || coords.iter().all(|c|c.first().is_some_and(|v|*v>=0.0) && c.last().is_some_and(|v|*v<=1.0));
-        Self(std::sync::Arc::new(ShapeData {
-            coords,
-            full: self.full.clone(),
-            empty: self.empty,
-            block,
-            within_cell,
-            single: self.single,
-        }))
+        Self(std::sync::Arc::new(ShapeData::of(coords, self.full.clone())))
     }
 
     pub fn view(&self) -> ShapeView<'_> {
@@ -369,10 +372,17 @@ impl VoxelShape {
 
 /// A borrowed shape with lazy world coordinates. Add the offset to each plane,
 /// just as VoxelShape.move does; subtracting it from the body changes rounding.
+///
+/// A view *is* the shape plus an offset, so everything the offset cannot touch — the cell grid,
+/// the emptiness, the flags — is reached through `Deref`; only `coord` is its own.
 #[derive(Clone, Copy, Debug)]
 pub struct ShapeView<'a> {
     pub shape: &'a VoxelShape,
     offset: Option<Vec3>,
+}
+impl std::ops::Deref for ShapeView<'_> {
+    type Target = VoxelShape;
+    fn deref(&self) -> &VoxelShape { self.shape }
 }
 
 pub(crate) struct SharedCollider {
@@ -416,10 +426,6 @@ impl<'a> ShapeView<'a> {
         let c = self.shape.coords[axis][index];
         match self.offset { Some(v) => c + [v.x,v.y,v.z][axis], None => c }
     }
-
-    fn sizes(self) -> [usize;3] { self.shape.sizes() }
-    fn is_empty(self) -> bool { self.shape.is_empty() }
-    fn is_full(self, p: [usize;3]) -> bool { self.shape.is_full(p) }
 
     pub(crate) fn find_index(self, axis: usize, value: f64) -> i32 {
         // Same binary partition and comparisons as the materialized planes.
