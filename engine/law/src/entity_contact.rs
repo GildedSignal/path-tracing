@@ -60,6 +60,49 @@ pub enum TeamCollisionRule {
     PushOtherTeams,
 }
 
+/// `Entity.canBeCollidedWith`: what the kind answers when asked whether it stops a body.
+/// Only a boat is unconditionally solid; a shulker and a grown happy ghast are solid while alive.
+#[derive(Clone, Copy)]
+enum Solid { Never, Alive, Grown, Always }
+
+/// `push(Entity)`'s gate, before the pair law runs: a shulker never moves, a boat is Y-gated,
+/// a living body absorbs nothing while sleeping, everything else pushes.
+#[derive(Clone, Copy)]
+enum Push { Always, Boat, Sleeping, Never }
+
+/// One row per contact kind — the facts the override classes decided, as data: `live` (a
+/// `LivingEntity` or subclass: the only kinds that run `pushEntities` as a mover, and the only
+/// ones whose `isPushable` reads the life flags), `solid`, and `push`.
+///
+/// The class tree is this table. The three `match`es it replaced were the same six-way
+/// partition written three more times, and each one had to be kept in step with the others.
+#[derive(Clone, Copy)]
+struct ContactRow { live: bool, solid: Solid, push: Push }
+
+impl ContactKind {
+    const fn index(self) -> usize {
+        match self {
+            Self::Living => 0, Self::Boat => 1, Self::Shulker => 2,
+            Self::HappyGhast { .. } => 3, Self::Minecart => 4, Self::Other => 5,
+        }
+    }
+    const fn row(self) -> ContactRow { CONTACT_ROWS[self.index()] }
+    /// `HappyGhast`: a baby is not a solid collider. The one datum a kind carries.
+    const fn is_baby(self) -> bool { matches!(self, Self::HappyGhast { baby: true }) }
+}
+
+/// Indexed by `ContactKind::index`. `Minecart` and `Other` are the same row today: no override
+/// separates them, so one of the two kinds is deleteable if that holds. Kept apart because the
+/// jar declares them apart.
+const CONTACT_ROWS: [ContactRow; 6] = [
+    ContactRow { live: true,  solid: Solid::Never,  push: Push::Sleeping },
+    ContactRow { live: false, solid: Solid::Always, push: Push::Boat },
+    ContactRow { live: true,  solid: Solid::Alive,  push: Push::Never },
+    ContactRow { live: true,  solid: Solid::Grown,  push: Push::Sleeping },
+    ContactRow { live: false, solid: Solid::Never,  push: Push::Always },
+    ContactRow { live: false, solid: Solid::Never,  push: Push::Always },
+];
+
 /// Inputs for entity pushing, solid collision selection, and `LivingEntity.pushEntities`.
 #[derive(Clone, Copy, Debug)]
 pub struct ContactEntity {
@@ -177,12 +220,9 @@ pub fn push_pair(this: &mut ContactEntity, other: &mut ContactEntity, same_vehic
 /// `LivingEntity.isPushable @0-26`, `AbstractBoat.isPushable`, `Entity.isPushable`.
 #[inline]
 pub fn is_pushable(entity: &ContactEntity) -> bool {
-    match entity.kind {
-        ContactKind::Living | ContactKind::Shulker | ContactKind::HappyGhast { .. } => {
-            entity.pushable && entity.alive && !entity.spectator && !entity.on_climbable
-        }
-        ContactKind::Boat | ContactKind::Minecart | ContactKind::Other => entity.pushable,
-    }
+    entity.pushable
+        && (!entity.kind.row().live
+            || (entity.alive && !entity.spectator && !entity.on_climbable))
 }
 
 /// `EntitySelector.pushableBy(source)` (@0-47) + `lambda$pushableBy$0` (@0-141).
@@ -229,23 +269,21 @@ pub fn boat_push_gate(boat: &ContactEntity, other: &ContactEntity) -> bool {
 /// is the neighbor and `pusher` (`this`) is the entity running `pushEntities`.
 #[inline]
 pub fn do_push(receiver: &mut ContactEntity, pusher: &mut ContactEntity, same_vehicle: bool) {
-    match receiver.kind {
+    match receiver.kind.row().push {
         // Shulker.push @0: bare return.
-        ContactKind::Shulker => {}
-        ContactKind::Boat => {
+        Push::Never => {}
+        Push::Boat => {
             if boat_push_gate(receiver, pusher) {
                 push_pair(receiver, pusher, same_vehicle);
             }
         }
         // LivingEntity.push @0-12: sleeping bodies absorb no push.
-        ContactKind::Living | ContactKind::HappyGhast { .. } => {
+        Push::Sleeping => {
             if !receiver.sleeping {
                 push_pair(receiver, pusher, same_vehicle);
             }
         }
-        ContactKind::Minecart | ContactKind::Other => {
-            push_pair(receiver, pusher, same_vehicle);
-        }
+        Push::Always => push_pair(receiver, pusher, same_vehicle),
     }
 }
 
@@ -254,11 +292,11 @@ pub fn do_push(receiver: &mut ContactEntity, pusher: &mut ContactEntity, same_ve
 /// Minecarts are NOT solid.
 #[inline]
 pub const fn can_be_collided_with(entity: &ContactEntity) -> bool {
-    match entity.kind {
-        ContactKind::Boat => true,
-        ContactKind::Shulker => entity.alive,
-        ContactKind::HappyGhast { baby } => entity.alive && !baby,
-        ContactKind::Living | ContactKind::Minecart | ContactKind::Other => false,
+    match entity.kind.row().solid {
+        Solid::Never => false,
+        Solid::Always => true,
+        Solid::Alive => entity.alive,
+        Solid::Grown => entity.alive && !entity.kind.is_baby(),
     }
 }
 
@@ -631,13 +669,7 @@ impl SpatialCrowdIndex {
         let mut neighbors = std::mem::take(&mut self.neighbor_scratch);
 
         for i in 0..n {
-            if !entities[i].alive
-                || entities[i].spectator
-                || !matches!(
-                    entities[i].kind,
-                    ContactKind::Living | ContactKind::Shulker | ContactKind::HappyGhast { .. }
-                )
-            {
+            if !entities[i].alive || entities[i].spectator || !entities[i].kind.row().live {
                 continue;
             }
 
@@ -815,6 +847,77 @@ mod crowd_witness {
         b.on_climbable = true;
         b.team_id = Some(1);
         assert!(!pushable_by(&a, &b));
+    }
+
+    /// The contact table itself: for every kind, the three answers its row decides. A wrong row
+    /// fails here by name, instead of through three `match`es agreeing by luck. This is the
+    /// witness that makes the class tree data — one row per kind, three columns.
+    #[test]
+    fn the_contact_row_is_the_class_tree() {
+        let at = Vec3::new(0.0, 64.0, 0.0);
+        let of = |kind: ContactKind| ContactEntity { kind, ..ContactEntity::player(at, Vec3::default()) };
+        let solid = |kind: ContactKind| can_be_collided_with(&of(kind));
+
+        // Column `living`: a `LivingEntity` is the only mover, and the only kind whose
+        // `isPushable` reads the life flags.
+        let living = [ContactKind::Living, ContactKind::Shulker, ContactKind::HappyGhast { baby: false }];
+        assert!(living.iter().all(|&k| of(k).kind.row().live));
+        assert!(![ContactKind::Boat, ContactKind::Minecart, ContactKind::Other]
+            .iter().any(|&k| of(k).kind.row().live));
+
+        // Column `solid`: a boat always, a shulker and a grown ghast while alive, nothing else.
+        assert_eq!(
+            [
+                ContactKind::Boat,
+                ContactKind::Shulker,
+                ContactKind::HappyGhast { baby: false },
+                ContactKind::HappyGhast { baby: true },
+                ContactKind::Living,
+                ContactKind::Minecart,
+                ContactKind::Other,
+            ]
+            .map(solid),
+            [true, true, true, false, false, false, false]
+        );
+
+        // Column `pushable`: the flag for every kind; for a living kind the life flags too.
+        assert_eq!([ContactKind::Boat, ContactKind::Minecart, ContactKind::Other].map(|k| is_pushable(&of(k))), [true, true, true]);
+        for kind in living {
+            let mut e = of(kind);
+            assert!(is_pushable(&e), "{kind:?} live");
+            e.alive = false;
+            assert!(!is_pushable(&e), "{kind:?} dead");
+            e.alive = true;
+            e.spectator = true;
+            assert!(!is_pushable(&e), "{kind:?} spectator");
+            e.spectator = false;
+            e.on_climbable = true;
+            assert!(!is_pushable(&e), "{kind:?} climbing");
+            e.on_climbable = false;
+            e.pushable = false;
+            assert!(!is_pushable(&e), "{kind:?} unpushable");
+        }
+
+        // Column `push`: a shulker is a bare return, a sleeping body absorbs nothing, and the
+        // other four take the pair law (the boat behind its Y gate).
+        let moved = |kind: ContactKind, sleeping: bool| {
+            let mut receiver = ContactEntity { kind, sleeping, ..ContactEntity::player(Vec3::new(1.0, 64.0, 0.0), Vec3::default()) };
+            let mut pusher = ContactEntity::player(Vec3::new(0.0, 64.0, 0.0), Vec3::default());
+            do_push(&mut receiver, &mut pusher, false);
+            receiver.velocity.x != 0.0
+        };
+        assert!(!moved(ContactKind::Shulker, false));
+        assert!(!moved(ContactKind::Living, true));
+        assert!(!moved(ContactKind::HappyGhast { baby: false }, true));
+        for kind in [
+            ContactKind::Living,
+            ContactKind::HappyGhast { baby: true },
+            ContactKind::Boat,
+            ContactKind::Minecart,
+            ContactKind::Other,
+        ] {
+            assert!(moved(kind, false), "{kind:?} absorbs a push");
+        }
     }
 
     /// Proves `SpatialCrowdIndex::step_crowd_push` is bit-identical to a literal
