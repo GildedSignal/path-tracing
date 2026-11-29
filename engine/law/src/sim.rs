@@ -1842,6 +1842,14 @@ impl<'a, W: World> SimWorld<'a, W> {
         (boxes, count)
     }
 
+    /// The one move with contacts: the displacement a body wants, the colliders it meets on the
+    /// way, and the displacement that survives (`Entity.move` → `collide`).
+    fn swept_move(&self, body: Aabb, wanted: Vec3, fall_distance: f64) -> Vec3 {
+        if wanted.length_sqr() == 0.0 { return wanted; }
+        let ctx = CollisionContext { feet_y: body.min.y, descending: false, fall_distance, leather_boots: false };
+        collide_with_shapes(wanted, body, &self.collect_world_collisions(body.expand(wanted), ctx))
+    }
+
     fn collect_world_collisions(&self, bounds: Aabb, ctx: CollisionContext) -> Vec<VoxelShape> {
         let mut shapes = self.world.collisions(bounds, ctx);
         for entry in self.moving_pistons.values() {
@@ -2031,18 +2039,7 @@ impl<'a, W: World> SimWorld<'a, W> {
 
             let bounds = fb.aabb();
             let wanted = fb.vel;
-            let moved = if wanted.length_sqr() == 0.0 {
-                wanted
-            } else {
-                let ctx = CollisionContext {
-                    feet_y: bounds.min.y,
-                    descending: false,
-                    fall_distance: fb.fall_distance,
-                    leather_boots: false,
-                };
-                let shapes = self.collect_world_collisions(bounds.expand(wanted), ctx);
-                collide_with_shapes(wanted, bounds, &shapes)
-            };
+            let moved = self.swept_move(bounds, wanted, fb.fall_distance);
             fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
 
             let bpos = block_pos(fb.pos);
@@ -2099,15 +2096,7 @@ impl<'a, W: World> SimWorld<'a, W> {
 
             let solidify_powder = if is_concrete_powder {
                 let mut neigh_water = [false; 6];
-                let dirs = [
-                    Direction::Down,
-                    Direction::Up,
-                    Direction::North,
-                    Direction::South,
-                    Direction::West,
-                    Direction::East,
-                ];
-                for (di, d) in dirs.into_iter().enumerate() {
+                for (di, d) in Direction::ALL.into_iter().enumerate() {
                     let nc = self.cell(d.relative_by(bpos, 1));
                     let has_w = nc
                         .fluid_info(self.fast_lava)
@@ -2297,18 +2286,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let was_on_ground = e.on_ground;
                     let bounds = e.aabb();
                     let wanted = e.velocity;
-                    let moved = if wanted.length_sqr() == 0.0 {
-                        wanted
-                    } else {
-                        let ctx = CollisionContext {
-                            feet_y: bounds.min.y,
-                            descending: false,
-                            fall_distance: e.fall_distance,
-                            leather_boots: false,
-                        };
-                        let shapes = self.collect_world_collisions(bounds.expand(wanted), ctx);
-                        collide_with_shapes(wanted, bounds, &shapes)
-                    };
+                    let moved = self.swept_move(bounds, wanted, e.fall_distance);
                     let em = &mut self.living_entities[i];
                     em.on_ground = crate::basis::body::settle(&mut em.position, &mut em.velocity, moved).below();
                     // The default block friction 0.6 under it.
