@@ -144,3 +144,28 @@ enum per family because `CellState` carries per-class data that a row of boolean
   and fence gates (`interact.rs:611` is only a test helper); those want the same
   `(class, flags, write set)` row, and their columns should be agreed with the settle cascade's
   lane, not invented per file.
+
+## 5. Composed landing (`w10/names`, on `integ/1` = `078a03e8`)
+
+The w8 lane's entity_contact conversion was replaced at composition by the canonical blob
+(`w9/canonical`), which the tree needs for its one entry point and `PlateOccupancy`. What that
+blob already carried: `ContactRow`, the `index()` merge of `Minecart`/`Other`, and the tripwire
+and sensor rows in `world_hooks.rs` (`CellState::trigger()` / `CellState::line_role()` as the only
+name→row sites), plus the `bucket_source`/`portal_cell` `OnceLock` rows. What this lane adds on
+the composed tip:
+
+- `Push` → **`PushRule`** (`Always | BoatYGate | UnlessSleeping | Never`) and `Solid` →
+  **`SolidRule`** (`Never | WhileAlive | WhileGrown | Always`), the names the report quotes.
+- **`crowd` is its own column** beside `live`: `live` is `isPushable`'s life-flags gate,
+  `crowd` is `pushEntities` running as a mover (`push_step`'s filter reads it). They answer alike
+  on every row today, and the table's witness asserts that rather than assuming it — so a kind
+  joins one without the other by editing one cell.
+- `boat_push_gate`'s `other.kind == ContactKind::Boat` is `other.kind.row().push ==
+  PushRule::BoatYGate`: the pusher's class comes from its row, not its name.
+
+`entity_contact.rs`: 631 code lines before, 631 after (the two new columns are cells on existing
+row lines). Arms deleted on the composed tip: 2 name→row sites (`boat_push_gate`'s kind test and
+`push_step`'s three-kind `matches!`); the other 14 sites of items 1–5 were already rows at
+`078a03e8`. Witness: `cargo test --offline -p law --lib`, `--test jar` (52),
+`--test piston_witness` (5), `--test certificate_witness` (10), `--test sensors_witness` (12) and
+`--test replay -- --test-threads=1` all green, every row bit-identical.
