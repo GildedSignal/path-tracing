@@ -256,3 +256,29 @@ fn a_plate_follows_the_body_that_stands_on_it() {
     // plate's own scheduled tick — not by the scan, which only ever presses.
     assert_eq!(powers, [[15u8; 20].to_vec(), [0u8; 10].to_vec()].concat(), "a plate is pressed by the scan and released by its own tick");
 }
+
+/// `HOOK_WIRE`: a tripwire line under a body, the same shape as the plate but released by the
+/// wire's own recheck tick (`TRIPWIRE_RECHECK_PERIOD`), not by the scan.
+#[test]
+fn a_tripwire_follows_the_body_that_stands_on_it() {
+    use law::basis::cell::WorldMut;
+    let base = BoxWorld::default();
+    let mut sim = SimWorld::new(&base);
+    for x in -2..=5i32 { for z in -2..=2i32 { sim.set([x, 63, z], StateId::of(BlockId::of("stone"), &[])); } }
+    let wire = [0, 64, 0];
+    sim.set_cell_raw(wire, BlockId::of("tripwire").default_state());
+    let body = sim.spawn_living(law::sim::SimLivingEntity { position: Vec3::new(0.5, 64.0, 0.5), on_ground: true, ..Default::default() });
+    let mut powered = Vec::new();
+    for _ in 1..=3 {
+        sim.step_tick();
+        powered.push(sim.cell(wire).get("powered") == Some("true"));
+    }
+    sim.living_entities[body].position = Vec3::new(4.5, 64.0, 0.5);
+    for _ in 1..=15 {
+        sim.step_tick();
+        powered.push(sim.cell(wire).get("powered") == Some("true"));
+    }
+    // Pressed from the first tick, released by the wire's own recheck tick ten ticks later — the
+    // body left at tick 4 and the wire does not notice until the recheck, which is the point.
+    assert_eq!(powered, [[true; 10].to_vec(), [false; 8].to_vec()].concat(), "a wire is pressed by the scan and released by its recheck tick");
+}

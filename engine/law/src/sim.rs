@@ -502,6 +502,8 @@ pub struct SimWorld<'a, W: World> {
     pub living_entities: Vec<SimLivingEntity>,
     pub pressure_plate_positions: BTreeSet<BlockPos>,
     pub tripwire_positions: BTreeSet<BlockPos>,
+    /// Scratch for the hook certificate: the plate and wire cells a body stands in this tick.
+    hook_scratch: Vec<BlockPos>,
     crowd_index: SpatialCrowdIndex,
     piston_push_scratch: Vec<Push>,
     block_tick_scratch: Vec<ScheduledTick<BlockTickKind>>,
@@ -536,6 +538,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             living_entities: Vec::new(),
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
+            hook_scratch: Vec::new(),
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
             block_tick_scratch: Vec::new(),
@@ -2544,31 +2547,56 @@ impl<'a, W: World> SimWorld<'a, W> {
             .map(SimLivingEntity::as_trigger_entity).collect()
     }
 
+    /// The hook certificate. A plate's and a wire's answer changes only when a body stands in its
+    /// cell, so the tick is driven by the *bodies* — their boxes' cells — and never by the number of
+    /// hooks in the world: a world with ten thousand plates costs the same as one, and a hook is
+    /// visited at most once a tick.
+    ///
+    /// Pressing is this path's whole job. Both hooks release on their own scheduled tick (a plate's
+    /// `pressed_time`, a wire's `TRIPWIRE_TICK_DELAY`), which re-reads the bodies from its own
+    /// input — so no last-tick box is kept to clear one, and a body that walks away is not this
+    /// path's business. The touch boxes are inside their own cell (`PRESSURE_PLATE_TOUCH_AABB` is
+    /// `block_column(14, 0, 4)`, the wire's is `block_column(16, 0, 8)`), so a body's own cell range
+    /// is the exact probe and needs no growth.
     fn check_world_hooks(&mut self) {
+        if self.pressure_plate_positions.is_empty() && self.tripwire_positions.is_empty() { return; }
         let triggers = self.trigger_entities();
-        if !triggers.is_empty() {
-            let plates: Vec<BlockPos> = self.pressure_plate_positions.iter().copied().collect();
-            for p in plates {
-                self.sensor_input(p, SensorInput::Contact { bodies: &triggers, arrows: &[], client: false });
-            }
-
-            let wires: Vec<BlockPos> = self.tripwire_positions.iter().copied().collect();
-            for w in wires {
-                if let CellState::TripwireWire(wire_st) = self.cell(w).kind() {
-                    let box_w = wire_st
-                        .shape()
-                        .moved(Vec3::block_corner(w));
-                    for &tr in &triggers {
-                        if tr.bbox.intersects(box_w) {
-                            let mut tw = Pending::new(self);
-                            let mut evs = Vec::new();
-                            world_hooks::tripwire_entity_inside(&mut tw, w, false, tr, &mut evs);
-                            self.apply_cell_events(None, &evs);
+        if triggers.is_empty() { return; }
+        let mut dirty = std::mem::take(&mut self.hook_scratch);
+        dirty.clear();
+        for tr in &triggers {
+            let (lo, hi) = (block_pos(tr.bbox.min), block_pos(tr.bbox.max));
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        let p = [x, y, z];
+                        if !dirty.contains(&p)
+                            && (self.pressure_plate_positions.contains(&p) || self.tripwire_positions.contains(&p))
+                        {
+                            dirty.push(p);
                         }
                     }
                 }
             }
         }
+        for i in 0..dirty.len() {
+            let w = dirty[i];
+            if self.pressure_plate_positions.contains(&w) {
+                self.sensor_input(w, SensorInput::Contact { bodies: &triggers, arrows: &[], client: false });
+            } else if let CellState::TripwireWire(wire_st) = self.cell(w).kind() {
+                let box_w = wire_st.shape().moved(Vec3::block_corner(w));
+                for &tr in &triggers {
+                    if tr.bbox.intersects(box_w) {
+                        let mut tw = Pending::new(self);
+                        let mut evs = Vec::new();
+                        world_hooks::tripwire_entity_inside(&mut tw, w, false, tr, &mut evs);
+                        self.apply_cell_events(None, &evs);
+                    }
+                }
+            }
+        }
+        dirty.clear();
+        self.hook_scratch = dirty;
     }
 
     // ------------------------------------------------------------------------
