@@ -1,0 +1,15 @@
+hot-floor-first	hot_floor	0	-	41a00000	0	00000000	00000000	-	hot_floor	hot_floor	41980000	20	3f800000	00000000	3dcccccd	gate:oracles/1.9a-contact-damage-witness/gate.md
+hot-floor-in-window	hot_floor	1	-	41a00000	20	3f800000	00000000	-	hot_floor	-	41a00000	20	3f800000	00000000	00000000	gate:oracles/1.9a-contact-damage-witness/gate.md
+hot-floor-at-ten	hot_floor	10	-	41a00000	10	3f800000	00000000	-	hot_floor	hot_floor	41980000	20	3f800000	00000000	3dcccccd	gate:oracles/1.9a-contact-damage-witness/gate.md
+nothing-underfoot	-	0	-	41a00000	0	00000000	00000000	-	-	-	41a00000	0	00000000	00000000	00000000	gate:oracles/1.9a-contact-damage-witness/gate.md
+cactus	cactus	0	-	41a00000	0	00000000	00000000	-	cactus	cactus	41980000	20	3f800000	00000000	3dcccccd	jar:tests/data/player_elytra_damage.tsv:262+derived:src/world.rs:185
+drown	drown	0	-	41a00000	0	00000000	00000000	-	drown	drown	41900000	20	40000000	00000000	00000000	derived:src/breath.rs:10
+freeze-off-beat	freeze	39	-	41a00000	0	00000000	00000000	-	-	-	41a00000	0	00000000	00000000	00000000	jar:tests/data/movement_wired.tsv:251+derived:src/core.rs:825
+freeze-on-beat	freeze	40	-	41a00000	0	00000000	00000000	-	freeze	freeze	41980000	20	3f800000	00000000	00000000	jar:tests/data/movement_wired.tsv:252+derived:src/core.rs:825
+void-through-window	out_of_world	0	-	41a00000	0	00000000	00000000	invulnerable	out_of_world	out_of_world	41800000	20	40800000	00000000	00000000	derived:src/core.rs:932+src/player.rs:285
+void-in-window	out_of_world	1	-	41a00000	20	40800000	00000000	invulnerable	out_of_world	-	41a00000	20	40800000	00000000	00000000	derived:src/core.rs:825
+wall-too-slow	fly_into_wall	0	3fd28f5c28f5c28f:0000000000000000	41a00000	0	00000000	00000000	-	-	-	41a00000	0	00000000	00000000	00000000	derived:src/elytra.rs:82+src/elytra.rs:611
+wall	fly_into_wall	0	3fd3d70a3d70a3d7:0000000000000000	41a00000	0	00000000	00000000	-	fly_into_wall	fly_into_wall	419f3333	20	3dcccccd	00000000	00000000	derived:src/elytra.rs:82+src/elytra.rs:624
+drown-and-freeze-one-window	drown,freeze	40	-	41a00000	0	00000000	00000000	-	drown,freeze	drown	41900000	20	40000000	00000000	00000000	derived:src/core.rs:825
+absorption-eats-first	cactus	0	-	41a00000	0	00000000	40000000	-	cactus	cactus	41a00000	20	3f800000	3f800000	00000000	derived:src/core.rs:848
+dead-does-not-ask	cactus	0	-	00000000	0	00000000	00000000	-	cactus	-	00000000	0	00000000	00000000	00000000	derived:src/core.rs:819

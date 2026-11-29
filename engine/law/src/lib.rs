@@ -102,6 +102,7 @@ pub mod world_hooks;
 
 pub mod block_hooks;
 pub mod containers;
+pub mod env_damage;
 pub mod growth;
 pub mod items;
 pub mod items_law;
