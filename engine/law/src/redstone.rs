@@ -17,12 +17,6 @@ pub(crate) const fn signal_on_face(signal: u8, face: crate::neighbor::Direction,
     if face as u8 == query as u8 { signal } else { 0 }
 }
 
-/// `TickPriority.getValue` (`TickPriority` static init `-3..=3`).
-#[inline]
-pub const fn tick_priority_value(priority: TickPriority) -> i32 {
-    priority as i32
-}
-
 /// One scheduling law: a delayed block tick is a delay in game ticks and the priority its queue
 /// entry drains at — `LevelTicks.schedule(now + ticks, priority)`, the entry a witness reads back
 /// as `(delay, priority)`. A block names its row, and no rule carries a delay of its own.
@@ -39,6 +33,30 @@ pub const DISPENSER: Delay = (4, TickPriority::Normal);
 pub const COMPARATOR: [Delay; 2] = [(2, TickPriority::Normal), (2, TickPriority::High)];
 pub const TORCH: Delay = (2, TickPriority::Normal);
 pub const TORCH_RESTART: Delay = (160, TickPriority::Normal);
+
+/// A delayed block tick's answer: the state it writes and the one tick it schedules —
+/// `setBlock(..., flags = 2)` beside `LevelTicks.schedule(now + ticks, priority)`. A tick dropped
+/// as locked and a tick that changes nothing are the same answer, so neither is a case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tick {
+    pub write: Option<bool>,
+    pub schedule: Option<Delay>,
+}
+
+impl Tick {
+    pub const IDLE: Tick = Tick { write: None, schedule: None };
+
+    #[inline]
+    pub const fn set(write: bool, schedule: Option<Delay>) -> Tick {
+        Tick { write: Some(write), schedule }
+    }
+}
+
+/// `Option<Delay>` from its guard: the entry exists only when the row fires.
+#[inline]
+const fn scheduled(fires: bool, delay: Delay) -> Option<Delay> {
+    if fires { Some(delay) } else { None }
+}
 
 /// `RepeaterBlock.getDelay` (`@0-15`): `DELAY * 2` game ticks (setting `1..=4` → `2..=8`).
 #[inline]
@@ -75,7 +93,7 @@ pub const fn diode_neighbor_schedule(
     should_turn_on: bool,
     will_tick_this_tick: bool,
     prioritize: bool,
-) -> Option<(i32, TickPriority)> {
+) -> Option<Delay> {
     if locked || powered == should_turn_on || will_tick_this_tick {
         return None;
     }
@@ -83,43 +101,20 @@ pub const fn diode_neighbor_schedule(
     Some((game_delay, priority))
 }
 
-/// `DiodeBlock.tick` (`@0-114`): pulse-hold turns `POWERED` on even when the
-/// input is already gone, scheduling turn-off at `+delay` with `VERY_HIGH` (`@95-111`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiodeTick {
-    /// `isLocked` (`@7`): scheduled tick is dropped, no state change.
-    IgnoredLocked,
-    /// `POWERED=true` written with `setBlock(..., flags = 2)` (`@78, 92`);
-    /// `held_off_after` is set when input is already gone (`@95-111`).
-    TurnOn {
-        held_off_after: Option<(i32, TickPriority)>,
-    },
-    /// `POWERED=false` written with `flags = 2` (`@62`).
-    TurnOff,
-    /// `powered && should_turn_on` (`@37-42`): no state change.
-    NoChange,
-}
-
+/// `DiodeBlock.tick` (`@0-114`): pulse-hold turns `POWERED` on even when the input is already
+/// gone, scheduling turn-off at `+delay` with `VERY_HIGH` (`@95-111`). `isLocked` (`@7`) drops the
+/// tick and `powered && should_turn_on` (`@37-42`) changes nothing: both write nothing.
 #[inline]
 pub const fn diode_tick(
     locked: bool,
     powered: bool,
     should_turn_on: bool,
     game_delay: i32,
-) -> DiodeTick {
-    if locked {
-        return DiodeTick::IgnoredLocked;
+) -> Tick {
+    if locked || (powered && should_turn_on) {
+        return Tick::IDLE;
     }
-    match (powered, should_turn_on) {
-        (true, false) => DiodeTick::TurnOff,
-        (true, true) => DiodeTick::NoChange,
-        (false, true) => DiodeTick::TurnOn {
-            held_off_after: None,
-        },
-        (false, false) => DiodeTick::TurnOn {
-            held_off_after: Some((game_delay, TickPriority::VeryHigh)),
-        },
-    }
+    Tick::set(!powered, scheduled(!powered && !should_turn_on, (game_delay, TickPriority::VeryHigh)))
 }
 
 /// `ObserverBlock.updateShape` (`@0-36`) + `startSignal` (`@0-34`):
@@ -131,7 +126,7 @@ pub const fn observer_arms(
     powered: bool,
     has_scheduled_tick: bool,
     client_side: bool,
-) -> Option<(i32, TickPriority)> {
+) -> Option<Delay> {
     if change_on_observed_side && !powered && !has_scheduled_tick && !client_side {
         Some(OBSERVER)
     } else {
@@ -139,51 +134,32 @@ pub const fn observer_arms(
     }
 }
 
-/// `ObserverBlock.tick` (`@0-75`): `POWERED` `true -> false` (`@32`, `flags=2`);
-/// `false -> true` (`@57`, `flags=2`) + reschedules off at `+2 NORMAL` (`@64`).
-/// Both branches notify the output cell `pos.relative(FACING.getOpposite())`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObserverTick {
-    PowerOff,
-    PowerOn { off_after: i32 },
-}
-
+/// `ObserverBlock.tick` (`@0-75`): the `POWERED` edge it writes (`@32`, `@57`, `flags=2`) and the
+/// `+2 NORMAL` it reschedules going high (`@64`); both notify `pos.relative(FACING.getOpposite())`.
 #[inline]
-pub const fn observer_tick(powered: bool) -> ObserverTick {
-    if powered {
-        ObserverTick::PowerOff
-    } else {
-        ObserverTick::PowerOn { off_after: OBSERVER.0 }
-    }
+pub const fn observer_tick(powered: bool) -> Tick {
+    Tick::set(!powered, scheduled(!powered, OBSERVER))
 }
 
-/// `DispenserBlock.neighborChanged` (`@0-113`): checks `pos` and `pos.above()`
-/// (quasi-connectivity `@10-16`); rising edge schedules dispense at `+4 NORMAL`
-/// (`@54-55`) and sets `TRIGGERED=true` (`flags=2`, `@75`); falling edge clears `TRIGGERED` (`@109`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DispenserEdge {
-    Arm { dispense_after: i32 },
-    Disarm,
-    NoChange,
-}
-
+/// `DispenserBlock.neighborChanged` (`@0-113`): checks `pos` and `pos.above()` (quasi-connectivity
+/// `@10-16`); a rising edge writes `TRIGGERED=true` (`flags=2`, `@75`) and schedules `+4 NORMAL`
+/// (`@54-55`), a falling edge clears `TRIGGERED` (`@109`).
 #[inline]
 pub const fn dispenser_neighbor_changed(
     triggered: bool,
     signal_at_dispenser: bool,
     signal_at_cell_above: bool,
-) -> DispenserEdge {
+) -> Tick {
     let powered = signal_at_dispenser || signal_at_cell_above;
-    match (powered, triggered) {
-        (true, false) => DispenserEdge::Arm { dispense_after: DISPENSER.0 },
-        (false, true) => DispenserEdge::Disarm,
-        _ => DispenserEdge::NoChange,
+    if powered == triggered {
+        return Tick::IDLE;
     }
+    Tick::set(powered, scheduled(powered, DISPENSER))
 }
 
 /// `RedstoneTorchBlock` / `RedstoneWallTorchBlock` (`2`-tick delay, `8`-in-`60` burnout, `160`-tick restart).
 pub mod torch {
-    use super::{binary_signal, TickPriority, TORCH, TORCH_RESTART};
+    use super::{binary_signal, Delay, TORCH, TORCH_RESTART};
     use crate::neighbor::Direction;
 
     pub const TOGGLE_DELAY: i32 = TORCH.0;
@@ -223,7 +199,7 @@ pub mod torch {
     pub struct TorchTick {
         pub lit: bool,
         pub burnt_out: bool,
-        pub restart_after: Option<(i32, TickPriority)>,
+        pub restart_after: Option<Delay>,
     }
 
     /// `RedstoneTorchBlock.tick @0-193`:

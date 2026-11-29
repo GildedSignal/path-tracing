@@ -3461,7 +3461,7 @@ fn jar_cauldron_and_redstone() {
                     "NORMAL" => TickPriority::Normal,
                     other => panic!("unexpected priority {other}"),
                 };
-                assert_eq!(tick_priority_value(p), exp, "row {idx}: {row}");
+                assert_eq!(p as i32, exp, "row {idx}: {row}");
             }
             "REPEATER_DELAY" => {
                 let setting: i32 = c[1].parse().unwrap();
@@ -3488,16 +3488,7 @@ fn jar_cauldron_and_redstone() {
                 let exp_powered = bit(c[4]);
                 let exp_updated = bit(c[5]);
                 let exp_held = parse_sched(c[6]);
-                let expected = if locked {
-                    DiodeTick::IgnoredLocked
-                } else {
-                    match (powered, should_turn_on, exp_powered, exp_updated, exp_held) {
-                        (true, false, false, true, None) => DiodeTick::TurnOff,
-                        (true, true, true, false, None) => DiodeTick::NoChange,
-                        (false, _, true, true, held) => DiodeTick::TurnOn { held_off_after: held },
-                        other => panic!("unexpected repeater tick expectation {other:?} in {row}"),
-                    }
-                };
+                let expected = Tick { write: exp_updated.then_some(exp_powered), schedule: exp_held };
                 assert_eq!(
                     diode_tick(locked, powered, should_turn_on, repeater_game_delay(3)),
                     expected,
@@ -3516,11 +3507,7 @@ fn jar_cauldron_and_redstone() {
                 let powered = bit(c[1]);
                 let exp_powered = bit(c[2]);
                 let exp_sched = parse_sched(c[3]);
-                let expected = match (powered, exp_powered, exp_sched) {
-                    (true, false, None) => ObserverTick::PowerOff,
-                    (false, true, Some((2, TickPriority::Normal))) => ObserverTick::PowerOn { off_after: 2 },
-                    other => panic!("unexpected observer tick {other:?} in {row}"),
-                };
+                let expected = Tick { write: Some(exp_powered), schedule: exp_sched };
                 assert_eq!(observer_tick(powered), expected, "row {idx}: {row}");
             }
             "DISPENSER_NEIGHBOR" => {
@@ -3530,12 +3517,7 @@ fn jar_cauldron_and_redstone() {
                 let exp_trig = bit(c[4]);
                 let exp_upd = bit(c[5]);
                 let exp_sched = parse_sched(c[6]);
-                let expected = match (exp_trig, exp_upd, exp_sched) {
-                    (true, true, Some((4, TickPriority::Normal))) => DispenserEdge::Arm { dispense_after: 4 },
-                    (false, true, None) => DispenserEdge::Disarm,
-                    (_, false, None) => DispenserEdge::NoChange,
-                    other => panic!("unexpected dispenser edge {other:?} in {row}"),
-                };
+                let expected = Tick { write: exp_upd.then_some(exp_trig), schedule: exp_sched };
                 assert_eq!(
                     dispenser_neighbor_changed(triggered, sig_here, sig_above),
                     expected,
