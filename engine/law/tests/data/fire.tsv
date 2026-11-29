@@ -1,0 +1,7 @@
+AGE	fire	0	15	derived:engine/world/data/states.tsv:197
+STATES	fire	512	derived:engine/world/data/census.tsv:408
+REACH	fire	east,north,south,up,west	derived:engine/world/data/states.tsv:197
+AGE	soul_fire	none	derived:engine/world/data/states.tsv:198
+MODEL	fire	empty	cell	fire	derived:engine/world/data/models.tsv:4
+MODEL	soul_fire	empty	cell	soulFire	derived:engine/world/data/models.tsv:116
+RULES	fire	0	true	DESTROY	derived:engine/world/data/rules.tsv:198
