@@ -332,11 +332,12 @@ pub struct SpatialCrowdIndex {
     offsets: Vec<u32>,
     cursors: Vec<u32>,
     entries: Vec<usize>,
-    entity_sections: Vec<(i32, i32, i32, u64)>,
+    /// The section of each entity, packed. `mojang_section_zy_key` is a function of `(sy, sz)`,
+    /// so it is derived where the order is decided rather than stored per entity.
+    entity_sections: Vec<[i32; 3]>,
     entity_buckets: Vec<[u32; 4]>,
     entity_bucket_lens: Vec<u8>,
     large_entities: Vec<usize>,
-    hit_scratch: Vec<(i32, u64, usize)>,
     neighbor_scratch: Vec<usize>,
 }
 
@@ -362,7 +363,6 @@ impl SpatialCrowdIndex {
             entity_buckets: Vec::new(),
             entity_bucket_lens: Vec::new(),
             large_entities: Vec::new(),
-            hit_scratch: Vec::with_capacity(64),
             neighbor_scratch: Vec::with_capacity(64),
         }
     }
@@ -458,8 +458,7 @@ impl SpatialCrowdIndex {
             let sx = section_coord(e.position.x);
             let sy = section_coord(e.position.y);
             let sz = section_coord(e.position.z);
-            self.entity_sections
-                .push((sx, sy, sz, mojang_section_zy_key(sy, sz)));
+            self.entity_sections.push([sx, sy, sz]);
 
             let b = e.aabb;
             if !b.is_nonempty_finite() {
@@ -533,9 +532,13 @@ impl SpatialCrowdIndex {
     }
 
     /// Queries pushable neighbors for `entities[mover_idx]` using its plain bounding box
-    /// (zero inflate) and returns entity indices in exact Mojang `EntitySectionStorage` order.
+    /// (zero inflate) and writes entity indices into `out` in exact Mojang
+    /// `EntitySectionStorage` order.
+    ///
+    /// Takes `&self`: a built index is a read-only fact about where the bodies are, so one index
+    /// serves every mover — the movers can be queried in any order, or at the same time.
     pub fn query_pushable(
-        &mut self,
+        &self,
         entities: &[ContactEntity],
         mover_idx: usize,
         out: &mut Vec<usize>,
@@ -556,17 +559,16 @@ impl SpatialCrowdIndex {
         let max_sy = section_coord(q.max.y);
         let max_sz = section_coord(q.max.z + 2.0);
 
-        self.hit_scratch.clear();
         // One candidate scan, three routes into it: the mover's own dense cell buckets, a
         // per-cell probe when the mover spans more than one 2x2 cell (its bucket list is then
         // empty, so only the probe reaches its neighbours), and the oversized entities held
-        // outside the CSR grid. `(sx, zy, j)` is a total order, so the sort below is exact.
-        let scan = |hit: &mut Vec<(i32, u64, usize)>, ids: &[usize]| {
+        // outside the CSR grid.
+        let scan = |ids: &[usize], out: &mut Vec<usize>| {
             for &j in ids {
                 if j == mover_idx {
                     continue;
                 }
-                let (sx, sy, sz, zy) = self.entity_sections[j];
+                let [sx, sy, sz] = self.entity_sections[j];
                 if sx < min_sx
                     || sx > max_sx
                     || sy < min_sy
@@ -578,7 +580,7 @@ impl SpatialCrowdIndex {
                 }
                 let cand = &entities[j];
                 if q.intersects(cand.aabb) && pushable_by(mover, cand) {
-                    hit.push((sx, zy, j));
+                    out.push(j);
                 }
             }
         };
@@ -587,7 +589,7 @@ impl SpatialCrowdIndex {
         if blen > 0 {
             for k in 0..blen {
                 let bucket = self.entity_buckets[mover_idx][k] as usize;
-                scan(&mut self.hit_scratch, &self.entries[span(bucket)]);
+                scan(&self.entries[span(bucket)], out);
             }
         } else {
             // Mover exceeded 2x2 cell span: probe cells across mover's XZ span.
@@ -596,22 +598,22 @@ impl SpatialCrowdIndex {
             for cx in min_cx..=max_cx {
                 for cz in min_cz..=max_cz {
                     if let Some(bucket) = self.lookup_bucket(cx, cz) {
-                        scan(&mut self.hit_scratch, &self.entries[span(bucket)]);
+                        scan(&self.entries[span(bucket)], out);
                     }
                 }
             }
         }
         // Oversized entities are in no bucket, so they are candidates for every mover.
-        scan(&mut self.hit_scratch, &self.large_entities);
+        scan(&self.large_entities, out);
 
-        self.hit_scratch.sort_unstable();
-        let mut prev = usize::MAX;
-        for &(.., j) in &self.hit_scratch {
-            if j != prev {
-                out.push(j);
-                prev = j;
-            }
-        }
+        // The order is one key over data: the section `sx`, then the masked `(sy, sz)` key, then
+        // the entity's own index. `j` is unique, so equal entries are the *same* entity reached
+        // through two buckets and `dedup` is exact.
+        out.sort_unstable_by_key(|&j| {
+            let [sx, sy, sz] = self.entity_sections[j];
+            (sx, mojang_section_zy_key(sy, sz), j)
+        });
+        out.dedup();
     }
 
     /// Runs `LivingEntity.pushEntities` across all living/mob entities in `entities[0..n]`
@@ -879,6 +881,86 @@ mod crowd_witness {
         against_mojang(base);
     }
 
+    /// The literal Mojang reference O(N^2) section scan for one mover, sorted by the order rule.
+    /// Route-agnostic: it judges the mover's own buckets, the cell probe and the oversized list
+    /// alike, and it is the oracle for both the push order and the index being read-only.
+    fn mojang_hits(entities: &[ContactEntity], i: usize) -> Vec<(i32, u64, usize)> {
+        let q = entities[i].aabb;
+        let (min_sx, min_sy, min_sz) = (
+            section_coord(q.min.x - 2.0),
+            section_coord(q.min.y - 4.0),
+            section_coord(q.min.z - 2.0),
+        );
+        let (max_sx, max_sy, max_sz) = (
+            section_coord(q.max.x + 2.0),
+            section_coord(q.max.y),
+            section_coord(q.max.z + 2.0),
+        );
+        let mut hits: Vec<(i32, u64, usize)> = (0..entities.len())
+            .filter(|&j| j != i)
+            .filter_map(|j| {
+                let p = entities[j].position;
+                let (sx, sy, sz) = (section_coord(p.x), section_coord(p.y), section_coord(p.z));
+                let in_box = sx >= min_sx && sx <= max_sx && sy >= min_sy
+                    && sy <= max_sy && sz >= min_sz && sz <= max_sz;
+                (in_box
+                    && q.intersects(entities[j].aabb)
+                    && pushable_by(&entities[i], &entities[j]))
+                .then(|| (sx, mojang_section_zy_key(sy, sz), j))
+            })
+            .collect();
+        hits.sort_unstable();
+        hits
+    }
+
+    /// `query_pushable` takes `&self`, so a built index is a read-only fact: the list a mover gets
+    /// cannot depend on which mover asked first. Descending order, one index, against the
+    /// literal O(N^2) scan — and the scene carries a wide mover and an oversized candidate, so
+    /// both non-CSR routes are read twice each.
+    #[test]
+    fn one_index_serves_every_mover_in_any_order() {
+        let mut scene = Vec::new();
+        for i in 0..48 {
+            let (x, z) = if i < 16 {
+                ((i % 4) as f64 * 0.3 - 0.45, (i / 4) as f64 * 0.3 - 0.45)
+            } else {
+                ((i * 7 % 23) as f64 - 11.5, (i * 5 % 19) as f64 - 9.5)
+            };
+            let pos = Vec3::new(x, (i % 3) as f64, z);
+            scene.push(match i % 11 {
+                0 => ContactEntity::boat(pos, Vec3::new(0.1, 0.0, -0.1)),
+                3 => ContactEntity::shulker(pos),
+                _ => ContactEntity::player(pos, Vec3::default()),
+            });
+        }
+        // A mover 8 blocks wide (no bucket of its own) and one box every mover is inside.
+        scene.push(ContactEntity {
+            aabb: Aabb::new(-4.0, 0.0, -4.0, 4.0, 2.0, 4.0),
+            ..ContactEntity::player(Vec3::new(0.5, 0.0, 0.5), Vec3::default())
+        });
+        scene.push(ContactEntity {
+            aabb: Aabb::new(-20.0, 0.0, -20.0, 20.0, 4.0, 20.0),
+            ..ContactEntity::player(Vec3::new(0.0, 0.0, 0.0), Vec3::default())
+        });
+
+        let mut index = SpatialCrowdIndex::new();
+        index.rebuild(&scene);
+        let mut forward = Vec::new();
+        for i in 0..scene.len() {
+            let mut out = Vec::new();
+            index.query_pushable(&scene, i, &mut out);
+            let expected: Vec<usize> = mojang_hits(&scene, i).iter().map(|&(.., j)| j).collect();
+            assert_eq!(out, expected, "mover {i}");
+            forward.push(out);
+        }
+        for i in (0..scene.len()).rev() {
+            let mut out = Vec::new();
+            index.query_pushable(&scene, i, &mut out);
+            assert_eq!(out, forward[i], "mover {i} asked last");
+        }
+        assert!(forward.iter().flatten().count() > 200, "scene should be crowded");
+    }
+
     /// The literal Mojang reference O(N^2) section scan, route-agnostic: it judges the mover's
     /// own buckets, the cell probe and the oversized list alike. Returns the cram events.
     fn against_mojang(base: Vec<ContactEntity>) -> Vec<(usize, f32)> {
@@ -891,32 +973,10 @@ mod crowd_witness {
             {
                 continue;
             }
-            let q = expected[i].aabb;
-            let min_sx = section_coord(q.min.x - 2.0);
-            let min_sy = section_coord(q.min.y - 4.0);
-            let min_sz = section_coord(q.min.z - 2.0);
-            let max_sx = section_coord(q.max.x + 2.0);
-            let max_sy = section_coord(q.max.y);
-            let max_sz = section_coord(q.max.z + 2.0);
-
-            let mut hits = Vec::new();
-            for j in 0..expected.len() {
-                if i == j {
-                    continue;
-                }
-                let p = expected[j].position;
-                let (sx, sy, sz) = (section_coord(p.x), section_coord(p.y), section_coord(p.z));
-                if sx < min_sx || sx > max_sx || sy < min_sy || sy > max_sy || sz < min_sz || sz > max_sz {
-                    continue;
-                }
-                if q.intersects(expected[j].aabb) && pushable_by(&expected[i], &expected[j]) {
-                    hits.push((sx, mojang_section_zy_key(sy, sz), j));
-                }
-            }
+            let hits = mojang_hits(&expected, i);
             if hits.is_empty() {
                 continue;
             }
-            hits.sort_unstable();
             if hits.len() >= 24 && (i % 4 == 0) {
                 let standing = hits.iter().filter(|&&(.., j)| !expected[j].is_passenger).count();
                 if standing >= 24 {
