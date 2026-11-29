@@ -70,6 +70,7 @@ pub mod entity_contact;
 pub mod explosion;
 
 pub mod falling;
+pub mod fire;
 pub mod fluid;
 pub mod neighbor;
 pub mod piston;
