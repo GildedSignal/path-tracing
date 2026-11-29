@@ -1,12 +1,20 @@
 #!/usr/bin/perl
-# Code lines of the law: non-blank, non-comment, outside #[cfg(test)] items.
-# perl scripts/law-lines.pl [files...]  (default: every .rs under engine/law/src), prints code / total.
+# Lines of the law: non-blank, non-comment.
+#   perl scripts/law-lines.pl [files...]        every .rs under engine/law/src; prints "code / total"
+#   perl scripts/law-lines.pl --with-tests      prints "counted code test"
+#   perl scripts/law-lines.pl --test-spans      prints one "START:END" per #[cfg(test)] item
+# `code` leaves out #[cfg(test)] items; `counted` includes them, per map/principles.md 21: lines are
+# counted with the tests, so moving a test out of src cannot shrink the number. `total` still counts
+# every line, test or not, blank and comment included.
 #
 # A #[cfg(test)] item is removed by finding its extent, not by watching the next line: the
 # attribute may be followed by further attributes, a blank line, or a multi-line signature.
 # Braces inside strings, char literals and comments are blanked first, so they cannot unbalance
-# the match. `total` still counts every line, test or not.
+# the match.
 use strict; use warnings; use File::Find;
+
+my %flag = map { $_ => 1 } grep { /^--/ } @ARGV;
+@ARGV = grep { !/^--/ } @ARGV;
 
 sub blanked {
     # Same length as the input, with string/char/comment contents replaced by spaces, so that
@@ -55,7 +63,7 @@ sub strip_test_items {
 
 my @files = @ARGV;
 find(sub { push @files, $File::Find::name if /\.rs$/ }, 'engine/law/src') unless @files;
-my ($code, $total) = (0, 0);
+my ($code, $total, $counted) = (0, 0, 0);
 for my $file (sort @files) {
     open my $fh, '<', $file or die "$file: $!";
     local $/;
@@ -68,7 +76,7 @@ for my $file (sort @files) {
     my @spans = strip_test_items($src);
     my @line_starts = (0);
     while ($src =~ /\n/g) { push @line_starts, pos($src) }
-    my $c = 0;
+    my ($c, $all) = (0, 0);
     for my $i (0 .. $#line_starts) {
         my $start = $line_starts[$i];
         my $end = $i < $#line_starts ? $line_starts[$i + 1] - 1 : length($src);
@@ -76,13 +84,22 @@ for my $file (sort @files) {
         for my $s (@spans) {
             if ($start <= $s->[1] && $end > $s->[0]) { $in_test = 1; last }
         }
-        next if $in_test;
         my $line = substr($src, $start, $end - $start);
         next if $line =~ /^\s*$/;
         next if $line =~ m{^\s*//};
-        $c++;
+        $all++;
+        $c++ unless $in_test;
+    }
+    if ($flag{'--test-spans'}) {
+        for my $s (@spans) {
+            my $first = 1 + scalar grep { $_ <= $s->[0] } @line_starts;
+            my $last  = 1 + scalar grep { $_ <= $s->[1] } @line_starts;
+            print "$first:$last\n";
+        }
     }
     $code += $c;
+    $counted += $all;
     print "$c\t$file\n" if $ENV{PER_FILE};
 }
-print "$code / $total\n";
+print "$counted $code " . ($counted - $code) . "\n" if $flag{'--with-tests'};
+print "$code / $total\n" unless $flag{'--with-tests'} || $flag{'--test-spans'};
