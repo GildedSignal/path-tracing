@@ -546,6 +546,8 @@ impl<'a> ResidentCorridor<'a> {
     }
 }
 impl World for ResidentCorridor<'_> {
+    plan::world_forwards!(source; difficulty, natural_regeneration, fast_lava, has_fluid, has_inside_effects,
+        has_fluid_in, has_inside_effects_in);
     #[inline]
     fn known_block(&self, p: BlockPos) -> Result<&Block, &str> {
         if !self.reaches(p) { return Err("outside the source"); }
@@ -568,14 +570,7 @@ impl World for ResidentCorridor<'_> {
     fn loaded(&self, p: BlockPos) -> bool {
         self.covered(p) && self.source.cell(p).is_some_and(Result::is_ok)
     }
-    fn difficulty(&self) -> u8 { self.source.difficulty() }
-    fn natural_regeneration(&self) -> bool { self.source.natural_regeneration() }
     fn min_y(&self) -> i32 { self.bounds.0[1] }
-    fn fast_lava(&self) -> bool { self.source.fast_lava() }
-    fn has_fluid(&self) -> bool { self.source.has_fluid() }
-    fn has_inside_effects(&self) -> bool { self.source.has_inside_effects() }
-    fn has_fluid_in(&self, lo: BlockPos, hi: BlockPos) -> bool { self.source.has_fluid_in(lo, hi) }
-    fn has_inside_effects_in(&self, lo: BlockPos, hi: BlockPos) -> bool { self.source.has_inside_effects_in(lo, hi) }
     fn collision_cell_bounds(&self, bounds: law::Aabb, lo: BlockPos, hi: BlockPos) -> Option<(BlockPos, BlockPos)> {
         if !self.covered(lo) || !self.covered(hi) { return Some((lo, hi)); }
         self.source.collision_cell_bounds(bounds, lo, hi)

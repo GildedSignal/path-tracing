@@ -6,6 +6,44 @@ use law::{basis::cell::StateId, Block, BlockPos, PlayerState, World, codec::{sel
 pub struct CorridorProof { pub label:LabelId, pub min:BlockPos, pub max:BlockPos, pub version:[u8;32] }
 #[derive(Clone, Debug)]
 pub enum CorridorResult { Clear(CorridorProof), Exception { first_pos:BlockPos, exceptions:usize }, Unknown(Refusal) }
+/// The forwarding list: every `law::World` method a wrapper hands to the world it wraps, written
+/// once. A wrapper names the methods it forwards — `world_forwards!(world; block, loaded)` — and
+/// writes only the methods it answers itself; each expansion is the body it replaces, so the
+/// monomorphised call is the same one. It belongs beside the trait in `law`: the two wrappers that
+/// live there cannot see a macro defined in a crate that depends on `law` (jobs/yarn-ball/wrappers.md).
+#[macro_export]
+macro_rules! world_forwards {
+    ($field:tt; $($method:ident),* $(,)?) => {
+        $( $crate::world_forwards!(@method $field, $method); )*
+    };
+    (@method $field:tt, observe_tick) => { fn observe_tick(&self) { self.$field.observe_tick() } };
+    (@method $field:tt, observe_axis_contact) => { fn observe_axis_contact(&self, contact: law::basis::sweep::AxisContact) { self.$field.observe_axis_contact(contact) } };
+    (@method $field:tt, state_footprint) => { fn state_footprint(&self, read: law::state_reads::StateReads, written: law::state_reads::StateReads) { self.$field.state_footprint(read, written) } };
+    (@method $field:tt, observe_region) => { fn observe_region(&self, query: law::footprint::Query, lo: law::BlockPos, hi: law::BlockPos) { self.$field.observe_region(query, lo, hi) } };
+    (@method $field:tt, observe_sweep) => { fn observe_sweep(&self, from: law::Aabb, to: law::Aabb) { self.$field.observe_sweep(from, to) } };
+    (@method $field:tt, block) => { fn block(&self, p: law::BlockPos) -> &law::Block { self.$field.block(p) } };
+    (@method $field:tt, known_block) => { fn known_block(&self, p: law::BlockPos) -> Result<&law::Block, &str> { self.$field.known_block(p) } };
+    (@method $field:tt, hook_block) => { fn hook_block(&self, p: law::BlockPos) -> &law::Block { self.$field.hook_block(p) } };
+    (@method $field:tt, fluid_block) => { fn fluid_block(&self, p: law::BlockPos) -> &law::Block { self.$field.fluid_block(p) } };
+    (@method $field:tt, raw_fluid_block) => { fn raw_fluid_block(&self, p: law::BlockPos) -> Option<&law::Block> { self.$field.raw_fluid_block(p) } };
+    (@method $field:tt, state_id) => { fn state_id(&self, p: law::BlockPos) -> Option<law::basis::cell::StateId> { self.$field.state_id(p) } };
+    (@method $field:tt, uniform) => { fn uniform(&self, lo: law::BlockPos, hi: law::BlockPos) -> Option<&law::Block> { self.$field.uniform(lo, hi) } };
+    (@method $field:tt, loaded) => { fn loaded(&self, p: law::BlockPos) -> bool { self.$field.loaded(p) } };
+    (@method $field:tt, min_y) => { fn min_y(&self) -> i32 { self.$field.min_y() } };
+    (@method $field:tt, fast_lava) => { fn fast_lava(&self) -> bool { self.$field.fast_lava() } };
+    (@method $field:tt, difficulty) => { fn difficulty(&self) -> u8 { self.$field.difficulty() } };
+    (@method $field:tt, natural_regeneration) => { fn natural_regeneration(&self) -> bool { self.$field.natural_regeneration() } };
+    (@method $field:tt, has_fluid) => { fn has_fluid(&self) -> bool { self.$field.has_fluid() } };
+    (@method $field:tt, has_inside_effects) => { fn has_inside_effects(&self) -> bool { self.$field.has_inside_effects() } };
+    (@method $field:tt, has_fluid_in) => { fn has_fluid_in(&self, lo: law::BlockPos, hi: law::BlockPos) -> bool { self.$field.has_fluid_in(lo, hi) } };
+    (@method $field:tt, has_inside_effects_in) => { fn has_inside_effects_in(&self, lo: law::BlockPos, hi: law::BlockPos) -> bool { self.$field.has_inside_effects_in(lo, hi) } };
+    (@method $field:tt, collision_cell_bounds) => { fn collision_cell_bounds(&self, bounds: law::Aabb, lo: law::BlockPos, hi: law::BlockPos) -> Option<(law::BlockPos, law::BlockPos)> { self.$field.collision_cell_bounds(bounds, lo, hi) } };
+    (@method $field:tt, visit_collision_cells) => { fn visit_collision_cells(&self, bounds: law::Aabb, lo: law::BlockPos, hi: law::BlockPos, visit: impl FnMut(law::BlockPos) -> bool) -> bool { self.$field.visit_collision_cells(bounds, lo, hi, visit) } };
+    (@method $field:tt, collision_shape) => { fn collision_shape(&self, p: law::BlockPos, context: law::CollisionContext) -> &law::VoxelShape { self.$field.collision_shape(p, context) } };
+    (@method $field:tt, extra_collisions) => { fn extra_collisions(&self, bounds: law::Aabb, context: law::CollisionContext) -> Vec<law::VoxelShape> { self.$field.extra_collisions(bounds, context) } };
+    (@method $field:tt, visit_extra_collisions) => { fn visit_extra_collisions(&self, bounds: law::Aabb, context: law::CollisionContext, visit: impl FnMut(law::shapes::ShapeView<'_>) -> bool) -> bool { self.$field.visit_extra_collisions(bounds, context, visit) } };
+}
+
 /// Discard any replay that reads a cell whose model is unavailable.
 pub struct ObservedWorld<'a,W> {
     world:&'a W, missing:Cell<Option<BlockPos>>, empty:Block,
@@ -23,8 +61,7 @@ impl<'a,W:World> ObservedWorld<'a,W> {
     pub fn check(&self)->Result<(),String> {match self.missing.get() {Some(p)=>Err(format!("cell {p:?}: {}",self.world.known_block(p).err().unwrap_or("unavailable"))),None=>Ok(())}}
 }
 impl<W:World> World for ObservedWorld<'_,W> {
-    fn observe_axis_contact(&self,c:law::basis::sweep::AxisContact) {self.world.observe_axis_contact(c);}
-    fn observe_tick(&self) {self.world.observe_tick();}
+    world_forwards!(world; observe_tick, observe_axis_contact, state_id, uniform, min_y, difficulty, natural_regeneration, fast_lava);
     #[inline]
     fn known_block(&self,p:BlockPos)->Result<&Block,&str> {self.world.known_block(p).inspect_err(|_|self.mark_missing(p))}
     #[inline]
@@ -34,12 +71,6 @@ impl<W:World> World for ObservedWorld<'_,W> {
         if self.indexed && self.world.loaded(p) {return true;}
         self.known_block(p).is_ok() && !self.indexed && self.world.loaded(p)
     }
-    fn state_id(&self,p:BlockPos)->Option<StateId> {self.world.state_id(p)}
-    fn uniform(&self,lo:BlockPos,hi:BlockPos)->Option<&Block> {self.world.uniform(lo,hi)}
-    fn min_y(&self)->i32 {self.world.min_y()}
-    fn difficulty(&self)->u8 {self.world.difficulty()}
-    fn natural_regeneration(&self)->bool {self.world.natural_regeneration()}
-    fn fast_lava(&self)->bool {self.world.fast_lava()}
     fn has_fluid(&self)->bool {self.fluids}
     fn has_inside_effects(&self)->bool {self.inside}
     fn has_fluid_in(&self,lo:BlockPos,hi:BlockPos)->bool {self.fluids && self.world.has_fluid_in(lo,hi)}
@@ -90,32 +121,11 @@ impl<'a,W> MeteredWorld<'a,W> {
     pub fn take_ticks(&self)->u64 {self.ticks.replace(0)}
 }
 impl<W:World> World for MeteredWorld<'_,W> {
-    fn observe_axis_contact(&self,c:law::basis::sweep::AxisContact) {self.world.observe_axis_contact(c);}
+    world_forwards!(world; observe_axis_contact, block, known_block, hook_block, fluid_block, raw_fluid_block,
+        state_id, uniform, loaded, difficulty, natural_regeneration, min_y, fast_lava, has_fluid, has_inside_effects,
+        has_fluid_in, has_inside_effects_in, state_footprint, observe_region, observe_sweep, collision_cell_bounds,
+        visit_collision_cells, collision_shape, extra_collisions, visit_extra_collisions);
     fn observe_tick(&self) {self.ticks.set(self.ticks.get()+1);self.world.observe_tick();}
-    fn block(&self,p:BlockPos)->&Block {self.world.block(p)}
-    fn known_block(&self,p:BlockPos)->Result<&Block,&str> {self.world.known_block(p)}
-    fn hook_block(&self,p:BlockPos)->&Block {self.world.hook_block(p)}
-    fn fluid_block(&self,p:BlockPos)->&Block {self.world.fluid_block(p)}
-    fn raw_fluid_block(&self,p:BlockPos)->Option<&Block> {self.world.raw_fluid_block(p)}
-    fn state_id(&self,p:BlockPos)->Option<law::basis::cell::StateId> {self.world.state_id(p)}
-    fn uniform(&self,lo:BlockPos,hi:BlockPos)->Option<&Block> {self.world.uniform(lo,hi)}
-    fn loaded(&self,p:BlockPos)->bool {self.world.loaded(p)}
-    fn difficulty(&self)->u8 {self.world.difficulty()}
-    fn natural_regeneration(&self)->bool {self.world.natural_regeneration()}
-    fn min_y(&self)->i32 {self.world.min_y()}
-    fn fast_lava(&self)->bool {self.world.fast_lava()}
-    fn has_fluid(&self)->bool {self.world.has_fluid()}
-    fn has_inside_effects(&self)->bool {self.world.has_inside_effects()}
-    fn has_fluid_in(&self,lo:BlockPos,hi:BlockPos)->bool {self.world.has_fluid_in(lo,hi)}
-    fn has_inside_effects_in(&self,lo:BlockPos,hi:BlockPos)->bool {self.world.has_inside_effects_in(lo,hi)}
-    fn state_footprint(&self,r:law::state_reads::StateReads,w:law::state_reads::StateReads) {self.world.state_footprint(r,w)}
-    fn observe_region(&self,q:law::footprint::Query,lo:BlockPos,hi:BlockPos) {self.world.observe_region(q,lo,hi)}
-    fn observe_sweep(&self,a:law::Aabb,b:law::Aabb) {self.world.observe_sweep(a,b)}
-    fn collision_cell_bounds(&self,b:law::Aabb,lo:BlockPos,hi:BlockPos)->Option<(BlockPos,BlockPos)> {self.world.collision_cell_bounds(b,lo,hi)}
-    fn visit_collision_cells(&self,b:law::Aabb,lo:BlockPos,hi:BlockPos,visit:impl FnMut(BlockPos)->bool)->bool {self.world.visit_collision_cells(b,lo,hi,visit)}
-    fn collision_shape(&self,p:BlockPos,c:law::CollisionContext)->&law::VoxelShape {self.world.collision_shape(p,c)}
-    fn extra_collisions(&self,b:law::Aabb,c:law::CollisionContext)->Vec<law::VoxelShape> {self.world.extra_collisions(b,c)}
-    fn visit_extra_collisions(&self,b:law::Aabb,c:law::CollisionContext,v:impl FnMut(law::shapes::ShapeView<'_>)->bool)->bool {self.world.visit_extra_collisions(b,c,v)}
 }
 impl<W:Source> Source for MeteredWorld<'_,W> {
     fn cell(&self,t:u64,p:BlockPos,m:u8)->Result<Canonical,Refusal> {self.world.cell(t,p,m)}

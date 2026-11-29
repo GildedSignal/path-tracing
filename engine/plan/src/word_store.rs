@@ -2,7 +2,7 @@
 //! Exploration never certifies; only the single winning route is recorded and guarded.
 use std::collections::{HashMap, HashSet};
 use law::{
-    Block, BlockPos, CollisionContext, FluidKind, Inside, PlayerState, VoxelShape, World,
+    Block, BlockPos, FluidKind, Inside, PlayerState, World,
     codec,
 };
 use crate::{Goal, KitOp, inline::List, kit::water_source_state, lattice, solve::WordStep, state_view::StateAt};
@@ -50,34 +50,11 @@ impl Guard {
 pub struct NoRegen<'a, W>(pub &'a W);
 
 impl<W: World> World for NoRegen<'_, W> {
+    crate::world_forwards!(0; observe_tick, block, known_block, hook_block, fluid_block, raw_fluid_block,
+        state_id, uniform, loaded, min_y, fast_lava, difficulty, has_fluid, has_inside_effects, has_fluid_in,
+        has_inside_effects_in, collision_cell_bounds, visit_collision_cells, collision_shape, extra_collisions,
+        visit_extra_collisions);
     fn natural_regeneration(&self) -> bool { false }
-    fn block(&self, p: BlockPos) -> &Block { self.0.block(p) }
-    fn known_block(&self, p: BlockPos) -> Result<&Block, &str> { self.0.known_block(p) }
-    fn hook_block(&self, p: BlockPos) -> &Block { self.0.hook_block(p) }
-    fn state_id(&self, p: BlockPos) -> Option<law::basis::cell::StateId> { self.0.state_id(p) }
-    fn uniform(&self, lo: BlockPos, hi: BlockPos) -> Option<&Block> { self.0.uniform(lo, hi) }
-    fn fluid_block(&self, p: BlockPos) -> &Block { self.0.fluid_block(p) }
-    fn raw_fluid_block(&self, p: BlockPos) -> Option<&Block> { self.0.raw_fluid_block(p) }
-    fn loaded(&self, p: BlockPos) -> bool { self.0.loaded(p) }
-    fn min_y(&self) -> i32 { self.0.min_y() }
-    fn fast_lava(&self) -> bool { self.0.fast_lava() }
-    fn difficulty(&self) -> u8 { self.0.difficulty() }
-    fn has_fluid(&self) -> bool { self.0.has_fluid() }
-    fn has_inside_effects(&self) -> bool { self.0.has_inside_effects() }
-    fn has_fluid_in(&self, lo: BlockPos, hi: BlockPos) -> bool { self.0.has_fluid_in(lo, hi) }
-    fn has_inside_effects_in(&self, lo: BlockPos, hi: BlockPos) -> bool { self.0.has_inside_effects_in(lo, hi) }
-    fn collision_cell_bounds(&self, b: law::Aabb, lo: BlockPos, hi: BlockPos) -> Option<(BlockPos, BlockPos)> {
-        self.0.collision_cell_bounds(b, lo, hi)
-    }
-    fn visit_collision_cells(&self, b: law::Aabb, lo: BlockPos, hi: BlockPos, visit: impl FnMut(BlockPos) -> bool) -> bool {
-        self.0.visit_collision_cells(b, lo, hi, visit)
-    }
-    fn collision_shape(&self, p: BlockPos, c: CollisionContext) -> &VoxelShape { self.0.collision_shape(p, c) }
-    fn extra_collisions(&self, b: law::Aabb, c: CollisionContext) -> Vec<VoxelShape> { self.0.extra_collisions(b, c) }
-    fn visit_extra_collisions(&self, b: law::Aabb, c: CollisionContext, v: impl FnMut(law::shapes::ShapeView<'_>) -> bool) -> bool {
-        self.0.visit_extra_collisions(b, c, v)
-    }
-    fn observe_tick(&self) { self.0.observe_tick(); }
 }
 
 #[derive(Clone, Debug)]
