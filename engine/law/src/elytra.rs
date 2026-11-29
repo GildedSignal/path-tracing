@@ -4,7 +4,7 @@
 //! is a foreign write from `FireworkRocketEntity.tick` that lands after the rider's
 //! same-tick `travelFallFlying` and takes effect on tick N + 1.
 
-use crate::{math, Vec3};
+use crate::{items::Stock, math, Vec3};
 
 /// `FireworkRocketEntity.tick` (`@75-174`) velocity rewrite in Mojang's exact
 /// bytecode association: `v + look * 0.1 + (look * 1.5 - v) * 0.5`.
@@ -367,37 +367,33 @@ impl EquipmentSlot {
     ];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One stack in an equipment slot: its damage as a `Stock` (an amount inside `0..=max_damage`, the
+/// container `SlotStack.damage` carries), and the glider component as the one fact it is — the
+/// stack glides from a slot, and from no other. `has(DataComponents.GLIDER)` alone and
+/// `EQUIPPABLE` alone both answer `false` at every slot, so the conjunction is one `Option`.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GliderSlotStack {
-    pub has_glider: bool,
-    pub equippable_slot: Option<EquipmentSlot>,
+    pub glider: Option<EquipmentSlot>,
     pub damageable: bool,
-    pub damage: i32,
-    pub max_damage: i32,
+    pub damage: Stock,
 }
 
 impl GliderSlotStack {
     pub const fn elytra(damage: i32) -> Self {
-        Self {
-            has_glider: true,
-            equippable_slot: Some(EquipmentSlot::Chest),
-            damageable: true,
-            damage,
-            max_damage: ELYTRA_MAX_DAMAGE,
-        }
+        Self { glider: Some(EquipmentSlot::Chest), damageable: true, damage: Stock::new(damage, 0, ELYTRA_MAX_DAMAGE) }
     }
 }
 
-/// `ItemStack.nextDamageWillBreak()` (`@0-25`).
-pub const fn next_damage_will_break(damageable: bool, damage: i32, max_damage: i32) -> bool {
-    damageable && damage >= max_damage - 1
+/// `ItemStack.nextDamageWillBreak()` (`@0-25`): no room for one more point — the same "no room"
+/// read as `Stock::full` (`amount >= hi`), one point early. An undamageable stack carries no band
+/// to fill, so it never breaks.
+pub const fn next_damage_will_break(damageable: bool, damage: Stock) -> bool {
+    damageable && damage.amount >= damage.hi - 1
 }
 
 /// `LivingEntity.canGlideUsing(ItemStack, EquipmentSlot)` (`@0-37`).
 pub fn can_glide_using(stack: &GliderSlotStack, slot: EquipmentSlot) -> bool {
-    stack.has_glider
-        && stack.equippable_slot == Some(slot)
-        && !next_damage_will_break(stack.damageable, stack.damage, stack.max_damage)
+    stack.glider == Some(slot) && !next_damage_will_break(stack.damageable, stack.damage)
 }
 
 /// `LivingEntity.canGlide()` (`@0-68`).
@@ -505,8 +501,10 @@ pub fn update_fall_flying(
                 for slot in EquipmentSlot::VALUES {
                     if let Some(stack) = slots[slot as usize].as_mut() {
                         if can_glide_using(stack, slot) {
+                            // Gated by the break test, so the band fills and stops at its top:
+                            // no clamp is needed and none is witnessed.
                             if stack.damageable {
-                                stack.damage += 1;
+                                stack.damage.amount += 1;
                             }
                             worn_slot = Some(slot);
                             break;
@@ -644,12 +642,13 @@ mod tests {
     #[test]
     fn part11_elytra_start_and_stop_witnesses() {
         // evidence/probe-output.txt:10-25 & check-evidence/check-output.txt:4-16
-        assert!(!next_damage_will_break(true, 429, ELYTRA_MAX_DAMAGE));
-        assert!(!next_damage_will_break(true, 430, ELYTRA_MAX_DAMAGE));
-        assert!(next_damage_will_break(true, 431, ELYTRA_MAX_DAMAGE));
-        assert!(next_damage_will_break(true, 432, ELYTRA_MAX_DAMAGE));
+        let d = |amount: i32| Stock::new(amount, 0, ELYTRA_MAX_DAMAGE);
+        assert!(!next_damage_will_break(true, d(429)));
+        assert!(!next_damage_will_break(true, d(430)));
+        assert!(next_damage_will_break(true, d(431)));
+        assert!(next_damage_will_break(true, d(432)));
         // Undamageable glider does not break even at max_damage-1 (check-output.txt:13-15)
-        assert!(!next_damage_will_break(false, 431, ELYTRA_MAX_DAMAGE));
+        assert!(!next_damage_will_break(false, d(431)));
 
         // canGlideUsing checks stack.has_glider && slot match && !next_damage_will_break
         assert!(can_glide_using(&GliderSlotStack::elytra(430), EquipmentSlot::Chest));
@@ -667,11 +666,9 @@ mod tests {
         }
         // Head-equippable glider works only from Head, not Chest (check-output.txt:10-12)
         let head_glider = GliderSlotStack {
-            has_glider: true,
-            equippable_slot: Some(EquipmentSlot::Head),
+            glider: Some(EquipmentSlot::Head),
             damageable: false,
-            damage: 431,
-            max_damage: ELYTRA_MAX_DAMAGE,
+            damage: d(431),
         };
         assert!(can_glide_using(&head_glider, EquipmentSlot::Head));
         assert!(!can_glide_using(&head_glider, EquipmentSlot::Chest));
@@ -722,7 +719,7 @@ mod tests {
         }
         assert_eq!(worn_at, vec![19, 39, 59]);
         assert_eq!(events_at, vec![9, 19, 29, 39, 49, 59]);
-        assert_eq!(slots[EquipmentSlot::Chest as usize].unwrap().damage, 3);
+        assert_eq!(slots[EquipmentSlot::Chest as usize].unwrap().damage.amount, 3);
         assert!(flag7);
 
         // Near-break boundary starting at dmg=429 (check-output.txt:22-77):
@@ -733,13 +730,13 @@ mod tests {
         for t in 0..=40 {
             let res = update_fall_flying(&mut fly, t, false, false, false, false, true, &mut near_break);
             if t < 19 {
-                assert_eq!(near_break[EquipmentSlot::Chest as usize].unwrap().damage, 429);
+                assert_eq!(near_break[EquipmentSlot::Chest as usize].unwrap().damage.amount, 429);
                 assert!(fly);
             } else if t < 39 {
-                assert_eq!(near_break[EquipmentSlot::Chest as usize].unwrap().damage, 430);
+                assert_eq!(near_break[EquipmentSlot::Chest as usize].unwrap().damage.amount, 430);
                 assert!(fly);
             } else if t == 39 {
-                assert_eq!(near_break[EquipmentSlot::Chest as usize].unwrap().damage, 431);
+                assert_eq!(near_break[EquipmentSlot::Chest as usize].unwrap().damage.amount, 431);
                 assert_eq!(res.worn_slot, Some(EquipmentSlot::Chest));
                 assert!(fly);
             } else {
