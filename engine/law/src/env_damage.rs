@@ -25,11 +25,25 @@
 //! `out_of_world`, the window plus the health debit — because that damage type bypasses armour,
 //! resistance and invulnerability, creative included (`core.rs` `FellOutOfWorld`).
 //!
+//! **Nothing is polled.** [`due`] is the schedule: the earliest tick the body's presence may land a
+//! hit on, computed forward from the window and the row's period, and empty when nothing is
+//! present. Its certificate is the body's presence in the cell, and it needs no invalidation
+//! machinery because it stores nothing: a move, an edit of the cell and death are all changes to its
+//! inputs, and the caller re-derives. Between two due ticks nothing runs. [`ask`] stays the cause
+//! handler, and firing it early changes nothing — the window refuses the same ticks either way,
+//! which is what makes the schedule safe to add rather than a second rule.
+//!
+//! The window's own quantity is the rate: its counter must fall to 10 before the same amount lands
+//! again, so a per-tick source hurts one hit in **ten** ticks, not one per tick. A body that leaves
+//! the cell and re-enters does not get a hit earlier — the deadline is the body's, never the dwell
+//! time's (`left-and-re-entered-early` in `data/env_damage_schedule.tsv`, and the agreement test
+//! that makes [`due`] the inverse of the gate rather than a second copy of it).
+//!
 //! Every amount is joined to its provenance in `tests/data/env_damage.tsv`, and the witness
 //! (`tests/env_damage_witness.rs`) fails if a cited path does not exist.
 
 use crate::core::{window, Hit};
-use crate::{ContactDamage, PlayerState};
+use crate::{ContactDamage, HurtCooldown, PlayerState};
 
 /// The seven sources the body's place in the world hurts it with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +156,10 @@ pub struct Exposure {
 /// Returns `(asked, landed)`: `asked` is the mask of rows whose condition and period were met and
 /// whose own gate allowed a request, `landed` the mask of those the pipeline accepted. The two
 /// differ exactly where the shared window refused, which is the rate the behaviour is about.
+///
+/// This is the *cause*, not the poll: a caller schedules [`due`] and fires this when the cause
+/// arrives. Firing it off-schedule changes nothing, because the window refuses the same ticks
+/// either way — that is what makes the schedule safe to add.
 pub fn ask(s: &mut PlayerState, exposure: Exposure) -> (u8, u8) {
     let (mut asked, mut landed) = (0u8, 0u8);
     for row in RATES {
@@ -154,6 +172,52 @@ pub fn ask(s: &mut PlayerState, exposure: Exposure) -> (u8, u8) {
         if accepted { landed |= bit; }
     }
     (asked, landed)
+}
+
+/// The hurt window (`core::window`) read as a **deadline** rather than as a gate: it accepts while
+/// `remaining_ticks <= 10`, and that counter falls by one a tick until 0, so the first tick it
+/// accepts is the crossing of 10. An amount larger than `last_raw_hit` takes the excess at once,
+/// so it is due now. This is the inverse of the gate, not a second copy of it: the witness
+/// (`the_schedule_agrees_with_the_window`) walks every cooldown state and requires the first tick
+/// `ask` lands to be the tick this names.
+pub fn next_hit(cooldown: &HurtCooldown, now: i32, amount: f32) -> i32 {
+    if cooldown.remaining_ticks <= 10 || amount > cooldown.last_raw_hit { now }
+    else { now + cooldown.remaining_ticks - 10 }
+}
+
+/// The first tick at or after `at` that a row with `every` may ask on (`every = 0` is any tick).
+fn on_beat(at: i32, every: i32) -> i32 {
+    if every == 0 { at } else { at + (every - at.rem_euclid(every)) % every }
+}
+
+/// The schedule: the earliest tick at which the body's presence may land a hit, and the mask of
+/// rows that become due then. `None` when nothing is present or the body is dead.
+///
+/// **The certificate is the body's presence in the cell**, and this is a pure function of it and of
+/// the body's window — so there is nothing stored to invalidate: any move (which changes the mask,
+/// and for a cell walk is what re-runs the row), an edit that changes the cell (which changes the
+/// mask) and death (which empties it) are all just inputs changing, and the caller re-derives.
+/// The empty answer is the certificate: nothing can happen until something breaks it.
+///
+/// Between two due ticks nothing runs, and the quantity is the window's, so the crossings of a
+/// per-tick source are ten ticks apart, not one. A body that leaves the cell and re-enters does
+/// **not** get a hit earlier: the deadline is a property of the body's window, never of the time
+/// spent in the cell (the witness's `left-and-re-entered-early` row).
+pub fn due(s: &PlayerState, exposure: Exposure) -> Option<(i32, u8)> {
+    if s.health <= 0.0 { return None; }
+    let mut best: Option<(i32, u8)> = None;
+    for row in RATES {
+        let bit = row.source.bit();
+        if exposure.sources & bit == 0 { continue; }
+        let Some(hit) = row.damage.hit(exposure.wall) else { continue };
+        let at = on_beat(next_hit(&s.hurt_cooldown, exposure.tick, hit.amount), row.every);
+        best = Some(match best {
+            Some((tick, mask)) if tick < at => (tick, mask),
+            Some((tick, mask)) if tick == at => (tick, mask | bit),
+            _ => (at, bit),
+        });
+    }
+    best
 }
 
 /// `ServerResourceEvent::FellOutOfWorld`: the window, then the health debit, with no armour,
