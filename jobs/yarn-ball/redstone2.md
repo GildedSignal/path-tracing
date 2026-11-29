@@ -31,11 +31,15 @@ const fn scheduled(fires: bool, delay: Delay) -> Option<Delay> { if fires { Some
 
 | rule | before | after |
 |---|---|---|
-| `diode_tick` | `DiodeTick` (9 lines) + a guard and a 4-arm `match` on `(powered, should_turn_on)` (20) | one guard `locked \|\| (powered && should_turn_on)`, then `Tick::set(!powered, scheduled(!powered && !should_turn_on, (game_delay, VeryHigh)))` (11) |
+| `diode_tick` | `DiodeTick` (9) + guard and 4-arm `match` on `(powered, should_turn_on)` (21) | one guard `locked \|\| (powered && should_turn_on)`, then `Tick::set(!powered, scheduled(!powered && !should_turn_on, (game_delay, VeryHigh)))` (12) |
 | `observer_tick` | `ObserverTick` (5) + if/else (8) | `Tick::set(!powered, scheduled(!powered, OBSERVER))` (4) |
-| `dispenser_neighbor_changed` | `DispenserEdge` (6) + 3-arm `match` (13) | `if powered == triggered { Tick::IDLE }` then `Tick::set(powered, scheduled(powered, DISPENSER))` (11) |
+| `dispenser_neighbor_changed` | `DispenserEdge` (6) + 3-arm `match` (13) | `if powered == triggered { Tick::IDLE }` then `Tick::set(powered, scheduled(powered, DISPENSER))` (12) |
 | `tick_priority_value` | `priority as i32` behind a name (4) | gone; the row asserts `p as i32` |
+| `Tick` + `Tick::set`/`IDLE` + `scheduled` | — | the one row the three stand on (12 + 4) |
 | `diode_neighbor_schedule`, `observer_arms`, `TorchTick.restart_after` | `Option<(i32, TickPriority)>` | `Option<Delay>` (same type, one spelling) |
+
+Those regions measure **66 code lines before, 44 after** (per-item counts with
+`perl scripts/law-lines.pl`-style counting: non-blank, non-comment).
 
 Three case enums and their guards are one row. `IgnoredLocked` was not a case either: a dropped tick
 writes nothing and schedules nothing, which is `Tick::IDLE`, the same value as `NoChange`.
@@ -117,12 +121,13 @@ expected value still comes from its own row's columns.
 
 ## Branches
 
-`w2/redstone2` on worktree `D:/path-tracing-wt/w2-redstone2`, two commits:
+`w2/redstone2` on worktree `D:/path-tracing-wt/w2-redstone2`, three commits:
 
 1. `redstone: carry the (delay, priority) table as this lane's base` — the redstonedelays landing was
    uncommitted in the session tree, so HEAD 3cf0589 does not carry the premise this lane starts from.
    Taken verbatim (`351 -> 343`).
-2. `redstone: a tick answer is one write and one schedule` — this fold (`343 -> 321`).
+2. `redstone: a delayed block tick's answer is one write and one schedule` — this fold (`343 -> 321`).
+3. `jobs: redstone2's per-item line counts, measured` — this report's table.
 
 `map/now.md` and `README.md`: only the yardstick quote moved (`17567 -> 17537` code, `26272 -> 26254`
 raw), because the commit hook fails when either doc disagrees with `scripts/yardstick.sh`. No prose
