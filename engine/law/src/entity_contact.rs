@@ -1064,6 +1064,62 @@ mod crowd_witness {
         assert!(forward.iter().flatten().count() > 200, "scene should be crowded");
     }
 
+    /// A box a broad phase cannot bin is in no bucket, and `Aabb::is_nonempty_finite` is the gate.
+    /// Two inputs, two different reasons the literal scan agrees or does not:
+    ///
+    /// - a **non-finite** box: the index drops it, and the scan drops it too, because a NaN box
+    ///   intersects nothing. Both lists are empty, by different routes. This is the case the gate
+    ///   exists for — without it `section_coord(NaN)` is a lie.
+    /// - a **zero-volume** box (empty on an axis, finite): here the two genuinely disagree. The
+    ///   scan keeps it — `Aabb::intersects` is a strict interval overlap, so a zero-volume box
+    ///   inside a mover *does* intersect it — while `rebuild` refuses to bin it, so the index is
+    ///   one neighbour short. No vanilla entity has a zero-volume AABB (`EntityDimensions` widths
+    ///   are positive), so no row can decide which is the law. Recorded so the choice is not
+    ///   silent; changing either side must change this test.
+    #[test]
+    fn boxes_a_broad_phase_cannot_bin_are_in_no_bucket() {
+        let mut base: Vec<ContactEntity> = (0..12)
+            .map(|i| {
+                ContactEntity::player(
+                    Vec3::new((i % 4) as f64 * 0.5 - 0.75, 0.0, (i / 4) as f64 * 0.5),
+                    Vec3::default(),
+                )
+            })
+            .collect();
+        let point = ContactEntity {
+            aabb: Aabb::new(0.25, 1.0, 0.25, 0.25, 1.0, 0.25),
+            ..ContactEntity::player(Vec3::new(0.25, 1.0, 0.25), Vec3::default())
+        };
+        let nan = ContactEntity {
+            aabb: Aabb::ordered(f64::NAN, 0.0, 0.0, 1.0, 2.0, 1.0),
+            ..ContactEntity::player(Vec3::new(0.5, 0.0, 0.5), Vec3::default())
+        };
+        base.push(point);
+        base.push(nan);
+        // Wider than a 2x2-cell span, so it takes the oversized route instead of a bucket.
+        base.push(ContactEntity {
+            aabb: Aabb::new(-3.0, 0.0, -3.0, 3.0, 2.0, 3.0),
+            ..ContactEntity::player(Vec3::new(0.0, 0.0, 0.0), Vec3::default())
+        });
+
+        let mut index = SpatialCrowdIndex::new();
+        index.rebuild(&base);
+        let mut out = Vec::new();
+        for i in 0..base.len() {
+            index.query_pushable(&base, i, &mut out);
+            assert!(!out.contains(&12) && !out.contains(&13), "mover {i} reached an unbinnable box");
+        }
+
+        // The scan agrees on the NaN box and disagrees on the zero-volume one.
+        let mut reference = Vec::new();
+        for i in 0..12 {
+            reference.extend(mojang_hits(&base, i).iter().map(|&(.., j)| j));
+        }
+        assert!(!reference.contains(&13), "a NaN box intersects nothing");
+        assert!(reference.contains(&12), "a zero-volume box inside a mover does intersect it");
+        against_mojang(base[..12].to_vec());
+    }
+
     /// The literal Mojang reference O(N^2) section scan, route-agnostic: it judges the mover's
     /// own buckets, the cell probe and the oversized list alike. Returns the cram events.
     fn against_mojang(base: Vec<ContactEntity>) -> Vec<(usize, f32)> {
