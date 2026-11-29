@@ -141,10 +141,6 @@ impl AffineBody {
         *p = self.advance(v, Medium::Steady(in_water), |delta| p.plus(delta));
     }
 
-    /// `k` free ticks; the caller certifies no contact inside them.
-    pub fn run(&self, p: &mut Vec3, v: &mut Vec3, in_water: bool, k: u32) {
-        for _ in 0..k { self.tick(p, v, in_water); }
-    }
 }
 
 /// `Entity.getInputVector`: the input, normalised past length 1, scaled by the

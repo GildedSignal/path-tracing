@@ -1,0 +1,48 @@
+# The yarn: untangle the port by behaviour
+
+**Goal:** the port is a knot of Mojang's classes. Untie it into the few principles it is made of,
+so the law reduces the way a circuit reduces — modules in parallel (the same behaviour, different
+parameters) folded to one, modules in series (the same pipeline) folded to one. The first pass is
+slow; once the knot loosens, the rest falls out.
+
+**The measure is behaviour, never the class.** Never say "Button and TripwireHook share a
+function, so merge them". Say "a bounded integer field relaxing over the cell graph, so one
+generator with the decay, the bound and the source set as parameters". A file boundary that
+matches `net.minecraft.world.level.block.*` is evidence of nothing.
+
+**What a generator is here.** A pure recurrence: state in, state out, one tick or one event, with
+no allocation, no world access beyond a cell query, and its parameters as data. Two call sites are
+the same generator when one recurrence with different rows reproduces both, bit for bit.
+
+**What to return, per behaviour**
+
+| Column | Meaning |
+|---|---|
+| instance | the behaviour in one clause, no jargon |
+| where | `file:line` of every implementation, with its code lines (`perl scripts/law-lines.pl`) |
+| generator | the recurrence, its state, its parameters — in a form a programmer could write |
+| differences | the parameters that actually differ between instances, and any that do not (candidates to delete) |
+| rows | the witness rows that pin it (`engine/law/tests/data/*.tsv`, or in-file `#[cfg(test)]` with its line range) |
+| reduction | what collapses, into what, and the code lines saved |
+
+Then: **the three biggest reductions** in your area, ranked, each with the reason it is safe
+(which rows prove it) and the one thing that could make it unsafe.
+
+**Hard rules**
+
+- Read-only. No edits, no builds, no commits, no pushes. Return text.
+- Read `map/` first. Speak in its vocabulary ([`map/vocabulary.md`](../../map/vocabulary.md)).
+- Count code lines with `perl scripts/law-lines.pl`, per file with `PER_FILE=1`. Never estimate.
+- A deletion is sound only if every jar row, replay and flight is unchanged. If a row would move,
+  say which row and by how much (ULP count, not "small").
+- No made-up numbers. If you did not measure it, say "not measured".
+- Suspicious of code reached only by `tests/jar.rs` or only by an in-file test: it is often a
+  unique rule, not a twin.
+
+**The six behaviours** ([inventory](inventory.md)): motion under forces and contacts; sight and
+reach; count down, fire, reset; settle to a fixed point after an edit; quantities with capacity;
+a value under gated factors.
+
+**This session's split.** `motion`, `settle`, `quantities`, `clocks`, `sight` take one behaviour
+each. The integrator takes `scale`'s remaining users and merges the results into one reduction
+order, judged by `cargo test -p law` and `perf_core`.

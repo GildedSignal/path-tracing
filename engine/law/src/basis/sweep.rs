@@ -5,7 +5,7 @@
 //! recurrence and never change it.
 
 use crate::shapes::{ShapeView, SharedCollider};
-use crate::{Aabb, Axis, Block, BlockPos, CollisionContext, Input, PlayerState, Vec3, VoxelShape, World};
+use crate::{Aabb, Axis, CollisionContext, Vec3, VoxelShape, World};
 
 pub const CONTACT_ZERO: f64 = 1.0e-7;
 pub const CONTACT_HIT: f64 = 1.0e-5f32 as f64;
@@ -152,38 +152,6 @@ pub fn collide(world: &impl World, b: Aabb, context: CollisionContext, v: Vec3, 
     }
     report.report(world);
     result
-}
-
-/// The player's tick with its contact flags recorded, in axis-pass order.
-pub fn tick(state: &mut PlayerState, world: &impl World, input: &Input) -> Option<(Vec3, Vec3, Vec<AxisContact>)> {
-    let recorder = ContactRecorder { world, passes: std::cell::RefCell::new(Vec::new()) };
-    let (wanted, moved) = crate::tick_with_collision(state, &recorder, input)?;
-    Some((wanted, moved, recorder.passes.into_inner()))
-}
-struct ContactRecorder<'a, W> { world: &'a W, passes: std::cell::RefCell<Vec<AxisContact>> }
-impl<W: World> World for ContactRecorder<'_, W> {
-    fn observe_axis_contact(&self, c: AxisContact) { self.passes.borrow_mut().push(c); self.world.observe_axis_contact(c); }
-    fn observe_tick(&self) { self.world.observe_tick(); }
-    fn block(&self, p: BlockPos) -> &Block { self.world.block(p) }
-    fn hook_block(&self, p: BlockPos) -> &Block { self.world.hook_block(p) }
-    fn fluid_block(&self, p: BlockPos) -> &Block { self.world.fluid_block(p) }
-    fn raw_fluid_block(&self, p: BlockPos) -> Option<&Block> { self.world.raw_fluid_block(p) }
-    fn state_id(&self, p: BlockPos) -> Option<crate::basis::cell::StateId> { self.world.state_id(p) }
-    fn loaded(&self, p: BlockPos) -> bool { self.world.loaded(p) }
-    fn difficulty(&self) -> u8 { self.world.difficulty() }
-    fn natural_regeneration(&self) -> bool { self.world.natural_regeneration() }
-    fn min_y(&self) -> i32 { self.world.min_y() }
-    fn fast_lava(&self) -> bool { self.world.fast_lava() }
-    fn has_fluid(&self) -> bool { self.world.has_fluid() }
-    fn has_inside_effects(&self) -> bool { self.world.has_inside_effects() }
-    fn state_footprint(&self, r: crate::state_reads::StateReads, w: crate::state_reads::StateReads) { self.world.state_footprint(r, w) }
-    fn observe_region(&self, q: crate::footprint::Query, lo: BlockPos, hi: BlockPos) { self.world.observe_region(q, lo, hi) }
-    fn observe_sweep(&self, a: Aabb, b: Aabb) { self.world.observe_sweep(a, b) }
-    fn collision_cell_bounds(&self, b: Aabb, lo: BlockPos, hi: BlockPos) -> Option<(BlockPos, BlockPos)> { self.world.collision_cell_bounds(b, lo, hi) }
-    fn visit_collision_cells(&self, b: Aabb, lo: BlockPos, hi: BlockPos, visit: impl FnMut(BlockPos) -> bool) -> bool { self.world.visit_collision_cells(b, lo, hi, visit) }
-    fn collision_shape(&self, p: BlockPos, c: CollisionContext) -> &VoxelShape { self.world.collision_shape(p, c) }
-    fn extra_collisions(&self, b: Aabb, c: CollisionContext) -> Vec<VoxelShape> { self.world.extra_collisions(b, c) }
-    fn visit_extra_collisions(&self, b: Aabb, c: CollisionContext, v: impl FnMut(ShapeView<'_>) -> bool) -> bool { self.world.visit_extra_collisions(b, c, v) }
 }
 
 /// `Entity.collide` for a body without step-up, unobserved: what `v` moves `b` by.

@@ -77,3 +77,55 @@ Landed: `engine/law/src/basis/scale.rs`, used by `attributes::movement_speed_val
 
 Each slice is judged by the rows it does not touch plus the rows that exist: `cargo test -p law`,
 `perf_core`, and a flight when it reaches his game.
+
+## Sight and reach, measured (2,680 code lines across seven files)
+
+**One cell query replaces four traits — 89 code lines, 20 method declarations.** `PortalWorld` 8,
+`PistonWorld` 4, `Rails` 3, `WorldMut` 5 declarations, plus their impls in `sim.rs` (14 + 15 + 14).
+Every answer is already a projection of a fact with its own witness: `Rules` in `basis/cell.rs` is
+the source of `PistonBlock` (already so), of `Rails::is_redstone_conductor`, and of portal
+`replaceable`/`solid`/`has_horizontal_axis`. The query is `level()`, `cell(p) -> Cell`, `column_top`,
+`colliders`, `set`, `scheduled`, `observe`. Two things it must not absorb: a shape that depends on a
+block entity, and `column_top`, which is the start of the portal's Y run — answering it by scanning
+`cell` moves the 72 `portal` rows.
+
+**186 lines are a second copy of shape facts.** 171 of shulker shapes are functions of the block
+entity's animation progress, not of a cell, so they need a seam keyed by (state, progress), not a
+fold. The other 15 (`get_xz_offset` + `bamboo_outline_aabb`) duplicate `models.tsv` field 22, which
+`ModelId::block_at` already applies; re-point the 60 `OFFSET_SEED`/`OFFSET_BLOCK` rows and the copy
+goes.
+
+**72 lines fold onto one `scan` and one `clip_shape`.** `fall_reset_clip` 23→5, `clip_face` −24,
+`get_approximate_nearest_f32` −13, the portal tiers −10, `can_host_frame` −8. Safety is one strict
+`<` (first wins) and one `inside` predicate; the predicates are *not* equal today (`find_index`
+accepts `== max`, `contains` is half-open), so the 511 `rays.tsv` rows decide it and must run first.
+
+**38 code lines have no caller at all:** `sweep::tick` + `ContactRecorder` (30),
+`face_comparisons` + `CONTACT_ZERO`/`CONTACT_HIT` (8). Nothing reaches them; they are the only
+free deletion in the law.
+
+**Reach is three units under one name:** a metric 4.5 (+0.5 creative, +1.0 server tolerance) on the
+unit cube; a segment length (`boat.rs` is the only place a range becomes a ray end); and an L∞ box
+count (16 nether, 128 overworld, spiral 16 → 1,089 columns).
+
+## The reduction order, measured by the five readers
+
+Ranked by code lines removed per unit of risk. Every number is `PER_FILE=1 perl scripts/law-lines.pl`.
+
+| # | reduction | lines | why it is safe | what could make it unsafe |
+|---|---|---|---|---|
+| 1 | the observer copy of the sweep: `sweep::tick` + `ContactRecorder` + `body::run` | **38, landed** | zero references anywhere; no row, no test | only that a future observer wants the passes as data |
+| 2 | four traits → one cell query (`PortalWorld`, `PistonWorld`, `Rails`, `WorldMut`) | 89 | every answer is already a projection of `Rules`; 72 `portal` rows pin the behaviour | answering `column_top` from `cell` moves the portal's base corner |
+| 3 | five redstone delay rules → one `(delay, priority)` table | 104 | 92 rows already parse straight into `(delay, priority)`; nothing outside `tests/jar.rs` calls them | losing the precedence order of the three priority branches |
+| 4 | one value-shape generator: elapsed ticks → progress (mining, bow, crossbow, attack, shield) | ~89 | 16 + 26 + 27 + 5 + 4 rows are `(f, at, step)` shapes | re-expressing the closed form as an accumulate: **16.4 % of 5,172 values differ, max 20 ticks**; keep `p * n`, never `+ p` |
+| 5 | stack and inventory transfer → one `take` | 97 | no jar row mentions merge, fill, slots or stacks; two in-file tests only | `add` exits on progress, not on room; the capacity is spelled twice (`items.rs:554` vs `592`) |
+| 6 | fluid amount → one `Amount` with `legacy()/from_legacy()` | 79 | 21 `world_sim.tsv` rows carry the amount explicitly; the bucket pair pins source-only | the witness tag drops `falling`, so a wrong fold stays green and moves lava's spread delay |
+| 7 | food, saturation, exhaustion, health → one chained `Stock` | 74 | `to_bits` rows pin the sums; `drain` is already the canonical instance | **no row makes a clamp bind** (14.9 against 20, 0.014 against 40), so cap order is witnessed by prose |
+| 8 | bodies: `drag` gains the friction it already has; `FALLING_BLOCK` merges into `ITEM`; unread params go | ~60 | the recurrence is pinned as a recurrence (`THROW_TRAJ` 40, `MC_TICK` 151, `falling.tsv` 20) | folding the vertical term naively: `travel_air`'s gravity is replaced by levitation after a climbable bump |
+| 9 | the push path: one 6-row contact table, one scan closure | ~43 | the result order is a total order on `(sx, zy, j)` | dropping the `lookup_bucket` probe or the `large_entities` route returns a silently short list |
+| 10 | the wither period twin (`player.rs` copy of `EffectKind::Wither`) | 9 | bit-identical for every amplifier the constructor holds | none found |
+
+**The witness gaps the folds will meet, named so they are decided before the code moves:** no row makes
+the food or exhaustion cap bind; the fluid witness tag omits `falling`; the cross-chunk
+`(priority, sub_tick_order)` merge is unwitnessed (every due fluid cell in `B_FLUID` sits at `z ≥ 0`);
+and `attributes.tsv` pins a JVM sum order that `Order::Key` misses by 1 ULP on the sprint row.

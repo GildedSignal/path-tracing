@@ -1,3 +1,5 @@
+use crate::basis::scale::{chain, Step};
+
 /// A block at a position. The adapter changes the identity on replacement,
 /// including replacement by the same block state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,32 +86,27 @@ impl Default for MiningModifiers {
     }
 }
 
-/// `Player.getDestroySpeed` (`@0-175`) in Mojang's exact `f32` operation order.
+/// `Player.getDestroySpeed` (`@0-175`) in Mojang's exact `f32` operation order: one chain of
+/// gated factors, the efficiency gate reading the value the chain has reached.
 pub fn player_destroy_speed(modifiers: MiningModifiers) -> f32 {
-    let mut f = modifiers.tool_base_speed;
-    if f > 1.0f32 {
-        f += modifiers.mining_efficiency as f32;
-    }
-    if let Some(amp) = modifiers.haste_or_conduit_amp {
-        f *= 1.0f32 + ((amp + 1) as f32) * 0.2f32;
-    }
-    if let Some(amp) = modifiers.fatigue_amp {
-        let factor = match amp {
-            0 => 0.3f32,
-            1 => 0.09f32,
-            2 => 0.0027f32,
-            _ => 8.1e-4f32,
-        };
-        f *= factor;
-    }
-    f *= modifiers.block_break_speed as f32;
-    if modifiers.eye_in_water {
-        f *= modifiers.submerged_mining_speed as f32;
-    }
-    if !modifiers.on_ground {
-        f /= 5.0f32;
-    }
-    f
+    let haste = modifiers.haste_or_conduit_amp.map_or(1.0f32, |amp| 1.0f32 + ((amp + 1) as f32) * 0.2f32);
+    let fatigue = match modifiers.fatigue_amp {
+        None => 1.0f32,
+        Some(0) => 0.3f32,
+        Some(1) => 0.09f32,
+        Some(2) => 0.0027f32,
+        Some(_) => 8.1e-4f32,
+    };
+    let submerged = if modifiers.eye_in_water { modifiers.submerged_mining_speed as f32 } else { 1.0 };
+    let grounded = if modifiers.on_ground { 1.0 } else { 5.0 };
+    chain(modifiers.tool_base_speed, &[
+        Step::AddIfAbove { threshold: 1.0, amount: modifiers.mining_efficiency as f32 },
+        Step::Mul(haste),
+        Step::Mul(fatigue),
+        Step::Mul(modifiers.block_break_speed as f32),
+        Step::Mul(submerged),
+        Step::Div(grounded),
+    ])
 }
 
 impl MiningModifiers {
