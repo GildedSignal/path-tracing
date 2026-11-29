@@ -1,0 +1,73 @@
+# light.tsv — the plane's witness. One row, one observation, one provenance.
+#
+# LIGHT  <edits> <qx,qy,qz> <sky> <block> <prov>
+# BRIGHT <edits> <skyDarken> <qx,qy,qz> <level> <prov>
+# BALL   <radius> <cells> <prov>
+# OPAQUE <returned> <max> <prov>
+#
+# <edits> is `-` for a world of nothing but sky, else items joined by `;`, each
+# `x,y,z,dampening,emission` or `box,x0,y0,z0,x1,y1,z1,dampening,emission`.
+# A column's top is one above its highest cell with a dampening; a column with none is open from -64.
+#
+# PARTIAL, and why: the crate's generated tables carry no light column (`engine/world/data/states.tsv`
+# has a block and a model, not `getLightDampening`/`getLightEmission`), so a cell's two numbers enter
+# here as the row's own input, and the per-block table (stone 15, glass 0, torch 14, ...) is not
+# judged. What is judged is the law those numbers feed: the falloff, the column, the cap.
+#
+# (4r^3 + 6r^2 + 8r)/3 + 1: the cells a derivation rewrites at r = MAX = 15, reads at r = 2 * MAX,
+# and the shell at 16 is 1026 of that difference. Both channels write at most 9982 and read 75762,
+# whatever the world's extent: the diameter is the radius, never the world.
+BALL 15 4991 derived:light.rs:77
+BALL 16 6017 derived:light.rs:77
+BALL 30 37881 derived:light.rs:77
+OPAQUE 16 15 jar:LightEngine.getLightDampeningInto@69
+# The sky is a column's: `isSourceLevel` answers level == 15, and a cell at or above its column's top
+# carries it, down to the world's bottom where no block stands.
+LIGHT - 0,70,0 15 0 jar:SkyLightEngine.isSourceLevel@1-7
+LIGHT - 0,-64,0 15 0 jar:SkyLightEngine.getLowestSourceY@19-20
+# A step costs `max(1, dampening)` (`getOpacity @0-8`): one block of shade is 14, sideways, forever —
+# the shadow does not deepen with depth, only with the distance to open sky.
+LIGHT 0,70,0,15,0 0,69,0 14 0 jar:LightEngine.getOpacity@0-8
+LIGHT 0,70,0,15,0 0,68,0 14 0 jar:LightEngine.getOpacity@0-8
+LIGHT 0,70,0,15,0 0,0,0 14 0 jar:LightEngine.getOpacity@0-8
+# An opaque cell is dark: an occluding face returns 16, above the highest level. One cell above the
+# shade is still sky.
+LIGHT 0,70,0,15,0 0,70,0 0 0 jar:LightEngine.getLightDampeningInto@69
+LIGHT 0,70,0,15,0 0,71,0 15 0 jar:SkyLightEngine.getLowestSourceY@0-34
+# A column ends at any dampening, not at a motion height: water carries dampening 1, so the sky
+# stops at it and one step under it is 14 (where `Level.getHeight(MOTION_BLOCKING)` would answer
+# the same only by coincidence, and glass — motion, no dampening — the opposite).
+LIGHT 0,70,0,1,0 0,69,0 14 0 jar:ChunkSkyLightSources.isEdgeOccluded@0-8
+# A 3x3 roof at 70: one under its edge is one step from open sky, one under its middle is two.
+LIGHT box,-1,70,-1,1,70,1,15,0 1,69,0 14 0 derived:light.rs:188
+LIGHT box,-1,70,-1,1,70,1,15,0 0,69,0 13 0 derived:light.rs:188
+# A 15x15 roof at 70: the middle is 8 steps from open sky, at any depth under it, and the open cell
+# beside the roof is still the sky's own.
+LIGHT box,-7,70,-7,7,70,7,15,0 0,69,0 7 0 derived:light.rs:188
+LIGHT box,-7,70,-7,7,70,7,15,0 0,60,0 7 0 derived:light.rs:188
+LIGHT box,-7,70,-7,7,70,7,15,0 8,60,0 15 0 jar:SkyLightEngine.isSourceLevel@1-7
+# A source seeds itself with its emission (`getEmission @0-30`), and each step into a cell costs one.
+LIGHT 0,64,0,0,14 0,64,0 15 14 jar:BlockLightEngine.getEmission@0-30
+LIGHT 0,64,0,0,14 1,64,0 15 13 jar:LightEngine.getOpacity@0-8
+LIGHT 0,64,0,0,14 0,65,0 15 13 jar:LightEngine.getOpacity@0-8
+LIGHT 0,64,0,0,14 13,64,0 15 1 derived:light.rs:188
+LIGHT 0,64,0,0,14 14,64,0 15 0 derived:light.rs:188
+LIGHT 0,64,0,0,14 1,64,1 15 12 derived:light.rs:188
+LIGHT 0,64,0,0,14 2,64,1 15 11 derived:light.rs:188
+# An opaque cell stops it, and the light goes round: a dampening of 15 costs all fifteen.
+LIGHT 0,64,0,0,14;1,64,0,15,0 1,64,0 0 0 jar:LightEngine.getLightDampeningInto@69
+LIGHT 0,64,0,0,14;1,64,0,15,0 2,64,0 15 10 derived:light.rs:188
+LIGHT 0,64,0,0,14;1,64,0,15,0 1,64,1 15 12 derived:light.rs:188
+# Two sources are a maximum, never a sum: 10 at the origin, 12 three cells on, and 10 wins one step in.
+LIGHT 0,64,0,0,10;3,64,0,0,12 1,64,0 15 10 derived:light.rs:188
+LIGHT 0,64,0,0,10;3,64,0,0,12 2,64,0 15 11 derived:light.rs:188
+# The radius: a source sixteen cells away reaches nothing, and neither does a level-15 one at fifteen.
+LIGHT 16,64,0,0,14 0,64,0 15 0 derived:light.rs:188
+LIGHT 15,64,0,0,15 0,64,0 15 0 derived:light.rs:188
+# Brightness is `max(block, sky - skyDarken)`; skyDarken is 0 at noon and 11 at night.
+BRIGHT - 0 0,70,0 15 jar:LevelReader.getMaxLocalRawBrightness@0-13
+BRIGHT - 11 0,70,0 4 jar:LevelReader.getMaxLocalRawBrightness@0-13
+BRIGHT 0,64,0,0,5 0 0,70,0 15 derived:light.rs:188
+BRIGHT 0,64,0,0,5 11 0,64,0 5 derived:light.rs:188
+BRIGHT box,-7,70,-7,7,70,7,15,0 11 0,60,0 0 derived:light.rs:188
+BRIGHT box,-7,70,-7,7,70,7,15,0 0 0,60,0 7 derived:light.rs:188
