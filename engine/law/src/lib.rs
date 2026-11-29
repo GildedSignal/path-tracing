@@ -94,6 +94,7 @@ pub mod weather;
 pub mod world_hooks;
 
 pub mod block_hooks;
+pub mod containers;
 pub mod growth;
 pub mod items;
 pub mod items_law;
