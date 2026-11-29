@@ -27,13 +27,33 @@
 //! the **phase** `(t + k*period)`: the period is a fact of the cycle — the sum of its delays — not
 //! of any cell, and the law reads the phase at the tick it needs the value.
 //!
+//! # Determinism: a draw is an input, and only a player is unknown
+//!
+//! Every generator in the law is deterministic, so a certificate names ticks — not likely ticks.
+//! There is no hazard, no expected value, no "assume it changed" re-derivation anywhere in this
+//! module: the three answers are exact, and silence is a proof.
+//!
+//! A **draw is an input, not a hazard** (map principles 7, S230: "the aim, a start speed or a
+//! place are inputs, not keys"). `growth`'s `Wait`, `fluid`'s `next_int_4` and `breath`'s
+//! `JavaRandom` take the drawn value from the caller and carry it as a fact, so an entry computed
+//! from that value is exact given it; a different draw is a re-derivation with different facts,
+//! not a guess. Nothing here samples, and nothing here widens a prediction to cover a possibility.
+//!
+//! The only unknown footprint in the world is a **human player's**. The law's own writes are
+//! deterministic *and declared*: an entry that stands on another's write names it
+//! ([`Dep::Prediction`], ordered by the canonical key), so no entry can be surprised by the law
+//! itself. What remains is a player's write in a cell an entry named — so [`Edit`] is a player's
+//! edit, the dependency set is exactly the cells, the phase and the weather word that entry read,
+//! and that is the whole invalidation surface: one cell hash, one AND, one exact dep check.
+//!
 //! # What an edit costs, per handle
 //!
-//! An edit names one cell. [`SpaceTimeIndex`] hashes the cell's `16^3` section, then ANDs the
-//! cell's `4x4x4` subcell bit against each `(handle, mask)` in that section: **one multiply + one
-//! AND per handle**, no allocation, no scan of the certificates' internals, no generator call. A
-//! handle that is woken re-derives; nothing else moves. A `Time` or `Weather` edit is one word per
-//! certificate that names it, because those are rare and cheap to compare.
+//! A player's edit names one cell. [`SpaceTimeIndex`] hashes the cell's `16^3` section, then ANDs
+//! the cell's `4x4x4` subcell bit against each `(handle, mask)` in that section: **one multiply +
+//! one AND per candidate handle**, no allocation, no scan of the certificates' internals, no
+//! generator call. The index only narrows; each candidate then answers for itself from its own
+//! [`Deps`], so the wake list is exact and nothing is assumed changed. A `Time` or `Weather` edit
+//! is one word per certificate that names it, because those are rare and cheap to compare.
 //!
 //! The crossing computation is bounded by the *value's* range, not by the horizon: the daylight
 //! sensor has at most 16 steps per monotone branch, so a horizon of 100,000 ticks costs what one
@@ -93,13 +113,17 @@ pub enum Dep {
     Prediction(u32),
 }
 
-/// An edit: the only thing that re-derives a certificate.
+/// A player's edit: the only footprint outside the law, and the only thing that re-derives a
+/// certificate. The law's own writes are not edits — they are deterministic and declared, so an
+/// entry that stands on another's write names it (`Dep::Prediction`) and the key orders them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edit {
-    /// A cell was written.
-    Cell(BlockPos),
+    /// A **human player** wrote this cell. No other actor can: every generator is deterministic,
+    /// and its draws are inputs the caller supplies.
+    Player(BlockPos),
     /// The dimension's time jumped (a command, a different world).
     Time,
+    /// The weather changed (a command, or a server that is not the law).
     Weather,
     /// An entry was re-derived and its prediction moved.
     Prediction(u32),
@@ -151,7 +175,7 @@ impl Deps {
     /// `true` costs the AND plus a walk of the (small) exact list.
     pub fn hit(&self, edit: Edit) -> bool {
         match edit {
-            Edit::Cell(pos) => {
+            Edit::Player(pos) => {
                 if self.mask & Dep::Cell(pos).bit() == 0 {
                     return false;
                 }
@@ -467,7 +491,7 @@ impl SpaceTimeIndex {
     pub fn hit(&self, edit: Edit, out: &mut Vec<u32>) {
         out.clear();
         match edit {
-            Edit::Cell(pos) => {
+            Edit::Player(pos) => {
                 let bit = subcell(pos);
                 if let Some(handles) = self.cells.get(&section(pos)) {
                     for (handle, mask) in handles {
@@ -494,8 +518,8 @@ impl SpaceTimeIndex {
 /// The class-major calendar: one sorted column of handles per [`Class`], drained in class order
 /// and then in canonical key order, plus the [`SpaceTimeIndex`] that wakes a handle on an edit.
 ///
-/// The index is the coarse filter (a `4x4x4` subcell); [`Wheel::wake`] then asks each candidate
-/// its own [`Deps`] before answering, so the returned list is exact and the wake-up count is too.
+/// The index only narrows (to a `4x4x4` subcell); [`Wheel::wake`] then asks each candidate
+/// its own [`Deps`], so the returned list is exact and nothing is assumed changed.
 #[derive(Clone, Debug)]
 pub struct Wheel<C, F> {
     /// One slot per placed entry, never removed: the handle is the slot.
@@ -814,10 +838,10 @@ mod tests {
     #[test]
     fn the_bloom_rejects_a_stranger_with_one_and_and_never_lies() {
         let deps = Deps::of(&[Dep::Cell([1, 2, 3]), Dep::Column(4, 5), Dep::Time, Dep::Weather]);
-        assert!(deps.hit(Edit::Cell([1, 2, 3])), "the cell itself");
-        assert!(deps.hit(Edit::Cell([4, 90, 5])), "a cell of the column, any y");
-        assert!(!deps.hit(Edit::Cell([1, 9, 3])), "same column as a cell dep, but not the cell");
-        assert!(!deps.hit(Edit::Cell([0, 0, 0])), "a stranger");
+        assert!(deps.hit(Edit::Player([1, 2, 3])), "the cell itself");
+        assert!(deps.hit(Edit::Player([4, 90, 5])), "a cell of the column, any y");
+        assert!(!deps.hit(Edit::Player([1, 9, 3])), "same column as a cell dep, but not the cell");
+        assert!(!deps.hit(Edit::Player([0, 0, 0])), "a stranger");
         assert!(deps.hit(Edit::Time) && deps.hit(Edit::Weather));
         assert!(!deps.hit(Edit::Prediction(0)));
     }
@@ -872,15 +896,15 @@ mod tests {
         let hb = wheel.place(b);
         assert_ne!(ha, hb);
         // Two multiplies and one AND per handle: an edit outside both is one lookup, no wakes.
-        assert!(wheel.wake(Edit::Cell([0, 0, 0])).is_empty());
+        assert!(wheel.wake(Edit::Player([0, 0, 0])).is_empty());
         assert_eq!(wheel.wakes(), 0);
         // An edit inside one wakes exactly that handle; the other is untouched.
-        assert_eq!(wheel.wake(Edit::Cell([3, 64, 7])), vec![ha]);
-        assert_eq!(wheel.wake(Edit::Cell([40, 70, 40])), vec![hb]);
+        assert_eq!(wheel.wake(Edit::Player([3, 64, 7])), vec![ha]);
+        assert_eq!(wheel.wake(Edit::Player([40, 70, 40])), vec![hb]);
         assert_eq!(wheel.wakes(), 2);
         // The index is the coarse filter; the deps answer. A cell in the same 4x4x4 subcell but a
         // different column is a candidate the deps reject.
-        assert!(wheel.wake(Edit::Cell([3, 64, 6])).is_empty(), "same subcell, a different column");
+        assert!(wheel.wake(Edit::Player([3, 64, 6])).is_empty(), "same subcell, a different column");
         // The scalars are declared by the sensor, so they wake both entries.
         assert_eq!(wheel.wake(Edit::Time).len(), 2);
     }

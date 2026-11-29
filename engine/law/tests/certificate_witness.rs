@@ -141,13 +141,13 @@ fn the_table_covers_the_shapes() {
 fn an_edit_is_answered_by_the_dependencies_not_by_re_deriving() {
     let cert = daylight::derive(&facts(0, 2000));
     assert!(!cert.is_settled());
-    assert!(!cert.survives(Edit::Cell([2, 64, 5])), "its own cell");
-    assert!(!cert.survives(Edit::Cell([2, 200, 5])), "a cell above it: its sky access");
+    assert!(!cert.survives(Edit::Player([2, 64, 5])), "its own cell");
+    assert!(!cert.survives(Edit::Player([2, 200, 5])), "a cell above it: its sky access");
     assert!(!cert.survives(Edit::Time), "the dimension's time");
     assert!(!cert.survives(Edit::Weather), "the weather");
-    assert!(cert.survives(Edit::Cell([2, 64, 7])), "two blocks east");
-    assert!(cert.survives(Edit::Cell([2, 64, 6])), "one block east: a different column");
-    assert!(cert.survives(Edit::Cell([9, 64, 5])), "a different column");
+    assert!(cert.survives(Edit::Player([2, 64, 7])), "two blocks east");
+    assert!(cert.survives(Edit::Player([2, 64, 6])), "one block east: a different column");
+    assert!(cert.survives(Edit::Player([9, 64, 5])), "a different column");
     assert!(cert.survives(Edit::Prediction(0)), "it stands on no prediction");
     assert_eq!(cert.deps().len(), 4, "the sensor read four facts");
 }
@@ -235,9 +235,16 @@ fn an_undisturbed_world_owes_zero_wake_ups() {
     assert_eq!(wheel.resting().len(), (n / 2) as usize, "the gaits rest");
 
     // And an edit that touches one cell wakes exactly the one handle that read it.
-    let woken = wheel.wake(Edit::Cell([3, 64, 1]));
+    let woken = wheel.wake(Edit::Player([3, 64, 1]));
     assert_eq!(woken.len(), 1, "one handle, not a scan of {n}");
     assert_eq!(wheel.wakes(), 1);
+
+    // The case a plan must not react to: a player's edit at a cell no entry named. The index
+    // narrows to the section, the entries' own deps decide, and the answer is silence — the
+    // certificate is untouched, so the plan keeps its time-skip.
+    assert!(wheel.wake(Edit::Player([200, 70, 200])).is_empty(), "a cell no entry names");
+    assert!(wheel.wake(Edit::Player([3, 66, 1])).is_empty(), "same column, no dep on that cell");
+    assert_eq!(wheel.wakes(), 1, "the stranger's edits woke nothing; the named cell woke one");
 }
 
 /// The wake-up count is per handle and the index is the spine's grain: the 16^3 section narrows the
@@ -250,13 +257,13 @@ fn the_index_answers_at_the_spine_grain() {
     let ha = wheel.place(a);
     let hb = wheel.place(b);
     assert_ne!(ha, hb);
-    assert!(wheel.wake(Edit::Cell([0, 0, 0])).is_empty(), "a section with nothing in it");
-    assert_eq!(wheel.wake(Edit::Cell([2, 64, 5])), vec![ha], "the cell itself");
-    assert_eq!(wheel.wake(Edit::Cell([2, 70, 5])), vec![ha], "its column");
-    assert_eq!(wheel.wake(Edit::Cell([40, 64, 40])), vec![hb], "the other sensor");
+    assert!(wheel.wake(Edit::Player([0, 0, 0])).is_empty(), "a section with nothing in it");
+    assert_eq!(wheel.wake(Edit::Player([2, 64, 5])), vec![ha], "the cell itself");
+    assert_eq!(wheel.wake(Edit::Player([2, 70, 5])), vec![ha], "its column");
+    assert_eq!(wheel.wake(Edit::Player([40, 64, 40])), vec![hb], "the other sensor");
     // The index is the coarse filter (a 4x4x4 subcell); the exact deps answer. A cell in the same
     // subcell bit but a different column is a candidate the deps reject: no wake-up.
-    assert!(wheel.wake(Edit::Cell([3, 64, 5])).is_empty(), "same subcell, a different column");
+    assert!(wheel.wake(Edit::Player([3, 64, 5])).is_empty(), "same subcell, a different column");
     assert_eq!(wheel.wake(Edit::Time).len(), 2, "both sensors read the time");
     assert_eq!(wheel.wakes(), 5, "three cell wake-ups and two for the time");
 }
@@ -269,6 +276,6 @@ fn the_cost_is_one_and_per_edit_and_log_per_horizon() {
     assert_eq!(cert.horizon(), 1440, "cut at the turn");
     assert!(cert.crossings().len() <= 32, "at most two branches of 16 steps");
     for x in -64..64 {
-        assert!(cert.survives(Edit::Cell([x, 64, 5 - x])), "a stranger in another column");
+        assert!(cert.survives(Edit::Player([x, 64, 5 - x])), "a stranger in another column");
     }
 }
