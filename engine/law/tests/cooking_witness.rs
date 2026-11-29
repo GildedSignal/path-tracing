@@ -17,7 +17,7 @@
 //! campfire), the brewing stand (its mixes and its brew time are code, and no dossier exists in this
 //! worktree), fuel, experience, and the output slot's capacity.
 
-use law::basis::clock::Clock;
+use law::basis::clock::Crossing;
 use law::cooking::{row, Cook, Recipe, Station};
 
 /// One row of the table, with the lifetime of the `include_str!` it was parsed from.
@@ -99,7 +99,7 @@ fn every_row_is_jar_data_and_the_table_is_whole() {
 fn a_row_is_a_clock_row() {
     let table = table();
     for (row, recipe) in table.iter().zip(recipes(&table)) {
-        assert_eq!(recipe.clock(), Clock { step: 1, at: row.ticks, reset: 0 });
+        assert_eq!(recipe.clock(), Crossing { step: 1, at: row.ticks, land: 0 });
     }
 }
 

@@ -114,7 +114,7 @@ pub fn uniform_pivot(slots: &[SlotStack], mut draw: impl FnMut(i32) -> i32) -> i
 /// move sets it to `rate` — so a place that could not move is released again on the next tick.
 pub fn fires(left: &mut i32, rate: i32, attempt: impl FnOnce() -> bool) -> bool {
     COOLDOWN.cool(left);
-    if *left > COOLDOWN.at || !attempt() { return false; }
+    if *left > COOLDOWN.pin || !attempt() { return false; }
     *left = rate;
     true
 }

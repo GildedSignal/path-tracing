@@ -16,7 +16,7 @@
 //! output slot's capacity, and the campfire's four slots. Each of those is another generator; a row
 //! here says only "this much in, this many ticks, that much out".
 
-use crate::basis::clock::Clock;
+use crate::basis::clock::Crossing;
 
 /// A station that cooks. It selects rows and nothing else; two stations may hold the same
 /// (ingredient, output) at the same `ticks` and still be different rows (beef is furnace, smoker
@@ -44,8 +44,8 @@ pub struct Recipe<'a> {
 impl<'a> Recipe<'a> {
     /// The counter one tick of this row runs. The row is the clock's parameter set, nothing more.
     #[inline]
-    pub const fn clock(&self) -> Clock {
-        Clock { step: 1, at: self.ticks, reset: 0 }
+    pub const fn clock(&self) -> Crossing<i32> {
+        Crossing { step: 1, at: self.ticks, land: 0 }
     }
 }
 

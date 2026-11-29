@@ -12,7 +12,7 @@
 //! stored counter, so the two cannot drift.
 
 use law::entity_contact::{CRAMMING_DAMAGE, ContactEntity, push_entities};
-use law::items::{Fluid as ItemFluid, INFINITE_LIFETIME_AGE, ItemBody, LIFETIME, tick as item_tick};
+use law::items::{INFINITE_LIFETIME_AGE, ItemBody, LIFETIME, Rest};
 use law::population::{Rule, Resident, expired, relax, total};
 
 const TABLE: &str = include_str!("data/population.tsv");
@@ -93,8 +93,11 @@ fn population_witness() {
             "P_TIMER_EQ_ITEM" => {
                 let items_age0: i32 = num(f[1]);
                 let persistent = items_age0 == INFINITE_LIFETIME_AGE;
-                let mut body = ItemBody { age: items_age0, ..Default::default() };
-                let despawned = item_tick(&mut body, ItemFluid::None, None, 0.6, 0.0).despawn;
+                // The schedule is the rule now: `at_rest` puts the lifetime crossing at
+                // `now + (LIFETIME - age)`, so "dead by tick 1" is exactly `age + 1 >= LIFETIME`,
+                // the literal this row compared before the countdown became an entry.
+                let body = ItemBody { rest: Rest::at_rest(0, 0, 0, items_age0), ..Default::default() };
+                let despawned = body.rest.despawn_at.is_some_and(|at| at <= 1);
                 let rule = Rule { attempts: 0, cap: 8, lifetime: LIFETIME };
                 let mut field = vec![1];
                 let mut residents = arena();
