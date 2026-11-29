@@ -77,3 +77,15 @@ TAKE 10 5 3d4ccccd 0 -1 15 0 true 3 0 derived:trading.rs:take
 USE_ONE 12 11 12 jar:MerchantOffer.increaseUses@0-10
 USE_ONE 2 2 3 jar:MerchantOffer.increaseUses@0-10
 USE_ONE 0 0 1 jar:MerchantOffer.increaseUses@0-10
+NEXT_RESTOCK 0 0 500 500 jar:Villager.allowedToRestock@0-40
+NEXT_RESTOCK 1 0 2401 2401 jar:Villager.allowedToRestock@0-40
+NEXT_RESTOCK 1 3000 5000 5401 jar:Villager.allowedToRestock@0-40
+NEXT_RESTOCK 1 0 0 2401 jar:Villager.allowedToRestock@0-40
+NEXT_RESTOCK 2 0 100000 none jar:Villager.allowedToRestock@0-40
+NEXT_RESTOCK 3 0 100000 none jar:Villager.allowedToRestock@0-40
+TABLE 0 minecraft:wheat 20 - 0 minecraft:emerald 1 16 3d4ccccd jar:data/minecraft/villager_trade/farmer/1/wheat_emerald.json
+TABLE 1 minecraft:potato 26 - 0 minecraft:emerald 1 16 3d4ccccd jar:data/minecraft/villager_trade/farmer/1/potato_emerald.json
+TABLE 2 minecraft:carrot 22 - 0 minecraft:emerald 1 16 3d4ccccd jar:data/minecraft/villager_trade/farmer/1/carrot_emerald.json
+TABLE 3 minecraft:beetroot 15 - 0 minecraft:emerald 1 16 3d4ccccd jar:data/minecraft/villager_trade/farmer/1/beetroot_emerald.json
+TABLE 4 minecraft:emerald 1 - 0 minecraft:bread 6 16 3d4ccccd jar:data/minecraft/villager_trade/farmer/1/emerald_bread.json
+TABLE 5 minecraft:cod 6 minecraft:emerald 1 minecraft:cooked_cod 6 16 3d4ccccd jar:data/minecraft/villager_trade/fisherman/1/raw_cod_and_emerald_cooked_cod.json
