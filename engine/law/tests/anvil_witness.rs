@@ -97,7 +97,7 @@ fn anvil_rows_hold() {
                     i64::from(number(f[1])), number(f[2]), number(f[3]), flag(f[4]),
                 );
                 assert_eq!(
-                    (charged.level, charged.nothing as i32, charged.refuses as i32),
+                    (charged.level, charged.nothing as i32, charged.refused as i32),
                     (number(f[5]), number(f[6]), number(f[7])),
                     "{at}"
                 );
@@ -135,8 +135,8 @@ fn anvil_rows_hold() {
 fn the_charge_is_not_a_stock() {
     let too_expensive = level_cost(0, 45, 1, false);
     let renamed_under = level_cost(60, 1, 1, false);
-    assert_eq!((too_expensive.level, too_expensive.refuses), (45, true));
-    assert_eq!((renamed_under.level, renamed_under.refuses), (PAYABLE, false));
+    assert_eq!((too_expensive.level, too_expensive.refused), (45, true));
+    assert_eq!((renamed_under.level, renamed_under.refused), (PAYABLE, false));
     let fold = |charge: Charge| Stock::new(charge.level.clamp(0, PAYABLE), 0, PAYABLE);
     assert_eq!(fold(too_expensive), fold(renamed_under), "a folded carrier collides them");
     assert!(fold(too_expensive).full(), "and full() cannot tell them apart either");

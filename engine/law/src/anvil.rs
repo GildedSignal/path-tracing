@@ -17,6 +17,7 @@
 //! offset from `javap -p -c -classpath server-26.2.jar <class>`; reproduce with the rig's
 //! `$Jdk\javap.exe` (`scripts/common.ps1`). No row here is a remembered constant.
 
+use crate::basis::step::Step;
 use crate::items::Stock;
 
 /// Which maximum a container measures the bonus and the fold against.
@@ -43,10 +44,6 @@ pub struct Fuse {
 pub const ANVIL: Fuse = Fuse { share_percent: 12, extent: Extent::First, improve_only: true };
 /// `GrindstoneMenu.mergeItems` @48-135: 5% of the wider maximum, free, always written.
 pub const GRINDSTONE: Fuse = Fuse { share_percent: 5, extent: Extent::Wider, improve_only: false };
-
-/// The payer's ceiling: a level cost of this or more hands out nothing (`AnvilMenu.createResult`
-/// @923-948), and a rename alone is rewritten to it (@897-915).
-pub const PAYABLE: i32 = 39;
 
 /// Two worn things become one. `wear` is the result (its `hi` is the extent the rule measured),
 /// `charge` the levels the merge itself costs, `refused` the anvil's "no improvement".
@@ -77,17 +74,16 @@ pub fn repair_units(wear: Stock, supply: i32) -> Option<(Stock, i32)> {
     Some((Stock { amount: damage, ..wear }, units))
 }
 
-/// `AnvilMenu.calculateIncreasedRepairCost` @0-15: `min(2n + 1, i32::MAX)`, doubled in `i64` so
-/// the growth saturates instead of wrapping. One step rides on the item after a real merge.
+/// `AnvilMenu.calculateIncreasedRepairCost` @0-15 is `basis::step::Step::RIDE` (`min(2n + 1,
+/// i32::MAX)`); one step rides on the item after a real merge.
 pub fn increased_repair_cost(cost: i32) -> i32 {
-    let doubled = i64::from(cost) * 2 + 1;
-    doubled.min(i64::from(i32::MAX)) as i32
+    Step::RIDE.once(i64::from(cost))
 }
 
 /// The same step once per surviving enchantment (`GrindstoneMenu.removeNonCursesFrom` @35-71 loops
-/// `enchantments.size()` times, from 0).
+/// `enchantments.size()` times, from 0): `step::Step::times`.
 pub fn increased_repair_cost_n(cost: i32, times: u32) -> i32 {
-    (0..times).fold(cost, |step, _| increased_repair_cost(step))
+    Step::RIDE.times(cost, times)
 }
 
 /// One enchantment pair merged (`AnvilMenu.createResult` @511-532 equal levels gain one, else the
@@ -99,27 +95,17 @@ pub fn merge_enchant(level_a: i32, level_b: i32, max_level: i32, anvil_cost: i32
     (level, step * level)
 }
 
-/// What the screen shows: the number, whether it hands out nothing at all, and whether it refuses
-/// what it would otherwise show (`AnvilMenu.createResult` @846-866 the sum and the `i64` clamp,
-/// @877-884 the empty result, @886-921 the rename rewrite, @923-948 the ceiling).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Charge {
-    pub level: i32,
-    pub nothing: bool,
-    pub refuses: bool,
-}
+/// What the screen shows, the primitives it is read from: the number, whether it hands out
+/// nothing at all, and whether it refuses what it would otherwise show. The read is
+/// `charge::read` (`AnvilMenu.createResult` @846-866 the sum and the `i64` clamp, @877-884 the
+/// empty result, @886-921 the rename rewrite, @923-948 the ceiling).
+pub use crate::charge::{Read as Charge, PAYABLE};
 
 /// The level cost of one anvil operation: `base` is the two things' repair costs summed in `i64`,
-/// `steps` the charges summed above, `rename_flag` 1 when the name differs.
+/// `steps` the charges summed above, `rename_flag` 1 when the name differs. One call into
+/// `charge::level`.
 pub fn level_cost(base: i64, steps: i32, rename_flag: i32, infinite_materials: bool) -> Charge {
-    if steps <= 0 {
-        return Charge { level: 0, nothing: true, refuses: false };
-    }
-    let mut level = (base + i64::from(steps)).clamp(0, i64::from(i32::MAX)) as i32;
-    if rename_flag == steps && rename_flag > 0 && level > PAYABLE {
-        level = PAYABLE;
-    }
-    Charge { level, nothing: false, refuses: level > PAYABLE && !infinite_materials }
+    crate::charge::level(base, steps, rename_flag, PAYABLE, infinite_materials)
 }
 
 /// The repair cost the result carries away: the higher of the two, grown one step unless the

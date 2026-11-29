@@ -5,8 +5,10 @@
 //! evaluated for the row's inputs, `derived:` names a law already in the crate, `recording:` a run.
 //! A row without provenance, or a kind this file does not know, fails.
 
+use law::basis::step::{Step, SATURATED};
+use law::basis::step::sum;
 use law::charge::{
-    Ceiling, PAYABLE, Read, SATURATED, Step, level, read, spend, total,
+    Ceiling, PAYABLE, Read, level, read, spend,
 };
 use law::items::Stock;
 
@@ -68,7 +70,7 @@ fn charge_rows_hold() {
             // TOTAL <base> <steps> <out>
             "TOTAL" => {
                 kinds[1] += 1;
-                assert_eq!(total(i64::from(number(f[1])), number(f[2])), number(f[3]), "{at}");
+                assert_eq!(sum(i64::from(number(f[1])), number(f[2])), number(f[3]), "{at}");
             }
             // READ <owed> <ceiling> <rule> <level> <rest> <refused>
             "READ" => {
@@ -125,7 +127,7 @@ fn the_two_level_rows_stay_apart() {
 /// it: `2^k - 1` from 0, and no further once it reaches the width.
 #[test]
 fn the_step_grows_to_the_width_and_stops() {
-    assert_eq!(Step::RIDE.once(i32::MAX), SATURATED);
+    assert_eq!(Step::RIDE.once(i64::from(i32::MAX)), SATURATED);
     assert_eq!(Step::RIDE.times(0, 30), 1073741823);
     assert_eq!(Step::RIDE.times(0, 31), SATURATED);
     assert_eq!(Step::RIDE.times(0, 40), SATURATED);
