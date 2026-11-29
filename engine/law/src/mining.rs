@@ -181,384 +181,6 @@ impl MiningWork {
     }
 }
 
-#[cfg(test)]
-mod destroy_speed_tests {
-    use super::*;
-
-    #[test]
-    fn jar_destroy_speed_and_progress_witnesses() {
-        let target = MiningTarget {
-            position: [0, 0, 0],
-            identity: 1,
-        };
-        let eff5 = f32::from_bits(0x41d0_0000) as f64; // probe-output.txt:7 (26.0f)
-        let eff3 = f32::from_bits(0x4120_0000) as f64; // checker-output.txt:13 (10.0f)
-        let sub_default = f32::from_bits(0x3e4c_cccd) as f64; // probe-output.txt:13 (0.2f)
-        let sub_aa = f32::from_bits(0x3f80_0000) as f64; // probe-output.txt:17 (1.0f)
-        let stone_hard = f32::from_bits(0x3fc0_0000); // probe-output.txt:2 (1.5f)
-        let bedrock_hard = f32::from_bits(0xbf80_0000); // probe-output.txt:3 (-1.0f)
-        let dirt_hard = f32::from_bits(0x3f00_0000); // checker-output.txt:14 (0.5f)
-        let obsidian_hard = f32::from_bits(0x4248_0000); // checker-output.txt:16 (50.0f)
-
-        // (name, modifiers, hardness, correct_tool, expected_p_bits, expected_k_break)
-        let cases: &[(&str, MiningModifiers, f32, bool, u32, Option<u64>)] = &[
-            // Author probe-output.txt:13-25
-            (
-                "hand-ground", // probe-output.txt:13
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x3f80_0000),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                false,
-                0x3bda_740e,
-                Some(150),
-            ),
-            (
-                "ironpick-ground", // probe-output.txt:14
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3e08_8889,
-                Some(8),
-            ),
-            (
-                "ironpick-eff5-ground", // probe-output.txt:15
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    mining_efficiency: eff5,
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3f36_0b61,
-                Some(2),
-            ),
-            (
-                "ironpick-water-noAA", // probe-output.txt:16
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    eye_in_water: true,
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3cda_740e,
-                Some(38),
-            ),
-            (
-                "ironpick-water-AA", // probe-output.txt:17
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    eye_in_water: true,
-                    submerged_mining_speed: sub_aa,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3e08_8889,
-                Some(8),
-            ),
-            (
-                "ironpick-air", // probe-output.txt:18
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    submerged_mining_speed: sub_default,
-                    on_ground: false,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3cda_740e,
-                Some(38),
-            ),
-            (
-                "ironpick-haste2-ground", // probe-output.txt:19
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    haste_or_conduit_amp: dig_speed_amplification(Some(1), None),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3e3f_258c,
-                Some(6),
-            ),
-            (
-                "ironpick-fatigue1-ground", // probe-output.txt:20
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    fatigue_amp: Some(mob_effect_amplifier(0)),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3d23_d70b,
-                Some(25),
-            ),
-            (
-                "ironpick-conduit2-ground", // probe-output.txt:21
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    haste_or_conduit_amp: dig_speed_amplification(None, Some(1)),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3e3f_258c,
-                Some(6),
-            ),
-            (
-                "hoe-eff5-ignored-gate", // probe-output.txt:22
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x3f80_0000),
-                    mining_efficiency: eff5,
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                false,
-                0x3bda_740e,
-                Some(150),
-            ),
-            (
-                "bedrock-hand-ground", // probe-output.txt:23
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x3f80_0000),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                bedrock_hard,
-                true,
-                0x0000_0000,
-                None,
-            ),
-            (
-                "ironpick-fatigue4-ground", // probe-output.txt:24
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    fatigue_amp: Some(mob_effect_amplifier(3)),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x38e2_7e0e,
-                Some(9260),
-            ),
-            (
-                "ironpick-eff5-haste2-fatigue1-water-air", // probe-output.txt:25
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    mining_efficiency: eff5,
-                    haste_or_conduit_amp: dig_speed_amplification(Some(1), None),
-                    fatigue_amp: Some(mob_effect_amplifier(0)),
-                    block_break_speed: 1.0,
-                    eye_in_water: true,
-                    submerged_mining_speed: sub_aa,
-                    on_ground: false,
-                },
-                stone_hard,
-                true,
-                0x3d74_aaf2,
-                Some(17),
-            ),
-            // Checker checker-output.txt:14-23
-            (
-                "dirt-hand-ground", // checker-output.txt:14
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x3f80_0000),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                dirt_hard,
-                true,
-                0x3d88_8889,
-                Some(15),
-            ),
-            (
-                "dirt-ironshovel-ground", // checker-output.txt:15
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                dirt_hard,
-                true,
-                0x3ecc_cccd,
-                Some(3),
-            ),
-            (
-                "obsidian-hand-ground", // checker-output.txt:16 (probe's ceil(1/p) in f64 prints k=5001, but vanilla breaks at first n with p * n as f32 >= 1.0, which is 5000)
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x3f80_0000),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                obsidian_hard,
-                false,
-                0x3951_b717,
-                Some(5000),
-            ),
-            (
-                "obsidian-ironpick-ground", // checker-output.txt:17
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                obsidian_hard,
-                false,
-                0x3a9d_4951,
-                Some(834),
-            ),
-            (
-                "ironpick-haste1-ground", // checker-output.txt:18
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    haste_or_conduit_amp: dig_speed_amplification(Some(0), None),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3e23_d70b,
-                Some(7),
-            ),
-            (
-                "ironpick-haste1-conduit3-ground", // checker-output.txt:19
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    haste_or_conduit_amp: dig_speed_amplification(Some(0), Some(2)),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3e5a_740e,
-                Some(5),
-            ),
-            (
-                "ironpick-fatigue5-ground", // checker-output.txt:20
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    fatigue_amp: Some(mob_effect_amplifier(4)),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x38e2_7e0e,
-                Some(9260),
-            ),
-            (
-                "ironpick-fatigue-neg1-ground", // checker-output.txt:21 (MobEffectInstance clamps -1 -> 0)
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    fatigue_amp: Some(mob_effect_amplifier(-1)),
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3d23_d70b,
-                Some(25),
-            ),
-            (
-                "woodpick-eff3-ground", // checker-output.txt:22
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x4000_0000),
-                    mining_efficiency: eff3,
-                    submerged_mining_speed: sub_default,
-                    ..MiningModifiers::default()
-                },
-                stone_hard,
-                true,
-                0x3e88_8889,
-                Some(4),
-            ),
-            (
-                "ironpick-eff5-haste2-fatigue1-bbs3.5-water-air", // checker-output.txt:23
-                MiningModifiers {
-                    tool_base_speed: f32::from_bits(0x40c0_0000),
-                    mining_efficiency: eff5,
-                    haste_or_conduit_amp: dig_speed_amplification(Some(1), None),
-                    fatigue_amp: Some(mob_effect_amplifier(0)),
-                    block_break_speed: f32::from_bits(0x4060_0000) as f64,
-                    eye_in_water: true,
-                    submerged_mining_speed: sub_default,
-                    on_ground: false,
-                },
-                stone_hard,
-                true,
-                0x3d2b_4475,
-                Some(24),
-            ),
-        ];
-
-        for &(name, modifiers, hardness, correct_tool, expected_bits, expected_k) in cases {
-            let sample = modifiers.into_sample(target, hardness, correct_tool);
-            let p = sample.progress();
-            assert_eq!(
-                p.to_bits(),
-                expected_bits,
-                "{name}: got 0x{:08x}, expected 0x{expected_bits:08x}",
-                p.to_bits()
-            );
-            assert_eq!(sample.break_ticks(), expected_k, "{name} k_break");
-        }
-
-        // Why obsidian-hand-ground is 5000 (not 5001): p = 0x3951_b717 < 0.0002 in f64
-        // so ceil(1/p) = 5001, whereas MiningWork::progress evaluates p * (n as f32) >= 1.0
-        // and rounds p * 5000.0f32 up to 1.0f32.
-        let obsidian_hand = MiningModifiers {
-            tool_base_speed: f32::from_bits(0x3f80_0000),
-            submerged_mining_speed: sub_default,
-            ..MiningModifiers::default()
-        }
-        .into_sample(target, obsidian_hard, false);
-        let work = MiningWork { target, start_tick: 0 };
-        assert!(work.progress(4998, obsidian_hand) < 1.0);
-        assert!(work.progress(4999, obsidian_hand) >= 1.0);
-        assert_eq!(obsidian_hand.break_ticks(), Some(5000));
-    }
-
-    #[test]
-    fn tool_rules_first_match_scans_independently() {
-        // Iron pickaxe rules from probe-output.txt:4:
-        // rule 0: incorrect_for_iron_tool -> speed=None, correct_for_drops=Some(false)
-        // rule 1: mineable/pickaxe -> speed=Some(6.0), correct_for_drops=Some(true)
-        let iron_pick_obsidian = [
-            ToolRule { matches: true, speed: None, correct_for_drops: Some(false) },
-            ToolRule { matches: true, speed: Some(6.0), correct_for_drops: Some(true) },
-        ];
-        let (speed, drops) = evaluate_tool_rules(&iron_pick_obsidian, 1.0);
-        assert_eq!(speed.to_bits(), 0x40c0_0000);
-        assert!(!has_correct_tool_for_drops(true, drops));
-
-        let iron_pick_stone = [
-            ToolRule { matches: false, speed: None, correct_for_drops: Some(false) },
-            ToolRule { matches: true, speed: Some(6.0), correct_for_drops: Some(true) },
-        ];
-        let (speed, drops) = evaluate_tool_rules(&iron_pick_stone, 1.0);
-        assert_eq!(speed.to_bits(), 0x40c0_0000);
-        assert!(has_correct_tool_for_drops(true, drops));
-
-        // Dirt with bare hand: requiresCorrectToolForDrops = false -> correct = true
-        assert!(has_correct_tool_for_drops(false, false));
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameModeKind {
     Survival,
@@ -993,24 +615,41 @@ pub fn destroy_block(input: DestroyBlockInput) -> DestroyBlockResult {
 }
 
 #[cfg(test)]
-mod part4_and_part5_tests {
+mod witnesses {
     use super::*;
 
-    #[test]
-    fn break_packet_gates_creative_air_and_stop_witnesses() {
-        // probe-output.txt:16-105 & check-probe-output.txt:5-50
-        let pos = [10, 0, 0];
-        let in_range = |[x, y, z]: [f64; 3], reach| crate::interact::is_within_block_interaction_range(
-            crate::Vec3::new(x, y, z), reach, pos, crate::interact::SERVER_INTERACTION_RANGE_TOLERANCE,
-        );
-        assert!(!in_range([16.5, 0.5, 0.5], 4.5)); // probe-output.txt:94
-        assert!(in_range([f64::from_bits(0x4030_7fff_ffff_ffff), 0.5, 0.5], 4.5)); // probe-output.txt:95
-        assert!(!in_range([17.0, 0.5, 0.5], 5.0)); // probe-output.txt:98
-        assert!(in_range([f64::from_bits(0x4030_ffff_ffff_ffff), 0.5, 0.5], 5.0)); // probe-output.txt:99
-        // C3 Y axis (check-probe-output.txt:37-39)
-        assert!(!in_range([10.5, 6.5, 0.5], 4.5));
-        assert!(in_range([10.5, f64::from_bits(0x4019_ffff_ffff_ffff), 0.5], 4.5));
+    // The two parts of this file that are not rows, and why.
 
+    /// Not a row: `MiningWork::progress` wraps the private `progress_at`, so a row would need a
+    /// new `pub` on the law to be read from `tests/jar.rs`. This is the only witness that the
+    /// closed form `p * (n as f32)` and `first_tick`'s bisection agree at the 5000th tick, and it
+    /// is the reason `first_tick` trisects the closed form instead of summing `p` n times.
+    #[test]
+    fn obsidian_break_bracket_is_five_thousand_ticks() {
+        // Why obsidian-hand-ground is 5000 (not 5001): p = 0x3951_b717 < 0.0002 in f64
+        // so ceil(1/p) = 5001, whereas MiningWork::progress evaluates p * (n as f32) >= 1.0
+        // and rounds p * 5000.0f32 up to 1.0f32.
+        let target = MiningTarget { position: [0, 0, 0], identity: 1 };
+        let obsidian_hard = f32::from_bits(0x4248_0000); // checker-output.txt:16 (50.0f)
+        let obsidian_hand = MiningModifiers {
+            tool_base_speed: f32::from_bits(0x3f80_0000),
+            submerged_mining_speed: f32::from_bits(0x3e4c_cccd) as f64, // probe-output.txt:13 (0.2f)
+            ..MiningModifiers::default()
+        }
+        .into_sample(target, obsidian_hard, false);
+        let work = MiningWork { target, start_tick: 0 };
+        assert!(work.progress(4998, obsidian_hand) < 1.0);
+        assert!(work.progress(4999, obsidian_hand) >= 1.0);
+        assert_eq!(obsidian_hand.break_ticks(), Some(5000));
+    }
+
+    /// Not a row: each case is a sequence of packets against one live `BreakPacketClock`, and the
+    /// STOP matrix asserts the clock is byte-for-byte unchanged between two of the steps — that
+    /// "no write happened" is a property of a run, not of a row. The reach and
+    /// `block_action_restricted` cases that used to live here are `mining_reach.tsv` and
+    /// `mining_action_restricted.tsv` now.
+    #[test]
+    fn break_packet_clock_sequences() {
         // C1a/C1b/C1c maxY gate (check-probe-output.txt:5-28)
         let mut clock = BreakPacketClock {
             game_ticks: 100,
@@ -1100,13 +739,6 @@ mod part4_and_part5_tests {
         );
         assert!(!c5.is_destroying_block && c5.has_delayed_destroy && c5.delayed_destroy_pos == [40, 0, 0]);
 
-        // block_action_restricted (dossier.md:78, player-full.txt:181-216)
-        assert!(!block_action_restricted(GameModeKind::Survival, true, true, false));
-        assert!(!block_action_restricted(GameModeKind::Creative, true, true, false));
-        assert!(block_action_restricted(GameModeKind::Spectator, true, false, true));
-        assert!(block_action_restricted(GameModeKind::Adventure, false, true, true));
-        assert!(!block_action_restricted(GameModeKind::Adventure, false, false, true));
-
         // ABORT clears is_destroying_block and reports mismatched destroy_pos
         let mut c_abort = BreakPacketClock {
             game_ticks: 100,
@@ -1119,125 +751,5 @@ mod part4_and_part5_tests {
             BreakPacketOutcome::Aborted { pos: [41, 0, 0], mismatched_destroy_pos: Some([40, 0, 0]) }
         );
         assert!(!c_abort.is_destroying_block);
-    }
-
-    #[test]
-    fn destroy_block_side_effects_witnesses() {
-        // harness-stdout.txt:6-88 & adversary-stdout.txt:1-39
-        assert_eq!(remove_block_write(true, false), (RemovedReplacement::WaterSource, 3)); // W1a/W1b
-        assert_eq!(remove_block_write(false, false), (RemovedReplacement::Air, 3)); // W1c
-        assert_eq!(remove_block_write(true, true), (RemovedReplacement::WaterSource, 67)); // A2a
-        assert_eq!(remove_block_write(false, true), (RemovedReplacement::Air, 67)); // A2b
-
-        // W3a/W3b/W3c exhaustion (harness-stdout.txt:58-67)
-        let mut exh = 0.0f32;
-        for _ in 0..3 {
-            exh = cause_food_exhaustion(exh, BLOCK_DESTROY_EXHAUSTION, false, false);
-        }
-        assert_eq!(exh.to_bits(), 0x3c75_c28f); // 0.015
-        assert_eq!(cause_food_exhaustion(exh, BLOCK_DESTROY_EXHAUSTION, true, false).to_bits(), 0x3c75_c28f);
-        assert_eq!(add_exhaustion(0.0, 45.0), 40.0);
-        assert_eq!(add_exhaustion(0.0, BLOCK_DESTROY_EXHAUSTION).to_bits(), 0x3ba3_d70a);
-
-        // W6 can_destroy_block (harness-stdout.txt:83-88)
-        assert!(!can_destroy_block(Some(false), true));
-        assert!(can_destroy_block(Some(false), false));
-        assert!(can_destroy_block(Some(true), true));
-        assert!(can_destroy_block(None, true));
-
-        // W2a/W2b/W2c/A1 door & seagrass partner removal (harness-stdout.txt:21-38, adversary-stdout.txt:1-12)
-        let base_input = DestroyBlockInput {
-            pos: [2, 65, 2],
-            is_client_side: false,
-            is_server_level: false,
-            tool_can_destroy_in_creative: None,
-            has_tool_component: false,
-            tool_damage_per_block: 0,
-            tool_correct_for_drops: true,
-            block_requires_correct_tool: false,
-            block_destroy_speed: 3.0,
-            is_game_master_block: false,
-            can_use_game_master_blocks: false,
-            action_restricted: false,
-            prevents_block_drops: true,
-            invulnerable: false,
-            has_water_fluid: false,
-            partner_rule: PartnerRemovalRule::BelowPartner {
-                is_upper: true,
-                partner_matches: true,
-                partner_has_water: false,
-                check_incorrect_tool: true,
-            },
-        };
-        let w2a = destroy_block(base_input);
-        assert!(w2a.succeeded);
-        assert_eq!(w2a.exhaustion_added, 0.0); // creative skips playerDestroy & exhaustion
-        assert_eq!(
-            w2a.effects,
-            vec![
-                DestroySideEffect::SetBlock([2, 64, 2], RemovedReplacement::Air, 35),
-                DestroySideEffect::LevelEvent2001([2, 64, 2]),
-                DestroySideEffect::LevelEvent2001([2, 65, 2]),
-                DestroySideEffect::GameEventBlockDestroy([2, 65, 2]),
-                DestroySideEffect::SetBlock([2, 65, 2], RemovedReplacement::Air, 3),
-            ]
-        );
-        // W2b survival door (harvestable bare-handed): no partner setBlock, 0.005 exhaustion
-        let w2b = destroy_block(DestroyBlockInput { prevents_block_drops: false, ..base_input });
-        assert_eq!(w2b.exhaustion_added.to_bits(), 0x3ba3_d70a);
-        assert!(!w2b.effects.iter().any(|e| matches!(e, DestroySideEffect::SetBlock([2, 64, 2], _, _))));
-
-        // A1 tall seagrass UPPER creative -> water[level=0], flags=35 (adversary-stdout.txt:1-8)
-        let a1 = destroy_block(DestroyBlockInput {
-            partner_rule: PartnerRemovalRule::BelowPartner {
-                is_upper: true,
-                partner_matches: true,
-                partner_has_water: true,
-                check_incorrect_tool: false,
-            },
-            ..base_input
-        });
-        assert_eq!(a1.effects[0], DestroySideEffect::SetBlock([2, 64, 2], RemovedReplacement::WaterSource, 35));
-
-        // W4 durability gate: non-ServerLevel stub gives 0; ServerLevel gives damagePerBlock (harness-stdout.txt:68-75)
-        assert_eq!(item_mine_block_durability_cost(true, 1, 1.5, false, false), 0);
-        assert_eq!(item_mine_block_durability_cost(true, 2, 1.5, false, true), 2);
-        assert_eq!(item_mine_block_durability_cost(true, 2, 0.0, false, true), 0);
-
-        // W2d/e/f BedBlock FOOT-only creative partner removal + PistonHead + None
-        let bed_foot = destroy_block(DestroyBlockInput {
-            pos: [5, 64, 5],
-            partner_rule: PartnerRemovalRule::OffsetPartner {
-                is_foot: true,
-                partner_offset: [0, 0, -1],
-                partner_matches: true,
-            },
-            ..base_input
-        });
-        assert_eq!(bed_foot.effects[0], DestroySideEffect::SetBlock([5, 64, 4], RemovedReplacement::Air, 35));
-        let bed_head = destroy_block(DestroyBlockInput {
-            pos: [5, 64, 4],
-            partner_rule: PartnerRemovalRule::OffsetPartner {
-                is_foot: false,
-                partner_offset: [0, 0, 1],
-                partner_matches: true,
-            },
-            ..base_input
-        });
-        assert!(!bed_head.effects.iter().any(|e| matches!(e, DestroySideEffect::SetBlock([5, 64, 5], _, _))));
-        let piston_head = destroy_block(DestroyBlockInput {
-            pos: [3, 64, 3],
-            partner_rule: PartnerRemovalRule::DestroyPartnerNoDrops {
-                partner_offset: [0, 0, -1],
-                partner_matches: true,
-            },
-            ..base_input
-        });
-        assert_eq!(piston_head.effects[0], DestroySideEffect::DestroyBlockNoDrops([3, 64, 2]));
-        let plain = destroy_block(DestroyBlockInput {
-            partner_rule: PartnerRemovalRule::None,
-            ..base_input
-        });
-        assert_eq!(plain.effects[2], DestroySideEffect::SetBlock([2, 65, 2], RemovedReplacement::Air, 3));
     }
 }
