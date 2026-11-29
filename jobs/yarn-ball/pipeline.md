@@ -1,3 +1,27 @@
+## First, the words: a certificate is not a calendar
+
+`map/vocabulary.md` fixes both, and a lane that swaps them will build the wrong thing:
+
+- **certificate** — "the claim 'this crossing takes k ticks from these entries', valid until its
+  footprint changes". It belongs to a **word**, a **gait**, a **sentence**: it is what a *plan*
+  carries so it can skip time. Its **worldtube** is the cells it reads, with their ticks.
+- **the calendar / the wheel** — the law-side structure that holds the world's own clocks. ES's
+  class-major calendar. An entry here is not a plan's claim; it is the world saying when it next
+  changes.
+
+So: the daylight sensor's schedule is a **wheel entry**. A bot skipping the night is a
+**certificate**. Both are "nothing until t, or a period", which is why they are easy to confuse;
+the owner's word for the second is a certificate and for the first is the calendar.
+
+## Before a wave: the sentinel
+
+`scripts/load-docs.sh` loads every living doc whole at session start, resume, clear and compaction,
+and ends with `END OF LIVING DOCS: n files, X bytes`. **If that line is not in context, the load
+was truncated** — read `map/goal.md`, `map/principles.md`, `map/architecture.md`,
+`map/vocabulary.md`, `map/work.md`, `map/now.md` and `AGENTS.md` in full before any spec or launch.
+That is the hook's own instruction, not an extra rule. It fired correctly this session and was
+ignored; that is the failure it exists to catch.
+
 ## The scheduler is `calendar::Wheel`, and a certificate is an entry on it
 
 Do not invent a timing structure. The map already names it (`detail/engine.md` 98, `detail/scales.md`
