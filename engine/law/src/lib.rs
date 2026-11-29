@@ -65,6 +65,7 @@ pub use world::{
     World
 };
 
+pub mod blast;
 pub mod combat;
 pub mod entity_contact;
 pub mod explosion;
