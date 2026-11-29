@@ -317,26 +317,93 @@ fn hash_key(key: u64) -> usize {
     (h ^ (h >> 32)) as usize
 }
 
-/// High-throughput O(N), zero-steady-state-allocation spatial index for crowd pushes.
+/// Slots reserved per body: a box spans at most `2 x 2` of the 2x2-block XZ cells.
+const SLOTS: usize = 4;
+/// `NO_SLOT`: an empty bucket head, or a slot that is in no bucket.
+const NO_SLOT: u32 = u32::MAX;
+/// `spans[i]` sentinel: the body is on the oversized list and holds no bucket slot at all.
+const OVERSIZED: u8 = u8::MAX;
+
+/// The widened section box a candidate must sit in, computed once per query.
+struct Frame {
+    min_sx: i32,
+    min_sy: i32,
+    min_sz: i32,
+    max_sx: i32,
+    max_sy: i32,
+    max_sz: i32,
+}
+
+impl Frame {
+    /// Exact `EntitySectionStorage.forEachAccessibleNonEmptySection` asymmetric widening:
+    /// `(-2.0, -4.0, -2.0, +2.0, +0.0, +2.0)` on the section lookup, while intersecting the
+    /// *plain* box.
+    fn widen(q: Aabb) -> Self {
+        Self {
+            min_sx: section_coord(q.min.x - 2.0),
+            min_sy: section_coord(q.min.y - 4.0),
+            min_sz: section_coord(q.min.z - 2.0),
+            max_sx: section_coord(q.max.x + 2.0),
+            max_sy: section_coord(q.max.y),
+            max_sz: section_coord(q.max.z + 2.0),
+        }
+    }
+}
+
+/// `SectionPos.posToSectionCoord` on a position.
+#[inline]
+fn section_of(p: Vec3) -> (i32, i32, i32) {
+    (section_coord(p.x), section_coord(p.y), section_coord(p.z))
+}
+
+/// The 2x2-block XZ cells a box overlaps, as inclusive ranges on each axis.
+#[inline]
+fn cell_span(b: Aabb) -> ((i32, i32), (i32, i32)) {
+    (
+        (math::floor(b.min.x) >> 1, math::floor(b.max.x) >> 1),
+        (math::floor(b.min.z) >> 1, math::floor(b.max.z) >> 1),
+    )
+}
+
+/// O(N) spatial index for crowd pushes, **relocatable one body at a time**.
 ///
-/// Inserts entities into 2x2-block XZ CSR grid buckets and returns pushable neighbors
-/// in **exact Mojang `EntitySectionStorage` order** (`sx` ascending signed, then masked `(sz, sy)`,
-/// then entity insertion index), producing bit-identical velocity results to Mojang at O(N).
+/// A body is binned in the 2x2-block XZ cells its box overlaps, up to `SLOTS` of them; a box wider
+/// than that is held on one `large_entities` list instead, and a box a broad phase cannot bin at
+/// all is held nowhere. Every bucket is an intrusive doubly-linked list of slots, `slot = body *
+/// SLOTS + k`, so one body's cells come out and go back in O(1).
+///
+/// `relocate` is `unlink` + `bin`, and `bin` is the same function `rebuild` calls: a relocated
+/// index and a rebuilt one are *the same code*, not two implementations that have to agree. That
+/// is the property to keep if this type is edited again.
+///
+/// This is what makes a tick O(N). Vanilla interleaves `travel` and `pushEntities` per body, so
+/// body `i`'s position changes *between* mover `i-1`'s query and mover `i`'s — a tick that
+/// rebuilds the index per mover does O(N) work N times, O(N^2), and at 10^9 bodies that is the
+/// whole budget. Relocating the one body that moved keeps the index exact for the same O(1).
+///
+/// Neighbours come out of `query_pushable` in exact Mojang `EntitySectionStorage` order (`sx`
+/// ascending signed, then the masked `(sz, sy)` key, then the body's index). The order is applied
+/// by the sort at the end of the query, so a bucket's internal order never matters — which is why
+/// re-binning may append anywhere in a list.
 pub struct SpatialCrowdIndex {
-    // Open-addressed hash table from packed `(cx, cz)` cell to dense bucket id (`u32::MAX` = empty).
+    // Open-addressed hash table from packed `(cx, cz)` cell to bucket id; generation-stamped, one
+    // generation per `rebuild`, so a rebuild never has to clear it.
     table_keys: Vec<u64>,
     table_vals: Vec<u32>,
     table_gen: Vec<u32>,
     generation: u32,
-    counts: Vec<u32>,
-    offsets: Vec<u32>,
-    cursors: Vec<u32>,
-    entries: Vec<usize>,
-    entity_sections: Vec<(i32, i32, i32, u64)>,
-    entity_buckets: Vec<[u32; 4]>,
-    entity_bucket_lens: Vec<u8>,
+    // Bucket -> first slot of its list.
+    heads: Vec<u32>,
+    // One `SLOTS`-slot record per body.
+    next: Vec<u32>,
+    prev: Vec<u32>,
+    slot_bucket: Vec<u32>,
+    // Body -> its section, packed. `mojang_section_zy_key` is a function of `(sy, sz)`, so it is
+    // derived where the order is decided rather than stored per body.
+    sections: Vec<[i32; 3]>,
+    // Body -> how many of its slots are linked, or `OVERSIZED`.
+    spans: Vec<u8>,
     large_entities: Vec<usize>,
-    hit_scratch: Vec<(i32, u64, usize)>,
     neighbor_scratch: Vec<usize>,
 }
 
@@ -351,18 +418,16 @@ impl SpatialCrowdIndex {
         let cap = 2048usize;
         Self {
             table_keys: vec![0; cap],
-            table_vals: vec![u32::MAX; cap],
+            table_vals: vec![NO_SLOT; cap],
             table_gen: vec![0; cap],
             generation: 1,
-            counts: Vec::new(),
-            offsets: Vec::new(),
-            cursors: Vec::new(),
-            entries: Vec::new(),
-            entity_sections: Vec::new(),
-            entity_buckets: Vec::new(),
-            entity_bucket_lens: Vec::new(),
+            heads: Vec::new(),
+            next: Vec::new(),
+            prev: Vec::new(),
+            slot_bucket: Vec::new(),
+            sections: Vec::new(),
+            spans: Vec::new(),
             large_entities: Vec::new(),
-            hit_scratch: Vec::with_capacity(64),
             neighbor_scratch: Vec::with_capacity(64),
         }
     }
@@ -376,173 +441,251 @@ impl SpatialCrowdIndex {
         if needed_buckets * 2 <= self.table_keys.len() {
             return;
         }
-        let mut new_cap = (self.table_keys.len() * 2).max(needed_buckets * 4).next_power_of_two();
-        if new_cap < 2048 {
-            new_cap = 2048;
-        }
+        let new_cap = (self.table_keys.len() * 2).max(needed_buckets * 4).next_power_of_two();
         self.table_keys.resize(new_cap, 0);
-        self.table_vals.resize(new_cap, u32::MAX);
+        self.table_vals.resize(new_cap, NO_SLOT);
         self.table_gen.resize(new_cap, 0);
     }
 
-    #[inline]
-    fn get_or_insert_bucket(&mut self, cx: i32, cz: i32) -> u32 {
-        if self.counts.len() * 2 >= self.table_keys.len() {
-            let old_buckets = self.counts.len();
-            // Trigger full rehash by bumping generation & copying active buckets if we ever grow mid-rebuild.
-            let new_cap = (self.table_keys.len() * 2).next_power_of_two();
-            let mut new_keys = vec![0u64; new_cap];
-            let mut new_vals = vec![u32::MAX; new_cap];
-            let mut new_gen = vec![0u32; new_cap];
-            let mask = new_cap - 1;
-            let epoch = self.generation;
-            for idx in 0..self.table_keys.len() {
-                if self.table_gen[idx] == epoch {
-                    let k = self.table_keys[idx];
-                    let v = self.table_vals[idx];
-                    let mut slot = hash_key(k) & mask;
-                    while new_gen[slot] == epoch {
-                        slot = (slot + 1) & mask;
-                    }
-                    new_keys[slot] = k;
-                    new_vals[slot] = v;
-                    new_gen[slot] = epoch;
+    /// Re-probes every live bucket into a table twice as large. The live set is this generation's,
+    /// so it must be copied — unlike `ensure_table_capacity`, which may drop the old table only
+    /// because `rebuild` bumps the generation first and every old slot is already dead.
+    fn grow_table(&mut self) {
+        let new_cap = (self.table_keys.len() * 2).next_power_of_two();
+        let mut new_keys = vec![0u64; new_cap];
+        let mut new_vals = vec![NO_SLOT; new_cap];
+        let mut new_gen = vec![0u32; new_cap];
+        let mask = new_cap - 1;
+        let epoch = self.generation;
+        for idx in 0..self.table_keys.len() {
+            if self.table_gen[idx] == epoch {
+                let k = self.table_keys[idx];
+                let v = self.table_vals[idx];
+                let mut at = hash_key(k) & mask;
+                while new_gen[at] == epoch {
+                    at = (at + 1) & mask;
                 }
+                new_keys[at] = k;
+                new_vals[at] = v;
+                new_gen[at] = epoch;
             }
-            self.table_keys = new_keys;
-            self.table_vals = new_vals;
-            self.table_gen = new_gen;
-            let _ = old_buckets;
         }
+        self.table_keys = new_keys;
+        self.table_vals = new_vals;
+        self.table_gen = new_gen;
+    }
 
+    /// The bucket for a cell, created with an empty list when the cell is new.
+    #[inline]
+    fn bucket(&mut self, cx: i32, cz: i32) -> u32 {
+        if self.heads.len() * 2 >= self.table_keys.len() {
+            self.grow_table();
+        }
         let key = Self::pack_cell(cx, cz);
         let mask = self.table_keys.len() - 1;
-        let mut slot = hash_key(key) & mask;
+        let mut at = hash_key(key) & mask;
         let epoch = self.generation;
         loop {
-            if self.table_gen[slot] != epoch {
-                let bucket_id = self.counts.len() as u32;
-                self.table_gen[slot] = epoch;
-                self.table_keys[slot] = key;
-                self.table_vals[slot] = bucket_id;
-                self.counts.push(0);
-                return bucket_id;
+            if self.table_gen[at] != epoch {
+                let id = self.heads.len() as u32;
+                self.table_gen[at] = epoch;
+                self.table_keys[at] = key;
+                self.table_vals[at] = id;
+                self.heads.push(NO_SLOT);
+                return id;
             }
-            if self.table_keys[slot] == key {
-                return self.table_vals[slot];
+            if self.table_keys[at] == key {
+                return self.table_vals[at];
             }
-            slot = (slot + 1) & mask;
+            at = (at + 1) & mask;
         }
     }
 
-    /// Rebuilds the spatial hash and Mojang section cache for `entities`.
+    #[inline]
+    fn lookup_bucket(&self, cx: i32, cz: i32) -> Option<u32> {
+        let key = Self::pack_cell(cx, cz);
+        let mask = self.table_keys.len() - 1;
+        let mut at = hash_key(key) & mask;
+        let epoch = self.generation;
+        loop {
+            if self.table_gen[at] != epoch {
+                return None;
+            }
+            if self.table_keys[at] == key {
+                return Some(self.table_vals[at]);
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    /// Bins every body. One `O(N)` pass.
     pub fn rebuild(&mut self, entities: &[ContactEntity]) {
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
             self.table_gen.fill(0);
             self.generation = 1;
         }
-        self.counts.clear();
+        self.heads.clear();
         self.large_entities.clear();
 
         let n = entities.len();
         self.ensure_table_capacity(n * 2);
-        self.entity_sections.clear();
-        self.entity_sections.reserve(n);
-        self.entity_buckets.clear();
-        self.entity_buckets.resize(n, [u32::MAX; 4]);
-        self.entity_bucket_lens.clear();
-        self.entity_bucket_lens.resize(n, 0);
-
-        for (i, e) in entities.iter().enumerate() {
-            let sx = section_coord(e.position.x);
-            let sy = section_coord(e.position.y);
-            let sz = section_coord(e.position.z);
-            self.entity_sections
-                .push((sx, sy, sz, mojang_section_zy_key(sy, sz)));
-
-            let b = e.aabb;
-            if !(b.min.x < b.max.x && b.min.y < b.max.y && b.min.z < b.max.z)
-                || !b.min.x.is_finite()
-                || !b.max.x.is_finite()
-                || !b.min.y.is_finite()
-                || !b.max.y.is_finite()
-                || !b.min.z.is_finite()
-                || !b.max.z.is_finite()
-            {
-                continue;
-            }
-
-            let min_cx = math::floor(b.min.x) >> 1;
-            let max_cx = math::floor(b.max.x) >> 1;
-            let min_cz = math::floor(b.min.z) >> 1;
-            let max_cz = math::floor(b.max.z) >> 1;
-            let span_x = (max_cx as i64 - min_cx as i64) + 1;
-            let span_z = (max_cz as i64 - min_cz as i64) + 1;
-
-            if span_x <= 0 || span_z <= 0 || span_x * span_z > 4 {
-                self.large_entities.push(i);
-                continue;
-            }
-
-            let mut k = 0usize;
-            for cx in min_cx..=max_cx {
-                for cz in min_cz..=max_cz {
-                    let bucket = self.get_or_insert_bucket(cx, cz);
-                    self.counts[bucket as usize] += 1;
-                    self.entity_buckets[i][k] = bucket;
-                    k += 1;
-                }
-            }
-            self.entity_bucket_lens[i] = k as u8;
-        }
-
-        let num_buckets = self.counts.len();
-        self.offsets.clear();
-        self.offsets.reserve(num_buckets + 1);
-        let mut running = 0u32;
-        for &c in &self.counts {
-            self.offsets.push(running);
-            running += c;
-        }
-        self.offsets.push(running);
-
-        self.cursors.clear();
-        self.cursors.extend_from_slice(&self.offsets[..num_buckets]);
-        self.entries.resize(running as usize, 0);
+        self.sections.clear();
+        self.sections.resize(n, [0; 3]);
+        self.spans.clear();
+        self.spans.resize(n, 0);
+        self.next.clear();
+        self.next.resize(n * SLOTS, NO_SLOT);
+        self.prev.clear();
+        self.prev.resize(n * SLOTS, NO_SLOT);
+        self.slot_bucket.clear();
+        self.slot_bucket.resize(n * SLOTS, NO_SLOT);
 
         for i in 0..n {
-            let len = self.entity_bucket_lens[i] as usize;
-            for k in 0..len {
-                let bucket = self.entity_buckets[i][k] as usize;
-                let write = self.cursors[bucket];
-                self.entries[write as usize] = i;
-                self.cursors[bucket] = write + 1;
+            self.bin(entities, i);
+        }
+    }
+
+    /// Moves body `i` to where its box and position now put it, in O(1).
+    ///
+    /// Call it for exactly the bodies whose box or position changed since the last `rebuild` or
+    /// `relocate`, before any mover queries. `push_pair` writes velocity only, so a push never
+    /// needs a relocate.
+    pub fn relocate(&mut self, entities: &[ContactEntity], i: usize) {
+        self.unlink(i);
+        self.bin(entities, i);
+    }
+
+    /// Puts body `i` in the buckets its box overlaps, or on the oversized list, or nowhere. The
+    /// one place that decides where a body lives, so `rebuild` and `relocate` cannot drift.
+    fn bin(&mut self, entities: &[ContactEntity], i: usize) {
+        let e = &entities[i];
+        let (sx, sy, sz) = section_of(e.position);
+        self.sections[i] = [sx, sy, sz];
+        let b = e.aabb;
+        if !b.is_nonempty_finite() {
+            return;
+        }
+        let ((min_cx, max_cx), (min_cz, max_cz)) = cell_span(b);
+        // A non-empty finite box always spans at least one cell on each axis.
+        let cells = (max_cx as i64 - min_cx as i64 + 1) * (max_cz as i64 - min_cz as i64 + 1);
+        if cells > SLOTS as i64 {
+            self.spans[i] = OVERSIZED;
+            self.large_entities.push(i);
+            return;
+        }
+        let mut k = 0usize;
+        for cx in min_cx..=max_cx {
+            for cz in min_cz..=max_cz {
+                let bucket = self.bucket(cx, cz);
+                self.link(i, k, bucket);
+                k += 1;
             }
+        }
+        self.spans[i] = k as u8;
+    }
+
+    #[inline]
+    fn link(&mut self, i: usize, k: usize, bucket: u32) {
+        let slot = (i * SLOTS + k) as u32;
+        let head = self.heads[bucket as usize];
+        self.slot_bucket[slot as usize] = bucket;
+        self.next[slot as usize] = head;
+        self.prev[slot as usize] = NO_SLOT;
+        if head != NO_SLOT {
+            self.prev[head as usize] = slot;
+        }
+        self.heads[bucket as usize] = slot;
+    }
+
+    /// Takes body `i` out of every bucket, and off the oversized list, in O(1) per slot.
+    fn unlink(&mut self, i: usize) {
+        let span = std::mem::replace(&mut self.spans[i], 0);
+        if span == OVERSIZED {
+            if let Some(at) = self.large_entities.iter().position(|&j| j == i) {
+                self.large_entities.swap_remove(at);
+            }
+            return;
+        }
+        for k in 0..span as usize {
+            let slot = (i * SLOTS + k) as u32;
+            let bucket = self.slot_bucket[slot as usize];
+            if bucket == NO_SLOT {
+                continue;
+            }
+            let (p, q) = (self.prev[slot as usize], self.next[slot as usize]);
+            if p != NO_SLOT {
+                self.next[p as usize] = q;
+            } else {
+                self.heads[bucket as usize] = q;
+            }
+            if q != NO_SLOT {
+                self.prev[q as usize] = p;
+            }
+            self.slot_bucket[slot as usize] = NO_SLOT;
+            self.next[slot as usize] = NO_SLOT;
+            self.prev[slot as usize] = NO_SLOT;
+        }
+    }
+
+    /// The one filter all three routes feed: the widened section box, then the plain box, then
+    /// `pushableBy`. The order key is applied once, afterwards, over the whole list.
+    #[inline]
+    fn consider(
+        &self,
+        j: usize,
+        entities: &[ContactEntity],
+        mover_idx: usize,
+        mover: &ContactEntity,
+        q: Aabb,
+        frame: &Frame,
+        out: &mut Vec<usize>,
+    ) {
+        if j == mover_idx {
+            return;
+        }
+        let [sx, sy, sz] = self.sections[j];
+        if sx < frame.min_sx
+            || sx > frame.max_sx
+            || sy < frame.min_sy
+            || sy > frame.max_sy
+            || sz < frame.min_sz
+            || sz > frame.max_sz
+        {
+            return;
+        }
+        let cand = &entities[j];
+        if q.intersects(cand.aabb) && pushable_by(mover, cand) {
+            out.push(j);
         }
     }
 
     #[inline]
-    fn lookup_bucket(&self, cx: i32, cz: i32) -> Option<usize> {
-        let key = Self::pack_cell(cx, cz);
-        let mask = self.table_keys.len() - 1;
-        let mut slot = hash_key(key) & mask;
-        let epoch = self.generation;
-        loop {
-            if self.table_gen[slot] != epoch {
-                return None;
-            }
-            if self.table_keys[slot] == key {
-                return Some(self.table_vals[slot] as usize);
-            }
-            slot = (slot + 1) & mask;
+    fn scan_bucket(
+        &self,
+        bucket: u32,
+        entities: &[ContactEntity],
+        mover_idx: usize,
+        mover: &ContactEntity,
+        q: Aabb,
+        frame: &Frame,
+        out: &mut Vec<usize>,
+    ) {
+        let mut slot = self.heads[bucket as usize];
+        while slot != NO_SLOT {
+            self.consider((slot as usize) / SLOTS, entities, mover_idx, mover, q, frame, out);
+            slot = self.next[slot as usize];
         }
     }
 
     /// Queries pushable neighbors for `entities[mover_idx]` using its plain bounding box
-    /// (zero inflate) and returns entity indices in exact Mojang `EntitySectionStorage` order.
+    /// (zero inflate) and writes body indices into `out` in exact Mojang `EntitySectionStorage`
+    /// order.
+    ///
+    /// Takes `&self`: a built index is a read-only fact about where the bodies are, so one index
+    /// serves every mover — the movers can be queried in any order, or at the same time.
     pub fn query_pushable(
-        &mut self,
+        &self,
         entities: &[ContactEntity],
         mover_idx: usize,
         out: &mut Vec<usize>,
@@ -550,82 +693,47 @@ impl SpatialCrowdIndex {
         out.clear();
         let mover = &entities[mover_idx];
         let q = mover.aabb;
-        if !(q.min.x < q.max.x && q.min.y < q.max.y && q.min.z < q.max.z)
-            || !q.min.x.is_finite()
-            || !q.max.x.is_finite()
-            || !q.min.y.is_finite()
-            || !q.max.y.is_finite()
-            || !q.min.z.is_finite()
-            || !q.max.z.is_finite()
-        {
+        if !q.is_nonempty_finite() {
             return;
         }
+        let frame = Frame::widen(q);
 
-        // Exact EntitySectionStorage.forEachAccessibleNonEmptySection asymmetric box widening:
-        // (-2.0, -4.0, -2.0, +2.0, +0.0, +2.0) on section lookup, while intersecting plain `q`.
-        let min_sx = section_coord(q.min.x - 2.0);
-        let min_sy = section_coord(q.min.y - 4.0);
-        let min_sz = section_coord(q.min.z - 2.0);
-        let max_sx = section_coord(q.max.x + 2.0);
-        let max_sy = section_coord(q.max.y);
-        let max_sz = section_coord(q.max.z + 2.0);
-
-        self.hit_scratch.clear();
-        // One candidate scan, three routes into it: the mover's own dense cell buckets, a
-        // per-cell probe when the mover spans more than one 2x2 cell (its bucket list is then
-        // empty, so only the probe reaches its neighbours), and the oversized entities held
-        // outside the CSR grid. `(sx, zy, j)` is a total order, so the sort below is exact.
-        let scan = |hit: &mut Vec<(i32, u64, usize)>, ids: &[usize]| {
-            for &j in ids {
-                if j == mover_idx {
-                    continue;
+        let span = self.spans[mover_idx];
+        if span != 0 && span != OVERSIZED {
+            // The mover has bucket lists of its own: walk those.
+            for k in 0..span as usize {
+                let bucket = self.slot_bucket[mover_idx * SLOTS + k];
+                if bucket != NO_SLOT {
+                    self.scan_bucket(bucket, entities, mover_idx, mover, q, &frame, out);
                 }
-                let (sx, sy, sz, zy) = self.entity_sections[j];
-                if sx < min_sx
-                    || sx > max_sx
-                    || sy < min_sy
-                    || sy > max_sy
-                    || sz < min_sz
-                    || sz > max_sz
-                {
-                    continue;
-                }
-                let cand = &entities[j];
-                if q.intersects(cand.aabb) && pushable_by(mover, cand) {
-                    hit.push((sx, zy, j));
-                }
-            }
-        };
-        let span = |bucket: usize| self.offsets[bucket] as usize..self.offsets[bucket + 1] as usize;
-        let blen = self.entity_bucket_lens[mover_idx] as usize;
-        if blen > 0 {
-            for k in 0..blen {
-                let bucket = self.entity_buckets[mover_idx][k] as usize;
-                scan(&mut self.hit_scratch, &self.entries[span(bucket)]);
             }
         } else {
-            // Mover exceeded 2x2 cell span: probe cells across mover's XZ span.
-            let (min_cx, max_cx) = (math::floor(q.min.x) >> 1, math::floor(q.max.x) >> 1);
-            let (min_cz, max_cz) = (math::floor(q.min.z) >> 1, math::floor(q.max.z) >> 1);
+            // No bucket list of its own, because its box is wider than `SLOTS` cells: probe the
+            // cells its own box spans. Buckets are assigned by box, so a candidate that
+            // intersects the mover always shares a cell with it, and the probe is complete.
+            let ((min_cx, max_cx), (min_cz, max_cz)) = cell_span(q);
             for cx in min_cx..=max_cx {
                 for cz in min_cz..=max_cz {
                     if let Some(bucket) = self.lookup_bucket(cx, cz) {
-                        scan(&mut self.hit_scratch, &self.entries[span(bucket)]);
+                        self.scan_bucket(bucket, entities, mover_idx, mover, q, &frame, out);
                     }
                 }
             }
         }
-        // Oversized entities are in no bucket, so they are candidates for every mover.
-        scan(&mut self.hit_scratch, &self.large_entities);
-
-        self.hit_scratch.sort_unstable();
-        let mut prev = usize::MAX;
-        for &(.., j) in &self.hit_scratch {
-            if j != prev {
-                out.push(j);
-                prev = j;
-            }
+        // Oversized bodies are in no bucket, so they are candidates for every mover. Dropping this
+        // route returns a *silently short* list, never a wrong velocity.
+        for &j in &self.large_entities {
+            self.consider(j, entities, mover_idx, mover, q, &frame, out);
         }
+
+        // The order is one key over data: the section `sx`, then the masked `(sy, sz)` key, then
+        // the body's own index. `j` is unique, so equal keys are the *same* body reached through
+        // two buckets and `dedup` is exact.
+        out.sort_unstable_by_key(|&j| {
+            let [sx, sy, sz] = self.sections[j];
+            (sx, mojang_section_zy_key(sy, sz), j)
+        });
+        out.dedup();
     }
 
     /// Runs `LivingEntity.pushEntities` across all living/mob entities in `entities[0..n]`
@@ -683,7 +791,6 @@ impl SpatialCrowdIndex {
         self.neighbor_scratch = neighbors;
     }
 }
-
 #[cfg(test)]
 mod crowd_witness {
     use super::*;
@@ -891,6 +998,130 @@ mod crowd_witness {
             ..ContactEntity::player(Vec3::new(0.0, 0.0, 0.0), Vec3::default())
         });
         against_mojang(base);
+    }
+
+    /// `relocate` and `rebuild` must give the same index. One body moves, `relocate` is called for
+    /// it alone, and **every** mover's answer must equal a fresh `rebuild` of the same data — over
+    /// a sequence of such moves, in the order a tick makes them.
+    ///
+    /// `rebuild` is judged against the literal O(N^2) section scan by
+    /// `spatial_crowd_index_is_bit_identical_to_mojang_section_order`, so this test ties
+    /// `relocate` to that scan without a third oracle.
+    ///
+    /// The scene carries what the three routes and both sentinels need: a dense cluster straddling
+    /// x = 0 and z = 0, boats and shulkers, a body wider than `SLOTS` cells (oversized, on the
+    /// `large_entities` list), and moves that cross a cell, cross a section, make a bucketed body
+    /// oversized, and make an oversized body bucketed again.
+    #[test]
+    fn relocate_one_body_equals_rebuilding_the_whole_index() {
+        let mut scene: Vec<ContactEntity> = (0..26)
+            .map(|i| {
+                let (x, z) = if i < 12 {
+                    ((i % 4) as f64 * 0.4 - 0.6, (i / 4) as f64 * 0.4 - 0.6)
+                } else {
+                    ((i * 7 % 17) as f64 - 8.0, (i * 5 % 13) as f64 - 6.0)
+                };
+                let pos = Vec3::new(x, (i % 3) as f64, z);
+                match i % 7 {
+                    0 => ContactEntity::boat(pos, Vec3::default()),
+                    3 => ContactEntity::shulker(pos),
+                    _ => ContactEntity::player(pos, Vec3::default()),
+                }
+            })
+            .collect();
+        // One body wider than SLOTS cells, so it lives on the oversized list and takes the probe
+        // route as a mover.
+        scene.push(ContactEntity {
+            aabb: Aabb::new(-5.0, 0.0, -5.0, 5.0, 2.0, 5.0),
+            ..ContactEntity::player(Vec3::new(0.0, 0.0, 0.0), Vec3::default())
+        });
+
+        let mut grid = SpatialCrowdIndex::new();
+        grid.rebuild(&scene);
+        let fixed = scene.len() * SLOTS;
+        assert_eq!(grid.next.len(), fixed, "slots are per body, not per move");
+
+        let queries = |index: &SpatialCrowdIndex, scene: &[ContactEntity]| -> Vec<Vec<usize>> {
+            (0..scene.len())
+                .map(|i| {
+                    let mut out = Vec::new();
+                    index.query_pushable(scene, i, &mut out);
+                    out
+                })
+                .collect()
+        };
+        for step in 0..scene.len() {
+            // The move a tick makes: a body's position and box change, nothing else does.
+            let x = (step as f64 * 1.7) % 23.0 - 11.0;
+            let z = (step as f64 * 2.3) % 19.0 - 9.0;
+            scene[step].position = Vec3::new(x, (step % 4) as f64, z);
+            scene[step].aabb = match step % 11 {
+                // shrink a body that was oversized back into a bucket
+                0 => Aabb::new(x, 0.0, z, x + 0.6, 1.8, z + 0.6),
+                // grow a bucketed body past SLOTS cells, onto the oversized list
+                1 => Aabb::new(x - 6.0, 0.0, z - 6.0, x + 6.0, 2.0, z + 6.0),
+                // a box a broad phase cannot bin at all
+                2 => Aabb::ordered(x, 0.0, z, x, 1.8, z),
+                _ => Aabb::player(Vec3::new(x, 0.0, z), 1.8),
+            };
+            grid.relocate(&scene, step);
+            assert_eq!(grid.next.len(), fixed, "a relocate allocates nothing");
+
+            let mut fresh = SpatialCrowdIndex::new();
+            fresh.rebuild(&scene);
+            let (moved, rebuilt) = (queries(&grid, &scene), queries(&fresh, &scene));
+            assert_eq!(moved, rebuilt, "after relocating body {step}");
+        }
+    }
+
+    /// What `relocate` bought, measured: one tick of `N` movers over `N` bodies, done the two
+    /// ways a tick can do it. `rebuild` inside the mover loop is what `sim` does today (O(N) per
+    /// mover); `rebuild` once plus one `relocate` per mover is O(1) per mover. Run with
+    /// `--release --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_relocate_against_rebuild_per_mover() {
+        use std::time::Instant;
+        let n = 4096usize;
+        let mut scene: Vec<ContactEntity> = (0..n)
+            .map(|i| {
+                let x = ((i * 37) % 181) as f64 * 0.25 - 22.0;
+                let z = ((i * 53) % 197) as f64 * 0.25 - 24.0;
+                ContactEntity::player(Vec3::new(x, 0.0, z), Vec3::default())
+            })
+            .collect();
+        let mut out = Vec::new();
+
+        let whole = Instant::now();
+        for i in 0..n {
+            let step = i as f64 * 1.7 % 41.0 - 20.0;
+            scene[i].position = Vec3::new(step, 0.0, -step);
+            scene[i].aabb = Aabb::player(scene[i].position, 1.8);
+            let mut index = SpatialCrowdIndex::new();
+            index.rebuild(&scene);
+            index.query_pushable(&scene, i, &mut out);
+        }
+        let per_mover = whole.elapsed();
+
+        let once = Instant::now();
+        let mut index = SpatialCrowdIndex::new();
+        index.rebuild(&scene);
+        for i in 0..n {
+            let step = i as f64 * 1.7 % 41.0 - 20.0;
+            scene[i].position = Vec3::new(step, 0.0, -step);
+            scene[i].aabb = Aabb::player(scene[i].position, 1.8);
+            index.relocate(&scene, i);
+            index.query_pushable(&scene, i, &mut out);
+        }
+        let relocated = once.elapsed();
+        println!(
+            "PROBE n={n}: rebuild-per-mover {:?} ({:.1} ns/mover) | relocate {:?} ({:.1} ns/mover) | {:.1}x",
+            per_mover,
+            per_mover.as_nanos() as f64 / n as f64,
+            relocated,
+            relocated.as_nanos() as f64 / n as f64,
+            per_mover.as_secs_f64() / relocated.as_secs_f64().max(f64::MIN_POSITIVE),
+        );
     }
 
     /// The literal Mojang reference O(N^2) section scan, route-agnostic: it judges the mover's
