@@ -1,3 +1,19 @@
+## Nothing is polled: a schedule is computed forward and carries its certificate
+
+A sensor does not sense. When it is placed — and again whenever something invalidates it — the law
+**computes forward the times at which its output changes** and enqueues each as a cause. Between
+those times nothing runs. If the computation finds no crossing, it schedules *nothing*, and that
+emptiness is the certificate: a proof that nothing can happen until something breaks it.
+
+What breaks a certificate is an edit: the cell itself, its sky access, a neighbour that changes what
+it reads, a dimension's time, the weather, its own state. An edit is the only thing that re-derives.
+
+So "sense" is never a verb the world performs, and a per-tick check of a condition is a missing
+certificate, not a design. The same shape covers a crop's wait (a draw at birth, an event when it
+fires), a hopper's transfer (a schedule at the first item, not a poll), a clock's threshold (an
+event at the crossing, not a counter read every tick), and the sky itself, which may never need to
+be stepped at all — it is a phase, read by whatever computes a crossing.
+
 ## Before anything else: no ticks (ES 14)
 
 **Minecraft is a causal chain engine, and behaviour is king.** A cause — an input, a contact, a
