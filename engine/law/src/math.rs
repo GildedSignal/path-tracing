@@ -144,6 +144,25 @@ impl JavaRandom {
         (((self.next(26) as i64) << 27) + self.next(27) as i64) as f64 / (1u64 << 53) as f64
     }
 
+    /// `BitRandomSource.nextInt(int)` (`net/minecraft/world/level/levelgen/BitRandomSource` @0-63),
+    /// the `RandomSource` default that every generator's bounded draw goes through: a positive
+    /// bound is required; a power of two is `(bound as i64 * next(31) as i64) >> 31`; otherwise
+    /// `next(31)` once and, while `r - r % bound + (bound - 1)` overflows negative, again.
+    pub fn next_int(&mut self, bound: i32) -> i32 {
+        assert!(bound > 0, "Bound must be positive");
+        if bound & (bound - 1) == 0 {
+            return ((bound as i64 * self.next(31) as i64) >> 31) as i32;
+        }
+        loop {
+            let r = self.next(31);
+            let m = r % bound;
+            // Java's int arithmetic: the sum wraps, and a wrapped sign is a rejected draw.
+            if r.wrapping_sub(m).wrapping_add(bound - 1) >= 0 {
+                return m;
+            }
+        }
+    }
+
     /// MarsagliaPolarGaussian.nextGaussian 17-108.
     pub fn next_gaussian(&mut self) -> f64 {
         if self.has_gaussian {

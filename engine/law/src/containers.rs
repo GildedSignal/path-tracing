@@ -119,6 +119,15 @@ pub fn fires(left: &mut i32, rate: i32, attempt: impl FnOnce() -> bool) -> bool 
     true
 }
 
+/// The tick a place is released on next: a place that moved is due one `period` later, and a place
+/// that could not move is due on the very next tick, because `tryMoveItems` @69-88 sets the counter
+/// to its rate only when something moved and `pushItemsTick` @18-27 pins it to `0` otherwise. That
+/// pair is the whole difference between a cycle (a gait: one entry per period, zero wake-ups between)
+/// and a poll (an entry per tick while the receiver has no room).
+pub const fn due(tick: i64, moved: bool, period: i32) -> i64 {
+    tick + if moved { period as i64 } else { 1 }
+}
+
 /// `HopperBlockEntity.tryMoveInItem` @114-188: a place that receives into a completely empty
 /// inventory, while not on a custom cooldown (`isOnCustomCooldown` @0-15: `left > 8`), is set back to
 /// `MOVE_ITEM_SPEED`, less one when it ticked at or after the giver — so a chain of places moves one
