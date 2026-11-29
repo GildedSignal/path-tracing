@@ -1,0 +1,6 @@
+c4b2-east-walk r6 UP 0 0 270.0 solid 0 9,70,2 E
+c4b3-stone-blocks r6+stone9 UP 0 0 270.0 solid 1 - -
+wf-scaffold-blocks r6+scaf9 UP 0 0 270.0 solid 1 - -
+c4c-sneak-north r6+scaf9 N 1 0 180.0 solid 0 2,70,1 N
+c4d-sneak-inside r6+scaf9 N 1 1 180.0 solid 0 2,70,3 S
+climb-10 column N 0 0 180.0 solid 0 2,80,2 UP

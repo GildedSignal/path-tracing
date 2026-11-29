@@ -66,12 +66,14 @@ pub use world::{
     World
 };
 
+pub mod blast;
 pub mod combat;
 pub mod entity_contact;
 pub mod explosion;
 
 pub mod falling;
 pub mod fluid;
+pub mod fluid_flow;
 pub mod neighbor;
 pub mod piston;
 pub mod state_reads;
@@ -86,11 +88,15 @@ pub mod place;
 pub mod player;
 pub use player::death::{below_world, respawn, FELL_OUT_OF_WORLD};
 pub mod portal;
+pub mod portal_wire;
 pub mod world_hooks;
 
 pub mod block_hooks;
+pub mod growth;
 pub mod items;
+pub mod items_law;
 pub mod minecart;
+pub mod rail_wire;
 pub mod projectiles;
 pub mod redstone;
 pub mod sensors;

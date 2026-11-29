@@ -4839,3 +4839,1515 @@ fn jar_mounts_breath_void() {
         (20.0f32.to_bits(), 20, 5.0f32.to_bits(), 0.0f32.to_bits()));
     assert_eq!((state.hurt_cooldown.remaining_ticks, state.hurt_cooldown.last_raw_hit.to_bits()), (0, 0.0f32.to_bits()));
 }
+
+// ---------------------------------------------------------------------------
+// mining: the destroy-speed chain, the tool rule scans and the break gates, as rows
+// ---------------------------------------------------------------------------
+
+fn mining_f32(s: &str) -> f32 { f32::from_bits(u32::from_str_radix(s, 16).unwrap()) }
+fn mining_f64(s: &str) -> f64 { f64::from_bits(u64::from_str_radix(s, 16).unwrap()) }
+fn mining_amp(s: &str) -> Option<i32> { (s != "-").then(|| s.parse().unwrap()) }
+
+#[test]
+fn jar_mining_destroy_speed_chain() {
+    use law::mining::{dig_speed_amplification, mob_effect_amplifier, MiningModifiers, MiningTarget};
+    // name | tool_base f32, efficiency f64, haste, conduit, fatigue | block_break_speed f64,
+    // eye_in_water, submerged_mining_speed f64, on_ground | hardness f32, correct_tool |
+    // progress bits, k_break | provenance. `-` is `None`; the raw effect amplifiers go through
+    // `dig_speed_amplification`/`mob_effect_amplifier`, so the clamp is inside the witness.
+    let target = MiningTarget { position: [0, 0, 0], identity: 1 };
+    for (line, row) in include_str!("data/mining_destroy_speed.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 15, "mining destroy speed row {line}");
+        let modifiers = MiningModifiers {
+            tool_base_speed: mining_f32(f[1]),
+            mining_efficiency: mining_f64(f[2]),
+            haste_or_conduit_amp: dig_speed_amplification(mining_amp(f[3]), mining_amp(f[4])),
+            fatigue_amp: mining_amp(f[5]).map(mob_effect_amplifier),
+            block_break_speed: mining_f64(f[6]),
+            eye_in_water: f[7] == "1",
+            submerged_mining_speed: mining_f64(f[8]),
+            on_ground: f[9] == "1",
+        };
+        let sample = modifiers.into_sample(target, mining_f32(f[10]), f[11] == "1");
+        let p = sample.progress();
+        assert_eq!(p.to_bits(), u32::from_str_radix(f[12], 16).unwrap(),
+            "{} progress 0x{:08x} ({})", f[0], p.to_bits(), f[14]);
+        let k = if f[13] == "-" { None } else { Some(f[13].parse().unwrap()) };
+        assert_eq!(sample.break_ticks(), k, "{} k_break ({})", f[0], f[14]);
+    }
+}
+
+#[test]
+fn jar_mining_tool_rule_scans() {
+    use law::mining::{evaluate_tool_rules, has_correct_tool_for_drops, ToolRule};
+    // name default_speed requires_correct expected_speed expected_correct expected_has_correct |
+    // matches,speed,correct_for_drops; ... The two scans are independent: a rule may decide
+    // `correct_for_drops` and carry no speed, and the next rule then decides the speed.
+    for (line, row) in include_str!("data/mining_tool_rules.tsv").lines().enumerate() {
+        let (head, tail) = row.split_once('|').unwrap();
+        let f: Vec<&str> = head.split_whitespace().collect();
+        let rules: Vec<ToolRule> = tail.split(';').filter(|s| !s.is_empty()).map(|entry| {
+            let r: Vec<&str> = entry.split(',').collect();
+            ToolRule {
+                matches: r[0] == "1",
+                speed: (r[1] != "-").then(|| mining_f32(r[1])),
+                correct_for_drops: (r[2] != "-").then(|| r[2] == "1"),
+            }
+        }).collect();
+        let (speed, drops) = evaluate_tool_rules(&rules, mining_f32(f[1]));
+        assert_eq!(speed.to_bits(), u32::from_str_radix(f[3], 16).unwrap(), "{} speed {line}", f[0]);
+        assert_eq!(drops, f[4] == "1", "{} correct_for_drops {line}", f[0]);
+        assert_eq!(has_correct_tool_for_drops(f[2] == "1", drops), f[5] == "1",
+            "{} has_correct_tool_for_drops {line}", f[0]);
+    }
+}
+
+#[test]
+fn jar_mining_reach_gate() {
+    use law::interact::{is_within_block_interaction_range, SERVER_INTERACTION_RANGE_TOLERANCE};
+    // name px py pz eye_x eye_y eye_z reach expected — the eye just below and exactly at the
+    // 16.5/17.0 f64 edges, and the C3 Y axis.
+    for (line, row) in include_str!("data/mining_reach.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+        let eye = Vec3::new(mining_f64(f[4]), mining_f64(f[5]), mining_f64(f[6]));
+        let reach = mining_f64(f[7]);
+        assert_eq!(is_within_block_interaction_range(eye, reach, pos, SERVER_INTERACTION_RANGE_TOLERANCE),
+            f[8] == "1", "{} reach case {line}", f[0]);
+    }
+}
+
+#[test]
+fn jar_mining_break_gates() {
+    use law::mining::{block_action_restricted, can_destroy_block, item_mine_block_durability_cost,
+        remove_block_write, GameModeKind, RemovedReplacement};
+    // name mode may_build main_hand_empty can_break_in_adventure expected
+    for (line, row) in include_str!("data/mining_action_restricted.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let mode = match f[1] {
+            "SURVIVAL" => GameModeKind::Survival, "CREATIVE" => GameModeKind::Creative,
+            "ADVENTURE" => GameModeKind::Adventure, "SPECTATOR" => GameModeKind::Spectator,
+            other => panic!("game mode {other}"),
+        };
+        assert_eq!(block_action_restricted(mode, f[2] == "1", f[3] == "1", f[4] == "1"), f[5] == "1",
+            "{} block_action_restricted {line}", f[0]);
+    }
+    // name has_water is_moving replacement flags
+    for (line, row) in include_str!("data/mining_remove_block.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let replacement = match f[3] {
+            "AIR" => RemovedReplacement::Air, "WATER_SOURCE" => RemovedReplacement::WaterSource,
+            other => panic!("replacement {other}"),
+        };
+        assert_eq!(remove_block_write(f[1] == "1", f[2] == "1"), (replacement, f[4].parse::<u8>().unwrap()),
+            "{} remove_block_write {line}", f[0]);
+    }
+    // name tool_can_destroy_in_creative instabuild expected
+    for (line, row) in include_str!("data/mining_can_destroy.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let creative = match f[1] { "NONE" => None, "TRUE" => Some(true), "FALSE" => Some(false), other => panic!("{other}") };
+        assert_eq!(can_destroy_block(creative, f[2] == "1"), f[3] == "1", "{} can_destroy_block {line}", f[0]);
+    }
+    // name has_tool_component damage_per_block destroy_speed client_side is_server_level expected
+    for (line, row) in include_str!("data/mining_durability.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(item_mine_block_durability_cost(f[1] == "1", f[2].parse().unwrap(),
+            mining_f32(f[3]), f[4] == "1", f[5] == "1"), f[6].parse::<i32>().unwrap(),
+            "{} durability {line}", f[0]);
+    }
+    // name fn start delta steps then_invulnerable expected — `fn` is `add_exhaustion` or
+    // `cause_food_exhaustion`: `steps` applications of the delta, then `then_invulnerable`
+    // more with `invulnerable = true`. `start` and `delta` are f32 bits.
+    use law::mining::{add_exhaustion, cause_food_exhaustion};
+    for (line, row) in include_str!("data/mining_exhaustion.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let (mut exhaustion, delta) = (mining_f32(f[2]), mining_f32(f[3]));
+        for _ in 0..f[4].parse::<u32>().unwrap() {
+            exhaustion = if f[1] == "ADD" {
+                add_exhaustion(exhaustion, delta)
+            } else {
+                cause_food_exhaustion(exhaustion, delta, false, false)
+            };
+        }
+        for _ in 0..f[5].parse::<u32>().unwrap() {
+            exhaustion = cause_food_exhaustion(exhaustion, delta, true, false);
+        }
+        assert_eq!(exhaustion.to_bits(), u32::from_str_radix(f[6], 16).unwrap(), "{} exhaustion {line}", f[0]);
+    }
+}
+
+#[test]
+fn jar_mining_destroy_block_log() {
+    use law::mining::*;
+    // name | pos3, is_client_side, is_server_level, tool_can_destroy_in_creative, has_tool_component,
+    // tool_damage_per_block, tool_correct_for_drops, block_requires_correct_tool, block_destroy_speed,
+    // is_game_master_block, can_use_game_master_blocks, action_restricted, prevents_block_drops,
+    // invulnerable, has_water_fluid, partner_rule | succeeded, exhaustion_added, write log.
+    // A row is the whole log, so a case that used to read `effects[0]` now pins every entry.
+    let parse_pos = |n: &[&str]| -> [i32; 3] {
+        [n[0].parse().unwrap(), n[1].parse().unwrap(), n[2].parse().unwrap()]
+    };
+    let effect = |token: &str| -> DestroySideEffect {
+        let (kind, rest) = token.split_once('(').unwrap();
+        let n: Vec<&str> = rest.strip_suffix(')').unwrap().split(',').collect();
+        let replacement = || match n[3] {
+            "AIR" => RemovedReplacement::Air, "WATER_SOURCE" => RemovedReplacement::WaterSource,
+            other => panic!("replacement {other}"),
+        };
+        match kind {
+            "SET" => DestroySideEffect::SetBlock(parse_pos(&n), replacement(), n[4].parse().unwrap()),
+            "SEND_UPDATE" => DestroySideEffect::SendBlockUpdate(parse_pos(&n), n[3].parse().unwrap()),
+            "LEVEL2001" => DestroySideEffect::LevelEvent2001(parse_pos(&n)),
+            "GAME_EVENT" => DestroySideEffect::GameEventBlockDestroy(parse_pos(&n)),
+            "DESTROY_NO_DROPS" => DestroySideEffect::DestroyBlockNoDrops(parse_pos(&n)),
+            "DROP" => DestroySideEffect::DropResources(parse_pos(&n)),
+            "DAMAGE_TOOL" => DestroySideEffect::DamageTool(n[0].parse().unwrap()),
+            other => panic!("effect {other}"),
+        }
+    };
+    for (line, row) in include_str!("data/mining_destroy_block.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 22, "destroy block row {line}");
+        let creative = match f[6] {
+            "NONE" => None, "TRUE" => Some(true), "FALSE" => Some(false), other => panic!("{other}"),
+        };
+        let partner = match f[18].split(':').collect::<Vec<_>>().as_slice() {
+            ["NONE"] => PartnerRemovalRule::None,
+            ["BELOW", upper, matches, water, check] => PartnerRemovalRule::BelowPartner {
+                is_upper: *upper == "1", partner_matches: *matches == "1",
+                partner_has_water: *water == "1", check_incorrect_tool: *check == "1",
+            },
+            ["OFFSET", foot, dx, dy, dz, matches] => PartnerRemovalRule::OffsetPartner {
+                is_foot: *foot == "1", partner_matches: *matches == "1",
+                partner_offset: [dx.parse().unwrap(), dy.parse().unwrap(), dz.parse().unwrap()],
+            },
+            ["DESTROY", dx, dy, dz, matches] => PartnerRemovalRule::DestroyPartnerNoDrops {
+                partner_matches: *matches == "1",
+                partner_offset: [dx.parse().unwrap(), dy.parse().unwrap(), dz.parse().unwrap()],
+            },
+            other => panic!("partner rule {other:?}"),
+        };
+        let result = destroy_block(DestroyBlockInput {
+            pos: [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()],
+            is_client_side: f[4] == "1",
+            is_server_level: f[5] == "1",
+            tool_can_destroy_in_creative: creative,
+            has_tool_component: f[7] == "1",
+            tool_damage_per_block: f[8].parse().unwrap(),
+            tool_correct_for_drops: f[9] == "1",
+            block_requires_correct_tool: f[10] == "1",
+            block_destroy_speed: mining_f32(f[11]),
+            is_game_master_block: f[12] == "1",
+            can_use_game_master_blocks: f[13] == "1",
+            action_restricted: f[14] == "1",
+            prevents_block_drops: f[15] == "1",
+            invulnerable: f[16] == "1",
+            has_water_fluid: f[17] == "1",
+            partner_rule: partner,
+        });
+        let expected: Vec<DestroySideEffect> =
+            f[21].split(';').filter(|s| !s.is_empty()).map(effect).collect();
+        assert_eq!(result.succeeded, f[19] == "1", "{} succeeded {line}", f[0]);
+        assert_eq!(result.exhaustion_added.to_bits(), u32::from_str_radix(f[20], 16).unwrap(),
+            "{} exhaustion {line}", f[0]);
+        assert_eq!(result.effects, expected, "{} effects {line}", f[0]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// core: the sprint latch, the sprint window, air speed, knockback and the food cadence, as rows
+// ---------------------------------------------------------------------------
+
+#[test]
+fn jar_sprint_latch_corpus() {
+    use law::{core::sprint, Input, PlayerState};
+    // `bits expected`: one row per bit pattern of the eight inputs the latch reads.
+    for (line, row) in include_str!("data/sprint.tsv").lines().enumerate() {
+        let (bits, expected) = row.split_once(' ').unwrap();
+        let bits: u32 = bits.parse().unwrap();
+        let mut s = PlayerState {
+            sprinting: bits & 1 != 0, food_level: if bits & 4 != 0 { 20 } else { 6 }, in_water: bits & 8 != 0, underwater: bits & 16 != 0,
+            swimming: bits & 32 != 0, on_ground: bits & 64 != 0, horizontal_collision: bits & 256 != 0, minor_horizontal_collision: bits & 512 != 0,
+            ..PlayerState::default()
+        };
+        let input = Input { forward: bits & 2 != 0, sneak: bits & 128 != 0, sprint: bits & 2048 != 0, ..Input::default() };
+        sprint(&mut s, &input, bits & 1024 != 0, false, false);
+        assert_eq!(s.sprinting, expected == "true", "jar sprint case {bits} ({line})");
+    }
+}
+
+#[test]
+fn jar_sprint_window_and_held_item() {
+    use law::{core::sprint, Input, PlayerState, Profile};
+    // A case is a seed state plus a run of steps; the state carries from step to step and a new
+    // case name starts from its seed again. `-` in an expected column is a field the case never
+    // pinned, and `-` in the item columns is "unchanged from the previous step".
+    // seed: name sprint_window sprint_trigger_time sprinting food_level mayfly on_ground
+    //       using_item use_item_can_sprint
+    let seeds: Vec<(String, PlayerState)> = include_str!("data/core_sprint_states.tsv").lines().map(|row| {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let profile = Profile {
+            mayfly: f[5] == "1",
+            using_item: f[7] == "1",
+            use_item_can_sprint: (f[8] != "-").then(|| f[8] == "1"),
+            ..Profile::default()
+        };
+        (f[0].to_owned(), PlayerState {
+            sprint_window: f[1].parse().unwrap(),
+            sprint_trigger_time: f[2].parse().unwrap(),
+            sprinting: f[3] == "1",
+            food_level: f[4].parse().unwrap(),
+            on_ground: f[6] == "1",
+            profile: profile.into(),
+            ..PlayerState::default()
+        })
+    }).collect();
+    // step: case seed using_item use_item_can_sprint forward back sneak sprint slowly was_forward
+    //       expected_window expected_sprinting
+    let (mut case, mut s) = (String::new(), PlayerState::default());
+    for (line, row) in include_str!("data/core_sprint_steps.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 12, "sprint step row {line}");
+        if case != f[0] {
+            s = seeds.iter().find(|seed| seed.0 == f[1]).expect("sprint seed").1.clone();
+            case = f[0].to_owned();
+        }
+        if f[2] != "-" {
+            s.profile.using_item = f[2] == "1";
+            s.profile.use_item_can_sprint = Some(f[3] == "1");
+        }
+        let input = Input {
+            forward: f[4] == "1", back: f[5] == "1", sneak: f[6] == "1", sprint: f[7] == "1",
+            ..Input::default()
+        };
+        sprint(&mut s, &input, f[8] == "1", false, f[9] == "1");
+        if f[10] != "-" {
+            assert_eq!(s.sprint_trigger_time, f[10].parse::<i32>().unwrap(), "{} window {line}", f[0]);
+        }
+        if f[11] != "-" {
+            assert_eq!(s.sprinting, f[11] == "1", "{} sprinting {line}", f[0]);
+        }
+    }
+}
+
+#[test]
+fn jar_flying_speed() {
+    use law::{core::air_speed, PlayerState};
+    // name flying sprinting expected bits (Player.getFlyingSpeed by flying and sprinting)
+    for (line, row) in include_str!("data/core_flying_speed.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let state = PlayerState { flying: f[1] == "1", sprinting: f[2] == "1", ..PlayerState::default() };
+        assert_eq!(air_speed(&state).to_bits(), u32::from_str_radix(f[3], 16).unwrap(),
+            "{} flying speed {line}", f[0]);
+    }
+}
+
+#[test]
+fn jar_knockback_branches() {
+    use law::{apply_server_resource_event, BoxWorld, PlayerState, ServerResourceEvent, Vec3};
+    let d = |s: &str| f64::from_bits(u64::from_str_radix(s, 16).unwrap());
+    // name on_ground vx vy vz strength resistance x z | expected vx vy vz — one row per branch of
+    // LivingEntity.knockback: the ground half-and-impulse, the 0.4 cap, the air vertical kept,
+    // a fully resisted hit that returns before writing, and the diagonal unit impulse. `-` in an
+    // expected column is an axis the case never pinned.
+    for (line, row) in include_str!("data/core_knockback.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 12, "knockback row {line}");
+        let mut s = PlayerState {
+            on_ground: f[1] == "1",
+            velocity: Vec3::new(d(f[2]), d(f[3]), d(f[4])),
+            ..PlayerState::default()
+        };
+        apply_server_resource_event(&mut s, &BoxWorld::default(), ServerResourceEvent::Knockback {
+            strength: d(f[5]), resistance: d(f[6]), x: d(f[7]), z: d(f[8]),
+        });
+        for (axis, (got, want)) in [s.velocity.x, s.velocity.y, s.velocity.z].into_iter().zip(&f[9..12]).enumerate() {
+            if *want != "-" {
+                assert_eq!(got.to_bits(), u64::from_str_radix(want, 16).unwrap(), "{} axis {axis} ({line})", f[0]);
+            }
+        }
+    }
+    // Not a row: the gate is `is_nan()`, and a NaN payload is not a value the law pins.
+    let mut s = PlayerState { on_ground: true, ..PlayerState::default() };
+    apply_server_resource_event(&mut s, &BoxWorld::default(), ServerResourceEvent::Knockback {
+        strength: f64::NAN, resistance: 0.0, x: 1.0, z: 0.0,
+    });
+    assert!(s.velocity.x.is_nan(), "a NaN strength does not return");
+}
+
+#[test]
+fn jar_server_resource_cadences_precede_food_data() {
+    use law::{tick_server_resources, BoxWorld, PlayerState};
+    let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
+    // seed: name difficulty natural_regeneration health saturation exhaustion food_tick_timer
+    //       (f32 fields as bits), food_level as an integer.
+    let seeds: Vec<(String, BoxWorld, PlayerState)> = include_str!("data/core_food_seeds.tsv").lines().map(|row| {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let mut world = BoxWorld::default();
+        world.difficulty = f[1].parse().unwrap();
+        world.natural_regeneration = f[2] == "1";
+        (f[0].to_owned(), world, PlayerState {
+            health: f32::from_bits(hex(f[3])),
+            food_level: f[4].parse().unwrap(),
+            saturation: f32::from_bits(hex(f[5])),
+            exhaustion: f32::from_bits(hex(f[6])),
+            food_tick_timer: f[7].parse().unwrap(),
+            ..PlayerState::default()
+        })
+    }).collect();
+    // tick: seed tick exhaustion_add health food saturation exhaustion food_tick_timer — the
+    // exhaustion is added before the tick, as the server's event boundary does.
+    let (mut case, mut s, mut world) = (String::new(), PlayerState::default(), BoxWorld::default());
+    for (line, row) in include_str!("data/core_food_ticks.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 8, "food tick row {line}");
+        if case != f[0] {
+            let seed = seeds.iter().find(|seed| seed.0 == f[0]).expect("food seed");
+            world = seed.1.clone();
+            s = seed.2.clone();
+            case = f[0].to_owned();
+        }
+        if f[2] != "00000000" { s.exhaustion += f32::from_bits(hex(f[2])); }
+        let tick: i32 = f[1].parse().unwrap();
+        tick_server_resources(&mut s, &world, tick);
+        let name = format!("{} tick {tick} ({line})", f[0]);
+        if f[3] != "-" { assert_eq!(s.health.to_bits(), hex(f[3]), "{name} health"); }
+        if f[4] != "-" { assert_eq!(s.food_level, f[4].parse::<i32>().unwrap(), "{name} food_level"); }
+        if f[5] != "-" { assert_eq!(s.saturation.to_bits(), hex(f[5]), "{name} saturation"); }
+        if f[6] != "-" { assert_eq!(s.exhaustion.to_bits(), hex(f[6]), "{name} exhaustion"); }
+        if f[7] != "-" { assert_eq!(s.food_tick_timer, f[7].parse::<u32>().unwrap(), "{name} food_tick_timer"); }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// boat: physics, ground friction, the rider clamp, the mount gates, the seats and the dismount
+// candidates, as rows. The world doubles below are the in-file module's, moved here: `World` is
+// public, so a witness world belongs beside the other witness worlds, not under the law.
+// ---------------------------------------------------------------------------
+
+struct BoatTestWorld {
+    inner: law::BoxWorld,
+    all_water: bool,
+    water_source: bool,
+}
+
+impl BoatTestWorld {
+    fn new() -> Self { Self { inner: law::BoxWorld::default(), all_water: false, water_source: true } }
+}
+
+impl law::World for BoatTestWorld {
+    fn block(&self, position: law::BlockPos) -> &law::Block {
+        if self.all_water {
+            static SOURCE: std::sync::OnceLock<law::Block> = std::sync::OnceLock::new();
+            static FLOWING: std::sync::OnceLock<law::Block> = std::sync::OnceLock::new();
+            if self.water_source {
+                return SOURCE.get_or_init(|| boat_water(Some(8)));
+            } else {
+                return FLOWING.get_or_init(|| boat_water(Some(1)));
+            }
+        }
+        self.inner.block(position)
+    }
+
+    fn visit_collision_cells(
+        &self,
+        bounds: law::Aabb,
+        lo: law::BlockPos,
+        hi: law::BlockPos,
+        visit: impl FnMut(law::BlockPos) -> bool,
+    ) -> bool {
+        if self.all_water { return true; }
+        self.inner.visit_collision_cells(bounds, lo, hi, visit)
+    }
+}
+
+fn boat_water(amount: Option<u8>) -> law::Block {
+    law::Block {
+        air: false,
+        fluid: law::Fluid { kind: law::FluidKind::Water, raw_amount: amount, raw_falling: Some(false), ..law::Fluid::default() },
+        fluid_flow: Some(law::FluidFlowBlock::default()),
+        ..law::Block::default()
+    }
+}
+
+fn boat_block(friction: f32) -> law::Block {
+    law::Block { friction, ..law::Block::full() }
+}
+
+fn boat_slab() -> law::Block {
+    law::Block { friction: f32::from_bits(0x3f19_999a), ..law::Block::boxes(&[law::Aabb::new(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)]) }
+}
+
+/// The worlds the in-file boat witnesses used, by name. `stone`/`blue_ice`/`ice` are the 21x5x21
+/// floor the boat sits on; the rest add the one cell a case is about.
+fn boat_world(spec: &str) -> BoatTestWorld {
+    let mut w = BoatTestWorld::new();
+    let stone = boat_block(f32::from_bits(0x3f19_999a));
+    match spec {
+        "stone" => w.inner.fill([90, 60, 90], [110, 64, 110], stone),
+        "blue_ice" => w.inner.fill([90, 60, 90], [110, 64, 110], boat_block(f32::from_bits(0x3f7d_2f1b))),
+        "ice" => w.inner.fill([90, 60, 90], [110, 64, 110], boat_block(f32::from_bits(0x3f7a_e148))),
+        "mixed" => {
+            w.inner.fill([90, 60, 90], [99, 64, 110], stone);
+            w.inner.fill([100, 60, 90], [110, 64, 110], boat_block(f32::from_bits(0x3f7d_2f1b)));
+        }
+        "air" => {}
+        "water_source" => { w.all_water = true; w.water_source = true; }
+        "water_flowing" => { w.all_water = true; w.water_source = false; }
+        "wall_x" => {
+            w.inner.fill([90, 60, 90], [110, 64, 110], stone.clone());
+            w.inner.fill([104, 65, 98], [104, 70, 103], stone.clone());
+        }
+        "wall_neg_x" => {
+            w.inner.fill([90, 60, 90], [110, 64, 110], stone.clone());
+            w.inner.fill([101, 65, 98], [101, 70, 103], stone.clone());
+        }
+        "slab" => {
+            w.inner.fill([90, 60, 90], [110, 64, 110], stone.clone());
+            w.inner.set([102, 65, 100], boat_slab());
+        }
+        "lily" => {
+            let lily = law::Block { lily_pad: true, ..law::Block::boxes(&[law::Aabb::new(0.0625, 0.0, 0.0625, 0.9375, 0.09375, 0.9375)]) };
+            for x in 99..=101 { for z in 99..=101 { w.inner.set([x, 65, z], lily.clone()); } }
+        }
+        other => panic!("boat world {other}"),
+    }
+    w
+}
+
+fn boat_status_token(status: Option<law::boat::BoatStatus>) -> &'static str {
+    use law::boat::BoatStatus;
+    match status {
+        Some(BoatStatus::InWater) => "IN_WATER",
+        Some(BoatStatus::UnderWater) => "UNDER_WATER",
+        Some(BoatStatus::UnderFlowingWater) => "UNDER_FLOWING",
+        Some(BoatStatus::OnLand) => "ON_LAND",
+        Some(BoatStatus::InAir) => "IN_AIR",
+        None => "NONE",
+    }
+}
+
+#[test]
+fn jar_boat_physics() {
+    use law::boat::{tick_body, Boat, BoatBody, Controls};
+    // name step world px py pz vx vy vz has_passenger repeat | status land_friction vx vy pos_x
+    // on_ground horizontal_collision out_of_control_ticks has_passenger_after. Positions and the
+    // input velocity are the decimals the case wrote (f64 parses them identically); every pinned
+    // output is bits; `-` is a field the case never pinned. A new case name starts from its world
+    // and its initial body; `repeat` runs that many more ticks and requires the ejection on the
+    // last only (the 60-tick under-water case).
+    let d = |s: &str| -> f64 { s.parse().unwrap() };
+    let (mut case, mut world, mut body) = (String::new(), BoatTestWorld::new(), BoatBody::default());
+    for (line, row) in include_str!("data/boat_physics.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 20, "boat physics row {line}");
+        if case != f[0] {
+            world = boat_world(f[2]);
+            body = BoatBody {
+                boat: Boat {
+                    position: Vec3::new(d(f[3]), d(f[4]), d(f[5])),
+                    velocity: Vec3::new(d(f[6]), d(f[7]), d(f[8])),
+                    ..Boat::default()
+                },
+                has_passenger: f[9] == "1",
+                ..BoatBody::default()
+            };
+            case = f[0].to_owned();
+        }
+        let repeat: usize = f[10].parse().unwrap();
+        if repeat == 0 {
+            tick_body(&mut body, &world, Controls::default(), true, false, false);
+        } else {
+            for i in 0..repeat {
+                let ejected = tick_body(&mut body, &world, Controls::default(), true, false, false);
+                assert_eq!(ejected, i + 1 == repeat, "{} ejected on tick {}", f[0], i + 2);
+            }
+        }
+        let at = format!("{} step {} ({line})", f[0], f[1]);
+        if f[11] != "-" {
+            assert_eq!(boat_status_token(body.status), f[11], "{at} status");
+        }
+        if f[12] != "-" {
+            assert_eq!(body.land_friction.to_bits(), u32::from_str_radix(f[12], 16).unwrap(), "{at} land_friction");
+        }
+        if f[13] != "-" {
+            assert_eq!(body.boat.velocity.x.to_bits(), u64::from_str_radix(f[13], 16).unwrap(), "{at} velocity.x");
+        }
+        if f[14] != "-" {
+            assert_eq!(body.boat.velocity.y.to_bits(), u64::from_str_radix(f[14], 16).unwrap(), "{at} velocity.y");
+        }
+        if f[15] != "-" {
+            assert_eq!(body.boat.position.x, d(f[15]), "{at} position.x");
+        }
+        if f[16] != "-" {
+            assert_eq!(body.on_ground, f[16] == "1", "{at} on_ground");
+        }
+        if f[17] != "-" {
+            assert_eq!(body.horizontal_collision, f[17] == "1", "{at} horizontal_collision");
+        }
+        if f[18] != "-" {
+            assert_eq!(body.out_of_control_ticks.to_bits(), u32::from_str_radix(f[18], 16).unwrap(), "{at} out_of_control_ticks");
+        }
+        if f[19] != "-" {
+            assert_eq!(body.has_passenger, f[19] == "1", "{at} has_passenger");
+        }
+    }
+}
+
+#[test]
+fn jar_boat_ground_friction() {
+    use law::boat::get_ground_friction;
+    // name world px py pz expected — `NAN` is the case asserting `is_nan()`, which no bit pattern
+    // can express without pinning a payload the law never promised.
+    let d = |s: &str| -> f64 { s.parse().unwrap() };
+    for (line, row) in include_str!("data/boat_ground_friction.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let friction = get_ground_friction(&boat_world(f[1]), Vec3::new(d(f[2]), d(f[3]), d(f[4])));
+        if f[5] == "NAN" {
+            assert!(friction.is_nan(), "{} ({line})", f[0]);
+        } else {
+            assert_eq!(friction.to_bits(), u32::from_str_radix(f[5], 16).unwrap(), "{} ({line})", f[0]);
+        }
+    }
+}
+
+#[test]
+fn jar_boat_rider_rotation() {
+    use law::boat::{clamp_rotation, position_rider_rotation, RiderRotation};
+    // name fn hull delta y_rot | y_rot y_rot_o y_head_rot y_body_rot — f32 bits, `-` not pinned.
+    // Every case feeds the same value into y_rot/y_rot_o/y_head_rot and 0.0 into y_body_rot.
+    let b = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
+    for (line, row) in include_str!("data/boat_rider.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 9, "boat rider row {line}");
+        let y_rot = b(f[4]);
+        let rot = RiderRotation { y_rot, y_rot_o: y_rot, y_head_rot: y_rot, y_body_rot: 0.0 };
+        let out = match f[1] {
+            "CLAMP" => clamp_rotation(b(f[2]), rot),
+            "APPLY" => position_rider_rotation(b(f[2]), b(f[3]), rot, false),
+            other => panic!("boat rider fn {other}"),
+        };
+        let at = format!("{} ({line})", f[0]);
+        for (got, want, field) in [
+            (out.y_rot, f[5], "y_rot"), (out.y_rot_o, f[6], "y_rot_o"),
+            (out.y_head_rot, f[7], "y_head_rot"), (out.y_body_rot, f[8], "y_body_rot"),
+        ] {
+            if want != "-" {
+                assert_eq!(got.to_bits(), u32::from_str_radix(want, 16).unwrap(), "{at} {field}");
+            }
+        }
+    }
+}
+
+#[test]
+fn jar_boat_mount_and_seats() {
+    use law::boat::{add_passenger_seat, can_mount, start_riding_pose};
+    // name out_of_control_ticks passengers_len eye_in_water sneaking expected
+    let b = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
+    for (line, row) in include_str!("data/boat_mount.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(can_mount(b(f[1]), f[2].parse().unwrap(), f[3] == "1", f[4] == "1"), f[5] == "1",
+            "{} can_mount ({line})", f[0]);
+    }
+    // case step name expected seats_after — one live seat list per case; `seats_after` is checked
+    // only where the case checked it, and the seat-player predicate is always `s == "player"`.
+    let (mut case, mut seats) = (String::new(), Vec::new());
+    for (line, row) in include_str!("data/boat_seats.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        if case != f[0] { seats = Vec::new(); case = f[0].to_owned(); }
+        let added = add_passenger_seat(&mut seats, f[2], f[2] == "player", |s: &str| s == "player");
+        assert_eq!(added, f[3] == "1", "{} step {} return ({line})", f[0], f[1]);
+        if f[4] != "-" {
+            let want: Vec<&str> = f[4].split(',').collect();
+            assert_eq!(seats, want, "{} step {} seats ({line})", f[0], f[1]);
+        }
+    }
+    // A constant, not a case: `Entity.startRiding` forces one pose and reads nothing.
+    assert_eq!(start_riding_pose(), law::Pose::Standing);
+}
+
+#[test]
+fn jar_boat_dismount_candidates() {
+    use law::boat::dismount_location;
+    // name world px py pz yaw ride_height | exit x y z eps pose — `eps` is the tolerance the case
+    // itself used (`-` = exact bits), serialised as f64 bits; `pose` NONE is `(pos, None)`.
+    let d = |s: &str| -> f64 { s.parse().unwrap() };
+    for (line, row) in include_str!("data/boat_dismount.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 12, "boat dismount row {line}");
+        let world = boat_dismount_world(f[1]);
+        let (exit, pose) = dismount_location(&world, Vec3::new(d(f[2]), d(f[3]), d(f[4])), d(f[5]) as f32, d(f[6]) as f32);
+        let at = format!("{} ({line})", f[0]);
+        let eps = if f[10] == "-" { None } else { Some(d(f[10])) };
+        for (got, index, axis) in [(exit.x, 7, "x"), (exit.y, 8, "y"), (exit.z, 9, "z")] {
+            if f[index] == "-" { continue; }
+            let want = d(f[index]);
+            match eps {
+                Some(eps) => assert!((got - want).abs() < eps, "{at} exit.{axis} {got} vs {want}"),
+                None => assert_eq!(got.to_bits(), want.to_bits(), "{at} exit.{axis} {got} vs {want}"),
+            }
+        }
+        let want_pose = match f[11] {
+            "NONE" => None,
+            "STANDING" => Some(law::Pose::Standing),
+            "SWIMMING" => Some(law::Pose::Swimming),
+            "CROUCHING" => Some(law::Pose::Crouching),
+            other => panic!("boat dismount pose {other}"),
+        };
+        assert_eq!(pose, want_pose, "{at} pose");
+    }
+}
+
+/// `AbstractBoat.getDismountLocationForPassenger`'s candidate worlds: `open` is the 9x9 floor at
+/// y=63 every case starts from, and each name adds or replaces exactly one feature.
+fn boat_dismount_world(spec: &str) -> law::BoxWorld {
+    use law::{Block, BoxWorld};
+    let mut open = BoxWorld::default();
+    open.fill([-4, 63, -4], [4, 63, 4], Block::full());
+    match spec {
+        "open" => open,
+        "walled" => { open.set([0, 64, 1], Block::full()); open }
+        "ceil" => { open.fill([-1, 65, 0], [1, 65, 2], Block::full()); open }
+        "water_below" => {
+            let mut w = BoxWorld::default();
+            w.fill([-4, 61, -4], [4, 63, 4], boat_water(Some(8)));
+            w
+        }
+        "slab_at" => { open.set([0, 64, 1], boat_slab()); open }
+        "overhang" => {
+            let mut w = BoxWorld::default();
+            w.fill([-4, 61, -4], [4, 61, 4], Block::full());
+            w.set([0, 63, 1], Block::full());
+            w
+        }
+        "slab_below" => {
+            for c in [[-1, 0], [-1, 1], [0, 0], [0, 1]] { open.set([c[0], 63, c[1]], boat_slab()); }
+            open
+        }
+        other => panic!("boat dismount world {other}"),
+    }
+}
+
+#[test]
+fn jar_boat_trig_seat_and_tick() {
+    use law::boat::{seat, tick, Boat, Controls};
+    // k | sin_neg cos_neg sin_pos cos_pos | seat x y z | after one forward tick: vx vy vz px py pz
+    // | yaw. The yaw is `k / 32`; the body is the case's fixed start, held here because all three
+    // rows share it.
+    for (line, row) in include_str!("data/boat_trig.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 15, "boat trig row {line}");
+        let k: i32 = f[0].parse().unwrap();
+        let u64at = |i: usize| -> u64 { f[i].parse().unwrap() };
+        let yaw = k as f32 / 32.0f32;
+        let rad_neg = (-yaw * 0.017453292f32) as f64;
+        let rad_pos = (yaw * 0.017453292f32) as f64;
+        let trig = [
+            law::math::sin(rad_neg).to_bits(), law::math::cos(rad_neg).to_bits(),
+            law::math::sin(rad_pos).to_bits(), law::math::cos(rad_pos).to_bits(),
+        ];
+        assert_eq!(trig, [u64at(1) as u32, u64at(2) as u32, u64at(3) as u32, u64at(4) as u32], "trig k={k}");
+        let s = seat(Vec3::new(100.5, 64.0, -200.25), yaw, 0.5625, 0.2f32);
+        assert_eq!([s.x.to_bits(), s.y.to_bits(), s.z.to_bits()], [u64at(5), u64at(6), u64at(7)], "seat k={k}");
+        let mut b = Boat {
+            position: Vec3::new(100.5, 64.0, -200.25),
+            velocity: Vec3::new(-0.123456789012345, -0.04, 0.987654321098765),
+            yaw,
+            delta_rotation: 0.9f32,
+        };
+        tick(&mut b, 64.75, Controls { forward: true, ..Default::default() });
+        assert_eq!([
+            b.velocity.x.to_bits(), b.velocity.y.to_bits(), b.velocity.z.to_bits(),
+            b.position.x.to_bits(), b.position.y.to_bits(), b.position.z.to_bits(),
+        ], [u64at(8), u64at(9), u64at(10), u64at(11), u64at(12), u64at(13)], "tick1 k={k}");
+        assert_eq!(b.yaw.to_bits(), u64at(14) as u32, "yaw k={k}");
+    }
+    // name ticks left forward water_level | vx vy vz px pz yaw horizontal_speed — the 800-tick
+    // W+A turn, whose whole point is that the drift does not walk.
+    for (line, row) in include_str!("data/boat_trace.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 12, "boat trace row {line}");
+        let mut b = Boat { position: Vec3::new(0.0, 64.0, 0.0), ..Default::default() };
+        let water_level: f64 = f[4].parse().unwrap();
+        let controls = Controls { left: f[2] == "1", forward: f[3] == "1", ..Default::default() };
+        for _ in 0..f[1].parse::<u32>().unwrap() {
+            tick(&mut b, water_level, controls);
+        }
+        let hs = (b.velocity.x * b.velocity.x + b.velocity.z * b.velocity.z).sqrt();
+        let u = |i: usize| -> u64 { f[i].parse().unwrap() };
+        assert_eq!(
+            [b.velocity.x.to_bits(), b.velocity.y.to_bits(), b.velocity.z.to_bits(), b.position.x.to_bits(),
+             b.position.z.to_bits(), b.yaw.to_bits() as u64, hs.to_bits()],
+            [u(5), u(6), u(7), u(8), u(9), u(10), u(11)],
+            "{} ({line})", f[0]
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// place: the slab, stair, trapdoor, door, ladder and scaffolding witnesses as rows
+// ---------------------------------------------------------------------------
+
+fn place_dir(token: &str) -> law::interact::Direction {
+    use law::interact::Direction;
+    match token {
+        "N" => Direction::North, "S" => Direction::South, "E" => Direction::East,
+        "W" => Direction::West, "UP" => Direction::Up, "DOWN" => Direction::Down,
+        other => panic!("direction {other}"),
+    }
+}
+
+fn place_dir_token(dir: law::interact::Direction) -> &'static str {
+    use law::interact::Direction;
+    match dir {
+        Direction::North => "N", Direction::South => "S", Direction::East => "E",
+        Direction::West => "W", Direction::Up => "UP", Direction::Down => "DOWN",
+    }
+}
+
+/// The in-file `ctx_at`: a click on the face of `pos` at `click_y`, looking along `yaw`.
+fn place_ctx(pos: [i32; 3], face: &str, click_y: f64, replace: bool, yaw: Option<f64>, held: u16) -> law::place::PlaceContext {
+    law::place::PlaceContext {
+        clicked_pos: pos,
+        clicked_face: place_dir(face),
+        click_location: Vec3::new(pos[0] as f64 + 0.5, click_y, pos[2] as f64 + 0.5),
+        replace_clicked: replace,
+        is_inside: false,
+        is_sneaking: false,
+        player_look_direction: yaw.map(law::interact::Direction::from_y_rot),
+        player_pitch_yaw: (0.0, yaw.unwrap_or(0.0) as f32),
+        held_block_id: law::interact::BlockId(held),
+        is_client_side: false,
+    }
+}
+
+fn place_bits(s: &str) -> f64 { f64::from_bits(u64::from_str_radix(s, 16).unwrap()) }
+fn place_flag(s: &str) -> bool { s == "1" }
+
+fn place_slab_type(token: &str) -> law::place::SlabType {
+    use law::place::SlabType;
+    match token { "BOTTOM" => SlabType::Bottom, "TOP" => SlabType::Top, "DOUBLE" => SlabType::Double, other => panic!("slab {other}") }
+}
+
+fn place_stair_shape(token: &str) -> law::place::StairShape {
+    use law::place::StairShape;
+    match token {
+        "STRAIGHT" => StairShape::Straight, "INNER_LEFT" => StairShape::InnerLeft,
+        "INNER_RIGHT" => StairShape::InnerRight, "OUTER_LEFT" => StairShape::OuterLeft,
+        "OUTER_RIGHT" => StairShape::OuterRight, other => panic!("stair shape {other}"),
+    }
+}
+
+fn place_half(token: &str) -> law::place::Half {
+    match token { "TOP" => law::place::Half::Top, "BOTTOM" => law::place::Half::Bottom, other => panic!("half {other}") }
+}
+
+fn place_hinge(token: &str) -> law::place::DoorHinge {
+    match token { "LEFT" => law::place::DoorHinge::Left, "RIGHT" => law::place::DoorHinge::Right, other => panic!("hinge {other}") }
+}
+
+fn place_door_half(token: &str) -> law::interact::DoorHalf {
+    match token { "LOWER" => law::interact::DoorHalf::Lower, "UPPER" => law::interact::DoorHalf::Upper, other => panic!("door half {other}") }
+}
+
+#[test]
+fn jar_place_slab() {
+    use law::place::{slab_can_be_replaced, slab_get_state_for_placement, SlabState};
+    let pos = |f: &[&str]| -> [i32; 3] { [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()] };
+    // name px py pz face click_y replace held existing water | slab_type block_id waterlogged
+    for (line, row) in include_str!("data/place_slab_state.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 13, "slab state row {line}");
+        let ctx = place_ctx(pos(&f), f[4], place_bits(f[5]), place_flag(f[6]), None, f[7].parse().unwrap());
+        let state = slab_get_state_for_placement(&ctx, law::interact::BlockId(f[8].parse().unwrap()), place_flag(f[9]));
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(state.slab_type, place_slab_type(f[10]), "{at} slab_type");
+        if f[11] != "-" {
+            assert_eq!(state.block_id, law::interact::BlockId(f[11].parse().unwrap()), "{at} block_id");
+        }
+        if f[12] != "-" {
+            assert_eq!(state.waterlogged, place_flag(f[12]), "{at} waterlogged");
+        }
+    }
+    // name slab px py pz face click_y replace held expected
+    for (line, row) in include_str!("data/place_slab_replace.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 10, "slab replace row {line}");
+        let slab = SlabState {
+            block_id: law::interact::BlockId(1),
+            slab_type: place_slab_type(&f[1].to_uppercase()),
+            waterlogged: false,
+        };
+        let cell = [f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap()];
+        let ctx = place_ctx(cell, f[5], place_bits(f[6]), place_flag(f[7]), None, f[8].parse().unwrap());
+        assert_eq!(slab_can_be_replaced(slab, &ctx), place_flag(f[9]), "{} ({line})", f[0]);
+    }
+}
+
+#[test]
+fn jar_place_stairs() {
+    use law::place::{stair_get_state_for_placement, StairState};
+    use std::collections::HashMap;
+    // name face click_y yaw neighbours expected_shape — a neighbour is `dir:facing[:top]`, all of
+    // them Straight; the cell is [0,65,0] and the held block is stone stairs.
+    for (line, row) in include_str!("data/place_stairs.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 6, "stair row {line}");
+        let pos = [0, 65, 0];
+        let mut cells: HashMap<law::BlockPos, StairState> = HashMap::new();
+        if f[4] != "-" {
+            for neighbour in f[4].split(',') {
+                let n: Vec<&str> = neighbour.split(':').collect();
+                cells.insert(place_dir(n[0]).relative(pos), StairState {
+                    facing: place_dir(n[1]),
+                    half: if n.len() > 2 { law::place::Half::Top } else { law::place::Half::Bottom },
+                    shape: law::place::StairShape::Straight,
+                    waterlogged: false,
+                });
+            }
+        }
+        let yaw = if f[3] == "-" { None } else { Some(f[3].parse::<f64>().unwrap()) };
+        let ctx = place_ctx(pos, f[1], place_bits(f[2]), false, yaw, 4);
+        let state = stair_get_state_for_placement(&ctx, false, |p| cells.get(&p).copied());
+        assert_eq!(state.shape, place_stair_shape(f[5]), "{} ({line})", f[0]);
+    }
+}
+
+#[test]
+fn jar_place_trapdoor() {
+    use law::place::trapdoor_get_state_for_placement;
+    // name px py pz face click_y replace water signal yaw | facing half open powered waterlogged
+    let pos = |f: &[&str]| -> [i32; 3] { [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()] };
+    for (line, row) in include_str!("data/place_trapdoor.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 15, "trapdoor row {line}");
+        let yaw = if f[9] == "-" { None } else { Some(f[9].parse::<f64>().unwrap()) };
+        let ctx = place_ctx(pos(&f), f[4], place_bits(f[5]), place_flag(f[6]), yaw, 3);
+        let state = trapdoor_get_state_for_placement(&ctx, place_flag(f[7]), place_flag(f[8]));
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(place_dir_token(state.facing), f[10], "{at} facing");
+        if f[11] != "-" {
+            assert_eq!(state.half, place_half(f[11]), "{at} half");
+            assert_eq!(state.open, place_flag(f[12]), "{at} open");
+            assert_eq!(state.powered, place_flag(f[13]), "{at} powered");
+            assert_eq!(state.waterlogged, place_flag(f[14]), "{at} waterlogged");
+        }
+    }
+}
+
+/// The in-file `door_ctx`: a click on the UP face at `pos + (dx, dz)`, looking along `yaw`.
+fn place_door_ctx(pos: [i32; 3], dx: f64, dz: f64, yaw: f64) -> law::place::PlaceContext {
+    law::place::PlaceContext {
+        clicked_pos: pos,
+        clicked_face: law::interact::Direction::Up,
+        click_location: Vec3::new(pos[0] as f64 + dx, pos[1] as f64, pos[2] as f64 + dz),
+        replace_clicked: false,
+        is_inside: false,
+        is_sneaking: false,
+        player_look_direction: Some(law::interact::Direction::from_y_rot(yaw)),
+        player_pitch_yaw: (0.0, yaw as f32),
+        held_block_id: law::interact::BlockId(10),
+        is_client_side: false,
+    }
+}
+
+fn place_cell(token: &str) -> law::place::DoorCellInfo {
+    match token {
+        "full" => law::place::DoorCellInfo { is_full_collision: true, lower_door: false },
+        "lower" => law::place::DoorCellInfo { is_full_collision: false, lower_door: true },
+        "upperdoor" => law::place::DoorCellInfo { is_full_collision: false, lower_door: false },
+        other => panic!("door cell {other}"),
+    }
+}
+
+#[test]
+fn jar_place_door() {
+    use law::place::{door_get_hinge, door_get_state_for_placement, door_set_placed_by, DoorCellInfo};
+    use std::collections::HashMap;
+    // name px py pz dx dz yaw max_y above signal expected — `signal` is the one cell that answers
+    // `true` to hasNeighborSignal, or `-`.
+    for (line, row) in include_str!("data/place_door_state.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 11, "door state row {line}");
+        let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+        let ctx = place_door_ctx(pos, f[4].parse().unwrap(), f[5].parse().unwrap(), f[6].parse().unwrap());
+        let signal: Option<[i32; 3]> = if f[9] == "-" { None } else {
+            let p: Vec<i32> = f[9].split(',').map(|v| v.parse().unwrap()).collect();
+            Some([p[0], p[1], p[2]])
+        };
+        let placed = door_get_state_for_placement(
+            &ctx, f[7].parse().unwrap(), place_flag(f[8]),
+            |p| signal == Some(p), |_| DoorCellInfo::default(),
+        );
+        assert_eq!(placed.is_some(), f[10] == "SOME", "{} ({line})", f[0]);
+    }
+    // name px py pz dx dz yaw max_y above signal | open powered half upper_pos flags upper_half open_powered
+    for (line, row) in include_str!("data/place_door_signal_set.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 17, "door signal row {line}");
+        let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+        let ctx = place_door_ctx(pos, f[4].parse().unwrap(), f[5].parse().unwrap(), f[6].parse().unwrap());
+        let signal: Vec<i32> = f[9].split(',').map(|v| v.parse().unwrap()).collect();
+        let lower = door_get_state_for_placement(
+            &ctx, f[7].parse().unwrap(), place_flag(f[8]),
+            |p| p == [signal[0], signal[1], signal[2]], |_| DoorCellInfo::default(),
+        ).unwrap();
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(lower.open, place_flag(f[10]), "{at} lower open");
+        assert_eq!(lower.powered, place_flag(f[11]), "{at} lower powered");
+        assert_eq!(lower.half, place_door_half(f[12]), "{at} lower half");
+        let (upper_pos, upper, flags) = door_set_placed_by(lower, pos);
+        let want_pos: Vec<i32> = f[13].split(',').map(|v| v.parse().unwrap()).collect();
+        assert_eq!(upper_pos, [want_pos[0], want_pos[1], want_pos[2]], "{at} upper pos");
+        assert_eq!(flags, f[14].parse::<u8>().unwrap(), "{at} flags");
+        assert_eq!(upper.half, place_door_half(f[15]), "{at} upper half");
+        assert_eq!(upper.open && upper.powered, place_flag(f[16]), "{at} upper open && powered");
+    }
+    // name px py pz dx dz yaw dir cells expected — `cells` is `pos:kind` for the one cell the case
+    // places, or `-` for the default (not full, not a lower door).
+    for (line, row) in include_str!("data/place_door_hinge.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 10, "door hinge row {line}");
+        let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+        let ctx = place_door_ctx(pos, f[4].parse().unwrap(), f[5].parse().unwrap(), f[6].parse().unwrap());
+        let mut cells: HashMap<law::BlockPos, DoorCellInfo> = HashMap::new();
+        if f[8] != "-" {
+            let (cell_pos, kind) = f[8].split_once(':').unwrap();
+            let p: Vec<i32> = cell_pos.split(',').map(|v| v.parse().unwrap()).collect();
+            cells.insert([p[0], p[1], p[2]], place_cell(kind));
+        }
+        let hinge = door_get_hinge(&ctx, place_dir(f[7]), |p| cells.get(&p).copied().unwrap_or_default());
+        assert_eq!(hinge, place_hinge(f[9]), "{} ({line})", f[0]);
+    }
+}
+
+fn place_ladder_sturdy(token: &str, p: law::BlockPos, face: law::interact::Direction) -> bool {
+    match token {
+        "north-wall" => p == [2, 64, 1] && face == law::interact::Direction::South,
+        "none" => false,
+        other => panic!("ladder sturdy {other}"),
+    }
+}
+
+#[test]
+fn jar_place_ladder() {
+    use law::place::{ladder_get_state_for_placement, LadderPlaceState};
+    // name face replace behind water sturdy | none facing waterlogged — the cell is [2,64,2]
+    // clicked at its centre with the player looking north.
+    for (line, row) in include_str!("data/place_ladder.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 9, "ladder row {line}");
+        let ctx = place_ctx([2, 64, 2], f[1], 64.5, place_flag(f[2]), Some(180.0), 11);
+        let behind = if f[3] == "-" { None } else { Some(place_dir(f[3])) };
+        let state = ladder_get_state_for_placement(&ctx, behind, place_flag(f[4]), |p, d| place_ladder_sturdy(f[5], p, d));
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(state.is_none(), f[6] == "1", "{at} none");
+        if let Some(state) = state {
+            assert_eq!(state, LadderPlaceState { facing: place_dir(f[7]), waterlogged: place_flag(f[8]) }, "{at} state");
+        }
+    }
+}
+
+/// The scaffolding grids the in-file cases built, by name.
+fn place_scaffold_grid(spec: &str) -> std::collections::HashMap<law::BlockPos, law::basis::cell::StateId> {
+    use law::basis::cell::BlockId;
+    let mut grid = std::collections::HashMap::new();
+    let scaf0 = BlockId::of("scaffolding").default_state().with("distance", "0");
+    let stone = || BlockId::of("stone").default_state();
+    match spec {
+        "stone-below" => { grid.insert([2, 69, 2], stone()); }
+        "empty" => {}
+        "r6" => { for x in 2..=8 { grid.insert([x, 70, 2], scaf0); } }
+        "r6+stone9" => { for x in 2..=8 { grid.insert([x, 70, 2], scaf0); } grid.insert([9, 70, 2], stone()); }
+        "r6+scaf9" => { for x in 2..=8 { grid.insert([x, 70, 2], scaf0); } grid.insert([9, 70, 2], scaf0); }
+        "column" => { for y in 70..=79 { grid.insert([2, y, 2], scaf0); } }
+        other => panic!("scaffold grid {other}"),
+    }
+    grid
+}
+
+#[test]
+fn jar_place_scaffolding() {
+    use law::basis::cell::BlockId;
+    use law::place::{scaffolding_collision_shape, scaffolding_state, scaffolding_supported,
+        scaffolding_update_placement_context, ScaffoldingCollision, ScaffoldingState};
+    // name grid state_waterlogged | distance bottom waterlogged supported
+    for (line, row) in include_str!("data/place_scaffold_state.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 7, "scaffold state row {line}");
+        let grid = place_scaffold_grid(f[1]);
+        let scaffold = BlockId::of("scaffolding").default_state();
+        let state = scaffolding_state(&grid, [2, 70, 2], scaffold.with_bool("waterlogged", place_flag(f[2])));
+        let want = scaffold.with("distance", f[3]).with_bool("bottom", place_flag(f[4])).with_bool("waterlogged", place_flag(f[5]));
+        assert_eq!(state, want, "{} ({line})", f[0]);
+        assert_eq!(scaffolding_supported(state), place_flag(f[6]), "{} supported ({line})", f[0]);
+    }
+    // name grid face sneaking inside yaw solid | none pos dir
+    for (line, row) in include_str!("data/place_scaffold_context.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 10, "scaffold context row {line}");
+        let grid = place_scaffold_grid(f[1]);
+        let yaw: f64 = f[5].parse().unwrap();
+        let ctx = law::place::PlaceContext {
+            clicked_pos: [2, 70, 2],
+            clicked_face: place_dir(f[2]),
+            click_location: Vec3::new(2.5, 70.5, 2.5),
+            replace_clicked: false,
+            is_inside: place_flag(f[4]),
+            is_sneaking: place_flag(f[3]),
+            player_look_direction: Some(law::interact::Direction::from_y_rot(yaw)),
+            player_pitch_yaw: (0.0, yaw as f32),
+            held_block_id: BlockId::of("scaffolding").default_state().block(),
+            is_client_side: false,
+        };
+        let placed = scaffolding_update_placement_context(&ctx, |_| f[6] == "solid", &grid);
+        let at = format!("{} ({line})", f[0]);
+        if f[7] == "1" {
+            assert!(placed.is_none(), "{at} none");
+        } else {
+            let want: Vec<i32> = f[8].split(',').map(|v| v.parse().unwrap()).collect();
+            assert_eq!(placed, Some(([want[0], want[1], want[2]], place_dir(f[9]))), "{at} placement");
+        }
+    }
+    // name distance bottom waterlogged feet_y block_y descending is_placement expected
+    for (line, row) in include_str!("data/place_scaffold_shape.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 9, "scaffold shape row {line}");
+        let state = ScaffoldingState { distance: f[1].parse().unwrap(), bottom: place_flag(f[2]), waterlogged: place_flag(f[3]) };
+        let shape = scaffolding_collision_shape(state, f[4].parse().unwrap(), f[5].parse().unwrap(), place_flag(f[6]), place_flag(f[7]));
+        let want = match f[8] { "STABLE" => ScaffoldingCollision::Stable, "EMPTY" => ScaffoldingCollision::Empty, "BELOW_LIP" => ScaffoldingCollision::BelowLip, other => panic!("collision {other}") };
+        assert_eq!(shape, want, "{} ({line})", f[0]);
+    }
+}
+
+#[test]
+fn jar_place_one_click_one_half_four_rules() {
+    use law::basis::cell::BlockId;
+    use law::place::*;
+    use std::collections::HashMap;
+    // name kind replace held expected — one click on the north face of [0,64,0] at its centre: the
+    // half one recurrence carries, and the four families that read something else.
+    let click = |replace: bool, held: u16| law::place::PlaceContext {
+        clicked_pos: [0, 64, 0],
+        clicked_face: law::interact::Direction::North,
+        click_location: Vec3::new(0.5, 64.5, 0.5),
+        replace_clicked: replace,
+        is_inside: false,
+        is_sneaking: false,
+        player_look_direction: Some(law::interact::Direction::North),
+        player_pitch_yaw: (0.0, 180.0),
+        held_block_id: law::interact::BlockId(held),
+        is_client_side: false,
+    };
+    for (line, row) in include_str!("data/place_one_click.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 5, "one click row {line}");
+        let ctx = click(place_flag(f[2]), f[3].parse().unwrap());
+        let at = format!("{} ({line})", f[0]);
+        match f[1] {
+            "SLAB" => assert_eq!(
+                slab_get_state_for_placement(&ctx, law::basis::cell::StateId::AIR.block(), false).slab_type,
+                match f[4] { "BOTTOM" => SlabType::Bottom, "TOP" => SlabType::Top, other => panic!("slab {other}") },
+                "{at} slab"
+            ),
+            "STAIR" => assert_eq!(stair_get_state_for_placement(&ctx, false, |_| None).half, place_half(f[4]), "{at} stair"),
+            "TRAPDOOR" => {
+                let state = trapdoor_get_state_for_placement(&ctx, false, false);
+                let want: Vec<&str> = f[4].split(':').collect();
+                if want[0] != "-" { assert_eq!(place_dir_token(state.facing), want[0], "{at} trapdoor facing"); }
+                assert_eq!(state.half, place_half(want[1]), "{at} trapdoor half");
+            }
+            "DOOR" => {
+                let lower = door_get_state_for_placement(&ctx, 319, true, |_| false, |_| DoorCellInfo::default()).unwrap();
+                let want: Vec<&str> = f[4].split(':').collect();
+                assert_eq!(lower.half, place_door_half(want[0]), "{at} door half");
+                let (upper_pos, upper, flags) = door_set_placed_by(lower, [0, 64, 0]);
+                let p: Vec<i32> = want[1].split(',').map(|v| v.parse().unwrap()).collect();
+                assert_eq!((upper_pos, upper.half, flags),
+                    ([p[0], p[1], p[2]], place_door_half(want[2]), want[3].parse::<u8>().unwrap()), "{at} door upper");
+            }
+            "LADDER" => {
+                let north_wall = |p: law::BlockPos, face: law::interact::Direction| p == [0, 64, -1] && face == law::interact::Direction::South;
+                if f[4] == "NONE" {
+                    assert_eq!(ladder_get_state_for_placement(&ctx, None, false, |_, _| false), None, "{at} ladder none");
+                } else {
+                    let want: Vec<&str> = f[4].split(':').collect();
+                    assert_eq!(
+                        ladder_get_state_for_placement(&ctx, None, false, north_wall),
+                        Some(LadderPlaceState { facing: place_dir(want[1]), waterlogged: place_flag(want[2]) }),
+                        "{at} ladder wall"
+                    );
+                }
+            }
+            "SCAFFOLD_AIR" | "SCAFFOLD_STONE" => {
+                let mut grid = HashMap::<law::BlockPos, law::basis::cell::StateId>::new();
+                if f[1] == "SCAFFOLD_STONE" { grid.insert([0, 63, 0], BlockId::of("stone").default_state()); }
+                let supported = scaffolding_supported(scaffolding_state(&grid, [0, 64, 0], BlockId::of("scaffolding").default_state()));
+                assert_eq!(supported, f[4] == "SUPPORTED", "{at} scaffolding over {f1}", f1 = if f[1] == "SCAFFOLD_STONE" { "stone" } else { "air" });
+            }
+            other => panic!("one click kind {other}"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// piston: the resolver, the stick table, the trigger contract, the progress clock, the entity
+// pushes and the sweep arithmetic, as rows
+// ---------------------------------------------------------------------------
+
+/// The in-file `PlainWorld`: a sparse map of piston blocks over air.
+struct PistonPlainWorld {
+    blocks: std::collections::HashMap<law::BlockPos, law::piston::PistonBlock>,
+}
+
+impl law::piston::PistonWorld for PistonPlainWorld {
+    fn block(&self, position: law::BlockPos) -> law::piston::PistonBlock {
+        *self.blocks.get(&position).unwrap_or(&law::piston::PistonBlock::air())
+    }
+}
+
+fn piston_block(token: &str) -> law::piston::PistonBlock {
+    use law::piston::{BlockKind, PistonBlock, PushReaction};
+    let stone = PistonBlock::pushable();
+    match token {
+        "stone" => stone,
+        "slime" => PistonBlock { kind: BlockKind::SlimeBlock, ..stone },
+        "honey" => PistonBlock { kind: BlockKind::HoneyBlock, ..stone },
+        "torch" => PistonBlock {
+            air: false,
+            destroy_speed: 0.0,
+            has_block_entity: false,
+            push_reaction: PushReaction::Destroy,
+            kind: BlockKind::Other,
+        },
+        other => panic!("piston block {other}"),
+    }
+}
+
+fn piston_kind(token: &str) -> law::piston::BlockKind {
+    use law::piston::BlockKind;
+    match token {
+        "SLIME" => BlockKind::SlimeBlock,
+        "HONEY" => BlockKind::HoneyBlock,
+        "OTHER" => BlockKind::Other,
+        other => panic!("kind {other}"),
+    }
+}
+
+fn piston_pos(token: &str) -> law::BlockPos {
+    let p: Vec<i32> = token.split(',').map(|v| v.parse().unwrap()).collect();
+    [p[0], p[1], p[2]]
+}
+
+fn piston_positions(token: &str) -> Vec<law::BlockPos> {
+    token.split(';').filter(|s| !s.is_empty()).map(piston_pos).collect()
+}
+
+/// `PlainWorld::line`: `n` blocks of `block` starting one step along `dir` from the piston.
+fn piston_line(dir: law::interact::Direction, from: law::BlockPos, n: i32, block: &str) -> PistonPlainWorld {
+    let mut blocks = std::collections::HashMap::new();
+    for i in 1..=n {
+        blocks.insert(dir.relative_by(from, i), piston_block(block));
+    }
+    PistonPlainWorld { blocks }
+}
+
+#[test]
+fn jar_piston_resolver() {
+    use law::piston::Resolver;
+    // name dir extending line_n line_block extras resolved push_kind pushes destroys — `extras` are
+    // `pos:block` cells the case adds, `;` separated; `pushes` is the expected to_push list (`EQ`
+    // order matters, `HAS` order does not, `-` no list asserted) and `destroys` is the same list
+    // language plus `EMPTY`, which pins an empty destroy list.
+    for (line, row) in include_str!("data/piston_resolve.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 10, "piston resolve row {line}");
+        let piston = [0, 64, 0];
+        let dir = place_dir(f[1]);
+        let mut world = piston_line(dir, piston, f[3].parse().unwrap(), f[4]);
+        if f[5] != "-" {
+            for extra in f[5].split(';') {
+                let (pos, block) = extra.rsplit_once(':').unwrap();
+                world.blocks.insert(piston_pos(pos), piston_block(block));
+            }
+        }
+        let mut resolver = Resolver::new(piston, dir, f[2] == "1");
+        let resolved = resolver.resolve(&world);
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(resolved, f[6] == "1", "{at} resolve");
+        match f[7] {
+            "EQ" => assert_eq!(resolver.to_push(), piston_positions(f[8]).as_slice(), "{at} to_push"),
+            "HAS" => {
+                let want = piston_positions(f[8]);
+                assert_eq!(resolver.to_push().len(), want.len(), "{at} to_push len");
+                for p in want {
+                    assert!(resolver.to_push().contains(&p), "{at} to_push missing {p:?}");
+                }
+            }
+            "-" => {}
+            other => panic!("resolve kind {other}"),
+        }
+        match f[9] {
+            "-" => {}
+            "EMPTY" => assert!(resolver.to_destroy().is_empty(), "{at} empty to_destroy"),
+            list => assert_eq!(resolver.to_destroy(), piston_positions(list).as_slice(), "{at} to_destroy"),
+        }
+    }
+}
+
+#[test]
+fn jar_piston_stick_table() {
+    use law::piston::can_stick_to_each_other;
+    // name a b expected
+    for (line, row) in include_str!("data/piston_stick.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 4, "piston stick row {line}");
+        assert_eq!(
+            can_stick_to_each_other(piston_kind(f[1]), piston_kind(f[2])),
+            f[3] == "1",
+            "{} ({line})",
+            f[0]
+        );
+    }
+}
+
+#[test]
+fn jar_piston_trigger_contract() {
+    use law::piston::{trigger, trigger_event, PistonBlock, TriggerAction, TriggerView};
+    // sticky dir mode neighbor_signal front_moving front2_moving front2_block kind payload — `kind`
+    // is EQ (the whole action list), FIRST (only its head), HAS (all of them appear), NOT (none of
+    // them appear) or NONE (no actions at all); actions are `SET:flags`, `REMOVE_HEAD`,
+    // `STICKY_PULL`.
+    for (line, row) in include_str!("data/piston_trigger.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 10, "piston trigger row {line}");
+        let front2_block = if f[7] == "stone" { piston_block("stone") } else { PistonBlock::air() };
+        let view = TriggerView {
+            neighbor_signal: f[4] == "1",
+            front_moving_piston: f[5] == "1",
+            front2_moving_piston_extending_same_direction: f[6] == "1",
+            front2_block,
+        };
+        let mode = match f[3] {
+            "CONTRACT" => trigger::CONTRACT,
+            "DROP" => trigger::DROP,
+            "EXTEND" => trigger::EXTEND,
+            other => panic!("trigger {other}"),
+        };
+        let actions = trigger_event(f[1] == "1", place_dir(f[2]), [0, 64, 0], mode, view);
+        let at = format!("{} ({line})", f[0]);
+        let action = |t: &str| -> TriggerAction {
+            match t.split_once(':') {
+                Some(("SET", flags)) => TriggerAction::SetBlock { flags: flags.parse().unwrap() },
+                _ => match t {
+                    "REMOVE_HEAD" => TriggerAction::RemoveHead,
+                    "STICKY_PULL" => TriggerAction::StickyPull,
+                    other => panic!("action {other}"),
+                },
+            }
+        };
+        let want: Vec<TriggerAction> = f[9]
+            .split(';')
+            .filter(|s| !s.is_empty() && *s != "-")
+            .map(action)
+            .collect();
+        match f[8] {
+            "NONE" => assert_eq!(actions, None, "{at} no actions"),
+            "FIRST" => assert_eq!(actions.unwrap().as_slice()[0], want[0], "{at} first action"),
+            "EQ" => assert_eq!(actions.unwrap().as_slice(), want.as_slice(), "{at} actions"),
+            "HAS" => {
+                let actions = actions.unwrap();
+                for action in want {
+                    assert!(actions.as_slice().contains(&action), "{at} missing {action:?}");
+                }
+            }
+            "NOT" => {
+                let actions = actions.unwrap();
+                for action in want {
+                    assert!(!actions.as_slice().contains(&action), "{at} unexpected {action:?}");
+                }
+            }
+            other => panic!("trigger kind {other}"),
+        }
+    }
+}
+
+#[test]
+fn jar_piston_progress_clock() {
+    use law::piston::MovingPiston;
+    // case client_side step advance progress_bits death_ticks — step 0 seeds the clock and asserts
+    // the start (progress 0, next_progress 0.5); every later row is one `advance`.
+    let (mut case, mut be) = (
+        String::new(),
+        MovingPiston::new(law::interact::Direction::East, true, true),
+    );
+    for (line, row) in include_str!("data/piston_progress.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 6, "piston progress row {line}");
+        if case != f[0] {
+            be = MovingPiston::new(law::interact::Direction::East, true, true);
+            case = f[0].to_owned();
+        }
+        let at = format!("{} step {} ({line})", f[0], f[2]);
+        if f[2] == "0" {
+            assert_eq!(be.progress.to_bits(), u32::from_str_radix(f[4], 16).unwrap(), "{at} start progress");
+            assert_eq!(be.next_progress().to_bits(), 0.5f32.to_bits(), "{at} next_progress");
+            continue;
+        }
+        assert_eq!(be.advance(f[1] == "1"), f[3] == "1", "{at} advance");
+        if f[4] != "-" {
+            assert_eq!(be.progress.to_bits(), u32::from_str_radix(f[4], 16).unwrap(), "{at} progress");
+        }
+        if f[5] != "-" {
+            assert_eq!(be.death_ticks, f[5].parse::<i32>().unwrap(), "{at} death_ticks");
+        }
+    }
+}
+
+/// The in-file `entity(...)`: a tall box with its feet at `min.y` and its centre on the box centre.
+fn piston_entity(box_: [f64; 6], delta: Vec3, server_player: bool, supported: bool) -> law::piston::PistonEntity {
+    use law::piston::PushReaction;
+    let aabb = law::Aabb::new(box_[0], box_[1], box_[2], box_[3], box_[4], box_[5]);
+    law::piston::PistonEntity {
+        aabb,
+        position: Vec3::new((aabb.min.x + aabb.max.x) / 2.0, aabb.min.y, (aabb.min.z + aabb.max.z) / 2.0),
+        delta_movement: delta,
+        push_reaction: PushReaction::Normal,
+        on_ground: true,
+        server_player,
+        supported_by_block: supported,
+    }
+}
+
+#[test]
+fn jar_piston_entity_pushes() {
+    use law::piston::move_collided_entities;
+    // name server_player box6 delta3 dir slime distance_bits count snap3 — one tall entity on a full
+    // block pushed along `dir` with `slime_moved_state = slime`; `snap3` is the velocity snap bits
+    // or `-`.
+    let d = |s: &str| -> f64 { s.parse().unwrap() };
+    let bits = |s: &str| u64::from_str_radix(s, 16).unwrap();
+    for (line, row) in include_str!("data/piston_entity.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 18, "piston entity row {line}");
+        let box_: [f64; 6] = [d(f[2]), d(f[3]), d(f[4]), d(f[5]), d(f[6]), d(f[7])];
+        let delta = Vec3::new(d(f[8]), d(f[9]), d(f[10]));
+        let mut entities = vec![piston_entity(box_, delta, f[1] == "1", true)];
+        let pushes = move_collided_entities(
+            [5, 65, 5],
+            &[law::Aabb::UNIT],
+            &mut entities,
+            true,
+            place_dir(f[11]),
+            false,
+            0.0,
+            0.5,
+            f[12] == "1",
+        );
+        let at = format!("{} ({line})", f[0]);
+        assert_eq!(pushes.len(), f[14].parse::<usize>().unwrap(), "{at} pushes");
+        if pushes.is_empty() {
+            continue;
+        }
+        assert_eq!(place_dir_token(pushes[0].direction), f[11], "{at} direction");
+        assert_eq!(pushes[0].distance.to_bits(), u64::from_str_radix(f[13], 16).unwrap(), "{at} distance");
+        if f[15] == "-" {
+            assert!(pushes[0].velocity_snap.is_none(), "{at} no snap");
+        } else {
+            let snap = pushes[0].velocity_snap.unwrap();
+            assert_eq!(
+                [snap.x.to_bits(), snap.y.to_bits(), snap.z.to_bits()],
+                [bits(f[15]), bits(f[16]), bits(f[17])],
+                "{at} snap"
+            );
+        }
+    }
+}
+
+#[test]
+fn jar_piston_sweep_arithmetic() {
+    use law::piston::{extended_progress, fix_entity_within_piston_base, get_movement, movement_area, stuck_entity};
+    let d = |s: &str| -> f64 { s.parse().unwrap() };
+    let bits = |s: &str| f64::from_bits(u64::from_str_radix(s, 16).unwrap());
+    // name dir distance_bits min_x_bits max_x_bits — movement_area of the unit box along `dir`
+    for (line, row) in include_str!("data/piston_area.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 5, "piston area row {line}");
+        let area = movement_area(law::Aabb::UNIT, place_dir(f[1]), bits(f[2]));
+        assert_eq!(
+            (area.min.x.to_bits(), area.max.x.to_bits()),
+            (u64::from_str_radix(f[3], 16).unwrap(), u64::from_str_radix(f[4], 16).unwrap()),
+            "{} ({line})",
+            f[0]
+        );
+    }
+    // name dir expected_bits — get_movement of the entity box [1.2,0,0..1.7,1,1] in the unit box
+    for (line, row) in include_str!("data/piston_movement.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 3, "piston movement row {line}");
+        let area = movement_area(law::Aabb::UNIT, place_dir(f[1]), 0.5);
+        let moved = get_movement(area, place_dir(f[1]), law::Aabb::new(1.2, 0.0, 0.0, 1.7, 1.0, 1.0));
+        assert_eq!(moved.to_bits(), u64::from_str_radix(f[2], 16).unwrap(), "{} ({line})", f[0]);
+    }
+    // name extending progress_bits expected_bits
+    for (line, row) in include_str!("data/piston_extended.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 4, "piston extended row {line}");
+        let progress = f32::from_bits(u32::from_str_radix(f[2], 16).unwrap());
+        assert_eq!(
+            extended_progress(f[1] == "1", progress).to_bits(),
+            u32::from_str_radix(f[3], 16).unwrap(),
+            "{} ({line})",
+            f[0]
+        );
+    }
+    // name px py pz box6 dir expected_bits — `NONE` is no fix
+    for (line, row) in include_str!("data/piston_base_fix.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 12, "piston base fix row {line}");
+        let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+        let entity = law::Aabb::new(d(f[4]), d(f[5]), d(f[6]), d(f[7]), d(f[8]), d(f[9]));
+        let fixed = fix_entity_within_piston_base(pos, &entity, place_dir(f[10]), 0.5);
+        match f[11] {
+            "NONE" => assert!(fixed.is_none(), "{} ({line})", f[0]),
+            expected => assert_eq!(fixed.unwrap().to_bits(), u64::from_str_radix(expected, 16).unwrap(), "{} ({line})", f[0]),
+        }
+    }
+    // name honey horizontal box6 supported expected — the stuck box is the one-below base's
+    for (line, row) in include_str!("data/piston_stuck.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 11, "piston stuck row {line}");
+        let stuck_box = law::Aabb::new(5.0, 65.0, 5.0, 6.0, 66.500001, 6.0);
+        let box_: [f64; 6] = [d(f[3]), d(f[4]), d(f[5]), d(f[6]), d(f[7]), d(f[8])];
+        let entity = piston_entity(box_, Vec3::default(), false, f[9] == "1");
+        assert_eq!(
+            stuck_entity(f[1] == "1", f[2] == "1", stuck_box, &entity),
+            f[10] == "1",
+            "{} ({line})",
+            f[0]
+        );
+    }
+}
+
+#[test]
+fn jar_piston_constants() {
+    use law::piston::{set_block_flags, MAX_PUSH_DEPTH, PROGRESS_STEP, PUSH_OFFSET, STUCK_BOX_HEIGHT, TICK_MOVEMENT, TICKS_TO_EXTEND};
+    // Not rows: a constant audit is a list of names against values, so a table would only duplicate
+    // the list to look the names up again.
+    assert_eq!(set_block_flags::EXTEND_BODY, 67);
+    assert_eq!(set_block_flags::RETRACT_BODY_TO_MOVING, 276);
+    assert_eq!(set_block_flags::RETRACT_HEAD_TO_AIR, 276);
+    assert_eq!(set_block_flags::DESTROYED_TO_AIR, 18);
+    assert_eq!(set_block_flags::PUSHED_TO_MOVING, 324);
+    assert_eq!(set_block_flags::LEFTOVER_TO_AIR, 82);
+    assert_eq!(set_block_flags::FINAL_RESTORE, 67);
+    assert_eq!(set_block_flags::FINAL_RESTORE_ORPHAN, 340);
+    assert_eq!(set_block_flags::EVENT_CANCEL, 2);
+    assert_eq!(MAX_PUSH_DEPTH, 12);
+    assert_eq!(TICKS_TO_EXTEND, 2);
+    assert_eq!(PUSH_OFFSET, 0.01);
+    assert_eq!(TICK_MOVEMENT, 0.51);
+    assert_eq!(STUCK_BOX_HEIGHT, 1.500001);
+    assert_eq!(PROGRESS_STEP, 0.5);
+}
