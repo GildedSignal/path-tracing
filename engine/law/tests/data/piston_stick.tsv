@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/piston.rs:1
 slime-honey SLIME HONEY 0
 honey-slime HONEY SLIME 0
 slime-slime SLIME SLIME 1

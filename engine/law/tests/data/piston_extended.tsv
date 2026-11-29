@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/piston.rs:1
 extending-0 1 00000000 bf800000
 extending-half 1 3f000000 bf000000
 retracting-0 0 00000000 3f800000

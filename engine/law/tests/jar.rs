@@ -2,7 +2,7 @@ use law::{Aabb, Vec3, VoxelShape, basis::sweep::shapes as collide_with_shapes};
 
 #[test]
 fn jar_collision_corpus(){
-    for (line, row) in include_str!("data/shapes.tsv").lines().enumerate(){
+    for (line, row) in include_str!("data/shapes.tsv").lines().filter(|l| !l.starts_with('#')).enumerate(){
         let v:Vec<_>=row.split_whitespace().map(|s|f64::from_bits(u64::from_str_radix(s, 16).unwrap())).collect();
         assert_eq!(v.len(), 31);
         let body=Aabb::new(v[0], v[1], v[2], v[3], v[4], v[5]);
@@ -17,7 +17,7 @@ fn jar_collision_corpus(){
 
 #[test]
 fn jar_intersection_corpus() {
-    for (line, row) in include_str!("data/intersections.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/intersections.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let (values, visits)=row.split_once('|').unwrap();
         let values: Vec<_>=values.split_whitespace().map(|v|f64::from_bits(u64::from_str_radix(v, 16).unwrap())).collect();
         assert_eq!(values.len(), 12);
@@ -37,7 +37,7 @@ fn jar_intersection_corpus() {
 
 #[test]
 fn jar_epsilon_boundaries() {
-    for row in include_str!("data/epsilons.tsv").lines() {
+    for row in include_str!("data/epsilons.tsv").lines().filter(|l| !l.starts_with('#')) {
         let fields: Vec<_> = row.split_whitespace().collect();
         let value = f64::from_bits(u64::from_str_radix(fields[0], 16).unwrap());
         assert_eq!(law::math::equal(0.0, value), fields[1] == "true", "equal {value:?}");
@@ -49,7 +49,7 @@ fn jar_epsilon_boundaries() {
 #[test]
 fn jar_ray_traversal_and_clipping() {
     use law::{Block, BoxWorld, Fluid, FluidKind, World};
-    for (line, row) in include_str!("data/rays.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/rays.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let (values, visits) = row.split_once('|').unwrap();
         let fields: Vec<_> = values.split_whitespace().collect();
         let coordinates: Vec<_> = fields[..6].iter().map(|v| f64::from_bits(u64::from_str_radix(v, 16).unwrap())).collect();
@@ -74,7 +74,7 @@ fn jar_ray_traversal_and_clipping() {
 #[test]
 fn jar_landing_hooks() {
     use law::{Block, BoxWorld, Input, PlayerState};
-    for row in include_str!("data/landings.tsv").lines() {
+    for row in include_str!("data/landings.tsv").lines().filter(|l| !l.starts_with('#')) {
         let fields: Vec<_> = row.split_whitespace().collect();
         let distance: f64 = fields[1].parse().unwrap();
         let effective_distance = f64::from_bits(u64::from_str_radix(fields[2], 16).unwrap());
@@ -100,7 +100,7 @@ fn jar_landing_hooks() {
 }
 #[test]
 fn jar_movement_speed_attribute_order() {
-    for (line, row) in include_str!("data/attributes.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/attributes.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let (header, modifiers) = row.split_once('|').unwrap();
         let header: Vec<_> = header.split_whitespace().collect();
         let from_hex = |s| f64::from_bits(u64::from_str_radix(s, 16).unwrap());
@@ -127,7 +127,7 @@ fn jar_movement_speed_attribute_order() {
 #[test]
 fn jar_falling_block_flight() {
     use law::falling;
-    for (line, row) in include_str!("data/falling.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/falling.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let fields: Vec<_> = row.split_whitespace().collect();
         let tick: u32 = fields[1].parse().unwrap();
         let time: i32 = fields[2].parse().unwrap();
@@ -139,7 +139,7 @@ fn jar_falling_block_flight() {
     assert_eq!(spawn, (1000.5, 1000.0, 1000.5));
     for _block in ["SAND", "ANVIL"] {
         let (mut y, mut vy) = (1000.0, 0.0);
-        for (line, row) in include_str!("data/falling.tsv").lines().enumerate() {
+        for (line, row) in include_str!("data/falling.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
             let fields: Vec<_> = row.split_whitespace().collect();
             if fields[0] != _block { continue; }
             let tick: i32 = fields[2].parse().unwrap();
@@ -178,7 +178,7 @@ fn jar_combat_and_explosion_witness() {
     let h32 = |s: &str| u32::from_str_radix(s, 16).unwrap();
     let f32b = |s: &str| f32::from_bits(h32(s));
 
-    for (line, row) in include_str!("data/combat_explosion.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/combat_explosion.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let p: Vec<_> = row.split_whitespace().collect();
         match p[0] {
             "KB" => {
@@ -604,7 +604,7 @@ fn jar_world_hooks() {
     };
 
     let mut row_count = 0usize;
-    for (line_idx, raw) in include_str!("data/world_hooks.tsv").lines().enumerate() {
+    for (line_idx, raw) in include_str!("data/world_hooks.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         row_count += 1;
         let f: Vec<_> = raw.split_whitespace().collect();
         match f[0] {
@@ -1239,7 +1239,7 @@ fn jar_vehicles_and_wormholes() {
     let mut surv_hurt = boat::BoatHurtState::default();
     let mut row_count = 0usize;
 
-    for (line, row) in include_str!("data/vehicles_wormholes.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/vehicles_wormholes.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         if row.trim().is_empty() {
             continue;
         }
@@ -1656,7 +1656,7 @@ fn jar_movement_wired() {
     let bit = |s: &str| match s { "1" => true, "0" => false, _ => panic!("bad bool {s}") };
 
     let mut count = 0usize;
-    for (idx, row) in include_str!("data/movement_wired.tsv").lines().enumerate() {
+    for (idx, row) in include_str!("data/movement_wired.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         if row.trim().is_empty() { continue; }
         count += 1;
         let c: Vec<&str> = row.split('\t').collect();
@@ -2273,7 +2273,7 @@ fn jar_world_items_vehicles() {
     };
 
     let mut count = 0usize;
-    for (idx, row) in include_str!("data/world_items_vehicles.tsv").lines().enumerate() {
+    for (idx, row) in include_str!("data/world_items_vehicles.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         count += 1;
         let c: Vec<_> = row.split('\t').collect();
         match c[0] {
@@ -3260,7 +3260,7 @@ fn jar_cauldron_and_redstone() {
     };
 
     let mut count = 0usize;
-    for (idx, row) in include_str!("data/cauldron_redstone.tsv").lines().enumerate() {
+    for (idx, row) in include_str!("data/cauldron_redstone.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         if row.is_empty() {
             continue;
         }
@@ -3596,7 +3596,7 @@ fn jar_projectiles_and_redstone() {
     let mut torch_lit = true;
 
     let mut count = 0usize;
-    for (line, row) in include_str!("data/projectiles_redstone.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/projectiles_redstone.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         if row.is_empty() {
             continue;
         }
@@ -4608,7 +4608,7 @@ fn jar_mounts_breath_void() {
     }
 
     let mut rows = 0usize;
-    for (idx, raw) in include_str!("data/mounts_breath_void.tsv").lines().enumerate() {
+    for (idx, raw) in include_str!("data/mounts_breath_void.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         if raw.trim().is_empty() {
             continue;
         }
@@ -4856,7 +4856,7 @@ fn jar_mining_destroy_speed_chain() {
     // progress bits, k_break | provenance. `-` is `None`; the raw effect amplifiers go through
     // `dig_speed_amplification`/`mob_effect_amplifier`, so the clamp is inside the witness.
     let target = MiningTarget { position: [0, 0, 0], identity: 1 };
-    for (line, row) in include_str!("data/mining_destroy_speed.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/mining_destroy_speed.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 15, "mining destroy speed row {line}");
         let modifiers = MiningModifiers {
@@ -4884,7 +4884,7 @@ fn jar_mining_tool_rule_scans() {
     // name default_speed requires_correct expected_speed expected_correct expected_has_correct |
     // matches,speed,correct_for_drops; ... The two scans are independent: a rule may decide
     // `correct_for_drops` and carry no speed, and the next rule then decides the speed.
-    for (line, row) in include_str!("data/mining_tool_rules.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/mining_tool_rules.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let (head, tail) = row.split_once('|').unwrap();
         let f: Vec<&str> = head.split_whitespace().collect();
         let rules: Vec<ToolRule> = tail.split(';').filter(|s| !s.is_empty()).map(|entry| {
@@ -4908,7 +4908,7 @@ fn jar_mining_reach_gate() {
     use law::interact::{is_within_block_interaction_range, SERVER_INTERACTION_RANGE_TOLERANCE};
     // name px py pz eye_x eye_y eye_z reach expected — the eye just below and exactly at the
     // 16.5/17.0 f64 edges, and the C3 Y axis.
-    for (line, row) in include_str!("data/mining_reach.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/mining_reach.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
         let eye = Vec3::new(mining_f64(f[4]), mining_f64(f[5]), mining_f64(f[6]));
@@ -4923,7 +4923,7 @@ fn jar_mining_break_gates() {
     use law::mining::{block_action_restricted, can_destroy_block, item_mine_block_durability_cost,
         remove_block_write, GameModeKind, RemovedReplacement};
     // name mode may_build main_hand_empty can_break_in_adventure expected
-    for (line, row) in include_str!("data/mining_action_restricted.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/mining_action_restricted.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         let mode = match f[1] {
             "SURVIVAL" => GameModeKind::Survival, "CREATIVE" => GameModeKind::Creative,
@@ -4934,7 +4934,7 @@ fn jar_mining_break_gates() {
             "{} block_action_restricted {line}", f[0]);
     }
     // name has_water is_moving replacement flags
-    for (line, row) in include_str!("data/mining_remove_block.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/mining_remove_block.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         let replacement = match f[3] {
             "AIR" => RemovedReplacement::Air, "WATER_SOURCE" => RemovedReplacement::WaterSource,
@@ -4944,13 +4944,13 @@ fn jar_mining_break_gates() {
             "{} remove_block_write {line}", f[0]);
     }
     // name tool_can_destroy_in_creative instabuild expected
-    for (line, row) in include_str!("data/mining_can_destroy.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/mining_can_destroy.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         let creative = match f[1] { "NONE" => None, "TRUE" => Some(true), "FALSE" => Some(false), other => panic!("{other}") };
         assert_eq!(can_destroy_block(creative, f[2] == "1"), f[3] == "1", "{} can_destroy_block {line}", f[0]);
     }
     // name has_tool_component damage_per_block destroy_speed client_side is_server_level expected
-    for (line, row) in include_str!("data/mining_durability.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/mining_durability.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(item_mine_block_durability_cost(f[1] == "1", f[2].parse().unwrap(),
             mining_f32(f[3]), f[4] == "1", f[5] == "1"), f[6].parse::<i32>().unwrap(),
@@ -4960,7 +4960,7 @@ fn jar_mining_break_gates() {
     // `cause_food_exhaustion`: `steps` applications of the delta, then `then_invulnerable`
     // more with `invulnerable = true`. `start` and `delta` are f32 bits.
     use law::mining::{add_exhaustion, cause_food_exhaustion};
-    for (line, row) in include_str!("data/mining_exhaustion.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/mining_exhaustion.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         let (mut exhaustion, delta) = (mining_f32(f[2]), mining_f32(f[3]));
         for _ in 0..f[4].parse::<u32>().unwrap() {
@@ -5006,7 +5006,7 @@ fn jar_mining_destroy_block_log() {
             other => panic!("effect {other}"),
         }
     };
-    for (line, row) in include_str!("data/mining_destroy_block.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/mining_destroy_block.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 22, "destroy block row {line}");
         let creative = match f[6] {
@@ -5063,7 +5063,7 @@ fn jar_mining_destroy_block_log() {
 fn jar_sprint_latch_corpus() {
     use law::{core::sprint, Input, PlayerState};
     // `bits expected`: one row per bit pattern of the eight inputs the latch reads.
-    for (line, row) in include_str!("data/sprint.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/sprint.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let (bits, expected) = row.split_once(' ').unwrap();
         let bits: u32 = bits.parse().unwrap();
         let mut s = PlayerState {
@@ -5085,7 +5085,7 @@ fn jar_sprint_window_and_held_item() {
     // pinned, and `-` in the item columns is "unchanged from the previous step".
     // seed: name sprint_window sprint_trigger_time sprinting food_level mayfly on_ground
     //       using_item use_item_can_sprint
-    let seeds: Vec<(String, PlayerState)> = include_str!("data/core_sprint_states.tsv").lines().map(|row| {
+    let seeds: Vec<(String, PlayerState)> = include_str!("data/core_sprint_states.tsv").lines().filter(|l| !l.starts_with('#')).map(|row| {
         let f: Vec<&str> = row.split_whitespace().collect();
         let profile = Profile {
             mayfly: f[5] == "1",
@@ -5106,7 +5106,7 @@ fn jar_sprint_window_and_held_item() {
     // step: case seed using_item use_item_can_sprint forward back sneak sprint slowly was_forward
     //       expected_window expected_sprinting
     let (mut case, mut s) = (String::new(), PlayerState::default());
-    for (line, row) in include_str!("data/core_sprint_steps.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/core_sprint_steps.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 12, "sprint step row {line}");
         if case != f[0] {
@@ -5135,7 +5135,7 @@ fn jar_sprint_window_and_held_item() {
 fn jar_flying_speed() {
     use law::{core::air_speed, PlayerState};
     // name flying sprinting expected bits (Player.getFlyingSpeed by flying and sprinting)
-    for (line, row) in include_str!("data/core_flying_speed.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/core_flying_speed.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         let state = PlayerState { flying: f[1] == "1", sprinting: f[2] == "1", ..PlayerState::default() };
         assert_eq!(air_speed(&state).to_bits(), u32::from_str_radix(f[3], 16).unwrap(),
@@ -5151,7 +5151,7 @@ fn jar_knockback_branches() {
     // LivingEntity.knockback: the ground half-and-impulse, the 0.4 cap, the air vertical kept,
     // a fully resisted hit that returns before writing, and the diagonal unit impulse. `-` in an
     // expected column is an axis the case never pinned.
-    for (line, row) in include_str!("data/core_knockback.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/core_knockback.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 12, "knockback row {line}");
         let mut s = PlayerState {
@@ -5182,7 +5182,7 @@ fn jar_server_resource_cadences_precede_food_data() {
     let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
     // seed: name difficulty natural_regeneration health saturation exhaustion food_tick_timer
     //       (f32 fields as bits), food_level as an integer.
-    let seeds: Vec<(String, BoxWorld, PlayerState)> = include_str!("data/core_food_seeds.tsv").lines().map(|row| {
+    let seeds: Vec<(String, BoxWorld, PlayerState)> = include_str!("data/core_food_seeds.tsv").lines().filter(|l| !l.starts_with('#')).map(|row| {
         let f: Vec<&str> = row.split_whitespace().collect();
         let mut world = BoxWorld::default();
         world.difficulty = f[1].parse().unwrap();
@@ -5199,7 +5199,7 @@ fn jar_server_resource_cadences_precede_food_data() {
     // tick: seed tick exhaustion_add health food saturation exhaustion food_tick_timer — the
     // exhaustion is added before the tick, as the server's event boundary does.
     let (mut case, mut s, mut world) = (String::new(), PlayerState::default(), BoxWorld::default());
-    for (line, row) in include_str!("data/core_food_ticks.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/core_food_ticks.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 8, "food tick row {line}");
         if case != f[0] {
@@ -5339,7 +5339,7 @@ fn jar_boat_physics() {
     // last only (the 60-tick under-water case).
     let d = |s: &str| -> f64 { s.parse().unwrap() };
     let (mut case, mut world, mut body) = (String::new(), BoatTestWorld::new(), BoatBody::default());
-    for (line, row) in include_str!("data/boat_physics.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/boat_physics.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 20, "boat physics row {line}");
         if case != f[0] {
@@ -5401,7 +5401,7 @@ fn jar_boat_ground_friction() {
     // name world px py pz expected — `NAN` is the case asserting `is_nan()`, which no bit pattern
     // can express without pinning a payload the law never promised.
     let d = |s: &str| -> f64 { s.parse().unwrap() };
-    for (line, row) in include_str!("data/boat_ground_friction.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/boat_ground_friction.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         let friction = get_ground_friction(&boat_world(f[1]), Vec3::new(d(f[2]), d(f[3]), d(f[4])));
         if f[5] == "NAN" {
@@ -5418,7 +5418,7 @@ fn jar_boat_rider_rotation() {
     // name fn hull delta y_rot | y_rot y_rot_o y_head_rot y_body_rot — f32 bits, `-` not pinned.
     // Every case feeds the same value into y_rot/y_rot_o/y_head_rot and 0.0 into y_body_rot.
     let b = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
-    for (line, row) in include_str!("data/boat_rider.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/boat_rider.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 9, "boat rider row {line}");
         let y_rot = b(f[4]);
@@ -5445,7 +5445,7 @@ fn jar_boat_mount_and_seats() {
     use law::boat::{add_passenger_seat, can_mount, start_riding_pose};
     // name out_of_control_ticks passengers_len eye_in_water sneaking expected
     let b = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
-    for (line, row) in include_str!("data/boat_mount.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/boat_mount.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(can_mount(b(f[1]), f[2].parse().unwrap(), f[3] == "1", f[4] == "1"), f[5] == "1",
             "{} can_mount ({line})", f[0]);
@@ -5453,7 +5453,7 @@ fn jar_boat_mount_and_seats() {
     // case step name expected seats_after — one live seat list per case; `seats_after` is checked
     // only where the case checked it, and the seat-player predicate is always `s == "player"`.
     let (mut case, mut seats) = (String::new(), Vec::new());
-    for (line, row) in include_str!("data/boat_seats.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/boat_seats.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         if case != f[0] { seats = Vec::new(); case = f[0].to_owned(); }
         let added = add_passenger_seat(&mut seats, f[2], f[2] == "player", |s: &str| s == "player");
@@ -5473,7 +5473,7 @@ fn jar_boat_dismount_candidates() {
     // name world px py pz yaw ride_height | exit x y z eps pose — `eps` is the tolerance the case
     // itself used (`-` = exact bits), serialised as f64 bits; `pose` NONE is `(pos, None)`.
     let d = |s: &str| -> f64 { s.parse().unwrap() };
-    for (line, row) in include_str!("data/boat_dismount.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/boat_dismount.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 12, "boat dismount row {line}");
         let world = boat_dismount_world(f[1]);
@@ -5535,7 +5535,7 @@ fn jar_boat_trig_seat_and_tick() {
     // k | sin_neg cos_neg sin_pos cos_pos | seat x y z | after one forward tick: vx vy vz px py pz
     // | yaw. The yaw is `k / 32`; the body is the case's fixed start, held here because all three
     // rows share it.
-    for (line, row) in include_str!("data/boat_trig.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/boat_trig.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 15, "boat trig row {line}");
         let k: i32 = f[0].parse().unwrap();
@@ -5565,7 +5565,7 @@ fn jar_boat_trig_seat_and_tick() {
     }
     // name ticks left forward water_level | vx vy vz px pz yaw horizontal_speed — the 800-tick
     // W+A turn, whose whole point is that the drift does not walk.
-    for (line, row) in include_str!("data/boat_trace.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/boat_trace.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 12, "boat trace row {line}");
         let mut b = Boat { position: Vec3::new(0.0, 64.0, 0.0), ..Default::default() };
@@ -5656,7 +5656,7 @@ fn jar_place_slab() {
     use law::place::{slab_can_be_replaced, slab_get_state_for_placement, SlabState};
     let pos = |f: &[&str]| -> [i32; 3] { [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()] };
     // name px py pz face click_y replace held existing water | slab_type block_id waterlogged
-    for (line, row) in include_str!("data/place_slab_state.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_slab_state.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 13, "slab state row {line}");
         let ctx = place_ctx(pos(&f), f[4], place_bits(f[5]), place_flag(f[6]), None, f[7].parse().unwrap());
@@ -5671,7 +5671,7 @@ fn jar_place_slab() {
         }
     }
     // name slab px py pz face click_y replace held expected
-    for (line, row) in include_str!("data/place_slab_replace.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_slab_replace.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 10, "slab replace row {line}");
         let slab = SlabState {
@@ -5691,7 +5691,7 @@ fn jar_place_stairs() {
     use std::collections::HashMap;
     // name face click_y yaw neighbours expected_shape — a neighbour is `dir:facing[:top]`, all of
     // them Straight; the cell is [0,65,0] and the held block is stone stairs.
-    for (line, row) in include_str!("data/place_stairs.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_stairs.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 6, "stair row {line}");
         let pos = [0, 65, 0];
@@ -5719,7 +5719,7 @@ fn jar_place_trapdoor() {
     use law::place::trapdoor_get_state_for_placement;
     // name px py pz face click_y replace water signal yaw | facing half open powered waterlogged
     let pos = |f: &[&str]| -> [i32; 3] { [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()] };
-    for (line, row) in include_str!("data/place_trapdoor.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_trapdoor.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 15, "trapdoor row {line}");
         let yaw = if f[9] == "-" { None } else { Some(f[9].parse::<f64>().unwrap()) };
@@ -5767,7 +5767,7 @@ fn jar_place_door() {
     use std::collections::HashMap;
     // name px py pz dx dz yaw max_y above signal expected — `signal` is the one cell that answers
     // `true` to hasNeighborSignal, or `-`.
-    for (line, row) in include_str!("data/place_door_state.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_door_state.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 11, "door state row {line}");
         let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
@@ -5783,7 +5783,7 @@ fn jar_place_door() {
         assert_eq!(placed.is_some(), f[10] == "SOME", "{} ({line})", f[0]);
     }
     // name px py pz dx dz yaw max_y above signal | open powered half upper_pos flags upper_half open_powered
-    for (line, row) in include_str!("data/place_door_signal_set.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_door_signal_set.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 17, "door signal row {line}");
         let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
@@ -5806,7 +5806,7 @@ fn jar_place_door() {
     }
     // name px py pz dx dz yaw dir cells expected — `cells` is `pos:kind` for the one cell the case
     // places, or `-` for the default (not full, not a lower door).
-    for (line, row) in include_str!("data/place_door_hinge.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_door_hinge.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 10, "door hinge row {line}");
         let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
@@ -5835,7 +5835,7 @@ fn jar_place_ladder() {
     use law::place::{ladder_get_state_for_placement, LadderPlaceState};
     // name face replace behind water sturdy | none facing waterlogged — the cell is [2,64,2]
     // clicked at its centre with the player looking north.
-    for (line, row) in include_str!("data/place_ladder.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_ladder.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 9, "ladder row {line}");
         let ctx = place_ctx([2, 64, 2], f[1], 64.5, place_flag(f[2]), Some(180.0), 11);
@@ -5873,7 +5873,7 @@ fn jar_place_scaffolding() {
     use law::place::{scaffolding_collision_shape, scaffolding_state, scaffolding_supported,
         scaffolding_update_placement_context, ScaffoldingCollision, ScaffoldingState};
     // name grid state_waterlogged | distance bottom waterlogged supported
-    for (line, row) in include_str!("data/place_scaffold_state.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_scaffold_state.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 7, "scaffold state row {line}");
         let grid = place_scaffold_grid(f[1]);
@@ -5884,7 +5884,7 @@ fn jar_place_scaffolding() {
         assert_eq!(scaffolding_supported(state), place_flag(f[6]), "{} supported ({line})", f[0]);
     }
     // name grid face sneaking inside yaw solid | none pos dir
-    for (line, row) in include_str!("data/place_scaffold_context.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_scaffold_context.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 10, "scaffold context row {line}");
         let grid = place_scaffold_grid(f[1]);
@@ -5911,7 +5911,7 @@ fn jar_place_scaffolding() {
         }
     }
     // name distance bottom waterlogged feet_y block_y descending is_placement expected
-    for (line, row) in include_str!("data/place_scaffold_shape.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_scaffold_shape.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 9, "scaffold shape row {line}");
         let state = ScaffoldingState { distance: f[1].parse().unwrap(), bottom: place_flag(f[2]), waterlogged: place_flag(f[3]) };
@@ -5940,7 +5940,7 @@ fn jar_place_one_click_one_half_four_rules() {
         held_block_id: law::interact::BlockId(held),
         is_client_side: false,
     };
-    for (line, row) in include_str!("data/place_one_click.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/place_one_click.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 5, "one click row {line}");
         let ctx = click(place_flag(f[2]), f[3].parse().unwrap());
@@ -6060,7 +6060,7 @@ fn jar_piston_resolver() {
     // `pos:block` cells the case adds, `;` separated; `pushes` is the expected to_push list (`EQ`
     // order matters, `HAS` order does not, `-` no list asserted) and `destroys` is the same list
     // language plus `EMPTY`, which pins an empty destroy list.
-    for (line, row) in include_str!("data/piston_resolve.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/piston_resolve.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 10, "piston resolve row {line}");
         let piston = [0, 64, 0];
@@ -6100,7 +6100,7 @@ fn jar_piston_resolver() {
 fn jar_piston_stick_table() {
     use law::piston::can_stick_to_each_other;
     // name a b expected
-    for (line, row) in include_str!("data/piston_stick.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/piston_stick.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 4, "piston stick row {line}");
         assert_eq!(
@@ -6119,7 +6119,7 @@ fn jar_piston_trigger_contract() {
     // is EQ (the whole action list), FIRST (only its head), HAS (all of them appear), NOT (none of
     // them appear) or NONE (no actions at all); actions are `SET:flags`, `REMOVE_HEAD`,
     // `STICKY_PULL`.
-    for (line, row) in include_str!("data/piston_trigger.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/piston_trigger.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 10, "piston trigger row {line}");
         let front2_block = if f[7] == "stone" { piston_block("stone") } else { PistonBlock::air() };
@@ -6182,7 +6182,7 @@ fn jar_piston_progress_clock() {
         String::new(),
         MovingPiston::new(law::interact::Direction::East, true, true),
     );
-    for (line, row) in include_str!("data/piston_progress.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/piston_progress.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 6, "piston progress row {line}");
         if case != f[0] {
@@ -6228,7 +6228,7 @@ fn jar_piston_entity_pushes() {
     // or `-`.
     let d = |s: &str| -> f64 { s.parse().unwrap() };
     let bits = |s: &str| u64::from_str_radix(s, 16).unwrap();
-    for (line, row) in include_str!("data/piston_entity.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/piston_entity.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 18, "piston entity row {line}");
         let box_: [f64; 6] = [d(f[2]), d(f[3]), d(f[4]), d(f[5]), d(f[6]), d(f[7])];
@@ -6271,7 +6271,7 @@ fn jar_piston_sweep_arithmetic() {
     let d = |s: &str| -> f64 { s.parse().unwrap() };
     let bits = |s: &str| f64::from_bits(u64::from_str_radix(s, 16).unwrap());
     // name dir distance_bits min_x_bits max_x_bits — movement_area of the unit box along `dir`
-    for (line, row) in include_str!("data/piston_area.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/piston_area.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 5, "piston area row {line}");
         let area = movement_area(law::Aabb::UNIT, place_dir(f[1]), bits(f[2]));
@@ -6283,7 +6283,7 @@ fn jar_piston_sweep_arithmetic() {
         );
     }
     // name dir expected_bits — get_movement of the entity box [1.2,0,0..1.7,1,1] in the unit box
-    for (line, row) in include_str!("data/piston_movement.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/piston_movement.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 3, "piston movement row {line}");
         let area = movement_area(law::Aabb::UNIT, place_dir(f[1]), 0.5);
@@ -6291,7 +6291,7 @@ fn jar_piston_sweep_arithmetic() {
         assert_eq!(moved.to_bits(), u64::from_str_radix(f[2], 16).unwrap(), "{} ({line})", f[0]);
     }
     // name extending progress_bits expected_bits
-    for (line, row) in include_str!("data/piston_extended.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/piston_extended.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 4, "piston extended row {line}");
         let progress = f32::from_bits(u32::from_str_radix(f[2], 16).unwrap());
@@ -6303,7 +6303,7 @@ fn jar_piston_sweep_arithmetic() {
         );
     }
     // name px py pz box6 dir expected_bits — `NONE` is no fix
-    for (line, row) in include_str!("data/piston_base_fix.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/piston_base_fix.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 12, "piston base fix row {line}");
         let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
@@ -6315,7 +6315,7 @@ fn jar_piston_sweep_arithmetic() {
         }
     }
     // name honey horizontal box6 supported expected — the stuck box is the one-below base's
-    for (line, row) in include_str!("data/piston_stuck.tsv").lines().enumerate() {
+    for (line, row) in include_str!("data/piston_stuck.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(f.len(), 11, "piston stuck row {line}");
         let stuck_box = law::Aabb::new(5.0, 65.0, 5.0, 6.0, 66.500001, 6.0);

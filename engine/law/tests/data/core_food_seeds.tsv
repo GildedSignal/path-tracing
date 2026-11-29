@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/core.rs:1
 peaceful-ten 0 1 41980000 19 419c0000 00000000 8
 peaceful-twenty 0 1 41980000 20 41a00000 40800000 8
 normal-ten 2 1 41980000 19 419c0000 00000000 8

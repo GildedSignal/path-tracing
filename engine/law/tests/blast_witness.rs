@@ -79,7 +79,7 @@ fn cells(fields: &[&str], at: usize) -> (BoxWorld, usize) {
 fn blast_rows() {
     let context = CollisionContext::empty(0.0);
     for (line, row) in include_str!("data/blast.tsv").lines().enumerate() {
-        if row.trim().is_empty() { continue; }
+        if row.trim().is_empty() || row.starts_with('#') { continue; }
         let fields: Vec<&str> = row.split_whitespace().collect();
         let provenance = *fields.last().unwrap();
         assert!(

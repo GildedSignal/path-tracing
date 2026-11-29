@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/blast.rs:1
 ROW TNT 40800000 0 tnt derived:explosion.rs:32-39
 ROW BED 40a00000 1 block derived:player.rs:325,392
 ROW RESPAWN_ANCHOR 40a00000 1 block derived:player.rs:325,392

@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/piston.rs:1
 contract-setblock 1 E CONTRACT 0 0 0 air FIRST SET:276
 contract-head 1 E CONTRACT 0 0 0 air HAS REMOVE_HEAD
 contract-pull 1 E CONTRACT 0 0 0 stone HAS STICKY_PULL

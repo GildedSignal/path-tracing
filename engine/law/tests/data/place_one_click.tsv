@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/place.rs:1
 slab-click SLAB 0 1 BOTTOM
 slab-click-replace SLAB 1 1 BOTTOM
 stair-click STAIR 0 4 BOTTOM

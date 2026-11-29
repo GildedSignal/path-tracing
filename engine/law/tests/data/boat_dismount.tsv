@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/boat.rs:1
 open open 0.0 64.0 0.0 0.0 0.6 - 64.0 1.272277 1e-6 STANDING
 open-yaw90 open 0.0 64.0 0.0 90.0 0.6 -1.272277 - - 1e-6 STANDING
 walled walled 0.0 64.0 0.0 0.0 0.6 0.0 64.5625 0.0 - NONE

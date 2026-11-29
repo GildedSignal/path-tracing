@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/growth.rs:1
 ## growth.tsv: one observation per row. Columns: the row kind, its fields, then provenance.
 ##   speed <name> <f32 bits> <bound> <provenance>
 ##     the crop's speed chain (CropBlock.getGrowthSpeed) and the nextInt bound (int)(25.0f/speed)+1,

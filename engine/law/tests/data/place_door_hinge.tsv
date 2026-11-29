@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/place.rs:1
 north-left 2 64 2 0.5 0.5 180.0 N - LEFT
 north-right 2 64 2 0.5000000000000004 0.5 180.0 N - RIGHT
 west-left 2 64 2 0.5 0.5 90.0 W - LEFT

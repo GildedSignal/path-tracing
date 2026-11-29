@@ -114,7 +114,7 @@ fn rail_wire_witness() {
     // This witness: the rail the cart is on, per scene and tick.
     let mut expected: HashMap<(&'static str, usize), (BlockPos, RailShape, bool, bool)> = HashMap::new();
     for row in include_str!("data/rail_wire.tsv").lines() {
-        if row.trim().is_empty() {
+        if row.trim().is_empty() || row.starts_with('#') {
             continue;
         }
         let f: Vec<&str> = row.split('\t').collect();

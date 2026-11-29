@@ -1,3 +1,4 @@
+# source: derived from engine/law/src/place.rs:1
 a4a-above-max 2 64 2 0.5 0.5 180.0 64 1 - NONE
 a4b-lower 2 63 2 0.5 0.5 180.0 64 1 - SOME
 a2-no-above 2 64 2 0.5 0.5 180.0 319 0 - NONE
