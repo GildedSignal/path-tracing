@@ -72,6 +72,7 @@ pub mod combat;
 pub mod entity_contact;
 pub mod explosion;
 
+pub mod climb;
 pub mod falling;
 pub mod fluid;
 pub mod neighbor;
