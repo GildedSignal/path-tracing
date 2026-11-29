@@ -940,13 +940,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         };
                         if direction == Direction::Down && door.half == DoorHalf::Lower {
                             if !self.cell(neighbor_pos).is_sturdy(Direction::Up) {
-                                let action = neighbor::decide_update_or_destroy(
-                                    true,
-                                    true,
-                                    flags,
-                                    recursion_left,
-                                );
-                                self.execute_update_or_destroy(Some(queue), pos, action, None);
+                                self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                             }
                         } else if direction == other_dir {
                             let neighbor = self.cell(neighbor_pos);
@@ -970,13 +964,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                                     return;
                                 }
                             }
-                            let action = neighbor::decide_update_or_destroy(
-                                true,
-                                true,
-                                flags,
-                                recursion_left,
-                            );
-                            self.execute_update_or_destroy(Some(queue), pos, action, None);
+                            self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         }
                     }
                     CellState::Fluid { kind, cell: fcell } => {
@@ -1005,13 +993,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     _ => {
                         if cell.survive_rule() != SurviveRule::Always && !self.can_survive(pos, cell)
                         {
-                            let action = neighbor::decide_update_or_destroy(
-                                true,
-                                true,
-                                flags,
-                                recursion_left,
-                            );
-                            self.execute_update_or_destroy(Some(queue), pos, action, None);
+                            self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         } else if matches!(
                             cell.fluid_info(self.fast_lava),
                             Some((FlowKind::Water, FluidCell { source: true, .. }))
@@ -1022,6 +1004,19 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
+    }
+
+    /// The shape site's commonest row, spelled three times in it: the cell that a changed
+    /// neighbour no longer holds goes.
+    fn destroy_on_shape(
+        &mut self,
+        queue: Option<&mut NeighborQueue<BlockId>>,
+        pos: BlockPos,
+        flags: i32,
+        recursion_left: i32,
+    ) {
+        let action = neighbor::decide_update_or_destroy(true, true, flags, recursion_left);
+        self.execute_update_or_destroy(queue, pos, action, None);
     }
 
     fn execute_update_or_destroy(
