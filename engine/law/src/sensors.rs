@@ -335,3 +335,23 @@ pub const SENSORS: [(&str, Sensor); 12] = [
 pub fn row(name: &str) -> Option<Sensor> {
     SENSORS.iter().find(|(n, _)| *n == name).map(|(_, row)| *row)
 }
+
+/// The press a row owes, as a plain number. `world_hooks`' jar-facing names
+/// (`BUTTON_STAY_WOOD`, `PRESSURE_PLATE_PRESSED_TIME_STANDARD`) project it, so the hold is written
+/// once — in the row — and read by the constants the jar harness names.
+pub const fn press_of(row: Sensor) -> u32 {
+    match row.press {
+        Some(press) => press,
+        None => 0,
+    }
+}
+
+/// The tick a cell owes at the field it now holds: `press` while it is up, `release` when it falls.
+/// `None` where the row owes nothing — the emptiness is the certificate.
+pub const fn owed(row: Sensor, up: bool) -> Option<u32> {
+    if up {
+        row.press
+    } else {
+        row.release
+    }
+}
