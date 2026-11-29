@@ -241,6 +241,15 @@ impl Aabb {
         false
     }
 
+    /// A box a broad phase can bin and test: ordered on every axis, and finite. A degenerate or
+    /// non-finite box is in no cell, so no bucket holds it and no query can reach it.
+    #[inline]
+    pub(crate) fn is_nonempty_finite(self) -> bool {
+        let (a, b) = (self.min, self.max);
+        a.x < b.x && a.y < b.y && a.z < b.z
+            && [a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite)
+    }
+
     // AABB.intersects
     #[inline(always)]
     pub fn intersects(self, b: Self) -> bool {

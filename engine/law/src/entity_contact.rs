@@ -462,14 +462,7 @@ impl SpatialCrowdIndex {
                 .push((sx, sy, sz, mojang_section_zy_key(sy, sz)));
 
             let b = e.aabb;
-            if !(b.min.x < b.max.x && b.min.y < b.max.y && b.min.z < b.max.z)
-                || !b.min.x.is_finite()
-                || !b.max.x.is_finite()
-                || !b.min.y.is_finite()
-                || !b.max.y.is_finite()
-                || !b.min.z.is_finite()
-                || !b.max.z.is_finite()
-            {
+            if !b.is_nonempty_finite() {
                 continue;
             }
 
@@ -550,14 +543,7 @@ impl SpatialCrowdIndex {
         out.clear();
         let mover = &entities[mover_idx];
         let q = mover.aabb;
-        if !(q.min.x < q.max.x && q.min.y < q.max.y && q.min.z < q.max.z)
-            || !q.min.x.is_finite()
-            || !q.max.x.is_finite()
-            || !q.min.y.is_finite()
-            || !q.max.y.is_finite()
-            || !q.min.z.is_finite()
-            || !q.max.z.is_finite()
-        {
+        if !q.is_nonempty_finite() {
             return;
         }
 
