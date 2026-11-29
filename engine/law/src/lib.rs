@@ -92,6 +92,7 @@ pub mod items;
 pub mod minecart;
 pub mod projectiles;
 pub mod redstone;
+pub mod sensors;
 
 pub mod solve_meter;
 pub mod sim;
