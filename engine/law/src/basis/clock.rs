@@ -51,6 +51,10 @@ impl Crossing<f32> {
 /// A periodic crossing: true on the ticks where the owner's count is a multiple of `period`.
 /// Nothing is stepped and nothing is owned: the count belongs to whoever keeps it (a fire counter,
 /// a game tick, an effect's remaining duration), and `period <= 0` fires every tick.
+///
+/// The forward form -- ticks until the next multiple -- is deliberately not here: the count and the
+/// period both belong to a caller, so asking "when does it fire next" is the caller's recurrence,
+/// not this reading's. That is `calendar::Wheel`'s `next_wake`, keyed `(tick, id, kind)`.
 #[inline]
 pub const fn in_phase(n: i32, period: i32) -> bool { period <= 0 || n % period == 0 }
 
