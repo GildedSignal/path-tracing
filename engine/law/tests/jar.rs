@@ -4839,3 +4839,383 @@ fn jar_mounts_breath_void() {
         (20.0f32.to_bits(), 20, 5.0f32.to_bits(), 0.0f32.to_bits()));
     assert_eq!((state.hurt_cooldown.remaining_ticks, state.hurt_cooldown.last_raw_hit.to_bits()), (0, 0.0f32.to_bits()));
 }
+
+// ---------------------------------------------------------------------------
+// mining: the destroy-speed chain, the tool rule scans and the break gates, as rows
+// ---------------------------------------------------------------------------
+
+fn mining_f32(s: &str) -> f32 { f32::from_bits(u32::from_str_radix(s, 16).unwrap()) }
+fn mining_f64(s: &str) -> f64 { f64::from_bits(u64::from_str_radix(s, 16).unwrap()) }
+fn mining_amp(s: &str) -> Option<i32> { (s != "-").then(|| s.parse().unwrap()) }
+
+#[test]
+fn jar_mining_destroy_speed_chain() {
+    use law::mining::{dig_speed_amplification, mob_effect_amplifier, MiningModifiers, MiningTarget};
+    // name | tool_base f32, efficiency f64, haste, conduit, fatigue | block_break_speed f64,
+    // eye_in_water, submerged_mining_speed f64, on_ground | hardness f32, correct_tool |
+    // progress bits, k_break | provenance. `-` is `None`; the raw effect amplifiers go through
+    // `dig_speed_amplification`/`mob_effect_amplifier`, so the clamp is inside the witness.
+    let target = MiningTarget { position: [0, 0, 0], identity: 1 };
+    for (line, row) in include_str!("data/mining_destroy_speed.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 15, "mining destroy speed row {line}");
+        let modifiers = MiningModifiers {
+            tool_base_speed: mining_f32(f[1]),
+            mining_efficiency: mining_f64(f[2]),
+            haste_or_conduit_amp: dig_speed_amplification(mining_amp(f[3]), mining_amp(f[4])),
+            fatigue_amp: mining_amp(f[5]).map(mob_effect_amplifier),
+            block_break_speed: mining_f64(f[6]),
+            eye_in_water: f[7] == "1",
+            submerged_mining_speed: mining_f64(f[8]),
+            on_ground: f[9] == "1",
+        };
+        let sample = modifiers.into_sample(target, mining_f32(f[10]), f[11] == "1");
+        let p = sample.progress();
+        assert_eq!(p.to_bits(), u32::from_str_radix(f[12], 16).unwrap(),
+            "{} progress 0x{:08x} ({})", f[0], p.to_bits(), f[14]);
+        let k = if f[13] == "-" { None } else { Some(f[13].parse().unwrap()) };
+        assert_eq!(sample.break_ticks(), k, "{} k_break ({})", f[0], f[14]);
+    }
+}
+
+#[test]
+fn jar_mining_tool_rule_scans() {
+    use law::mining::{evaluate_tool_rules, has_correct_tool_for_drops, ToolRule};
+    // name default_speed requires_correct expected_speed expected_correct expected_has_correct |
+    // matches,speed,correct_for_drops; ... The two scans are independent: a rule may decide
+    // `correct_for_drops` and carry no speed, and the next rule then decides the speed.
+    for (line, row) in include_str!("data/mining_tool_rules.tsv").lines().enumerate() {
+        let (head, tail) = row.split_once('|').unwrap();
+        let f: Vec<&str> = head.split_whitespace().collect();
+        let rules: Vec<ToolRule> = tail.split(';').filter(|s| !s.is_empty()).map(|entry| {
+            let r: Vec<&str> = entry.split(',').collect();
+            ToolRule {
+                matches: r[0] == "1",
+                speed: (r[1] != "-").then(|| mining_f32(r[1])),
+                correct_for_drops: (r[2] != "-").then(|| r[2] == "1"),
+            }
+        }).collect();
+        let (speed, drops) = evaluate_tool_rules(&rules, mining_f32(f[1]));
+        assert_eq!(speed.to_bits(), u32::from_str_radix(f[3], 16).unwrap(), "{} speed {line}", f[0]);
+        assert_eq!(drops, f[4] == "1", "{} correct_for_drops {line}", f[0]);
+        assert_eq!(has_correct_tool_for_drops(f[2] == "1", drops), f[5] == "1",
+            "{} has_correct_tool_for_drops {line}", f[0]);
+    }
+}
+
+#[test]
+fn jar_mining_reach_gate() {
+    use law::interact::{is_within_block_interaction_range, SERVER_INTERACTION_RANGE_TOLERANCE};
+    // name px py pz eye_x eye_y eye_z reach expected — the eye just below and exactly at the
+    // 16.5/17.0 f64 edges, and the C3 Y axis.
+    for (line, row) in include_str!("data/mining_reach.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+        let eye = Vec3::new(mining_f64(f[4]), mining_f64(f[5]), mining_f64(f[6]));
+        let reach = mining_f64(f[7]);
+        assert_eq!(is_within_block_interaction_range(eye, reach, pos, SERVER_INTERACTION_RANGE_TOLERANCE),
+            f[8] == "1", "{} reach case {line}", f[0]);
+    }
+}
+
+#[test]
+fn jar_mining_break_gates() {
+    use law::mining::{block_action_restricted, can_destroy_block, item_mine_block_durability_cost,
+        remove_block_write, GameModeKind, RemovedReplacement};
+    // name mode may_build main_hand_empty can_break_in_adventure expected
+    for (line, row) in include_str!("data/mining_action_restricted.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let mode = match f[1] {
+            "SURVIVAL" => GameModeKind::Survival, "CREATIVE" => GameModeKind::Creative,
+            "ADVENTURE" => GameModeKind::Adventure, "SPECTATOR" => GameModeKind::Spectator,
+            other => panic!("game mode {other}"),
+        };
+        assert_eq!(block_action_restricted(mode, f[2] == "1", f[3] == "1", f[4] == "1"), f[5] == "1",
+            "{} block_action_restricted {line}", f[0]);
+    }
+    // name has_water is_moving replacement flags
+    for (line, row) in include_str!("data/mining_remove_block.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let replacement = match f[3] {
+            "AIR" => RemovedReplacement::Air, "WATER_SOURCE" => RemovedReplacement::WaterSource,
+            other => panic!("replacement {other}"),
+        };
+        assert_eq!(remove_block_write(f[1] == "1", f[2] == "1"), (replacement, f[4].parse::<u8>().unwrap()),
+            "{} remove_block_write {line}", f[0]);
+    }
+    // name tool_can_destroy_in_creative instabuild expected
+    for (line, row) in include_str!("data/mining_can_destroy.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let creative = match f[1] { "NONE" => None, "TRUE" => Some(true), "FALSE" => Some(false), other => panic!("{other}") };
+        assert_eq!(can_destroy_block(creative, f[2] == "1"), f[3] == "1", "{} can_destroy_block {line}", f[0]);
+    }
+    // name has_tool_component damage_per_block destroy_speed client_side is_server_level expected
+    for (line, row) in include_str!("data/mining_durability.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(item_mine_block_durability_cost(f[1] == "1", f[2].parse().unwrap(),
+            mining_f32(f[3]), f[4] == "1", f[5] == "1"), f[6].parse::<i32>().unwrap(),
+            "{} durability {line}", f[0]);
+    }
+    // name fn start delta steps then_invulnerable expected — `fn` is `add_exhaustion` or
+    // `cause_food_exhaustion`: `steps` applications of the delta, then `then_invulnerable`
+    // more with `invulnerable = true`. `start` and `delta` are f32 bits.
+    use law::mining::{add_exhaustion, cause_food_exhaustion};
+    for (line, row) in include_str!("data/mining_exhaustion.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let (mut exhaustion, delta) = (mining_f32(f[2]), mining_f32(f[3]));
+        for _ in 0..f[4].parse::<u32>().unwrap() {
+            exhaustion = if f[1] == "ADD" {
+                add_exhaustion(exhaustion, delta)
+            } else {
+                cause_food_exhaustion(exhaustion, delta, false, false)
+            };
+        }
+        for _ in 0..f[5].parse::<u32>().unwrap() {
+            exhaustion = cause_food_exhaustion(exhaustion, delta, true, false);
+        }
+        assert_eq!(exhaustion.to_bits(), u32::from_str_radix(f[6], 16).unwrap(), "{} exhaustion {line}", f[0]);
+    }
+}
+
+#[test]
+fn jar_mining_destroy_block_log() {
+    use law::mining::*;
+    // name | pos3, is_client_side, is_server_level, tool_can_destroy_in_creative, has_tool_component,
+    // tool_damage_per_block, tool_correct_for_drops, block_requires_correct_tool, block_destroy_speed,
+    // is_game_master_block, can_use_game_master_blocks, action_restricted, prevents_block_drops,
+    // invulnerable, has_water_fluid, partner_rule | succeeded, exhaustion_added, write log.
+    // A row is the whole log, so a case that used to read `effects[0]` now pins every entry.
+    let parse_pos = |n: &[&str]| -> [i32; 3] {
+        [n[0].parse().unwrap(), n[1].parse().unwrap(), n[2].parse().unwrap()]
+    };
+    let effect = |token: &str| -> DestroySideEffect {
+        let (kind, rest) = token.split_once('(').unwrap();
+        let n: Vec<&str> = rest.strip_suffix(')').unwrap().split(',').collect();
+        let replacement = || match n[3] {
+            "AIR" => RemovedReplacement::Air, "WATER_SOURCE" => RemovedReplacement::WaterSource,
+            other => panic!("replacement {other}"),
+        };
+        match kind {
+            "SET" => DestroySideEffect::SetBlock(parse_pos(&n), replacement(), n[4].parse().unwrap()),
+            "SEND_UPDATE" => DestroySideEffect::SendBlockUpdate(parse_pos(&n), n[3].parse().unwrap()),
+            "LEVEL2001" => DestroySideEffect::LevelEvent2001(parse_pos(&n)),
+            "GAME_EVENT" => DestroySideEffect::GameEventBlockDestroy(parse_pos(&n)),
+            "DESTROY_NO_DROPS" => DestroySideEffect::DestroyBlockNoDrops(parse_pos(&n)),
+            "DROP" => DestroySideEffect::DropResources(parse_pos(&n)),
+            "DAMAGE_TOOL" => DestroySideEffect::DamageTool(n[0].parse().unwrap()),
+            other => panic!("effect {other}"),
+        }
+    };
+    for (line, row) in include_str!("data/mining_destroy_block.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 22, "destroy block row {line}");
+        let creative = match f[6] {
+            "NONE" => None, "TRUE" => Some(true), "FALSE" => Some(false), other => panic!("{other}"),
+        };
+        let partner = match f[18].split(':').collect::<Vec<_>>().as_slice() {
+            ["NONE"] => PartnerRemovalRule::None,
+            ["BELOW", upper, matches, water, check] => PartnerRemovalRule::BelowPartner {
+                is_upper: *upper == "1", partner_matches: *matches == "1",
+                partner_has_water: *water == "1", check_incorrect_tool: *check == "1",
+            },
+            ["OFFSET", foot, dx, dy, dz, matches] => PartnerRemovalRule::OffsetPartner {
+                is_foot: *foot == "1", partner_matches: *matches == "1",
+                partner_offset: [dx.parse().unwrap(), dy.parse().unwrap(), dz.parse().unwrap()],
+            },
+            ["DESTROY", dx, dy, dz, matches] => PartnerRemovalRule::DestroyPartnerNoDrops {
+                partner_matches: *matches == "1",
+                partner_offset: [dx.parse().unwrap(), dy.parse().unwrap(), dz.parse().unwrap()],
+            },
+            other => panic!("partner rule {other:?}"),
+        };
+        let result = destroy_block(DestroyBlockInput {
+            pos: [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()],
+            is_client_side: f[4] == "1",
+            is_server_level: f[5] == "1",
+            tool_can_destroy_in_creative: creative,
+            has_tool_component: f[7] == "1",
+            tool_damage_per_block: f[8].parse().unwrap(),
+            tool_correct_for_drops: f[9] == "1",
+            block_requires_correct_tool: f[10] == "1",
+            block_destroy_speed: mining_f32(f[11]),
+            is_game_master_block: f[12] == "1",
+            can_use_game_master_blocks: f[13] == "1",
+            action_restricted: f[14] == "1",
+            prevents_block_drops: f[15] == "1",
+            invulnerable: f[16] == "1",
+            has_water_fluid: f[17] == "1",
+            partner_rule: partner,
+        });
+        let expected: Vec<DestroySideEffect> =
+            f[21].split(';').filter(|s| !s.is_empty()).map(effect).collect();
+        assert_eq!(result.succeeded, f[19] == "1", "{} succeeded {line}", f[0]);
+        assert_eq!(result.exhaustion_added.to_bits(), u32::from_str_radix(f[20], 16).unwrap(),
+            "{} exhaustion {line}", f[0]);
+        assert_eq!(result.effects, expected, "{} effects {line}", f[0]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// core: the sprint latch, the sprint window, air speed, knockback and the food cadence, as rows
+// ---------------------------------------------------------------------------
+
+#[test]
+fn jar_sprint_latch_corpus() {
+    use law::{core::sprint, Input, PlayerState};
+    // `bits expected`: one row per bit pattern of the eight inputs the latch reads.
+    for (line, row) in include_str!("data/sprint.tsv").lines().enumerate() {
+        let (bits, expected) = row.split_once(' ').unwrap();
+        let bits: u32 = bits.parse().unwrap();
+        let mut s = PlayerState {
+            sprinting: bits & 1 != 0, food_level: if bits & 4 != 0 { 20 } else { 6 }, in_water: bits & 8 != 0, underwater: bits & 16 != 0,
+            swimming: bits & 32 != 0, on_ground: bits & 64 != 0, horizontal_collision: bits & 256 != 0, minor_horizontal_collision: bits & 512 != 0,
+            ..PlayerState::default()
+        };
+        let input = Input { forward: bits & 2 != 0, sneak: bits & 128 != 0, sprint: bits & 2048 != 0, ..Input::default() };
+        sprint(&mut s, &input, bits & 1024 != 0, false, false);
+        assert_eq!(s.sprinting, expected == "true", "jar sprint case {bits} ({line})");
+    }
+}
+
+#[test]
+fn jar_sprint_window_and_held_item() {
+    use law::{core::sprint, Input, PlayerState, Profile};
+    // A case is a seed state plus a run of steps; the state carries from step to step and a new
+    // case name starts from its seed again. `-` in an expected column is a field the case never
+    // pinned, and `-` in the item columns is "unchanged from the previous step".
+    // seed: name sprint_window sprint_trigger_time sprinting food_level mayfly on_ground
+    //       using_item use_item_can_sprint
+    let seeds: Vec<(String, PlayerState)> = include_str!("data/core_sprint_states.tsv").lines().map(|row| {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let profile = Profile {
+            mayfly: f[5] == "1",
+            using_item: f[7] == "1",
+            use_item_can_sprint: (f[8] != "-").then(|| f[8] == "1"),
+            ..Profile::default()
+        };
+        (f[0].to_owned(), PlayerState {
+            sprint_window: f[1].parse().unwrap(),
+            sprint_trigger_time: f[2].parse().unwrap(),
+            sprinting: f[3] == "1",
+            food_level: f[4].parse().unwrap(),
+            on_ground: f[6] == "1",
+            profile: profile.into(),
+            ..PlayerState::default()
+        })
+    }).collect();
+    // step: case seed using_item use_item_can_sprint forward back sneak sprint slowly was_forward
+    //       expected_window expected_sprinting
+    let (mut case, mut s) = (String::new(), PlayerState::default());
+    for (line, row) in include_str!("data/core_sprint_steps.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 12, "sprint step row {line}");
+        if case != f[0] {
+            s = seeds.iter().find(|seed| seed.0 == f[1]).expect("sprint seed").1.clone();
+            case = f[0].to_owned();
+        }
+        if f[2] != "-" {
+            s.profile.using_item = f[2] == "1";
+            s.profile.use_item_can_sprint = Some(f[3] == "1");
+        }
+        let input = Input {
+            forward: f[4] == "1", back: f[5] == "1", sneak: f[6] == "1", sprint: f[7] == "1",
+            ..Input::default()
+        };
+        sprint(&mut s, &input, f[8] == "1", false, f[9] == "1");
+        if f[10] != "-" {
+            assert_eq!(s.sprint_trigger_time, f[10].parse::<i32>().unwrap(), "{} window {line}", f[0]);
+        }
+        if f[11] != "-" {
+            assert_eq!(s.sprinting, f[11] == "1", "{} sprinting {line}", f[0]);
+        }
+    }
+}
+
+#[test]
+fn jar_flying_speed() {
+    use law::{core::air_speed, PlayerState};
+    // name flying sprinting expected bits (Player.getFlyingSpeed by flying and sprinting)
+    for (line, row) in include_str!("data/core_flying_speed.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let state = PlayerState { flying: f[1] == "1", sprinting: f[2] == "1", ..PlayerState::default() };
+        assert_eq!(air_speed(&state).to_bits(), u32::from_str_radix(f[3], 16).unwrap(),
+            "{} flying speed {line}", f[0]);
+    }
+}
+
+#[test]
+fn jar_knockback_branches() {
+    use law::{apply_server_resource_event, BoxWorld, PlayerState, ServerResourceEvent, Vec3};
+    let d = |s: &str| f64::from_bits(u64::from_str_radix(s, 16).unwrap());
+    // name on_ground vx vy vz strength resistance x z | expected vx vy vz — one row per branch of
+    // LivingEntity.knockback: the ground half-and-impulse, the 0.4 cap, the air vertical kept,
+    // a fully resisted hit that returns before writing, and the diagonal unit impulse. `-` in an
+    // expected column is an axis the case never pinned.
+    for (line, row) in include_str!("data/core_knockback.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 12, "knockback row {line}");
+        let mut s = PlayerState {
+            on_ground: f[1] == "1",
+            velocity: Vec3::new(d(f[2]), d(f[3]), d(f[4])),
+            ..PlayerState::default()
+        };
+        apply_server_resource_event(&mut s, &BoxWorld::default(), ServerResourceEvent::Knockback {
+            strength: d(f[5]), resistance: d(f[6]), x: d(f[7]), z: d(f[8]),
+        });
+        for (axis, (got, want)) in [s.velocity.x, s.velocity.y, s.velocity.z].into_iter().zip(&f[9..12]).enumerate() {
+            if *want != "-" {
+                assert_eq!(got.to_bits(), u64::from_str_radix(want, 16).unwrap(), "{} axis {axis} ({line})", f[0]);
+            }
+        }
+    }
+    // Not a row: the gate is `is_nan()`, and a NaN payload is not a value the law pins.
+    let mut s = PlayerState { on_ground: true, ..PlayerState::default() };
+    apply_server_resource_event(&mut s, &BoxWorld::default(), ServerResourceEvent::Knockback {
+        strength: f64::NAN, resistance: 0.0, x: 1.0, z: 0.0,
+    });
+    assert!(s.velocity.x.is_nan(), "a NaN strength does not return");
+}
+
+#[test]
+fn jar_server_resource_cadences_precede_food_data() {
+    use law::{tick_server_resources, BoxWorld, PlayerState};
+    let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
+    // seed: name difficulty natural_regeneration health saturation exhaustion food_tick_timer
+    //       (f32 fields as bits), food_level as an integer.
+    let seeds: Vec<(String, BoxWorld, PlayerState)> = include_str!("data/core_food_seeds.tsv").lines().map(|row| {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        let mut world = BoxWorld::default();
+        world.difficulty = f[1].parse().unwrap();
+        world.natural_regeneration = f[2] == "1";
+        (f[0].to_owned(), world, PlayerState {
+            health: f32::from_bits(hex(f[3])),
+            food_level: f[4].parse().unwrap(),
+            saturation: f32::from_bits(hex(f[5])),
+            exhaustion: f32::from_bits(hex(f[6])),
+            food_tick_timer: f[7].parse().unwrap(),
+            ..PlayerState::default()
+        })
+    }).collect();
+    // tick: seed tick exhaustion_add health food saturation exhaustion food_tick_timer — the
+    // exhaustion is added before the tick, as the server's event boundary does.
+    let (mut case, mut s, mut world) = (String::new(), PlayerState::default(), BoxWorld::default());
+    for (line, row) in include_str!("data/core_food_ticks.tsv").lines().enumerate() {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(f.len(), 8, "food tick row {line}");
+        if case != f[0] {
+            let seed = seeds.iter().find(|seed| seed.0 == f[0]).expect("food seed");
+            world = seed.1.clone();
+            s = seed.2.clone();
+            case = f[0].to_owned();
+        }
+        if f[2] != "00000000" { s.exhaustion += f32::from_bits(hex(f[2])); }
+        let tick: i32 = f[1].parse().unwrap();
+        tick_server_resources(&mut s, &world, tick);
+        let name = format!("{} tick {tick} ({line})", f[0]);
+        if f[3] != "-" { assert_eq!(s.health.to_bits(), hex(f[3]), "{name} health"); }
+        if f[4] != "-" { assert_eq!(s.food_level, f[4].parse::<i32>().unwrap(), "{name} food_level"); }
+        if f[5] != "-" { assert_eq!(s.saturation.to_bits(), hex(f[5]), "{name} saturation"); }
+        if f[6] != "-" { assert_eq!(s.exhaustion.to_bits(), hex(f[6]), "{name} exhaustion"); }
+        if f[7] != "-" { assert_eq!(s.food_tick_timer, f[7].parse::<u32>().unwrap(), "{name} food_tick_timer"); }
+    }
+}
