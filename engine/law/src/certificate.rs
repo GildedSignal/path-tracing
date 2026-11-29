@@ -1,72 +1,81 @@
-//! `certificate`: a schedule computed forward, with what it read and how to re-derive it.
+//! `certificate`: an entry on the class-major calendar. Nothing is polled.
 //!
-//! Nothing is polled. At placement — and again whenever something invalidates it — a generator
-//! computes forward the discrete ticks at which a value changes and hands each back as a cause.
-//! Between those ticks nothing runs, and [`Certificate::is_settled`] is the proof that nothing
-//! can: no crossing lies inside the horizon. Only an edit breaks it, and an edit is answered by
-//! the dependency set, never by re-deriving.
+//! This is the ES `calendar::Wheel` shape in the law's own vocabulary, not a new scheduler. The
+//! map already said it (`map/detail/engine.md` "Class-major calendar & canonical ties",
+//! `map/detail/scales.md` "The slack queue is ES `calendar::Wheel`"), and the crate already holds
+//! the two pieces it needs, so both are **reused** here rather than written again:
 //!
-//! Three constraints shaped this type.
+//! - the canonical key is [`crate::ticks::SchedKey`], the `[trigger_tick, priority, sub_tick_order]`
+//!   order that `ScheduledTick::key` (`ticks.rs:92-110`) is; a certificate's key is that order
+//!   with the entry's own id in the tie slot, so `(tick, id, kind)` needs no second comparator;
+//! - the spine's grain is `x >> 4` for a section (as [`crate::ticks::ChunkPos::from_block_pos`] and
+//!   `entity_contact::section_coord` already read it), and a `64`-bit `4x4x4` subcell mask inside
+//!   the section is the index's unit.
 //!
-//! 1. **What it predicts** is a list of [`Crossing`]s: a tick and the cause it fires. The list is
-//!    ascending and bounded by the horizon; an empty list is a result, not a miss.
-//! 2. **What it depended on** is a [`Deps`] set — cells, sky columns, the dimension's time, the
-//!    weather, another certificate's prediction — with a 64-bit bloom in front of the exact list.
-//!    An edit names one cell (or one of the four scalars); the test is a mask AND, and only a hit
-//!    walks the list. That is the number that decides 10^9 bots: one AND per certificate per
-//!    edit, no allocation, no world read, no generator call.
-//! 3. **How it re-derives** is a function pointer to the same computation that produced it, so a
-//!    re-derivation is not a second copy of the rule. The certificate never stores the inputs
-//!    twice: the caller holds the facts, and [`Certificate::re_derive`] is the call again.
+//! A certificate is an **entry**: a [`Class`] (its column), a key, the [`Deps`] the index can wake
+//! it by, and the call that re-derives it. It answers three things, and the third is the one a
+//! draining cascade cannot say:
 //!
-//! Composition is [`Chain`]: one certificate may carry [`Dep::Prediction`] of an earlier one (a
-//! hopper standing on a clock), and a chain survives an edit only if every link does — which is
-//! exactly what makes a plan's time-skip sound. Forward references are refused by
-//! [`Chain::new`], so a chain is a DAG by construction.
+//! | answer | stored as | wheel behaviour |
+//! |---|---|---|
+//! | nothing happens until an edit | [`Form::Settled`] | no due event, ever |
+//! | something at `t` (a list, ascending) | [`Form::Crossings`] | one event per crossing |
+//! | **the state returns every `p`** | [`Form::Gait`] | its first cause once, then **zero** wake-ups |
 //!
-//! # What it costs, per edit
+//! The third case is a redstone clock. Two repeaters in a loop never settle; the neighbour cascade
+//! drains until its cap stops it, which is the only thing it can do. A gait entry instead carries
+//! the **phase** `(t + k*period)`: the period is a fact of the cycle — the sum of its delays — not
+//! of any cell, and the law reads the phase at the tick it needs the value.
 //!
-//! The edit names one cell (or one of the scalars). Per certificate:
+//! # What an edit costs, per handle
 //!
-//! | step | cost |
-//! |---|---|
-//! | bloom reject (`Deps::hit`) | 2 multiplies + 1 shift + 1 AND, no memory beyond the certificate |
-//! | exact test, only on a bloom hit | a walk of `deps.len()` — 4 for the daylight sensor |
-//! | re-derivation, only when the exact test hits | the generator again, `changes × log2(horizon)` |
+//! An edit names one cell. [`SpaceTimeIndex`] hashes the cell's `16^3` section, then ANDs the
+//! cell's `4x4x4` subcell bit against each `(handle, mask)` in that section: **one multiply + one
+//! AND per handle**, no allocation, no scan of the certificates' internals, no generator call. A
+//! handle that is woken re-derives; nothing else moves. A `Time` or `Weather` edit is one word per
+//! certificate that names it, because those are rare and cheap to compare.
 //!
-//! A world that holds `n` certificates and indexes none of them pays `n` ANDs per edit; the
-//! engine's section spine makes that `n` the certificates whose dependencies touch the edited
-//! section, which is what makes it affordable for 10^9 bots. The crossing computation is bounded
-//! by the *value's* range (≤ 16 steps per monotone branch), never by the horizon: a horizon of
-//! 100,000 ticks costs the same as one of 1,440.
-//!
-//! # The two big polls, and what moving them here takes
-//!
-//! `items::tick` (`items.rs:426-472`) and the crowd index (`entity_contact.rs:439`) are the same
-//! defect at two scales, and both want this type with a different row:
-//!
-//! - **Items.** A rest body's crossings are its gait (`t + k*4 - id`), its pickup eligibility
-//!   (`t + pickup_delay`), its merge cadence (`t + k*interval`) and its despawn (`t + 6000`). The
-//!   row is `(gait modulus, gait phase, merge interval, despawn age)`; the deps are the body's own
-//!   cell, the cell under it, and the inventory it merges into; the invalidation is any move, a
-//!   pickup, a merge, or a block edit under the body. What it needs first is one row per item kind
-//!   in `items.rs` — the four numbers exist today only as literals inside the tick — and a
-//!   `Dep::Cell` for the ground cell, which the body does not record today.
-//! - **The crowd.** The index is not a prediction, so it wants [`Deps`] rather than [`Certificate`]:
-//!   a bucket is invalidated by an entity crossing a section plane, so the deps of the *rebuild*
-//!   are every entity's cell. Moving it here means the world keeps `cell -> bucket` and the
-//!   rebuild becomes the edit path — a change of `entity_contact`'s entry point, not of its order,
-//!   which the in-file order witness keeps honest.
+//! The crossing computation is bounded by the *value's* range, not by the horizon: the daylight
+//! sensor has at most 16 steps per monotone branch, so a horizon of 100,000 ticks costs what one
+//! of 1,440 does.
 
-
-use crate::ticks::{ScheduledTick, SubTickCounter, TickPriority};
+use crate::ticks::{SchedKey, ScheduledTick, SubTickCounter, TickPriority};
 use crate::BlockPos;
+use std::collections::HashMap;
 
-/// A predicted cause: the tick it fires and what it carries.
+/// One predicted cause: the tick it fires and what it carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Crossing<C> {
     pub at: u64,
     pub cause: C,
+}
+
+/// The calendar's columns, in drain order. A class is a column, never a code path: the four lanes
+/// the audit found (a sensor's crossings, a gait's periods, a fluid's turn, the cascade's writes)
+/// differ only in which column they sit in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Class {
+    Sensor,
+    Gait,
+    Fluid,
+    Cascade,
+}
+
+impl Class {
+    pub const ALL: [Class; 4] = [Class::Sensor, Class::Gait, Class::Fluid, Class::Cascade];
+
+    #[inline]
+    pub const fn column(self) -> usize {
+        self as usize
+    }
+}
+
+/// Where an entry sits: its column, its priority, and its id (the tie slot of the key).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seat {
+    pub class: Class,
+    pub priority: TickPriority,
+    pub id: i64,
 }
 
 /// One fact a prediction read. An edit names the same shape.
@@ -80,7 +89,7 @@ pub enum Dep {
     Time,
     /// The weather: rain and thunder move sky brightness.
     Weather,
-    /// An earlier certificate's crossing: the index of the link it stands on.
+    /// Another entry's crossing: a chain. Its id must come earlier in the key order.
     Prediction(u32),
 }
 
@@ -92,15 +101,14 @@ pub enum Edit {
     /// The dimension's time jumped (a command, a different world).
     Time,
     Weather,
-    /// A certificate was re-derived and its prediction moved.
+    /// An entry was re-derived and its prediction moved.
     Prediction(u32),
 }
 
 impl Dep {
     /// The bloom bit this dependency sets. A cell and its column set the *same* bit, because one
-    /// cell edit can break either; the exact list behind the bloom tells them apart.
-    /// `Time` and `Weather` carry none: they are one word to compare and an edit naming them is
-    /// rare, so they are tested against the list alone.
+    /// cell edit can break either; the exact list behind the bloom tells them apart. `Time` and
+    /// `Weather` carry none: they are one word to compare and an edit naming them is rare.
     #[inline]
     fn bit(self) -> u64 {
         match self {
@@ -112,7 +120,7 @@ impl Dep {
     }
 }
 
-/// Two coordinates into one of 64 bits: two multiplies and a shift, no table, no allocation.
+/// Two coordinates into two of 64 bits: two multiplies and a shift, no table, no allocation.
 #[inline]
 fn mix(a: i64, b: i64) -> u64 {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -173,73 +181,202 @@ impl Deps {
     }
 }
 
-/// A schedule computed forward: the ticks at which a value changes, what it read, and the call
-/// that computes it again.
+/// The three answers a schedule can give.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Form<C> {
+    /// No crossing inside the horizon. Nothing can happen until an edit breaks it: the answer that
+    /// says *nothing*, which is a result and not a miss.
+    Settled,
+    /// Discrete causes, ascending, inside the horizon.
+    Crossings(Vec<Crossing<C>>),
+    /// The state returns after `period` ticks and the k-th cause is `first + k*period`. The wheel
+    /// materialises the first cause and then owes nothing: the law carries the phase.
+    Gait { first: u64, period: u64, cause: C },
+}
+
+/// A certificate: one entry on the wheel.
 #[derive(Clone, Debug)]
 pub struct Certificate<C, F> {
-    crossings: Vec<Crossing<C>>,
+    seat: Seat,
+    form: Form<C>,
     deps: Deps,
     horizon: u64,
     derive: fn(&F) -> Self,
 }
 
 impl<C, F> Certificate<C, F> {
-    /// A certificate with no crossing inside its horizon: the proof that nothing can happen until
-    /// something breaks it.
-    pub fn nothing(deps: Deps, horizon: u64, derive: fn(&F) -> Self) -> Self {
-        Self { crossings: Vec::new(), deps, horizon, derive }
+    /// Nothing happens inside the horizon. This is the proof that an undisturbed world needs no
+    /// wake-up, and it is stored so that the *emptiness* has an owner and a dependency set.
+    pub fn nothing(seat: Seat, deps: Deps, horizon: u64, derive: fn(&F) -> Self) -> Self {
+        Self { seat, form: Form::Settled, deps, horizon, derive }
     }
 
-    /// A certificate with its predicted causes, ascending by tick. `debug_assert`s the order: a
-    /// generator that hands them over unsorted has a bug, not a variant.
-    pub fn new(crossings: Vec<Crossing<C>>, deps: Deps, horizon: u64, derive: fn(&F) -> Self) -> Self {
+    /// Discrete crossings, ascending. `debug_assert`s the order: a generator that hands them over
+    /// unsorted has a bug, not a variant.
+    pub fn new(
+        seat: Seat,
+        crossings: Vec<Crossing<C>>,
+        deps: Deps,
+        horizon: u64,
+        derive: fn(&F) -> Self,
+    ) -> Self {
         debug_assert!(
             crossings.windows(2).all(|w| w[0].at <= w[1].at),
             "a certificate's crossings are ascending"
         );
         debug_assert!(crossings.iter().all(|c| c.at <= horizon), "a crossing lies inside the horizon");
-        Self { crossings, deps, horizon, derive }
+        let form = if crossings.is_empty() { Form::Settled } else { Form::Crossings(crossings) };
+        Self { seat, form, deps, horizon, derive }
     }
 
-    /// No crossing inside the horizon: nothing can happen until an edit.
+    /// A cycle: the state returns every `period` ticks. The wheel fires `first` once and then owes
+    /// zero wake-ups; the period is a fact of the cycle, and the deps are what an edit must break
+    /// to end it.
+    pub fn gait(
+        seat: Seat,
+        deps: Deps,
+        horizon: u64,
+        derive: fn(&F) -> Self,
+        first: u64,
+        period: u64,
+        cause: C,
+    ) -> Self {
+        debug_assert!(period > 0, "a period is a positive number of ticks");
+        debug_assert!(first <= horizon, "the cycle's first cause lies inside the horizon");
+        Self { seat, form: Form::Gait { first, period, cause }, deps, horizon, derive }
+    }
+
+    pub fn seat(&self) -> Seat {
+        self.seat
+    }
+
+    pub fn class(&self) -> Class {
+        self.seat.class
+    }
+
+    pub fn form(&self) -> &Form<C> {
+        &self.form
+    }
+
     pub fn is_settled(&self) -> bool {
-        self.crossings.is_empty()
+        matches!(self.form, Form::Settled)
     }
 
-    /// The horizon this prediction covers. Past it the certificate says nothing at all — which is
-    /// why a caller re-derives before it, and why a plan may not skip beyond it.
+    /// A cycle that never settles: the state returns every [`Certificate::period`] ticks.
+    pub fn is_gait(&self) -> bool {
+        matches!(self.form, Form::Gait { .. })
+    }
+
+    pub fn period(&self) -> Option<u64> {
+        match self.form {
+            Form::Gait { period, .. } => Some(period),
+            _ => None,
+        }
+    }
+
+    /// Where in the cycle a tick sits: `0` at the first cause. A skip of `k*period` lands on the
+    /// same phase; any other skip lands on a phase the law can still name.
+    pub fn phase_of(&self, t: u64) -> Option<u64> {
+        match self.form {
+            Form::Gait { first, period, .. } => Some(if t <= first { 0 } else { (t - first) % period }),
+            _ => None,
+        }
+    }
+
+    /// The first tick this entry asks the wheel for: its first crossing, its gait's first cause, or
+    /// [`u64::MAX`] for a settled entry (which therefore never comes due).
+    pub fn first_tick(&self) -> u64 {
+        match &self.form {
+            Form::Settled => u64::MAX,
+            Form::Crossings(list) => list.first().map_or(u64::MAX, |c| c.at),
+            Form::Gait { first, .. } => *first,
+        }
+    }
+
+    /// The canonical key: the `SchedKey` order `ticks.rs` already owns, with this entry's id in the
+    /// tie slot. `(tick, id, kind)` is therefore one array compare, not a second comparator.
+    pub fn key(&self) -> SchedKey {
+        [self.first_tick() as i64, self.seat.priority as i64, self.seat.id]
+    }
+
     pub fn horizon(&self) -> u64 {
         self.horizon
     }
 
+    /// The discrete crossings. Empty for a settled entry, and empty for a gait: a cycle is not a
+    /// list, so ask [`Certificate::next_at_or_after`] or [`Certificate::causes_until`].
     pub fn crossings(&self) -> &[Crossing<C>] {
-        &self.crossings
+        match &self.form {
+            Form::Crossings(list) => list,
+            Form::Settled | Form::Gait { .. } => &[],
+        }
+    }
+
+    /// The causes inside `[0, until)`, whatever the form: a settled certificate yields none, a gait
+    /// yields its phases up to `until`. The expansion a caller uses when it needs the events.
+    pub fn causes_until(&self, until: u64) -> Vec<Crossing<C>>
+    where
+        C: Copy,
+    {
+        let mut out: Vec<Crossing<C>> =
+            self.crossings().iter().copied().filter(|c| c.at < until).collect();
+        if let Form::Gait { first, period, cause } = self.form {
+            if first < until {
+                let n = (until - 1 - first) / period + 1;
+                out.extend((0..n).map(|k| Crossing { at: first + k * period, cause }));
+            }
+        }
+        out
     }
 
     pub fn deps(&self) -> &Deps {
         &self.deps
     }
 
-    /// The first cause at or after `t`, if the horizon still covers it.
+    /// The first cause at or after `t`. For a gait this is `first + k*period` for the smallest `k`
+    /// that reaches `t`: the phase, not a list.
     pub fn next_at_or_after(&self, t: u64) -> Option<Crossing<C>>
     where
         C: Copy,
     {
-        self.crossings.iter().copied().find(|c| c.at >= t)
+        match self.form {
+            Form::Settled => None,
+            Form::Crossings(ref list) => list.iter().copied().find(|c| c.at >= t),
+            Form::Gait { first, period, cause } => {
+                if t > self.horizon {
+                    return None;
+                }
+                let k = if t <= first { 0 } else { (t - first).div_ceil(period) };
+                Some(Crossing { at: first + k * period, cause })
+            }
+        }
     }
 
-    /// Nothing fires before `t`: the time-skip from now to `t` is sound on this certificate.
+    /// Nothing fires before `t`. A settled entry settles; a listed one settles until its first
+    /// crossing; a **gait never does** — a clock keeps firing, which is why it answers with a
+    /// phase rather than with silence.
     pub fn settles_by(&self, t: u64) -> bool {
-        t <= self.horizon && self.crossings.first().is_none_or(|c| c.at >= t)
+        if t > self.horizon {
+            return false;
+        }
+        match self.form {
+            Form::Settled => true,
+            Form::Crossings(ref list) => list.first().is_none_or(|c| c.at >= t),
+            Form::Gait { .. } => false,
+        }
     }
 
-    /// Does this certificate survive an edit? Only the dependency set is consulted: no world read,
-    /// no generator call, no allocation.
+    /// The state at `t` is named by the entry, whether that is silence, a list, or a phase.
+    pub fn predicts_through(&self, t: u64) -> bool {
+        t <= self.horizon
+    }
+
+    /// Does this entry survive an edit? Only the dependency set is consulted.
     pub fn survives(&self, edit: Edit) -> bool {
         !self.deps.hit(edit)
     }
 
-    /// Re-derivation is the same computation, not a copy of it: the certificate holds the call.
+    /// Re-derivation is the same computation, not a copy of it: the entry holds the call.
     pub fn re_derive(&self, facts: &F) -> Self {
         (self.derive)(facts)
     }
@@ -248,83 +385,264 @@ impl<C, F> Certificate<C, F> {
     where
         C: PartialEq,
     {
-        self.horizon == other.horizon && self.deps == other.deps && self.crossings == other.crossings
+        self.seat == other.seat
+            && self.horizon == other.horizon
+            && self.deps == other.deps
+            && self.form == other.form
     }
 }
 
 impl<C: Copy, F> Certificate<C, F> {
-    /// Hand the predicted causes to the engine's own schedule as `ScheduledTick`s, so a
-    /// certificate enters the cascade through the one queue that already exists.
+    /// Hand this entry's causes to the engine's own schedule, so it enters the cascade through the
+    /// queue that already exists. A gait hands over **one** tick — its next phase — because
+    /// draining a cycle's future is the poll the phase replaces.
     pub fn as_scheduled<'a>(
         &'a self,
         pos: BlockPos,
-        priority: TickPriority,
         order: &'a mut SubTickCounter,
     ) -> impl Iterator<Item = ScheduledTick<C>> + 'a {
-        self.crossings.iter().map(move |c| ScheduledTick {
+        let until = if self.is_gait() {
+            self.first_tick().saturating_add(1)
+        } else {
+            self.horizon.saturating_add(1)
+        };
+        self.causes_until(until).into_iter().map(move |c| ScheduledTick {
             kind: c.cause,
             pos,
             trigger_tick: c.at as i64,
-            priority,
+            priority: self.seat.priority,
             sub_tick_order: order.next(),
         })
     }
 }
 
-/// Why a chain was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChainError {
-    /// A link stands on a prediction that does not come before it, so the chain is not a DAG.
-    ForwardReference { link: u32, on: u32 },
+/// The inverted index an edit finds its certificates through: `16^3` sections of `64`-bit `4x4x4`
+/// subcell masks. A lookup is one hash, one multiply and one AND per handle in that section.
+#[derive(Clone, Debug, Default)]
+pub struct SpaceTimeIndex {
+    cells: HashMap<(i32, i32, i32), Vec<(u32, u64)>>,
+    columns: HashMap<(i32, i32), Vec<u32>>,
+    scalars: [Vec<u32>; 2],
 }
 
-/// Certificates that stand on each other. A chain survives an edit only if every link does, and it
-/// settles a time only if no link fires first — which is what makes a plan's time-skip sound.
+#[inline]
+fn section([x, y, z]: BlockPos) -> (i32, i32, i32) {
+    (x >> 4, y >> 4, z >> 4)
+}
+
+/// The `4x4x4` subcell of a cell inside its section, as one bit of a `u64`.
+#[inline]
+fn subcell([x, y, z]: BlockPos) -> u64 {
+    let (i, j, k) = (((x & 15) >> 2) as u32, ((y & 15) >> 2) as u32, ((z & 15) >> 2) as u32);
+    1u64 << (i | (j << 2) | (k << 4))
+}
+
+impl SpaceTimeIndex {
+    /// Register a handle under every cell and column it read. Two multiplies per cell, no walk.
+    pub fn insert(&mut self, handle: u32, deps: &Deps) {
+        for dep in deps.cells() {
+            match dep {
+                Dep::Cell(pos) => {
+                    let entry = self.cells.entry(section(pos)).or_default();
+                    match entry.iter_mut().find(|(h, _)| *h == handle) {
+                        Some((_, mask)) => *mask |= subcell(pos),
+                        None => entry.push((handle, subcell(pos))),
+                    }
+                }
+                Dep::Column(x, z) => {
+                    let entry = self.columns.entry((x, z)).or_default();
+                    if !entry.contains(&handle) {
+                        entry.push(handle);
+                    }
+                }
+                Dep::Time => self.scalars[0].push(handle),
+                Dep::Weather => self.scalars[1].push(handle),
+                Dep::Prediction(_) => {}
+            }
+        }
+    }
+
+    /// The handles an edit wakes: the section's masks ANDed with the cell's subcell bit, the
+    /// column's list, and the scalar lists. O(1) per handle, no allocation of its own.
+    pub fn hit(&self, edit: Edit, out: &mut Vec<u32>) {
+        out.clear();
+        match edit {
+            Edit::Cell(pos) => {
+                let bit = subcell(pos);
+                if let Some(handles) = self.cells.get(&section(pos)) {
+                    for (handle, mask) in handles {
+                        if mask & bit != 0 {
+                            out.push(*handle);
+                        }
+                    }
+                }
+                if let Some(handles) = self.columns.get(&(pos[0], pos[2])) {
+                    out.extend_from_slice(handles);
+                }
+            }
+            Edit::Time => out.extend_from_slice(&self.scalars[0]),
+            Edit::Weather => out.extend_from_slice(&self.scalars[1]),
+            Edit::Prediction(_) => {}
+        }
+        // A cell hits its own entry twice — once as a cell, once as its column. One handle, one
+        // wake-up: the index answers in place order, so sorting is the dedupe.
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
+/// The class-major calendar: one sorted column of handles per [`Class`], drained in class order
+/// and then in canonical key order, plus the [`SpaceTimeIndex`] that wakes a handle on an edit.
+///
+/// The index is the coarse filter (a `4x4x4` subcell); [`Wheel::wake`] then asks each candidate
+/// its own [`Deps`] before answering, so the returned list is exact and the wake-up count is too.
 #[derive(Clone, Debug)]
-pub struct Chain<C, F> {
-    links: Vec<Certificate<C, F>>,
+pub struct Wheel<C, F> {
+    /// One slot per placed entry, never removed: the handle is the slot.
+    slots: Vec<Option<Certificate<C, F>>>,
+    /// Handles in class order, each column sorted by the entry's canonical key.
+    columns: [Vec<u32>; 4],
+    /// Gaits whose first cause has fired: zero wake-ups until an edit reaches them.
+    resting: Vec<u32>,
+    index: SpaceTimeIndex,
+    wakes: u64,
+    fired: u64,
 }
 
-impl<C, F> Chain<C, F> {
-    /// Link order is the derivation order: a link may stand only on an earlier one.
-    pub fn new(links: Vec<Certificate<C, F>>) -> Result<Self, ChainError> {
-        for (i, link) in links.iter().enumerate() {
-            for dep in link.deps().cells() {
-                if let Dep::Prediction(on) = dep {
-                    if on as usize >= i {
-                        return Err(ChainError::ForwardReference { link: i as u32, on });
+impl<C, F> Default for Wheel<C, F> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<C, F> Wheel<C, F> {
+    pub fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            columns: std::array::from_fn(|_| Vec::new()),
+            resting: Vec::new(),
+            index: SpaceTimeIndex::default(),
+            wakes: 0,
+            fired: 0,
+        }
+    }
+
+    /// Place an entry: a slot, a place in its class's column, and its deps in the index. The
+    /// returned handle is the way an edit names it.
+    pub fn place(&mut self, entry: Certificate<C, F>) -> u32 {
+        let handle = self.slots.len() as u32;
+        let column = entry.class().column();
+        self.index.insert(handle, entry.deps());
+        let key = entry.key();
+        self.slots.push(Some(entry));
+        let at = self.insert_at(column, key);
+        self.columns[column].insert(at, handle);
+        handle
+    }
+
+    fn key_of(&self, handle: u32) -> SchedKey {
+        self.slots[handle as usize].as_ref().map_or([i64::MAX; 3], |e| e.key())
+    }
+
+    /// Where a key goes in a class's column. A linear scan rather than a binary search because the
+    /// key of a handle lives in the slot table, not in the column: the column holds handles, so a
+    /// comparison needs the table and the borrow checker wants the two apart.
+    fn insert_at(&self, column: usize, key: SchedKey) -> usize {
+        let handles = &self.columns[column];
+        let mut at = 0;
+        while at < handles.len() && self.key_of(handles[at]) <= key {
+            at += 1;
+        }
+        at
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub fn entry(&self, handle: u32) -> Option<&Certificate<C, F>> {
+        self.slots.get(handle as usize)?.as_ref()
+    }
+
+    pub fn column(&self, class: Class) -> impl Iterator<Item = u32> + '_ {
+        self.columns[class.column()].iter().copied()
+    }
+
+    pub fn resting(&self) -> &[u32] {
+        &self.resting
+    }
+
+    /// The edit-triggered wake-ups this wheel has done. The number that decides 10^9 bots: an
+    /// undisturbed world must keep this at zero.
+    pub fn wakes(&self) -> u64 {
+        self.wakes
+    }
+
+    /// The causes that fired. An undisturbed world of gaits keeps this at one per gait.
+    pub fn fired(&self) -> u64 {
+        self.fired
+    }
+
+    /// The wake-up an edit buys: the index's candidates, filtered by each entry's own deps, so the
+    /// list is exact. One hash, one multiply and one AND per candidate handle; nothing else moves.
+    pub fn wake(&mut self, edit: Edit) -> Vec<u32> {
+        let mut hit = Vec::new();
+        self.index.hit(edit, &mut hit);
+        hit.retain(|h| self.slots[*h as usize].as_ref().is_some_and(|e| !e.survives(edit)));
+        self.wakes += hit.len() as u64;
+        hit
+    }
+
+    /// The entries due at `now`, class-major then canonical key: the only work an undisturbed
+    /// world does. A gait fires its **first** cause once and then rests — no further due events,
+    /// ever, until an edit wakes it. A settled entry never comes due. A list entry fires every
+    /// crossing up to `now` and keeps the rest in its slot.
+    pub fn due(&mut self, now: u64) -> Vec<(Class, Crossing<C>)>
+    where
+        C: Copy,
+    {
+        let mut out: Vec<(Class, Crossing<C>)> = Vec::new();
+        for class in Class::ALL {
+            let at = self.insert_at(class.column(), [now as i64, i64::MAX, i64::MAX]);
+            let due: Vec<u32> = self.columns[class.column()].drain(..at).collect();
+            for handle in due {
+                let form = match self.slots[handle as usize].as_ref() {
+                    Some(entry) => entry.form().clone(),
+                    None => continue,
+                };
+                match form {
+                    Form::Settled => {}
+                    Form::Gait { first, cause, .. } => {
+                        out.push((class, Crossing { at: first, cause }));
+                        self.resting.push(handle);
+                        self.fired += 1;
+                    }
+                    Form::Crossings(list) => {
+                        let mut keep = Vec::new();
+                        for c in list {
+                            if c.at <= now {
+                                out.push((class, c));
+                                self.fired += 1;
+                            } else {
+                                keep.push(c);
+                            }
+                        }
+                        if !keep.is_empty() {
+                            let slot = self.slots[handle as usize].as_mut().expect("a live slot");
+                            slot.form = Form::Crossings(keep);
+                            let key = slot.key();
+                            let at = self.insert_at(class.column(), key);
+                            self.columns[class.column()].insert(at, handle);
+                        }
                     }
                 }
             }
         }
-        Ok(Self { links })
-    }
-
-    pub fn links(&self) -> &[Certificate<C, F>] {
-        &self.links
-    }
-
-    /// Any link broken breaks the chain: a reader of a moved prediction is out of date.
-    pub fn survives(&self, edit: Edit) -> bool {
-        self.links.iter().all(|l| l.survives(edit))
-    }
-
-    /// No cause fires before `t` anywhere in the chain.
-    pub fn settles_by(&self, t: u64) -> bool {
-        self.links.iter().all(|l| l.settles_by(t))
-    }
-
-    /// The chain is settled for as long as its first cause, and no further than its shortest
-    /// horizon: the horizon is the conjunction of the links'.
-    pub fn settled_until(&self) -> u64 {
-        self.links.iter().map(|l| l.horizon()).min().unwrap_or(0)
-    }
-
-    pub fn next_at_or_after(&self, t: u64) -> Option<Crossing<C>>
-    where
-        C: Copy + Ord,
-    {
-        self.links.iter().filter_map(|l| l.next_at_or_after(t)).min_by_key(|c| c.at)
+        out
     }
 }
 
@@ -348,24 +666,23 @@ impl Phase {
     }
 }
 
-/// `DaylightDetectorBlock` as a certificate: the ticks at which the sensor's signal changes.
-///
-/// The value is not stored and nothing polls it. `crate::redstone::daylight` already answers the
-/// signal for a tick; this module answers *when* the answer changes, by bisecting that exact
-/// function inside the two intervals over which it is monotone (the sun's rise and its set), so
-/// the crossing computation and the cell law cannot disagree — the certificate calls the law.
+/// `DaylightDetectorBlock` as an entry on the wheel: the ticks at which the sensor's signal
+/// changes. The value is not stored and nothing polls it — `crate::redstone::daylight` already
+/// answers the signal for a tick, and this module answers *when* the answer changes by bisecting
+/// that exact function, so the certificate and the cell law cannot disagree.
 pub mod daylight {
     use super::*;
     use crate::redstone::daylight::update_signal_strength;
 
-    /// What the sensor reads, and where the certificate stops being valid.
+    /// What the sensor reads, and where the entry stops being valid.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Facts {
+        pub seat: Seat,
         pub pos: BlockPos,
         pub sky_brightness: i32,
         pub inverted: bool,
         pub phase: Phase,
-        /// The first tick the prediction covers (the tick of placement or of the last edit).
+        /// The first tick the prediction covers (placement, or the tick of the last edit).
         pub from: u64,
         pub horizon: u64,
     }
@@ -391,8 +708,7 @@ pub mod daylight {
     }
 
     /// The first tick in `(lo, hi]` whose value differs from `lo`'s, or `None` when the value
-    /// cannot change inside the interval. Exact because the value is monotone there: if the ends
-    /// agree, every tick between them agrees.
+    /// cannot change inside the interval. Exact because the value is monotone there.
     fn next_change(facts: &Facts, lo: u64, hi: u64) -> Option<u64> {
         if lo >= hi {
             return None;
@@ -422,17 +738,12 @@ pub mod daylight {
         }
     }
 
-    /// Compute the certificate: the changes after `from`, up to `horizon`.
+    /// Compute the entry: the changes after `from`, up to `horizon`.
     ///
-    /// The law's signal is monotone on each side of `sun_angle = 180°` — decreasing while the sun
-    /// rises (the blend pulls the angle toward `0`), increasing while it sets (it pulls toward
-    /// `2π`) — so the horizon is cut there and each half is bisected. Two branches of at most 16
-    /// steps each: the cost is `changes × log2(horizon)`, never `horizon`.
-    ///
-    /// A prediction covers **at most one turn** of the phase. Past it the certificate's horizon
-    /// stops (and [`Certificate::horizon`] says so), because the blend pulls toward `2π` and the
-    /// cosine starts falling again — a prediction there would be a guess, and the caller must
-    /// re-derive at the wrap.
+    /// The law's signal is monotone on each side of `sun_angle = 180°`, so the horizon is cut there
+    /// and each half is bisected: the cost is `changes × log2(horizon)`, never `horizon`. A
+    /// prediction covers **at most one turn** of the phase; past it the horizon stops, because the
+    /// blend pulls toward `2π` and the cosine starts falling again.
     pub fn derive(facts: &Facts) -> Certificate<Signal, Facts> {
         let deps = deps(facts);
         let turn = if facts.phase.step_deg > 0.0 {
@@ -446,9 +757,9 @@ pub mod daylight {
             facts.from
         };
         if facts.inverted || facts.sky_brightness <= 0 || horizon <= facts.from {
-            // `inverted`, a dark sky, and a phase past its turn are all constant in time: nothing
-            // will happen, and that emptiness is the answer.
-            return Certificate::nothing(deps, horizon, derive);
+            // `inverted`, a dark sky, and a phase past its turn are constant in time: nothing will
+            // happen, and that emptiness is the answer.
+            return Certificate::nothing(facts.seat, deps, horizon, derive);
         }
         let mut crossings = Vec::new();
         // The last tick that still reads the rising branch (`angle < 180°`).
@@ -464,7 +775,7 @@ pub mod daylight {
         if setting_from < horizon {
             changes_in(facts, setting_from, horizon, &mut crossings);
         }
-        Certificate::new(crossings, deps, horizon, derive)
+        Certificate::new(facts.seat, crossings, deps, horizon, derive)
     }
 }
 
@@ -474,6 +785,7 @@ mod tests {
 
     fn facts(from: u64, horizon: u64) -> daylight::Facts {
         daylight::Facts {
+            seat: Seat { class: Class::Sensor, priority: TickPriority::Normal, id: 7 },
             pos: [3, 64, 7],
             sky_brightness: 6,
             inverted: false,
@@ -481,6 +793,22 @@ mod tests {
             from,
             horizon,
         }
+    }
+
+    fn seat(class: Class, id: i64) -> Seat {
+        Seat { class, priority: TickPriority::Normal, id }
+    }
+
+    fn clock(id: i64, first: u64, period: u64) -> Certificate<i32, daylight::Facts> {
+        Certificate::gait(
+            seat(Class::Gait, id),
+            Deps::of(&[Dep::Cell([1, 64, 1]), Dep::Cell([3, 64, 1])]),
+            10_000,
+            daylight::derive as fn(&daylight::Facts) -> Certificate<i32, daylight::Facts>,
+            first,
+            period,
+            15,
+        )
     }
 
     #[test]
@@ -491,38 +819,88 @@ mod tests {
         assert!(!deps.hit(Edit::Cell([1, 9, 3])), "same column as a cell dep, but not the cell");
         assert!(!deps.hit(Edit::Cell([0, 0, 0])), "a stranger");
         assert!(deps.hit(Edit::Time) && deps.hit(Edit::Weather));
-        assert!(!deps.hit(Edit::Prediction(0)), "nothing stands on a prediction here");
+        assert!(!deps.hit(Edit::Prediction(0)));
     }
 
     #[test]
     fn nothing_is_a_result() {
-        let f = daylight::Facts { inverted: true, ..facts(0, 1000) };
-        let cert = daylight::derive(&f);
-        assert!(cert.is_settled());
-        assert!(cert.settles_by(1000));
-        assert_eq!(cert.crossings().len(), 0);
-        // The dark sky is the other constant: no cosine branch runs.
+        let quiet = daylight::derive(&daylight::Facts { inverted: true, ..facts(0, 1000) });
+        assert!(quiet.is_settled() && quiet.settles_by(1000));
+        assert_eq!(quiet.crossings().len(), 0);
+        assert_eq!(quiet.first_tick(), u64::MAX, "a settled entry never comes due");
         let dark = daylight::derive(&daylight::Facts { sky_brightness: 0, ..facts(0, 1000) });
         assert!(dark.is_settled());
     }
 
     #[test]
-    fn a_forward_reference_is_refused() {
-        let f = facts(0, 500);
-        let first = daylight::derive(&f);
-        let stand_on = |on: u32| {
-            Certificate::new(
-                Vec::new(),
-                Deps::of(&[Dep::Cell(f.pos), Dep::Prediction(on)]),
-                500,
-                daylight::derive as fn(&daylight::Facts) -> Certificate<i32, daylight::Facts>,
-            )
+    fn a_gait_fires_once_and_then_owes_nothing() {
+        let gate = clock(1, 2, 4);
+        assert!(gate.is_gait() && !gate.is_settled());
+        assert_eq!(gate.period(), Some(4));
+        assert_eq!(gate.crossings(), &[] as &[Crossing<i32>], "a cycle is not a list");
+        assert_eq!(gate.next_at_or_after(0), Some(Crossing { at: 2, cause: 15 }));
+        assert_eq!(gate.next_at_or_after(5), Some(Crossing { at: 6, cause: 15 }));
+        assert_eq!(gate.next_at_or_after(7), Some(Crossing { at: 10, cause: 15 }));
+        assert_eq!(gate.phase_of(2), Some(0));
+        assert_eq!(gate.phase_of(6), Some(0), "skipping one period lands on the same phase");
+        assert!(!gate.settles_by(0) && !gate.settles_by(9_999), "a clock keeps firing");
+        assert!(gate.predicts_through(9_999) && !gate.predicts_through(10_001));
+        assert_eq!(gate.causes_until(10).len(), 2);
+
+        // The wheel: the first cause is real and fires once; after that nothing at all.
+        let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
+        let sentinel = daylight::derive(&daylight::Facts { sky_brightness: 0, ..facts(0, 100) });
+        wheel.place(clock(1, 2, 4));
+        wheel.place(sentinel);
+        assert_eq!(wheel.due(0).len(), 0);
+        let first = wheel.due(2);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1, Crossing { at: 2, cause: 15 });
+        for now in 3..10_000 {
+            assert!(wheel.due(now).is_empty(), "a gait owes no wake-up at {now}");
+        }
+        assert_eq!(wheel.resting().len(), 1, "the gait rests");
+        assert_eq!(wheel.wakes(), 0, "an undisturbed world wakes nothing");
+    }
+
+    #[test]
+    fn an_edit_wakes_by_lookup_and_the_count_is_per_handle() {
+        let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
+        let a = daylight::derive(&facts(0, 2000));
+        let b = daylight::derive(&daylight::Facts { pos: [40, 64, 40], ..facts(0, 2000) });
+        let ha = wheel.place(a);
+        let hb = wheel.place(b);
+        assert_ne!(ha, hb);
+        // Two multiplies and one AND per handle: an edit outside both is one lookup, no wakes.
+        assert!(wheel.wake(Edit::Cell([0, 0, 0])).is_empty());
+        assert_eq!(wheel.wakes(), 0);
+        // An edit inside one wakes exactly that handle; the other is untouched.
+        assert_eq!(wheel.wake(Edit::Cell([3, 64, 7])), vec![ha]);
+        assert_eq!(wheel.wake(Edit::Cell([40, 70, 40])), vec![hb]);
+        assert_eq!(wheel.wakes(), 2);
+        // The index is the coarse filter; the deps answer. A cell in the same 4x4x4 subcell but a
+        // different column is a candidate the deps reject.
+        assert!(wheel.wake(Edit::Cell([3, 64, 6])).is_empty(), "same subcell, a different column");
+        // The scalars are declared by the sensor, so they wake both entries.
+        assert_eq!(wheel.wake(Edit::Time).len(), 2);
+    }
+
+    #[test]
+    fn a_pattern_of_cycles_is_a_least_common_multiple() {
+        let a = clock(1, 2, 4);
+        let b = clock(2, 1, 6);
+        let gcd = |mut x: u64, mut y: u64| {
+            while y != 0 {
+                let t = y;
+                y = x % y;
+                x = t;
+            }
+            x
         };
-        assert_eq!(Chain::new(vec![first.clone(), stand_on(0)]).err(), None);
-        assert_eq!(
-            Chain::new(vec![first, stand_on(1)]).err(),
-            Some(ChainError::ForwardReference { link: 1, on: 1 })
-        );
+        let carried = |a: u64, b: u64| a / gcd(a, b) * b;
+        assert_eq!(carried(a.period().unwrap(), b.period().unwrap()), 12);
+        assert_eq!(carried(4, 4), 4);
+        assert_eq!(carried(3, 5), 15);
     }
 }
 
@@ -531,11 +909,12 @@ mod tests {
 /// rule with them (a prediction reaches the requested tick or the turn's end, never less).
 #[cfg(test)]
 mod grid {
-    use super::*;
     use super::daylight::*;
+    use super::*;
 
     fn cases() -> Vec<Facts> {
         let mut out = Vec::new();
+        let seat = Seat { class: Class::Sensor, priority: TickPriority::Normal, id: 0 };
         for sky in [0, 1, 2, 3, 6, 10, 15, 20, -3] {
             for inv in [false, true] {
                 for (start, step) in [
@@ -544,7 +923,7 @@ mod grid {
                 ] {
                     for (from, horizon) in [(0u64, 2000u64), (0, 100), (500, 600), (0, 12), (3000, 4000)] {
                         out.push(Facts {
-                            pos: [0, 64, 0], sky_brightness: sky, inverted: inv,
+                            seat, pos: [0, 64, 0], sky_brightness: sky, inverted: inv,
                             phase: Phase { start_deg: start, step_deg: step }, from, horizon,
                         });
                     }
@@ -554,8 +933,7 @@ mod grid {
         out
     }
 
-    /// The scan: every tick of the certificate's horizon, one evaluation each. The truth the
-    /// bisection must reproduce.
+    /// The scan: every tick of the certificate's horizon, one evaluation each.
     fn scan(f: &Facts, horizon: u64) -> Vec<Crossing<i32>> {
         let mut out = Vec::new();
         let mut prev = at(f, f.from);
@@ -572,21 +950,15 @@ mod grid {
         let mut bad = 0;
         for f in cases() {
             let cert = derive(&f);
-            // The horizon must reach as far as the prediction can: the requested horizon or the
-            // turn's end, never less. A lazy certificate cannot pass here.
-            let turn = (f.phase.t_of_deg(360.0).floor()) as u64;
+            let turn = f.phase.t_of_deg(360.0).floor() as u64;
             let want = f.horizon.min(turn);
             if cert.horizon() != want && !f.inverted && f.sky_brightness > 0 && want > f.from {
                 bad += 1;
-                if bad < 6 { println!("SHORT horizon sky={} inv={} start={} step={} from={} h={} got={} want={}", f.sky_brightness, f.inverted, f.phase.start_deg, f.phase.step_deg, f.from, f.horizon, cert.horizon(), want); }
             }
-            let expect = scan(&f, cert.horizon());
-            if cert.crossings() != expect.as_slice() {
+            if cert.crossings() != scan(&f, cert.horizon()).as_slice() {
                 bad += 1;
-                if bad < 6 { println!("MISMATCH sky={} inv={} start={} step={} from={} h={}\n  cert={:?}\n  scan={:?}", f.sky_brightness, f.inverted, f.phase.start_deg, f.phase.step_deg, f.from, f.horizon, cert.crossings(), expect); }
             }
         }
         assert_eq!(bad, 0, "{bad} bad");
     }
-
 }
