@@ -95,6 +95,7 @@ pub mod growth;
 pub mod items;
 pub mod items_law;
 pub mod minecart;
+pub mod rail_wire;
 pub mod projectiles;
 pub mod redstone;
 pub mod sensors;
