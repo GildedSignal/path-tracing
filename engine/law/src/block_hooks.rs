@@ -398,12 +398,14 @@ pub fn detector_rail_search_bb(pos: BlockPos) -> Aabb {
     )
 }
 
+/// One settle step of the sensor recurrence, in the shape the rail's row can carry: `POWERED` is
+/// the field, `set_block_flags` is `Some` exactly when the field moved (which is also when the
+/// connected power and the two neighbour sets are notified), and `schedule_tick_delay` is the
+/// recheck countdown held while a cart is in the search box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DetectorRailResult {
     pub new_powered: bool,
     pub set_block_flags: Option<i32>,
-    pub update_power_to_connected: bool,
-    pub update_neighbors_here_and_below: bool,
     pub schedule_tick_delay: Option<u32>,
     pub update_comparator_output: bool,
 }
@@ -421,8 +423,6 @@ pub fn detector_rail_check_pressed(
         return DetectorRailResult {
             new_powered: powered,
             set_block_flags: None,
-            update_power_to_connected: false,
-            update_neighbors_here_and_below: false,
             schedule_tick_delay: None,
             update_comparator_output: false,
         };
@@ -431,8 +431,6 @@ pub fn detector_rail_check_pressed(
     DetectorRailResult {
         new_powered: has_minecart,
         set_block_flags: changed.then_some(update_flags::ALL),
-        update_power_to_connected: changed,
-        update_neighbors_here_and_below: changed,
         schedule_tick_delay: has_minecart.then_some(DETECTOR_RAIL_CHECK_PERIOD),
         update_comparator_output: true,
     }
@@ -458,18 +456,13 @@ pub fn detector_rail_entity_inside(
 #[inline]
 pub const fn turtle_egg_can_destroy(entity: HookEntityKind, mob_griefing: bool) -> bool {
     match entity {
-        HookEntityKind::Turtle | HookEntityKind::Bat => false,
         HookEntityKind::Player => true,
         HookEntityKind::Ravager
         | HookEntityKind::Bee { .. }
         | HookEntityKind::Zombie
         | HookEntityKind::OtherLiving => mob_griefing,
-        HookEntityKind::Boat
-        | HookEntityKind::FallingBlock
-        | HookEntityKind::Item { .. }
-        | HookEntityKind::Minecart
-        | HookEntityKind::Warden
-        | HookEntityKind::OtherNonLiving => false,
+        // `Turtle`, `Bat` and every non-living body: not an egg-breaker.
+        _ => false,
     }
 }
 
@@ -679,10 +672,6 @@ pub fn evaluate_step_on(
 // ============================================================================
 // 4. Cauldron, BigDripleaf, WitherRose, and Portal block hooks (Mojang 26.2)
 // ============================================================================
-
-/// `LayeredCauldronBlock.MIN_FILL_LEVEL` and `MAX_FILL_LEVEL`.
-pub const CAULDRON_MIN_FILL_LEVEL: u8 = 1;
-pub const CAULDRON_MAX_FILL_LEVEL: u8 = 3;
 
 /// `LayeredCauldronBlock.getPixelContentHeight(level) / 16.0`: `(6.0 + 3.0 * level) / 16.0`.
 #[inline]
