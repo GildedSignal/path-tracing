@@ -54,7 +54,7 @@ Class: **1** parameter rows, **2** arms, **3** duplicate. "Generator" is the fun
 | `projectiles_redstone` | 547 | `projectiles::*`, `redstone::{comparator,copper_bulb,daylight,target,torch,TickPriority}`, `basis::body::{launch,THROWABLE}` | 1 |
 | `intersections` | 512 | `basis::ray::cells_along` | 1 |
 | `rays` | 512 | `basis::ray::cells` | 1 |
-| `world_items_vehicles` | 467 | `minecart::Minecart::{get_pos,get_pos_offs,tick}`, `items::*`, `block_hooks::{shulker_*,layered_cauldron_*,*_outline_aabb}`; **`HOOK_*` = 31 rows**: `block_hooks::{evaluate_entity_inside,evaluate_step_on}` | 1 + **2** |
+| `world_items_vehicles` | 467 | `minecart::Minecart::{get_pos,get_pos_offs,tick}`, `items::*`, `block_hooks::{shulker_*,layered_cauldron_*,*_outline_aabb}`; **`HOOK_*` = 31 rows**, of which 22 drive `block_hooks::{evaluate_entity_inside,evaluate_step_on}` (4 more drive their guard helper `turtle_egg_can_destroy`, 3 pin shapes and constants) | 1 + **2** |
 | `contact_crowd` | 400 | `entity_contact::{SpatialCrowdIndex,do_push,pushable_by,mojang_section_zy_key}` | 1 |
 | `cauldron_redstone` | 326 | `block_hooks::{layered_cauldron_content_height,big_dripleaf_*,get_xz_offset,CauldronKind}`, `redstone::{observer,repeater,torch,TickPriority}` | 1 |
 | `world_hooks` | 294 | `basis::body::bubble_column_contact`, `world_hooks::{weighted_or_binary_signal,pressure_plate_*,button_*,tripwire_*,bucket_*}` | 1 |
@@ -127,9 +127,10 @@ Class: **1** parameter rows, **2** arms, **3** duplicate. "Generator" is the fun
 | `piston_movement` | 1 | `piston::get_movement` | 1 |
 | `place_door_signal_set` | 1 | `place::{door_set_placed_by,door_get_state_for_placement}` | 1 |
 
-**Counts.** class 1: 77 tables, 10,143 rows. class 3: 1 table (`portal_wire`, 112 rows, whose rows
-are class 1 in form — the same parameter rows, re-pinned). class 2: **one sub-table**, the 31
-`HOOK_*` rows inside `world_items_vehicles.tsv`.
+**Counts.** class 1: 77 tables, 10,062 rows. class 3: 1 table (`portal_wire`, 112 rows, whose rows
+are class 1 in form — the same parameter rows, re-pinned). class 2: **one sub-table**, the 31 rows
+of `HOOK_*` inside `world_items_vehicles.tsv`, of which 22 are arm rows through the two matches
+(4 more go through their shared guard helper, 3 pin shapes and constants).
 
 ## 3. Ranked: the knots, by how many rows sit on how little generator
 
@@ -139,7 +140,7 @@ A large number with **no generator** is the knot.
 
 | rank | table / sub-table | rows | generators | rows/gen | class | why it is where it is |
 |---:|---|---:|---:|---:|:--:|---|
-| 1 | `world_items_vehicles` `HOOK_*` | 31 | 2 | **15.5** | **2** | each row pins one `NonPlayerHookBlock` arm's guard; nothing computes, the arm *is* the code |
+| 1 | `world_items_vehicles` `HOOK_*` | 22 | 2 | **11** | **2** | each row pins one `NonPlayerHookBlock` arm's guard; nothing computes, the arm *is* the code |
 | 2 | `sensors` | 11 | 1 | 11 | 1 | the generator landed (`sensors::Sensor`, 8 columns); **the law's five files do not call it yet** — see §4 |
 | 3 | `world_hooks` `BUTTON_*`/`PLATE_*`/`TRIPWIRE_*` | 107 | 6 | 17.8 | 1 | one function per block class (`button_*`, `pressure_plate_*`, `tripwire_*`) — the same behaviour `sensors.rs` names; not this lane's |
 | 4 | `movement_wired` | 270 | 6 | 45 | 1 | 14 families over `core::{tick,air_speed}`; the tag match is the decoder |
@@ -158,7 +159,7 @@ being adopted at its five call sites, which is `w8/sensor-trunk`/`w9/sensor-entr
 
 ## 4. Class 2: what the arms are, and what the generator needs
 
-### 4.1 `world_items_vehicles.tsv` `HOOK_*` — 31 rows, 12 blocks (the knot this lane takes)
+### 4.1 `world_items_vehicles.tsv` `HOOK_*` — 22 arm rows over 12 blocks (the knot this lane takes)
 
 `block_hooks::evaluate_entity_inside` (`block_hooks.rs:528`) has 7 arms and
 `evaluate_step_on` (`:600`) has 4. Every arm is the same shape:

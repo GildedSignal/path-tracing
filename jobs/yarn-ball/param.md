@@ -10,7 +10,7 @@ for each, rank by rows-per-generator, and convert the worst class 2 that no othe
 
 **Verdict, up front:** 77 of 78 tables are parameter rows of a generator that exists; **one table
 is a duplicate** (`portal_wire.tsv`, 112 of 112 rows a re-tag of `mounts_breath_void.tsv`); the
-class-2 mass left is **one sub-table**, the 31 `HOOK_*` rows of `world_items_vehicles.tsv`, and it
+class-2 mass left is **one sub-table**, `HOOK_*` in `world_items_vehicles.tsv` (31 rows, 22 of them arm rows), and it
 is the one this lane converts — the eleven `NonPlayerHookBlock` arms in `block_hooks` became one
 rule table, **−38 code lines / −2 raw**, all 191 law tests green, and a throwaway differential of
 506,880 (block × entity × context) points proved the two agree exactly.
@@ -63,11 +63,11 @@ Two distinctions did most of the work, and a name-based reading gets both wrong:
 
 Full census, one line per table, and the ranking: [`generators-audit.md`](generators-audit.md).
 
-- **class 1** — 77 tables, 10,143 rows.
+- **class 1** — 77 tables, 10,062 rows.
 - **class 3** — `portal_wire.tsv`, 112 rows, 112 distinct, all of them a re-tag of
   `mounts_breath_void.tsv`'s `portal`/`poi` rows (measured by comparing every data row of every
   table against every other, first with tags and then without: 0 shared rows with tags, 112 without).
-- **class 2** — the 31 `HOOK_*` rows inside `world_items_vehicles.tsv`.
+- **class 2** — 22 arm rows inside `world_items_vehicles.tsv`'s 31-row `HOOK_*` sub-table.
 
 The ranking's headline is the opposite of what the brief feared: **the mass is already parameter
 rows.** The largest generator is `core::sprint` (4,096 rows = all 2¹² bits it reads, one function);
@@ -85,7 +85,7 @@ rows.** The largest generator is `core::sprint` (4,096 rows = all 2¹² bits it 
 
 ## 4. The conversion: `block_hooks`' eleven arms became one rule table
 
-**Target:** `world_items_vehicles.tsv`'s 31 `HOOK_*` rows — 12 block classes, each pinning one arm
+**Target:** the 22 arm rows among `world_items_vehicles.tsv`'s `HOOK_*` rows — 12 block classes, each pinning one arm
 of `block_hooks::evaluate_entity_inside` (7 arms) or `evaluate_step_on` (4). Every arm was the same
 shape, `if <guard over (entity, context)> { <action> } else { NoOp }`, and the two functions were
 identical boilerplate around it. Not another lane's: `w4/hookscan` owned `sim.rs`/`core.rs` and
@@ -93,7 +93,7 @@ names `world.rs`, `basis/cell.rs`, `tests/jar.rs`, `tests/data/*.tsv` as untouch
 
 **What changed** (`engine/law/src/block_hooks.rs`, 136 insertions, 134 deletions):
 
-- `INSIDE` and `STEP_ON` are two `&[Fire]` row tables — one line per block class, the stage is
+- `INSIDE` and `STEP_ON` are two `&[Fire]` row tables — one line per hook, the stage is
   which table a row is in;
 - `type Fire = fn(&Ask<'_>) -> Option<WorldHookAction>` — a row is one function from what it reads
   (block state, entity, context) to its answer, `None` meaning `NoOp`;
@@ -122,7 +122,7 @@ Measured net: **code lines 18122 → 18084 (−38), raw 25867 → 25865 (−2)**
 
 The differential is the load-bearing proof, and it is a differential in the sense ES asks for: the
 old implementation is still in the test file, not in the tree, and the comparison is over the whole
-cross-product of what the arms read, not the 31 rows (the rows cover 31 of those 506,880 points;
+cross-product of what the arms read, not the 22 arm rows (they cover 22 of those 506,880 points;
 the differential covers all of them, so the table's blind spots are covered too).
 
 ## 6. Class 3, proposed and not done
@@ -152,4 +152,4 @@ Each needs its owner's suite re-run, and the row-count guard at `jar.rs:6778` mo
   and replay is green offline; the map's rule is that only a flight is a test that matters, so this
   is `Flying` offline at best, not flown.
 
-VERDICT: 77 of 78 tables are parameter rows of generators that exist, `portal_wire.tsv` is a 112-row duplicate of `mounts_breath_void.tsv` (proposed, not moved), and the only class-2 table left — the 31 `HOOK_*` rows — now runs through one rule table with the rows untouched, −38 code lines, 191 law tests green and a 506,880-point differential against the old arms.
+VERDICT: 77 of 78 tables are parameter rows of generators that exist, `portal_wire.tsv` is a 112-row duplicate of `mounts_breath_void.tsv` (proposed, not moved), and the only class-2 mass left — 22 arm rows in the `HOOK_*` sub-table — now runs through one rule table with the rows untouched, −38 code lines, 191 law tests green and a 506,880-point differential against the old arms.
