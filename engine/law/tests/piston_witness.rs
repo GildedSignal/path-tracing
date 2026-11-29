@@ -16,7 +16,9 @@
 //! Regenerate with `cargo test -p law --test piston_witness -- --ignored --nocapture`.
 
 use law::piston::{
-    BlockKind, MovingPiston, PistonBlock, PistonEntity, PistonWorld, PushReaction, Resolver,
+    BlockKind, Refusal, MAX_DESTROY_DEPTH, MAX_PUSH_DEPTH, MovingPiston, PistonBlock, PistonEntity,
+    PistonWorld, PROGRESS_STEP, PUSH_OFFSET, PushReaction, Resolver, STUCK_BOX_HEIGHT,
+    TICKS_TO_EXTEND, TICK_MOVEMENT,
     TriggerAction, TriggerView, box_at, can_stick_to_each_other, extended_progress,
     fix_entity_within_piston_base, get_movement, is_pushable, move_collided_entities, movement_area,
     set_block_flags, stuck_entity, trigger, trigger_event,
@@ -173,20 +175,83 @@ fn actions_text(actions: Option<law::piston::TriggerActions>) -> String {
 // The rows
 // ============================================================================
 
-fn resolve_row(case: &str, world: &Named, piston: BlockPos, facing: Direction, extending: bool) -> String {
-    let mut resolver = Resolver::new(piston, facing, extending);
-    let verdict = resolver.resolve(world);
-    format!(
-        "RESOLVE {case} {} {} {} {} {} {} {} {}",
-        pos_text(piston),
-        dir_text(facing),
-        if extending { "extend" } else { "retract" },
-        world.bounds,
-        cells_text(&world.cells),
-        u8::from(verdict),
-        set_text(resolver.to_push()),
-        set_text(resolver.to_destroy()),
-    )
+struct Case {
+    case: String,
+    cells: Vec<(BlockPos, &'static str)>,
+    bounds: &'static str,
+    piston: BlockPos,
+    facing: Direction,
+    extending: bool,
+}
+
+fn resolve_row(cases: &mut Vec<Case>, case: &str, world: &Named, piston: BlockPos, facing: Direction, extending: bool) {
+    cases.push(Case {
+        case: case.to_string(),
+        cells: world.cells.clone(),
+        bounds: world.bounds,
+        piston,
+        facing,
+        extending,
+    });
+}
+
+/// A resolve answers three ways: the verdict with its two ordered sets, the runs the order is
+/// made of, and the reason when it refuses.
+fn resolve_rows(cases: &[Case]) -> Vec<String> {
+    struct Answer {
+        verdict: bool,
+        push: Vec<BlockPos>,
+        destroy: Vec<BlockPos>,
+        runs: Vec<Vec<BlockPos>>,
+        refusal: Option<Refusal>,
+    }
+    let answers: Vec<Answer> = cases
+        .iter()
+        .map(|case| {
+            let world = Named { cells: case.cells.clone(), bounds: case.bounds };
+            let mut resolver = Resolver::new(case.piston, case.facing, case.extending);
+            let verdict = resolver.resolve(&world);
+            Answer {
+                verdict,
+                push: resolver.to_push().to_vec(),
+                destroy: resolver.to_destroy().to_vec(),
+                runs: resolver.runs().map(|run| run.to_vec()).collect(),
+                refusal: resolver.refusal(),
+            }
+        })
+        .collect();
+    let mut rows = Vec::new();
+    for (case, answer) in cases.iter().zip(&answers) {
+        rows.push(format!(
+            "RESOLVE {} {} {} {} {} {} {} {} {}",
+            case.case,
+            pos_text(case.piston),
+            dir_text(case.facing),
+            if case.extending { "extend" } else { "retract" },
+            case.bounds,
+            cells_text(&case.cells),
+            u8::from(answer.verdict),
+            set_text(&answer.push),
+            set_text(&answer.destroy),
+        ));
+    }
+    for (case, answer) in cases.iter().zip(&answers) {
+        let runs = answer.runs.iter().map(|run| set_text(run)).collect::<Vec<_>>().join("|");
+        rows.push(format!("RUNS {} {}", case.case, if runs.is_empty() { "-".to_string() } else { runs }));
+    }
+    for (case, answer) in cases.iter().zip(&answers) {
+        rows.push(format!(
+            "REFUSE {} {}",
+            case.case,
+            match answer.refusal {
+                None => "-",
+                Some(Refusal::TooDeep) => "too_deep",
+                Some(Refusal::Blocked) => "blocked",
+                Some(Refusal::OwnBody) => "own_body",
+            }
+        ));
+    }
+    rows
 }
 
 fn cell_row(name: &'static str, at: BlockPos, move_dir: Direction, destroy: bool, piston_dir: Direction, bounds: &'static str) -> String {
@@ -409,6 +474,7 @@ fn geometry_rows() -> Vec<String> {
 
 fn rows() -> Vec<String> {
     let mut rows = Vec::new();
+    let mut cases: Vec<Case> = Vec::new();
 
     // ---- RESOLVE: the anchored facts, then concrete worlds that reach every refusal ----
     let piston = [0, 64, 0];
@@ -420,20 +486,20 @@ fn rows() -> Vec<String> {
         Named { cells, bounds: "d" }
     };
     let depth12 = line(12, "stone");
-    rows.push(resolve_row("depth12", &depth12, piston, Direction::East, true));
+    resolve_row(&mut cases, "depth12", &depth12, piston, Direction::East, true);
     let depth13 = line(13, "stone");
-    rows.push(resolve_row("depth13", &depth13, piston, Direction::East, true));
+    resolve_row(&mut cases, "depth13", &depth13, piston, Direction::East, true);
 
     let mut torch_frontier = Named { cells: vec![(piston, "piston"), ([1, 64, 0], "stone"), ([2, 64, 0], "torch"), ([3, 64, 0], "stone")], bounds: "d" };
-    rows.push(resolve_row("destroy_frontier", &torch_frontier, piston, Direction::East, true));
+    resolve_row(&mut cases, "destroy_frontier", &torch_frontier, piston, Direction::East, true);
     // a destroy cell the piston faces with nothing before it: the front itself is destroyed
     let mut torch_start = Named { cells: vec![(piston, "piston"), ([1, 64, 0], "torch")], bounds: "d" };
-    rows.push(resolve_row("destroy_start", &torch_start, piston, Direction::East, true));
-    rows.push(resolve_row("destroy_start_retract", &torch_start, piston, Direction::East, false));
+    resolve_row(&mut cases, "destroy_start", &torch_start, piston, Direction::East, true);
+    resolve_row(&mut cases, "destroy_start_retract", &torch_start, piston, Direction::East, false);
     torch_frontier.cells.push(([4, 64, 0], "stone"));
-    rows.push(resolve_row("destroy_mid", &torch_frontier, piston, Direction::East, true));
+    resolve_row(&mut cases, "destroy_mid", &torch_frontier, piston, Direction::East, true);
     torch_start.bounds = "f64";
-    rows.push(resolve_row("destroy_start_floor", &torch_start, piston, Direction::East, true));
+    resolve_row(&mut cases, "destroy_start_floor", &torch_start, piston, Direction::East, true);
 
     let sticky_chain = Named {
         cells: vec![
@@ -444,24 +510,24 @@ fn rows() -> Vec<String> {
         ],
         bounds: "d",
     };
-    rows.push(resolve_row("sticky_chain", &sticky_chain, piston, Direction::East, true));
+    resolve_row(&mut cases, "sticky_chain", &sticky_chain, piston, Direction::East, true);
 
     let branches = Named {
         cells: vec![(piston, "piston"), ([1, 64, 0], "slime"), ([1, 65, 0], "stone")],
         bounds: "d",
     };
-    rows.push(resolve_row("sticky_branch_up", &branches, piston, Direction::East, true));
+    resolve_row(&mut cases, "sticky_branch_up", &branches, piston, Direction::East, true);
 
     let honey_slime = Named {
         cells: vec![(piston, "piston"), ([1, 64, 0], "slime"), ([2, 64, 0], "honey")],
         bounds: "d",
     };
-    rows.push(resolve_row("slime_honey_line", &honey_slime, piston, Direction::East, true));
+    resolve_row(&mut cases, "slime_honey_line", &honey_slime, piston, Direction::East, true);
     let honey_side = Named {
         cells: vec![(piston, "piston"), ([1, 64, 0], "slime"), ([1, 64, 1], "honey")],
         bounds: "d",
     };
-    rows.push(resolve_row("slime_honey_side", &honey_side, piston, Direction::East, true));
+    resolve_row(&mut cases, "slime_honey_side", &honey_side, piston, Direction::East, true);
 
     // ---- RESOLVE: a deterministic sweep of small concrete worlds ----
     let mut seed = 0x9E37_79B9_7F4A_7C15u64;
@@ -489,9 +555,9 @@ fn rows() -> Vec<String> {
         }
         let world = Named { cells, bounds: "d" };
         for facing in [Direction::East, Direction::North, Direction::Up] {
-            rows.push(resolve_row(&format!("sweep{case}"), &world, piston, facing, true));
+            resolve_row(&mut cases, &format!("sweep{case}"), &world, piston, facing, true);
         }
-        rows.push(resolve_row(&format!("sweep{case}r"), &world, piston, Direction::East, false));
+        resolve_row(&mut cases, &format!("sweep{case}r"), &world, piston, Direction::East, false);
     }
 
     // ---- RESOLVE: worlds whose run closes on a cell already collected, so the later run is
@@ -571,8 +637,11 @@ fn rows() -> Vec<String> {
             cells: cells.iter().map(|&(x, y, z, name)| ([x, y, z], name)).collect(),
             bounds: "d",
         };
-        rows.push(resolve_row(case, &world, piston, dir_of(facing), extending));
+        resolve_row(&mut cases, case, &world, piston, dir_of(facing), extending);
     }
+
+    // the three views of every resolve case: the answer, the runs, the refusal
+    rows.extend(resolve_rows(&cases));
 
     // ---- CELL: one cell's pushability, under each bounds row ----
     const ALL_KINDS: [&str; 20] = [
@@ -703,6 +772,18 @@ fn rows() -> Vec<String> {
         ("EVENT_CANCEL", set_block_flags::EVENT_CANCEL),
     ] {
         rows.push(format!("FLAGS {name} {flags}"));
+    }
+    // ---- the numbers the code is fixed by, as bits so a digit cannot drift ----
+    for (name, bits) in [
+        ("MAX_PUSH_DEPTH", MAX_PUSH_DEPTH as u64),
+        ("MAX_DESTROY_DEPTH", MAX_DESTROY_DEPTH as u64),
+        ("TICKS_TO_EXTEND", TICKS_TO_EXTEND as u64),
+        ("PROGRESS_STEP", PROGRESS_STEP.to_bits() as u64),
+        ("PUSH_OFFSET", PUSH_OFFSET.to_bits()),
+        ("TICK_MOVEMENT", TICK_MOVEMENT.to_bits()),
+        ("STUCK_BOX_HEIGHT", STUCK_BOX_HEIGHT.to_bits()),
+    ] {
+        rows.push(format!("CONST {name} {:016x}", bits));
     }
     rows
 }
