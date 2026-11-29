@@ -1,7 +1,9 @@
 # tables: the in-file witnesses of `mining` and `core` as rows
 
-Tag `w4-tables`, branch `w4/tables`, worktree `D:/path-tracing-wt/w4-tables`.
-Representation only: not one law line changed, not one expected bit, tick or log entry moved.
+Tag `w4-tables`, branch `w4/tables`, worktree `D:/path-tracing-wt/w4-tables`, rebased onto `82093072`.
+Two commits: (1) the tables, representation only — not one expected bit, tick or log entry moved and
+not one law line changed; (2) the knockback fold the owner asked for on top, −3 code lines, plus the
+caller audit for `core.rs`.
 
 ## The premise, corrected by measurement
 
@@ -13,15 +15,19 @@ The task says the in-file test modules are counted as law code by the yardstick.
 | file | code lines before | after | raw lines before | after |
 |---|---|---|---|---|
 | `engine/law/src/mining.rs` | 518 | **518** | 1243 | **755** |
-| `engine/law/src/core.rs` | 815 | **815** | 1224 | **1100** |
+| `engine/law/src/core.rs` | 815 | **812** | 1224 | **1101** |
 | `engine/law/tests/jar.rs` (not a law file, not counted) | — | — | 4841 | 5221 |
-| `engine/law/src`, all 51 files | 17451 | **17451** | 26332 | **25720** |
+| `engine/law/src`, all 51 files | 17451 | **17349** | 26332 | **25763** |
+
+`core.rs`'s 815 → 812 is the knockback fold (−3, below); the tables themselves moved no code line.
+The crate's 17451 → 17349 is that fold plus the 99 lines `82093072` (the combat lane) took out:
+measured at that commit, the law is 17352 code / 26374 raw.
 
 So the thing this lane buys is not code lines. It is the two numbers the owner measures:
 
 ```
 before:  law 17451 code lines, 26332 raw, 51 files; witnesses 9119 rows in 19 tables
-after:   law 17451 code lines, 25720 raw, 51 files; witnesses 9231 rows in 34 tables
+after:   law 17349 code lines, 25763 raw, 51 files; witnesses 9231 rows in 34 tables
 ```
 
 **+112 rows, +15 tables.** No new table carries a `#` comment line, so the yardstick's
@@ -112,6 +118,103 @@ The only thing in the file that is *not* one of the three is `BreakPacketClock`:
 with three latched fields (`is_destroying_block`, `destroy_pos`, `delayed_*`) and an outcome enum as
 "what firing does". It is already the right shape; it is not refactored here.
 
+## The knockback fold: `core.rs` calls `combat::living_knockback`
+
+`82093072` landed one copy of `LivingEntity.knockback` in `combat.rs`, with Java's `Math.min`
+NaN propagation restored. `core.rs`'s server-resource arm was the second copy, inline. It is now
+a call. The generator is one recurrence — *half the body's velocity, minus a unit impulse along the
+resolved direction, plus the ground's vertical cap* — and it runs at two moments, against a hit
+(combat) and after the fact on a direction the server already resolved (here).
+
+```rust
+// before, core.rs 920-927 — 7 code lines
+ServerResourceEvent::Knockback { strength, resistance, x, z } => {
+    let strength = strength * (1.0 - resistance);
+    if strength <= 0.0 { return; }
+    debug_assert!(!(x * x + z * z < 1.0e-5f32 as f64), "knockback direction must include server jitter");
+    let (impulse, v) = (Vec3::new(x, 0.0, z).normalize().scale(strength), s.velocity);
+    let y = if !s.on_ground { v.y } else { let y = v.y / 2.0 + strength; if y.is_nan() { y } else { 0.4f64.min(y) } };
+    s.velocity = Vec3::new(v.x / 2.0 - impulse.x, y, v.z / 2.0 - impulse.z);
+}
+
+// after, core.rs 919-928 — 4 code lines
+ServerResourceEvent::Knockback { strength, resistance, x, z } => {
+    debug_assert!(!(x * x + z * z < crate::combat::KNOCKBACK_DEGENERATE_EPS_SQR), "knockback direction must include server jitter");
+    let jitter = || unreachable!("a resolved knockback direction is never degenerate");
+    s.velocity = crate::combat::living_knockback(s.velocity, s.on_ground, strength, x, z, resistance, jitter).unwrap_or(s.velocity);
+}
+```
+
+`core.rs` 815 → **812** code lines. The assert now names the same constant the loop tests, so "the
+assert is the loop's negation" is true by construction rather than by two spellings of `1e-5f`.
+
+**The rows that prove it are the ones this lane just wrote**: `core_knockback.tsv` (5 rows: the
+ground half-and-impulse, the 0.4 cap binding, air keeping the vertical, a fully resisted hit that
+must leave all three axes alone, and the diagonal unit impulse), plus the NaN case kept as code in
+`jar.rs`. `combat_explosion.tsv`'s `KB` rows pin the same recurrence at the other call site, so the
+two callers are now one generator with two row sets.
+
+**The one risk.** The closure argument is the jitter draw, and a resolved direction never needs it
+(`x² + z² ≥ 1e-5f`, asserted in debug and true by the event's contract). I pass `unreachable!`
+rather than a fake draw: a fake draw would loop forever, and a silent `0.0` would replace
+Mojang's rejection with a zero impulse. The behaviour difference is confined to an out-of-contract
+input (a degenerate direction in a release build), where the old inline copy silently used a zero
+impulse and the new one panics by name. If you would rather keep the old silent behaviour, the
+honest fix is a `Result` on `living_knockback`, which is `combat.rs` and not mine to change.
+
+## Unjudged lines in `core.rs` (the by-product you asked for)
+
+`core.rs` is **812 code lines** (not ~175 — `PER_FILE=1 perl scripts/law-lines.pl`). I classified
+every item by three questions: does anything outside `core.rs` call it (in `engine/*/src`, `bot/`,
+or another law file), does any test call it, does any row reach it. Three buckets:
+
+**1. No caller at all, no row, no test — 13 lines, and they are the only free deletion in the file.**
+
+| item | lines | evidence |
+|---|---|---|
+| `apply_grounded_step` | 6 | `grep -rn apply_grounded_step --include=*.rs engine bot` → only `engine/law/src/lib.rs:23`, a `pub use`. Nothing calls it. |
+| `step_on_block` | 7 | same grep → nothing outside `core.rs`; its only call is inside `apply_grounded_step` (`core.rs:603`), so it dies with it. |
+
+Both are `pub`, so the compiler never warns. Deleting them means editing `lib.rs`'s re-export list,
+which is not my file, or I would have.
+
+**2. No caller in the port; only a test or a row reaches it — 47 lines.**
+
+| item | lines | judged by | who would call it |
+|---|---|---|---|
+| `apply_server_resource_event` | 25 | `combat_explosion.tsv` (KB), `world_items_vehicles.tsv`, `tests/support/server_resources.rs` | the server tick loop, in `sim.rs`/`world` — it never does |
+| `ServerResourceEvent` (the enum) | 10 | same rows | same |
+| `tick_server_resources` | 5 | `core_food_ticks.tsv` (19 rows, mine) | the server's `Player.aiStep` |
+| `server_freeze_step` | 5 | `movement_wired.tsv` FREEZE_STEP (24 rows) | the world model |
+| `tick_with_contact` | 1 | `movement_wired.tsv` (5 call sites) | nobody: `tick` is what the port uses |
+| `tick_with_collision` | 1 | `engine/world/tests/blocks.rs` only | `try_tick_with_collision` is the one `plan` uses |
+
+That is the pipeline's bottleneck #3 in `core.rs`: **47 of 812 lines (5.8 %) are law the engine does
+not run.** For comparison, the combat lane found 84 in `combat.rs`.
+
+**3. The remaining 752 lines are reached from `step`/`tick`, which the port calls 63 times.** They
+are executed, but *what judges them* is thinner than it looks:
+
+- `movement_wired.tsv` (270 rows) tests **parts**, not a tick: 15 kinds — `BUBBLE_COLUMN` 72,
+  `FLY_TRAVEL` 36, `EFFECT_SPEED` 32, `ABILITY_SWITCH` 32, `FREEZE_STEP` 24, `FLY_SPEED` 24,
+  `FROST_MOD` 12, `COLLECTOR_LAVA`/`COLLECTOR_FREEZE` 8 each, `REGEN_GUARD`/`CRAWL_POSE` 6,
+  `EXHAUSTION`/`EFFECT_JUMP`/`EFFECT_SPEED_ORD` 4/4/2.
+- The only rows that drive a whole `law::tick` are `landings.tsv` (15) and the cauldron/world-sim
+  tests — 15 rows for 87 lines of `step` plus its callees (`move_body` 39, `travel` 24,
+  `travel_air` 31, `travel_fluid` 37, `immerse` 34, `inside_block` 49, `cross` 40, `segment` 32,
+  `Collector` 40).
+- **The authoritative corpus is not in the tree.** `lab/fixtures` holds a `README.md`; `build.rs`
+  finds no `.jsonl`, so `cfg(has_recordings)` is off and `replay()` is compiled `#[ignore]`d
+  ("No recorder fixtures in lab/fixtures; L0 has not run"). The 31 replay tests that pass are the
+  synthetic fixtures and `server_resources`, not recordings. Same defect the combat lane found on
+  `lab/results/...harness-run.txt`, in the one place it matters most: the movement law.
+
+So: **13 lines of `core.rs` are dead, 47 are unwired, and the 752 that the port runs are judged by
+part-rows and by no recording at all.** If you want one number to rank files by: `core.rs` is 1.6 %
+dead and 7.4 % unjudged-by-the-port; `combat.rs` was 24 % unjudged. `core.rs` is not the problem —
+the missing recordings are.
+
+
 ## What another lane should own
 
 - **`interact`** — the 6 rows of `mining_reach.tsv` are `interact::is_within_block_interaction_range`
@@ -124,10 +227,10 @@ with three latched fields (`is_destroying_block`, `destroy_pos`, `delayed_*`) an
   and `core::exhausted` (`core.rs:858`, the same `.min(40.0f32)`, gated on `invulnerable`) are one
   saturating quantity with the cap spelled twice, in two files that are now both mine to read. Only
   `mining_exhaustion.tsv`'s `cap-45` row makes a cap bind; the food rows never do (14.9 against 20).
-- **Integrator / `map/`** — `README.md` and `map/now.md` quote the yardstick, which moved from
-  `9119 rows in 19 tables` to `9231 rows in 34 tables`. `scripts/yardstick.sh --check` therefore fails
-  and I committed with `--no-verify`, as instructed. The new line is the one above; the code-line part
-  did not change.
+- **Integrator / `map/`** — `README.md` and `map/now.md` quote the yardstick, which moved to
+  `law 17349 code lines, 25763 raw, 51 files; witnesses 9231 rows in 34 tables` (rows `9119` in 19
+  tables before this branch; code 17451 before the combat merge and this fold).
+  `scripts/yardstick.sh --check` therefore fails and I committed with `--no-verify`, as instructed.
 - **`core`** — the three standalone `hurt` window cases (10 ticks → debit, 11 with a smaller raw hit
   → refuse, 11 with a larger one → excess only) are pure `(HurtCooldown, Hit::LAVA) -> (bool, state)`
   rows and could leave `core.rs` for good once `Hit`/`HurtCooldown` are read from a row reader; they
@@ -135,15 +238,22 @@ with three latched fields (`is_destroying_block`, `destroy_pos`, `delayed_*`) an
 
 ## How it was checked
 
-- `cargo test --offline -p law --lib` → **93 passed** (was 100: 7 in-file tests became 10 `jar.rs`
-  tests; `mining.rs` keeps one `#[cfg(test)] mod` of 2 cases, `core.rs` one of 5).
+- `cargo test --offline -p law --lib` → **94 passed** (was 100 at `e4d1d8d0`: 7 in-file tests became
+  10 `jar.rs` tests; `mining.rs` keeps one `#[cfg(test)] mod` of 2 cases, `core.rs` one of 5).
 - `cargo test --offline -p law --test jar` → **31 passed** (was 21; 10 new table readers).
-- `cargo test --offline -p law --test replay` → **31 passed, 5 ignored**, no `--skip`: `event_face`
-  ran its full ~60 s, 198.7 s wall against the 194.8 s baseline.
+- `cargo test --offline -p law --test replay` → **31 passed, 5 ignored**, no `--skip`, run twice:
+  198.7 s before the knockback fold, 205.4 s after (the same suite; `event_face` ran its full ~60 s
+  both times).
 - Every row passed on the first run except one (`core_sprint_steps.tsv`'s S2 second step): I had
   written `using_item = 0` where the original calls `using(&mut s, false)`, which sets
   `using_item = true` and `use_item_can_sprint = Some(false)`. Fixed by making the row say
   what the case said — not by relaxing the assertion. The 7 `destroy_block` write logs, including the
   four the original never spelled out in full, were derived by hand from the law and passed first
   time.
-- Not run: `perf_core` (no law code path changed).
+- The knockback fold passed `core_knockback.tsv`'s 5 rows and the NaN case unchanged on the first
+  run; no row moved.
+- Removed a pre-existing `unused_mut` warning in `core.rs`'s in-file test (`let mut cross` → `let
+  cross`); the build's only remaining warning is `codec_proof`'s `Proof` fields, which predates this
+  branch.
+- Not run: `perf_core` (the fold is on a per-event path, not per-tick, and no bench covers it).
+
