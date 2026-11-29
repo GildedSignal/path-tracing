@@ -84,6 +84,7 @@ pub mod interact;
 pub mod pearl;
 pub mod place;
 pub mod player;
+pub mod population;
 pub use player::death::{below_world, respawn, FELL_OUT_OF_WORLD};
 pub mod portal;
 pub mod world_hooks;
