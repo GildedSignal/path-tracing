@@ -261,6 +261,18 @@ impl LeverState {
     }
 }
 
+/// The four openables, which are one rule with four rows: a cell, a cause, and an ordered
+/// write. The class names the sound a change makes; it is also the fence gate alone that
+/// writes before it plays (`FenceGateBlock.neighborChanged` against `DoorBlock` and
+/// `TrapDoorBlock`, which play first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenableClass {
+    Door,
+    TrapDoor,
+    FenceGate,
+    Lever,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RedstoneEvent {
     SetBlock {
@@ -274,21 +286,12 @@ pub enum RedstoneEvent {
         pos: BlockPos,
         source_id: BlockId,
     },
-    DoorSoundAndEvent {
+    /// `open` is the state's own field under the class's name: `OPEN` for a door, trapdoor
+    /// or gate, `ACTIVATED` for a lever. The event logs only; `apply_redstone_event` ignores it.
+    Sound {
         pos: BlockPos,
+        class: OpenableClass,
         open: bool,
-    },
-    TrapDoorSoundAndEvent {
-        pos: BlockPos,
-        open: bool,
-    },
-    FenceGateSoundAndEvent {
-        pos: BlockPos,
-        open: bool,
-    },
-    LeverSoundAndEvent {
-        pos: BlockPos,
-        activated: bool,
     },
     ScheduleWaterTick {
         pos: BlockPos,
@@ -301,31 +304,27 @@ pub enum RedstoneEvent {
 pub(crate) fn openable_events(
     cell: StateId, pos: BlockPos, source: BlockId, has_signal: impl Fn(BlockPos) -> bool,
 ) -> [Option<RedstoneEvent>; 3] {
-    let (old_power, old_open, waterlogged, other_half, gate) = match cell.kind() {
+    let (class, old_power, old_open, waterlogged, other_half) = match cell.kind() {
         CellState::Door(door) if source != door.block_id => {
             let side = if door.half == DoorHalf::Lower { Direction::Up } else { Direction::Down };
-            (door.powered, door.open, None, Some(side.relative(pos)), false)
+            (OpenableClass::Door, door.powered, door.open, None, Some(side.relative(pos)))
         }
-        CellState::TrapDoor { powered, open, waterlogged, .. } => (powered, open, Some(waterlogged), None, false),
-        CellState::FenceGate { powered, open, .. } => (powered, open, None, None, true),
+        CellState::TrapDoor { powered, open, waterlogged, .. } => {
+            (OpenableClass::TrapDoor, powered, open, Some(waterlogged), None)
+        }
+        CellState::FenceGate { powered, open, .. } => (OpenableClass::FenceGate, powered, open, None, None),
         _ => return [None; 3],
     };
     let powered = has_signal(pos) || other_half.is_some_and(has_signal);
     if powered == old_power {
         return [None; 3];
     }
-    let sound = (old_open != powered).then_some(if gate {
-        RedstoneEvent::FenceGateSoundAndEvent { pos, open: powered }
-    } else if waterlogged.is_some() {
-        RedstoneEvent::TrapDoorSoundAndEvent { pos, open: powered }
-    } else {
-        RedstoneEvent::DoorSoundAndEvent { pos, open: powered }
-    });
+    let sound = (old_open != powered).then_some(RedstoneEvent::Sound { pos, class, open: powered });
     let write = Some(RedstoneEvent::SetBlock { pos, flags: 2, open: Some(powered), powered, waterlogged });
     let water = (waterlogged == Some(true)).then_some(RedstoneEvent::ScheduleWaterTick {
         pos, delay: crate::world_hooks::WATER_TICK_DELAY,
     });
-    if gate { [write, sound, water] } else { [sound, write, water] }
+    if class == OpenableClass::FenceGate { [write, sound, water] } else { [sound, write, water] }
 }
 
 pub(crate) fn lever_events(pos: BlockPos, lever: LeverState) -> [RedstoneEvent; 4] {
@@ -335,7 +334,7 @@ pub(crate) fn lever_events(pos: BlockPos, lever: LeverState) -> [RedstoneEvent; 
         RedstoneEvent::SetBlock { pos, flags: 3, open: None, powered, waterlogged: None },
         RedstoneEvent::UpdateNeighborsAt { pos, source_id },
         RedstoneEvent::UpdateNeighborsAt { pos: lever.support_pos(pos), source_id },
-        RedstoneEvent::LeverSoundAndEvent { pos, activated: powered },
+        RedstoneEvent::Sound { pos, class: OpenableClass::Lever, open: powered },
     ]
 }
 #[cfg(test)]
@@ -632,7 +631,7 @@ mod part6_tests {
                 RedstoneEvent::SetBlock { pos: [0, 64, 0], flags: 3, open: None, powered: true, waterlogged: None },
                 RedstoneEvent::UpdateNeighborsAt { pos: [0, 64, 0], source_id: id("lever") },
                 RedstoneEvent::UpdateNeighborsAt { pos: [-1, 64, 0], source_id: id("lever") },
-                RedstoneEvent::LeverSoundAndEvent { pos: [0, 64, 0], activated: true },
+                RedstoneEvent::Sound { pos: [0, 64, 0], class: OpenableClass::Lever, open: true },
             ]
         );
         // X7 signal table (checker-output.txt:18-25)
@@ -677,9 +676,9 @@ mod part6_tests {
                 RedstoneEvent::SetBlock { pos: [0, 64, 0], flags: 3, open: None, powered: true, waterlogged: None },
                 RedstoneEvent::UpdateNeighborsAt { pos: [0, 64, 0], source_id: id("lever") },
                 RedstoneEvent::UpdateNeighborsAt { pos: [-1, 64, 0], source_id: id("lever") },
-                RedstoneEvent::DoorSoundAndEvent { pos: [-2, 64, 0], open: true },
+                RedstoneEvent::Sound { pos: [-2, 64, 0], class: OpenableClass::Door, open: true },
                 RedstoneEvent::SetBlock { pos: [-2, 64, 0], flags: 2, open: Some(true), powered: true, waterlogged: None },
-                RedstoneEvent::LeverSoundAndEvent { pos: [0, 64, 0], activated: true },
+                RedstoneEvent::Sound { pos: [0, 64, 0], class: OpenableClass::Lever, open: true },
             ]
         );
         // Only lower half written by neighborChanged; upper stays unchanged until shape wave (expected-harness-output.txt:38-39)
@@ -693,9 +692,9 @@ mod part6_tests {
                 RedstoneEvent::SetBlock { pos: [0, 64, 0], flags: 3, open: None, powered: false, waterlogged: None },
                 RedstoneEvent::UpdateNeighborsAt { pos: [0, 64, 0], source_id: id("lever") },
                 RedstoneEvent::UpdateNeighborsAt { pos: [-1, 64, 0], source_id: id("lever") },
-                RedstoneEvent::DoorSoundAndEvent { pos: [-2, 64, 0], open: false },
+                RedstoneEvent::Sound { pos: [-2, 64, 0], class: OpenableClass::Door, open: false },
                 RedstoneEvent::SetBlock { pos: [-2, 64, 0], flags: 2, open: Some(false), powered: false, waterlogged: None },
-                RedstoneEvent::LeverSoundAndEvent { pos: [0, 64, 0], activated: false },
+                RedstoneEvent::Sound { pos: [0, 64, 0], class: OpenableClass::Lever, open: false },
             ]
         );
 
@@ -713,9 +712,9 @@ mod part6_tests {
                 RedstoneEvent::SetBlock { pos: [0, 64, 0], flags: 3, open: None, powered: true, waterlogged: None },
                 RedstoneEvent::UpdateNeighborsAt { pos: [0, 64, 0], source_id: id("lever") },
                 RedstoneEvent::UpdateNeighborsAt { pos: [-1, 64, 0], source_id: id("lever") },
-                RedstoneEvent::TrapDoorSoundAndEvent { pos: [-2, 64, 0], open: true },
+                RedstoneEvent::Sound { pos: [-2, 64, 0], class: OpenableClass::TrapDoor, open: true },
                 RedstoneEvent::SetBlock { pos: [-2, 64, 0], flags: 2, open: Some(true), powered: true, waterlogged: Some(false) },
-                RedstoneEvent::LeverSoundAndEvent { pos: [0, 64, 0], activated: true },
+                RedstoneEvent::Sound { pos: [0, 64, 0], class: OpenableClass::Lever, open: true },
             ]
         );
         // X11: door at -3 untouched
@@ -735,7 +734,7 @@ mod part6_tests {
         w.set_cell_raw([3, 64, 0], lever(AttachFace::Floor, Direction::North, true));
         apply_openable(&mut w, [2, 65, 0], id("stone"), &mut ev);
         assert_eq!(ev, vec![
-            RedstoneEvent::DoorSoundAndEvent { pos: [2, 65, 0], open: true },
+            RedstoneEvent::Sound { pos: [2, 65, 0], class: OpenableClass::Door, open: true },
             RedstoneEvent::SetBlock { pos: [2, 65, 0], flags: 2, open: Some(true), powered: true, waterlogged: None },
         ]);
 
@@ -763,7 +762,7 @@ mod part6_tests {
         ev.clear();
         apply_openable(&mut wt, [4, 64, 0], id("stone"), &mut ev);
         assert_eq!(ev, vec![
-            RedstoneEvent::TrapDoorSoundAndEvent { pos: [4, 64, 0], open: true },
+            RedstoneEvent::Sound { pos: [4, 64, 0], class: OpenableClass::TrapDoor, open: true },
             RedstoneEvent::SetBlock { pos: [4, 64, 0], flags: 2, open: Some(true), powered: true, waterlogged: Some(true) },
             RedstoneEvent::ScheduleWaterTick { pos: [4, 64, 0], delay: 5 },
         ]);
@@ -775,7 +774,7 @@ mod part6_tests {
         wt.set_cell_raw([5, 64, 0], lever(AttachFace::Floor, Direction::North, false));
         apply_openable(&mut wt, [4, 64, 0], id("stone"), &mut ev);
         assert_eq!(ev, vec![
-            RedstoneEvent::TrapDoorSoundAndEvent { pos: [4, 64, 0], open: false },
+            RedstoneEvent::Sound { pos: [4, 64, 0], class: OpenableClass::TrapDoor, open: false },
             RedstoneEvent::SetBlock { pos: [4, 64, 0], flags: 2, open: Some(false), powered: false, waterlogged: Some(true) },
             RedstoneEvent::ScheduleWaterTick { pos: [4, 64, 0], delay: 5 },
         ]);
@@ -788,7 +787,7 @@ mod part6_tests {
         apply_openable(&mut wg, [6, 64, 0], id("stone"), &mut ev);
         assert_eq!(ev, vec![
             RedstoneEvent::SetBlock { pos: [6, 64, 0], flags: 2, open: Some(true), powered: true, waterlogged: None },
-            RedstoneEvent::FenceGateSoundAndEvent { pos: [6, 64, 0], open: true },
+            RedstoneEvent::Sound { pos: [6, 64, 0], class: OpenableClass::FenceGate, open: true },
         ]);
         // X4: pre-opened fence gate + signal ON -> write only, no sound
         wg.set_cell_raw([6, 64, 0], gate(true, false));
