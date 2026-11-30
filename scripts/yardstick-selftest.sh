@@ -36,11 +36,17 @@ cat > "$root/engine/law/tests/data/fixture.tsv" <<'EOF'
 3 4
 EOF
 cat > "$root/engine/law/tests/fixture.rs" <<'EOF'
+/// The table's rows, by the walker's rule: not blank, not a `#` header.
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).count()
+}
+
 #[test]
 fn reads_the_table() {
     let table = std::fs::read_to_string("engine/law/tests/data/fixture.tsv").unwrap();
-    let rows = table.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).count();
-    assert_eq!(rows, 2);
+    assert!(table.contains("1 2"), "the first row");
+    // The count assertion names the table and counts it: the one shape the instrument reads.
+    assert_eq!(rows_of(include_str!("data/fixture.tsv")), 2, "data/fixture.tsv");
     assert_eq!(law::twice(2), 4);
 }
 EOF
@@ -169,6 +175,90 @@ cp "$root/README.md.bak" "$root/README.md"
 probe "P8c the recorded block may not stay recorded once it agrees" 1 'still records its block as stale' scripts/yardstick.sh --check
 perl -i -ne 'print unless /^README\.md\tblock$/' "$root/scripts/yardstick.debt"
 probe "P8d dropping the record leaves the fixture green" 0 'yardstick: ok' scripts/yardstick.sh --check
+
+# --- rows are the walker's, and protection is a row-count assertion on that table ------------------
+# The two defects these probes hold down: a `#` header counted as a row (so a table's total moved when
+# prose was added, and an assertion on the true total missed by the number of headers), and a table
+# "protected" by any number that happened to sit in a test naming it.
+field() { printf '%s' "$1" | sed -n "s/.*$2 \([0-9]*\) $3.*/\1/p"; }
+count_protected() { printf '%s' "$1" | sed -n 's/.*, \([0-9]*\) count-protected$/\1/p'; }
+rows_in_line() { printf '%s' "$1" | sed -n 's/.*witnesses \([0-9]*\) rows.*/\1/p'; }
+base_protected=$(count_protected "$line")
+
+# P9 — a cite and a column list are not rows: a planted table with two `#` lines and three rows adds
+# three to the line, not five, and the report counts the table at three.
+printf '# source: jar 26.2 Fixture.member 0-1\n# columns: a b\n1\t2\n3\t4\n5\t6\n' > "$root/engine/law/tests/data/header.tsv"
+printf '# source: jar 26.2 Fixture.member 0-1\n\n#[test]\nfn reads_header() {\n    let t = std::fs::read_to_string("engine/law/tests/data/header.tsv").unwrap();\n    assert!(t.contains("5\\t6"), "the last row");\n}\n' > "$root/engine/law/tests/header.rs"
+probe "P9  a table's two header lines are not rows, in the line the docs quote" 0 \
+  "$(( $(rows_in_line "$line") + 3 )) rows" scripts/yardstick.sh
+probe "P9b and not rows in the table's own count either" 0 'header|3|no' \
+  -c 'perl scripts/law-judged.pl | tr "\t" "|"'
+
+# P9c — the defect itself: adding a header line moves nothing, because a header is not a row.
+printf '# a third line of prose\n' >> "$root/engine/law/tests/data/header.tsv"
+probe "P9c one more header line leaves the line's total where it was" 0 \
+  "$(( $(rows_in_line "$line") + 3 )) rows in $(( $(field "$line" 'in' 'tables') + 1 )) tables" scripts/yardstick.sh
+probe "P9d and leaves the table's own count where it was" 0 'header|3|no' \
+  -c 'perl scripts/law-judged.pl | tr "\t" "|"'
+
+# P10 — a table protected only by a number that is not its rows. The test names the table in the
+# failure message and asserts `table.lines().count() == 3`, which is the header-inclusive count the
+# old rule accepted; the row total is 2, so nothing protects it and the count does not move.
+printf '# source: jar 26.2 Fixture.member 0-1\n7 8\n9 10\n' > "$root/engine/law/tests/data/lonely.tsv"
+cat > "$root/engine/law/tests/lonely.rs" <<'EOF'
+#[test]
+fn reads_lonely() {
+    let table = std::fs::read_to_string("engine/law/tests/data/lonely.tsv").unwrap();
+    let all_lines = table.lines().count();
+    // 3 is every line of the file, the cite included: the coincidence, and the name is in the message.
+    assert_eq!(all_lines, 3, "data/lonely.tsv: every line");
+}
+EOF
+probe "P10 a number that only sits beside the table protects nothing" 0 \
+  ", $base_protected count-protected" scripts/yardstick.sh
+probe "P10b and the report says so, table by table" 0 'lonely|2|no|' \
+  -c 'perl scripts/law-judged.pl | tr "\t" "|"'
+
+# P11 — the same table, protected by a row-count assertion that names it and counts it. The pair is
+# the proof: the instrument reads which assertion is about the table, not how near its number is.
+cat > "$root/engine/law/tests/lonely.rs" <<'EOF'
+fn rows_of(text: &str) -> usize {
+    text.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).count()
+}
+
+#[test]
+fn reads_lonely() {
+    let table = std::fs::read_to_string("engine/law/tests/data/lonely.tsv").unwrap();
+    let all_lines = table.lines().count();
+    assert_eq!(all_lines, 3, "data/lonely.tsv: every line");
+    assert_eq!(rows_of(include_str!("data/lonely.tsv")), 2, "data/lonely.tsv");
+}
+EOF
+probe "P11 the table's own row count protects it" 0 \
+  ", $(( base_protected + 1 )) count-protected" scripts/yardstick.sh
+probe "P11b and the report names the assertion that carries it" 0 'lonely|2|yes|engine/law/tests/lonely.rs:' \
+  -c 'perl scripts/law-judged.pl | tr "\t" "|"'
+
+# P11c — a count assertion with the wrong number is not protection, and is printed as stale rather
+# than counted: a table cannot be pinned to a total it does not have.
+perl -i -pe 's/\), 2, "data\/lonely\.tsv"\)/), 3, "data\/lonely.tsv")/' "$root/engine/law/tests/lonely.rs"
+probe "P11c an assertion on the wrong total protects nothing" 0 \
+  ", $base_protected count-protected" scripts/yardstick.sh
+probe "P11d and is named stale, with the total the table has" 0 'lonely has 2 rows; asserts 3 at engine/law/tests/lonely.rs:' \
+  -c 'perl scripts/law-judged.pl | tr "\t" "|"'
+
+# P12 — the class, not the instance: if the walker's rule drifts back to counting `#` lines, the two
+# instruments disagree and the gate says so instead of quoting one of the two numbers.
+rm -f "$root/engine/law/tests/lonely.rs" "$root/engine/law/tests/data/lonely.tsv" \
+      "$root/engine/law/tests/header.rs" "$root/engine/law/tests/data/header.tsv"
+cp "$root/scripts/law-judged.pl" "$root/law-judged.bak"
+perl -0777 -i -pe 's{sub row_lines \{.*?\n\}}{sub row_lines { my \$t = shift; return scalar(() = \$t =~ /\n/g) }}s' "$root/scripts/law-judged.pl"
+probe "P12 a walker that counts headers fails as the two rules disagreeing" 1 \
+  'the two row rules disagree' scripts/yardstick.sh --check
+cp "$root/law-judged.bak" "$root/scripts/law-judged.pl"
+
+# P13 — every planting restored: the fixture is green again, and its line is the one it started with.
+probe "P13 the fixture is back to the line it started with" 0 "yardstick: ok — $line" scripts/yardstick.sh --check
 
 echo "yardstick selftest: $pass passed, $fail failed"
 [ "$fail" = 0 ]

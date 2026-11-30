@@ -31,12 +31,13 @@
 #
 # What is counted, per map/principles.md 21: the law's lines *with the tests* (`--with-tests`:
 # `src/` including its `#[cfg(test)]` items, `tests/`, and `build.rs`), so moving a test cannot
-# shrink the number; the witness rows (`tests/data/*.tsv`, non-blank and not a `#` header: 11414 on
-# this tree — the meter lane's line counted all 11870 non-blank lines, headers included, and a
-# header is not a witness row); and the judged fraction, the src lines a table-reading test names
-# (`scripts/law-judged.pl`), a floor by name. Beside it, how many tables only a row-count assertion
-# protects: a control, not evidence. A metric the evidence can be deleted to improve is not a
-# metric. Never a reward.
+# shrink the number; the witness rows (`tests/data/*.tsv`, non-blank and not a `#` header — a header
+# is a cite or a column list, never a row), counted twice and required to agree: once here and once by
+# the walker, `scripts/law-judged.pl`, whose rule is `tests/support/walk.rs`'s own, so an assertion on
+# a table's total and the total this line quotes cannot be one apart; and the judged fraction, the src
+# lines a table-reading test names (`scripts/law-judged.pl`), a floor by name. Beside it, how many
+# tables a row-count assertion that names its table protects: a control, not evidence. A metric the
+# evidence can be deleted to improve is not a metric. Never a reward.
 #
 # What is *not* audited, named so it is not mistaken for covered: a number with no unit and no `T =`
 # in front of it (`S225` turns, section numbers, coordinates, a jar's sha); a proposal's number, by
@@ -55,7 +56,7 @@ cd "${YARDSTICK_ROOT:-$(git rev-parse --show-toplevel)}"
 read -r src_counted src_code src_test < <(perl scripts/law-lines.pl --with-tests)
 read -r tst_counted _unused < <(perl scripts/law-lines.pl --with-tests $(find engine/law/tests -name '*.rs' | sort))
 read -r build_counted _unused < <(perl scripts/law-lines.pl --with-tests engine/law/build.rs)
-read -r judged judged_base judged_pct protected _tables < <(perl scripts/law-judged.pl --fields)
+read -r judged judged_base judged_pct protected _tables walked < <(perl scripts/law-judged.pl --fields)
 tables=$(ls engine/law/tests/data/*.tsv | wc -l)
 rows=$(cat engine/law/tests/data/*.tsv | grep -v '^[[:space:]]*$' | grep -cv '^[[:space:]]*#' || true)
 floor=$(grep -v '^[[:space:]]*$' scripts/witnesses.floor 2>/dev/null | head -1 | tr -d '\r' || true)
@@ -63,7 +64,7 @@ lines=$((src_counted + tst_counted + build_counted))
 code=$((src_code + build_counted))
 tests=$((src_test + tst_counted))
 files=$(find engine/law -name '*.rs' | wc -l)
-for v in "$src_counted" "$src_code" "$tst_counted" "$build_counted" "$judged" "$judged_base" "$rows" "$floor"; do
+for v in "$src_counted" "$src_code" "$tst_counted" "$build_counted" "$judged" "$judged_base" "$rows" "$floor" "$walked"; do
   case $v in ''|*[!0-9]*) echo "yardstick: the instruments printed '$v', so there is no line to quote" >&2; exit 2;; esac
 done
 line="law $lines lines with the tests ($code code, $tests test), $files files; judged $judged of $judged_base ($judged_pct%); witnesses $rows rows in $tables tables, floor $floor, $protected count-protected"
@@ -151,7 +152,17 @@ esac
 fail=0
 
 # 3a. The rows: data, so the record may only go up, and a fall is not a rewrite of the number,
-# it is the shape of a deletion.
+# it is the shape of a deletion. Two instruments count them — a grep here and the walker in
+# `scripts/law-judged.pl` — because one rule counted a `#` header as a row and the other did not, and
+# a table's total was then one number in the line and another in the assertion meant to pin it. A
+# disagreement is a defect in the instrument, not a number to re-quote.
+if [ "$rows" != "$walked" ]; then
+  echo "yardstick: the two row rules disagree: the grep counts $rows rows, the walker counts $walked." >&2
+  echo "  A row is what engine/law/tests/support/walk.rs says it is: not blank, not opening with '#'." >&2
+  echo "  A header is a cite or a column list, never a row; until both instruments say so, one of them" >&2
+  echo "  is counting lines and the count assertion on a table's total is off by the headers it has." >&2
+  fail=1
+fi
 if [ "$rows" -lt "$floor" ]; then
   echo "yardstick: witnesses fell to $rows rows, below the floor of $floor. Rows are data, so a" >&2
   echo "deletion is proven by verdicts alone, never by lowering the floor." >&2
