@@ -1,0 +1,5 @@
+# source: derived from engine/law/src/mining.rs:1
+water-still 1 0 WATER_SOURCE 3
+dry-still 0 0 AIR 3
+water-moving 1 1 WATER_SOURCE 67
+dry-moving 0 1 AIR 67

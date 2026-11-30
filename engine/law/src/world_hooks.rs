@@ -11,8 +11,10 @@
 //!
 //! Block identity is strictly data-driven (`BlockId` and properties, never block-name strings).
 
+use std::sync::OnceLock;
 use crate::interact::{AttachFace, BlockHitResult, BlockId, ClipFluidMode, Direction, Power, direct};
 use crate::basis::cell::{CellState, StateId, WaterContainer, WorldMut, DIRECTION};
+use crate::fluid::FlowKind;
 use crate::neighbor::update_flags;
 use crate::{Aabb, BlockPos, Vec3};
 
@@ -179,12 +181,16 @@ pub enum BucketUseResult {
     Success(FilledResult),
 }
 
+/// `BucketItem`'s source state per content, resolved once. `BlockId::of` formats its key
+/// (`minecraft:water`) and hashes it, so a per-use lookup is an allocation per bucket; the row
+/// here is the state itself, indexed by the content's ordinal.
 fn bucket_source(content: BucketContent) -> StateId {
-    match content {
+    static SOURCES: [OnceLock<StateId>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    *SOURCES[content as usize].get_or_init(|| match content {
         BucketContent::Water => BlockId::of("water").default_state(),
         BucketContent::Lava => BlockId::of("lava").default_state(),
         BucketContent::Empty => StateId::AIR,
-    }
+    })
 }
 
 /// `BucketPickup.pickupBlock` for liquid blocks and waterlogged blocks.
@@ -194,9 +200,12 @@ pub(crate) fn bucket_pickup_block(
     events: &mut Vec<CellEvent>,
 ) -> Option<(BucketStack, BucketSound)> {
     let cell = world.cell(pos);
-    let (content, sound) = match cell.block().name() {
-        "water" if cell.get("level") == Some("0") => (BucketContent::Water, BucketSound::PickupWater),
-        "lava" if cell.get("level") == Some("0") => (BucketContent::Lava, BucketSound::PickupLava),
+    // The state's own fluid row (kind + amount), not its name: a source is `amount.source`.
+    let (content, sound) = match cell.kind() {
+        CellState::Fluid { kind, cell: amount } if amount.source => match kind {
+            FlowKind::Water => (BucketContent::Water, BucketSound::PickupWater),
+            FlowKind::Lava { .. } => (BucketContent::Lava, BucketSound::PickupLava),
+        },
         _ if cell.is_waterlogged_container() && cell.get("waterlogged") == Some("true") => {
             let dry = cell.with_bool("waterlogged", false);
             events.push(CellEvent::SetBlock { pos, state: dry, flags: UPDATE_ALL });
@@ -262,7 +271,7 @@ pub(crate) fn bucket_empty_contents(
             events.push(CellEvent::ScheduleFluidTick { pos, fluid: content, delay: WATER_TICK_DELAY });
         }
     } else {
-        if !is_client_side && can_replace && !rules.is_air && !matches!(state.block().name(), "water" | "lava") {
+        if !is_client_side && can_replace && !rules.is_air && !matches!(state.kind(), CellState::Fluid { .. }) {
             events.push(CellEvent::DestroyBlock { pos, drop: true });
         }
         let source = bucket_source(content);
@@ -465,17 +474,84 @@ impl PressurePlateState {
     pub fn compute_signal_strength(self, pos: BlockPos, entities: &[TriggerEntity]) -> u8 {
         let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
         let mobs_only = matches!(self.kind, PressurePlateKind::Binary { mobs_only: true });
-        let count = entities
-            .iter()
-            .filter(|e| {
-                !e.is_spectator
-                    && !e.is_ignoring_block_triggers
-                    && (!mobs_only || e.is_living)
-                    && e.bbox.intersects(touch)
-            })
-            .count() as i32;
+        let count = entities.iter().filter(|e| counts_on_plate(e, touch, mobs_only)).count() as i32;
         weighted_or_binary_signal(self.kind, count)
     }
+}
+
+/// `BasePressurePlateBlock.getEntityCount`'s one predicate: not a spectator, not ignoring block
+/// triggers, a mob if the plate only senses mobs, and the box touching the plate's touch box.
+///
+/// The poll and the occupancy set both call this, so a fast path cannot drift from its oracle.
+#[inline]
+pub fn counts_on_plate(entity: &TriggerEntity, touch: Aabb, mobs_only: bool) -> bool {
+    !entity.is_spectator
+        && !entity.is_ignoring_block_triggers
+        && (!mobs_only || entity.is_living)
+        && entity.bbox.intersects(touch)
+}
+
+/// What a pressure plate can count, kept as the set the movement path edits.
+///
+/// `compute_signal_strength` filters **every entity in the world** on every step, which makes a
+/// plate world-proportional per bot tick. The count can change only when an entity crosses the
+/// plate's touch box, or when the set changes (a spawn, a despawn): so the plate holds the indices
+/// of the bodies whose box touches it, and a step reads those bodies only.
+///
+/// The flags are read **live** off `entities`, so a flag flip on a body already inside needs no
+/// edit. A body that *moved* does, because its box may have left — that is the one thing the write
+/// path must report, and it already knows it (it is moving the box).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlateOccupancy {
+    /// Indices into the caller's entity slice, ascending. An index means "this body's box touched
+    /// the plate's box at its last edit".
+    touching: Vec<u32>,
+}
+
+impl PlateOccupancy {
+    /// An entity crossed into the box, or a body spawned inside it.
+    #[inline]
+    pub fn enter(&mut self, i: u32) {
+        if let Err(at) = self.touching.binary_search(&i) {
+            self.touching.insert(at, i);
+        }
+    }
+
+    /// An entity crossed out of the box, or left the world.
+    #[inline]
+    pub fn leave(&mut self, i: u32) {
+        if let Ok(at) = self.touching.binary_search(&i) {
+            self.touching.remove(at);
+        }
+    }
+
+    /// A whole set changed at once — a section load, a dimension change, a spawn batch. The caller
+    /// passes everything that touches the box now.
+    pub fn cleared_to(&mut self, indices: impl IntoIterator<Item = u32>) {
+        self.touching = indices.into_iter().collect();
+        self.touching.sort_unstable();
+        self.touching.dedup();
+    }
+
+    /// How many occupants the plate counts. `O(occupants)`, and the same predicate the poll uses.
+    pub fn count(&self, kind: PressurePlateKind, pos: BlockPos, entities: &[TriggerEntity]) -> i32 {
+        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
+        let mobs_only = matches!(kind, PressurePlateKind::Binary { mobs_only: true });
+        self.touching
+            .iter()
+            .filter_map(|&i| entities.get(i as usize))
+            .filter(|e| counts_on_plate(e, touch, mobs_only))
+            .count() as i32
+    }
+
+    /// `BasePressurePlateBlock.getSignalStrength` over the occupants — equal to
+    /// `compute_signal_strength` whenever the set is current, which is the certificate.
+    pub fn signal(&self, kind: PressurePlateKind, pos: BlockPos, entities: &[TriggerEntity]) -> u8 {
+        weighted_or_binary_signal(kind, self.count(kind, pos, entities))
+    }
+
+    /// The indices this plate believes are inside, for the write path to diff against.
+    pub fn touching(&self) -> &[u32] { &self.touching }
 }
 
 /// Exact `PressurePlateBlock` (`> 0 ? 15 : 0`) and `WeightedPressurePlateBlock`
@@ -626,37 +702,114 @@ pub enum SensorInput<'a> {
     Scheduled { bodies: &'a [TriggerEntity], arrows: &'a [Aabb] },
 }
 
+/// Which bodies a trigger's recheck reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    /// `BasePressurePlateBlock`: the entity count through its sensitivity and weight.
+    Bodies,
+    /// `ButtonBlock`: only arrows that are activatable.
+    Arrows,
+}
+
+/// One row per trigger class: what `Use` does to it and what its recheck reads. The write
+/// itself is `SensorPulse` for every row, so a new trigger class (a diode, a lever) is a line
+/// here plus its payload case, and `sensor_events` grows no arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TriggerRow {
+    /// `Use` on an idle trigger presses it by hand (`ButtonBlock.use`); a plate has no `Use`.
+    pub hand_press: bool,
+    pub reads: Reads,
+}
+
+const TRIGGER_ROWS: [TriggerRow; 2] = [
+    TriggerRow { hand_press: false, reads: Reads::Bodies },
+    TriggerRow { hand_press: true, reads: Reads::Arrows },
+];
+
+/// The payload a trigger class carries, classified once from the cell.
+#[derive(Clone, Copy)]
+pub enum Trigger {
+    Plate(PressurePlateState),
+    Button(ButtonState),
+}
+
+impl CellState {
+    /// The trigger row and payload, or `None` for a cell that answers no sensor input.
+    pub const fn trigger(self) -> Option<Trigger> {
+        match self {
+            CellState::PressurePlate(plate) => Some(Trigger::Plate(plate)),
+            CellState::Button(button) => Some(Trigger::Button(button)),
+            _ => None,
+        }
+    }
+}
+
+impl Trigger {
+    pub const fn row(self) -> TriggerRow {
+        match self {
+            Trigger::Plate(_) => TRIGGER_ROWS[0],
+            Trigger::Button(_) => TRIGGER_ROWS[1],
+        }
+    }
+
+    /// The signal it is already emitting: the plate's `signal`, the button's `powered`.
+    pub const fn own_signal(self) -> u8 {
+        match self {
+            Trigger::Plate(plate) => plate.own_signal(),
+            Trigger::Button(button) => button.own_signal(),
+        }
+    }
+
+    /// What a recheck writes, chosen by the row's `reads`: bodies for a plate, arrows for a button.
+    fn recheck(
+        self, state: StateId, pos: BlockPos, input: SensorInput<'_>, events: &mut Vec<CellEvent>,
+    ) {
+        let (bodies, arrows) = match input {
+            SensorInput::Contact { bodies, arrows, .. } | SensorInput::Scheduled { bodies, arrows } => (bodies, arrows),
+            SensorInput::Use => return,
+        };
+        match (self.row().reads, self) {
+            (Reads::Bodies, Trigger::Plate(plate)) => {
+                pressure_plate_check_pressed(state, plate, pos, bodies, events)
+            }
+            (Reads::Arrows, Trigger::Button(button)) => {
+                let bounds = button.shape().moved(Vec3::block_corner(pos));
+                let pressed = button.arrow_activatable && arrows.iter().any(|arrow| arrow.intersects(bounds));
+                update_button(state, button, pos, pressed, false, events);
+            }
+            _ => {}
+        }
+    }
+
+    /// `ButtonBlock.use` on an idle trigger: the row says whether this class has a `Use` at all.
+    fn press(self, state: StateId, pos: BlockPos, events: &mut Vec<CellEvent>) -> Option<ButtonUseResult> {
+        let Trigger::Button(button) = self else { return None };
+        update_button(state, button, pos, true, true, events);
+        Some(ButtonUseResult::Success)
+    }
+}
+
 pub(crate) fn sensor_events(
     state: StateId, pos: BlockPos, input: SensorInput<'_>, events: &mut Vec<CellEvent>,
 ) -> Option<ButtonUseResult> {
-    let sensor = state.kind();
-    let active = match sensor {
-        CellState::Button(button) => button.powered,
-        CellState::PressurePlate(plate) => plate.signal > 0,
-        _ => return None,
-    };
-    let (bodies, arrows) = match input {
+    let sensor = state.kind().trigger()?;
+    let active = sensor.own_signal() > 0;
+    match input {
         SensorInput::Use => {
-            let CellState::Button(button) = sensor else { return None };
+            // A class with no `Use` answers nothing, active or not (the button's own test).
+            if !sensor.row().hand_press {
+                return None;
+            }
             if active {
                 return Some(ButtonUseResult::Consume);
             }
-            update_button(state, button, pos, true, true, events);
-            return Some(ButtonUseResult::Success);
+            return sensor.press(state, pos, events);
         }
-        SensorInput::Contact { bodies, arrows, client: false } if !active => (bodies, arrows),
-        SensorInput::Scheduled { bodies, arrows } if active => (bodies, arrows),
+        SensorInput::Contact { client: false, .. } if !active => {}
+        SensorInput::Scheduled { .. } if active => {}
         _ => return None,
-    };
-    match sensor {
-        CellState::PressurePlate(plate) => pressure_plate_check_pressed(state, plate, pos, bodies, events),
-        CellState::Button(button) => {
-            let bounds = button.shape().moved(Vec3::block_corner(pos));
-            let pressed = button.arrow_activatable && arrows.iter().any(|arrow| arrow.intersects(bounds));
-            update_button(state, button, pos, pressed, false, events);
-        }
-        _ => unreachable!(),
     }
+    sensor.recheck(state, pos, input, events);
     None
 }
 
@@ -747,6 +900,71 @@ impl TripwireHookState {
     }
 }
 
+/// A cell's role on the line a hook owns, with the payload the walkers need.
+#[derive(Clone, Copy)]
+pub enum LineRole {
+    /// Carries the line.
+    Wire(TripwireWireState),
+    /// Ends the line: the far hook.
+    Hook(TripwireHookState),
+    /// Anything else: the line stops here.
+    Off,
+}
+
+/// What a role answers. The hook's write set, in `writeHook` order, is: the recheck tick, the far
+/// hook, its neighbour notify, the far feedback, this feedback, this hook, then every wire whose
+/// `attached` moved — so `takes_attached` is the last of those, and only a wire takes it.
+/// A new cell class that joins a line is one line here plus its payload case, not a new arm at
+/// the seven walkers.
+#[derive(Clone, Copy)]
+pub struct LineRow {
+    /// the walk stops here (a hook)
+    pub ends: bool,
+    /// takes the hook's `attached` write
+    pub takes_attached: bool,
+}
+
+const LINE_ROWS: [LineRow; 3] = [
+    LineRow { ends: false, takes_attached: true },
+    LineRow { ends: true, takes_attached: false },
+    LineRow { ends: false, takes_attached: false },
+];
+
+impl LineRole {
+    pub const fn row(self) -> LineRow {
+        match self {
+            LineRole::Wire(_) => LINE_ROWS[0],
+            LineRole::Hook(_) => LINE_ROWS[1],
+            LineRole::Off => LINE_ROWS[2],
+        }
+    }
+
+    pub const fn hook(self) -> Option<TripwireHookState> {
+        match self {
+            LineRole::Hook(hook) => Some(hook),
+            _ => None,
+        }
+    }
+
+    pub const fn wire(self) -> Option<TripwireWireState> {
+        match self {
+            LineRole::Wire(wire) => Some(wire),
+            _ => None,
+        }
+    }
+}
+
+impl CellState {
+    /// The line role. The only place a cell name becomes a walker's behaviour.
+    pub const fn line_role(self) -> LineRole {
+        match self {
+            CellState::TripwireHook(hook) => LineRole::Hook(hook),
+            CellState::TripwireWire(wire) => LineRole::Wire(wire),
+            _ => LineRole::Off,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TripwireHookFeedback {
     ClickOn,
@@ -774,14 +992,12 @@ impl TripwireLine {
         changed_dist: i32, changed: Option<TripwireWireState>,
     ) -> Self {
         for i in from..TRIPWIRE_DIST_MAX {
-            let wire = match world.cell(step_n(dir, pos, i)).kind() {
-                CellState::TripwireHook(hook) => {
-                    self.far = if hook.facing == dir.opposite() { i } else { 0 };
-                    break;
-                }
-                CellState::TripwireWire(wire) => Some(wire),
-                _ => None,
-            };
+            let role = world.cell(step_n(dir, pos, i)).kind().line_role();
+            if let Some(hook) = role.hook() {
+                self.far = if hook.facing == dir.opposite() { i } else { 0 };
+                break;
+            }
+            let wire = role.wire();
             let Some(wire) = (if i == changed_dist { changed.or(wire) } else { wire }) else {
                 self.attached = false;
                 continue;
@@ -889,7 +1105,7 @@ fn write_hook_line(
         let far_pos = step_n(dir, pos, line.far);
         set_hook(world, far_pos, TripwireHookState { facing: dir.opposite(), ..hook_new }, events);
         notify_attached(far_pos, dir, state.block_id, events);
-        if !matches!(world.cell(pos).kind(), CellState::TripwireHook(_)) {
+        if !matches!(world.cell(pos).kind().line_role(), LineRole::Hook(_)) {
             return hook_on_removed(hook_new, world, pos, events);
         }
         emit_hook_state(far_pos, hook_new, state, events);
@@ -903,7 +1119,11 @@ fn write_hook_line(
     }
     if state.attached != hook_new.attached {
         for j in 1..line.far {
-            if let CellState::TripwireWire(mut wire) = world.cell(step_n(dir, pos, j)).kind() {
+            let role = world.cell(step_n(dir, pos, j)).kind().line_role();
+            if !role.row().takes_attached {
+                continue;
+            }
+            if let Some(mut wire) = role.wire() {
                 wire.attached = hook_new.attached;
                 set_wire(world, step_n(dir, pos, j), wire, UPDATE_ALL, events);
             }
@@ -918,12 +1138,14 @@ fn owning_hook(
     world: &impl WorldMut, pos: BlockPos, dir: Direction, line: &mut TripwireLine,
 ) -> Option<(BlockPos, TripwireHookState, i32)> {
     for i in 1..TRIPWIRE_DIST_MAX {
-        match world.cell(step_n(dir, pos, i)).kind() {
-            CellState::TripwireHook(hook) => {
-                return (hook.facing == dir.opposite()).then_some((step_n(dir, pos, i), hook, i));
-            }
-            CellState::TripwireWire(wire) => line.powered |= !wire.disarmed && wire.powered,
-            _ => return None,
+        let role = world.cell(step_n(dir, pos, i)).kind().line_role();
+        if role.row().ends {
+            let Some(hook) = role.hook() else { return None };
+            return (hook.facing == dir.opposite()).then_some((step_n(dir, pos, i), hook, i));
+        }
+        match role.wire() {
+            Some(wire) => line.powered |= !wire.disarmed && wire.powered,
+            None => return None,
         }
     }
     None
@@ -969,7 +1191,7 @@ pub fn tripwire_entity_inside(
     if is_client_side {
         return;
     }
-    let CellState::TripwireWire(wire_st) = world.cell(pos).kind() else {
+    let Some(wire_st) = world.cell(pos).kind().line_role().wire() else {
         return;
     };
     if wire_st.powered || world.has_scheduled_tick(pos, wire_st.block_id) {
@@ -985,7 +1207,7 @@ pub fn tripwire_tick(
     entities: &[TriggerEntity],
     events: &mut Vec<CellEvent>,
 ) {
-    let CellState::TripwireWire(wire_st) = world.cell(pos).kind() else {
+    let Some(wire_st) = world.cell(pos).kind().line_role().wire() else {
         return;
     };
     if !wire_st.powered {
@@ -1005,7 +1227,7 @@ pub fn tripwire_hook_tick(
     pos: BlockPos,
     events: &mut Vec<CellEvent>,
 ) {
-    let CellState::TripwireHook(hook_st) = world.cell(pos).kind() else {
+    let Some(hook_st) = world.cell(pos).kind().line_role().hook() else {
         return;
     };
     tripwire_hook_calculate_state(world, pos, hook_st, false, true, -1, None, events);
@@ -1022,7 +1244,7 @@ pub fn tripwire_player_will_destroy(
     if is_client_side || !main_hand_is_shears {
         return;
     }
-    let CellState::TripwireWire(mut wire_st) = world.cell(pos).kind() else {
+    let Some(mut wire_st) = world.cell(pos).kind().line_role().wire() else {
         return;
     };
     wire_st.disarmed = true;
@@ -1057,5 +1279,125 @@ pub fn tripwire_hook_after_removal(
 ) {
     if !moved_by_piston {
         hook_on_removed(old_hook, world, pos, events);
+    }
+}
+
+/// The plate's certificate, as a row: a set edited only on a crossing answers exactly as the poll.
+///
+/// `compute_signal_strength` is the oracle here — it filters every entity, so it cannot be wrong
+/// about the rule. The row walks a sequence of edits a tick really makes (a body walks in, a second
+/// follows, one flips a flag while standing on it, one leaves, one spawns inside, one despawns) and
+/// asserts after **every** step that `PlateOccupancy::signal` equals the poll. That is the whole
+/// claim: the count changes only on a crossing or a set change, so the edits are enough.
+///
+/// Provenance: **ours** — an equality between the law's fast path and the law's own slow path.
+/// `world_hooks.tsv` is the Mojang evidence for the *signal formula* (`weighted_or_binary_signal`),
+/// The plate's certificate, as a row: a set edited only on a crossing answers exactly as the poll.
+///
+/// `compute_signal_strength` is the oracle here — it filters every entity, so it cannot be wrong
+/// about the rule. The row starts with nobody on the plate, then walks the edits a tick really
+/// makes (two bodies step on, a spectator steps on, one flips a flag while standing there, one
+/// stops being a mob, one steps off, one spawns inside, one despawns, a section reload) and after
+/// **every** step asserts three things: the set's count is the hardcoded number the edit predicts,
+/// its signal is that count through the formula, and the poll agrees. The hardcoded count keeps the
+/// equality from being vacuous — two empty sets agree for free, and a body at y = 0 misses the
+/// quarter-block touch box, so every count would be a free zero.
+///
+/// Provenance: **ours** — an equality between the law's fast path and the law's own slow path.
+/// `world_hooks.tsv` is the Mojang evidence for the *signal formula* (`weighted_or_binary_signal`),
+/// not for the occupancy; the two rows answer different questions and neither replaces the other.
+#[cfg(test)]
+mod plate_occupancy {
+    use super::*;
+
+    /// A standing body on the plate's own layer, at a box whose low corner is `x, z`.
+    fn at(x: f64, z: f64) -> TriggerEntity {
+        TriggerEntity {
+            bbox: Aabb::ordered(x, 64.0, z, x + 0.6, 65.8, z + 0.6),
+            is_living: true,
+            is_spectator: false,
+            is_ignoring_block_triggers: false,
+        }
+    }
+
+    #[test]
+    fn occupancy_signal_equals_the_poll_after_every_edit() {
+        let pos = [10, 64, 10];
+        let heavy = PressurePlateState { block_id: BlockId::of("heavy_weighted_pressure_plate"), kind: PressurePlateKind::Weighted { max_weight: 150 }, signal: 0 };
+        let stone = PressurePlateState { block_id: BlockId::of("stone_pressure_plate"), kind: PressurePlateKind::Binary { mobs_only: true }, signal: 0 };
+
+        // Nobody on the plate yet: two bodies nearby, one far off, one spectator nearby. Each plate
+        // gets its own copy, because the edits mutate the world as they go.
+        let nobody_on_it = || vec![at(13.4, 10.4), at(13.5, 10.6), at(16.5, 10.5), {
+            let mut s = at(13.45, 10.45);
+            s.is_spectator = true;
+            s
+        }];
+
+        // (heavy's count, stone's count) after each edit. The two differ only once a body stops
+        // being a mob, which is the whole of `mobs_only`.
+        let steps: [(&str, i32, i32); 9] = [
+            ("nobody on it", 0, 0),
+            ("two walked on", 2, 2),
+            ("a spectator walked on", 2, 2),
+            ("a flag flipped while standing", 1, 1),
+            ("no longer a mob", 2, 1),
+            ("one walked off", 1, 0),
+            ("spawned on the plate", 2, 1),
+            ("gone again", 1, 0),
+            ("cleared to one", 1, 0),
+        ];
+        // The edit that runs before each observation, in order; `None` is the untouched start.
+        let edits: [Option<fn(&mut PlateOccupancy, &mut Vec<TriggerEntity>)>; 9] = [
+            None,
+            Some(|occ, e| { e[0].bbox = at(10.4, 10.4).bbox; e[1].bbox = at(10.5, 10.6).bbox; occ.enter(0); occ.enter(1); }),
+            Some(|occ, e| { e[3].bbox = at(10.45, 10.45).bbox; occ.enter(3); }),
+            Some(|_, e| e[1].is_ignoring_block_triggers = true),
+            Some(|_, e| { e[1].is_ignoring_block_triggers = false; e[1].is_living = false; }),
+            Some(|occ, e| { occ.leave(0); e[0].bbox = at(13.0, 13.0).bbox; }),
+            Some(|occ, e| { e.push(at(10.2, 10.2)); occ.enter(4); }),
+            Some(|occ, e| { e[4].bbox = at(0.0, 0.0).bbox; occ.leave(4); }),
+            Some(|occ, _| occ.cleared_to([1])),
+        ];
+
+        for (plate, heavy_row) in [(heavy, true), (stone, false)] {
+            let mut occ = PlateOccupancy::default();
+            let mut entities = nobody_on_it();
+            for (k, (step, heavy_count, stone_count)) in steps.iter().enumerate() {
+                if let Some(edit) = edits[k] {
+                    edit(&mut occ, &mut entities);
+                }
+                let want = if heavy_row { *heavy_count } else { *stone_count };
+                assert_eq!(
+                    occ.count(plate.kind, pos, &entities),
+                    want,
+                    "{step}: the set has the wrong number of counted occupants"
+                );
+                let expected = weighted_or_binary_signal(plate.kind, want);
+                assert_eq!(occ.signal(plate.kind, pos, &entities), expected, "{step}: fast path");
+                assert_eq!(
+                    plate.compute_signal_strength(pos, &entities),
+                    expected,
+                    "{step}: the poll disagrees with the prediction"
+                );
+            }
+        }
+    }
+
+    /// The write path's job, stated as the diff a move already gives it: the one predicate answers
+    /// "inside before" and "outside after", so nothing new is needed to drive `enter`/`leave`.
+    #[test]
+    fn the_crossing_diff_is_the_write_paths_whole_job() {
+        let pos = [10, 64, 10];
+        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
+        let before = at(10.4, 10.4);
+        let after = at(10.4, 14.4);
+        assert!(counts_on_plate(&before, touch, false));
+        assert!(!counts_on_plate(&after, touch, false));
+        let mut occ = PlateOccupancy::default();
+        occ.enter(0);
+        assert_eq!(occ.touching(), &[0]);
+        occ.leave(0);
+        assert!(occ.touching().is_empty());
     }
 }

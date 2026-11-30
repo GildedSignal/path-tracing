@@ -1,0 +1,6 @@
+# source: derived from engine/law/src/place.rs:1
+stable 0 0 0 71.0 70 0 0 STABLE
+above-empty 0 0 0 71.0 70 1 0 EMPTY
+below-lip 4 1 0 71.0 70 1 0 BELOW_LIP
+no-bottom 4 0 0 71.0 70 1 0 EMPTY
+signal-empty 0 0 0 71.0 70 0 1 EMPTY

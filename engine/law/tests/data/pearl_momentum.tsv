@@ -1,2 +1,4 @@
+# source: jar mojang-26.2-server@18f91c15
+# the artefact: the pearl throw read in both jars, one row per DataVersion (4903 is 26.2, 5023 is 26.3).
 4903	3fd0000000000000	bfc0000000000000	3fe0000000000000
 5023	0000000000000000	0000000000000000	0000000000000000

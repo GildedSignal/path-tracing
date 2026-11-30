@@ -1,0 +1,9 @@
+# source: derived from engine/law/src/piston.rs:1
+contract-setblock 1 E CONTRACT 0 0 0 air FIRST SET:276
+contract-head 1 E CONTRACT 0 0 0 air HAS REMOVE_HEAD
+contract-pull 1 E CONTRACT 0 0 0 stone HAS STICKY_PULL
+drop-no-pull 1 E DROP 0 0 0 stone NOT STICKY_PULL
+drop-head 1 E DROP 0 0 0 stone HAS REMOVE_HEAD
+extend-none 1 E EXTEND 0 0 0 air NONE -
+back-neighbour 1 E CONTRACT 1 0 0 air EQ SET:2
+non-sticky-plain 0 E CONTRACT 0 0 0 stone NOT STICKY_PULL

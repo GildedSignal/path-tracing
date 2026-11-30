@@ -1,0 +1,80 @@
+# source: jar mojang-26.2-server@92fb5b2e
+# charge: an amount owed, grown by a saturating step, read against a ceiling.
+#
+# PROVENANCE. Every row states where its numbers come from in its last column:
+#   jar:<Class>.<method>@<first>-<last>   the bytecode of that class in
+#        META-INF/versions/26.2/server-26.2.jar (sha256 183c0499c5f855570ee487dd38e141a53f0121f83a0b07a3bac2d8b6698823e8,
+#        inside minecraft-26.2-server.jar), the expression at those offsets evaluated for the row's
+#        inputs. Reproduce with the rig's $Jdk\javap.exe -p -c -classpath server-26.2.jar <class>.
+#   derived:<file>:<line>                reconstructed from a law that already exists in this crate.
+#   recording:<path>                     a recorded run.
+# A row with no provenance, or an unknown kind, is refused by tests/charge_witness.rs.
+#
+# STEP <owed> <mul> <add> <times> <out> <provenance>
+#   one step is owed*mul + add in i64, pinned to i32::MAX; `times` applies it that many times.
+#   2n+1 once is AnvilMenu.calculateIncreasedRepairCost; once per surviving enchantment is
+#   GrindstoneMenu.removeNonCursesFrom, which reaches 2^k - 1 from 0.
+STEP	0	2	1	1	1	jar:AnvilMenu.calculateIncreasedRepairCost@0-15
+STEP	5	2	1	1	11	jar:AnvilMenu.calculateIncreasedRepairCost@0-15
+STEP	3	2	1	2	15	jar:GrindstoneMenu.removeNonCursesFrom@35-57
+STEP	0	2	1	3	7	jar:GrindstoneMenu.removeNonCursesFrom@35-57
+STEP	0	2	1	30	1073741823	jar:GrindstoneMenu.removeNonCursesFrom@35-57
+STEP	0	2	1	31	2147483647	jar:AnvilMenu.calculateIncreasedRepairCost@8-14
+STEP	0	2	1	40	2147483647	jar:AnvilMenu.calculateIncreasedRepairCost@8-14
+STEP	2147483647	2	1	1	2147483647	jar:AnvilMenu.calculateIncreasedRepairCost@8-14
+STEP	7	2	1	0	7	jar:GrindstoneMenu.removeNonCursesFrom@35-57
+STEP	0	1	4	3	12	jar:AnvilMenu.createResult@704-711
+#
+# TOTAL <base> <steps> <out> <provenance>
+#   the screen's number: clamp(base + steps, 0, i32::MAX), computed in i64.
+TOTAL	0	45	45	jar:AnvilMenu.createResult@854-865
+TOTAL	60	1	61	jar:AnvilMenu.createResult@854-865
+TOTAL	2147483647	1	2147483647	jar:AnvilMenu.createResult@854-865
+TOTAL	0	0	0	jar:AnvilMenu.createResult@846-853
+TOTAL	-5	2	0	jar:AnvilMenu.createResult@854-865
+#
+# READ <owed> <ceiling> <rule> <level> <rest> <refused> <provenance>
+#   keep  : not read, the amount stands (the item-borne charge only saturates).
+#   refuse: the number stands and nothing is handed over above the ceiling.
+#   drop  : the excess vanishes, the number is the ceiling.
+#   return: the excess comes back as `rest` (the mending round).
+READ	45	39	refuse	45	0	1	jar:AnvilMenu.createResult@923-948
+READ	40	39	refuse	40	0	1	jar:AnvilMenu.createResult@923-948
+READ	39	39	refuse	39	0	0	jar:AnvilMenu.createResult@923-948
+READ	61	39	drop	39	0	0	jar:AnvilMenu.createResult@897-915
+READ	45	39	drop	39	0	0	jar:AnvilMenu.createResult@897-915
+READ	45	39	keep	45	0	0	jar:AnvilMenu.calculateIncreasedRepairCost@0-15
+READ	61	39	return	39	22	0	jar:ExperienceOrb.repairPlayerItems@69-83
+READ	10	39	return	10	0	0	jar:ExperienceOrb.repairPlayerItems@69-83
+READ	0	39	return	0	0	0	jar:ExperienceOrb.repairPlayerItems@69-83
+READ	0	39	refuse	0	0	0	jar:AnvilMenu.createResult@923-948
+#
+# LEVEL <base> <steps> <rename flag> <infinite materials> <level> <nothing> <refuses> <provenance>
+#   the anvil's composition of the two halves: the summed charge, a rename-only operation over
+#   the ceiling dropped to it, everything else refused above it.
+#   Rows 5 and 7 are the pair that must stay apart: 45 refuses, 61 renamed pays 39.
+LEVEL	0	2	0	0	2	0	0	jar:AnvilMenu.createResult@846-948
+LEVEL	0	40	0	0	40	0	1	jar:AnvilMenu.createResult@923-948
+LEVEL	0	40	0	1	40	0	0	jar:AnvilMenu.createResult@923-948
+LEVEL	0	1	1	0	1	0	0	jar:AnvilMenu.createResult@886-921
+LEVEL	0	45	1	0	45	0	1	jar:AnvilMenu.createResult@886-921
+LEVEL	38	2	0	0	40	0	1	jar:AnvilMenu.createResult@923-948
+LEVEL	60	1	1	0	39	0	0	jar:AnvilMenu.createResult@897-915
+LEVEL	0	0	0	0	0	1	0	jar:AnvilMenu.createResult@877-884
+LEVEL	2147483647	1	0	0	2147483647	0	1	jar:AnvilMenu.createResult@854-865
+LEVEL	0	39	0	0	39	0	0	jar:AnvilMenu.createResult@923-948
+LEVEL	35	5	0	0	40	0	1	jar:AnvilMenu.createResult@923-948
+LEVEL	39	1	0	1	40	0	0	jar:AnvilMenu.createResult@923-948
+#
+# SPEND <damage> <max> <owed> <factor> <damage out> <repaired> <rest> <provenance>
+#   the mending round: the owed experience becomes `owed * factor` damage repaired, the wear's
+#   band clamps it, and the excess comes back as `rest`. `factor` is the effect's data
+#   (mending.json multiplies by 2.0); 1 is the identity when no effect applies.
+SPEND	100	200	10	2	80	20	0	jar:ExperienceOrb.repairPlayerItems@32-66
+SPEND	7	100	10	2	0	7	7	jar:ExperienceOrb.repairPlayerItems@69-83
+SPEND	15	100	10	2	0	15	3	jar:ExperienceOrb.repairPlayerItems@69-83
+SPEND	0	100	10	2	0	0	10	jar:ExperienceOrb.repairPlayerItems@13-17
+SPEND	100	200	0	2	100	0	0	jar:ExperienceOrb.repairPlayerItems@98-101
+SPEND	100	200	1	2	98	2	0	jar:ExperienceOrb.repairPlayerItems@32-66
+SPEND	3	100	2	2	0	3	1	jar:ExperienceOrb.repairPlayerItems@69-83
+SPEND	100	200	5	1	95	5	0	jar:EnchantmentHelper.modifyDurabilityToRepairFromXp@0-30

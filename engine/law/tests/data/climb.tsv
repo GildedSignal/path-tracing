@@ -1,0 +1,50 @@
+# source: jar mojang-26.2-server@a6ca8404
+# climb.tsv: what a cell does to a body's own motion, one observation per row. Floats are hex bit
+# patterns (f32 = 8 digits, f64 = 16). The last field is the row's PROVENANCE: `jar:<table>` names a
+# value the generated tables hold, `derived:<file:line>` names the crate's line the number was
+# reconstructed from, `recording:<where>` names a recorded track. A row is never called jar unless a
+# generated table holds the number. Shapes, by kind:
+#   body  <cell> <vx> <vy> <vz> <drag vy> <out x> <out y> <out z>                     LIVING, friction attribute 1
+#   climb <cell> <vx> <vy> <vz> <shift> <out x> <out y> <out z>
+#   bump  <cell> <vy> <pressed> <boots in powder> <out vy>
+#   speed <cell> <movement efficiency> <out x> <out y> <out z>                      v = (0.3, -0.2, -0.7)
+#   jump  <cell> <strength> <boost> <out power>
+#   stuck <cell> <weaving> <out dx> <out dy> <out dz> <out vx> <out vy> <out vz>     delta (0.3,-0.2,0.05), v (0.4,0.5,-0.2)
+#   grip  <trapdoor facing> <ladder facing> <0|1>                                    an open trapdoor over a ladder
+body	ice	3fc999999999999a	bfe0000000000000	bfc0a3d70a3d70a4	bfe28f5c28f5c28f	3fc6d48033333334	bfe230553851eb85	bfbdadd9dc28f5c3	derived:core.rs:346+jar:models.tsv#0
+body	blue_ice	3fc999999999999a	bfe0000000000000	bfc0a3d70a3d70a4	bfe28f5c28f5c28f	3fc70a2cb3333334	bfe230553851eb85	bfbdf3a0828f5c29	derived:core.rs:346+jar:models.tsv#0
+body	packed_ice	3fc999999999999a	bfe0000000000000	bfc0a3d70a3d70a4	bfe28f5c28f5c28f	3fc6d48033333334	bfe230553851eb85	bfbdadd9dc28f5c3	derived:core.rs:346+jar:models.tsv#0
+body	slime_block	3fc999999999999a	bfe0000000000000	bfc0a3d70a3d70a4	bfe28f5c28f5c28f	3fc2a30566666667	bfe230553851eb85	bfb83a53d1eb851f	derived:core.rs:346+jar:models.tsv#0
+body	soul_sand	3fc999999999999a	bfe0000000000000	bfc0a3d70a3d70a4	bfe28f5c28f5c28f	3fbbf48833333334	bfe230553851eb85	bfb22bbeee147ae1	derived:core.rs:346+jar:models.tsv#0
+body	stone	3fc999999999999a	bfe0000000000000	bfc0a3d70a3d70a4	bfe28f5c28f5c28f	3fbbf48833333334	bfe230553851eb85	bfb22bbeee147ae1	derived:core.rs:346+jar:models.tsv#0
+climb	ladder	41cdcd6500000000	c1cdcd6500000000	c1cdcd6500000000	0	3fc3333340000000	bfc3333340000000	bfc3333340000000	derived:core.rs:354-357
+climb	ladder	3fc999999999999a	3fd3333333333333	bfc999999999999a	0	3fc3333340000000	3fd3333333333333	bfc3333340000000	derived:core.rs:354-357
+climb	vine	8000000000000000	8000000000000000	0000000000000000	0	8000000000000000	8000000000000000	0000000000000000	derived:core.rs:354-357
+climb	ladder	0000000000000000	bfc3333333333333	0000000000000000	1	0000000000000000	0000000000000000	0000000000000000	derived:core.rs:354-357
+climb	scaffolding	0000000000000000	bfc3333333333333	0000000000000000	1	0000000000000000	bfc3333333333333	0000000000000000	derived:core.rs:354-357
+climb	vine	4022000000000000	3fd999999999999a	c022000000000000	1	3fc3333340000000	3fd999999999999a	bfc3333340000000	derived:core.rs:354-357
+climb	scaffolding	bfc3333333333333	bfc3333333333333	3fc3333333333333	0	bfc3333333333333	bfc3333333333333	3fc3333333333333	derived:core.rs:354-357
+climb	air	3fc999999999999a	3fd3333333333333	bfc999999999999a	0	3fc999999999999a	3fd3333333333333	bfc999999999999a	derived:core.rs:354-357
+bump	ladder	bfd999999999999a	1	0	3fc999999999999a	derived:core.rs:365
+bump	ladder	bfd999999999999a	0	0	bfd999999999999a	derived:core.rs:365
+bump	powder_snow	bfd999999999999a	1	1	3fc999999999999a	derived:core.rs:365
+bump	powder_snow	bfd999999999999a	1	0	bfd999999999999a	derived:core.rs:365
+bump	air	3fd3333333333333	1	1	3fc999999999999a	derived:core.rs:365
+speed	honey_block	00000000	3fbeb851f3333333	bfc999999999999a	bfd1eb8523333333	derived:core.rs:507-510+jar:models.tsv#1
+speed	honey_block	3f000000	3fcae147cccccccd	bfc999999999999a	bfdf5c2919999999	derived:core.rs:507-510+jar:models.tsv#1
+speed	honey_block	3f800000	3fd3333333333333	bfc999999999999a	bfe6666666666666	derived:core.rs:507-510+jar:models.tsv#1
+speed	soul_sand	3ee66666	3fc9ba5e40000000	bfc999999999999a	bfde04189fffffff	derived:core.rs:507-510+jar:models.tsv#1
+speed	stone	3f666666	3fd3333333333333	bfc999999999999a	bfe6666666666666	derived:core.rs:507-510+jar:models.tsv#1
+jump	honey_block	3ed70a3d	00000000	3e570a3d	derived:core.rs:262+jar:models.tsv#2
+jump	honey_block	3ed70a3d	3dcccccd	3e9eb852	derived:core.rs:262+jar:models.tsv#2
+jump	stone	3ed70a3d	00000000	3ed70a3d	derived:core.rs:262+jar:models.tsv#2
+jump	slime_block	3ed70a3d	00000000	3ed70a3d	derived:core.rs:262+jar:models.tsv#2
+stuck	cobweb	0	3fb3333333333333	bf847ae14ccccccd	3f8999999999999a	0000000000000000	0000000000000000	0000000000000000	derived:core.rs:476-479,755,757,781
+stuck	cobweb	1	3fc3333333333333	bfa999999999999a	3f9999999999999a	0000000000000000	0000000000000000	0000000000000000	derived:core.rs:476-479,755,757,781
+stuck	powder_snow	0	3fd147ae0ccccccd	bfd3333333333334	3fa70a3d66666667	0000000000000000	0000000000000000	0000000000000000	derived:core.rs:476-479,755,757,781
+stuck	sweet_berry_bush	0	3fceb851f3333333	bfc3333333333334	3fa47ae14ccccccd	0000000000000000	0000000000000000	0000000000000000	derived:core.rs:476-479,755,757,781
+stuck	stone	0	3fd3333333333333	bfc999999999999a	3fa999999999999a	3fd999999999999a	3fe0000000000000	bfc999999999999a	derived:core.rs:476-479,755,757,781
+grip	north	north	1	derived:core.rs:278+jar:models.tsv#7
+grip	north	south	0	derived:core.rs:278+jar:models.tsv#7
+grip	north	west	0	derived:core.rs:278+jar:models.tsv#7
+grip	north	east	0	derived:core.rs:278+jar:models.tsv#7

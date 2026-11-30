@@ -1,39 +1,91 @@
-//! `clock`: a counter stepped per tick or per action, a threshold that fires, a reset.
-//! A clock is a row; its owner names what firing does.
+//! `clock`: one step toward a bound, read three ways.
+//!
+//! A value that **cools** onto a pin does nothing when it gets there. A value that **crosses**
+//! fires on the tick it reaches the bound and lands. A count that is **in phase** fires where it
+//! already is, on the multiples of a period it does not own. Which reading a field wants is the
+//! field's, so the readings are the types, and a row is one `const` of the reading its owner picked.
+//!
+//! The one thing all three share is the step: a signed rate toward a bound, compared in the step's
+//! direction. That is why the bound (`at`), not the direction, is what a caller supplies.
 
+/// A value that cools toward a pin: it steps while it is on the near side and stops on the pin.
+/// Nothing fires, and a value already past the pin stays — the negative grace a cooldown needs
+/// (an infinite effect duration of `-1`, a fire count given a grace of `-20`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Clock { pub step: i32, pub at: i32, pub reset: i32 }
+pub struct Cooldown { pub step: i32, pub pin: i32 }
 
-impl Clock {
-    /// One step of a cooldown: it steps only while above `at`, so it rests there and a
-    /// value already past it (a negative grace) stays.
+impl Cooldown {
+    /// One tick of cooling.
     #[inline]
-    pub fn cool(self, n: &mut i32) { if *n > self.at { *n += self.step; } }
-    /// One step of `n`: it fires, and resets, once it reaches `at` in the step's direction
-    /// (a zero step only checks, as a counting-down clock).
+    pub fn cool(self, n: &mut i32) { if *n > self.pin { *n += self.step; } }
+}
+
+/// A value stepping to a bound: on the tick it reaches the bound it reports the crossing and lands
+/// on `land`. An integer counter lands back on its start (`0`); a float ramp lands on the bound
+/// itself, which is why the landing is a parameter and not a rule of the type.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crossing<T> { pub step: T, pub at: T, pub land: T }
+
+impl Crossing<i32> {
+    /// One tick: the value steps, and on reaching `at` it lands and reports the crossing.
     #[inline]
     pub fn tick(self, n: &mut i32) -> bool {
         *n += self.step;
         let fired = if self.step > 0 { *n >= self.at } else { *n <= self.at };
-        if fired { *n = self.reset; }
+        if fired { *n = self.land; }
         fired
+    }
+}
+
+impl Crossing<f32> {
+    /// The next value and whether this step reached the bound. A ramp that overshoots lands on the
+    /// bound rather than one step past it, so the caller's sweep sees an exact `land`.
+    #[inline]
+    pub fn next(self, value: f32) -> (f32, bool) {
+        let next = value + self.step;
+        let reached = if self.step > 0.0 { next >= self.at } else { next <= self.at };
+        (if reached { self.land } else { next }, reached)
+    }
+}
+
+/// A periodic crossing: true on the ticks where the owner's count is a multiple of `period`.
+/// Nothing is stepped and nothing is owned: the count belongs to whoever keeps it (a fire counter,
+/// a game tick, an effect's remaining duration), and `period <= 0` fires every tick.
+///
+/// This is [`next_wake`] asked at the count it is already on: the forward form is the rule, and
+/// "does it fire now" is the case where the next wake is the count itself.
+#[inline]
+pub const fn in_phase(n: i32, period: i32) -> bool {
+    matches!(next_wake(n as i64, period as i64), Some(m) if m == n as i64)
+}
+
+/// The forward form: the next count at or after `n` on which the phase fires, which is `Some(n)`
+/// when it fires at `n` itself. `None` only when the next firing does not fit the law's tick
+/// (`i64`, the type of the key's first slot) -- never for a phase that recurs, because a phase
+/// always recurs. `period <= 0` (an interval an amplifier zeroed) fires at every count, so its next
+/// firing is the count it is on.
+///
+/// This is the wheel's `next_wake`: an entry's `first + k*period` is this arithmetic on the count
+/// since `first`, so `certificate::Certificate::next_at_or_after` asks the clock rather than
+/// dividing a second time in its own words.
+#[inline]
+pub const fn next_wake(n: i64, period: i64) -> Option<i64> {
+    if period <= 0 {
+        return Some(n);
+    }
+    match n.rem_euclid(period) {
+        0 => Some(n),
+        off => n.checked_add(period - off),
     }
 }
 
 /// The cooldowns: `LivingEntity.noJumpDelay` and `invulnerableTime` (baseTick), `Player.jumpTriggerTime`
 /// (aiStep @0-14), `LocalPlayer.sprintTriggerTime` (aiStep @0-14): -1 a tick while positive.
-pub const COOLDOWN: Clock = Clock { step: -1, at: 0, reset: 0 };
+pub const COOLDOWN: Cooldown = Cooldown { step: -1, pin: 0 };
 /// `FoodData.tick`'s timer while saturated at full food: heal by the saturation every 10.
-pub const FOOD_SATURATED: Clock = Clock { step: 1, at: 10, reset: 0 };
+pub const FOOD_SATURATED: Crossing<i32> = Crossing { step: 1, at: 10, land: 0 };
 /// `FoodData.tick`'s timer at food >= 18 (heal 1) or at food 0 (starve 1): every 80.
-pub const FOOD_FED: Clock = Clock { step: 1, at: 80, reset: 0 };
+pub const FOOD_FED: Crossing<i32> = Crossing { step: 1, at: 80, land: 0 };
 /// `LivingEntity.decreaseAirSupply` / `shouldTakeDrowningDamage`: -1 a tick, at -20 a drown
 /// hit and the air back to 0 (`baseTick @306`).
-pub const AIR: Clock = Clock { step: -1, at: -20, reset: 0 };
-
-/// Advance a floating clock to an inclusive endpoint.
-pub(crate) fn advance_progress(progress: f32, step: f32, end: f32) -> (f32, bool) {
-    let next = progress + step;
-    let reached = if step > 0.0 { next >= end } else { next <= end };
-    (if reached { end } else { next }, reached)
-}
+pub const AIR: Crossing<i32> = Crossing { step: -1, at: -20, land: 0 };

@@ -15,6 +15,8 @@
 //! - `Player.startAutoSpinAttack`, `Player.getDesiredPose`, `Avatar.POSES`
 //! - `LivingEntity.aiStep` (`@789-813`), `LivingEntity.checkAutoSpinAttack` (`@0-152`)
 
+use crate::certificate::{Certificate, Class, Crossing, Dep, Deps, Evidence, Generator, Local, Seat, Table};
+use crate::ticks::TickPriority;
 use crate::{math, Aabb, BlockPos, Vec3};
 
 // ============================================================================
@@ -390,23 +392,122 @@ pub const REST_MOVE_MODULUS: i32 = 4; // tick 251: (tickCount + id) % 4
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Fluid { #[default] None, Water, Lava }
 
+/// The first tick at or after `now` in the arithmetic progression `base, base + period, ...`.
+/// This is where the schedule is DERIVED — once, when the item comes to rest — instead of being
+/// discovered by decrementing a counter every tick.
+fn on_or_after(base: i32, period: i32, now: i32) -> i32 {
+    debug_assert!(period > 0);
+    now + (base - now).rem_euclid(period)
+}
+
+/// The four times an item at rest can have something happen: the schedule it carries from the
+/// moment it comes to rest. Every time is an ABSOLUTE tick, and between them nothing runs — so
+/// an at-rest item costs no per-tick work at all, and the schedule says when to look again.
+///
+/// It is re-derived only when something breaks it: a move (`crossed_block_boundary` re-times the
+/// merge cadence), a pickup, a merge, or an edit to the cell under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rest {
+    /// The tick the item came to rest with its `tickCount` at this value.
+    pub entered_at: i32,
+    /// The tick `pickup_delay` reaches 0. `None`: `setNeverPickUp`, so never.
+    pub pickup_at: Option<i32>,
+    /// The next tick the gait runs the move; then every `REST_MOVE_MODULUS`.
+    pub gait_at: i32,
+    /// The next merge attempt; then every `merge_every`.
+    pub merge_at: i32,
+    /// `MERGE_INTERVAL_RESTING`, or `MERGE_INTERVAL_MOVING` while a boundary is being crossed.
+    pub merge_every: i32,
+    /// The tick `age` reaches `LIFETIME`. `None`: `setUnlimitedLifetime`, so never.
+    pub despawn_at: Option<i32>,
+    /// `age` when it came to rest, so `age` is read from the schedule instead of counted.
+    pub age_at_rest: i32,
+}
+
+impl Default for Rest {
+    fn default() -> Self {
+        Self {
+            entered_at: 0, pickup_at: None, gait_at: 0, merge_at: 0,
+            merge_every: MERGE_INTERVAL_RESTING, despawn_at: None, age_at_rest: 0,
+        }
+    }
+}
+
+impl Rest {
+    /// Schedule the four crossings for an item that comes to rest at `now`. A kind that cannot
+    /// cross is `None`, and that emptiness is the certificate: nothing of that kind can happen.
+    pub fn at_rest(now: i32, id: i32, pickup_delay: i32, age: i32) -> Self {
+        let pickup_at = (pickup_delay > 0 && pickup_delay != INFINITE_PICKUP_DELAY)
+            .then_some(now + pickup_delay);
+        let despawn_at = (age != INFINITE_LIFETIME_AGE).then(|| now + (LIFETIME - age).max(0));
+        Self {
+            entered_at: now,
+            pickup_at,
+            gait_at: on_or_after(-id, REST_MOVE_MODULUS, now + 1),
+            merge_at: on_or_after(0, MERGE_INTERVAL_RESTING, now + 1),
+            merge_every: MERGE_INTERVAL_RESTING,
+            despawn_at,
+            age_at_rest: age,
+        }
+    }
+
+    /// The gait runs the move on this tick.
+    pub fn is_gait(&self, now: i32) -> bool {
+        on_or_after(self.gait_at, REST_MOVE_MODULUS, now) == now
+    }
+
+    /// A merge is attempted on this tick.
+    pub fn is_merge(&self, now: i32) -> bool {
+        on_or_after(self.merge_at, self.merge_every, now) == now
+    }
+
+    /// The pickup gate opens on this tick.
+    pub fn is_pickup(&self, now: i32) -> bool {
+        self.pickup_at == Some(now)
+    }
+
+    /// The age reaches the lifetime on this tick. Today the per-tick law re-reported this on
+    /// every later tick as well, because a dead item was still being ticked; an event is once.
+    pub fn is_despawn(&self, now: i32) -> bool {
+        self.despawn_at == Some(now)
+    }
+
+    /// `pickup_delay`: the schedule's remaining wait, clamped at 0.
+    pub fn pickup_delay(&self, now: i32) -> i32 {
+        self.pickup_at.map_or(INFINITE_PICKUP_DELAY, |at| (at - now).max(0))
+    }
+
+    /// `age`: read from the schedule, never counted up.
+    pub fn age(&self, now: i32) -> i32 {
+        if self.despawn_at.is_none() && self.age_at_rest == INFINITE_LIFETIME_AGE {
+            INFINITE_LIFETIME_AGE
+        } else {
+            self.age_at_rest + (now - self.entered_at)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ItemBody {
     pub position: Vec3,
     pub velocity: Vec3,
-    pub age: i32,
-    pub pickup_delay: i32,
     pub id: i32,
-    pub tick_count: i32,
     pub on_ground: bool,
+    pub rest: Rest,
 }
 
-/// Events the tick produced (ItemEntity.tick 0-558).
+/// Events the tick produced (ItemEntity.tick 0-558). The last two report a poll rather than a
+/// position: they exist so a witness can pin the gait and the pickup gate, which have no output
+/// of their own. Both go when the polls become a schedule.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TickEvents {
     pub crossed_block_boundary: bool,
     pub try_merge: bool,
     pub despawn: bool,
+    /// The gait `(tickCount + id) % REST_MOVE_MODULUS` passed: the move and drag ran this tick.
+    pub moved: bool,
+    /// `pickup_delay` reached 0 on this tick, so the item became pickupable.
+    pub pickup_opened: bool,
 }
 
 /// One ItemEntity.tick on open ground; `ground` is the y of the support plane
@@ -422,11 +523,14 @@ pub struct TickEvents {
 /// body on a block with `getBounceRestitution() == 0` (stone, ice, dirt) the collided axis is zeroed,
 /// so the bounce branch is dead on plain ground; bouncy blocks multiply the axis by
 /// `max(0, restitution * 0.8)` instead of zeroing it.
-pub fn tick(body: &mut ItemBody, fluid: Fluid, ground: Option<f64>, friction: f32, bounce_restitution: f32) -> TickEvents {
-    body.tick_count += 1; // Entity.baseTick (super.tick) increments tickCount before the rest
-    if body.pickup_delay > 0 && body.pickup_delay != INFINITE_PICKUP_DELAY {
-        body.pickup_delay -= 1;
-    }
+pub fn tick(body: &mut ItemBody, now: i32, fluid: Fluid, ground: Option<f64>, friction: f32, bounce_restitution: f32) -> TickEvents {
+    // The four crossings are read from the schedule the item carries, not counted down here:
+    // no `tickCount += 1`, no `pickup_delay -= 1`, no `age += 1`, and the gait and merge come
+    // from the arithmetic progression rather than a modulo of a counter maintained per tick.
+    let pickup_opened = body.rest.is_pickup(now);
+    let mut try_merge = body.rest.is_merge(now);
+    let despawn = body.rest.is_despawn(now);
+    let gait = body.rest.is_gait(now);
     let old = body.position;
     match fluid {
         Fluid::None => crate::basis::body::ITEM.gravity(&mut body.velocity, false), // applyGravity (Entity 3832-3850)
@@ -443,7 +547,7 @@ pub fn tick(body: &mut ItemBody, fluid: Fluid, ground: Option<f64>, friction: f3
     let h2 = body.velocity.horizontal_sqr();
     let move_runs = !body.on_ground
         || h2 > REST_HORIZ_SPEED_SQR
-        || (body.tick_count + body.id) % REST_MOVE_MODULUS == 0;
+        || gait;
     if move_runs {
         body.position = body.position.plus(body.velocity);
         if let Some(g) = ground {
@@ -466,12 +570,14 @@ pub fn tick(body: &mut ItemBody, fluid: Fluid, ground: Option<f64>, friction: f3
     let crossed = old.x.floor() != body.position.x.floor()
         || old.y.floor() != body.position.y.floor()
         || old.z.floor() != body.position.z.floor();
-    let interval = if crossed { MERGE_INTERVAL_MOVING } else { MERGE_INTERVAL_RESTING };
-    let try_merge = body.tick_count % interval == 0; // server-side and isMergable() checked by caller
-    if body.age != INFINITE_LIFETIME_AGE {
-        body.age += 1;
+    // A boundary crossing re-times the merge cadence; that is the schedule being re-derived,
+    // which is the only thing that changes a certificate.
+    if crossed && body.rest.merge_every != MERGE_INTERVAL_MOVING {
+        body.rest.merge_every = MERGE_INTERVAL_MOVING;
+        body.rest.merge_at = on_or_after(body.rest.merge_at, MERGE_INTERVAL_MOVING, now + 1);
+        try_merge = body.rest.is_merge(now);
     }
-    TickEvents { crossed_block_boundary: crossed, try_merge, despawn: body.age >= LIFETIME }
+    TickEvents { crossed_block_boundary: crossed, try_merge, despawn, moved: move_runs, pickup_opened }
 }
 
 /// Spawner-constructor random motion (`ItemEntity.<init>(Level,x,y,z,ItemStack)` 23-61):
@@ -743,6 +849,96 @@ pub fn can_pickup(player_aabb: Aabb, vehicle_aabb: Option<Aabb>, item_pos: Vec3,
     pickup_delay == 0 && pickup_box(player_aabb, vehicle_aabb).intersects(item_aabb(item_pos))
 }
 
+// ============================================================================
+// The rest schedule as wheel entries (`certificate::Wheel`)
+// ============================================================================
+
+/// Which of the four crossings a wheel entry carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestCause {
+    Gait,
+    Merge,
+    Pickup,
+    Despawn,
+}
+
+/// What re-derives an item's rest entries: the state it came to rest in, the cell beneath it, and
+/// the row that judged it. The support cell is the whole dependency — a block edit there is the
+/// only outside act that can end this schedule.
+#[derive(Clone, Copy, Debug)]
+pub struct RestFacts {
+    pub now: i32,
+    pub id: i32,
+    pub pickup_delay: i32,
+    pub age: i32,
+    pub support: BlockPos,
+    pub row: u16,
+    pub horizon: u64,
+}
+
+/// The seat an item's rest entry sits in. The wheel's `Generator` registry names three owners and
+/// none of them is an item, so this borrows `Gait`; the honest fix is an `Items` variant in
+/// `certificate.rs`, which is not this lane's file and is named in the report.
+fn rest_seat(class: Class, id: i64, row: u16) -> Seat {
+    Seat {
+        class,
+        priority: TickPriority::Normal,
+        id,
+        owner: Generator::Gait,
+        evidence: Evidence { table: Table::ItemsRest, row },
+        local: Local::ROOT,
+    }
+}
+
+/// One entry, rebuilt from its facts: the deriver the wheel calls when an edit breaks it.
+fn rest_entry(facts: &RestFacts, cause: RestCause) -> Certificate<RestCause, RestFacts> {
+    let rest = Rest::at_rest(facts.now, facts.id, facts.pickup_delay, facts.age);
+    let deps = Deps::of(&[Dep::Cell(facts.support)]);
+    let derive: fn(&RestFacts) -> Certificate<RestCause, RestFacts> = match cause {
+        RestCause::Gait => |f| rest_entry(f, RestCause::Gait),
+        RestCause::Merge => |f| rest_entry(f, RestCause::Merge),
+        RestCause::Pickup => |f| rest_entry(f, RestCause::Pickup),
+        RestCause::Despawn => |f| rest_entry(f, RestCause::Despawn),
+    };
+    match cause {
+        // The two periodic kinds ARE gaits: `first + k*period`. As a `Crossings` entry the wheel
+        // would drain the single materialised cause and then owe nothing, silently losing every
+        // later gait, so the form is not a preference here — it is the only correct one.
+        RestCause::Gait => Certificate::gait(
+            rest_seat(Class::Gait, 0, facts.row), deps, facts.horizon, derive,
+            rest.gait_at.max(0) as u64, REST_MOVE_MODULUS as u64, cause,
+        ),
+        RestCause::Merge => Certificate::gait(
+            rest_seat(Class::Gait, 1, facts.row), deps, facts.horizon, derive,
+            rest.merge_at.max(0) as u64, rest.merge_every as u64, cause,
+        ),
+        // The two one-shot kinds are crossing lists of one, and a kind that cannot cross has no
+        // entry at all: the emptiness is the certificate.
+        RestCause::Pickup => match rest.pickup_at {
+            Some(at) => Certificate::new(
+                rest_seat(Class::Sensor, 2, facts.row), Box::new([Crossing { at: at.max(0) as u64, cause }]),
+                deps, facts.horizon, derive,
+            ),
+            None => Certificate::nothing(rest_seat(Class::Sensor, 2, facts.row), deps, facts.horizon, derive),
+        },
+        RestCause::Despawn => match rest.despawn_at {
+            Some(at) => Certificate::new(
+                rest_seat(Class::Sensor, 3, facts.row), Box::new([Crossing { at: at.max(0) as u64, cause }]),
+                deps, facts.horizon, derive,
+            ),
+            None => Certificate::nothing(rest_seat(Class::Sensor, 3, facts.row), deps, facts.horizon, derive),
+        },
+    }
+}
+
+/// The schedule as FOUR wheel entries, one per crossing kind.
+pub fn rest_entries(facts: &RestFacts) -> Vec<Certificate<RestCause, RestFacts>> {
+    [RestCause::Gait, RestCause::Merge, RestCause::Pickup, RestCause::Despawn]
+        .into_iter()
+        .map(|cause| rest_entry(facts, cause))
+        .collect()
+}
+
 #[cfg(test)]
 mod item_entity_tests {
     use super::*;
@@ -779,12 +975,12 @@ mod item_entity_tests {
             (0x3FA006DE1ECE7435, 0xBFA7D96498C40D11, 0x3FB5F8CC417D9185),
         ];
         for (t, e) in expect.iter().enumerate() {
-            tick(&mut body, Fluid::None, Some(64.0), 0.6, 0.0);
+            tick(&mut body, t as i32 + 1, Fluid::None, Some(64.0), 0.6, 0.0);
             assert_eq!((bits_d(body.velocity.x), bits_d(body.velocity.y), bits_d(body.velocity.z)), *e, "tick {}", t + 1);
         }
         // run to t24: the item has landed and rests at y = 64 exactly (restitution clamps to ground)
-        for _ in 7..=24 {
-            tick(&mut body, Fluid::None, Some(64.0), 0.6, 0.0);
+        for at in 7..=24 {
+            tick(&mut body, at, Fluid::None, Some(64.0), 0.6, 0.0);
         }
         assert_eq!(bits_d(body.position.y), 0x4050000000000000);
     }
@@ -794,11 +990,11 @@ mod item_entity_tests {
         // fluid.WATER.t1/t2 from v = (0.05, -0.12, -0.05): setFluidMovement, then the
         // post-move drag multiply (both executed by the jar-backed harness)
         let mut b = ItemBody { velocity: Vec3::new(0.05, -0.12, -0.05), ..Default::default() };
-        for (ex, ey, ez) in [
+        for (at, (ex, ey, ez)) in [
             (0x3FA8D64D8B2E9CCDu64, 0xBFBDFAEBCDB95AAF, 0xBFA8D64D8B2E9CCD),
             (0x3FA818D35E513B87, 0xBFBD414F689B74C6, 0xBFA818D35E513B87),
-        ] {
-            tick(&mut b, Fluid::Water, None, 0.6, 0.0);
+        ].into_iter().enumerate() {
+            tick(&mut b, at as i32 + 1, Fluid::Water, None, 0.6, 0.0);
             assert_eq!((bits_d(b.velocity.x), bits_d(b.velocity.y), bits_d(b.velocity.z)), (ex, ey, ez));
         }
     }

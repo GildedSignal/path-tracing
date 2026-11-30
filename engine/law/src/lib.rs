@@ -1,20 +1,26 @@
 pub mod basis;
 pub mod mining;
+pub mod light;
 include!(concat!(env!("OUT_DIR"),"/law_hash.rs"));
+pub mod certificate;
 pub mod codec;
 pub mod footprint;
 pub mod pattern;
 mod attributes;
 pub use attributes::{SpeedModifier, SpeedOperation};
-mod effects;
+pub mod effects;
 pub use effects::{MobEffectInstance, EffectKind};
 pub mod core;
 pub mod face;
 
 pub mod math;
 pub mod shapes;
+pub mod anvil;
+pub mod charge;
 pub mod breath;
+pub mod cooking;
 pub mod mounts;
+pub mod trading;
 mod state;
 mod world;
 pub use core::{
@@ -65,12 +71,16 @@ pub use world::{
     World
 };
 
+pub mod blast;
 pub mod combat;
 pub mod entity_contact;
 pub mod explosion;
 
+pub mod climb;
 pub mod falling;
+pub mod fire;
 pub mod fluid;
+pub mod fluid_flow;
 pub mod neighbor;
 pub mod piston;
 pub mod state_reads;
@@ -83,15 +93,24 @@ pub mod interact;
 pub mod pearl;
 pub mod place;
 pub mod player;
+pub mod population;
 pub use player::death::{below_world, respawn, FELL_OUT_OF_WORLD};
 pub mod portal;
+pub mod portal_wire;
+pub mod weather;
 pub mod world_hooks;
 
 pub mod block_hooks;
+pub mod containers;
+pub mod env_damage;
+pub mod growth;
 pub mod items;
+pub mod items_law;
 pub mod minecart;
+pub mod rail_wire;
 pub mod projectiles;
 pub mod redstone;
+pub mod sensors;
 
 pub mod solve_meter;
 pub mod sim;

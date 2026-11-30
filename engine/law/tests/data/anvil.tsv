@@ -1,0 +1,99 @@
+# source: jar mojang-26.2-server@ebd4b2d3
+# Anvil, grindstone and the enchanting charge: two worn things become one (26.2).
+#
+# PROVENANCE. Every row states where its numbers come from in the last column:
+#   jar:<Class>.<method>@<first>-<last>   the bytecode of that class in
+#        META-INF/versions/26.2/server-26.2.jar (sha256 183c0499c5f855570ee487dd38e141a53f0121f83a0b07a3bac2d8b6698823e8,
+#        inside minecraft-26.2-server.jar). The value is the expression at those offsets evaluated
+#        by hand: nothing here is remembered, and no constant is written without its offset.
+#        Reproduce: $Jdk\javap.exe -p -c -classpath server-26.2.jar net.minecraft.world.inventory.AnvilMenu
+#   derived:<file>:<line>                reconstructed from a law that already exists in this crate.
+#   recording:<path>                     a recorded run.
+# A row with no provenance is refused by tests/anvil_witness.rs.
+#
+# FUSE <container> <maxA> <damageA> <maxB> <damageB> <damage out> <charge> <refused> <provenance>
+#   the anvil reads the first thing's maximum twice (@375-404: the 12% and the subtraction) and
+#   refuses a merge that does not lower the damage (@406-421); the grindstone reads the wider
+#   maximum (@15-26) and always writes (@125-135).
+FUSE	anvil	100	30	100	40	0	2	0	jar:AnvilMenu.createResult@336-431
+FUSE	anvil	100	90	100	90	68	2	0	jar:AnvilMenu.createResult@336-431
+FUSE	anvil	100	0	100	0	0	0	1	jar:AnvilMenu.createResult@406-421
+FUSE	anvil	100	10	100	90	0	2	0	jar:AnvilMenu.createResult@336-431
+FUSE	anvil	250	200	250	240	160	2	0	jar:AnvilMenu.createResult@336-431
+FUSE	anvil	3	1	3	1	0	2	0	jar:AnvilMenu.createResult@380-385
+FUSE	anvil	10	0	10	0	0	0	1	jar:AnvilMenu.createResult@380-385
+FUSE	anvil	100	30	200	40	0	2	0	jar:AnvilMenu.createResult@349-404
+FUSE	anvil	100	95	100	95	78	2	0	jar:AnvilMenu.createResult@336-431
+FUSE	anvil	100	50	100	45	0	2	0	jar:AnvilMenu.createResult@336-431
+FUSE	anvil	1	1	1	1	1	0	1	jar:AnvilMenu.createResult@406-421
+FUSE	anvil	100	99	100	0	0	2	0	jar:AnvilMenu.createResult@336-431
+FUSE	grindstone	100	30	100	40	0	0	0	jar:GrindstoneMenu.mergeItems@48-135
+FUSE	grindstone	250	200	250	240	178	0	0	jar:GrindstoneMenu.mergeItems@48-135
+FUSE	grindstone	100	90	100	95	80	0	0	jar:GrindstoneMenu.mergeItems@48-135
+FUSE	grindstone	100	80	150	80	53	0	0	jar:GrindstoneMenu.mergeItems@15-61
+FUSE	grindstone	100	100	100	100	95	0	0	jar:GrindstoneMenu.mergeItems@125-135
+FUSE	grindstone	100	0	100	0	0	0	0	jar:GrindstoneMenu.mergeItems@125-135
+#
+# REPAIR <max> <damage> <supply> <damage out> <units> <refused> <provenance>
+#   each unit is min(damage, max/4) and costs one level; no unit at all means no result.
+#   damage out -1 marks the refusal.
+REPAIR	100	50	3	0	2	0	jar:AnvilMenu.createResult@178-287
+REPAIR	100	10	2	0	1	0	jar:AnvilMenu.createResult@223-255
+REPAIR	100	100	5	0	4	0	jar:AnvilMenu.createResult@223-255
+REPAIR	100	0	1	-1	0	1	jar:AnvilMenu.createResult@195-219
+REPAIR	4	4	5	0	4	0	jar:AnvilMenu.createResult@185-193
+REPAIR	100	50	1	25	1	0	jar:AnvilMenu.createResult@223-255
+REPAIR	3	3	3	-1	0	1	jar:AnvilMenu.createResult@185-193
+REPAIR	100	30	3	0	2	0	jar:AnvilMenu.createResult@223-255
+REPAIR	100	26	2	0	2	0	jar:AnvilMenu.createResult@223-255
+#
+# ENCH <level A> <level B> <ceiling> <anvil cost> <from book> <level out> <charge> <provenance>
+#   equal levels gain one, else the higher wins, clamped to the ceiling; the charge is
+#   anvil_cost * level, halved and floored at 1 for a book.
+ENCH	2	2	5	4	0	3	12	jar:AnvilMenu.createResult@511-532
+ENCH	2	3	5	4	0	3	12	jar:AnvilMenu.createResult@511-532
+ENCH	5	5	5	4	0	5	20	jar:AnvilMenu.createResult@656-671
+ENCH	2	2	5	4	1	3	6	jar:AnvilMenu.createResult@682-711
+ENCH	1	1	5	1	1	2	2	jar:AnvilMenu.createResult@689-702
+ENCH	3	3	5	3	1	4	4	jar:AnvilMenu.createResult@689-702
+ENCH	1	4	5	4	0	4	16	jar:AnvilMenu.createResult@511-532
+ENCH	5	4	5	4	0	5	20	jar:AnvilMenu.createResult@511-532
+ENCH	1	1	1	2	0	1	2	jar:AnvilMenu.createResult@656-671
+ENCH	0	0	5	3	1	1	1	jar:AnvilMenu.createResult@689-702
+#
+# COST <base> <steps> <rename flag> <infinite materials> <level> <nothing> <refuses> <provenance>
+#   the level is clamp(base + steps, 0, i32::MAX) in i64; a rename alone rewrites a level over 39
+#   to 39; 40 or more refuses unless the player has infinite materials. `steps <= 0` is an empty
+#   result, not a refusal. Rows 5 and 7 are the pair a clamped carrier cannot tell apart.
+COST	0	2	0	0	2	0	0	jar:AnvilMenu.createResult@846-948
+COST	0	40	0	0	40	0	1	jar:AnvilMenu.createResult@923-948
+COST	0	40	0	1	40	0	0	jar:AnvilMenu.createResult@923-948
+COST	0	1	1	0	1	0	0	jar:AnvilMenu.createResult@886-921
+COST	0	45	1	0	45	0	1	jar:AnvilMenu.createResult@886-921
+COST	38	2	0	0	40	0	1	jar:AnvilMenu.createResult@923-948
+COST	60	1	1	0	39	0	0	jar:AnvilMenu.createResult@897-915
+COST	0	0	0	0	0	1	0	jar:AnvilMenu.createResult@877-884
+COST	2147483647	1	0	0	2147483647	0	1	jar:AnvilMenu.createResult@854-865
+COST	0	39	0	0	39	0	0	jar:AnvilMenu.createResult@923-948
+COST	35	5	0	0	40	0	1	jar:AnvilMenu.createResult@923-948
+COST	39	1	0	1	40	0	0	jar:AnvilMenu.createResult@923-948
+#
+# RECHARGE <cost A> <cost B> <rename only> <cost out> <provenance>
+#   the higher of the two, grown once unless the operation only renamed.
+RECHARGE	3	5	0	11	jar:AnvilMenu.createResult@950-1051
+RECHARGE	3	5	1	5	jar:AnvilMenu.createResult@1021-1039
+RECHARGE	0	0	0	1	jar:AnvilMenu.calculateIncreasedRepairCost@0-15
+RECHARGE	0	0	1	0	jar:AnvilMenu.createResult@1021-1039
+RECHARGE	2000000000	0	0	2147483647	jar:AnvilMenu.calculateIncreasedRepairCost@0-15
+RECHARGE	1073741823	0	0	2147483647	jar:AnvilMenu.calculateIncreasedRepairCost@0-15
+RECHARGE	2147483647	0	0	2147483647	jar:AnvilMenu.calculateIncreasedRepairCost@0-15
+RECHARGE	7	2	0	15	jar:AnvilMenu.calculateIncreasedRepairCost@0-15
+RECHARGE	5	5	1	5	jar:AnvilMenu.createResult@1021-1039
+#
+# RECHARGE_N <cost> <times> <cost out> <provenance>
+#   the grindstone applies the same step once per surviving enchantment, from 0.
+RECHARGE_N	0	0	0	jar:GrindstoneMenu.removeNonCursesFrom@35-71
+RECHARGE_N	0	1	1	jar:GrindstoneMenu.removeNonCursesFrom@35-71
+RECHARGE_N	0	3	7	jar:GrindstoneMenu.removeNonCursesFrom@35-71
+RECHARGE_N	5	2	23	jar:GrindstoneMenu.removeNonCursesFrom@35-71
+RECHARGE_N	0	4	15	jar:GrindstoneMenu.removeNonCursesFrom@35-71

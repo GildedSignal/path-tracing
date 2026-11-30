@@ -1,0 +1,6 @@
+# source: derived from engine/law/src/place.rs:1
+north-below 0 64 -1 N 4050200000000000 0 1 0 0 BOTTOM - -
+north-exact 0 64 -1 N 4050200000000000 0 1 0 0 BOTTOM - -
+north-above 0 64 -1 N 4050200000000001 0 1 0 0 TOP - -
+merge-waterlogged 0 64 -1 N 4050200000000001 1 1 1 1 DOUBLE 1 0
+cross-item 0 64 -1 N 4050200000000001 0 1 2 0 TOP - -

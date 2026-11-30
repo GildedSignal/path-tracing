@@ -1,0 +1,85 @@
+# source: jar mojang-26.2-server@ed1fea2d
+SKY	ow	0	0	0	0	0	00000000	00000000	12000	180000	12000	12000	180000	13000	0	12000	13000	0	0	00000000	00000000	jar:ServerLevel.advanceWeatherCycle@65-232
+SKY	ow	0	0	0	1	1	00000000	00000000	3600	15600	6000	12000	24000	7000	0	6000	7000	1	1	3c23d70a	3c23d70a	jar:ServerLevel.advanceWeatherCycle@133-231
+SKY	ow	0	1	1	0	0	00000000	00000000	-	-	-	-	-	-	0	0	0	1	1	3c23d70a	3c23d70a	jar:ServerLevel.advanceWeatherCycle@105-200
+SKY	ow	5	77	300	1	1	3f800000	3f800000	-	-	-	-	-	-	4	0	0	0	0	3f7d70a4	3f7d70a4	jar:ServerLevel.advanceWeatherCycle@65-100
+SKY	frozen	0	5	5	1	1	00000000	00000000	-	-	-	-	-	-	0	5	5	1	1	3c23d70a	3c23d70a	jar:ServerLevel.advanceWeatherCycle@17-33,262-369
+SKY	nosky	0	5	5	1	1	3f000000	3f000000	-	-	-	-	-	-	0	5	5	1	1	3f000000	3f000000	jar:ServerLevel.advanceWeatherCycle@5-9
+SKY	ow	0	1	1	0	0	3f800000	00000000	-	-	-	-	-	-	0	0	0	1	1	3f800000	3c23d70a	jar:ServerLevel.advanceWeatherCycle@262-311
+LEVEL	3f000000	00000000	3f800000	3f000000	jar:Level.getRainLevel@0-13
+LEVEL	00000000	00000000	00000000	00000000	jar:Level.getRainLevel@0-13
+LEVEL	3f800000	00000000	3e4ccccd	3e4ccccd	jar:Level.getRainLevel@0-13,Level.isRaining@7-17
+LEVEL	3f800000	3e4ccccd	3e4ccccd	3e4ccccd	jar:Level.getRainLevel@0-13
+LEVEL	3e800000	3ecccccd	3f4ccccd	3f000000	jar:Level.getRainLevel@0-13
+RAINING	3e428f5c	1	0	jar:Level.isRaining@0-26
+RAINING	3e4ccccd	1	1	jar:Level.isRaining@13-17
+RAINING	3e4ccccd	0	0	jar:Level.isRaining@0-4
+RAINING	00000000	1	0	jar:Level.isRaining@13-17
+TLEVEL	3f800000	00000000	3f666666	00000000	3f800000	3f666666	jar:Level.getThunderLevel@0-19
+TLEVEL	3f800000	00000000	3f68f5c3	00000000	3f800000	3f68f5c3	jar:Level.isThundering@13-17
+TLEVEL	3f800000	00000000	3f666666	00000000	3e4ccccd	3e3851eb	jar:Level.getThunderLevel@12-18
+TLEVEL	3f800000	3f000000	3f666666	3f000000	3f666666	3f4f5c28	jar:Level.getThunderLevel@0-19
+TLEVEL	3e800000	00000000	3f800000	00000000	3f800000	3d800000	jar:Level.getThunderLevel@0-19
+TLEVEL	00000000	3f800000	00000000	3f800000	00000000	3f800000	jar:Mth.lerp@0-8
+TEMP	3f4ccccd	0.0	63	63	3f4ccccd	jar:Biome.getHeightAdjustedTemperature@22-28
+TEMP	3f4ccccd	0.0	80	63	3f4ccccd	jar:Biome.getHeightAdjustedTemperature@16-28
+TEMP	3f4ccccd	0.0	81	63	3f4c7ae1	jar:Biome.getHeightAdjustedTemperature@63-83
+TEMP	3f4ccccd	1.0	81	63	3f49eb85	jar:Biome.getHeightAdjustedTemperature@56-83
+TEMP	3f4ccccd	-1.0	81	63	3f4f0a3e	jar:Biome.getHeightAdjustedTemperature@56-83
+TEMP	3e19999a	0.0	80	63	3e19999a	jar:Biome.warmEnoughToRain@0-18
+TEMP	3e19999a	0.0	81	63	3e1851ec	jar:Biome.coldEnoughToSnow@0-15
+TEMP	00000000	0.0	200	63	be19999a	jar:Biome.getHeightAdjustedTemperature@63-83
+TEMP	3f4ccccd	0.5	120	63	3f3eb852	jar:Biome.getHeightAdjustedTemperature@56-83
+PRECIP	3e4ccccd	1	0	1	3f4ccccd	1	jar:Level.precipitationAt@0-68
+PRECIP	3e4ccccd	1	0	1	c0400000	2	jar:Biome.getPrecipitationAt@11-29
+PRECIP	3e4ccccd	1	0	0	3f4ccccd	0	jar:Biome.getPrecipitationAt@0-10
+PRECIP	3e4ccccd	0	0	1	3f4ccccd	0	jar:Level.precipitationAt@11-22
+PRECIP	3e4ccccd	1	1	1	c0400000	0	jar:Level.precipitationAt@23-44
+PRECIP	00000000	1	0	1	c0400000	0	jar:Level.precipitationAt@0-10
+PRECIP	3e4ccccd	1	0	1	3e19999a	1	jar:Biome.warmEnoughToRain@6-13
+PRECIP	3e4ccccd	1	0	1	3e199999	2	jar:Biome.coldEnoughToSnow@3-14
+EFFECT	3e4ccccd	8	81	80	0	0	air	0	1	1	1	1	0	1	00000000	0.0	63	1	place	2	jar:ServerLevel.tickPrecipitation@29-186
+EFFECT	3e4ccccd	8	81	80	0	0	snow	3	1	1	1	1	0	1	00000000	0.0	63	1	layers:4	2	jar:ServerLevel.tickPrecipitation@109-174
+EFFECT	3e4ccccd	8	81	80	0	0	snow	8	1	1	1	1	0	1	00000000	0.0	63	1	none	2	jar:ServerLevel.tickPrecipitation@125-134
+EFFECT	3e4ccccd	5	81	80	0	0	snow	3	1	1	1	1	0	1	00000000	0.0	63	1	layers:4	2	jar:ServerLevel.tickPrecipitation@129-131
+EFFECT	3e4ccccd	3	81	80	0	0	snow	3	1	1	1	1	0	1	00000000	0.0	63	1	none	2	jar:ServerLevel.tickPrecipitation@129-131
+EFFECT	3e4ccccd	8	81	80	0	0	other	0	1	1	1	1	0	1	00000000	0.0	63	1	none	2	jar:Biome.shouldSnow@55-69
+EFFECT	3e4ccccd	8	81	80	10	0	air	0	1	1	1	1	0	1	00000000	0.0	63	1	none	2	jar:Biome.shouldSnow@42-45
+EFFECT	3e4ccccd	8	81	80	0	10	air	0	1	1	1	1	0	1	00000000	0.0	63	0	place	2	jar:Biome.shouldFreeze@39-41
+EFFECT	3e4ccccd	8	81	80	0	0	air	0	1	1	1	1	1	1	00000000	0.0	63	0	place	2	jar:Biome.shouldFreeze@84-157
+EFFECT	3e4ccccd	8	81	80	0	0	air	0	1	1	0	1	0	1	00000000	0.0	63	0	place	2	jar:Biome.shouldFreeze@62-70
+EFFECT	3e4ccccd	8	81	80	0	0	air	0	1	1	1	0	0	1	00000000	0.0	63	0	place	2	jar:Biome.shouldFreeze@73-81
+EFFECT	3e4ccccd	8	81	80	0	0	air	0	1	0	1	1	0	1	00000000	0.0	63	0	place	2	jar:Biome.shouldFreeze@16-26
+EFFECT	3e4ccccd	8	81	80	0	0	air	0	0	1	1	1	0	1	00000000	0.0	63	1	none	2	jar:Biome.shouldSnow@19-29
+EFFECT	3e4ccccd	8	81	80	0	0	air	0	1	1	1	1	0	1	3f4ccccd	0.0	63	0	none	1	jar:Biome.shouldFreeze@1-11
+EFFECT	00000000	8	81	80	0	0	air	0	1	1	1	1	0	1	3e19999a	0.0	81	0	none	0	jar:ServerLevel.tickPrecipitation@51-55
+EFFECT	3e4ccccd	0	81	80	0	0	air	0	1	1	1	1	0	1	00000000	0.0	63	1	none	2	jar:ServerLevel.tickPrecipitation@76-78
+ICE	11	0	0	jar:IceBlock.randomTick@8-15
+ICE	12	0	1	jar:IceBlock.randomTick@10-15
+ICE	11	1	1	jar:IceBlock.randomTick@10-14
+ICE	12	1	1	jar:IceBlock.randomTick@8-15
+ICE	10	0	0	jar:IceBlock.randomTick@8-10
+CAULDRON	1	3c23d70a	1	jar:CauldronBlock.shouldHandlePrecipitation@7-19
+CAULDRON	1	3d4ccccd	0	jar:CauldronBlock.shouldHandlePrecipitation@16-19
+CAULDRON	2	3c23d70a	1	jar:CauldronBlock.shouldHandlePrecipitation@35-47
+CAULDRON	2	3d4ccccd	1	jar:CauldronBlock.shouldHandlePrecipitation@44-47
+CAULDRON	2	3dcccccd	0	jar:CauldronBlock.shouldHandlePrecipitation@44-47
+CAULDRON	0	00000000	0	jar:CauldronBlock.shouldHandlePrecipitation@56-57
+CLEVEL	2	1	1	3c23d70a	3	jar:LayeredCauldronBlock.handlePrecipitation@0-63
+CLEVEL	3	1	1	3c23d70a	-	jar:LayeredCauldronBlock.handlePrecipitation@22-24
+CLEVEL	2	2	1	3c23d70a	-	jar:LayeredCauldronBlock.handlePrecipitation@26-35
+CLEVEL	1	2	2	3c23d70a	2	jar:LayeredCauldronBlock.handlePrecipitation@36-47
+CLEVEL	2	1	1	3d4ccccd	-	jar:LayeredCauldronBlock.handlePrecipitation@6-8
+STRIKE	1	1	0	1	jar:ServerLevel.tickThunder@37-60
+STRIKE	1	1	1	0	jar:ServerLevel.tickThunder@52-60
+STRIKE	1	0	0	0	jar:ServerLevel.tickThunder@41-45
+STRIKE	0	1	0	0	jar:ServerLevel.tickThunder@37-38
+SPREAD	0	0	jar:LightningBolt.tick@111-134
+SPREAD	1	0	jar:LightningBolt.tick@119-129
+SPREAD	2	4	jar:LightningBolt.tick@119-134
+SPREAD	3	4	jar:LightningBolt.tick@126-134
+IGNITE	0	1	1	1	1	jar:LightningBolt.spawnFire@28-77
+IGNITE	1	1	1	1	0	jar:LightningBolt.spawnFire@1-4
+IGNITE	0	0	1	1	0	jar:LightningBolt.spawnFire@33-41
+IGNITE	0	1	0	1	0	jar:LightningBolt.spawnFire@49-57
+IGNITE	0	1	1	0	0	jar:LightningBolt.spawnFire@60-67

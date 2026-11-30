@@ -1,0 +1,3 @@
+# source: derived from engine/law/src/place.rs:1
+stone-below stone-below 0 0 0 0 1
+empty empty 1 7 1 1 0

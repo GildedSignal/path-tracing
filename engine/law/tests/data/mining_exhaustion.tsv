@@ -1,0 +1,5 @@
+# source: derived from engine/law/src/mining.rs:1
+cap-45 ADD 00000000 42b40000 1 0 42200000
+block-add ADD 00000000 3ba3d70a 1 0 3ba3d70a
+three-blocks CAUSE 00000000 3ba3d70a 3 0 3c75c28f
+three-then-invulnerable CAUSE 00000000 3ba3d70a 3 1 3c75c28f

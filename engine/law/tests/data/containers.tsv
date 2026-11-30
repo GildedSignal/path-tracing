@@ -1,0 +1,100 @@
+# source: jar mojang-26.2-server@e4cecb06
+# containers.tsv — one row per observation of `law::containers` (a place hands one item over).
+#
+# PROVENANCE, first field after the kind.
+#   jar:<Class.method@bytecode-offset> — read with `javap -p -c -constants` from
+#       D:/path-tracing-lab/server/versions/26.2/server-26.2.jar; no harness ran, so the offset
+#       is where the constant or the method body sits in that jar.
+#   derived:<file:line> — a rule already in this crate.
+#
+# PLACE  prov name slots pivot rate to_world    — a place is its row; `none` = nothing here fires it.
+# DONORS prov place picked donors                — the slots a place gives from, in its pivot's order.
+# RATE   prov left rate pattern fired final      — pattern[t-1]: would the attempt at tick t move?
+# CHAIN  prov receiver_empty left receiver_ticked giver_ticked reset   — the rate a receiver takes.
+# HAND   prov from to filter donors gave from_after to_after           — one fire, one item.
+#        slots: `item:count:max[+damage]`, `-` empty. filter: `*` all, `-` none, `N` item N — one
+#        token for every seat, or one per seat.
+# PIVOT  prov slots draws picked                 — draws as `bound:result`, in the order asked.
+#
+PLACE	jar:HopperBlockEntity.MOVE_ITEM_SPEED,HOPPER_CONTAINER_SIZE	hopper	5	first	8	0
+PLACE	jar:ChestBlockEntity.getContainerSize@0-2	chest	27	first	none	0
+PLACE	jar:BarrelBlockEntity.<init>@9-18	barrel	27	first	none	0
+PLACE	jar:DispenserBlockEntity.CONTAINER_SIZE	dropper	9	uniform	none	1
+PLACE	jar:DispenserBlockEntity.CONTAINER_SIZE	dispenser	9	uniform	none	1
+# DropperBlockEntity extends DispenserBlockEntity (the same nine seats). A dropper hands to the
+# world when no container faces it (DropperBlock.dispenseFrom @125-137); a dispenser runs the
+# item's own DispenseItemBehavior there instead.
+#
+DONORS	jar:HopperBlockEntity.ejectItems@36-40	hopper	-1	0,1,2,3,4
+DONORS	jar:HopperBlockEntity.ejectItems@36-40	hopper	3	0,1,2,3,4
+# A First place walks every slot in order whatever the draw said, so it asks the random source
+# for nothing; a Uniform place offers only the drawn slot.
+DONORS	jar:DispenserBlockEntity.getRandomSlot@42-57	dropper	2	2
+#
+RATE	jar:HopperBlockEntity.pushItemsTick@0-45,tryMoveItems@69-88	8	8	111111111111111111111111	8,16,24	8
+RATE	jar:HopperBlockEntity.tryMoveItems@69-88,setCooldown(0)@25-27	8	8	000000000011111111111111	11,19	3
+# Two failed attempts leave the counter at 0 (setCooldown(0) @25-27), so the place is released
+# again on the next tick and moves on the first tick it can — 11, not 16.
+RATE	jar:HopperBlockEntity.tryMoveItems@16-29(ENABLED=false)	0	8	0000000000000000	none	0
+# A disabled place still steps its counter down (the decrement precedes the ENABLED gate) and is
+# never released; it cannot move, so it never resets.
+RATE	jar:HopperBlockEntity.pushItemsTick@0-22	0	8	1000000000	1	0
+RATE	derived:containers.rs:fires	0	1	1111	1,2,3,4	1
+#
+CHAIN	jar:HopperBlockEntity.tryMoveInItem@145-185	1	0	100	100	7
+CHAIN	jar:HopperBlockEntity.tryMoveInItem@161-176	1	0	101	100	7
+CHAIN	jar:HopperBlockEntity.tryMoveInItem@161-176	1	0	99	100	8
+CHAIN	jar:HopperBlockEntity.tryMoveInItem@119-127	0	0	100	100	none
+CHAIN	jar:HopperBlockEntity.isOnCustomCooldown@0-15	1	9	100	100	none
+CHAIN	jar:HopperBlockEntity.isOnCustomCooldown@0-15	1	8	100	100	7
+# One item per eight in a chain, not two: a receiver that ticked at or after its giver takes 7.
+#
+HAND	jar:HopperBlockEntity.ejectItems@36-127,tryMoveInItem@66-102	1:30:64	1:60:64	*	0	0	1:29:64	1:61:64
+HAND	jar:HopperBlockEntity.tryMoveInItem@39-52	1:30:64	-	*	0	0	1:29:64	1:1:64
+HAND	jar:HopperBlockEntity.tryMoveInItem@66-112	1:30:64	1:64:64	*	0	none	1:30:64	1:64:64
+HAND	jar:HopperBlockEntity.canMergeItems@0-25	1:30:64	2:10:64	*	0	none	1:30:64	2:10:64
+HAND	jar:HopperBlockEntity.canPlaceItemInContainer@0-44	1:30:64	-	2	0	none	1:30:64	-
+# The receiver's own gate refuses item 1 in its only seat, so the item stays home.
+HAND	jar:HopperBlockEntity.ejectItems@36-127	1:5:64,2:5:64	-	2	0,1	1	1:5:64,2:4:64	2:1:64
+# ejectItems walks its own slots until one lands: the giver's first slot is refused, the second gives.
+HAND	jar:HopperBlockEntity.tryMoveInItem@66-112	1:30:64	1:64:64,-	*	0	0	1:29:64	1:64:64,1:1:64
+# A full seat stops nothing: addItem walks the receiver's seats in order (@27-64).
+HAND	jar:HopperBlockEntity.getSlots@0-68,suckInItems@49-56	2:5:64,1:5:64	-	*	1,0	1	2:5:64,1:4:64	1:1:64
+# The donor order is the face's (getSlots), not slot 0 first: donor 1 gives, donor 0 waits.
+HAND	jar:HopperBlockEntity.tryMoveInItem@39-52	3:1:1	-	*	0	0	-	3:1:1
+# An empty seat adopts the incoming stack's band: an unstackable item lands as count 1 of 1.
+HAND	derived:items.rs:add_resource@0-9	3:1:1+5	-	*	0	0	-	3:1:1+5
+# removeItem(slot,1) keeps the stack's components: a worn item carries its wear across.
+#
+PIVOT	jar:DispenserBlockEntity.getRandomSlot@42-57	1:5:64,-,3:2:64	1:1,2:1	-1
+PIVOT	jar:DispenserBlockEntity.getRandomSlot@42-57	1:5:64,-,3:2:64	1:0,2:1	0
+PIVOT	jar:DispenserBlockEntity.getRandomSlot@42-57	1:5:64,-,3:2:64	1:1,2:0	2
+PIVOT	jar:DispenserBlockEntity.getRandomSlot@7-11	-,-,-	-	-1
+PIVOT	jar:DispenserBlockEntity.getRandomSlot@42-57	1:1:64,1:2:64,1:3:64	1:0,2:0,3:0	2
+# The last filled slot wins when its draw lands on 0: a reservoir, not the first filled slot.
+# A place whose draw found nothing (`getRandomSlot` -1) is not released at all
+# (`DropperBlock.dispenseFrom` @59-73), so it offers no slot and hands nothing.
+DONORS	jar:DispenserBlockEntity.getRandomSlot@7-11,DropperBlock.dispenseFrom@59-73	dropper	-1	-
+DRAW	jar:BitRandomSource.nextInt(int)@0-63,LegacyRandomSource@262	610	3	0,2,2,0,0
+DRAW	jar:BitRandomSource.nextInt(int)@0-63,LegacyRandomSource@262	610	16	10,13,15,1,3
+DRAW	jar:BitRandomSource.nextInt(int)@0-63,LegacyRandomSource@d10	3344	5	2,0,3,2,3
+DRAW	jar:BitRandomSource.nextInt(int)@0-63,LegacyRandomSource@7	7	1000	236,164,485,44,380
+DRAW	jar:BitRandomSource.nextInt(int)@0-63,LegacyRandomSource@7	7	2	1,1,1,0,0
+# Bound 3 and bound 1000 are not powers of two, so they take the draw-and-reject path; these
+# five lines are what the jar's own LegacyRandomSource prints for those seeds.
+MIXED	jar:BitRandomSource.nextInt(int)@0-63,RandomSource.nextFloat/nextDouble	610	0,3f5d6e55,2,3fb1d5558f35bcb0,62
+# A bounded draw advances the LCG exactly as the jar does: nextInt(3), nextFloat, nextInt(9),
+# nextDouble, nextInt(64) — the floats and doubles are their raw bits, so one draw cannot slip.
+RELEASE	jar:HopperBlockEntity.tryMoveItems@69-88,pushItemsTick@0-22	100	1	8	108
+RELEASE	jar:HopperBlockEntity.pushItemsTick@18-27	100	0	8	101
+RELEASE	jar:HopperBlockEntity.tryMoveInItem@145-185	100	1	7	107
+# A place that moved is due a period later (8, or 7 for a chain receiver); one that could not
+# move is due on the next tick, which is why a blocked place is a poll and a moving one a cycle.
+#
+PIVOT	jar:DispenserBlockEntity.getRandomSlot@42-57,LegacyRandomSource@262	1:1:64,-,-,-,-,-,-,-,1:1:64	rng:610	0
+PIVOT	jar:DispenserBlockEntity.getRandomSlot@42-57,LegacyRandomSource@262	1:1:64,-,1:1:64,-,-,-,-,-,-	rng:610	0
+PIVOT	jar:DispenserBlockEntity.getRandomSlot@7-11	-,-,-,-,-,-,-,-,-	rng:610	-1
+PIVOT	jar:DispenserBlockEntity.getRandomSlot@42-57,LegacyRandomSource@7	1:1:64,1:1:64,1:1:64,1:1:64,1:1:64,1:1:64,1:1:64,1:1:64,1:1:64	rng:7	8
+PIVOT	jar:DispenserBlockEntity.getRandomSlot@42-57,LegacyRandomSource@d10	-,1:1:64,-,-,-,-,-,1:1:64,-	rng:3344	7
+# `rng:<seed>` draws with law::math::JavaRandom::next_int, i.e. through the jar's own stream: a
+# nine-seat place empties the reservoir over every filled seat, so the pick moves with the seed.

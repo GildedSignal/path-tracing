@@ -1,0 +1,6 @@
+# source: derived from engine/law/src/mining.rs:1
+survival SURVIVAL 1 1 0 0
+creative CREATIVE 1 1 0 0
+spectator SPECTATOR 1 0 1 1
+adventure-may-build ADVENTURE 0 1 1 1
+adventure-empty-hand ADVENTURE 0 0 1 0

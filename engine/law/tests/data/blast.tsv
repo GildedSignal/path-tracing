@@ -1,0 +1,22 @@
+# source: derived from engine/law/src/blast.rs:1
+ROW TNT 40800000 0 tnt derived:explosion.rs:32-39
+ROW BED 40a00000 1 block derived:player.rs:325,392
+ROW RESPAWN_ANCHOR 40a00000 1 block derived:player.rs:325,392
+SEES 0.5 64.5 0.0 0.5 64.5 -2.0 0 1 derived:basis/ray.rs:178-200
+SEES 0.5 64.5 0.0 0.5 64.5 -2.0 2 0 64 -1 full 0 65 -1 full 0 derived:basis/ray.rs:178-200
+SEES 0.5 64.5 0.0 0.5 64.5 -2.0 2 0 64 -1 water 0 65 -1 water 1 derived:basis/ray.rs:141,178-200
+SEES 0.5 64.5 0.0 0.5 64.5 -0.5 2 0 64 -1 full 0 65 -1 full 0 derived:basis/ray.rs:155-175
+SEES 0.5 64.1 0.0 0.5 64.4 -2.0 1 0 64 -1 slab 0 derived:basis/ray.rs:178-200
+SEES 0.5 64.9 0.0 0.5 64.9 -2.0 1 0 64 -1 slab 1 derived:basis/ray.rs:178-200
+FIELD 0.5 64.5 -2.5 0.2 64.0 0.2 0.8 65.8 0.8 0 3f800000 derived:explosion.rs:55-88+basis/ray.rs:178-200
+FIELD 0.5 64.5 -2.5 0.2 64.0 0.2 0.8 65.8 0.8 2 0 64 -1 full 0 65 -1 full 00000000 derived:explosion.rs:55-88+basis/ray.rs:178-200
+FIELD 0.5 64.5 -2.5 0.2 64.0 0.2 0.8 65.8 0.8 2 0 64 -1 water 0 65 -1 water 3f800000 derived:explosion.rs:55-88+basis/ray.rs:178-200
+FIELD 0.5 64.5 -2.5 0.2 64.0 0.2 0.8 65.8 0.8 1 0 64 -1 full 3e088889 derived:explosion.rs:55-88+basis/ray.rs:178-200
+FIELD 0.5 64.5 0.5 0.5 64.5 0.5 0.5 64.5 0.5 0 3f800000 derived:explosion.rs:55-88
+CURVE TNT 4002000000000000 3f800000 4228f000 jar:tests/data/combat_explosion.tsv#EXP_TNT
+CURVE TNT 4002000000000000 00000000 3f800000 derived:explosion.rs:90-97
+CURVE TNT 0000000000000000 3f800000 42640000 derived:explosion.rs:90-97
+CURVE BED 4002000000000000 3f800000 42602666 derived:explosion.rs:90-97
+CURVE RESPAWN_ANCHOR 4002000000000000 3f800000 42602666 derived:explosion.rs:90-97
+BODY TNT 0.5 64.5 -2.5 0.5 64.0 0.5 1.8 0 41e8e623 derived:explosion.rs:52-97+basis/ray.rs:178-200
+BODY TNT 0.5 64.5 -2.5 0.5 64.0 0.5 1.8 1 0 64 -1 full 40605634 derived:explosion.rs:52-97+basis/ray.rs:178-200

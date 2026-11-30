@@ -1,0 +1,8 @@
+# source: derived from engine/law/src/place.rs:1
+bottom-east-exact bottom 0 64 0 E 4050200000000000 1 1 0
+bottom-east-above bottom 0 64 0 E 4050200000000001 1 1 1
+top-west-exact top 0 64 0 W 4050200000000000 1 1 1
+top-west-above top 0 64 0 W 4050200000000001 1 1 0
+double-up-exact double 0 64 0 UP 4050200000000000 0 1 0
+bottom-up-stone bottom 0 64 0 UP 4050200000000000 1 2 0
+bottom-down-exact bottom 0 64 0 DOWN 4050200000000000 0 1 1

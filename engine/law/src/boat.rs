@@ -85,6 +85,40 @@ pub enum BoatStatus {
     InAir,
 }
 
+/// Where the buoyancy spring `d3` comes from for a status row.
+#[derive(Clone, Copy, Debug)]
+pub enum Spring {
+    None,
+    Level,
+    Fixed(f64),
+}
+
+/// What `f` (the per-tick horizontal and rotation drag) is for a status row.
+#[derive(Clone, Copy, Debug)]
+pub enum Drag { Constant(f32), Ground }
+
+/// One row per `BoatStatus`: the four numbers `AbstractBoat.floatBoat` reads, plus the
+/// submerged flag the out-of-control count uses. A new status is a line here, not a
+/// branch at each consumer.
+#[derive(Clone, Copy, Debug)]
+pub struct StatusRow { pub gravity: Option<f64>, pub spring: Spring, pub drag: Drag, pub submerged: bool }
+
+// Ordinal order: InWater, UnderWater, UnderFlowingWater, OnLand, InAir.
+const STATUS_ROWS: [StatusRow; 5] = [
+    StatusRow { gravity: None, spring: Spring::Level, drag: Drag::Constant(0.9), submerged: false },
+    StatusRow { gravity: None, spring: Spring::Fixed(0.01f32 as f64), drag: Drag::Constant(0.45), submerged: true },
+    StatusRow { gravity: Some(-7.0e-4), spring: Spring::None, drag: Drag::Constant(0.9), submerged: true },
+    StatusRow { gravity: None, spring: Spring::None, drag: Drag::Ground, submerged: false },
+    StatusRow { gravity: None, spring: Spring::None, drag: Drag::Constant(0.9), submerged: false },
+];
+
+impl BoatStatus {
+    /// The row. The only place a status name becomes behaviour.
+    pub const fn row(self) -> StatusRow {
+        STATUS_ROWS[self as usize]
+    }
+}
+
 /// `FluidState.isSource` for water, read by `AbstractBoat.isUnderwater`.
 fn is_water_source(world: &impl World, pos: BlockPos) -> bool {
     let fluid = world.fluid_block(pos).fluid;
@@ -490,12 +524,12 @@ pub fn water_entry(
 
 // AbstractBoat.floatBoat @0-362
 fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool) {
-    let mut d1 = if body.no_gravity { 0.0 } else { -0.04 };
-    let mut d3 = 0.0;
-    let f;
     let Some(status) = body.status else {
         return;
     };
+    let row = status.row();
+    let d1 = row.gravity.unwrap_or(if body.no_gravity { 0.0 } else { -0.04 });
+    let mut d3 = 0.0;
     if body.old_status == Some(BoatStatus::InAir)
         && !matches!(status, BoatStatus::InAir | BoatStatus::OnLand)
     {
@@ -513,29 +547,23 @@ fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool)
         body.status = Some(BoatStatus::InWater);
         return;
     }
-    match status {
-        BoatStatus::InWater => {
+    match row.spring {
+        Spring::Level => {
             d3 = (body.water_level - body.boat.position.y) / (BOAT_HEIGHT as f64);
-            f = 0.9f32;
         }
-        BoatStatus::UnderFlowingWater => {
-            d1 = -7.0e-4;
-            f = 0.9f32;
-        }
-        BoatStatus::UnderWater => {
-            d3 = 0.01f32 as f64;
-            f = 0.45f32;
-        }
-        BoatStatus::InAir => {
-            f = 0.9f32;
-        }
-        BoatStatus::OnLand => {
-            f = body.land_friction;
+        Spring::Fixed(k) => d3 = k,
+        Spring::None => {}
+    }
+    let f = match row.drag {
+        Drag::Constant(f) => f,
+        Drag::Ground => {
+            let friction = body.land_friction;
             if player_controlling {
                 body.land_friction /= 2.0f32;
             }
+            friction
         }
-    }
+    };
     body.boat.velocity.x *= f as f64;
     body.boat.velocity.y += d1;
     body.boat.velocity.z *= f as f64;
@@ -559,7 +587,7 @@ pub fn tick_body(
     body.old_status = body.status;
     let status = get_status(body, world);
     body.status = Some(status);
-    if matches!(status, BoatStatus::UnderWater | BoatStatus::UnderFlowingWater) {
+    if status.row().submerged {
         body.out_of_control_ticks += 1.0f32;
     } else {
         body.out_of_control_ticks = 0.0f32;
@@ -787,6 +815,21 @@ mod tests {
 
     fn stone_block() -> Block {
         block_with_friction(f32::from_bits(0x3f19_999a)) // evidence.txt:1 (0.6f)
+    }
+
+    /// A level-8 water source, the block `BoatTestWorld::block` hands out when `all_water` is on.
+    fn water_source_block() -> Block {
+        Block {
+            air: false,
+            fluid: Fluid {
+                kind: FluidKind::Water,
+                raw_amount: Some(8),
+                raw_falling: Some(false),
+                ..Fluid::default()
+            },
+            fluid_flow: Some(FluidFlowBlock::default()),
+            ..Block::default()
+        }
     }
 
     fn blue_ice_block() -> Block {
@@ -1021,6 +1064,49 @@ mod tests {
         assert_eq!(b.status, Some(BoatStatus::InAir)); // check-extra.out:40
         assert!(b.on_ground);
         assert_eq!(b.boat.velocity.y.to_bits(), 0x0000_0000_0000_0000); // check-extra.out:40 (+0.0)
+    }
+
+    /// The `InWater` row: the branch nothing witnessed.
+    ///
+    /// Sections 6 and 7 of the test above are **submerged** — the hull is inside water, so
+    /// `is_underwater` returns the status and `check_in_water`'s true branch never runs. The five
+    /// Mojang `BOAT_STATUS` captures are all `ON_LAND`, so the `water_level` that `float_boat`
+    /// reads to compute `d3` has no row at all: the value the boat's buoyancy depends on is
+    /// entirely unwitnessed. Here the hull straddles the surface — water only in column `y = 63`,
+    /// hull bottom at `64.0 - BOAT_HEIGHT` — so `is_underwater` scans `y = 64` (air, `top = 64.001`)
+    /// and finds nothing, and `check_in_water` is the one that decides.
+    ///
+    /// Provenance: **ours**. This is a row we wrote against a world we built, so it pins that
+    /// `check_in_water` and `getWaterLevelAbove` cannot drift apart, but it cannot prove either
+    /// matches vanilla. `vehicles_wormholes.tsv`'s five `BOAT_STATUS` rows stay the only Mojang
+    /// evidence for `get_status`, and they exercise only the `ON_LAND` arm and the `-f64::MAX`
+    /// sentinel.
+    #[test]
+    fn boat_at_the_surface_is_in_water_and_its_level_is_the_surface() {
+        let mut world = BoatTestWorld::new();
+        world.inner.fill([90, 60, 90], [110, 63, 110], water_source_block());
+        let surface = 63.0f32 + 8.0f32 / 9.0f32; // one level-8 source: its own height is amount/9
+        let mut b = BoatBody {
+            boat: Boat {
+                position: Vec3::new(100.5, surface as f64 - BOAT_HEIGHT as f64, 100.5),
+                ..Boat::default()
+            },
+            ..BoatBody::default()
+        };
+        assert_eq!(get_status(&mut b, &world), BoatStatus::InWater);
+        assert_eq!(b.water_level.to_bits(), (surface as f64).to_bits(), "the level is the surface, not the hull");
+        assert!(b.water_level > b.boat.position.y, "the hull floats in it");
+
+        // The same boat one block higher is above the surface: nothing to float on.
+        let mut b = BoatBody {
+            boat: Boat {
+                position: Vec3::new(100.5, 64.5, 100.5),
+                ..Boat::default()
+            },
+            ..BoatBody::default()
+        };
+        assert_ne!(get_status(&mut b, &world), BoatStatus::InWater);
+        assert_eq!(b.water_level.to_bits(), (-f64::MAX).to_bits(), "the sentinel, as the capture row has it");
     }
 
     #[test]

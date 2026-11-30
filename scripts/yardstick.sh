@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 read -r code raw < <(perl scripts/law-lines.pl | tr -d '/')
 files=$(find engine/law/src -name '*.rs' | wc -l)
-rows=$(cat engine/law/tests/data/*.tsv | grep -cv '^[[:space:]]*$')
+rows=$(cat engine/law/tests/data/*.tsv | grep -v '^[[:space:]]*$' | grep -cv '^[[:space:]]*#')
 tables=$(ls engine/law/tests/data/*.tsv | wc -l)
 line="law $code code lines, $raw raw, $files files; witnesses $rows rows in $tables tables"
 

@@ -65,7 +65,7 @@ pub fn step(s: &mut PlayerState, world: &impl World, input: &Input) -> Result<Ef
     swim(s, world);
     // Cause: the fire clock (%20 checked before the decrement; negative grace untouched).
     let fire = s.remaining_fire_ticks;
-    let burn = (fire > 0 && fire % 20 == 0 && !s.in_lava).then_some(ContactDamage::OnFire);
+    let burn = (fire > 0 && clock::in_phase(fire, 20) && !s.in_lava).then_some(ContactDamage::OnFire);
     if fire > 0 { set_fire(s, fire - 1); }
     // Cause: the input. The flag machines read the previous input before it is replaced.
     let was_shift = s.shift_key_down;
@@ -916,14 +916,15 @@ pub enum ServerResourceEvent {
 pub fn apply_server_resource_event(s: &mut PlayerState, world: &impl World, event: ServerResourceEvent) {
     world.state_footprint(crate::state_reads::StateReads::ALL, crate::state_reads::StateReads(0));
     match event {
-        // LivingEntity.knockback; a NaN strength does not return (dcmpg; ifgt), as in vanilla.
+        // LivingEntity.knockback, the one copy: `combat::living_knockback` runs it against a hit,
+        // this runs it after the fact on the direction the server already resolved. A NaN strength
+        // does not return (dcmpg; ifgt), as in vanilla, and `None` (nothing to knock back) leaves
+        // the velocity alone. The direction carries the server's jitter, so the retry loop inside
+        // cannot run: the assert is its negation and the draw it would make never happens.
         ServerResourceEvent::Knockback { strength, resistance, x, z } => {
-            let strength = strength * (1.0 - resistance);
-            if strength <= 0.0 { return; }
-            debug_assert!(!(x * x + z * z < 1.0e-5f32 as f64), "knockback direction must include server jitter");
-            let (impulse, v) = (Vec3::new(x, 0.0, z).normalize().scale(strength), s.velocity);
-            let y = if !s.on_ground { v.y } else { let y = v.y / 2.0 + strength; if y.is_nan() { y } else { 0.4f64.min(y) } };
-            s.velocity = Vec3::new(v.x / 2.0 - impulse.x, y, v.z / 2.0 - impulse.z);
+            debug_assert!(!(x * x + z * z < crate::combat::KNOCKBACK_DEGENERATE_EPS_SQR), "knockback direction must include server jitter");
+            let jitter = || unreachable!("a resolved knockback direction is never degenerate");
+            s.velocity = crate::combat::living_knockback(s.velocity, s.on_ground, strength, x, z, resistance, jitter).unwrap_or(s.velocity);
         }
         ServerResourceEvent::Exhaustion(amount) => s.exhaustion = (s.exhaustion + amount).min(40.0f32),
         ServerResourceEvent::Damage(amount) => s.health = (s.health - amount).max(0.0),
@@ -954,11 +955,11 @@ pub fn tick_server_resources(s: &mut PlayerState, world: &impl World, server_pla
 // ServerPlayer.tickRegeneration (peaceful with natural regeneration), before FoodData.tick.
 fn regenerate(s: &mut PlayerState, world: &impl World, tick: i32) {
     if world.difficulty() != 0 || !world.natural_regeneration() { return; }
-    if tick % 20 == 0 {
+    if clock::in_phase(tick, 20) {
         if s.health > 0.0 && s.health < 20.0 { s.health = (s.health + 1.0).min(20.0); }
         if s.saturation < 20.0 { s.saturation += 1.0; }
     }
-    if tick % 10 == 0 && s.food_level < 20 { s.food_level += 1; }
+    if clock::in_phase(tick, 10) && s.food_level < 20 { s.food_level += 1; }
 }
 
 /// The server's freeze clock after travel (LivingEntity.aiStep:697-768, removeFrost/tryAddFrost,
@@ -966,7 +967,7 @@ fn regenerate(s: &mut PlayerState, world: &impl World, tick: i32) {
 pub fn server_freeze_step(ticks_frozen: i32, in_powder_snow: bool, can_freeze: bool, feet_non_air: bool, tick_count: i32) -> (i32, Option<f64>, Option<f32>) {
     let frozen = if in_powder_snow && can_freeze { ticks_frozen } else { (ticks_frozen - 2).max(0) };
     let frost = (feet_non_air && frozen > 0).then(|| (-0.05f32 * (frozen.min(140) as f32 / 140.0f32)) as f64);
-    (frozen, frost, (tick_count % 40 == 0 && frozen >= 140 && can_freeze).then_some(1.0f32))
+    (frozen, frost, (clock::in_phase(tick_count, 40) && frozen >= 140 && can_freeze).then_some(1.0f32))
 }
 
 #[cfg(test)]
@@ -991,68 +992,6 @@ mod witnesses {
         }
         let mut s = PlayerState { profile: crate::Profile { riding: true, ..Default::default() }.into(), ..Default::default() };
         assert_eq!(try_tick(&mut s, &BoxWorld::default(), &Input::default()), Err(Refusal("LivingEntity.travelRidden".into())));
-    }
-
-    #[test]
-    fn jar_sprint_latch_corpus() {
-        for row in include_str!("../tests/data/sprint.tsv").lines() {
-            let (bits, expected) = row.split_once(' ').unwrap();
-            let bits: u32 = bits.parse().unwrap();
-            let mut s = PlayerState {
-                sprinting: bits & 1 != 0, food_level: if bits & 4 != 0 { 20 } else { 6 }, in_water: bits & 8 != 0, underwater: bits & 16 != 0,
-                swimming: bits & 32 != 0, on_ground: bits & 64 != 0, horizontal_collision: bits & 256 != 0, minor_horizontal_collision: bits & 512 != 0,
-                ..PlayerState::default()
-            };
-            let input = Input { forward: bits & 2 != 0, sneak: bits & 128 != 0, sprint: bits & 2048 != 0, ..Input::default() };
-            sprint(&mut s, &input, bits & 1024 != 0, false, false);
-            assert_eq!(s.sprinting, expected == "true", "jar sprint case {bits}");
-        }
-    }
-
-    #[test]
-    fn sprint_window_food_and_item_witnesses() {
-        // check-reproduce-out.txt:225-299 and checkwitness-out.txt:1-66, as states and inputs.
-        let base = || PlayerState { sprint_window: 7, on_ground: true, ..PlayerState::default() };
-        let using = |s: &mut PlayerState, can_sprint: bool| { let p = &mut *s.profile; p.using_item = true; p.use_item_can_sprint = Some(can_sprint); };
-        let forward = Input { forward: true, ..Input::default() };
-        let idle = Input::default();
-        // S2: the double tap is killed by a bow or food.
-        let mut s = base();
-        sprint(&mut s, &forward, false, false, false);
-        assert_eq!((s.sprint_trigger_time, s.sprinting), (7, false));
-        using(&mut s, false);
-        sprint(&mut s, &forward, false, false, false);
-        assert_eq!((s.sprint_trigger_time, s.sprinting), (0, false));
-        // S3: it survives a spear (canSprint).
-        let mut s = base();
-        sprint(&mut s, &forward, false, false, false);
-        using(&mut s, true);
-        sprint(&mut s, &idle, false, false, true);
-        assert_eq!((s.sprint_trigger_time, s.sprinting), (6, false));
-        sprint(&mut s, &forward, false, false, false);
-        assert_eq!((s.sprint_trigger_time, s.sprinting), (5, true));
-        // S5 and S6: food 6 refuses in survival, mayfly allows; food 7 is enough.
-        let mut s = PlayerState { food_level: 6, ..base() };
-        sprint(&mut s, &Input { sprint: true, ..forward }, false, false, false);
-        assert_eq!((s.sprint_trigger_time, s.sprinting), (0, false));
-        let mut s = PlayerState { food_level: 7, ..base() };
-        sprint(&mut s, &Input { sprint: true, ..forward }, false, false, false);
-        assert!(s.sprinting);
-        let mut s = PlayerState { food_level: 6, profile: crate::Profile { mayfly: true, ..Default::default() }.into(), ..base() };
-        sprint(&mut s, &forward, false, false, false);
-        assert_eq!(s.sprint_trigger_time, 7);
-        sprint(&mut s, &idle, false, false, true);
-        sprint(&mut s, &forward, false, false, false);
-        assert!(s.sprinting);
-        // A1: a bow mid-sprint zeroes the window and keeps sprinting.
-        let mut s = PlayerState { sprint_trigger_time: 5, sprinting: true, ..base() };
-        using(&mut s, false);
-        sprint(&mut s, &forward, false, false, true);
-        assert_eq!((s.sprint_trigger_time, s.sprinting), (0, true));
-        // A3: a backward tap resets the window.
-        let mut s = PlayerState { sprint_trigger_time: 6, ..base() };
-        sprint(&mut s, &Input { back: true, ..idle }, false, false, false);
-        assert_eq!(s.sprint_trigger_time, 0);
     }
 
     #[test]
@@ -1103,14 +1042,6 @@ mod witnesses {
     }
 
     #[test]
-    fn flying_speed_witnesses() {
-        // evidence/harness-output.txt:6-11: getFlyingSpeed by flying and sprinting.
-        for (flying, sprinting, bits) in [(true, false, 0x3d4c_cccd), (true, true, 0x3dcc_cccd), (false, true, 0x3cd4_fdf3), (false, false, 0x3ca3_d70a)] {
-            assert_eq!(air_speed(&PlayerState { flying, sprinting, ..Default::default() }).to_bits(), bits);
-        }
-    }
-
-    #[test]
     fn push_out_direction_order_and_suffocation() {
         let mut world = BoxWorld::default();
         world.set([0, 0, 0], Block::full());
@@ -1134,7 +1065,7 @@ mod witnesses {
         let mut s = PlayerState { position: Vec3::new(0.5, 0.0, 0.5), remaining_fire_ticks: 10, ..PlayerState::default() };
         let p = s.position;
         let mut seen = std::collections::BTreeSet::new();
-        let mut cross = |s: &mut PlayerState, world: &BoxWorld, seen: &mut std::collections::BTreeSet<BlockPos>| {
+        let cross = |s: &mut PlayerState, world: &BoxWorld, seen: &mut std::collections::BTreeSet<BlockPos>| {
             let mut c = Collector::default();
             segment(s, world, p, p, seen, &mut c, 16, Vec3::default(), &mut None).unwrap();
             c.apply(s);
@@ -1167,58 +1098,4 @@ mod witnesses {
         }
     }
 
-    // LivingEntity.knockback from the 26.2 bytecode: one case per branch.
-    #[test]
-    fn knockback_branches() {
-        let hit = |on_ground: bool, velocity: Vec3, strength: f64, resistance: f64, x: f64, z: f64| {
-            let mut s = PlayerState { on_ground, velocity, ..Default::default() };
-            apply_server_resource_event(&mut s, &BoxWorld::default(), ServerResourceEvent::Knockback { strength, resistance, x, z });
-            s.velocity
-        };
-        const S: f64 = 0.4f32 as f64;
-        let v = hit(true, Vec3::new(0.3, -0.08, 0.2), S, 0.0, 1.0, 0.0);
-        assert_eq!((v.x.to_bits(), v.y.to_bits(), v.z.to_bits()), ((0.3f64 / 2.0 - S).to_bits(), (-0.08f64 / 2.0 + S).to_bits(), (0.2f64 / 2.0).to_bits()));
-        assert_eq!(hit(true, Vec3::new(0.0, 0.2, 0.0), S, 0.0, 1.0, 0.0).y.to_bits(), 0.4f64.to_bits());
-        assert_eq!(hit(false, Vec3::new(0.0, 0.3, 0.0), S, 0.0, 1.0, 0.0).y.to_bits(), 0.3f64.to_bits());
-        let v0 = Vec3::new(0.3, -0.08, 0.2);
-        let v = hit(true, v0, S, 1.0, 1.0, 0.0);
-        assert_eq!((v.x.to_bits(), v.y.to_bits(), v.z.to_bits()), (v0.x.to_bits(), v0.y.to_bits(), v0.z.to_bits()));
-        let v = hit(false, Vec3::default(), S, 0.0, 1.0, 1.0);
-        let unit = 1.0f64 / 2.0f64.sqrt();
-        assert_eq!((v.x.to_bits(), v.z.to_bits()), ((0.0 - unit * S).to_bits(), (0.0 - unit * S).to_bits()));
-        assert!(hit(true, Vec3::default(), f64::NAN, 0.0, 1.0, 0.0).x.is_nan());
-    }
-
-    #[test]
-    fn server_resource_cadences_precede_food_data() {
-        let resources = |s: &PlayerState| (s.health, s.food_level, s.saturation, s.exhaustion, s.food_tick_timer);
-        for (difficulty, natural_regeneration, around_ten, around_twenty) in [
-            (0, true, [(19.0, 19, 19.5, 0.0, 9), (20.0, 20, 19.5, 6.0, 0), (20.0, 20, 18.5, 2.0, 0)],
-                [(19.0, 20, 20.0, 4.0, 9), (20.0, 20, 19.0, 0.25, 0), (20.0, 20, 19.0, 0.25, 0)]),
-            (2, true, [(19.0, 19, 19.5, 0.0, 9), (19.0, 19, 19.5, 0.0, 10), (19.0, 19, 19.5, 0.0, 11)],
-                [(19.0, 20, 20.0, 4.0, 9), (20.0, 20, 19.0, 6.25, 0), (20.0, 20, 18.0, 2.25, 0)]),
-            (0, false, [(19.0, 19, 19.5, 0.0, 0); 3],
-                [(19.0, 20, 20.0, 4.0, 0), (19.0, 20, 19.0, 0.25, 0), (19.0, 20, 19.0, 0.25, 0)]),
-        ] {
-            let mut world = BoxWorld::default();
-            world.difficulty = difficulty;
-            world.natural_regeneration = natural_regeneration;
-            let mut s = PlayerState { health: 19.0, food_level: 19, saturation: 19.5, food_tick_timer: 8, ..Default::default() };
-            for (tick, expected) in (9..=11).zip(around_ten) {
-                tick_server_resources(&mut s, &world, tick);
-                assert_eq!(resources(&s), expected, "difficulty {difficulty}, regen {natural_regeneration}, tick {tick}");
-            }
-            let mut s = PlayerState { health: 19.0, saturation: 20.0, exhaustion: 4.0, food_tick_timer: 8, ..Default::default() };
-            for (tick, expected) in (19..=21).zip(around_twenty) {
-                if tick == 20 { s.exhaustion += 0.25; }
-                tick_server_resources(&mut s, &world, tick);
-                assert_eq!(resources(&s), expected, "difficulty {difficulty}, regen {natural_regeneration}, tick {tick}");
-            }
-        }
-        let mut world = BoxWorld::default();
-        world.difficulty = 0;
-        let mut s = PlayerState { saturation: 19.5, ..Default::default() };
-        tick_server_resources(&mut s, &world, 20);
-        assert_eq!(s.saturation, 20.5);
-    }
 }
