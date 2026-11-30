@@ -406,6 +406,17 @@ pub mod deadline {
         End,
     }
 
+    /// The kind, in the key's last slot: the two events one cell can owe on one tick have one
+    /// order, whatever order they were placed in.
+    impl crate::certificate::Kind for Cause {
+        fn kind(&self) -> i64 {
+            match self {
+                Cause::Recheck => 0,
+                Cause::End => 1,
+            }
+        }
+    }
+
     /// The facts an entry is derived from. `owes` is the row's `press` (`press_of`), so the number
     /// is never restated: a row that changes its press changes every entry derived from it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

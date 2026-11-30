@@ -5,9 +5,10 @@
 //! `map/detail/scales.md` "The slack queue is ES `calendar::Wheel`"), and the crate already holds
 //! the two pieces it needs, so both are **reused** here rather than written again:
 //!
-//! - the canonical key is [`crate::ticks::SchedKey`], the `[trigger_tick, priority, sub_tick_order]`
-//!   order that `ScheduledTick::key` (`ticks.rs:92-110`) is; a certificate's key is that order
-//!   with the entry's own id in the tie slot, so `(tick, id, kind)` needs no second comparator;
+//! - the canonical key takes `SchedKey`'s first two slots, `(trigger_tick, priority)`, and puts
+//!   the entry's own **id** where Mojang spends `sub_tick_order` — a certificate needs an identity,
+//!   not an insertion counter — with the event's [`Kind`] after it: ES's `(time, id, kind)`, one
+//!   array compare, so a tick, a priority and a cell never tie two different events;
 //! - the spine's grain is `x >> 4` for a section (as [`crate::ticks::ChunkPos::from_block_pos`] and
 //!   `entity_contact::section_coord` already read it), and a `64`-bit `4x4x4` subcell mask inside
 //!   the section is the index's unit.
@@ -72,9 +73,10 @@
 //!
 //! ES's handoff is explicit that **one tick is not the same time in every doll** (15-1,400 ticks at
 //! a sphere's edge) and that fast dolls need root-clock event keys. So [`Certificate::key`] is
-//! `[root_tick, priority, id]` — the `SchedKey` order — and a dimension's own time, or a slowed
-//! cell, is the [`Local`] field on the seat: read when a caller wants a local time, **never folded
-//! into the key**, because folding it would sort two simultaneous entries apart and move the drain.
+//! `[root_tick, priority, id, kind]` — `SchedKey`'s first two slots, this entry's id, ES's kind —
+//! and a dimension's own time, or a slowed cell, is the [`Local`] field on the seat: read when a
+//! caller wants a local time, **never folded into the key**, because folding it would sort two
+//! simultaneous entries apart and move the drain.
 //!
 //! # What an entry weighs
 //!
@@ -86,7 +88,7 @@
 //! in an arena keyed by handle is the representation change that would close it; shrinking the
 //! constants is not, and this note is the measurement, not the licence to skip it.
 
-use crate::ticks::{SchedKey, ScheduledTick, SubTickCounter, TickPriority};
+use crate::ticks::{ScheduledTick, SubTickCounter, TickPriority};
 use crate::BlockPos;
 use std::collections::HashMap;
 
@@ -334,6 +336,37 @@ pub struct Certificate<C, F> {
     derive: fn(&F) -> Self,
 }
 
+/// The kind of the event an entry carries: the key's last slot.
+///
+/// A tick, a priority and an id are not an identity for an *event*. One cell can owe two different
+/// things on one tick — the detector rail's re-check and a timer's end, a rest's pickup delay
+/// running out and its merge attempt — and two events that share the first three slots are still two
+/// events. Without this slot their order is the placer's, which is not a law: a schedule, a budget
+/// or a thread count would each pop a different sequence. With it, `(tick, priority, id, kind)` is
+/// one array compare and every drain agrees.
+pub trait Kind {
+    /// The kind as the key's integer, so the whole order stays one array of `i64`.
+    fn kind(&self) -> i64;
+}
+
+/// The level a sensor becomes is its kind: the daylight detector's cause is a signal, and two
+/// crossings of one cell can only differ by the level they carry.
+impl Kind for i32 {
+    #[inline]
+    fn kind(&self) -> i64 {
+        *self as i64
+    }
+}
+
+/// The certificate's key: `[root tick, priority, id, kind]`.
+///
+/// The first two slots are `ticks::SchedKey`'s. The third is the entry's own identity — where
+/// Mojang's queue spends `sub_tick_order` on its own insertion counter, a certificate spends it on
+/// the id its placer gave it — and the fourth is the [`Kind`] of the event it next carries. Two
+/// entries claiming one tick, one priority, one id and one kind are one event placed twice, which is
+/// the placer's defect, not the key's.
+pub type CertKey = [i64; 4];
+
 impl<C, F> Certificate<C, F> {
     /// Nothing happens inside the horizon. This is the proof that an undisturbed world needs no
     /// wake-up, and it is stored so that the *emptiness* has an owner and a dependency set.
@@ -423,14 +456,17 @@ impl<C, F> Certificate<C, F> {
         }
     }
 
-    /// The canonical key: the `SchedKey` order `ticks.rs` already owns, with this entry's id in the
-    /// tie slot — so `(tick, id, kind)` is one array compare, not a second comparator.
+    /// The canonical key, [`CertKey`]: `[root tick, priority, id, kind]`.
     ///
     /// The tick is a **root-clock** tick: the claim is computed in the entry's own `local` clock
     /// and converted here, so two entries that are simultaneous in root time sort together even
     /// when their doll clocks differ (15-1,400 ticks at a sphere's edge). A local transform is
-    /// never folded into the key.
-    pub fn key(&self) -> SchedKey {
+    /// never folded into the key. The kind is the next event's ([`Kind`]), so an entry that spends
+    /// one crossing and is re-placed sorts by the event it now owes.
+    pub fn key(&self) -> CertKey
+    where
+        C: Kind,
+    {
         let first = self.first_tick();
         // A settled entry never comes due, and `u64::MAX` must not wrap into a small tick.
         let root = if first == u64::MAX {
@@ -438,7 +474,14 @@ impl<C, F> Certificate<C, F> {
         } else {
             self.seat.local.to_root(first as i64)
         };
-        [root, self.seat.priority as i64, self.seat.id]
+        // A settled entry has no cause, so no kind: the root slot has already said it never sorts
+        // due, and nothing can tie behind `i64::MAX`.
+        let kind = match &self.form {
+            Form::Settled => 0,
+            Form::Crossings(list) => list.first().map_or(0, |c| c.cause.kind()),
+            Form::Gait { cause, .. } => cause.kind(),
+        };
+        [root, self.seat.priority as i64, self.seat.id, kind]
     }
 
     pub fn horizon(&self) -> u64 {
@@ -676,7 +719,10 @@ impl<C, F> Wheel<C, F> {
 
     /// Place an entry: a slot, a place in its class's column, and its deps in the index. The
     /// returned handle is the way an edit names it.
-    pub fn place(&mut self, entry: Certificate<C, F>) -> u32 {
+    pub fn place(&mut self, entry: Certificate<C, F>) -> u32
+    where
+        C: Kind,
+    {
         let handle = self.slots.len() as u32;
         let column = entry.class().column();
         self.index.insert(handle, entry.deps());
@@ -687,14 +733,20 @@ impl<C, F> Wheel<C, F> {
         handle
     }
 
-    fn key_of(&self, handle: u32) -> SchedKey {
-        self.slots[handle as usize].as_ref().map_or([i64::MAX; 3], |e| e.key())
+    fn key_of(&self, handle: u32) -> CertKey
+    where
+        C: Kind,
+    {
+        self.slots[handle as usize].as_ref().map_or([i64::MAX; 4], |e| e.key())
     }
 
     /// Where a key goes in a class's column. A linear scan rather than a binary search because the
     /// key of a handle lives in the slot table, not in the column: the column holds handles, so a
     /// comparison needs the table and the borrow checker wants the two apart.
-    fn insert_at(&self, column: usize, key: SchedKey) -> usize {
+    fn insert_at(&self, column: usize, key: CertKey) -> usize
+    where
+        C: Kind,
+    {
         let handles = &self.columns[column];
         let mut at = 0;
         while at < handles.len() && self.key_of(handles[at]) <= key {
@@ -750,11 +802,12 @@ impl<C, F> Wheel<C, F> {
     /// crossing up to `now` and keeps the rest in its slot.
     pub fn due(&mut self, now: u64) -> Vec<(Class, Crossing<C>)>
     where
-        C: Copy,
+        C: Copy + Kind,
     {
         let mut out: Vec<(Class, Crossing<C>)> = Vec::new();
         for class in Class::ALL {
-            let at = self.insert_at(class.column(), [now as i64, i64::MAX, i64::MAX]);
+            // Everything due at `now` or earlier: a sentinel past every event this tick can hold.
+            let at = self.insert_at(class.column(), [now as i64, i64::MAX, i64::MAX, i64::MAX]);
             let due: Vec<u32> = self.columns[class.column()].drain(..at).collect();
             for handle in due {
                 let form = match self.slots[handle as usize].as_ref() {

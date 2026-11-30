@@ -618,7 +618,7 @@ fn rail(pos: law::BlockPos, pressed_at: u64, horizon: u64) -> law::sensors::dead
 /// for the sensor table's own deadline.
 #[test]
 fn the_rails_deadline_is_one_entry_and_it_fires_once() {
-    use law::certificate::{Crossing, Wheel};
+    use law::certificate::{Crossing, Kind, Wheel};
     use law::sensors::deadline;
 
     let facts = rail([3, 64, 5], 0, 2_000);
@@ -632,8 +632,8 @@ fn the_rails_deadline_is_one_entry_and_it_fires_once() {
     assert_eq!(entry.horizon(), 2_000);
     assert_eq!(
         entry.key(),
-        [20, law::ticks::TickPriority::Normal as i64, facts.seat.id],
-        "the key is (tick, priority, id): the tick the re-check is due"
+        [20, law::ticks::TickPriority::Normal as i64, facts.seat.id, Kind::kind(&deadline::Cause::Recheck)],
+        "the key is (tick, priority, id, kind): the tick the re-check is due, and which cause it is"
     );
 
     let mut wheel: Wheel<deadline::Cause, deadline::Facts> = Wheel::new();
