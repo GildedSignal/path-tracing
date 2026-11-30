@@ -1,14 +1,31 @@
-//! `clock`: one step toward a bound, read three ways.
+//! `clock`: one integer recurrence, and the readings the law takes of it.
 //!
-//! A value that **cools** onto a pin does nothing when it gets there. A value that **crosses**
-//! fires on the tick it reaches the bound and lands: stepped a tick at a time ([`Crossing`]), or
-//! read off the count as a rate ([`Rate`], its value the rate times the count). A count that is
-//! **in phase** fires where it already is, on the multiples of a period it does not own. Which
-//! reading a field wants is the field's, so the readings are the types, and a row is one `const` of
-//! the reading its owner picked.
+//! The recurrence is `n <- n * mul + add`, pinned to the width on the way out. Everything temporal in
+//! the law is that recurrence read one of four ways, plus a rate the count gives it: a value that
+//! **cools** onto a pin does nothing when it gets there; a value that **crosses** fires on the tick
+//! it reaches the bound and lands there; a count that is **in phase** fires where it already is, on
+//! the multiples of a period it does not own; and a crossing whose step is the count's **rate**
+//! reads its value off the count instead of stepping it.
 //!
-//! The one thing all three share is the step: a signed rate toward a bound, compared in the step's
-//! direction. That is why the bound (`at`), not the direction, is what a caller supplies.
+//! - **the value** ([`Step`]): just the number after the step, saturating at the width. A charge that
+//!   rides on an item, a grindstone eating enchantments, mending turning experience into damage.
+//! - **the cool** ([`Cooldown`]): a step toward a pin that stops on the pin and fires nothing. The
+//!   negative grace a cooldown needs (an effect duration of `-1`, a fire count given `-20`).
+//! - **the crossing** ([`Crossing`]): a step that fires on the tick it reaches the bound and lands
+//!   there. A food timer, a drown timer, a shulker lid.
+//! - **the skip** ([`next_wake`]): the same recurrence asked for its `k = Δt` face — the first count
+//!   at or after `n` that a phase fires on. The wheel's forward form; [`in_phase`] is the skip asked
+//!   at the count it is already on.
+//!
+//! Which reading a field wants is the field's, so the readings are the types and a row is one
+//! `const` of the reading its owner picked. What they share is the step, which is why they are one
+//! module: `step` used to be its own, and it was the same recurrence — the same `n * mul + add` with
+//! the same width as its bound — differing only in which face it read. A module cannot be a
+//! primitive because it is not the other module.
+//!
+//! `mul` is 1 in every reading but the value's: a cool and a crossing are additive, and the skip's
+//! period is the step. The general `mul` is what an amount owed does (the anvil's `2n + 1`, mending's
+//! `owed * factor`), and it is the same recurrence, not a second one.
 
 /// A value that cools toward a pin: it steps while it is on the near side and stops on the pin.
 /// Nothing fires, and a value already past the pin stays — the negative grace a cooldown needs
@@ -85,6 +102,38 @@ impl Rate {
     }
 }
 
+/// The width every step is pinned to on its way out of the `i64` it grows in.
+pub const SATURATED: i32 = i32::MAX;
+
+/// One step of an amount: `owed * mul + add`, taken in `i64`, pinned to `SATURATED`. The value face
+/// of the recurrence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub mul: i64,
+    pub add: i64,
+}
+
+impl Step {
+    /// `AnvilMenu.calculateIncreasedRepairCost` @0-15: `min(2n + 1, i32::MAX)`.
+    pub const RIDE: Self = Self { mul: 2, add: 1 };
+
+    pub fn once(self, owed: i64) -> i32 {
+        (owed * self.mul + self.add).clamp(0, i64::from(SATURATED)) as i32
+    }
+
+    /// The step applied `times` times: `GrindstoneMenu.removeNonCursesFrom` @35-57 loops
+    /// `enchantments.size()` times from 0, so `RIDE` there reaches `2^k - 1` before it saturates.
+    pub fn times(self, owed: i32, times: u32) -> i32 {
+        (0..times).fold(owed, |now, _| self.once(i64::from(now)))
+    }
+}
+
+/// The summed charge: a step with `mul = 1`, `clamp(base + add, 0, i32::MAX)` in `i64`
+/// (`AnvilMenu.createResult` @854-865, `lload` then `ldc2_w 2147483647L` then `Mth.clamp`).
+pub fn sum(base: i64, add: i32) -> i32 {
+    Step { mul: 1, add: i64::from(add) }.once(base)
+}
+
 /// A periodic crossing: true on the ticks where the owner's count is a multiple of `period`.
 /// Nothing is stepped and nothing is owned: the count belongs to whoever keeps it (a fire counter,
 /// a game tick, an effect's remaining duration), and `period <= 0` fires every tick.
@@ -126,3 +175,73 @@ pub const FOOD_FED: Crossing<i32> = Crossing { step: 1, at: 80, land: 0 };
 /// `LivingEntity.decreaseAirSupply` / `shouldTakeDrowningDamage`: -1 a tick, at -20 a drown
 /// hit and the air back to 0 (`baseTick @306`).
 pub const AIR: Crossing<i32> = Crossing { step: -1, at: -20, land: 0 };
+
+/// The step's rows, from the jar: the charge that rides on an item
+/// (`AnvilMenu.calculateIncreasedRepairCost` @0-15 is `2n + 1`), the grindstone applying it once per
+/// surviving enchantment (`GrindstoneMenu.removeNonCursesFrom` @35-57), the mending conversion of
+/// experience into damage (`EnchantmentHelper.modifyDurabilityToRepairFromXp` @0-30 multiplies by
+/// the enchantment's factor), and the anvil's summed charge (`mul = 1`, `AnvilMenu.createResult`
+/// @854-865). Their rows are saturations, not ULPs, which is what separates them from `scale`.
+///
+/// Jar: 26.2 server (`META-INF/versions/26.2/server-26.2.jar`, sha256
+/// `183c0499c5f855570ee487dd38e141a53f0121f83a0b07a3bac2d8b6698823e8`). Offsets are bytecode
+/// offsets from `javap -p -c -classpath server-26.2.jar <class>`.
+///
+/// The value face's rows are already pinned through the crate's own surfaces
+/// (`tests/charge_witness.rs` `the_step_grows_to_the_width_and_stops`, `tests/data/charge.tsv`), and
+/// the skip's through `tests/clock_wheel_witness.rs` (`the_forward_form_is_the_predicate`,
+/// `the_only_none_is_a_tick_that_does_not_fit`). What those two do not say, and what made `step` a
+/// module of its own, is that all of it is one recurrence — so that is what is pinned here.
+#[cfg(test)]
+mod recurrence {
+    use super::*;
+
+    /// The **cool** is the **value** on the near side of its pin: `COOLDOWN` from a count at or
+    /// above the pin walks exactly where `Step { mul: 1, add: -1 }` walks, and stops there because
+    /// the value's clamp and the pin are the same bound. Past the pin they part, and that is the
+    /// cooldown's whole point: a negative grace the value cannot express.
+    #[test]
+    fn the_cool_is_the_value_below_the_pin() {
+        for start in 0..40i32 {
+            let (mut cooled, mut stepped) = (start, start);
+            for _ in 0..48 {
+                COOLDOWN.cool(&mut cooled);
+                stepped = Step { mul: 1, add: -1 }.once(i64::from(stepped));
+                assert_eq!(cooled, stepped, "from {start}");
+            }
+        }
+        let mut past = -5;
+        COOLDOWN.cool(&mut past);
+        assert_eq!(past, -5, "the grace holds a value already past the pin");
+    }
+
+    /// The **crossing** is the **value** plus the fire: the trajectory is the step's, pinned at the
+    /// bound, and the only thing the crossing adds is the tick it reports.
+    #[test]
+    fn the_crossing_is_the_value_that_fires() {
+        let bound = 10;
+        for start in 0..bound {
+            let (mut crossed, mut stepped) = (start, start);
+            for _ in 0..24 {
+                let fired = Crossing { step: 1, at: bound, land: bound }.tick(&mut crossed);
+                stepped = Step { mul: 1, add: 1 }.once(i64::from(stepped)).min(bound);
+                assert_eq!(crossed, stepped, "from {start}");
+                assert_eq!(fired, stepped == bound, "the fire is the arrival");
+            }
+        }
+    }
+
+    /// The **skip** is the **value** iterated to the phase: `next_wake` is not a second piece of
+    /// arithmetic, it is `Step { mul: 1, add: 1 }` applied the least number of times that lands on a
+    /// multiple of the period — the same recurrence, asked for its `k = Δt` face instead of its sum.
+    #[test]
+    fn the_skip_is_the_value_repeated_to_the_phase() {
+        for period in 1..17i64 {
+            for n in 0..200i64 {
+                let at = next_wake(n, period).expect("a phase that recurs always has a next firing");
+                let walked = (0..(at - n)).fold(n as i32, |now, _| Step { mul: 1, add: 1 }.once(i64::from(now)));
+                assert_eq!(i64::from(walked), at, "n {n} p {period}: {at} is reached in {} steps", at - n);
+            }
+        }
+    }
+}

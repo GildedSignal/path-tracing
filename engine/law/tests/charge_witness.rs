@@ -5,8 +5,8 @@
 //! evaluated for the row's inputs, `derived:` names a law already in the crate, `recording:` a run.
 //! A row without provenance, or a kind this file does not know, fails.
 
-use law::basis::step::{Step, SATURATED};
-use law::basis::step::sum;
+use law::basis::clock::{Step, SATURATED};
+use law::basis::clock::sum;
 use law::charge::{
     Ceiling, PAYABLE, Read, level, read, spend,
 };
