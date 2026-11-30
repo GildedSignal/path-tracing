@@ -174,34 +174,41 @@ pub enum ContactDamage {
     Cactus,
 }
 
+/// What one row of the contact-damage table answers: the amount, the exhaustion it costs, whether
+/// it is fire, and whether armor cannot stop it. `data/minecraft/damage_type/*.json` holds these
+/// four columns for every damage type; a contact hook's row is the block's `Inside` or
+/// `GroundedContact` one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DamageRow {
+    pub amount: f32,
+    pub exhaustion: f32,
+    pub fire: bool,
+    pub bypasses_armor: bool,
+}
+
 impl ContactDamage {
-    pub fn raw_amount(self) -> f32 {
+    /// The source's row. `soul` is the row's one bit: it doubles the amount and changes nothing else.
+    pub const fn row(self) -> DamageRow {
         match self {
-            Self::OnFire | Self::HotFloor | Self::SweetBerryBush | Self::Cactus => 1.0,
-            Self::InFire { soul } | Self::Campfire { soul } => if soul { 2.0 } else { 1.0 },
+            Self::OnFire => DamageRow { amount: 1.0, exhaustion: 0.0, fire: true, bypasses_armor: true },
+            Self::InFire { soul: false } | Self::Campfire { soul: false } | Self::HotFloor =>
+                DamageRow { amount: 1.0, exhaustion: 0.1, fire: true, bypasses_armor: false },
+            Self::InFire { soul: true } | Self::Campfire { soul: true } =>
+                DamageRow { amount: 2.0, exhaustion: 0.1, fire: true, bypasses_armor: false },
+            Self::SweetBerryBush | Self::Cactus =>
+                DamageRow { amount: 1.0, exhaustion: 0.1, fire: false, bypasses_armor: false },
         }
     }
 
-    pub fn exhaustion(self) -> f32 {
-        match self {
-            // data/minecraft/damage_type/on_fire.json: exhaustion = 0.0
-            Self::OnFire => 0.0,
-            Self::InFire { .. }
-            | Self::Campfire { .. }
-            | Self::HotFloor
-            | Self::SweetBerryBush
-            | Self::Cactus => 0.1,
-        }
-    }
+    pub fn raw_amount(self) -> f32 { self.row().amount }
 
-    pub fn is_fire(self) -> bool {
-        matches!(self, Self::OnFire | Self::InFire { .. } | Self::Campfire { .. } | Self::HotFloor)
-    }
+    pub fn exhaustion(self) -> f32 { self.row().exhaustion }
 
-    pub fn bypasses_armor(self) -> bool {
-        matches!(self, Self::OnFire)
-    }
+    pub fn is_fire(self) -> bool { self.row().fire }
 
+    pub fn bypasses_armor(self) -> bool { self.row().bypasses_armor }
+
+    /// The table's one constant column: no contact source is a fall source.
     pub fn is_fall(self) -> bool {
         false
     }
@@ -417,21 +424,11 @@ pub trait World {
         let lo = block_pos(bounds.min.minus(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7)));
         let hi = block_pos(bounds.max.plus(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7)));
         !self.visit_collision_cells(bounds,lo.map(|v|v-1),hi.map(|v|v+1), |p| {
-                    let [x,y,z]=p;
                     if !self.loaded(p) || !self.block(p).suffocating {
                         return true;
                     }
                     let shape = self.collision_shape(p, context);
-                    let offset = Vec3::new(x as f64, y as f64, z as f64);
-                    let intersects = if shape.is_block() {
-                        bounds.intersects(Aabb { min: offset, max: offset.plus(Vec3::new(1.0, 1.0, 1.0)) })
-                    } else {
-                        shape.at(offset).intersects(bounds)
-                    };
-                    if intersects {
-                        return false;
-                    }
-                    true
+                    !shape_meets(shape, Vec3::block_corner(p), bounds)
         })
     }
 
@@ -528,16 +525,11 @@ pub trait World {
         let lo = block_pos(bounds.min.minus(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7)));
         let hi = block_pos(bounds.max.plus(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7)));
         self.visit_collision_cells(bounds,lo.map(|v|v-1),hi.map(|v|v+1), |pos| {
-                    let [x,y,z]=pos;
                     if !self.loaded(pos) { return true; }
                     let local = self.collision_shape(pos, context);
                     if local.is_empty() { return true; }
-                    let offset = Vec3::new(x as f64,y as f64,z as f64);
-                    let shape = local.at(offset);
-                    let intersects = if local.is_block() {
-                        bounds.intersects(Aabb { min:offset, max:offset.plus(Vec3::new(1.0,1.0,1.0)) })
-                    } else { shape.intersects(bounds) };
-                    !intersects || visit(shape)
+                    let offset = Vec3::block_corner(pos);
+                    !shape_meets(local, offset, bounds) || visit(local.at(offset))
         })
     }
 }
@@ -580,6 +572,29 @@ impl BoxWorld {
     pub fn fill(&mut self, min: BlockPos, max: BlockPos, block: Block) {
         self.regions.push((min, max, block));
     }
+
+    /// The boxes this world holds, in the order `block` resolves them: the sparse overrides' extent,
+    /// then every filled region, each with whether its shapes stay inside its own cell — which is
+    /// what lets a body-tightened query shrink it. One set, read by both collision queries below.
+    fn boxes(&self) -> impl Iterator<Item = (BlockPos, BlockPos, bool)> + '_ {
+        let map = self.blocks.bounds.map(|(min, max)| (min, max, !self.blocks.unbounded));
+        map.into_iter().chain(self.regions.iter().map(|(min, max, block)| (*min, *max, block.collision_within_cell())))
+    }
+}
+
+/// One box clamped to the query's cells `lo..=hi` and, when its shapes stay in their own cell, to
+/// the body's own box; `None` when nothing of it is left inside.
+fn clamp_to_cells(mut min: BlockPos, mut max: BlockPos, lo: BlockPos, hi: BlockPos,
+    tight: (BlockPos, BlockPos), within: bool) -> Option<(BlockPos, BlockPos)> {
+    for a in 0..3 {
+        min[a] = min[a].max(lo[a]);
+        max[a] = max[a].min(hi[a]);
+        if within {
+            min[a] = min[a].max(tight.0[a]);
+            max[a] = max[a].min(tight.1[a]);
+        }
+    }
+    (0..3).all(|a| min[a] <= max[a]).then_some((min, max))
 }
 impl World for BoxWorld {
     fn has_fluid(&self)->bool {
@@ -589,44 +604,31 @@ impl World for BoxWorld {
         self.blocks.inside_effects || self.regions.iter().any(|(_,_,b)|b.has_inside_effects())
     }
     fn collision_cell_bounds(&self,bounds:Aabb,lo:BlockPos,hi:BlockPos)->Option<(BlockPos,BlockPos)> {
-        let tight_lo=block_pos(bounds.min);
-        let tight_hi=block_pos(bounds.max);
-        let mut result:Option<(BlockPos,BlockPos)>=None;
-        let mut include=|mut min:BlockPos,mut max:BlockPos,within:bool| {
-            for a in 0..3 {
-                min[a]=min[a].max(lo[a]);max[a]=max[a].min(hi[a]);
-                if within { min[a]=min[a].max(tight_lo[a]);max[a]=max[a].min(tight_hi[a]); }
-            }
-            if (0..3).any(|a|min[a]>max[a]) { return; }
-            let (rlo,rhi)=result.get_or_insert((min,max));
-            for a in 0..3 { rlo[a]=rlo[a].min(min[a]);rhi[a]=rhi[a].max(max[a]); }
-        };
-        if let Some((min,max))=self.blocks.bounds { include(min,max,!self.blocks.unbounded); }
-        for (min,max,block) in &self.regions { include(*min,*max,block.collision_within_cell()); }
+        let tight = (block_pos(bounds.min), block_pos(bounds.max));
+        let mut result: Option<(BlockPos, BlockPos)> = None;
+        for (min, max, within) in self.boxes() {
+            let Some((min, max)) = clamp_to_cells(min, max, lo, hi, tight, within) else { continue };
+            let (rlo, rhi) = result.get_or_insert((min, max));
+            for a in 0..3 { rlo[a] = rlo[a].min(min[a]); rhi[a] = rhi[a].max(max[a]); }
+        }
         result
     }
 
     fn visit_collision_cells(&self, bounds: Aabb, lo: BlockPos, hi: BlockPos, mut visit: impl FnMut(BlockPos)->bool) -> bool {
         let Some((lo,hi))=self.collision_cell_bounds(bounds,lo,hi) else {return true;};
-        let tight_lo=block_pos(bounds.min);
-        let tight_hi=block_pos(bounds.max);
+        let tight = (block_pos(bounds.min), block_pos(bounds.max));
         for z in lo[2]..=hi[2] {
             for y in lo[1]..=hi[1] {
-                let mut left=hi[0];
-                let mut right=lo[0];
-                let mut occupied=false;
-                let mut include = |mut min: BlockPos,mut max: BlockPos,within:bool| {
-                    if within {
-                        for a in 0..3 { min[a]=min[a].max(tight_lo[a]);max[a]=max[a].min(tight_hi[a]); }
-                    }
-                    if y>=min[1] && y<=max[1] && z>=min[2] && z<=max[2] && min[0]<=hi[0] && max[0]>=lo[0] {
-                        left=left.min(min[0].max(lo[0])); right=right.max(max[0].min(hi[0])); occupied=true;
-                    }
-                };
-                if let Some((min,max))=self.blocks.bounds { include(min,max,!self.blocks.unbounded); }
-                for (min,max,block) in &self.regions { include(*min,*max,block.collision_within_cell()); }
-                if occupied {
-                    for x in left..=right { if !visit([x,y,z]) { return false; } }
+                let mut span: Option<(i32, i32)> = None;
+                for (min, max, within) in self.boxes() {
+                    let Some((min, max)) = clamp_to_cells(min, max, lo, hi, tight, within) else { continue };
+                    if y < min[1] || y > max[1] || z < min[2] || z > max[2] { continue; }
+                    let (left, right) = span.get_or_insert((hi[0], lo[0]));
+                    *left = (*left).min(min[0]);
+                    *right = (*right).max(max[0]);
+                }
+                if let Some((left, right)) = span {
+                    for x in left..=right { if !visit([x, y, z]) { return false; } }
                 }
             }
         }
@@ -690,20 +692,38 @@ pub fn block_pos(p: Vec3) -> BlockPos {
     [math::floor(p.x), math::floor(p.y), math::floor(p.z)]
 }
 
+/// Whether one cell's shape, at its world offset, meets `bounds`: `Shapes.joinIsNotEmpty` in the
+/// shape's own planes, and for a full-cell shape the same answer off its own box — the one test the
+/// collision query and the suffocation query both ask of a cell.
+#[inline]
+fn shape_meets(shape: &VoxelShape, offset: Vec3, bounds: Aabb) -> bool {
+    if shape.is_block() {
+        bounds.intersects(Aabb { min: offset, max: offset.plus(Vec3::new(1.0, 1.0, 1.0)) })
+    } else {
+        shape.at(offset).intersects(bounds)
+    }
+}
+
+/// `PowderSnowBlock.getCollisionShape`: the sinkable column, the walkable top for leather boots, and
+/// no collision at all — one shape per answer, each built once.
+fn powder_snow_shape(fall_distance: f64, boots: bool, above: bool, descending: bool) -> &'static VoxelShape {
+    static SINK: std::sync::OnceLock<VoxelShape> = std::sync::OnceLock::new();
+    static WALK: std::sync::OnceLock<VoxelShape> = std::sync::OnceLock::new();
+    static NONE_AT_ALL: std::sync::OnceLock<VoxelShape> = std::sync::OnceLock::new();
+    if fall_distance > 2.5 {
+        SINK.get_or_init(|| VoxelShape::boxes(&[Aabb::new(0.0, 0.0, 0.0, 1.0, 0.9f32 as f64, 1.0)]))
+    } else if boots && above && !descending {
+        WALK.get_or_init(|| Block::full().shape)
+    } else {
+        NONE_AT_ALL.get_or_init(VoxelShape::default)
+    }
+}
+
 #[inline]
 pub fn block_collision_shape(block: &Block, pos_y: i32, context: CollisionContext) -> &VoxelShape {
     let above = context.feet_y > pos_y as f64 + 1.0 - 1.0e-5f32 as f64;
     if block.inside == Inside::PowderSnow {
-        if context.fall_distance > 2.5 {
-            static SHAPE: std::sync::OnceLock<VoxelShape> = std::sync::OnceLock::new();
-            return SHAPE.get_or_init(|| VoxelShape::boxes(&[Aabb::new(0.0, 0.0, 0.0, 1.0, 0.9f32 as f64, 1.0)]));
-        }
-        if context.leather_boots && above && !context.descending {
-            static SHAPE: std::sync::OnceLock<VoxelShape> = std::sync::OnceLock::new();
-            return SHAPE.get_or_init(|| Block::full().shape);
-        }
-        static SHAPE: std::sync::OnceLock<VoxelShape> = std::sync::OnceLock::new();
-        return SHAPE.get_or_init(VoxelShape::default);
+        return powder_snow_shape(context.fall_distance, context.leather_boots, above, context.descending);
     }
     if above && context.descending {
         if let Some(state) = &block.sneak_shape {

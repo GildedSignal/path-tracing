@@ -221,24 +221,10 @@ impl Aabb {
         let center = self.min.plus(self.max).scale(0.5);
         let end = center.plus(movement);
         let inflation = self.max.minus(self.min).scale(0.5).minus(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
-        let [nx, ny, nz] = shape.sizes();
-        for x in 0..nx {
-            for y in 0..ny {
-                for z in 0..nz {
-                    if !shape.is_full([x, y, z]) {
-                        continue;
-                    }
-                    let bounds = Aabb {
-                        min: Vec3::new(shape.coord(0,x), shape.coord(1,y), shape.coord(2,z)).minus(inflation),
-                        max: Vec3::new(shape.coord(0,x+1), shape.coord(1,y+1), shape.coord(2,z+1)).plus(inflation),
-                    };
-                    if bounds.contains(center) || bounds.contains(end) || bounds.clip(center, end).is_some() {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        shape.grid_cells().filter(|&(_, full)| full).any(|(cell, _)| {
+            let bounds = Aabb { min: cell.min.minus(inflation), max: cell.max.plus(inflation) };
+            bounds.contains(center) || bounds.contains(end) || bounds.clip(center, end).is_some()
+        })
     }
 
     /// A box a broad phase can bin and test: ordered on every axis, and finite. A degenerate or
