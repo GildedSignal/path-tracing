@@ -39,5 +39,5 @@ What is in flight and what comes next. Rewritten freely; history lives in git.
 ## Branches and open notes
 
 - This branch carries the composition; `main` is unpushed.
-- The lane reports are in [`jobs/yarn-ball/`](../jobs/yarn-ball/): `generators-audit.md` names every table's generator (77 of 78 are parameter rows of one that already exists), `derived.md` is the write census (the law's mass is the gait's phase, `velocity`, 89 sites), `judged.md` is the fraction, `meter.md` is the instrument.
+- The lane reports are in [`jobs/yarn-ball/`](../jobs/yarn-ball/), each on the branch that wrote it: the table audit names every table's generator (77 of 78 are parameter rows of one that already exists, on `w9/param`), the write census finds the law's mass in the gait's phase (`velocity`, 89 sites, on `w9/derived`), the judged fraction is in `judged.md` here, and the instrument is on `w9/meter`.
 - Three merged branches are dead (`w6/crowd`, `w7/certs`, `w7/certs-b`); their content is in the composition.
