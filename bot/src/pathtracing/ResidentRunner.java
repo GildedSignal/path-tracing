@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
 
 /** A-only legacy_sentence_adapter consumer; F owns the eventual word runner. */
 final class ResidentRunner {
@@ -58,6 +59,27 @@ final class ResidentRunner {
         }
         return true;
     }
+    static void motion(Vec3 before, Vec3 after) {
+        if (before != null && sameBits(before.x, after.x) && sameBits(before.y, after.y) && sameBits(before.z, after.z)) {
+            event("motion-echo");
+            return;
+        }
+        if (HopCapture.ENABLED && before != null && NativeChannel.loadFailure() == null) {
+            long at = NativeChannel.clock()[0];
+            HopCapture.hop("motion-before", version, issue, at, motionBits(before));
+            HopCapture.hop("motion-after", version, issue, at, motionBits(after));
+        }
+        event("motion");
+    }
+
+    private static boolean sameBits(double before, double after) {
+        return Double.doubleToRawLongBits(before) == Double.doubleToRawLongBits(after);
+    }
+
+    private static long[] motionBits(Vec3 motion) {
+        return new long[] { Double.doubleToRawLongBits(motion.x), Double.doubleToRawLongBits(motion.y), Double.doubleToRawLongBits(motion.z) };
+    }
+
     static void event(String kind) {
         var mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || NativeChannel.loadFailure() != null || ResidentSource.session == 0) return;
