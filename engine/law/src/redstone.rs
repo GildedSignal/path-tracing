@@ -1,16 +1,40 @@
-//! Redstone scheduling and circuit laws: repeater (`DiodeBlock`/`RepeaterBlock`),
-//! observer (`ObserverBlock`), dispenser (`DispenserBlock`), torch
-//! (`RedstoneTorchBlock`/`RedstoneWallTorchBlock`), comparator (`ComparatorBlock`),
-//! copper bulb (`CopperBulbBlock`), target (`TargetBlock`), and daylight detector
-//! (`DaylightDetectorBlock`) ported bit-for-bit from Mojang 26.2 `server-26.2.jar`.
+//! Redstone: every device here is a **crossing on `clock`** and a **reading of `cell`**, never a tick
+//! of its own. A device holds a field; while the field and what feeds it disagree, a crossing is owed
+//! ([`owes`]); the crossing writes the field and names the tick its output next changes at. A device
+//! whose field agrees owes nothing, and that emptiness is its certificate.
 //!
-//! Only the decision rules live here; `LevelTicks` scheduling and neighbor-update
-//! drain ordering live in `crate::ticks` and `crate::neighbor`.
+//! One generator per rule, with its parameters:
+//!
+//! | rule | generator | parameters |
+//! |---|---|---|
+//! | `Delay` and its five rows | `clock` | `(ticks, priority)` — when an output next changes |
+//! | `repeater_game_delay`, `DIODE_PRIORITY` | `clock` | period `2 · setting`; the entry's priority |
+//! | `diode_neighbor_schedule`, `diode_tick` | `clock` | the crossing `owes`, its `game_delay`, its hold |
+//! | `observer_arms`, `observer_tick` | `clock` | a pulse: arm at `OBSERVER`, off at `OBSERVER` |
+//! | `dispenser_neighbor_changed` | `clock` + `cell` | `DISPENSER`; the quasi-connectivity read |
+//! | `torch` | `clock` + `cell` | toggle `2`, window `8 in 60`, restart `160`; the blanked face |
+//! | `comparator` | `cell` + `clock` | the analog read; `COMPARATOR`'s priority |
+//! | `copper_bulb` | `clock` | a crossing whose delay is zero |
+//! | `target` | `ray` + `clock` | the hit's radial offset; `20` / `8` |
+//! | `daylight` | `clock` + `cell` | the sun's phase; the level map |
+//!
+//! `LevelTicks` scheduling and neighbor-update drain ordering live in `crate::ticks` and
+//! `crate::neighbor`; the wheel these crossings are placed on is `crate::certificate`.
 
 pub use crate::ticks::TickPriority;
 
 pub(crate) const fn binary_signal(active: bool) -> u8 {
     if active { 15 } else { 0 }
+}
+
+/// The one test a redstone field makes: `true` when the field and what feeds it disagree, which is
+/// exactly when a crossing is owed. Five rules are rows of this one predicate and a delay — the
+/// repeater's arm and its landing, the observer's arm, the dispenser's edge, the copper bulb's
+/// flip, and the torch (which reads its input inverted) — and they differ in the delay, the
+/// priority, and whether the write is held, and in nothing else.
+#[inline]
+pub const fn owes(field: bool, input: bool) -> bool {
+    field != input
 }
 
 pub(crate) const fn signal_on_face(signal: u8, face: crate::neighbor::Direction, query: crate::neighbor::Direction) -> u8 {
@@ -64,7 +88,7 @@ pub const fn feeds_into_diode(front_is_diode: bool, front_facing_not_my_output: 
 
 /// `DiodeBlock.checkTickOnNeighbor` (`@0-102`). Returns the `(delay, priority)` it schedules, or
 /// `None` when nothing is scheduled.
-/// Guards: `locked` (`@7`), `powered == should_turn_on` (`@24..39`),
+/// Guards: `locked` (`@7`), the crossing ([`owes`]: `powered == should_turn_on` is settled),
 /// `will_tick_this_tick` (`@53`), priority (`@56..88`, `DIODE_PRIORITY`).
 #[allow(clippy::too_many_arguments)]
 #[inline]
@@ -76,15 +100,16 @@ pub const fn diode_neighbor_schedule(
     will_tick_this_tick: bool,
     prioritize: bool,
 ) -> Option<(i32, TickPriority)> {
-    if locked || powered == should_turn_on || will_tick_this_tick {
+    if locked || will_tick_this_tick || !owes(powered, should_turn_on) {
         return None;
     }
-    let priority = DIODE_PRIORITY[prioritize as usize][powered as usize];
-    Some((game_delay, priority))
+    Some((game_delay, DIODE_PRIORITY[prioritize as usize][powered as usize]))
 }
 
-/// `DiodeBlock.tick` (`@0-114`): pulse-hold turns `POWERED` on even when the
-/// input is already gone, scheduling turn-off at `+delay` with `VERY_HIGH` (`@95-111`).
+/// `DiodeBlock.tick` (`@0-114`): the queued crossing lands on the field's other value, and a field
+/// that still disagrees with its input queues the return at once (`@95-111`) — a pulse the delay has
+/// already outlived is held, not lost. The hold's priority is the diode's own row, read with
+/// `prioritize = false, powered = true`, so the two crossings cannot disagree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiodeTick {
     /// `isLocked` (`@7`): scheduled tick is dropped, no state change.
@@ -110,21 +135,26 @@ pub const fn diode_tick(
     if locked {
         return DiodeTick::IgnoredLocked;
     }
-    match (powered, should_turn_on) {
-        (true, false) => DiodeTick::TurnOff,
-        (true, true) => DiodeTick::NoChange,
-        (false, true) => DiodeTick::TurnOn {
-            held_off_after: None,
-        },
-        (false, false) => DiodeTick::TurnOn {
-            held_off_after: Some((game_delay, TickPriority::VeryHigh)),
-        },
+    if owes(powered, should_turn_on) {
+        return if powered {
+            DiodeTick::TurnOff
+        } else {
+            DiodeTick::TurnOn { held_off_after: None }
+        };
+    }
+    if powered {
+        return DiodeTick::NoChange;
+    }
+    DiodeTick::TurnOn {
+        held_off_after: Some((game_delay, DIODE_PRIORITY[false as usize][true as usize])),
     }
 }
 
-/// `ObserverBlock.updateShape` (`@0-36`) + `startSignal` (`@0-34`):
-/// a change on the `FACING` (observed) side arms the observer server-side only,
-/// once per pending tick, at delay `2`, `NORMAL` priority.
+/// `ObserverBlock.updateShape` (`@0-36`) + `startSignal` (`@0-34`): the observer's field is its
+/// output, and its input is the cell on its `FACING` side — but what arms it is an **edge**, not a
+/// level: the observed cell changed and the output is still low. That is [`owes`] with the field
+/// held low (`owes(powered, change) && !powered` ≡ `change && !powered`), server-side only, once per
+/// pending tick, at `OBSERVER`.
 #[inline]
 pub const fn observer_arms(
     change_on_observed_side: bool,
@@ -132,11 +162,10 @@ pub const fn observer_arms(
     has_scheduled_tick: bool,
     client_side: bool,
 ) -> Option<(i32, TickPriority)> {
-    if change_on_observed_side && !powered && !has_scheduled_tick && !client_side {
-        Some(OBSERVER)
-    } else {
-        None
+    if !change_on_observed_side || powered || has_scheduled_tick || client_side {
+        return None;
     }
+    Some(OBSERVER)
 }
 
 /// `ObserverBlock.tick` (`@0-75`): `POWERED` `true -> false` (`@32`, `flags=2`);
@@ -157,9 +186,10 @@ pub const fn observer_tick(powered: bool) -> ObserverTick {
     }
 }
 
-/// `DispenserBlock.neighborChanged` (`@0-113`): checks `pos` and `pos.above()`
-/// (quasi-connectivity `@10-16`); rising edge schedules dispense at `+4 NORMAL`
-/// (`@54-55`) and sets `TRIGGERED=true` (`flags=2`, `@75`); falling edge clears `TRIGGERED` (`@109`).
+/// `DispenserBlock.neighborChanged` (`@0-113`): the dispenser's input is read at `pos` and at
+/// `pos.above()` (quasi-connectivity `@10-16`), which is the `cell` query; the edge is the same
+/// [`owes`] as the repeater's, at `+4 NORMAL` (`@54-55`), and it writes `TRIGGERED` (`flags=2`,
+/// `@75`, `@109`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DispenserEdge {
     Arm { dispense_after: i32 },
@@ -174,10 +204,10 @@ pub const fn dispenser_neighbor_changed(
     signal_at_cell_above: bool,
 ) -> DispenserEdge {
     let powered = signal_at_dispenser || signal_at_cell_above;
-    match (powered, triggered) {
-        (true, false) => DispenserEdge::Arm { dispense_after: DISPENSER.0 },
-        (false, true) => DispenserEdge::Disarm,
-        _ => DispenserEdge::NoChange,
+    match owes(triggered, powered) {
+        false => DispenserEdge::NoChange,
+        true if powered => DispenserEdge::Arm { dispense_after: DISPENSER.0 },
+        true => DispenserEdge::Disarm,
     }
 }
 
@@ -198,24 +228,22 @@ pub mod torch {
     }
 
     impl Toggles {
-        /// `RedstoneTorchBlock.tick @23-73`: drop leading entries while `game_time - when > 60`.
-        pub fn prune(&mut self, game_time: i64) {
-            while let Some(&head) = self.off_times.first() {
-                if game_time - head > RECENT_TOGGLE_TIMER {
-                    self.off_times.remove(0);
-                } else {
-                    break;
-                }
-            }
-        }
-
-        /// `RedstoneTorchBlock.isToggledTooFrequently @18-105`:
-        /// optionally records `game_time`, then returns `count >= 8`.
-        pub fn toggled_too_frequently(&mut self, game_time: i64, record_turn_off: bool) -> bool {
+        /// The turn-offs inside the last `60` ticks, after dropping the ones that have aged out;
+        /// `record` adds this tick's turn-off first (`RedstoneTorchBlock.tick @23-73`, and
+        /// `isToggledTooFrequently @18-105`, which is this count against `MAX_RECENT_TOGGLES`).
+        pub fn recent(&mut self, game_time: i64, record_turn_off: bool) -> usize {
+            self.off_times.retain(|&when| game_time - when <= RECENT_TOGGLE_TIMER);
             if record_turn_off {
                 self.off_times.push(game_time);
             }
-            self.off_times.len() as i32 >= MAX_RECENT_TOGGLES
+            self.off_times.len()
+        }
+
+        /// `RedstoneTorchBlock.isToggledTooFrequently @18-105`: 8 turn-offs inside the window is one
+        /// too many, so the torch burns out instead of toggling.
+        #[inline]
+        pub fn toggled_too_frequently(&mut self, game_time: i64, record_turn_off: bool) -> bool {
+            self.recent(game_time, record_turn_off) as i32 >= MAX_RECENT_TOGGLES
         }
     }
 
@@ -226,39 +254,29 @@ pub mod torch {
         pub restart_after: Option<(i32, TickPriority)>,
     }
 
-    /// `RedstoneTorchBlock.tick @0-193`:
-    /// prunes entries older than `60` ticks, turns off when `lit && has_neighbor_signal`
-    /// (triggering burnout + `+160 NORMAL` restart if 8+ recent turn-offs), or relights
-    /// when `!lit && !has_neighbor_signal && !is_toggled_too_frequently(false)`.
+    /// `RedstoneTorchBlock.tick @0-193`: a torch is one [`owes`] against an **inverted** input — it
+    /// lights when nothing feeds it — plus the window that ends a fit of toggling. A lit torch with
+    /// a signal turns off (and burns out, with a `+160 NORMAL` restart, on its 8th turn-off inside
+    /// `60`); a dark one whose signal is gone relights unless the window has filled. Anything else
+    /// owes nothing.
     pub fn tick(
         lit: bool,
         has_neighbor_signal: bool,
         toggles: &mut Toggles,
         game_time: i64,
     ) -> TorchTick {
-        toggles.prune(game_time);
-        if lit {
-            if has_neighbor_signal {
-                let burnt_out = toggles.toggled_too_frequently(game_time, true);
-                let restart_after = burnt_out.then_some(TORCH_RESTART);
-                return TorchTick {
-                    lit: false,
-                    burnt_out,
-                    restart_after,
-                };
+        if !super::owes(lit, !has_neighbor_signal) {
+            toggles.recent(game_time, false);
+            return TorchTick { lit, burnt_out: false, restart_after: None };
+        }
+        if !lit {
+            if toggles.toggled_too_frequently(game_time, false) {
+                return TorchTick { lit, burnt_out: false, restart_after: None };
             }
-        } else if !has_neighbor_signal && !toggles.toggled_too_frequently(game_time, false) {
-            return TorchTick {
-                lit: true,
-                burnt_out: false,
-                restart_after: None,
-            };
+            return TorchTick { lit: true, burnt_out: false, restart_after: None };
         }
-        TorchTick {
-            lit,
-            burnt_out: false,
-            restart_after: None,
-        }
+        let burnt_out = toggles.toggled_too_frequently(game_time, true);
+        TorchTick { lit: false, burnt_out, restart_after: burnt_out.then_some(TORCH_RESTART) }
     }
 
     /// `RedstoneTorchBlock.ownSignal @0-22`: `15` if `lit`, `0` otherwise.
@@ -275,6 +293,8 @@ pub mod torch {
         wall_get_signal(lit, Direction::Up, query_dir)
     }
 
+    /// A torch answers on every face but one — the complement of `signal_on_face`, which is why it is
+    /// not `Face::Fixed`: the blanked face is `Direction::Up` standing, `FACING` on a wall.
     #[inline]
     pub const fn wall_get_signal(
         lit: bool,
@@ -338,16 +358,11 @@ pub mod comparator {
         }
     }
 
-    /// `ComparatorBlock.shouldTurnOn @0-59`.
+    /// `ComparatorBlock.shouldTurnOn @0-59`: the comparator turns its output on exactly when the
+    /// signal it computes is not zero — the same rule as `calculate_output_signal`, read as a bit.
     #[inline]
     pub const fn should_turn_on(input: i32, side: i32, mode: Mode) -> bool {
-        if input == 0 {
-            return false;
-        }
-        if input > side {
-            return true;
-        }
-        input == side && matches!(mode, Mode::Compare)
+        calculate_output_signal(input, side, mode) > 0
     }
 
     /// `ComparatorBlock.getInputSignal @0-168`:
@@ -400,16 +415,16 @@ pub mod comparator {
 /// `CopperBulbBlock` (and `WeatheringCopperBulbBlock`): zero-delay rising-edge toggle,
 /// synchronous in `neighborChanged` / `onPlace`.
 pub mod copper_bulb {
-    /// `CopperBulbBlock.checkAndFlip @0-122`:
-    /// returns `Some((new_lit, new_powered))` to write with `setBlock(..., 3)`,
-    /// or `None` when `signal == powered`. Only the rising edge (`!powered && signal`) flips `LIT`.
+    /// `CopperBulbBlock.checkAndFlip @0-122`: the same crossing as every other device, at a delay of
+    /// zero — the write happens in the tick the disagreement arrives. Returns
+    /// `Some((new_lit, new_powered))` to write with `setBlock(..., 3)`, or `None` when settled. Only
+    /// the rising edge (`!powered && signal`) flips `LIT`.
     #[inline]
     pub const fn check_and_flip(lit: bool, powered: bool, signal: bool) -> Option<(bool, bool)> {
-        if signal == powered {
+        if !super::owes(powered, signal) {
             return None;
         }
-        let new_lit = if !powered { !lit } else { lit };
-        Some((new_lit, signal))
+        Some((if powered { lit } else { !lit }, signal))
     }
 
     /// `CopperBulbBlock.getAnalogOutputSignal @0-26`: `15` when `lit`, `0` when dark.
@@ -429,9 +444,7 @@ pub mod target {
 
     /// `Mth.frac(double) @0-7`: `v - (double) Mth.lfloor(v)`.
     #[inline]
-    fn frac(v: f64) -> f64 {
-        v - (math::lfloor(v) as f64)
-    }
+    fn frac(v: f64) -> f64 { v - (math::lfloor(v) as f64) }
 
     /// `TargetBlock.getRedstoneStrength @0-131`:
     /// `max(1, Mth.ceil(15.0 * Mth.clamp((0.5 - offset) / 0.5, 0.0, 1.0)))`.
