@@ -1,3 +1,4 @@
+# source: derived from engine/law/tests/judge.rs:1
 # The judge lane: the six folds the crate pins by rows, and where each row's provenance lives.
 # One line per fold. `per_row` says whether every data row opens with its own provenance tag
 # (`1`) or the table carries one provenance for the whole corpus (`0`). `run` says whether the

@@ -1,4 +1,4 @@
-# source: jar mojang-26.2-client@7c5811ad
+# source: jar 26.2 AbstractCow.createAttributes 0-21
 # mob.tsv: a kind is a row of the jar's numbers, and the wander draw is the jar's own rule; one
 # observation per row. The jar is the 26.2 client artefact `scripts/versions.json` names
 # (`clientSha256` 40896ee9f1e2bec3c934daac7e93d41e9e3d9c2f8ae0ca366d52ffbfd1afa290). Floats are hex

@@ -1,4 +1,4 @@
-# source: jar mojang-26.2-server@d3a1c055
+# source: jar 26.2 AbstractBoat.tick 0-592
 # boat.tsv — the boat witness, as rows. One row is one case; the harness holds the world each
 # `scene` names and the inputs it starts from (verbatim from the in-file witness these rows
 # replace). A field of `-` is a value that case did not pin.

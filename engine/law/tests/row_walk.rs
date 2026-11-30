@@ -95,7 +95,7 @@ fn a_planted_row_fails_naming_its_file_and_its_line() {
 fn one_path_names_the_file_and_the_bytes() {
     // The two cannot disagree: the name in a message and the bytes walked are one argument.
     let kinded = walk::rows!("data/containers.tsv", kinds);
-    assert_eq!(kinded.rows()[0].to_string(), "data/containers.tsv:19", "the line the table writes the row on");
+    assert_eq!(kinded.rows()[0].to_string(), "data/containers.tsv:20", "the line the table writes the row on");
     let flat = walk::rows!("data/sensors.tsv");
     assert_eq!(flat.rows()[0].to_string(), "data/sensors.tsv:5");
     assert_eq!(flat.len(), 13);

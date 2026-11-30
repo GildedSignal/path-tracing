@@ -1,4 +1,5 @@
-# source: jar mojang-26.2-server@71685169
+# source: jar 26.2 DaylightDetectorBlock.updateSignalStrength 0-148
+# source: jar 26.2 AbstractArrow.tick 0-583
 BOW_CURVE	0	00000000	0	00000000	0
 BOW_CURVE	1	3d0bf259	0	3dd1eb86	0
 BOW_CURVE	2	3d8f5c29	0	3e570a3e	0

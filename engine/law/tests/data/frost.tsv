@@ -1,3 +1,4 @@
+# source: jar 26.2 LivingEntity.aiStep 697-768
 # LivingEntity.aiStep:697-768 (removeFrost / tryAddFrost / getPercentFrozen / isFullyFrozen),
 # the law's port at engine/law/src/core.rs:966-969. A freeze tick is a cause, not a poll.
 # columns: provenance ticks_frozen in_powder_snow can_freeze feet_non_air tick frozen frost_bits damage_bits
