@@ -2,7 +2,9 @@
 //! and a row; the law is these generators run over rows, plus thin scars named in the
 //! rows where Mojang breaks its own pattern.
 //!
-//! - `body`: per tick, velocity += input + gravity, move with `sweep`, velocity × drag.
+//! - `body`: per tick, velocity += input + gravity, move with `sweep`, velocity × drag. A
+//!   projectile's move is `trace` instead: the same segment as a `ray`, then one sweep of the
+//!   bodies it can meet.
 //! - `sweep`: an AABB through a box set, axis by axis; step-up is the same sweep lifted.
 //! - `ray`: DDA through cells, each clipped against its boxes.
 //! - `clock`: one integer recurrence, read four ways -- the value it steps to (`step`), a

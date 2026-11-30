@@ -6,8 +6,12 @@
 //! whose move has side effects, an item's rest cadence) a thin scar at the call site uses
 //! these operations. `tick` is the `k = 1` face of free flight, `after_move` the face of a
 //! body whose move has already run.
+//!
+//! A projectile's move is not a `sweep`: nothing stops it, it travels and lands on what it
+//! met, so its move is [`trace`] — a ray through the cells plus one sweep of the targets'
+//! boxes — and its size comes from the kind's row, not from the code.
 
-use crate::Vec3;
+use crate::{Aabb, Vec3};
 
 /// `BubbleColumnBlock.entityInside`: open air uses the above-column cap;
 /// submersion uses the lower cap and clears fall distance.
@@ -161,6 +165,74 @@ impl AffineBody {
     #[inline(always)]
     pub fn tick(&self, order: Order, p: &mut Vec3, v: &mut Vec3, in_water: bool) {
         *p = self.advance(order, v, Medium::Steady(in_water), 1.0, |delta| p.plus(delta));
+    }
+}
+
+/// A body the ray can meet: `ProjectileUtil.getHitResult`'s candidate, as the caller's world
+/// hands it over — an id, its box, and whether it takes the hit at all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    pub id: u64,
+    pub aabb: Aabb,
+    pub can_hit: bool,
+}
+
+/// What a projectile's move ended on. `Miss` is the jar's `HitResult.Type.MISS`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    Miss,
+    Block { location: Vec3 },
+    Entity { id: u64, location: Vec3 },
+}
+
+/// `ProjectileUtil.computeMargin` (`@0-19`): `Mth.clamp((tickCount - 2) / 20.0f, 0.0f, 0.3f)` — a
+/// body's target box grows with the body's age.
+#[inline]
+pub fn margin(tick_count: i32) -> f32 {
+    crate::math::clamp_f32((tick_count - 2) as f32 / 20.0f32, 0.0f32, 0.3f32)
+}
+
+/// The move of a projectile (`ProjectileUtil.getHitResultOnMoveVector @0-32` + `getHitResult
+/// @0-85`), the closure `advance` hands its delta to: `ClipContext.Block.COLLIDER` with
+/// `ClipContext.Fluid.NONE` down the segment, then the entity sweep over a box of the body's `size`
+/// at `from` grown by the delta and by `1.0`, each target grown by [`margin`]. The nearest entity
+/// wins over the block. Answers the hit and where the body lands: the hit point, else the segment's
+/// end.
+pub fn trace(
+    world: &impl crate::World,
+    from: Vec3,
+    delta: Vec3,
+    tick_count: i32,
+    size: (f32, f32),
+    targets: &[Target],
+) -> (Hit, Vec3) {
+    let mut to = from.plus(delta);
+    let ctx = crate::CollisionContext::empty(from.y);
+    let ray = crate::basis::ray::clip(from, to, crate::basis::ray::ClipFluidMode::None, |pos| {
+        (world.collision_shape(pos, ctx), None, 0.0, false)
+    });
+    let mut hit = Hit::Miss;
+    if ray.is_hit() {
+        to = ray.location();
+        hit = Hit::Block { location: to };
+    }
+
+    // `ProjectileUtil.getHitResult @54-81`: `bb.expandTowards(delta).inflate(1.0)`.
+    let sweep = Aabb::from_bottom(from, size.0, size.1).expand(delta).deflate(-1.0);
+    let grow = margin(tick_count) as f64;
+    let (mut nearest, mut best) = (f64::MAX, None);
+    for target in targets {
+        if !target.can_hit || !sweep.intersects(target.aabb) { continue; }
+        let Some(location) = target.aabb.deflate(-grow).clip_or_inside(from, to) else { continue };
+        let distance = from.minus(location).length_sqr();
+        if distance < nearest {
+            nearest = distance;
+            best = Some((target.id, location));
+        }
+    }
+    match best {
+        Some((id, location)) => (Hit::Entity { id, location }, location),
+        None => (hit, to),
     }
 }
 

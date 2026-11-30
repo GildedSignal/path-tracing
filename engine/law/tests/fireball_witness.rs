@@ -8,12 +8,12 @@
 #[path = "support/walk.rs"]
 mod walk;
 
+use law::basis::body::{margin, Hit, Target};
 use law::blast::Source;
 use law::fireball::{
-    self, FireballBody, Hit, Kind, DEFLECTION_SCALE, INITIAL_ACCELERATION_POWER, INERTIA,
+    self, FireballBody, Kind, DEFLECTION_SCALE, INITIAL_ACCELERATION_POWER, INERTIA,
     LIQUID_INERTIA, LARGE_EXPLOSION_POWER,
 };
-use law::pearl::PearlEntityTarget;
 use law::{Aabb, Block, BoxWorld, Vec3};
 
 fn number(field: &str) -> i32 {
@@ -147,7 +147,7 @@ fn fireball_rows_hold() {
             // MARGIN <tick count> <margin bits>
             "MARGIN" => {
                 kinds[8] += 1;
-                assert_eq!(fireball::margin(number(f[1])).to_bits(), bits(f[2]) as u32, "{at}");
+                assert_eq!(margin(number(f[1])).to_bits(), bits(f[2]) as u32, "{at}");
             }
             // HIT <block|entity> <tick count> <target id> <x bits> <y bits> <z bits>
             "HIT" => {
@@ -162,8 +162,8 @@ fn fireball_rows_hold() {
                 // The margin is a function of the body's own age, so the row's tick is set, not flown:
                 // ten ticks of travel would have carried the body fifty blocks past the corridor.
                 body.tick_count = number(f[2]) - 1;
-                let targets: Vec<PearlEntityTarget> = if f[1] == "entity" {
-                    vec![PearlEntityTarget {
+                let targets: Vec<Target> = if f[1] == "entity" {
+                    vec![Target {
                         id: number(f[3]) as u64,
                         aabb: Aabb::new(1.5, 65.0, 0.0, 2.5, 66.0, 1.0),
                         can_hit: true,

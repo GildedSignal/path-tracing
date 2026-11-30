@@ -106,7 +106,7 @@ zombie_villager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; t
 zombified_piglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 item	silo	module:engine/law/src/items.rs::tick	why-not-a-row: an item's clock (pickup delay, despawn, merge, a stack's count) is its own module. folds when body takes a resting body with a lifetime and a count
 experience_orb	row	table:experience.tsv#experience_witness	a value row of the experience generator
-ender_pearl	silo	module:engine/law/src/pearl.rs::pearl_tick	why-not-a-row: a pearl is a body with drag, a raytrace and a random spread. folds when body takes a thrown body and the spread is a draw row
+ender_pearl	row	module:engine/law/src/pearl.rs::pearl_tick	the body row `THROWABLE` (gravity 0.03, drag 0.99, 0.8 in water) advanced with `body::trace` as its move; what stays is the landing row (teleport to `old_pos`, reset fall, 5.0) and its 0.25 box
 falling_block	row	table:falling_kind.tsv#falling_witness	a kind row: the delay and the damage are rows (falling.tsv, falling_kind.tsv)
 tnt	silo	table:tnt.tsv#tnt_witness	why-not-a-row: a primed fuse and a blast are its own rule. folds when clock carries a fuse and the blast becomes a row of explosion
 fishing_bobber	silo	table:fishing.tsv#fishing_witness	why-not-a-row: a bobber is a body with a lure clock and a draw. folds when body takes a floating body and the lure is a clock
@@ -227,7 +227,7 @@ ShearsItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
 AxeItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
 ShovelItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
 HoeItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
-EnderpearlItem	silo	module:engine/law/src/pearl.rs::use_ender_pearl	why-not-a-row: the pearl's use throws a body with its own drag and spread. folds when body takes a thrown body and the spread is a draw row
+EnderpearlItem	row	module:engine/law/src/pearl.rs::use_ender_pearl	the gate (spectator, cooldown, `consume(1)` skips creative) then one `basis::body::launch` at its own 1.5 power, 1.0 inaccuracy and six draws
 TridentItem	silo	module:engine/law/src/items.rs::trident_spin_attack_strength	why-not-a-row: a trident's throw and its riptide push are one rule with two verbs. folds when body takes a thrown body and the push is a row
 MaceItem	row	table:combat_explosion.tsv#jar	a row of the combat table: a smash and a density bonus
 speed	row	table:attributes.tsv#row_walk	a row of the attribute table

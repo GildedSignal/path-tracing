@@ -31,7 +31,7 @@ use crate::neighbor::{
     UpdateOrDestroyAction, UPDATE_SHAPE_ORDER, update_flags,
 };
 use crate::pearl::{
-    self, PearlEntityTarget, PearlState,
+    self, PearlState,
 };
 use crate::piston::{
     self, BlockKind as PistonBlockKind, MovingPiston, PistonBlock, PistonEntity, PistonWorld,
@@ -39,6 +39,7 @@ use crate::piston::{
 };
 use crate::place;
 use crate::portal::DimensionHeightBounds;
+use crate::basis::body::Target;
 use crate::basis::cell::{DIRECTION, StateId};
 use crate::basis::sweep::shapes as collide_with_shapes;
 use crate::certificate::{
@@ -3046,12 +3047,12 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     fn tick_pearls(&mut self) -> usize {
         let mut ticked = 0usize;
-        let targets: Vec<PearlEntityTarget> = self
+        let targets: Vec<Target> = self
             .living_entities
             .iter()
             .enumerate()
             .filter(|(_, e)| e.alive && !e.spectator)
-            .map(|(i, e)| PearlEntityTarget {
+            .map(|(i, e)| Target {
                 id: i as u64,
                 aabb: e.aabb(),
                 can_hit: true,
