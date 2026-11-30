@@ -1,5 +1,17 @@
 //! Position-offset collision shapes (`BambooStalkBlock`, `SpeleothemBlock`), ShulkerBox
-//! shape/animation/open/break rules, and non-player/world block hooks (Mojang 26.2).
+//! shape/animation/open/break rules, and the world's non-player block hooks. Every rule here is a
+//! row of one generator, and the table names which:
+//!
+//! | rule | generator | parameters |
+//! |---|---|---|
+//! | `get_xz_offset`, `bamboo_outline_aabb` | `cell` | the seed nibbles and the cap (`1/4`, `1/8`) |
+//! | ShulkerBox shape, sweep, `canOpen`, push | `sweep` | the progress band and the facing |
+//! | ShulkerBox animation | `clock` | `Crossing<f32>`: step `0.1`, from `0`/`1`, land on the bound |
+//! | `evaluate_entity_inside`, `evaluate_step_on` | `contact` | the entity kind, the gates, the action |
+//! | `detector_rail_*` | `contact` + `clock` + `cell` | the row's field and deadline; `owes` |
+//! | `hopper_suck_aabb`, `detector_rail_search_bb` | `contact` | the box a body must meet |
+//! | cauldron, `big_dripleaf_*` | `cell` + `clock` | the fill level; the tilt's `10`/`100` |
+//! | `wither_rose_applies_effect` | `contact` | difficulty, living, invulnerable |
 //!
 //! Block identity is strictly data-driven (`BlockId` and properties, never block-name strings).
 
@@ -400,13 +412,12 @@ pub fn detector_rail_search_bb(pos: BlockPos) -> Aabb {
 pub struct DetectorRailResult {
     pub new_powered: bool,
     pub set_block_flags: Option<i32>,
-    pub update_power_to_connected: bool,
-    pub update_neighbors_here_and_below: bool,
     pub schedule_tick_delay: Option<u32>,
     pub update_comparator_output: bool,
 }
 
-/// The certificate a rail's crossing starts, and what ends it.
+/// What a crossing writes, in the row's own columns: the field the cell now holds, whether it moved,
+/// and the deadline the crossing owes.
 ///
 /// `POWERED` is not a stored sense; it is the field the row already holds (`was`). A cart entering
 /// `getSearchBB` is the cause, and the cause does not stand forever: it owes one re-derivation
@@ -424,56 +435,24 @@ pub struct RailCertificate {
     pub owed: Option<u32>,
 }
 
-/// The rail's certificate, read off the row rather than a flag.
+/// The rail's certificate, read off the row rather than a flag: the field is the row's map of the
+/// trigger, the move is [`crate::redstone::owes`] against the field it held, and the deadline is the
+/// row's own press.
 pub fn detector_rail_certificate(powered: bool, has_minecart: bool) -> RailCertificate {
     let row = crate::sensors::DETECTOR_RAIL;
+    let field = row.field(has_minecart as i32) > 0;
     RailCertificate {
-        field: has_minecart,
-        moved: has_minecart != powered,
-        owed: if has_minecart { row.press } else { None },
+        field,
+        moved: crate::redstone::owes(powered, field),
+        owed: row.owed(field),
     }
 }
 
-/// `DetectorRailBlock.checkPressed(Level, BlockPos, BlockState)` (`@116-231`):
-/// ignores passing entity, checks `canSurvive`, polls `AbstractMinecart` in `getSearchBB`,
-/// updates `POWERED` (`flags = 3`), neighbors (`pos` and `pos.below()`), schedules tick `20`,
-/// and always calls `updateNeighbourForOutputSignal`.
-///
-/// Every number here is the row's: the field, the move, the deadline and the flags come from
-/// `sensors::DETECTOR_RAIL`, so the rail states nothing twice.
-pub fn detector_rail_check_pressed(
-    powered: bool,
-    can_survive: bool,
-    has_minecart: bool,
-) -> DetectorRailResult {
-    if !can_survive {
-        return DetectorRailResult {
-            new_powered: powered,
-            set_block_flags: None,
-            update_power_to_connected: false,
-            update_neighbors_here_and_below: false,
-            schedule_tick_delay: None,
-            update_comparator_output: false,
-        };
-    }
-    let certificate = detector_rail_certificate(powered, has_minecart);
-    let flags = crate::sensors::DETECTOR_RAIL.flags.unwrap_or(0);
-    DetectorRailResult {
-        new_powered: certificate.field,
-        set_block_flags: certificate.moved.then_some(flags),
-        update_power_to_connected: certificate.moved,
-        update_neighbors_here_and_below: certificate.moved,
-        schedule_tick_delay: certificate.owed,
-        update_comparator_output: true,
-    }
-}
-
-/// `DetectorRailBlock.entityInside` (`@0-29`): returns `None` immediately when already `powered`;
-/// otherwise delegates to `checkPressed` (never inspects the passing entity).
-///
-/// The `powered` guard is the certificate: a field that is already up has a deadline outstanding, so
-/// a second crossing recomputes nothing and the emptiness is the proof. The jar agrees — row
-/// `1 0 1 0 0 0` is `NoOp`.
+/// `DetectorRailBlock.entityInside` (`@0-29`) and `checkPressed` (`@116-231`) in one rule: a cell
+/// whose field is already up has a deadline outstanding, so a second crossing recomputes nothing —
+/// the emptiness is the proof ([`RailCertificate`]). A fresh crossing checks `canSurvive`, writes the
+/// row's field with the row's flags, owes the row's deadline and always updates the comparator; the
+/// passing entity is never inspected.
 #[inline]
 pub fn detector_rail_entity_inside(
     powered: bool,
@@ -481,29 +460,31 @@ pub fn detector_rail_entity_inside(
     has_minecart: bool,
 ) -> Option<DetectorRailResult> {
     if powered {
-        None
-    } else {
-        Some(detector_rail_check_pressed(false, can_survive, has_minecart))
+        return None;
     }
+    if !can_survive {
+        return Some(DetectorRailResult {
+            new_powered: powered,
+            set_block_flags: None,
+            schedule_tick_delay: None,
+            update_comparator_output: false,
+        });
+    }
+    let certificate = detector_rail_certificate(powered, has_minecart);
+    let flags = crate::sensors::DETECTOR_RAIL.flags.unwrap_or(0);
+    Some(DetectorRailResult {
+        new_powered: certificate.field,
+        set_block_flags: certificate.moved.then_some(flags),
+        schedule_tick_delay: certificate.owed,
+        update_comparator_output: true,
+    })
 }
 
-/// The sculk sensor's phase as a certificate rather than a stored flag.
-///
-/// `phase_inactive` is a sense with no expiry: it says the last step was handled and nothing says
-/// when that stops being true. The certificate form is `active_until` — a step in the inactive phase
-/// **enqueues** the phase's end, and a later step that re-arms the phase **cancels** the pending end
-/// (the one event a bare flag cannot express). `sensors::SCULK_SENSOR.until` is
-/// [`crate::sensors::Until::Timer`] for exactly that reason.
-///
-/// The port does not carry `SculkSensorBlock.getActiveTime()`, so `sensors::SCULK_SENSOR.press` is
-/// `None` and this answers `None`: the timestamp now has a home, and the number is the table's
-/// declared hole — `daylight_detector`'s `flags` is the first one, and no column here is a guess.
+/// The sculk sensor's phase as a certificate rather than a stored flag: a step in the inactive phase
+/// enqueues the phase's end and a later step that re-arms it cancels that end
+/// ([`crate::sensors::SCULK_SENSOR`], whose `press` is the table's declared hole, so this is `None`).
 pub const fn sculk_phase_until(step_starts_phase: bool) -> Option<u32> {
-    if step_starts_phase {
-        crate::sensors::SCULK_SENSOR.press
-    } else {
-        None
-    }
+    if step_starts_phase { crate::sensors::SCULK_SENSOR.press } else { None }
 }
 
 /// `TurtleEggBlock.canDestroyEgg` (`@0-56`):
@@ -575,158 +556,119 @@ impl Default for HookContext {
     }
 }
 
+/// One row of the contact census: what a body touching the cell does. `holds` is the row's gates —
+/// the entity kind and the contexts that must hold — and `action` is what the row writes. A row whose
+/// gates do not hold writes nothing, so every arm below is the row and no arm owns a branch.
+#[inline]
+fn when(holds: bool, action: WorldHookAction) -> WorldHookAction {
+    if holds { action } else { WorldHookAction::NoOp }
+}
+
+impl HookEvaluation {
+    /// A hook never mutates the player; `HOOK_PLAYER_AUDIT` is the row that says so.
+    #[inline]
+    const fn of(action: WorldHookAction) -> Self {
+        Self { player_mutated: false, action }
+    }
+}
+
 /// Evaluates `entityInside` for the 7 `entityInside` classes (`CropBlock`, `PitcherCropBlock`,
-/// `EyeblossomBlock`, `LilyPadBlock`, `FrogspawnBlock`, `HopperBlock`, `DetectorRailBlock`).
-/// `player_mutated` is unconditionally `false`.
+/// `EyeblossomBlock`, `LilyPadBlock`, `FrogspawnBlock`, `HopperBlock`, `DetectorRailBlock`): one row
+/// per class — its entity kind, its gates, its action — and no arm of its own.
 pub fn evaluate_entity_inside(
     block: NonPlayerHookBlock,
     entity: HookEntityKind,
     ctx: HookContext,
 ) -> HookEvaluation {
+    use HookEntityKind as Kind;
+    use NonPlayerHookBlock as Block;
     let action = if ctx.is_client_side {
         WorldHookAction::NoOp
     } else {
         match block {
-            NonPlayerHookBlock::Crop { .. } | NonPlayerHookBlock::PitcherCrop { .. } => {
-                if ctx.is_server_level && entity == HookEntityKind::Ravager && ctx.mob_griefing {
-                    WorldHookAction::DestroyBlock { drop: true }
-                } else {
-                    WorldHookAction::NoOp
-                }
+            Block::Crop { .. } | Block::PitcherCrop { .. } => when(
+                ctx.is_server_level && entity == Kind::Ravager && ctx.mob_griefing,
+                WorldHookAction::DestroyBlock { drop: true },
+            ),
+            Block::Eyeblossom { attracts_bees, .. } => when(
+                !ctx.peaceful_difficulty && attracts_bees && matches!(entity, Kind::Bee { has_poison: false }),
+                WorldHookAction::PoisonBee,
+            ),
+            Block::LilyPad { .. } => when(
+                ctx.is_server_level && entity == Kind::Boat,
+                WorldHookAction::DestroyBlock { drop: true },
+            ),
+            Block::Frogspawn { .. } => when(
+                entity == Kind::FallingBlock,
+                WorldHookAction::DestroyBlock { drop: false },
+            ),
+            Block::Hopper { has_block_entity, .. } => when(
+                has_block_entity
+                    && matches!(entity, Kind::Item { non_empty: true })
+                    && ctx.entity_intersects_suck_aabb,
+                WorldHookAction::HopperTryMoveItems,
+            ),
+            Block::DetectorRail { powered, can_survive, .. } => {
+                detector_rail_entity_inside(powered, can_survive, ctx.detector_has_minecart)
+                    .map_or(WorldHookAction::NoOp, WorldHookAction::DetectorRailCheck)
             }
-            NonPlayerHookBlock::Eyeblossom { attracts_bees, .. } => {
-                if !ctx.peaceful_difficulty
-                    && attracts_bees
-                    && matches!(entity, HookEntityKind::Bee { has_poison: false })
-                {
-                    WorldHookAction::PoisonBee
-                } else {
-                    WorldHookAction::NoOp
-                }
-            }
-            NonPlayerHookBlock::LilyPad { .. } => {
-                if ctx.is_server_level && entity == HookEntityKind::Boat {
-                    WorldHookAction::DestroyBlock { drop: true }
-                } else {
-                    WorldHookAction::NoOp
-                }
-            }
-            NonPlayerHookBlock::Frogspawn { .. } => {
-                if entity == HookEntityKind::FallingBlock {
-                    WorldHookAction::DestroyBlock { drop: false }
-                } else {
-                    WorldHookAction::NoOp
-                }
-            }
-            NonPlayerHookBlock::Hopper {
-                has_block_entity, ..
-            } => {
-                if has_block_entity
-                    && matches!(entity, HookEntityKind::Item { non_empty: true })
-                    && ctx.entity_intersects_suck_aabb
-                {
-                    WorldHookAction::HopperTryMoveItems
-                } else {
-                    WorldHookAction::NoOp
-                }
-            }
-            NonPlayerHookBlock::DetectorRail {
-                powered,
-                can_survive,
-                ..
-            } => match detector_rail_entity_inside(powered, can_survive, ctx.detector_has_minecart)
-            {
-                Some(res) => WorldHookAction::DetectorRailCheck(res),
-                None => WorldHookAction::NoOp,
-            },
             _ => WorldHookAction::NoOp,
         }
     };
-    HookEvaluation {
-        player_mutated: false,
-        action,
-    }
+    HookEvaluation::of(action)
 }
 
 /// Evaluates `stepOn` for `SculkSensorBlock` / `CalibratedSculkSensorBlock`, `SculkShriekerBlock`,
-/// `RedStoneOreBlock`, and `TurtleEggBlock`. `player_mutated` is unconditionally `false`.
+/// `RedStoneOreBlock`, and `TurtleEggBlock` — rows of the same census, on the other trigger.
 pub fn evaluate_step_on(
     block: NonPlayerHookBlock,
     entity: HookEntityKind,
     ctx: HookContext,
 ) -> HookEvaluation {
+    use HookEntityKind as Kind;
+    use NonPlayerHookBlock as Block;
     let action = match block {
-        NonPlayerHookBlock::SculkSensor {
-            phase_inactive,
-            has_block_entity,
-            can_receive_step,
-            ..
-        } => {
-            if !ctx.is_client_side
+        Block::SculkSensor { phase_inactive, has_block_entity, can_receive_step, .. } => when(
+            !ctx.is_client_side
                 && ctx.is_server_level
                 && phase_inactive
-                && entity != HookEntityKind::Warden
+                && entity != Kind::Warden
                 && has_block_entity
-                && can_receive_step
-            {
-                WorldHookAction::SculkScheduleVibration
-            } else {
-                WorldHookAction::NoOp
-            }
-        }
-        NonPlayerHookBlock::SculkShrieker {
-            shrieking,
-            can_respond,
-            has_block_entity,
-            ..
-        } => {
-            if ctx.is_server_level
+                && can_receive_step,
+            WorldHookAction::SculkScheduleVibration,
+        ),
+        Block::SculkShrieker { shrieking, can_respond, has_block_entity, .. } => when(
+            ctx.is_server_level
                 && !ctx.is_client_side
                 && has_block_entity
                 && !shrieking
-                && (entity == HookEntityKind::Player || ctx.shrieker_has_player_source)
-            {
-                WorldHookAction::SculkShriek {
-                    schedule_delay: SCULK_SHRIEKER_DELAY,
-                    try_warn: can_respond,
-                }
-            } else {
-                WorldHookAction::NoOp
-            }
-        }
-        NonPlayerHookBlock::RedStoneOre { lit, .. } => {
-            if !ctx.stepping_carefully && !lit {
-                WorldHookAction::SetRedstoneOreLit {
-                    flags: update_flags::ALL,
-                }
-            } else {
-                WorldHookAction::NoOp
-            }
-        }
-        NonPlayerHookBlock::TurtleEgg { eggs, .. } => {
-            if !ctx.stepping_carefully
+                && (entity == Kind::Player || ctx.shrieker_has_player_source),
+            WorldHookAction::SculkShriek {
+                schedule_delay: SCULK_SHRIEKER_DELAY,
+                try_warn: can_respond,
+            },
+        ),
+        Block::RedStoneOre { lit, .. } => when(
+            !ctx.stepping_carefully && !lit,
+            WorldHookAction::SetRedstoneOreLit { flags: update_flags::ALL },
+        ),
+        Block::TurtleEgg { eggs, .. } => when(
+            !ctx.stepping_carefully
                 && ctx.is_server_level
                 && turtle_egg_can_destroy(entity, ctx.mob_griefing)
-                && ctx.random_hit_chance
-            {
-                if eggs <= 1 {
-                    WorldHookAction::DestroyBlock { drop: false }
-                } else {
-                    WorldHookAction::TurtleEggDecrease {
-                        remaining_eggs: eggs - 1,
-                        flags: update_flags::CLIENTS,
-                    }
-                }
+                && ctx.random_hit_chance,
+            if eggs <= 1 {
+                WorldHookAction::DestroyBlock { drop: false }
             } else {
-                WorldHookAction::NoOp
-            }
-        }
+                WorldHookAction::TurtleEggDecrease {
+                    remaining_eggs: eggs - 1,
+                    flags: update_flags::CLIENTS,
+                }
+            },
+        ),
         _ => WorldHookAction::NoOp,
     };
-    HookEvaluation {
-        player_mutated: false,
-        action,
-    }
+    HookEvaluation::of(action)
 }
 
 // ============================================================================

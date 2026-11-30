@@ -1,45 +1,43 @@
 //! The sensor cell: a bounded integer field that a trigger set sets, announced through the cell it
 //! is attached to, and released by the one tick it owes.
 //!
-//! Six behaviours are one row each here, and today they are written in five files: the pressure
-//! plate, the button and the tripwire (`world_hooks`), the observer and the daylight detector
-//! (`redstone`), the target (`redstone::target`), and the detector rail (`block_hooks`). What
-//! separates them is data — a trigger set, a map, a face, an announcement, two delays, two flags —
-//! and never a case. Everything a row states is the jar's or the port's, named at the row; the
-//! witness (`tests/sensors_witness.rs`) reads those same jar tables back and re-derives every column.
+//! Nine behaviours are one row each here, written in five files: the pressure plate, the button and
+//! the tripwire (`world_hooks`), the observer and the daylight detector (`redstone`), the target
+//! (`redstone::target`), and the detector rail (`block_hooks`). What separates them is data, never a
+//! case; the witness (`tests/sensors_witness.rs`) re-derives every column from `data/sensors.tsv`
+//! and from the jar tables that row cites.
 //!
-//! | row | trigger set | count → field | face | announces | press / release | flags |
-//! |---|---|---|---|---|---|---|
-//! | plate | bodies in `TOUCH_AABB` | `> 0 ? 15 : 0`, or `ceil(n/max*15)` | `Up` | block below | 20 / 10, – | 2 |
-//! | button | a click, or arrows in its shape | `> 0 ? 15 : 0` | connected | attached cell | 20 or 30 / – | 3 |
-//! | tripwire wire | bodies in its shape | `> 0 ? 15 : 0` | every (0) | — | 10 / **0** | 3 |
-//! | tripwire hook | a run of ≤ 41 cells on `FACING` | any armed wire | `FACING` | attached cell | 10 / – | 3 |
-//! | observer | the cell on `FACING` changed | `> 0 ? 15 : 0` | every | the output cell | 2 / 2 | 2 |
-//! | daylight detector | the sky | a level 0..=15 | every | — | – / – | not ported |
-//! | target (arrow) | a hit's radial offset | `1..=15` | every | — | 20 / – | 3 |
-//! | target (other) | a hit's radial offset | `1..=15` | every | — | 8 / – | 3 |
-//! | detector rail | minecarts in `getSearchBB` | `> 0 ? 15 : 0` | every | block below | 20 / – | 3 |
+//! | row | generator | trigger set | count → field | face | announces | press / release | flags |
+//! |---|---|---|---|---|---|---|---|
+//! | plate | `contact` | bodies in `TOUCH_AABB` | `> 0 ? 15 : 0`, or `ceil(n/max*15)` | `Up` | block below | 20 / 10, – | 2 |
+//! | button | `contact` | a click, or arrows in its shape | `> 0 ? 15 : 0` | connected | attached cell | 20 or 30 / – | 3 |
+//! | tripwire wire | `contact` | bodies in its shape | `> 0 ? 15 : 0` | every (0) | — | 10 / **0** | 3 |
+//! | tripwire hook | `ray` | a run of ≤ 41 cells on `FACING` | any armed wire | `FACING` | attached cell | 10 / – | 3 |
+//! | observer | `cell` | the cell on `FACING` changed | `> 0 ? 15 : 0` | every | the output cell | 2 / 2 | 2 |
+//! | daylight detector | `clock` + `cell` | the sky's phase | a level 0..=15 | every | — | – / – | not ported |
+//! | target (arrow) | `ray` | a hit's radial offset | `1..=15` | every | — | 20 / – | 3 |
+//! | target (other) | `ray` | a hit's radial offset | `1..=15` | every | — | 8 / – | 3 |
+//! | detector rail | `contact` | minecarts in `getSearchBB` | `> 0 ? 15 : 0` | every | block below | 20 / – | 3 |
 //!
-//! The two parameters that make one table hold all of them are `release` and `support`: a falling
-//! field owes its own tick (the wire's delay-0 echo, the observer's 2) and a rising one re-reads
-//! itself on `press` (the plate's 20, the rail's 20); the announcement is the cell the block is
-//! attached to, whether that is the block below (plate, rail) or the cell the state names (button,
-//! hook). A row that announces neither states `support: None` and keeps its own announcement.
+//! `press`/`release` are the `clock`'s one step, [`Sensor::owed`]: a rising field re-reads itself on
+//! `press` (the plate's 20, the rail's 20), a falling one owes `release` (the wire's delay-0 echo).
+//! The announcement is the cell the block is attached to, and a row that announces neither states
+//! `support: None`.
 
 use crate::interact::{direct, Direction, Power};
 
-/// What a sensor cell counts. The geometry is the caller's — a box needs a shape in level space and
-/// a run needs a direction — so the row states only which kind it reads.
+/// What a sensor cell counts — which generator reads its trigger set. The geometry is the caller's,
+/// so the row states only which kind it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sense {
-    /// Bodies meeting a box in the cell's own space: `TOUCH_AABB` (plate), the button's shape, a
-    /// rail's `getSearchBB`, the wire's shape.
+    /// `contact`: bodies meeting a box in the cell's own space — `TOUCH_AABB` (plate), the button's
+    /// shape, a rail's `getSearchBB`, the wire's shape.
     Box,
-    /// A ray of `1..42` cells along one direction, folded to one answer (the tripwire hook).
+    /// `ray`: a run of `1..42` cells along one direction, folded to one answer (the tripwire hook).
     Run,
-    /// The single cell on `FACING`: a neighbour change there, nothing else (the observer).
+    /// `cell`: the single cell on `FACING`, a neighbour change there and nothing else (the observer).
     Neighbour,
-    /// The sky: an effective brightness and a sun angle (the daylight detector).
+    /// `clock` over `cell`: the sky's phase read as a level (the daylight detector).
     Sky,
 }
 
@@ -56,21 +54,15 @@ pub enum Map {
 }
 
 impl Map {
-    /// The field this map makes of a trigger count.
+    /// The field this map makes of a trigger count: `15`/`0` ([`crate::redstone::binary_signal`]), the
+    /// level itself, or `Mth.ceil((float) Mth.clamp(count, 0, max) / (float) max * 15.0F)` — the
+    /// weighted plate's weight. One line of arithmetic, so no row can restate it.
     pub fn of(self, trigger: i32) -> u8 {
         match self {
-            Self::Binary => {
-                if trigger > 0 { 15 } else { 0 }
-            }
+            Self::Binary => crate::redstone::binary_signal(trigger > 0),
             Self::Level => trigger.clamp(0, 15) as u8,
             Self::Weighted { max } => {
-                let i = if trigger < max { trigger } else { max };
-                if i > 0 {
-                    let f = (max.min(i) as f32) / (max as f32);
-                    (f * 15.0f32).ceil() as u8
-                } else {
-                    0
-                }
+                (trigger.max(0).min(max) as f32 / (max as f32) * 15.0f32).ceil() as u8
             }
         }
     }
@@ -162,22 +154,31 @@ impl Sensor {
         self.map.of(trigger)
     }
 
-    /// The tick a sense owes: an unpressed cell that senses something schedules `press`, which is
-    /// the plate's 20, the button's 20 or 30, the wire's and the hook's 10, the rail's 20 and the
-    /// observer's 2 (the arm, which is the same number as its hold).
+    /// The tick a cell owes at the field it now holds: `press` while it is up, `release` when it
+    /// falls, `None` where the row owes nothing — and the emptiness is the certificate.
+    ///
+    /// This is the one number the three questions below ask, and it is the `clock`'s step: the tick
+    /// at which this cell's output next changes. `press` is the plate's 20, the button's 20 or 30,
+    /// the wire's and the hook's 10, the rail's 20 and the observer's 2 (an arm, which is the same
+    /// number as its hold); `release` is the wire's delay-0 echo and nothing else.
+    pub const fn owed(self, up: bool) -> Option<u32> {
+        if up { self.press } else { self.release }
+    }
+
+    /// The tick a sense owes: an unpressed cell that senses something is about to hold its field up.
     pub const fn sense_tick(self, pressed: bool, sensed: bool) -> Option<u32> {
-        if !pressed && sensed { self.press } else { None }
+        if !pressed && sensed { self.owed(true) } else { None }
     }
 
     /// The tick a pressed cell owes when nothing moved: it re-reads its trigger set on `press`
     /// (`PLATE_TRACE/wood_held_tick`, `BUTTON_TRACE/oak_arrow_hold`).
     pub const fn recheck(self, pressed: bool) -> Option<u32> {
-        if pressed { self.press } else { None }
+        if pressed { self.owed(true) } else { None }
     }
 
-    /// The tick a falling field owes: the wire's delay-0 echo, and nothing for every other row.
+    /// The tick a falling field owes.
     pub const fn fall_tick(self, changed: bool) -> Option<u32> {
-        if changed { self.release } else { None }
+        if changed { self.owed(false) } else { None }
     }
 
     /// `getSignal`/`getDirectSignal` as the `Power` row: the field, and the face it leaves by.
@@ -197,101 +198,79 @@ impl Sensor {
     }
 }
 
-/// Wooden, stone and polished blackstone plates (`BasePressurePlateBlock`, `PressurePlateBlock`).
-/// jar: `world_hooks.tsv` `PLATE_TRACE/wood_press` (`SET(...,2,pow=true)`, `NEIGHBOR(0,63,0)` — the
-/// cell below — `SCHED(...,20)`), `wood_held_tick` (20 with no write), `wood_release_tick` (a write
-/// and no tick), and `PLATE_SIGNALS` (`UP=15`, the other five faces 0).
+/// Wooden, stone and polished blackstone plates (`BasePressurePlateBlock`, `PressurePlateBlock`):
+/// a body in `TOUCH_AABB`, the signal out of the top, the cell below announced, pressed 20.
 pub const PLATE_STANDARD: Sensor = Sensor {
     sense: Sense::Box, map: Map::Binary, face: Face::Fixed(Direction::Up), support: Some(Support::Below),
     press: Some(20), release: None, flags: Some(2), feedback: Feedback::Level, until: Until::Edit,
 };
 
-/// Light weighted plates (`WeightedPressurePlateBlock`, `max_weight = 15`, pressed 10).
-/// jar: `PLATE_WEIGHTED 15 …` (22 rows: the count, the signal and `10`), `PLATE_TRACE/gold_3`
-/// (`sig=3`, `SCHED(...,10)`).
+/// Light weighted plates (`WeightedPressurePlateBlock`, `max_weight = 15`, pressed 10): the same row
+/// with the weight as its map — `PLATE_WEIGHTED`'s 22 rows are the count, the signal and the 10.
 pub const PLATE_WEIGHTED_LIGHT: Sensor = Sensor {
     map: Map::Weighted { max: 15 },
     press: Some(10),
     ..PLATE_STANDARD
 };
 
-/// Heavy weighted plates (`max_weight = 150`, pressed 10). jar: `PLATE_WEIGHTED 150 …`,
-/// `PLATE_TRACE/iron_11`.
+/// Heavy weighted plates (`max_weight = 150`, pressed 10): one number differs.
 pub const PLATE_WEIGHTED_HEAVY: Sensor = Sensor {
     map: Map::Weighted { max: 150 },
     ..PLATE_WEIGHTED_LIGHT
 };
 
-/// Stone and polished blackstone buttons (`ButtonBlock`, `ticksToStayPressed = 20`).
-/// jar: `BUTTON_TRACE/stone_use_unpowered` (`SET(...,3,pow=true)`, `NEIGHBOR(0,64,1)`,
-/// `SCHED(...,20)`), `stone_tick_release` (a write, no tick), `BUTTON_META` (`2` stone buttons, 20).
+/// Stone and polished blackstone buttons (`ButtonBlock`, `ticksToStayPressed = 20`): a click or an
+/// arrow in its shape, out of the face it hangs by, into the cell it hangs on.
 pub const BUTTON_STONE: Sensor = Sensor {
     sense: Sense::Box, map: Map::Binary, face: Face::State, support: Some(Support::Attached),
     press: Some(20), release: None, flags: Some(3), feedback: Feedback::Level, until: Until::Edit,
 };
 
-/// The twelve wooden buttons (`ticksToStayPressed = 30`). jar: `BUTTON_META` (`12`, `30`),
-/// `BUTTON_TRACE/oak_arrow_press` and `oak_arrow_hold` (`SCHED(...,30)` with no write).
+/// The twelve wooden buttons (`BUTTON_META`: 12 buttons, 30 ticks).
 pub const BUTTON_WOOD: Sensor = Sensor { press: Some(30), ..BUTTON_STONE };
 
-/// The tripwire wire (`TripWireBlock`): a body in its own shape, `UPDATE_ALL`, and the delay-0 echo
-/// that leaves a tick pending on release.
-/// jar: `TRIPWIRE_TRACE/ew_enter` (`SET(1,64,0,tripwire,3,…)`, `SCHED(1,64,0,tripwire,10)`),
-/// `ew_leave_release` (`SCHED(1,64,0,tripwire,0)`), `ew_shears_disarm` (`flags = 260` is the
-/// destroy path, not this row's write).
+/// The tripwire wire (`TripWireBlock`): a body in its own shape, and the delay-0 echo — the one
+/// `release` in the table, which leaves a tick pending on the fall (`TRIPWIRE_TRACE/ew_leave_release`).
 pub const TRIPWIRE_WIRE: Sensor = Sensor {
     sense: Sense::Box, map: Map::Binary, face: Face::Every, support: None,
     press: Some(10), release: Some(0), flags: Some(3), feedback: Feedback::None, until: Until::Edit,
 };
 
-/// The tripwire hook (`TripWireHookBlock`): the whole answer of a run of cells, announced through
-/// the cell it hangs on, re-checked every 10 ticks.
-/// jar: `TRIPWIRE_TRACE/ew_enter` (`SET(0,64,0,tripwire_hook,3,…)`, `NEIGHBOR(-1,64,0)` — the cell
-/// its `FACING` points away from — `SCHED(0,64,0,tripwire_hook,10)`), `TRIPWIRE_HOOK_SIGNAL`
-/// (`EAST=15`, the other five 0, for `facing = East`), `ew_disarmed_press`/`ew_break_armed`
-/// (`HookFeedback`).
+/// The tripwire hook (`TripWireHookBlock`): a `ray` over the run of ≤ 41 cells on its `FACING`,
+/// announced through the cell it hangs on, re-read every 10 (`TRIPWIRE_HOOK_SIGNAL` pins the face).
 pub const TRIPWIRE_HOOK: Sensor = Sensor {
     sense: Sense::Run, map: Map::Binary, face: Face::State, support: Some(Support::Attached),
     press: Some(10), release: None, flags: Some(3), feedback: Feedback::TwoBit, until: Until::Edit,
 };
 
-/// The observer (`ObserverBlock`): the cell on `FACING` changed, the field rises two ticks later
-/// and falls two ticks after that, announced into the cell it emits at.
-/// jar: `cauldron_redstone.tsv` `OBSERVER_ARMS` (16 rows: `2:0` only for a change, unpressed, with
-/// no tick pending, server-side — the arm, which is `press`) and `OBSERVER_TICK`
-/// (`PowerOn { off_after: 2 }`; `PowerOff` owes nothing, so `release` is empty).
-/// derived: `flags = 2` and the announcement into `FACING.opposite()` — `redstone.rs:142`
-/// (`ObserverBlock.tick`) and `redstone.rs:129` (`startSignal`), neither in a table.
+/// The observer (`ObserverBlock`): its field rises two ticks after the cell on `FACING` changes and
+/// falls two ticks after that, announced into the cell it emits at.
 ///
 /// `press` is not restated: the arm and the off are one number, and `redstone::OBSERVER` already
-/// holds it as its `Delay` (`(2, Normal)`), read by `ObserverTick::PowerOn { off_after }` and by
-/// the arm's own schedule. The row projects that constant, so the two cannot drift.
+/// holds it as its `Delay`, read by `ObserverTick::PowerOn { off_after }` and by the arm's own
+/// schedule. The row projects that constant, so the two cannot drift.
 pub const OBSERVER: Sensor = Sensor {
     sense: Sense::Neighbour, map: Map::Binary, face: Face::Every, support: None,
     press: Some(crate::redstone::OBSERVER.0 as u32), release: None, flags: Some(2),
     feedback: Feedback::None, until: Until::Edit,
 };
 
-/// The daylight detector (`DaylightDetectorBlock`): the sky's level, on every face, announced
-/// nowhere. jar: `projectiles_redstone.tsv` `DAYLIGHT` (140 rows of `(sky, sun angle, inverted) →
-/// level`). derived: `flags` — nothing: the port carries the level (`redstone.rs:455`,
-/// `daylight::update_signal_strength`) and no write, no tick and no announcement, so this row is
-/// the table's one hole rather than a guess.
+/// The daylight detector (`DaylightDetectorBlock`): the sky's phase read as a level, on every face,
+/// announced nowhere. **The table's first hole**: `flags: None` — the port carries the level
+/// (`redstone::daylight`, `DAYLIGHT`'s 140 rows) and no write, no tick and no announcement.
 pub const DAYLIGHT_DETECTOR: Sensor = Sensor {
     sense: Sense::Sky, map: Map::Level, face: Face::Every, support: None,
     press: None, release: None, flags: None, feedback: Feedback::None, until: Until::Edit,
 };
 
 /// The target (`TargetBlock`): a hit's radial offset as the field, `1..=15`, ended by the tick the
-/// hit put in the queue. The end's delay is the **trigger's**, not the block's — 20 for an arrow,
-/// 8 for anything else — so the block is two rows that differ in `press` and in nothing else, the
-/// same way the weighted plate is three rows that differ in `map`. A row per trigger kind keeps
-/// `press` one column; one row with a second delay column would make every caller choose, which is
-/// the case the table exists to avoid.
-/// jar: `projectiles_redstone.tsv` `TARGET_STR` (33 rows of the radial offset → strength) and
-/// `TARGET_CONST` (`20`, `8`) — one row with both numbers, split here into the two rows it names.
-/// derived: `flags = 3` and the announcement — `redstone.rs:423` documents the pulse and the
-/// write is not ported; `until = Timer` because the field does move with no edit (see [`Until`]).
+/// hit put in the queue. The end's delay is the **trigger's**, not the block's, so the block is two
+/// rows that differ in `press` and in nothing else, the way the weighted plate is rows that differ
+/// in `map` — a row per trigger kind keeps `press` one column, where a second delay column would
+/// make every caller choose.
+///
+/// `until = Timer` because the field moves with no edit, and `flags = 3` with the announcement is the
+/// pulse write the port does not make yet (`redstone::target` holds the strength).
 pub const TARGET_ARROW: Sensor = Sensor {
     sense: Sense::Box, map: Map::Level, face: Face::Every, support: None,
     press: Some(crate::redstone::target::ACTIVATION_TICKS_ARROWS as u32), release: None,
@@ -299,17 +278,13 @@ pub const TARGET_ARROW: Sensor = Sensor {
 };
 
 /// The target, hit by anything that is not an arrow: the same row, the shorter end.
-/// jar: `TARGET_CONST`'s second column. Every other column is `TARGET_ARROW`'s.
 pub const TARGET_OTHER: Sensor = Sensor {
     press: Some(crate::redstone::target::ACTIVATION_TICKS_OTHER as u32), ..TARGET_ARROW
 };
 
-/// The detector rail (`DetectorRailBlock`, `PRESSED_CHECK_PERIOD = 20`): minecarts in
-/// `getSearchBB`, announced through the block below, `UPDATE_ALL`.
-/// jar: `world_items_vehicles.tsv` `HOOK_DETECTOR_STEP` (`0 1 1 3 20 1` — a press writes with 3,
-/// schedules 20, updates the comparator) and `HOOK_DETECTOR_BB` (the search box).
-/// derived: `release = None` — `block_hooks.rs:431` schedules only `has_minecart.then(20)`, and no
-/// table drives a release through `entityInside`.
+/// The detector rail (`DetectorRailBlock`, `PRESSED_CHECK_PERIOD = 20`): minecarts in `getSearchBB`,
+/// announced through the block below. `release = None` is derived: a cart's **leave is not an event**
+/// the port observes, so nothing drives a release (`HOOK_DETECTOR_STEP` row `1 0 1 0 0 0` is `NoOp`).
 pub const DETECTOR_RAIL: Sensor = Sensor {
     sense: Sense::Box, map: Map::Binary, face: Face::Every, support: Some(Support::Below),
     press: Some(20), release: None, flags: Some(3), feedback: Feedback::None, until: Until::Deadline,
@@ -319,16 +294,12 @@ pub const DETECTOR_RAIL: Sensor = Sensor {
 /// phase as the field, one timed cause and no announcement of its own.
 ///
 /// The port carries `phase_inactive` — a bool with **no expiry**, which is a stored sense and not a
-/// schedule: it says "the last step has been handled" and nothing says when that stops being true.
-/// The row states the missing half: the phase's end is a **scheduled cause** (`active_until`), and
-/// any later event that re-arms the phase cancels the pending end.
-/// jar: `world_items_vehicles.tsv` `HOOK_SCULK_SENSOR` (3 rows: a step with the phase inactive, a
-/// block entity and `can_receive_step` schedules a vibration; the same step while the phase is
-/// active, or by a warden, does not).
-/// derived: `press = None` — the port does not carry `SculkSensorBlock.getActiveTime()`, so the
-/// held time is this table's **second hole** and is not guessed here; `flags = 3` and the
-/// announcement are the phase write the port does not make yet. `until = Timer` is what the row
-/// states instead of the bool: the timestamp exists, the number does not.
+/// schedule. The row states the missing half: the phase's end is a **scheduled cause**
+/// (`active_until`), and a later event that re-arms the phase **cancels** the pending end.
+///
+/// **The table's second hole**: `press: None` — the port does not carry
+/// `SculkSensorBlock.getActiveTime()`, so the held time is not guessed here. `until = Timer` says the
+/// timestamp exists and the number does not; `flags = 3` is the phase write the port does not make.
 pub const SCULK_SENSOR: Sensor = Sensor {
     sense: Sense::Box, map: Map::Binary, face: Face::Every, support: None,
     press: None, release: None, flags: Some(3), feedback: Feedback::None, until: Until::Timer,
@@ -363,16 +334,6 @@ pub const fn press_of(row: Sensor) -> u32 {
     match row.press {
         Some(press) => press,
         None => 0,
-    }
-}
-
-/// The tick a cell owes at the field it now holds: `press` while it is up, `release` when it falls.
-/// `None` where the row owes nothing — the emptiness is the certificate.
-pub const fn owed(row: Sensor, up: bool) -> Option<u32> {
-    if up {
-        row.press
-    } else {
-        row.release
     }
 }
 
