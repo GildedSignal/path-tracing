@@ -276,13 +276,13 @@ fn every_table_names_its_source() {
     let heads = heads();
     let count = |kind: Kind| heads.iter().filter(|c| c.kind == kind).count();
     // N as the tree stands. A new table with no header fails above; a deleted header fails here.
-    assert_eq!(tables().len(), 98, "97 tables and the track gate");
+    assert_eq!(tables().len(), 99, "98 tables and the track gate");
     assert_eq!(
         (count(Kind::Jar), count(Kind::Recording), count(Kind::Derived)),
-        (36, 2, 60),
+        (37, 2, 60),
         "tables by the kind of their head cite"
     );
-    assert_eq!(sources.len(), 104, "98 tables, and six of them say a second source");
+    assert_eq!(sources.len(), 105, "99 tables, and six of them say a second source");
 }
 
 /// The header is the *first* line, not a paragraph somewhere below the data: that is what a parser

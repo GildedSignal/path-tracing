@@ -1,0 +1,280 @@
+# source: jar 26.2 NoteBlock.getPitchFromNote 0-16
+# The four redstone parts the law did not carry, one row per fact the jar states.
+#
+# The jar is `META-INF/versions/26.2/server-26.2.jar` inside
+# `/d/path-tracing-deps/minecraft-26.2-server.jar`,
+# sha256 `183c0499c5f855570ee487dd38e141a53f0121f83a0b07a3bac2d8b6698823e8`, the digest
+# `META-INF/versions.list` declares and `sha256sum` reproduces. Every citation below is a
+# `javap -p -c -constants` bytecode offset of that jar: `<Class>.<method>@<offsets>`. A row that
+# carries no `@` fails the witness, so no row can arrive without its citation.
+#
+# The last column is always the provenance. Floats are hex bit patterns; `-` is "no value".
+#
+# COMP_SIDE      diodes_only cell value expected
+#   the five branches of SignalGetter.getControlInputSignal, read by both callers. `cell` is what
+#   the cell is; `value` is its getDirectSignal (a diode's or a source's), or a wire's POWER.
+# COMP_SIDES     facing clock_wise counter_clock_wise
+#   the two cells DiodeBlock.getAlternateSignal reads, in the jar's order.
+# COMP_SCHEDULE  will_tick output stored powered should_turn_on prioritize expected(delay:priority|none)
+#   ComparatorBlock.checkTickOnNeighbor: keyed on the level, not on the on/off bit.
+# COMP_REFRESH   output stored mode powered should_turn_on stored_out write notify
+#   ComparatorBlock.refreshOutputState: the level carried, the POWERED write, the notify.
+# COMP_OUTPUT    powered stored facing query signal direct
+#   DiodeBlock.getSignal / getDirectSignal over a comparator's stored level.
+# COMP_MODE      may_build mode next
+#   ComparatorBlock.useWithoutItem: the mode cycles.
+# REP_INPUT      front_signal front_is_wire wire_power level
+#   DiodeBlock.getInputSignal: the cell in front, and a wire's own POWER.
+# REP_LOCK       clock_wise counter_clock_wise locked
+#   RepeaterBlock.isLocked over the two side reads with diodes_only.
+# REP_LOCKED     changed_axis_is_lateral client_side locked write
+#   RepeaterBlock.updateShape: LOCKED is written by a lateral shape update, server side.
+# REP_DELAY      may_build setting next
+#   RepeaterBlock.useWithoutItem: DELAY cycles 1..4.
+# REP_SIGNAL     powered facing query signal
+#   DiodeBlock.getSignal over a repeater's own 15/0.
+# NOTE_VOICE     instrument voice(base|mob|custom)
+#   NoteBlockInstrument's 27 constants in the enum's order (the state's property order too).
+# NOTE_INSTRUMENT above below chosen
+#   NoteBlock.setInstrument: a voice that works from above wins from above; from below it becomes harp.
+# NOTE_PITCH     note bits
+#   NoteBlock.getPitchFromNote: (float) Math.pow(2.0, (note - 12) / 12.0).
+# NOTE_POWER     powered has_signal write plays
+#   NoteBlock.neighborChanged: POWERED on both edges, the note on the rising one.
+# NOTE_CYCLE     note next
+#   NoteBlock.useWithoutItem: NOTE cycles 0..24.
+# CRAFTER_EDGE   triggered has_signal edge(arm|disarm|none) delay:priority
+#   CrafterBlock.neighborChanged: the arm is 4 ticks, the disarm writes two properties.
+# CRAFTER_HOLD   remaining next clear
+#   CrafterBlockEntity.serverTick: the 6-tick hold, and the clear on the tick that lands on 0.
+# CRAFTER_CRAFT  recipe result_empty crafting eject clear failed
+#   CrafterBlock.dispenseFrom: what one queued tick does.
+# CRAFTER_EJECT  cell_x cell_y cell_z front speed draws(7, comma) px py pz vx vy vz
+#   CrafterBlock.dispenseItem + DefaultDispenseItemBehavior.spawnItem, as double bits.
+# CRAFTER_READ   slots(9 of e|f|d) level
+#   CrafterBlockEntity.getRedstoneSignal: a count of filled-or-disabled seats, not a fill formula.
+# CRAFTER_FRONT  orientation front
+#   FrontAndTop.front, in the enum's order (the crafter's `orientation` property order).
+#
+# The three devices' states are the world crate's own rows: states.tsv:110 (note_block: instrument
+# 27, note 0..24, powered), :300 (repeater: delay, facing, locked, powered) and :474 (comparator:
+# facing, mode, powered). A comparator keeps its level on its block entity, so its state carries no
+# `output` and the level is not in that table.
+
+COMP_SIDE	0	redstone_block	-	15	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	0	wire	7	7	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	0	source	15	15	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	0	source	0	0	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	0	block	-	0	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	0	diode	12	12	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	1	diode	15	15	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	1	diode	0	0	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	1	redstone_block	-	0	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	1	wire	15	0	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	1	source	15	0	SignalGetter.getControlInputSignal@0-92
+COMP_SIDE	1	block	-	0	SignalGetter.getControlInputSignal@0-92
+
+COMP_SIDES	north	east	west	DiodeBlock.getAlternateSignal@0-67,Direction.getClockWise@0-77
+COMP_SIDES	south	west	east	DiodeBlock.getAlternateSignal@0-67,Direction.getClockWise@0-77
+COMP_SIDES	west	north	south	DiodeBlock.getAlternateSignal@0-67,Direction.getClockWise@0-77
+COMP_SIDES	east	south	north	DiodeBlock.getAlternateSignal@0-67,Direction.getClockWise@0-77
+COMP_SIDES	up	-	-	Direction.getClockWise@60-76
+COMP_SIDES	down	-	-	Direction.getClockWise@60-76
+
+COMP_SCHEDULE	0	7	7	1	1	0	none	ComparatorBlock.checkTickOnNeighbor@0-117
+COMP_SCHEDULE	0	7	7	0	0	0	none	ComparatorBlock.checkTickOnNeighbor@0-117
+COMP_SCHEDULE	0	0	0	0	0	0	none	ComparatorBlock.checkTickOnNeighbor@0-117
+COMP_SCHEDULE	1	9	7	1	1	0	none	ComparatorBlock.checkTickOnNeighbor@4-14
+COMP_SCHEDULE	0	9	7	1	1	0	2:0	ComparatorBlock.checkTickOnNeighbor@57-114
+COMP_SCHEDULE	0	15	15	0	1	0	2:0	ComparatorBlock.checkTickOnNeighbor@57-114
+COMP_SCHEDULE	0	0	0	1	0	0	2:0	ComparatorBlock.checkTickOnNeighbor@57-114
+COMP_SCHEDULE	0	15	15	0	1	1	2:-1	ComparatorBlock.checkTickOnNeighbor@87-106
+COMP_SCHEDULE	0	0	0	1	0	1	2:-1	ComparatorBlock.checkTickOnNeighbor@87-106
+COMP_SCHEDULE	0	3	3	1	1	1	none	ComparatorBlock.checkTickOnNeighbor@87-106
+
+COMP_REFRESH	5	5	compare	1	1	5	-	0	ComparatorBlock.refreshOutputState@0-164
+COMP_REFRESH	5	5	compare	0	0	5	-	0	ComparatorBlock.refreshOutputState@0-164
+COMP_REFRESH	5	5	subtract	1	1	5	-	1	ComparatorBlock.refreshOutputState@48-67
+COMP_REFRESH	9	5	compare	1	1	9	-	1	ComparatorBlock.refreshOutputState@48-67
+COMP_REFRESH	0	5	compare	1	0	0	0	1	ComparatorBlock.refreshOutputState@102-123
+COMP_REFRESH	7	0	compare	0	1	7	1	1	ComparatorBlock.refreshOutputState@136-157
+COMP_REFRESH	0	0	compare	0	0	0	-	0	ComparatorBlock.refreshOutputState@0-164
+COMP_REFRESH	12	12	subtract	0	1	12	1	1	ComparatorBlock.refreshOutputState@136-157
+
+COMP_OUTPUT	1	12	north	north	12	12	DiodeBlock.getSignal@0-23
+COMP_OUTPUT	1	12	north	south	0	0	DiodeBlock.getSignal@0-23
+COMP_OUTPUT	1	12	north	up	0	0	DiodeBlock.getSignal@0-23
+COMP_OUTPUT	1	12	north	down	0	0	DiodeBlock.getSignal@0-23
+COMP_OUTPUT	0	12	north	north	0	0	DiodeBlock.ownSignal@0-27
+COMP_OUTPUT	1	0	north	north	0	0	DiodeBlock.ownSignal@0-27
+COMP_OUTPUT	1	7	east	east	7	7	DiodeBlock.getSignal@0-23
+COMP_OUTPUT	1	7	east	west	0	0	DiodeBlock.getSignal@0-23
+COMP_OUTPUT	1	15	west	north	0	0	DiodeBlock.getSignal@0-23
+
+COMP_MODE	1	compare	subtract	ComparatorBlock.useWithoutItem@15-27
+COMP_MODE	1	subtract	compare	ComparatorBlock.useWithoutItem@15-27
+COMP_MODE	0	compare	-	ComparatorBlock.useWithoutItem@0-14
+
+REP_INPUT	15	1	3	15	DiodeBlock.getInputSignal@30-39
+REP_INPUT	0	1	9	9	DiodeBlock.getInputSignal@48-82
+REP_INPUT	5	1	9	9	DiodeBlock.getInputSignal@48-82
+REP_INPUT	7	1	3	7	DiodeBlock.getInputSignal@48-82
+REP_INPUT	7	0	0	7	DiodeBlock.getInputSignal@48-82
+REP_INPUT	0	0	0	0	DiodeBlock.getInputSignal@48-82
+REP_INPUT	14	1	15	15	DiodeBlock.getInputSignal@48-82
+
+REP_LOCK	0	0	0	RepeaterBlock.isLocked@0-15
+REP_LOCK	15	0	1	RepeaterBlock.isLocked@0-15
+REP_LOCK	0	15	1	RepeaterBlock.isLocked@0-15
+REP_LOCK	15	15	1	RepeaterBlock.isLocked@0-15
+REP_LOCK	7	0	1	RepeaterBlock.isLocked@0-15
+
+REP_LOCKED	1	0	1	1	RepeaterBlock.updateShape@27-96
+REP_LOCKED	1	0	0	0	RepeaterBlock.updateShape@27-96
+REP_LOCKED	1	1	1	-	RepeaterBlock.updateShape@27-36
+REP_LOCKED	0	0	1	-	RepeaterBlock.updateShape@79-96
+REP_LOCKED	0	1	0	-	RepeaterBlock.updateShape@79-96
+
+REP_DELAY	1	1	2	RepeaterBlock.useWithoutItem@15-35
+REP_DELAY	1	2	3	RepeaterBlock.useWithoutItem@15-35
+REP_DELAY	1	3	4	RepeaterBlock.useWithoutItem@15-35
+REP_DELAY	1	4	1	RepeaterBlock.useWithoutItem@15-35
+REP_DELAY	0	2	-	RepeaterBlock.useWithoutItem@0-14
+
+REP_SIGNAL	1	north	north	15	DiodeBlock.getSignal@0-23
+REP_SIGNAL	0	north	north	0	DiodeBlock.getSignal@0-23
+REP_SIGNAL	1	north	south	0	DiodeBlock.getSignal@0-23
+REP_SIGNAL	1	north	up	0	DiodeBlock.getSignal@0-23
+REP_SIGNAL	1	east	east	15	DiodeBlock.getSignal@0-23
+REP_SIGNAL	1	west	east	0	DiodeBlock.getSignal@0-23
+
+NOTE_VOICE	harp	base	NoteBlockInstrument.static@4
+NOTE_VOICE	basedrum	base	NoteBlockInstrument.static@25
+NOTE_VOICE	snare	base	NoteBlockInstrument.static@46
+NOTE_VOICE	hat	base	NoteBlockInstrument.static@67
+NOTE_VOICE	bass	base	NoteBlockInstrument.static@88
+NOTE_VOICE	flute	base	NoteBlockInstrument.static@109
+NOTE_VOICE	bell	base	NoteBlockInstrument.static@130
+NOTE_VOICE	guitar	base	NoteBlockInstrument.static@152
+NOTE_VOICE	chime	base	NoteBlockInstrument.static@174
+NOTE_VOICE	xylophone	base	NoteBlockInstrument.static@196
+NOTE_VOICE	iron_xylophone	base	NoteBlockInstrument.static@218
+NOTE_VOICE	cow_bell	base	NoteBlockInstrument.static@240
+NOTE_VOICE	didgeridoo	base	NoteBlockInstrument.static@262
+NOTE_VOICE	bit	base	NoteBlockInstrument.static@284
+NOTE_VOICE	banjo	base	NoteBlockInstrument.static@306
+NOTE_VOICE	pling	base	NoteBlockInstrument.static@328
+NOTE_VOICE	trumpet	base	NoteBlockInstrument.static@350
+NOTE_VOICE	trumpet_exposed	base	NoteBlockInstrument.static@372
+NOTE_VOICE	trumpet_oxidized	base	NoteBlockInstrument.static@394
+NOTE_VOICE	trumpet_weathered	base	NoteBlockInstrument.static@416
+NOTE_VOICE	zombie	mob	NoteBlockInstrument.static@438
+NOTE_VOICE	skeleton	mob	NoteBlockInstrument.static@460
+NOTE_VOICE	creeper	mob	NoteBlockInstrument.static@484
+NOTE_VOICE	dragon	mob	NoteBlockInstrument.static@508
+NOTE_VOICE	wither_skeleton	mob	NoteBlockInstrument.static@532
+NOTE_VOICE	piglin	mob	NoteBlockInstrument.static@556
+NOTE_VOICE	custom_head	custom	NoteBlockInstrument.static@580
+
+NOTE_INSTRUMENT	harp	basedrum	basedrum	NoteBlock.setInstrument@36-81
+NOTE_INSTRUMENT	harp	flute	flute	NoteBlock.setInstrument@36-81
+NOTE_INSTRUMENT	bell	harp	harp	NoteBlock.setInstrument@36-81
+NOTE_INSTRUMENT	bell	flute	flute	NoteBlock.setInstrument@36-81
+NOTE_INSTRUMENT	harp	harp	harp	NoteBlock.setInstrument@36-81
+NOTE_INSTRUMENT	harp	zombie	harp	NoteBlock.setInstrument@51-67
+NOTE_INSTRUMENT	harp	custom_head	harp	NoteBlock.setInstrument@51-67
+NOTE_INSTRUMENT	zombie	bell	zombie	NoteBlock.setInstrument@15-35
+NOTE_INSTRUMENT	custom_head	harp	custom_head	NoteBlock.setInstrument@15-35
+NOTE_INSTRUMENT	bell	zombie	harp	NoteBlock.setInstrument@51-67
+
+NOTE_PITCH	0	3f000000	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	1	3f079c7d	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	2	3f0facd6	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	3	3f1837f0	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	4	3f214518	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	5	3f2adc08	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	6	3f3504f3	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	7	3f3fc887	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	8	3f4b2ff5	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	9	3f5744fd	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	10	3f6411f0	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	11	3f71a1bf	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	12	3f800000	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	13	3f879c7d	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	14	3f8facd6	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	15	3f9837f0	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	16	3fa14518	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	17	3faadc08	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	18	3fb504f3	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	19	3fbfc887	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	20	3fcb2ff5	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	21	3fd744fd	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	22	3fe411f0	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	23	3ff1a1bf	NoteBlock.getPitchFromNote@0-16
+NOTE_PITCH	24	40000000	NoteBlock.getPitchFromNote@0-16
+
+NOTE_POWER	0	1	1	1	NoteBlock.neighborChanged@25-59
+NOTE_POWER	1	0	0	0	NoteBlock.neighborChanged@38-59
+NOTE_POWER	0	0	-	0	NoteBlock.neighborChanged@22-24
+NOTE_POWER	1	1	-	0	NoteBlock.neighborChanged@22-24
+
+NOTE_CYCLE	0	1	NoteBlock.useWithoutItem@7-32
+NOTE_CYCLE	11	12	NoteBlock.useWithoutItem@7-32
+NOTE_CYCLE	23	24	NoteBlock.useWithoutItem@7-32
+NOTE_CYCLE	24	0	NoteBlock.useWithoutItem@7-32
+
+CRAFTER_EDGE	0	1	arm	4:0	CrafterBlock.neighborChanged@29-74
+CRAFTER_EDGE	1	1	none	-	CrafterBlock.neighborChanged@29-36
+CRAFTER_EDGE	1	0	disarm	-	CrafterBlock.neighborChanged@77-125
+CRAFTER_EDGE	0	0	none	-	CrafterBlock.neighborChanged@77-84
+
+CRAFTER_HOLD	6	5	0	CrafterBlockEntity.serverTick@0-22
+CRAFTER_HOLD	5	4	0	CrafterBlockEntity.serverTick@0-22
+CRAFTER_HOLD	4	3	0	CrafterBlockEntity.serverTick@0-22
+CRAFTER_HOLD	3	2	0	CrafterBlockEntity.serverTick@0-22
+CRAFTER_HOLD	2	1	0	CrafterBlockEntity.serverTick@0-22
+CRAFTER_HOLD	1	0	1	CrafterBlockEntity.serverTick@20-45
+CRAFTER_HOLD	0	0	0	CrafterBlockEntity.serverTick@0-13
+
+CRAFTER_CRAFT	1	0	6	1	1	0	CrafterBlock.dispenseFrom@104-235
+CRAFTER_CRAFT	1	1	-	0	0	1	CrafterBlock.dispenseFrom@86-103
+CRAFTER_CRAFT	0	0	-	0	0	1	CrafterBlock.dispenseFrom@41-58
+CRAFTER_CRAFT	0	1	-	0	0	1	CrafterBlock.dispenseFrom@41-58
+
+CRAFTER_EJECT	0	64	0	down	6	0.25,0.10,0.90,0.40,0.60,0.80,0.20	3fe0000000000000	404fd66666666666	3fe0000000000000	3f952b4d8ba40d90	3fc6f42fe82517e8	3fc52b4d8ba40d91	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@0-166
+CRAFTER_EJECT	0	64	0	down	6	0.90,0.50,0.50,0.50,0.50,0.50,0.50	3fe0000000000000	404fd66666666666	3fe0000000000000	3fba7620ee8d10f5	3fc999999999999a	3fba7620ee8d10f5	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@0-166
+CRAFTER_EJECT	0	64	0	down	6	0.00,0.00,1.00,1.00,0.00,0.00,1.00	3fe0000000000000	404fd66666666666	3fe0000000000000	0000000000000000	3fd36a550870110a	0000000000000000	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@0-166
+CRAFTER_EJECT	0	64	0	up	6	0.25,0.10,0.90,0.40,0.60,0.80,0.20	3fe0000000000000	405044cccccccccd	3fe0000000000000	3f952b4d8ba40d90	3fc6f42fe82517e8	3fc52b4d8ba40d91	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@37-45
+CRAFTER_EJECT	0	64	0	up	6	0.90,0.50,0.50,0.50,0.50,0.50,0.50	3fe0000000000000	405044cccccccccd	3fe0000000000000	3fba7620ee8d10f5	3fc999999999999a	3fba7620ee8d10f5	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@37-45
+CRAFTER_EJECT	0	64	0	up	6	0.00,0.00,1.00,1.00,0.00,0.00,1.00	3fe0000000000000	405044cccccccccd	3fe0000000000000	0000000000000000	3fd36a550870110a	0000000000000000	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@37-45
+CRAFTER_EJECT	0	64	0	north	6	0.25,0.10,0.90,0.40,0.60,0.80,0.20	3fe0000000000000	4050160000000000	bfc9999999999998	3f952b4d8ba40d90	3fc6f42fe82517e8	bfae85fd04a2fcf0	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	north	6	0.90,0.50,0.50,0.50,0.50,0.50,0.50	3fe0000000000000	4050160000000000	bfc9999999999998	3fba7620ee8d10f5	3fc999999999999a	bfc7e3a7daa4fca6	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	north	6	0.00,0.00,1.00,1.00,0.00,0.00,1.00	3fe0000000000000	4050160000000000	bfc9999999999998	0000000000000000	3fd36a550870110a	bfc999999999999a	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	south	6	0.25,0.10,0.90,0.40,0.60,0.80,0.20	3fe0000000000000	4050160000000000	3ff3333333333333	3f952b4d8ba40d90	3fc6f42fe82517e8	3fd8fc0d2c386d2f	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	south	6	0.90,0.50,0.50,0.50,0.50,0.50,0.50	3fe0000000000000	4050160000000000	3ff3333333333333	3fba7620ee8d10f5	3fc999999999999a	3fd92ce4649906cd	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	south	6	0.00,0.00,1.00,1.00,0.00,0.00,1.00	3fe0000000000000	4050160000000000	3ff3333333333333	0000000000000000	3fd36a550870110a	3fc999999999999a	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	west	6	0.25,0.10,0.90,0.40,0.60,0.80,0.20	bfc9999999999998	4050160000000000	3fe0000000000000	bfca27631b584b1b	3fc6f42fe82517e8	3fc52b4d8ba40d91	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	west	6	0.90,0.50,0.50,0.50,0.50,0.50,0.50	bfc9999999999998	4050160000000000	3fe0000000000000	bfc7e3a7daa4fca6	3fc999999999999a	3fba7620ee8d10f5	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	west	6	0.00,0.00,1.00,1.00,0.00,0.00,1.00	bfc9999999999998	4050160000000000	3fe0000000000000	bfc999999999999a	3fd36a550870110a	0000000000000000	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	east	6	0.25,0.10,0.90,0.40,0.60,0.80,0.20	3ff3333333333333	4050160000000000	3fe0000000000000	3fcf72367e414e7f	3fc6f42fe82517e8	3fc52b4d8ba40d91	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	east	6	0.90,0.50,0.50,0.50,0.50,0.50,0.50	3ff3333333333333	4050160000000000	3fe0000000000000	3fd92ce4649906cd	3fc999999999999a	3fba7620ee8d10f5	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+CRAFTER_EJECT	0	64	0	east	6	0.00,0.00,1.00,1.00,0.00,0.00,1.00	3ff3333333333333	4050160000000000	3fe0000000000000	3fc999999999999a	3fd36a550870110a	0000000000000000	CrafterBlock.dispenseItem@167-297,DefaultDispenseItemBehavior.spawnItem@48-55
+
+CRAFTER_READ	eeeeeeeee	0	CrafterBlockEntity.getRedstoneSignal@0-43
+CRAFTER_READ	fffeeeeee	3	CrafterBlockEntity.getRedstoneSignal@0-43
+CRAFTER_READ	ddeeeeeee	2	CrafterBlockEntity.getRedstoneSignal@0-43
+CRAFTER_READ	fefefefef	5	CrafterBlockEntity.getRedstoneSignal@0-43
+CRAFTER_READ	fddddddff	9	CrafterBlockEntity.getRedstoneSignal@0-43
+
+CRAFTER_FRONT	down_east	down	FrontAndTop.static@0-21
+CRAFTER_FRONT	down_north	down	FrontAndTop.static@21-42
+CRAFTER_FRONT	down_south	down	FrontAndTop.static@42-63
+CRAFTER_FRONT	down_west	down	FrontAndTop.static@63-84
+CRAFTER_FRONT	up_east	up	FrontAndTop.static@84-105
+CRAFTER_FRONT	up_north	up	FrontAndTop.static@105-126
+CRAFTER_FRONT	up_south	up	FrontAndTop.static@126-148
+CRAFTER_FRONT	up_west	up	FrontAndTop.static@148-170
+CRAFTER_FRONT	west_up	west	FrontAndTop.static@170-192
+CRAFTER_FRONT	east_up	east	FrontAndTop.static@192-214
+CRAFTER_FRONT	north_up	north	FrontAndTop.static@214-236
+CRAFTER_FRONT	south_up	south	FrontAndTop.static@236-258

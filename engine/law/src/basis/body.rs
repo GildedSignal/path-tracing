@@ -228,10 +228,22 @@ pub fn settle(p: &mut Vec3, v: &mut Vec3, moved: Vec3) -> Moved {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Launch { pub velocity: Vec3, pub y_rot: f32, pub x_rot: f32 }
 
+/// `RandomSource.triangle(center, spread)` (`@0-17`): `center + spread * (nextDouble - nextDouble)`,
+/// two draws. The add is kept, so a `-0.0` draw difference lands on `+0.0` — the add is what makes
+/// `getMovementToShoot`'s zero spread exactly zero.
+#[inline]
+pub fn triangle(center: f64, spread: f64, draws: [f64; 2]) -> f64 {
+    center + spread * (draws[0] - draws[1])
+}
+
 /// `RandomSource.triangle(0.0, 0.0172275 * inaccuracy)` on x, y, z (6 `nextDouble` draws).
 pub fn spread(inaccuracy: f32, draws: [f64; 6]) -> Vec3 {
     let extent = 0.0172275 * (inaccuracy as f64);
-    Vec3::new(0.0 + extent * (draws[0] - draws[1]), 0.0 + extent * (draws[2] - draws[3]), 0.0 + extent * (draws[4] - draws[5]))
+    Vec3::new(
+        triangle(0.0, extent, [draws[0], draws[1]]),
+        triangle(0.0, extent, [draws[2], draws[3]]),
+        triangle(0.0, extent, [draws[4], draws[5]]),
+    )
 }
 
 /// `Projectile.getMovementToShoot`: `(direction.normalize() + spread) * power`; the add
