@@ -108,6 +108,7 @@ pub mod growth;
 pub mod items;
 pub mod items_law;
 pub mod minecart;
+pub mod mob;
 pub mod rail_wire;
 pub mod projectiles;
 pub mod redstone;

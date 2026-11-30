@@ -1,0 +1,43 @@
+# source: jar mojang-26.2-client@7c5811ad
+# mob.tsv: a kind is a row of the jar's numbers, and the wander draw is the jar's own rule; one
+# observation per row. The jar is the 26.2 client artefact `scripts/versions.json` names
+# (`clientSha256` 40896ee9f1e2bec3c934daac7e93d41e9e3d9c2f8ae0ca366d52ffbfd1afa290). Floats are hex
+# bit patterns (f32 = 8 digits, f64 = 16). The last field is the row's PROVENANCE: `jar:<class>.<method>`
+# names the bytecode the number was read from, `derived:<file:line>` names the crate line an
+# expectation is computed by. Shapes, by kind:
+#   row    <kind> <speed f64> <follow f64> <step f32> <jump f64> <width f32> <height f32> <eye f32> <attack f32|-> <interval>
+#   goal   <kind> <index> <wander|melee> <speed modifier f64> <interval|-> <xz|-> <y|->
+#   attr   <name> <f64>                       an attribute default the rows rest on
+#   wander <name> <int>                       a number of the wander draw's rule
+#   offset <i0> <i1> <i2> <dx> <dy> <dz>      generateRandomDirection over xz 10, y 7
+#   point  <i0> <i1> <i2> <x f64> <y f64> <z f64>   the drawn point for a body at (0.5, 0, 0.5)
+row cow 3fc99999a0000000 4030000000000000 3f19999a 3fdae147a0000000 3f666666 3fb33333 3fa66666 - 0 jar:AbstractCow.createAttributes
+row zombie 3fcd70a3e0000000 4041800000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fdeb852 40400000 20 jar:Zombie.createAttributes
+goal cow 0 wander 3ff0000000000000 120 10 7 jar:AbstractCow.registerGoals
+goal zombie 0 melee 3ff0000000000000 - - - jar:Zombie.addBehaviourGoals
+goal zombie 1 wander 3ff0000000000000 120 10 7 jar:Zombie.addBehaviourGoals
+attr follow_range 4030000000000000 jar:Mob.createMobAttributes
+attr jump_strength 3fdae147a0000000 jar:Attributes.clinit
+attr gravity 3fb47ae147ae147b jar:Attributes.clinit
+attr step_height 3fe3333333333333 jar:Attributes.clinit
+attr horizontal_drag 3fed1eb860000000 jar:Attributes.clinit
+attr vertical_drag 3fef5c2900000000 jar:LivingEntity.travelInAir
+attr mob_attack_exhaustion 3fb99999a0000000 jar:data.minecraft.damage_type.mob_attack
+attr default_attack_reach 3fea8150e78372da jar:Mob.clinit
+wander interval 120 jar:RandomStrollGoal.DEFAULT_INTERVAL
+wander reduced_interval 60 jar:Goal.reducedTickDelay
+wander xz 10 jar:WaterAvoidingRandomStrollGoal.getPosition
+wander y 7 jar:WaterAvoidingRandomStrollGoal.getPosition
+wander candidate_width_xz 21 jar:RandomPos.generateRandomDirection
+wander candidate_width_y 15 jar:RandomPos.generateRandomDirection
+wander attempts 10 jar:RandomPos.RANDOM_POS_ATTEMPTS
+wander target_interval 5 jar:NearestAttackableTargetGoal.init
+wander attack_interval 20 jar:MeleeAttackGoal.attackInterval
+offset 0 0 0 -10 -7 -10 jar:RandomPos.generateRandomDirection
+offset 10 7 10 0 0 0 jar:RandomPos.generateRandomDirection
+offset 20 14 20 10 7 10 jar:RandomPos.generateRandomDirection
+offset 3 2 5 -7 -5 -5 jar:RandomPos.generateRandomDirection
+point 10 7 10 3fe0000000000000 0000000000000000 3fe0000000000000 derived:engine/law/src/mob.rs:300
+point 0 0 0 c023000000000000 c01c000000000000 c023000000000000 derived:engine/law/src/mob.rs:300
+point 20 14 20 4025000000000000 401c000000000000 4025000000000000 derived:engine/law/src/mob.rs:300
+point 3 2 5 c01a000000000000 c014000000000000 c012000000000000 derived:engine/law/src/mob.rs:300
