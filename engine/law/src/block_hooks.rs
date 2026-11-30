@@ -3,6 +3,7 @@
 //!
 //! Block identity is strictly data-driven (`BlockId` and properties, never block-name strings).
 
+use crate::basis::cell::StateId;
 use crate::interact::{BlockId, Direction};
 use crate::neighbor::update_flags;
 use crate::{Aabb, BlockPos, CollisionContext, Vec3, World};
@@ -897,3 +898,149 @@ pub const fn wither_rose_applies_effect(
     is_server_level && difficulty != 0 && is_living && !is_invulnerable_to_wither
 }
 
+// ============================================================================
+// 4. The five scheduled devices: what a scheduled turn makes of a crossing
+// ============================================================================
+//
+// A redstone device holds a **field**; while the field and what feeds it disagree a crossing is
+// owed (`redstone::owes`), and the crossing writes the field and names the tick its output next
+// changes at. `redstone` owns the rules and the delays; this module is what a *world* does with one
+// crossing — the write, the tick owed next, and the cell that hears it — so a world's turn is one
+// struct per device and the calendar gains no rule. Every number is the rule's row; the caller
+// supplies only the cell and the two reads a device makes of its neighbours.
+
+pub mod scheduled {
+    use super::*;
+    use crate::redstone::{
+        comparator, diode_tick, observer_tick, repeater_game_delay, torch, DiodeTick, ObserverTick,
+        OBSERVER,
+    };
+    use crate::ticks::TickPriority;
+
+    /// Where a crossing is announced. A device's field is read by its neighbours, so a write is
+    /// only half the crossing: the cell that reads it must re-read itself, and that is a rule, not
+    /// a side effect.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Announce {
+        /// No cell hears it: the write changes nothing another rule reads.
+        Nothing,
+        /// The one cell the output leaves by, and its neighbours except the device itself —
+        /// `DiodeBlock.updateNeighborsInFront`, which is `FACING.getOpposite()`.
+        Front(Direction),
+        /// Every neighbour of the cell — a torch answers on every face but one, so every face
+        /// hears the change.
+        Around,
+    }
+
+    /// One scheduled turn: the field it writes, the tick it owes next, and who hears it. The three
+    /// are what every device in the jar's `blockTicks` queue has in common, so a device is a row of
+    /// this and never a code path in the world.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Turn {
+        pub write: Option<StateId>,
+        pub next: Option<(u32, TickPriority)>,
+        pub announce: Announce,
+    }
+
+    impl Turn {
+        /// The turn of a row whose field did not move and whose queue is empty: silence, which is a
+        /// result and not a miss.
+        pub const QUIET: Turn = Turn { write: None, next: None, announce: Announce::Nothing };
+
+        /// A field written with no tick owed after it.
+        fn wrote(state: StateId) -> Turn {
+            Turn { write: Some(state), ..Turn::QUIET }
+        }
+
+        /// The delay as the calendar's own type: `Option<(i32, TickPriority)>` is `redstone::Delay`.
+        fn owing(due: Option<(i32, TickPriority)>, mut turn: Turn) -> Turn {
+            turn.next = due.map(|(ticks, priority)| (ticks.max(0) as u32, priority));
+            turn
+        }
+    }
+
+    /// A state's boolean property, with the jar's own default for the devices that always carry it.
+    #[inline]
+    fn on(state: StateId, property: &str) -> bool {
+        state.get(property) == Some("true")
+    }
+
+    /// `DiodeBlock`: a repeater or a comparator — `powered` is the field, `FACING` is the **input**
+    /// side, so the output leaves at `FACING.getOpposite()`. The repeater's delay is its `DELAY`
+    /// setting doubled (`repeater_game_delay`); a comparator has no setting, so it reads the same
+    /// row at setting `1` — `COMPARATOR`'s own two-tick delay, held once in `redstone`.
+    ///
+    /// `locked` (`isLocked`) and `should_turn_on` (`shouldTurnOn`) are the world's reads and the
+    /// caller's; everything else is the state's.
+    pub fn diode(state: StateId, locked: bool, should_turn_on: bool) -> Turn {
+        let powered = on(state, "powered");
+        let setting = state.get("delay").and_then(|d| d.parse().ok()).unwrap_or(1);
+        let facing = state.direction("facing").opposite();
+        let tick = diode_tick(locked, powered, should_turn_on, repeater_game_delay(setting));
+        let field = |powered: bool| state.with_bool("powered", powered);
+        match tick {
+            // `isLocked`: the queued tick is dropped and the field does not move.
+            DiodeTick::IgnoredLocked | DiodeTick::NoChange => Turn::QUIET,
+            DiodeTick::TurnOn { held_off_after } => {
+                let turn = Turn::owing(held_off_after, Turn::wrote(field(true)));
+                Turn { announce: Announce::Front(facing), ..turn }
+            }
+            DiodeTick::TurnOff => {
+                Turn { announce: Announce::Front(facing), ..Turn::wrote(field(false)) }
+            }
+        }
+    }
+
+    /// `ObserverBlock.tick`: `POWERED` moves and the cell out of the back of it hears the change;
+    /// a pulse that turned on owes its off at `OBSERVER` (`ObserverTick::PowerOn`'s `off_after`).
+    pub fn observer(state: StateId) -> Turn {
+        let facing = state.direction("facing").opposite();
+        let turn = match observer_tick(on(state, "powered")) {
+            ObserverTick::PowerOff => Turn::wrote(state.with_bool("powered", false)),
+            ObserverTick::PowerOn { off_after } => Turn::owing(
+                Some((off_after, OBSERVER.1)),
+                Turn::wrote(state.with_bool("powered", true)),
+            ),
+        };
+        Turn { announce: Announce::Front(facing), ..turn }
+    }
+
+    /// `DispenserBlock.tick`: the scheduled turn runs `dispenseFrom` and clears `TRIGGERED`; the
+    /// neighbours hear the clear. The dispense itself is `containers`' row — a loot table and an
+    /// inventory — and is not this module's: what a **calendar** does with the turn is the field's
+    /// end, which is here.
+    pub fn dispenser(state: StateId) -> Turn {
+        if !on(state, "triggered") {
+            return Turn::QUIET;
+        }
+        Turn { announce: Announce::Around, ..Turn::wrote(state.with_bool("triggered", false)) }
+    }
+
+    /// `RedstoneTorchBlock.tick` (and its wall form): the field is `LIT`, the input is the
+    /// neighbour signal **inverted** (`owes(lit, !signal)`), and the window that ends a fit of
+    /// toggling lives in `Toggles` — the jar's per-torch list, which the caller keeps per cell.
+    ///
+    /// A burnt-out torch owes its restart at `TORCH_RESTART`; a toggle owes nothing after itself,
+    /// because the next crossing is the one a neighbour's change schedules (`neighborChanged`),
+    /// which is exactly why a torch loop is a *chain* and not a period the wheel has to hold.
+    pub fn torch(state: StateId, signal: bool, toggles: &mut torch::Toggles, now: i64) -> Turn {
+        let lit = on(state, "lit");
+        let tick = torch::tick(lit, signal, toggles, now);
+        let moved = tick.lit != lit;
+        let turn = if moved {
+            Turn::owing(tick.restart_after, Turn::wrote(state.with_bool("lit", tick.lit)))
+        } else {
+            Turn::owing(tick.restart_after, Turn::QUIET)
+        };
+        Turn {
+            announce: if moved { Announce::Around } else { Announce::Nothing },
+            ..turn
+        }
+    }
+
+    /// The strips a comparator's turn needs that are *not* the diode's: its output is analog, so
+    /// "should it turn on" is `calculate_output_signal` read as a bit — one rule, `redstone`'s.
+    pub const fn comparator_turns_on(input: i32, side: i32, mode: comparator::Mode) -> bool {
+        comparator::should_turn_on(input, side, mode)
+    }
+}
