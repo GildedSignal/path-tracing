@@ -53,8 +53,10 @@ row breeze 3fe428f5c0000000 4038000000000000 3f19999a 3fdae147a0000000 3f19999a 
 row camel 3fb70a3d80000000 4030000000000000 3fc00000 3fdae147a0000000 3fd9999a 40180000 4011999a - 0 jar:Camel.createAttributes
 row camel_husk 3fb70a3d80000000 4030000000000000 3fc00000 3fdae147a0000000 3fd9999a 40180000 4011999a - 0 jar:Camel.createAttributes
 row cat 3fd3333340000000 4030000000000000 3f19999a 3fdae147a0000000 3f19999a 3f333333 3eb33333 - 0 jar:Cat.createAttributes
+goal cat 0 leap 3e99999a - - - jar:Cat.registerGoals
 row cave_spider 3fd3333340000000 4030000000000000 3f19999a 3fdae147a0000000 3f333333 3f000000 3ee66666 - 0 jar:CaveSpider.createAttributes
-goal cave_spider 0 wander 3fe999999999999a 120 10 7 jar:Spider.registerGoals
+goal cave_spider 0 leap 3ecccccd - - - jar:Spider.registerGoals
+goal cave_spider 1 wander 3fe999999999999a 120 10 7 jar:Spider.registerGoals
 row chicken 3fd0000000000000 4030000000000000 3f19999a 3fdae147a0000000 3ecccccd 3f333333 3f24dd2f - 0 jar:Chicken.createAttributes
 goal chicken 0 wander 3ff0000000000000 120 10 7 jar:Chicken.registerGoals
 row cod 3fe6666666666666 4030000000000000 3f19999a 3fdae147a0000000 3f000000 3e99999a 3e47ae14 - 0 jar:AbstractFish.createAttributes
@@ -78,7 +80,8 @@ goal endermite 1 wander 3ff0000000000000 120 10 7 jar:Endermite.registerGoals
 row ender_dragon 3fe6666666666666 4030000000000000 3f19999a 3fdae147a0000000 41800000 41000000 40d9999a - 0 jar:EnderDragon.createAttributes
 row evoker 3fe0000000000000 4028000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fd428f7 - 0 jar:Evoker.createAttributes
 row fox 3fd3333340000000 4040000000000000 3f19999a 3fdae147a0000000 3f19999a 3f333333 3ecccccd - 0 jar:Fox.createAttributes
-goal fox 0 wander 3ff0000000000000 120 10 7 jar:Fox.registerGoals
+goal fox 0 leap 3ecccccd - - - jar:Fox.registerGoals
+goal fox 1 wander 3ff0000000000000 120 10 7 jar:Fox.registerGoals
 row frog 3ff0000000000000 4030000000000000 3f800000 3fdae147a0000000 3f000000 3f000000 3ed9999a - 0 jar:Frog.createAttributes
 row ghast 3fe6666666666666 4059000000000000 3f19999a 3fdae147a0000000 40800000 40800000 40266666 - 0 jar:Ghast.createAttributes
 row happy_ghast 3fa999999999999a 4030000000000000 3f19999a 3fdae147a0000000 40800000 40800000 40266666 - 0 jar:HappyGhast.createAttributes
@@ -94,7 +97,9 @@ goal husk 0 melee 3ff0000000000000 - - - jar:Zombie.addBehaviourGoals
 goal husk 1 wander 3ff0000000000000 120 10 7 jar:Zombie.addBehaviourGoals
 row illusioner 3fe0000000000000 4032000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fd428f7 - 0 jar:Illusioner.createAttributes
 row llama 3fc6666660000000 4030000000000000 3f800000 3fe0000000000000 3f666666 3fef5c29 3fe3645a - 0 jar:Llama.createAttributes
-goal llama 0 wander 3fe6666666666666 120 10 7 jar:Llama.registerGoals
+goal llama 0 ranged 3ff4000000000000 40 41a00000 - jar:Llama.registerGoals
+goal llama 1 wander 3fe6666666666666 120 10 7 jar:Llama.registerGoals
+shot llama 0 3fc00000 41200000 jar:Llama.spit
 row magma_cube 3fc99999a0000000 4030000000000000 3f19999a 3fdae147a0000000 3f051eb8 3f051eb8 3ea66666 - 0 jar:MagmaCube.createAttributes
 row mooshroom 3fc99999a0000000 4030000000000000 3f19999a 3fdae147a0000000 3f666666 3fb33333 3fa66666 - 0 jar:Cow.createAttributes
 goal mooshroom 0 wander 3ff0000000000000 120 10 7 jar:AbstractCow.registerGoals
@@ -102,6 +107,7 @@ row mule 3fc6666660000000 4030000000000000 3f800000 3fe0000000000000 3fb2c000 3f
 goal mule 0 wander 3fe6666666666666 120 10 7 jar:AbstractHorse.registerGoals
 row nautilus 3ff0000000000000 4030000000000000 3f19999a 3fdae147a0000000 3f600000 3f733333 3e8cd9e8 - 0 jar:Nautilus.createAttributes
 row ocelot 3fd3333340000000 4030000000000000 3f19999a 3fdae147a0000000 3f19999a 3f333333 3f1851ec - 0 jar:Ocelot.createAttributes
+goal ocelot 0 leap 3e99999a - - - jar:Ocelot.registerGoals
 row panda 3fc3333340000000 4030000000000000 3f19999a 3fdae147a0000000 3fa66666 3fa00000 3f880000 - 0 jar:Panda.createAttributes
 goal panda 0 wander 3ff0000000000000 120 10 7 jar:Panda.registerGoals
 row parched 3fd0000000000000 4030000000000000 3f19999a 3fdae147a0000000 3f19999a 3ffeb852 3fdeb852 - 0 jar:Parched.createAttributes
@@ -133,7 +139,8 @@ goal skeleton_horse 0 wander 3fe6666666666666 120 10 7 jar:AbstractHorse.registe
 row slime 3fe6666666666666 4030000000000000 3f19999a 3fdae147a0000000 3f051eb8 3f051eb8 3ea66666 - 0 jar:Monster.createAttributes
 row sniffer 3fb99999a0000000 4030000000000000 3f19999a 3fdae147a0000000 3ff33333 3fe00000 3f866666 - 0 jar:Sniffer.createAttributes
 row spider 3fd3333340000000 4030000000000000 3f19999a 3fdae147a0000000 3fb33333 3f666666 3f266666 - 0 jar:Spider.createAttributes
-goal spider 0 wander 3fe999999999999a 120 10 7 jar:Spider.registerGoals
+goal spider 0 leap 3ecccccd - - - jar:Spider.registerGoals
+goal spider 1 wander 3fe999999999999a 120 10 7 jar:Spider.registerGoals
 row squid 3fe6666666666666 4030000000000000 3f19999a 3fdae147a0000000 3f4ccccd 3f4ccccd 3ecccccd - 0 jar:Squid.createAttributes
 row stray 3fd0000000000000 4030000000000000 3f19999a 3fdae147a0000000 3f19999a 3ffeb852 3fdeb852 - 0 jar:AbstractSkeleton.createAttributes
 goal stray 0 wander 3ff0000000000000 120 10 7 jar:AbstractSkeleton.registerGoals
@@ -155,8 +162,9 @@ row wither 3fe3333340000000 4044000000000000 3f19999a 3fdae147a0000000 3f666666 
 row wither_skeleton 3fd0000000000000 4030000000000000 3f19999a 3fdae147a0000000 3f333333 4019999a 40066666 - 0 jar:AbstractSkeleton.createAttributes
 goal wither_skeleton 0 wander 3ff0000000000000 120 10 7 jar:AbstractSkeleton.registerGoals
 row wolf 3fd3333340000000 4030000000000000 3f19999a 3fdae147a0000000 3f19999a 3f59999a 3f2e147b 40800000 20 jar:Wolf.createAttributes
-goal wolf 0 melee 3ff0000000000000 - - - jar:Wolf.registerGoals
-goal wolf 1 wander 3ff0000000000000 120 10 7 jar:Wolf.registerGoals
+goal wolf 0 leap 3ecccccd - - - jar:Wolf.registerGoals
+goal wolf 1 melee 3ff0000000000000 - - - jar:Wolf.registerGoals
+goal wolf 2 wander 3ff0000000000000 120 10 7 jar:Wolf.registerGoals
 row zoglin 3fd3333340000000 4030000000000000 3f19999a 3fdae147a0000000 3fb2c000 3fb33333 3f9851ec - 0 jar:Zoglin.createAttributes
 row zombie_horse 3fccccccc0000000 4030000000000000 3f800000 3fe6666666666666 3fb2c000 3fcccccd 3fc28f5c - 0 jar:ZombieHorse.createAttributes
 goal zombie_horse 0 wander 3fe6666666666666 120 10 7 jar:AbstractHorse.registerGoals
@@ -167,3 +175,16 @@ goal zombie_villager 1 wander 3ff0000000000000 120 10 7 jar:Zombie.addBehaviourG
 row zombified_piglin 3fcd70a3e0000000 4041800000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fe51eb8 40a00000 20 jar:ZombifiedPiglin.createAttributes
 goal zombified_piglin 0 melee 3ff0000000000000 - - - jar:Zombie.addBehaviourGoals
 goal zombified_piglin 1 wander 3ff0000000000000 120 10 7 jar:Zombie.addBehaviourGoals
+leap near 4010000000000000 jar:LeapAtTargetGoal.canUse
+leap far 4030000000000000 jar:LeapAtTargetGoal.canUse
+leap along 3fd999999999999a jar:LeapAtTargetGoal.start
+leap keep 3fc999999999999a jar:LeapAtTargetGoal.start
+leap interval 5 jar:LeapAtTargetGoal.init
+leap reduced_interval 3 jar:Goal.reducedTickDelay
+ranged seen 5 jar:RangedAttackGoal.tick
+# The two shapes a goal that writes the body's own state adds, kept here rather than in the header
+# so that no row above moves: `goal <kind> <index> leap <yd f32> - - -` is `LeapAtTargetGoal`'s
+# vertical, and `goal <kind> <index> ranged <speed modifier f64> <interval> <radius f32> -` is
+# `RangedAttackGoal`'s clock and reach; `shot <kind> <index> <power f32> <inaccuracy f32>` is what
+# the kind's `performRangedAttack` hands `Projectile.shoot`; and `leap <name> <f64|int>` and
+# `ranged <name> <int>` are the two goals' own rule numbers, beside `wander`'s.

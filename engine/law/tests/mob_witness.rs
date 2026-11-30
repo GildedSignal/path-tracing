@@ -94,6 +94,33 @@ fn every_row_of_the_mob_table() {
                         assert_eq!(f64_bits(speed_modifier), f[4], "{line}");
                         assert_eq!(f[5], "-", "{line}");
                     }
+                    // The goal that writes the body's velocity: its own vertical, the kind's.
+                    Goal::Leap { yd } => {
+                        assert_eq!(f[3], "leap", "{line}");
+                        assert_eq!(f32_bits(yd), f[4], "{line}");
+                        assert_eq!((f[5], f[6], f[7]), ("-", "-", "-"), "{line}");
+                    }
+                    // The goal that keeps a clock and spends a shot: its speed, its countdown, its
+                    // reach. The shot's own numbers are the `shot` row below, from another member.
+                    Goal::Ranged { speed_modifier, interval, radius, .. } => {
+                        assert_eq!(f[3], "ranged", "{line}");
+                        assert_eq!(f64_bits(speed_modifier), f[4], "{line}");
+                        assert_eq!(interval.to_string(), f[5], "{line}");
+                        assert_eq!(f32_bits(radius), f[6], "{line}");
+                        assert_eq!(f[7], "-", "{line}");
+                    }
+                }
+            }
+            // The numbers a kind's `performRangedAttack` hands `Projectile.shoot`.
+            "shot" => {
+                let row = row_of(f[1]);
+                let index: usize = f[2].parse().expect("shot index");
+                match row.goals.get(index) {
+                    Some(Goal::Ranged { power, inaccuracy, .. }) => {
+                        assert_eq!(f32_bits(*power), f[3], "{line}");
+                        assert_eq!(f32_bits(*inaccuracy), f[4], "{line}");
+                    }
+                    other => panic!("{} has no ranged goal {index}: {other:?}", f[1]),
                 }
             }
             // An attribute default a row rests on, from `Attributes.<clinit>`.
@@ -128,6 +155,22 @@ fn every_row_of_the_mob_table() {
                     "attack_interval" => assert_eq!(ZOMBIE.attack_interval, value),
                     other => panic!("wander {other} is not a number of the draw"),
                 }
+            }
+            // The leap's rule numbers: the band `canUse` reads, the two scales `start` writes, and
+            // the draw's bound.
+            "leap" => match f[1] {
+                "near" => assert_eq!(f64_bits(mob::LEAP_NEAR), f64_bits(f64_of(f[2])), "{line}"),
+                "far" => assert_eq!(f64_bits(mob::LEAP_FAR), f64_bits(f64_of(f[2])), "{line}"),
+                "along" => assert_eq!(f64_bits(mob::LEAP_ALONG), f64_bits(f64_of(f[2])), "{line}"),
+                "keep" => assert_eq!(f64_bits(mob::LEAP_KEEP), f64_bits(f64_of(f[2])), "{line}"),
+                "interval" => assert_eq!(mob::LEAP_INTERVAL.to_string(), f[2], "{line}"),
+                "reduced_interval" => assert_eq!(law::basis::clock::reduced(mob::LEAP_INTERVAL).to_string(), f[2], "{line}"),
+                other => panic!("leap {other} is not a number of the leap's rule"),
+            },
+            // The shot's sight guard.
+            "ranged" => {
+                assert_eq!(f[1], "seen", "{line}");
+                assert_eq!(mob::RANGED_SEEN.to_string(), f[2], "{line}");
             }
             // `generateRandomDirection`: `nextInt(2*xz+1) - xz` and `nextInt(2*y+1) - y`.
             "offset" => {
@@ -409,3 +452,116 @@ fn a_missing_draw_is_a_refusal() {
     m.tick(&world, &[], &mut draws);
 }
 
+
+/// `LeapAtTargetGoal`: the goal writes the body's velocity itself, so a leap is the row's `yd` and
+/// `body`'s direction — not `jumpFromGround`, which takes a max with what the body had and adds the
+/// sprint term. The band, the ground and the draw are the goal's own; a cow beside the same body stays
+/// on the floor for a hundred ticks because its row holds no leap.
+#[test]
+fn the_leap_is_the_goals_band_and_numbers_on_the_bodys_own_velocity() {
+    let world = ground();
+    let spider = row_of("spider");
+    let at = |x: f64| mob::player_body(Vec3::new(x, 0.0, 0.5));
+    let resting = Vec3::new(0.0, (0.0 - law::basis::body::LIVING.gravity) * law::basis::body::LIVING.drag_y as f64, 0.0);
+    // A body already moving, so the `0.2` term shows: the leap keeps a fifth of what it had.
+    let mut m = Mob::new(spider, Vec3::new(0.5, 0.0, 0.5), 0);
+    (m.on_ground, m.velocity) = (true, resting.plus(Vec3::new(0.05, 0.0, 0.0)));
+    let foe = [at(3.5)];                                    // three blocks: nine squared, in the band
+    let mut draws = Draws::new(&[Draw::Int(0); 8]);
+    let step = m.tick(&world, &foe, &mut draws);
+    assert_eq!(step.goal, Some(0), "the leap is the spider's first goal");
+    assert_eq!(draws.taken(), 1, "one draw in `reduced(5)`, and no other goal asked");
+    // `start`: dir = (3, 0, 0); `normalize() * 0.4 + deltaMovement * 0.2` = (0.4, 0, 0) + (0.01, 0, 0),
+    // and the position advances by that velocity before the drag.
+    let along = 0.4f64 + 0.05 * 0.2;
+    assert_eq!(m.position.x, 0.5 + along, "the leap's horizontal");
+    assert_eq!(m.position.y, 0.4f32 as f64, "the row's yd leaves the floor");
+    assert_eq!(m.position.z, 0.5, "no sideways part");
+    assert_eq!(m.velocity.y, (0.4f32 as f64 - law::basis::body::LIVING.gravity) * law::basis::body::LIVING.drag_y as f64, "gravity and the drag after the leap");
+    assert!(!step.jumped, "a leap is not the jump gate");
+    assert!(!m.on_ground, "and the body is airborne");
+    assert_eq!(m.running, Some(0), "`canContinueToUse` is `!onGround`, so it holds the goal");
+    // The band is the goal's — two to four blocks, on the squared distance — and it is read before
+    // the draw: a body out of the band draws nothing, so the wander behind it takes the very same
+    // zero and walks instead of leaping.
+    for x in [1.9, 4.6] {
+        let mut m = Mob::new(spider, Vec3::new(0.5, 0.0, 0.5), 0);
+        (m.on_ground, m.velocity) = (true, resting);
+        let mut draws = Draws::new(&[Draw::Int(0), Draw::Float(0.5), Draw::Int(10), Draw::Int(7), Draw::Int(10)]);
+        let step = m.tick(&world, &[at(x)], &mut draws);
+        assert_eq!(step.goal, Some(1), "{x} is outside the band, so the wander takes the turn");
+        assert_eq!(draws.taken(), 5, "{x}: the leap drew nothing, and the wander drew its point");
+        assert_eq!(m.position.y, 0.0, "{x}: and nothing left the floor");
+    }
+    // In the air, and on a non-zero draw, nothing leaps.
+    let mut air = Mob::new(spider, Vec3::new(0.5, 0.0, 0.5), 0);
+    air.on_ground = false;
+    let mut air_draws = Draws::new(&[Draw::Int(0), Draw::Float(0.5), Draw::Int(10), Draw::Int(7), Draw::Int(10)]);
+    assert_ne!(air.tick(&world, &foe, &mut air_draws).goal, Some(0), "a body in the air cannot leap");
+    let mut missed = Mob::new(spider, Vec3::new(0.5, 0.0, 0.5), 0);
+    (missed.on_ground, missed.velocity) = (true, resting);
+    let mut missed_draws = Draws::new(&[Draw::Int(1); 8]);
+    assert!(missed.tick(&world, &foe, &mut missed_draws).goal.is_none(), "one draw in three leaps");
+    assert_eq!(missed_draws.taken(), 2, "the leap drew and missed, and the wander missed behind it");
+    // A cow, beside the same body, for a hundred ticks: the floor holds it.
+    let mut cow = Mob::new(&COW, Vec3::new(0.5, 0.0, 0.5), 0);
+    (cow.on_ground, cow.velocity) = (true, resting);
+    let mut draws = Draws::new(&[Draw::Int(1); 256]);
+    for tick in 0..100 {
+        assert!(!cow.tick(&world, &foe, &mut draws).jumped, "a cow lifts at {tick}");
+        assert_eq!(cow.position.y, 0.0, "a cow leaves the floor at {tick}");
+    }
+}
+
+/// `RangedAttackGoal` over `Llama.spit`: the clock starts at -1, the shot leaves on the forty-first
+/// tick and every fortieth after, six doubles are its spread, and the velocity is `body`'s three
+/// functions on the jar's direction — the target's third height from the mouth, lifted by a fifth of
+/// the horizontal distance. A wall means no shot at all, because the goal returns before it resets.
+#[test]
+fn the_llama_looses_a_shot_on_its_clock_through_the_bodys_shot() {
+    let world = ground();
+    let llama = row_of("llama");
+    let foe = [mob::player_body(Vec3::new(10.5, 0.0, 0.5))];
+    let six = [Draw::Double(0.25), Draw::Double(0.5), Draw::Double(0.125), Draw::Double(0.75), Draw::Double(0.5), Draw::Double(0.5)];
+    let mut values: Vec<Draw> = Vec::new();
+    for _ in 0..8 { values.extend(six); }
+    let mut m = Mob::new(llama, Vec3::new(0.5, 0.0, 0.5), 0);
+    m.on_ground = true;
+    m.velocity = Vec3::new(0.0, (0.0 - law::basis::body::LIVING.gravity) * law::basis::body::LIVING.drag_y as f64, 0.0);
+    let mut draws = Draws::new(&values);
+    let mut ticks = Vec::new();
+    let mut shots = Vec::new();
+    for tick in 1..=90 {
+        let step = m.tick(&world, &foe, &mut draws);
+        if let Some(shot) = step.shot { ticks.push(tick); shots.push(shot); }
+    }
+    assert_eq!(ticks, vec![41, 81], "attackTime -1 and then forty: the first tick sets the clock");
+    assert_eq!(draws.taken(), 12, "six doubles a shot, and no other goal of the row draws");
+    assert_eq!(m.position, Vec3::new(0.5, 0.0, 0.5), "the llama stood still: no route was supplied");
+    // `Llama.spit`'s direction, spelled out: dx, the target's `getY(1/3)` against the mouth
+    // `getEyeY() - 0.1`, dz, and the vertical lifted by `0.2` of the horizontal distance.
+    let (dx, dz): (f64, f64) = (10.5 - 0.5, 0.5 - 0.5);      // the target stands straight along x
+    let mouth = 0.0 + llama.eye as f64 - 0.10000000149011612;
+    let dy = (0.0 + 1.8f32 as f64 * (1.0 / 3.0)) - mouth;
+    let lift = (dx * dx + dz * dz).sqrt() * 0.20000000298023224;
+    let spread = law::basis::body::spread(10.0, [0.25, 0.5, 0.125, 0.75, 0.5, 0.5]);
+    let expected = law::basis::body::shoot(Vec3::new(dx, dy + lift, dz), 1.5, spread);
+    assert_eq!(shots[0].velocity, expected, "the row's power and inaccuracy on the jar's direction");
+    assert!(expected.z == 0.0 && expected.x > 0.0, "the shot goes at the body it aimed at");
+    assert_eq!(shots[0].y_rot, law::basis::body::facing(shots[0].velocity).0, "`Projectile.shoot` takes the facing from the velocity");
+    assert_eq!(shots[0].x_rot, law::basis::body::facing(shots[0].velocity).1);
+    // A wall between the two. The target stands — the caller's foe slice says so, which is what a
+    // target goal would have done — and the shot does not leave: the goal returns on its firing tick
+    // before it resets, so the clock restarts and not one of the six doubles is taken.
+    let mut walled = ground();
+    walled.fill([5, 0, 0], [5, 3, 1], stone().clone());
+    let mut blocked = Mob::new(llama, Vec3::new(0.5, 0.0, 0.5), 0);
+    blocked.on_ground = true;
+    blocked.target = Some(0);
+    let mut draws = Draws::new(&values);
+    for tick in 1..=90 {
+        assert!(blocked.tick(&walled, &foe, &mut draws).shot.is_none(), "a shot through a wall at {tick}");
+    }
+    assert_eq!(draws.taken(), 0, "and not one draw: the sight is read before the spread");
+    assert!(blocked.see_time == 0, "the sight counter never rises through a wall");
+}
