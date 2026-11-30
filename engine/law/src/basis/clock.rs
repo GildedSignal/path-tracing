@@ -119,6 +119,10 @@ pub const fn next_wake(n: i64, period: i64) -> Option<i64> {
 /// The cooldowns: `LivingEntity.noJumpDelay` and `invulnerableTime` (baseTick), `Player.jumpTriggerTime`
 /// (aiStep @0-14), `LocalPlayer.sprintTriggerTime` (aiStep @0-14): -1 a tick while positive.
 pub const COOLDOWN: Cooldown = Cooldown { step: -1, pin: 0 };
+/// `Goal.reducedTickDelay`: a goal that does not need an update every tick keeps its interval at
+/// `Mth.positiveCeilDiv(period, 2)` — half of it, and never below zero.
+#[inline]
+pub const fn reduced(period: i32) -> i32 { if period <= 0 { 0 } else { (period + 1) / 2 } }
 /// `FoodData.tick`'s timer while saturated at full food: heal by the saturation every 10.
 pub const FOOD_SATURATED: Crossing<i32> = Crossing { step: 1, at: 10, land: 0 };
 /// `FoodData.tick`'s timer at food >= 18 (heal 1) or at food 0 (starve 1): every 80.
