@@ -1,0 +1,3 @@
+# The port meter hashes scripts/port.census onto the jar it was read from, so the file must check
+# out byte for byte: a line-ending conversion would move the hash and fail the gate on a fresh clone.
+scripts/port.census -text

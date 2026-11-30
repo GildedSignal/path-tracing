@@ -16,3 +16,14 @@ echo "net lines of code (engine/, bot/): $net" >&2
 if [ "$net" -gt 0 ] && ! grep -q '^Bought:' "$1"; then
   echo "commit-msg: this commit adds $net lines of code. Add a line 'Bought: <what it buys>', or delete as much as you add." >&2; exit 1
 fi
+# The port meter (jobs/port-meter/spec.md): a commit that touches the law prints how far the port is,
+# and the gate refuses a rung that falls with no note naming the mechanism that moved, or a module
+# deleted with no `reduced` row naming what absorbed it. The full `--check` (which runs the witness
+# binaries) is what a lane runs before it hands work over; this hook runs the half that a staged diff
+# can answer, so a commit cannot walk a mechanism backwards in silence.
+if echo "$files" | grep -q '^engine/law'; then
+  if ! scripts/port.sh --staged >&2; then
+    echo "commit-msg: the port meter refused this commit (see above): a mechanism moved backwards." >&2
+    exit 1
+  fi
+fi

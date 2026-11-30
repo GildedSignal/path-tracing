@@ -199,6 +199,32 @@ for doc in "${docs[@]}"; do
   fi
 done
 
+# 3b'. The port's line: a doc that carries the port block carries what scripts/port.sh prints today,
+# so the meter and the instrument cannot disagree about a number either doc quotes. Same shape as
+# the line above: computed every run, never stale.
+portout=$(bash scripts/port.sh 2>/dev/null) || portout=""
+for doc in "${docs[@]}"; do
+  [ -f "$doc" ] || continue
+  n=$(grep -c '<!-- port -->' "$doc" || true)
+  [ "${n:-0}" -gt 0 ] || continue
+  if [ "$n" -gt 1 ]; then
+    echo "yardstick: $doc carries the port block $n times; it quotes the meter once" >&2
+    fail=1; continue
+  fi
+  if [ -z "$portout" ]; then
+    echo "yardstick: $doc carries the port block but scripts/port.sh prints nothing" >&2
+    fail=1; continue
+  fi
+  quoted=$(sed -n '/<!-- port -->/,/<!-- \/port -->/p' "$doc" | sed '1d;$d' | sed 's/^[[:space:]]*//' | tr -d '\r' | sed 's/[[:space:]]*$//')
+  if [ "$quoted" != "$portout" ]; then
+    echo "yardstick: $doc quotes a port line the meter does not print:" >&2
+    echo "  ${quoted:-<nothing>}" >&2
+    echo "but scripts/port.sh prints" >&2
+    echo "  $portout" >&2
+    fail=1
+  fi
+done
+
 # 3c. The readings and the claims, doc by doc.
 audit=$(perl scripts/yardstick-docs.pl "$reading_file" "${docs[@]}" || true)
 spans=$(printf '%s\n' "$audit" | awk -F'\t' '$1=="SPAN"{print $2":"$3": "$4}' | grep . || true)
