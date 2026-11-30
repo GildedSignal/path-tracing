@@ -1,0 +1,195 @@
+diff --git a/map/detail/engine.md b/map/detail/engine.md
+index 79050f73..c301d18d 100644
+--- a/map/detail/engine.md
++++ b/map/detail/engine.md
+@@ -8,7 +8,7 @@ This file covers what the engine is for, the contract it keeps, and how Emergent
+ 
+ The planner has to know what the bot's inputs will do, far faster than the game's 20 ticks a second, and exactly wherever a decision depends on it. That is all the engine is.
+ 
+-**Speed.** The law costs about 0.6–0.95 µs per player tick on one core of the 7800X3D: median 590–940 ns across walking, sprint-jumping, under a ceiling and bumpy ground (regenerate with `cargo run --release --bin bench` from `engine/`). That's about 5×10⁴ real time, bit-identical, against a Fermi floor of about 0.1–0.3 µs. Choosing what to simulate stays the larger lever.
++**Speed.** The law costs <!-- meter:law-tick:range -->0.51–0.71 µs<!-- /meter --> per player tick on one core of the 7800X3D: the median across walking, sprint-jumping, under a ceiling and bumpy ground, printed by `scripts/meters/law-tick` (`cargo run --release --bin bench` from `engine/`). That's about 5×10⁴ real time, bit-identical, against a Fermi floor of about 0.1–0.3 µs. Choosing what to simulate stays the larger lever. <!-- proposal -->
+ 
+ ## The law ([architecture.md](../architecture.md) section 1)
+ 
+diff --git a/map/detail/representation.md b/map/detail/representation.md
+index 81517947..975048a9 100644
+--- a/map/detail/representation.md
++++ b/map/detail/representation.md
+@@ -10,25 +10,25 @@ How the bots see the world, so that creative travel, cooperation and building co
+ 
+   | Work | Floor |
+   |---|---|
+-  | compiling the vocabulary, once per pattern | about 4 core-hours at 0.5 µs per tick, done in idle time |
++  | compiling the vocabulary, once per pattern | about 4 core-hours at 0.5 µs per tick, done in idle time | <!-- proposal -->
+   | the medium per toolkit class | seconds |
+-  | fields for 10² goals | about 1 s in total |
++  | fields for 10² goals | about 1 s in total | <!-- proposal -->
+   | bot decisions | 0.1 core |
+   | edits during building | 0.2 core |
+   | surprises | 0.1 core |
+-  | the server | about 3 ms per tick with one mind and lazy bots, against about 300 ms naive |
++  | the server | about 3 ms per tick with one mind and lazy bots, against about 300 ms naive | <!-- proposal -->
+ 
+   The vocabulary's size and the server decide the outcome.
+ 
+-- **Thinking floors** for the one loop ([learning.md](learning.md) section 0; approved S165). Inputs: the law's tick 0.6–0.95 µs; an arc certificate about 0.7 µs; a memory miss about 80 ns; a new joint pattern about 10³ verifications × 12 ticks ≈ 12 ms of one core; the gait 4.276 blocks per 12 ticks. Derivations: `jobs/unified-plan/plan.md` section 7.
++- **Thinking floors** for the one loop ([learning.md](learning.md) section 0; approved S165). Inputs: the law's tick <!-- meter:law-tick:range -->0.51–0.71 µs<!-- /meter -->; an arc certificate about 0.7 µs; a memory miss about 80 ns; a new joint pattern about 10³ verifications × 12 ticks ≈ 12 ms of one core; the gait 4.276 blocks per 12 ticks. Derivations: `jobs/unified-plan/plan.md` section 7. <!-- proposal -->
+ 
+   | Case | Thinking floor | Measured |
+   |---|---|---|
+-  | one million blocks, plain, bare legs, Peaceful | about 5 µs (one label, one memo, about 20 binade events, a two-yaw count) | 12.75–13.90 µs warm (5.10 µs repeat, 0 B alloc); `straight800` 140 µs first, 6.0 µs repeat |
+-  | his 21 tracks | 10–100 µs warm; 12 ms per new joint pattern, once | 782 ms total across 16 bare-legs tracks (3.8–1,422 µs repeat); 1.01 s across 11 shared-store tracks |
+-  | `hardtrack` (easy-medium by his ruling, S166) | 0.5–1 ms warm; cold learning fits inside its 260-tick first ladder | T = 583 in 0.23 s |
+-  | 10⁴ varied blocks | first word about 100 µs; planning outruns the body by about 3×10⁵ | not run |
+-  | 10⁴ bots | 0.03 core; 240 KB hot | — |
++  | one million blocks, plain, bare legs, Peaceful | about 5 µs (one label, one memo, about 20 binade events, a two-yaw count) | <!-- meter:real-time:median.standing -->19.60 µs<!-- /meter --> standing, <!-- meter:real-time:median.moving -->19.10 µs<!-- /meter --> moving, <!-- meter:real-time:median.repeat -->7.80 µs<!-- /meter --> asked again with <!-- meter:real-time:repeat.allocated -->0 B<!-- /meter --> allocated; `straight800` 140 µs first, 6.0 µs repeat | <!-- proposal -->
++  | his 21 tracks | 10–100 µs warm; 12 ms per new joint pattern, once | 782 ms total across 16 bare-legs tracks (3.8–1,422 µs repeat); 1.01 s across 11 shared-store tracks | <!-- proposal -->
++  | `hardtrack` (easy-medium by his ruling, S166) | 0.5–1 ms warm; cold learning fits inside its 260-tick first ladder | T = 583 in 0.23 s | <!-- proposal -->
++  | 10⁴ varied blocks | first word about 100 µs; planning outruns the body by about 3×10⁵ | not run | <!-- proposal -->
++  | 10⁴ bots | 0.03 core; 240 KB hot | — | <!-- proposal -->
+ 
+ ## 1. One law, three grains
+ 
+@@ -55,9 +55,9 @@ Each place is looked at with the coarsest grain whose error cannot change the de
+   - Departures on a grid and formations on a lattice cost about 0 bits per bot; random ones cost about 14. So missions emit programs.
+ - **Memory follows distinctions** (ES's H_live). The number of new distinctions per second (edits, deviations, new patterns), not the bot count, decides what fits.
+ - **The planner's coordinate is T itself:** wavefronts are lines of equal T, and every route goes down T. Building T is the work; following it is free (the clay mug, principle 7).
+-- **Why the vocabulary is small** (S46): every regime has drag (air, water, ground friction, boats, elytra), so every regime settles to a steady motion. A sprint-jump is a 12-tick cycle at 7.127 m/s; an elytra glide at fixed pitch settles to one speed and one sink rate; a boat on ice settles to its top speed.
++- **Why the vocabulary is small** (S46): every regime has drag (air, water, ground friction, boats, elytra), so every regime settles to a steady motion. A sprint-jump is a 12-tick cycle at 7.127 m/s; an elytra glide at fixed pitch settles to one speed and one sink rate; a boat on ice settles to its top speed. <!-- proposal -->
+   - Words are few per regime, and regimes add rather than multiply. Continuous choices (pitch, aim) are a word's arguments, not new words.
+-  - Evidence (the probe beside the law): 54 tiny feedback programs give 10–15 attractors per ground type. Among them, unnamed, are the head-hitter (9.734 m/s, period 3) and the ice tunnel (19.345 m/s). Held keys miss both; jumping only while on the ground finds them.
++  - Evidence (the probe beside the law): 54 tiny feedback programs give 10–15 attractors per ground type. Among them, unnamed, are the head-hitter (9.734 m/s, period 3) and the ice tunnel (19.345 m/s). Held keys miss both; jumping only while on the ground finds them. <!-- proposal -->
+ - *Killed if:* words per regime ≫ 10³ on the legs ladder.
+ 
+ ## 3. The word: the one object
+@@ -105,7 +105,7 @@ Consequences:
+ - **Local and temporary:** a tool is released within reach (4.5 blocks) or on oneself, and lasts until undone, so restoration is an obligation tied to a place.
+ - **Parallel body + hand channels:** the body (`WASD/jump/yaw`) and hand (`look/use/attack` inside 4.5 reach) run concurrently in the same tick, so an edit's marginal cost is `ΔT(move || edit) = max(T_move, T_hand) - T_move + T_coupling`: **`0` marginal toll** for single-tick overlapped clicks and `max(0, break_ticks - reach_overlap)` for breaks, never serial magic constants.
+ - **Its value lies downstream:** a placement is judged by how much it lowers T where it is applied, never by distance to the goal. That is why a bucket placed upward looks good, not bad.
+-- **It deforms the light cone:** water lets you go down at 78 m/s and up at swimming speed; pearls carry you 50 blocks in about 3 s.
++- **It deforms the light cone:** water lets you go down at 78 m/s and up at swimming speed; pearls carry you 50 blocks in about 3 s. <!-- proposal -->
+ - **At a distance it's the same thing:** a tool in another bot's hand, or a feature in the world, is the same input at a price: zero in hand, the carrier's T, or the walk to it. Tools, cooperation, logistics and terrain are one concept.
+ - No new search code per tool (AGENTS.md).
+ 
+@@ -170,7 +170,7 @@ Approved S165. It answers S40 ("we're not really doing x,y,z but something else
+ | Events: one small rule between contacts | "ticks are just an execution layer" (S118) | ticks |
+ | Kit classes: a block is its answers to the kit's verbs | "A flower is air." "unless i need to place a block and it bothers me" (S134) | the block alphabet |
+ 
+-- **Momentum's memory is derived.** A sprint-jump cycle on stone shrinks a velocity difference by 0.546 × 0.91¹¹ ≈ 0.19, about 2.4 bits; 53 bits ÷ 2.4 ≈ 22 cycles ≈ 268 ticks, against 263 measured. Closer than that, order matters and the state is carried; farther, a place has a cost per gait.
++- **Momentum's memory is derived.** A sprint-jump cycle on stone shrinks a velocity difference by 0.546 × 0.91¹¹ ≈ 0.19, about 2.4 bits; 53 bits ÷ 2.4 ≈ 22 cycles ≈ 268 ticks, against 263 measured. Closer than that, order matters and the state is carried; farther, a place has a cost per gait. <!-- proposal -->
+ - **Words live in velocity space** (S131: "maybe we control in derivative directly?"). There the tick is `v ← d·v + a·u(yaw)`, a contraction onto the gait; position is its running sum, read out by exact mantissa/parity cycle skipping per binade (`advance_cycles`).
+ 
+ **The objects.**
+@@ -183,11 +183,11 @@ Approved S165. It answers S40 ("we're not really doing x,y,z but something else
+ - **A mode is a generator.** Walking, swimming, climbing, a boat, elytra: the law ticked under the mode's inputs until the body's motion repeats; that repeat is the mode's gait, and a gait is a zone, (word, count). A mode applies where the law lets it; a cell's price is the cheapest mode the bot has there; a change of mode (into water, out of it, opening elytra) is an event, a joint learned once by its `DefectSig`. No mode gets its own code.
+ - **Where the code stands.** The field prices a wet or stuck cell by its class (support, feet and eyes, read by `codec::legs_bytes`; `Legs::learn` on `wt/bench-dig`), and deep-water strips now solve. The gait learner (`Gait::learn`) still knows one repeat, walking's ("lands on its floor"), and the law's water travel fires no `observe_air_travel` hook, so swimming is no zone yet: learning crosses water raw and spends its cap (the 7 BlockStep failures stand, [benchmarks.md](benchmarks.md)). The zone label reads support and feet, not the eyes, though the law reads the eyes to swim.
+ - **The law's steady gaits,** horizontal ticks per block: walking sprint-jump 2.80, wading (1 deep) sprint-jump 7.84, swimming (≥ 2 deep) sprint-swim 5.10, sunk in powder snow sprint 8.72 (bare legs get no rise there; a kit opens ways out: leather boots, a bucket that lifts the snow, breaking the sides, an ender pearl, Julien 2026-11-27).
+-- *Killed if:* a mode or class needs a block name or its own search code; a class's price differs from the law's gait there (a jar witness each); deep water or a 6-wide shallow strip still returns `NeedsJoints`, or costs more cold thinking than a new joint pattern's floor (~12 ms, [goal.md](../goal.md)).
++- *Killed if:* a mode or class needs a block name or its own search code; a class's price differs from the law's gait there (a jar witness each); deep water or a 6-wide shallow strip still returns `NeedsJoints`, or costs more cold thinking than a new joint pattern's floor (~12 ms, [goal.md](../goal.md)). <!-- proposal -->
+ 
+ **The kit, folded in** (section 4: no new search code per tool).
+ - **Edits are parallel-overlapped hyperedges in the field** (S32). Under a kit that can restore it, a closed door or wall is a medium edge priced by `law` + `KitView` + `ObligationLedger`: single-tick overlapped reach clicks cost `0` marginal toll, breaks cost `max(0, break_ticks - reach_overlap)` plus any forced undo wait, and irreversible transitions cost `∞`. Phase B expands edits strictly along field descent / open-bracket sensitivity with zero per-verb enumeration. Edits whose undo closes inside the gait's period (place ahead, break behind) are gaits with their own speed; the rest are ledger debts (scales.md 4.9). Allowed on tracks whenever restoration before arrival is certified; elsewhere only with a kit given for it, until the ledger has flown. (S166.)
+-- **Wormholes** (S132: "a nether portal is a manifold … as if it is always there but you need to do a weird path to access it"). A pearl is an edge not bounded by the legs' c, whose landing is a cone (its spread is random), with its item, 5 damage and a 20-tick cooldown. A portal is an edge that exists once built: 80 ticks of wait, an 8:1 chart, a debt on both sheets; the weird path is the compound word that builds it.
++- **Wormholes** (S132: "a nether portal is a manifold … as if it is always there but you need to do a weird path to access it"). A pearl is an edge not bounded by the legs' c, whose landing is a cone (its spread is random), with its item, 5 damage and a 20-tick cooldown. A portal is an edge that exists once built: 80 ticks of wait, an 8:1 chart, a debt on both sheets; the weird path is the compound word that builds it. <!-- proposal -->
+ - **The light cone is the kit's:** the least over legs at their c, each wormhole as (to its mouth) + toll + (from its exit), and each carried gait (boat, elytra) at its own c. A bound that assumes no item is false for a kit that holds one.
+ - **Other players (two-regime singularity boundary).** Outside contact (where light cones separate), the crystal stays pure (`(word, count)`, `(min, +)` routing, `(max, +)` sync) and wins by choosing where and when contact happens. A certificate is checked against another player's cone once, at the earliest tick the cone can reach its worldtube (S121). Inside melee reach (~6 blocks), an autonomous rival is a **branching singularity**, not a static terrain defect: deterministic word certificates thrash over cooldown windows, so execution hands off across the singularity boundary to a short-horizon adversarial solver on the same `k = 1` tick generator face, anchored back to the surrounding crystal.
+   - Keep `Word` contracts strictly pure (`found / forbidden / searched / refused`, hard barriers on irreversible loss): finite limb-replacement prices live only at the mission/swarm layer, and any future learned evaluator stays strictly advisory (search-ordering hint only, never pruning proven bounds or minting certificates).
+diff --git a/map/goal.md b/map/goal.md
+index 541fca10..19fdfae6 100644
+--- a/map/goal.md
++++ b/map/goal.md
+@@ -22,7 +22,7 @@ Path tracing here means pathfinding: a bot reaches the point Julien clicks with
+ | Row | Measured by |
+ |---|---|
+ | T against his time and the bracket | the track clock in his game, `scripts/flight-scoreboard.ps1` |
+-| thinking per new command (standing, moving), p50 and p99 | `engine/plan/tests/real_time.rs` |
++| thinking per new command (standing, moving), p50 and p90 | `engine/plan/tests/real_time.rs` |
+ | first move latency: never waits on thinking when the bracket is closed | the flight log |
+ | deviations: expected against seen, per thousand predictions | the deviation tool (`engine/plan/src/bin/deviation.rs`) |
+ | cost per bot and server ms per tick at N bots | later (step 9) |
+@@ -33,13 +33,13 @@ Each row is shown beside its Fermi floor, with the gap in orders of magnitude. W
+ 
+ | Case | Floor | Measured | Gap |
+ |---|---|---|---|
+-| a new command on flat ground | ~1–10 µs | 12.75 µs standing, 13.90 µs moving (median, 0 B warm alloc); first on a ground 194.5 µs | ~0.11 order |
+-| the same command asked again | ~1 µs | 5.10 µs (0 B alloc, 0 law ticks) | ~0.71 order |
+-| a click to the bot's first input, in his game | ~1 tick | `track run` command to first input `8–15` ticks (`360–726 ms`, RCON preparation included; disk `plan-track` 2.4–3.4 s) | ~0.9–1.2 orders |
+-| a law tick | 0.1–0.3 µs | 0.62 µs straight, 1.09 µs floored on the `16³` sections | ~0.3–0.6 order |
+-| a new joint pattern | ~12 ms, once | 20.7–307 ms per track cold; 1.01 s across 11 shared-store tracks | ~0.2–1.4 orders |
+-| 10⁴ bots deciding | ~0.03 core | — | — |
+-| 10⁹ bots (ES Form-P + 10⁶ scars, offline probe) | L3 resident, O(1) edit split, < 1 ms observer frame | 4.28 MB (0.0045 B/bot), 172 µs split, 129.8 µs max frame | offline; server flight pending |
++| a new command on flat ground | ~1–10 µs | <!-- meter:real-time:median.standing -->19.60 µs<!-- /meter --> standing, <!-- meter:real-time:median.moving -->19.10 µs<!-- /meter --> moving (median of 60 new goals, <!-- meter:real-time:standing.allocated -->0 B<!-- /meter --> allocated); first on a ground the store has never seen <!-- meter:real-time:first -->182.00 µs<!-- /meter --> | <!-- meter:real-time:gap.standing -->0.292 order<!-- /meter --> | <!-- proposal -->
++| the same command asked again | ~1 µs | <!-- meter:real-time:median.repeat -->7.80 µs<!-- /meter --> (<!-- meter:real-time:repeat.allocated -->0 B<!-- /meter --> alloc, <!-- meter:real-time:repeat.law_ticks -->0<!-- /meter --> law ticks) | <!-- meter:real-time:gap.repeat -->0.892 order<!-- /meter --> | <!-- proposal -->
++| a click to the bot's first input, in his game | ~1 tick | `track run` command to first input `8–15` ticks (`360–726 ms`, RCON preparation included; disk `plan-track` 2.4–3.4 s) | ~0.9–1.2 orders | <!-- proposal -->
++| a law tick | 0.1–0.3 µs | <!-- meter:law-tick:range -->0.51–0.71 µs<!-- /meter --> per player tick (bench medians: walk <!-- meter:law-tick:median.walk -->0.71 µs<!-- /meter -->, sprint-jump <!-- meter:law-tick:median.sprint-jump -->0.51 µs<!-- /meter -->, under a ceiling <!-- meter:law-tick:median.ceiling -->0.65 µs<!-- /meter -->, bumpy <!-- meter:law-tick:median.bumpy -->0.70 µs<!-- /meter -->); the `16³` spine's floored `1.09 µs` is a job report's figure, with no command behind it | ~0.3–0.6 order | <!-- proposal -->
++| a new joint pattern | ~12 ms, once | 20.7–307 ms per track cold; 1.01 s across 11 shared-store tracks | ~0.2–1.4 orders | <!-- proposal -->
++| 10⁴ bots deciding | ~0.03 core | — | — | <!-- proposal -->
++| 10⁹ bots (ES Form-P + 10⁶ scars, offline probe) | L3 resident, O(1) edit split, < 1 ms observer frame | 4.28 MB (0.0045 B/bot), 172 µs split, 129.8 µs max frame | offline; server flight pending | <!-- proposal -->
+ 
+ ## Where the work is
+ 
+diff --git a/map/now.md b/map/now.md
+index 94964c5e..f75c19e9 100644
+--- a/map/now.md
++++ b/map/now.md
+@@ -6,20 +6,20 @@ What is in flight and what comes next. Rewritten freely; history lives in git.
+ 
+ - **The composition.** Seventeen lanes meet in one tree for the first time: the wheel, the clock split, the sensor entry, the item and effect schedules, canonical contacts, the piston table, the port wave, the portal step, fire, containers, trading, the brightness readers, charge on the anvil, the damage wire, the tables, and the naming pass. 27 of 27 targets green, 295 tests, the jar's rows and the zero-wake-up test passing beside each other. Quoted by both docs ([`yardstick.sh`](../scripts/yardstick.sh)):
+   <!-- yardstick -->
+-  law 20681 code lines, 31745 raw, 71 files; witnesses 11414 rows in 85 tables
++  law 38600 lines with the tests (20738 code, 17862 test), 102 files; judged 3753 of 24550 (15.3%); witnesses 11414 rows in 85 tables, floor 11414, 67 count-protected
+   <!-- /yardstick -->
+-- **The wheel is built and unoccupied.** `calendar::Wheel` ([certificate.rs](../engine/law/src/certificate.rs)) holds the class-major calendar: entries keyed `[root tick, priority, id, kind]` — ES's `(time, id, kind)`, so the pop order is a law and not insertion order. The tests prove it: 64 entries, 100,000 ticks, `wakes() == 0`, one edit at a named cell wakes exactly the entry naming it, a stranger's edit wakes none. No production path holds one yet: `sim.rs` schedules on Mojang's `ScheduledTick` queue, and the periodic rules (`basis::clock::next_wake`, `items::on_or_after`, `effects::period_fires`) are forward functions the caller asks each tick.
+-- **The certificates exist as numbers, not as a faster tick.** 58 entries for the item at rest, 8 for the phases, one deadline per sensor, a drawn wake for fire. The tick is unchanged: 0.62 µs straight, 1.09 µs on the section spine, 0.1–0.3 µs the floor; `perf_core` is unmeasured, and `real_time` reads 16.75 standing / 14.70 moving / 5.20 repeat µs per new command. A schedule's saving is a tick not taken, so its number is wake-ups, not µs — and `wakes()` counts edit-driven re-derivations only, so the zero says nothing about a driver that scans.
+-- **What the law holds** (20,681 code lines, 11,414 witness rows in 85 tables): player motion and collision bit-exact; fluids, fire, growth, containers, furnaces, cooking, redstone's blocks and wires, sensors, portals and their step, rails, boats, mounts, items, pearls, weather, light, mining, placing, explosions, trading (marked scenery, not law).
+-- **The instrument** (the meter lane, branch `w9/meter`): the yardstick counts the law **with its tests** (28,320 lines: 17,400 code, 10,920 test), prints the **judged fraction** (2,183 of 21,685, 10.1 %), and holds the witness rows as a floor — a row leaving fails, a row arriving fails until the floor is raised. Any number in `README.md` or here that no command produces fails the commit. It lands together with `law-lines.pl --with-tests`.
++- **The wheel is built and unoccupied.** `calendar::Wheel` ([certificate.rs](../engine/law/src/certificate.rs)) holds the class-major calendar: entries keyed `[root tick, priority, id, kind]` — ES's `(time, id, kind)`, so the pop order is a law and not insertion order. The tests prove it: 64 entries, 100,000 ticks, `wakes() == 0`, one edit at a named cell wakes exactly the entry naming it, a stranger's edit wakes none. No production path holds one yet: `sim.rs` schedules on Mojang's `ScheduledTick` queue, and the periodic rules (`basis::clock::next_wake`, `items::on_or_after`, `effects::period_fires`) are forward functions the caller asks each tick. <!-- proposal -->
++- **The certificates exist as numbers, not as a faster tick.** 58 entries for the item at rest, 8 for the phases, one deadline per sensor, a drawn wake for fire. The tick is unchanged: 0.62 µs straight, 1.09 µs on the section spine, 0.1–0.3 µs the floor (job report figures, no command here); `perf_core` is unmeasured, and `real_time` reads <!-- meter:real-time:median.standing -->19.60 µs<!-- /meter --> standing / <!-- meter:real-time:median.moving -->19.10 µs<!-- /meter --> moving / <!-- meter:real-time:median.repeat -->7.80 µs<!-- /meter --> asked again, per new command. <!-- proposal --> A schedule's saving is a tick not taken, so its number is wake-ups, not µs — and `wakes()` counts edit-driven re-derivations only, so the zero says nothing about a driver that scans.
++- **What the law holds** (counted in the block above): player motion and collision bit-exact; fluids, fire, growth, containers, furnaces, cooking, redstone's blocks and wires, sensors, portals and their step, rails, boats, mounts, items, pearls, weather, light, mining, placing, explosions, trading (marked scenery, not law).
++- **The instrument** ([`yardstick.sh`](../scripts/yardstick.sh), [`law-lines.pl`](../scripts/law-lines.pl), [`law-judged.pl`](../scripts/law-judged.pl), [`meters/`](../scripts/meters/)): the law is counted **with its tests**, so moving a test cannot shrink the number; the witness rows are a floor, a row leaving fails and a row arriving fails until the floor rises; the judged fraction prints beside the count of tables only a row-count assertion protects, a control and not evidence; and a number in a doc stands between a `meter:source:key` marker and a `/meter` marker, byte-equal to what the command in `scripts/meters/` recorded, or it carries the `proposal` mark and says no command here produces it. The lines that are neither are counted in `scripts/yardstick.debt`, which may only fall.
+ 
+ ## What is left, in order
+ 
+ 0. **The world holds the wheel.** `sim.rs` keeps the calendar, drives it with `next_at_or_after`, and asserts zero wake-ups through the world's own tick rather than a test's `for now in 0..`. Until then the calendar is proved and unused, and the per-tick cost of a machine is still the caller's to ask.
+ 1. **The server-owned chain has no caller.** `law::try_tick` discards `Effect.contact`; `tick_server_resources`, `tick_effects`, `breath::tick_air`, `server_freeze_step` are reached only from tests. A bot in lava takes 4.0 while a bot on magma takes nothing, and a frozen body never thaws. `detail/engine.md`'s claim that health, food and breaking are server-exact is true of the law and not yet of the engine.
+ 2. **Mobs are law.** Deterministic and precomputed like everything that is not a human: behaviour-exact, its draws entering as inputs. The port holds none of it yet — no mob tick, no sensing, no spawners — and a cow is planned for as the cone of where it can be, which is the planner's coarse read of a deterministic body, never a wildcard.
+-3. **The dense order.** Sparse and dense give identical bits for exactly one machine (an item at rest, wheel against stepping, eleven fields at every one of 6,000 ticks) and for no other. A redstone computer, a mob farm, a crowd at 10⁹ want lockstep over cells; ES chooses the order by events per cell per light-crossing and requires both to give the same bits.
+-4. **The judged fraction.** 10.1 % of the law's lines sit in a function a table-reading test names, and a table that survives every row but one being deleted is a control. Good tables are the next number to move, not lines.
++3. **The dense order.** Sparse and dense give identical bits for exactly one machine (an item at rest, wheel against stepping, eleven fields at every one of 6,000 ticks) and for no other. A redstone computer, a mob farm, a crowd at 10⁹ want lockstep over cells; ES chooses the order by events per cell per light-crossing and requires both to give the same bits. <!-- proposal -->
++4. **The judged fraction.** The fraction in the block above (judged of counted src lines) is the share of the law that sits in a function a table-reading test names, and a table that survives every row but one being deleted is a control. Good tables are the next number to move, not lines.
+ 5. **Provenance's grammar.** A `jar` cite still names the commit that read the bytecode (eleven name lane commits), the judge never checks the commit, and a dual-version table (`pearl_momentum.tsv`, one row per DataVersion) has no plural form to say so.
+ 6. **Loose ends, each named.** Two `tests/certificates.rs` (the wheel's spine and the crossing set) become one; `w6/witness`'s `relocate == rebuild` is restored; `piston.tsv`'s 186 duplicate rows go; two tables (`items_law`, `items_rest`) are read at run time rather than by `include_str!`, so a rename of either fails a test instead of the build.
+ 
+@@ -30,8 +30,8 @@ What is in flight and what comes next. Rewritten freely; history lives in git.
+ | Player motion, collision, `16³` `StateId` spine, `WorldDelta` | `Flying` | bit-exact against the recorder; flown |
+ | `solve`, `Word`/`WordStore`, `TopoField`, `NoRegen` `certify` | `Flying` | 17/17 bare-legs tracks, `generalize` green |
+ | Kit edges in field (`kit.rs`, `kit_wire.rs`, `ResidentRunner`) | `Flying` live | 11/11 `track run` restored |
+-| `calendar::Wheel` and its entries | `Flying` offline | zero wake-ups, 100,000 ticks; no world holds it yet |
+-| The world's laws (fluids, fire, growth, containers, furnaces, redstone's blocks, sensors, portals, rails, boats, mounts, items, pearls, weather, light, mining, placing, explosions) | `Sketch` to `Flying` per file | jar rows in 85 tables; one machine's sparse/dense equality |
++| `calendar::Wheel` and its entries | `Flying` offline | zero wake-ups, 100,000 ticks; no world holds it yet | <!-- proposal -->
++| The world's laws (fluids, fire, growth, containers, furnaces, redstone's blocks, sensors, portals, rails, boats, mounts, items, pearls, weather, light, mining, placing, explosions) | `Sketch` to `Flying` per file | jar rows in 85 tables; one machine's sparse/dense equality | <!-- proposal -->
+ | Server-owned outcomes (health, food, breaking, freeze, breath) | `Sketch` | ported, no caller |
+ | Mobs, spawners | not built | law and contract known; deterministic |
+ | `engine/mind`, `server-mod/`, `engine/gpu`, `engine/build` | `Flying` offline | `mind` 20/20, `gpu` 4/4, `build` 6/6; server flight pending |
+diff --git a/scripts/yardstick.debt b/scripts/yardstick.debt
+index 0c094ef7..0b7982d7 100644
+--- a/scripts/yardstick.debt
++++ b/scripts/yardstick.debt
+@@ -17,16 +17,12 @@
+ # text in.
+ map/architecture.md	2
+ map/detail/benchmarks.md	9
+-map/detail/engine.md	9
++map/detail/engine.md	8
+ map/detail/footprints.md	3
+ map/detail/ladder.md	1
+ map/detail/learning.md	1
+ map/detail/plan.md	3
+-map/detail/representation.md	15
+ map/detail/scales.md	7
+ map/detail/server.md	18
+ map/detail/vocabulary.md	4
+-map/goal.md	6
+-map/now.md	7
+-map/now.md	block
+ map/work.md	1
