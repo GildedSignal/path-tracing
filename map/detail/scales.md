@@ -140,7 +140,7 @@ A crash mid-mission leaves water flowing and blocks placed. Obligations are writ
 
 ### 4.10 What we don't build
 
-- A mob AI port (S20 stands: mobs are law; they stay cones until a mob-farm word or a fight needs more).
+- A mob AI port **before a mob word or a fight needs it**: mobs are law and deterministic, precomputed like everything that is not a human, their draws entering as inputs. A cone is the planner's coarse read of where such a body can be until its own word exists — a blurry read of a fixed future, never an unknown.
 - A worldgen port.
 - A search per bot per decision at swarm scale (shared fields, plus one replay).
 - Discs, observation and validation for bots.
