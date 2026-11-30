@@ -65,7 +65,7 @@ fn settled(rain_level: f32) -> Sky {
         o_rain_level: rain_level,
         thunder_level: rain_level,
         o_thunder_level: rain_level,
-        ..Sky::CLEAR
+        ..Sky::default()
     }
 }
 
@@ -156,7 +156,7 @@ fn weather_witness() {
                     thunder_level: h32(f[3]),
                     o_rain_level: h32(f[4]),
                     rain_level: h32(f[5]),
-                    ..Sky::CLEAR
+                    ..Sky::default()
                 };
                 assert_eq!(hex(sky.thunder_level_at(h32(f[1]))), f[6], "row {line}");
             }
@@ -179,7 +179,6 @@ fn weather_witness() {
                     temperature_noise: 0.0,
                     sea_level: 63,
                     y: 0,
-                    top_y: 0,
                     below_y: -1,
                     top_block_light: 0,
                     below_block_light: 0,
@@ -206,7 +205,6 @@ fn weather_witness() {
                     temperature_noise: f[16].parse().unwrap(),
                     sea_level: int(f[17]),
                     y: int(f[3]),
-                    top_y: int(f[3]),
                     below_y: int(f[4]),
                     top_block_light: int(f[5]) as u8,
                     below_block_light: int(f[6]) as u8,
@@ -292,7 +290,7 @@ fn the_fifteen_hundredths_line_is_one_f32_step_wide() {
 /// A hundred ticks of rain land one ULP short of 1.0; the clamp holds the sky there afterwards.
 #[test]
 fn the_ramp_is_a_hundred_steps_and_lands_one_ulp_short() {
-    let mut sky = Sky { raining: true, thundering: true, ..Sky::CLEAR };
+    let mut sky = Sky { raining: true, thundering: true, ..Sky::default() };
     for _ in 0..100 {
         sky.advance(SkyRules::OVERWORLD, |_| 12000);
     }
