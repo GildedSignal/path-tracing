@@ -93,10 +93,25 @@ ever moves it, the row fails loudly, which is what the row is for.
 - Existing witness rows: **0 changed** (`git status` shows no `.tsv` of the 92 but the new one).
 - Lines, `perl scripts/law-lines.pl`: `redstone.rs` 389 → 680 code (+291), raw 690 → 1199;
   `basis/body.rs` 164 → 172 code (+8), raw 250 → 262; the new witness 383 lines; the new table 196
-  rows over 278 lines.
-- Suites, `cargo test -p law --no-fail-fast` (37 targets): **36 ok**, 1 red (`provenance`, above).
+  rows over 280 lines.
+- Suites, `cargo test -p law --no-fail-fast` (38 targets, doc-tests included): **37 ok**, 1 red
+  (`provenance`, above).
   Green includes `jar` 52, `replay` 31/31 (183 s), `sensors_witness` 12, `row_walk` 6,
   `clock_wheel_witness` 7, `containers_witness`, `certificates`, `ties`, `redstone_parts_witness` 5.
+- Net lines against `6635be7a`, `git diff --numstat`:
+
+```
+engine/law/src/basis/body.rs                   +13   -1   net +12
+engine/law/src/redstone.rs                     +515  -6   net +509
+engine/law/tests/data/redstone_parts.tsv       +280  -0   net +280
+engine/law/tests/provenance.rs                 +4    -2   net +2
+engine/law/tests/redstone_parts_witness.rs     +473  -0   net +473
+jobs/yarn-ball/redstone-parts.md               +121  -0   net +121
+scripts/witnesses.floor                        +1    -1   net 0
+```
+
+  The law's *code* line, which is what the yardstick counts, moves +299 (20856 → 21155) and the
+  tests +383; the crate's counted total 40346 → 41028.
 - `bash scripts/yardstick.sh`:
 
 ```
