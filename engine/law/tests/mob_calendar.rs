@@ -20,7 +20,8 @@
 mod walk;
 
 use law::certificate::{Class, Dep, Evidence, Generator, Table};
-use law::mob::{self, Cadence, Draw, Mob, MobWorld, Row, COW, KINDS, ZOMBIE};
+use law::mob::{self, Cadence, Draw, Mob, Row, COW, KINDS, ZOMBIE};
+use law::sim::SimWorld;
 use law::{Block, Vec3, World};
 
 fn f32_bits(v: f32) -> String { format!("{:08x}", v.to_bits()) }
@@ -75,7 +76,7 @@ fn same(left: &Mob, right: &Mob, what: &str) {
 #[test]
 fn a_cow_standing_in_a_world_wakes_nothing_until_its_wander_is_due() {
     let base = ground();
-    let mut world = MobWorld::new(&base);
+    let mut world = SimWorld::new(&base);
     // Every interval draw is a miss, so the cow stands for the whole window: the state the claim is
     // about, and the wander is never anything but due.
     let draws = [Draw::Int(1); 128];
@@ -86,7 +87,7 @@ fn a_cow_standing_in_a_world_wakes_nothing_until_its_wander_is_due() {
     assert_eq!(world.calendar().consulted(), 0, "the world has not ticked yet");
     assert_eq!(world.calendar().looked(), 0, "and no entry has been materialised");
     assert_eq!(world.calendar().wakes(), 0);
-    let handle = world.handle(cow);
+    let handle = world.mob_handle(cow);
     let placed = world.calendar().entry(handle).expect("a placed entry");
     assert_eq!(placed.first_tick(), 1, "a body with ground to find owes the next tick");
     assert_eq!(placed.seat().class, Class::Mob, "the mobs' own column");
@@ -101,14 +102,18 @@ fn a_cow_standing_in_a_world_wakes_nothing_until_its_wander_is_due() {
     let mut turns = 0u64;
     for _ in 0..ticks {
         let tick = world.step_tick();
-        turns += tick.turns as u64;
-        assert_eq!(tick.turns, tick.causes.len(), "every cause the world ran was a turn");
-        assert!(tick.causes.iter().all(|c| c.mob == cow), "only the cow's turns");
+        turns += tick.mob_ticks_ran as u64;
+        assert_eq!(tick.mob_ticks_ran, world.mob_log().causes.len(), "every cause the world ran was a turn");
+        assert!(world.mob_log().causes.iter().all(|c| c.mob == cow), "only the cow's turns");
     }
 
     // The claim: the world asked its calendar once a tick and looked at an entry only when that
     // entry had something to say — one look per turn, and none to find out.
-    assert_eq!(world.calendar().consulted(), ticks, "one column a tick: the mobs'");
+    assert_eq!(
+        world.calendar().consulted(),
+        3 * ticks,
+        "three columns a tick — the cells', the fluid's and the mobs' — and no question per entry"
+    );
     assert_eq!(world.calendar().looked(), turns, "one look per turn, and none to find out");
     assert_eq!(world.calendar().fired(), turns, "every turn was a cause the wheel handed over");
     assert_eq!(world.calendar().wakes(), 0, "nothing in this world was edited");
@@ -140,7 +145,7 @@ fn a_cow_standing_in_a_world_wakes_nothing_until_its_wander_is_due() {
 #[test]
 fn a_zombies_hunt_fires_on_its_own_ticks() {
     let base = ground();
-    let mut world = MobWorld::new(&base);
+    let mut world = SimWorld::new(&base);
     // The hunt's draw is a hit (`nextInt(5) == 0`) and the wander's is a miss (`nextInt(60) == 1`):
     // the two gates an idle zombie's turn asks, in `GoalSelector`'s priority order. A look the
     // twenty-tick re-check lets through takes one draw, not two, because the melee starts there.
@@ -164,9 +169,9 @@ fn a_zombies_hunt_fires_on_its_own_ticks() {
     let mut last_check = world.mob(zombie).last_can_use_check;
     for _ in 0..60 {
         let tick = world.step_tick();
-        turns += tick.turns as u64;
-        let at = world.game_time();
-        hits.extend(tick.hits.iter().map(|_| at));
+        turns += tick.mob_ticks_ran as u64;
+        let at = world.game_time;
+        hits.extend(world.mob_log().hits.iter().map(|_| at));
         let check = world.mob(zombie).last_can_use_check;
         if check != last_check {
             looks.push(at);
@@ -176,7 +181,7 @@ fn a_zombies_hunt_fires_on_its_own_ticks() {
 
     // The turns are the AI's parity turns and the body's first, and nothing else was looked at.
     assert_eq!(turns, 1 + 30, "tick 1 and every even tick of sixty");
-    assert_eq!(world.calendar().consulted(), 60, "one column a tick");
+    assert_eq!(world.calendar().consulted(), 3 * 60, "three columns a tick");
     assert_eq!(world.calendar().looked(), turns, "one look per turn, and none to find out");
     assert_eq!(world.calendar().wakes(), 0);
     // The twenty-tick re-check: `lastCanUseCheck` starts at 0, so the first look a target can come
@@ -189,7 +194,7 @@ fn a_zombies_hunt_fires_on_its_own_ticks() {
     assert_eq!(world.draws_taken(zombie), record.len(), "the record is consumed exactly");
     // One slot for the whole life of the mob, and it stood where it was put.
     assert_eq!(world.calendar().len(), 1, "the same handle, re-derived");
-    assert_eq!(world.handle(zombie), 0);
+    assert_eq!(world.mob_handle(zombie), 0);
     assert!(world.mob(zombie).on_ground, "it stood where it was put");
 }
 
@@ -214,11 +219,11 @@ fn a_world_that_turns_a_mob_is_the_mob_ticked_every_tick() {
     }
     assert!(hand.position.x != 0.5, "the cow really walked: {}", hand.position.x);
 
-    let mut world = MobWorld::new(&base);
+    let mut world = SimWorld::new(&base);
     let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &record);
     for _ in 0..64 {
-        let tick = world.step_tick();
-        if let Some((_, [x, y, z])) = tick.drawn.first().copied() {
+        world.step_tick();
+        if let Some((_, [x, y, z])) = world.mob_log().drawn.first().copied() {
             world.steer(cow, vec![[x, y, z]]);
         }
     }
@@ -287,23 +292,23 @@ fn a_body_with_somewhere_to_be_owes_the_next_tick() {
     m.jumping = false;
     assert!(!m.moving());
 
-    let mut world = MobWorld::new(&base);
+    let mut world = SimWorld::new(&base);
     let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &[Draw::Int(1); 64]);
     // The caller steers it: the entry moves to the next tick, and the cause says whose turn it is.
     world.steer(cow, vec![[8.5, 0.0, 0.5]]);
-    let entry = world.calendar().entry(world.handle(cow)).expect("a placed entry");
+    let entry = world.calendar().entry(world.mob_handle(cow)).expect("a placed entry");
     assert_eq!(entry.first_tick(), 1);
-    let tick = world.step_tick();
-    assert_eq!(tick.causes, vec![mob::MobCause { mob: cow, cadence: Cadence::Move }]);
+    world.step_tick();
+    assert_eq!(world.mob_log().causes, vec![mob::MobCause { mob: cow, cadence: Cadence::Move }]);
     assert_eq!(world.mob(cow).route, vec![[8.5, 0.0, 0.5]], "the route is the caller's and the tick kept it");
     // The aim of the entry follows the body's own state, tick by tick, with no wake-up spent.
     assert_eq!(world.calendar().wakes(), 0);
     for _ in 0..8 {
         let tick = world.step_tick();
-        assert_eq!(tick.turns, 1, "a walking body owes every tick");
-        assert_eq!(tick.causes[0].cadence, Cadence::Move);
+        assert_eq!(tick.mob_ticks_ran, 1, "a walking body owes every tick");
+        assert_eq!(world.mob_log().causes[0].cadence, Cadence::Move);
     }
-    assert_eq!(world.calendar().consulted(), 9, "one column a tick, whatever the mob does");
+    assert_eq!(world.calendar().consulted(), 3 * 9, "three columns a tick, whatever the mob does");
     assert_eq!(world.calendar().looked(), 9, "and one look a turn");
 }
 
@@ -312,7 +317,7 @@ fn a_body_with_somewhere_to_be_owes_the_next_tick() {
 #[should_panic(expected = "the record ends at")]
 fn a_record_that_runs_out_is_a_refusal() {
     let base = ground();
-    let mut world = MobWorld::new(&base);
+    let mut world = SimWorld::new(&base);
     // One interval draw for ten ticks: the second AI turn asks for a draw the record does not hold.
     world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &[Draw::Int(1)]);
     for _ in 0..10 {
@@ -325,20 +330,20 @@ fn a_record_that_runs_out_is_a_refusal() {
 #[test]
 fn one_edit_under_a_mob_wakes_exactly_its_turn() {
     let base = ground();
-    let mut world = MobWorld::new(&base);
+    let mut world = SimWorld::new(&base);
     let draws = [Draw::Int(1); 64];
     let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &draws);
     let zombie = world.spawn(&ZOMBIE, Vec3::new(40.5, 0.0, 40.5), 1, &draws);
-    let handle = world.handle(cow);
-    assert_ne!(handle, world.handle(zombie));
+    let handle = world.mob_handle(cow);
+    assert_ne!(handle, world.mob_handle(zombie));
     assert_eq!(world.calendar().wakes(), 0, "the law's own spawn is not an edit");
 
     // A stranger: a cell in the cow's own `16^3` section that no entry named.
-    assert!(world.edit([6, -1, 6]).is_empty());
+    assert!(world.player_edit([6, -1, 6], law::basis::cell::BlockId::of("stone").default_state()).is_empty());
     assert_eq!(world.calendar().wakes(), 0, "a stranger's edit wakes none");
 
     let before = world.calendar().entry(handle).expect("a placed entry").first_tick();
-    let woken = world.edit([0, -1, 0]);
+    let woken = world.player_edit([0, -1, 0], law::basis::cell::BlockId::of("stone").default_state());
     assert_eq!(woken, vec![handle], "exactly the entry that named the cell under it");
     assert_eq!(world.calendar().wakes(), 1);
     let after = world.calendar().entry(handle).expect("a placed entry");
@@ -353,7 +358,7 @@ fn one_edit_under_a_mob_wakes_exactly_its_turn() {
     );
 
     // The other mob's entry is untouched, and its own cell wakes it and only it.
-    assert_eq!(world.edit([40, -1, 40]), vec![world.handle(zombie)]);
+    assert_eq!(world.player_edit([40, -1, 40], law::basis::cell::BlockId::of("stone").default_state()), vec![world.mob_handle(zombie)]);
     assert_eq!(world.calendar().wakes(), 2);
 }
 
