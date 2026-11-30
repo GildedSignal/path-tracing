@@ -413,19 +413,71 @@ fn cell_calendar(t: &CellTurn) -> Certificate<CellCause, CellTurn> {
     )
 }
 
-/// The facts behind a placed entry: the whole of what an edit's wake needs to re-derive the claim.
-/// `None` for an entry that owes nothing, which has no claim left to re-derive.
-fn turn_of(entry: &Certificate<CellCause, CellTurn>) -> Option<CellTurn> {
-    let (at, cause) = match entry.form() {
-        Form::Crossings(list) => {
-            let first = list.first()?;
-            (first.at, first.cause)
+/// The cause an entry's next crossing carries: what will run, when. `None` for an entry that owes
+/// nothing, which has no claim left to re-derive.
+fn turn_cause(entry: &Certificate<Turn, TurnFacts>) -> Option<Turn> {
+    match entry.form() {
+        Form::Crossings(list) => list.first().map(|c| c.cause),
+        Form::Gait { cause, .. } => Some(*cause),
+        Form::Settled => None,
+    }
+}
+
+/// **What a turn runs**: a cell's machine, or a mob's cadence. One cause type, because a calendar is
+/// one wheel and its columns are [`Class`]es of *that* type.
+///
+/// This is the whole of the join between the two generators. `ServerLevel.tick` drains block ticks,
+/// then fluid ticks, then ticks its entities; a bot's world and a mob's world were two wheels draining
+/// the same jar's three phases, which is one law written twice. The class still decides the phase (the
+/// seat carries it) and neither generator learns the other's name: `cell_calendar` and `mob::turn` are
+/// unchanged, and [`Certificate::widen`] is the only place where they meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Cell(CellCause),
+    Mob(crate::mob::MobCause),
+}
+
+impl Kind for Turn {
+    #[inline]
+    fn kind(&self) -> i64 {
+        match self {
+            Turn::Cell(c) => c.kind(),
+            Turn::Mob(m) => m.kind(),
         }
-        Form::Gait { first, cause, .. } => (*first, *cause),
-        Form::Settled => return None,
-    };
-    let seat = entry.seat();
-    Some(CellTurn { pos: cause.pos, machine: cause.machine, at, priority: seat.priority, order: seat.id })
+    }
+}
+
+/// A cell's turn in the world's alphabet: the `wrap` a generator hands [`Certificate::widen`], and
+/// the only place the two causes meet.
+fn as_turn(cause: CellCause) -> Turn {
+    Turn::Cell(cause)
+}
+
+/// A mob's turn in the world's alphabet: the second `wrap`, and the other half of the join.
+fn as_mob_turn(cause: crate::mob::MobCause) -> Turn {
+    Turn::Mob(cause)
+}
+
+/// The facts behind any turn on the world's calendar: a cell's schedule, or a mob's clocks and body.
+#[derive(Clone, Copy, Debug)]
+pub enum TurnFacts {
+    Cell(CellTurn),
+    Mob(crate::mob::Facts),
+}
+
+/// The world's one re-deriver: a turn's entry, rebuilt from the facts of whichever generator owns it.
+///
+/// The entry a wheel holds must be re-derivable from facts of the wheel's own type, so this is the
+/// function both generators' entries point their `derive` at once they are widened. It is a total
+/// match: a third generator joins the calendar by adding an arm here and nowhere else.
+pub fn turn_entry(facts: &TurnFacts) -> Certificate<Turn, TurnFacts> {
+    // The widened entry's own re-deriver, named once so the coercion to a function pointer happens
+    // where it is visible: this is the recursion an edit's wake runs.
+    let derive: fn(&TurnFacts) -> Certificate<Turn, TurnFacts> = turn_entry;
+    match facts {
+        TurnFacts::Cell(t) => cell_calendar(t).widen(as_turn, derive),
+        TurnFacts::Mob(f) => crate::mob::turn(f).widen(as_mob_turn, derive),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -633,6 +685,9 @@ pub struct WorldTick {
     pub game_time: i64,
     pub block_ticks_ran: usize,
     pub fluid_ticks_ran: usize,
+    /// The mob turns the calendar handed over. Zero in a world that spawns no mob, which is why the
+    /// rest of this struct is unchanged for every world that existed before the mob column did.
+    pub mob_ticks_ran: usize,
     pub block_events_ran: usize,
     pub block_entities_ticked: usize,
     pub falling_blocks_ticked: usize,
@@ -640,6 +695,33 @@ pub struct WorldTick {
     pub pearls_ticked: usize,
     pub crowd_cram_damage_events: usize,
     pub neighbor_stats: DrainStats,
+}
+
+/// What the mob turns of one world tick did: the cadence's own record, kept on the world so that
+/// [`WorldTick`] stays `Copy`.
+///
+/// Every field is the world's own account of work it did — a cause it handed over, a blow it landed,
+/// a point a goal drew — so a claim about a mob's cost is made by running [`SimWorld::step_tick`] and
+/// reading this, never by a test looping over entries.
+#[derive(Clone, Debug, Default)]
+pub struct MobTurnLog {
+    /// The turns the wheel handed over, in the order it drained them.
+    pub causes: Vec<crate::mob::MobCause>,
+    /// `(mob, body, row)` for every blow landed.
+    pub hits: Vec<(usize, usize, crate::core::Hit)>,
+    /// `(mob, point)` for every point a goal drew: what a route search would take from here.
+    pub drawn: Vec<(usize, [f64; 3])>,
+    /// The mobs whose jump gate fired.
+    pub jumped: Vec<usize>,
+}
+
+impl MobTurnLog {
+    fn clear(&mut self) {
+        self.causes.clear();
+        self.hits.clear();
+        self.drawn.clear();
+        self.jumped.clear();
+    }
 }
 
 // ============================================================================
@@ -658,15 +740,30 @@ pub struct SimWorld<'a, W: World> {
     pub water_evaporates: bool,
     handling_tick: bool,
     sub_tick_counter: SubTickCounter,
-    /// The world's calendar: one entry per turn a cell owes, in the jar's two columns. An
-    /// undisturbed world reads the two columns and wakes nothing; this is where `blockTicks` and
-    /// `fluidTicks` used to be two heaps.
-    calendar: Wheel<CellCause, CellTurn>,
+    /// The world's calendar: one entry per turn the world owes, in the jar's columns — the cells'
+    /// turns, the fluid's, and the mobs'. One wheel and one cause type ([`Turn`]), so a bot's world
+    /// and a cow's are the same world: an undisturbed world reads the columns it holds and wakes
+    /// nothing; this is where `blockTicks`, `fluidTicks` and the entity list used to be three
+    /// schedulers in two structures.
+    calendar: Wheel<Turn, TurnFacts>,
     /// Where a machine's entry sits. One machine per `(machine, cell)` — the jar's own key, the one
     /// `LevelChunkTicks.ticksPerPosition` dedupes by — so the refusal and the schedule are one fact.
     machines: HashMap<(Machine, BlockPos), u32>,
     /// One buffer, reused: the turns a phase handed over, before any of them runs.
-    turn_scratch: Vec<Crossing<CellCause>>,
+    turn_scratch: Vec<Crossing<Turn>>,
+    /// The world's mobs, in the order they were spawned: the column's own state, beside the cells'.
+    mobs: Vec<crate::mob::Mob>,
+    /// The draws each mob will take, in the order its AI asks. A record that runs out is a refusal.
+    mob_draws: Vec<crate::mob::Draws<'a>>,
+    /// The bodies a mob can perceive: `Sensing`'s entries, in the caller's order.
+    mob_posed: Vec<crate::mob::Body>,
+    /// One handle per mob: its turn's slot on the one calendar, for the whole of its life.
+    mob_handles: Vec<u32>,
+    /// The tick each mob last ran a turn on; the gap is the ticks it was carried over.
+    mob_last: Vec<u64>,
+    /// What the mob turns of the last tick did. Held on the world rather than in [`WorldTick`] so
+    /// that the summary stays `Copy`; cleared at the start of every tick, so it is this tick's.
+    mob_log: MobTurnLog,
     neighbor_updater: NeighborQueue<BlockId>,
     block_events: VecDeque<BlockEvent>,
     block_events_set: HashSet<BlockEvent>,
@@ -703,6 +800,12 @@ impl<'a, W: World> SimWorld<'a, W> {
             calendar: Wheel::new(),
             machines: HashMap::new(),
             turn_scratch: Vec::new(),
+            mobs: Vec::new(),
+            mob_draws: Vec::new(),
+            mob_posed: Vec::new(),
+            mob_handles: Vec::new(),
+            mob_last: Vec::new(),
+            mob_log: MobTurnLog::default(),
             neighbor_updater: NeighborQueue::new(1_000_000),
             block_events: VecDeque::new(),
             block_events_set: HashSet::new(),
@@ -836,11 +939,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         match self.machines.get(&(machine, pos)) {
             Some(&handle) if self.owed(handle) => false,
             Some(&handle) => {
-                self.calendar.renew(handle, &turn);
+                self.calendar.renew(handle, &TurnFacts::Cell(turn));
                 true
             }
             None => {
-                let handle = self.calendar.place(cell_calendar(&turn));
+                let handle = self.calendar.place(turn_entry(&TurnFacts::Cell(turn)));
                 self.machines.insert((machine, pos), handle);
                 true
             }
@@ -853,14 +956,19 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     /// The world's calendar, read-only: the wake-up, look-up and fire counts an undisturbed world is
-    /// judged by.
-    pub fn calendar(&self) -> &Wheel<CellCause, CellTurn> {
+    /// judged by. One wheel, so the cells', the fluid's and the mobs' accounts are one account.
+    pub fn calendar(&self) -> &Wheel<Turn, TurnFacts> {
         &self.calendar
     }
 
     /// The handle a machine's turn sits under, if the cell has ever owed that machine a turn.
     pub fn machine_handle(&self, pos: BlockPos, machine: Machine) -> Option<u32> {
         self.machines.get(&(machine, pos)).copied()
+    }
+
+    /// The handle a mob's turn sits under: one for the whole life of the mob.
+    pub fn mob_handle(&self, slot: u32) -> u32 {
+        self.mob_handles[slot as usize]
     }
 
     /// A **player's** edit: the one footprint outside the law. The cell is written as any edit is,
@@ -872,15 +980,162 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// fact about the jar, not a shortcut: `LevelChunkTicks` is not touched by `setBlock`, so a turn
     /// an edit lands on still runs, and the block re-reads itself when it does. The wake is what the
     /// world must not lose — the outcome is decided at the turn.
+    ///
+    /// A mob's entry is re-derived from the mob, not from the entry: its claim is its body's own
+    /// state, and the body is where those facts live.
     pub fn player_edit(&mut self, pos: BlockPos, cell: StateId) -> Vec<u32> {
         self.set_cell_with_flags(pos, cell, update_flags::ALL);
         let woken = self.calendar.wake(Edit::Player(pos));
         for &handle in &woken {
-            if let Some(turn) = self.calendar.entry(handle).and_then(turn_of) {
-                self.calendar.renew(handle, &turn);
+            let facts = match self.calendar.entry(handle).and_then(turn_cause) {
+                Some(Turn::Cell(c)) => self.cell_turn_of(handle, c),
+                Some(Turn::Mob(m)) => Some(TurnFacts::Mob(self.mob_facts(m.mob))),
+                None => None,
+            };
+            if let Some(facts) = facts {
+                self.calendar.renew(handle, &facts);
             }
         }
         woken
+    }
+
+    /// A cell's facts, read back off its own entry: the schedule **is** the claim, so no parallel
+    /// table of due times exists beside it.
+    fn cell_turn_of(&self, handle: u32, cause: CellCause) -> Option<TurnFacts> {
+        let entry = self.calendar.entry(handle)?;
+        let at = match entry.form() {
+            Form::Crossings(list) => list.first()?.at,
+            Form::Gait { first, .. } => *first,
+            Form::Settled => return None,
+        };
+        let seat = entry.seat();
+        Some(TurnFacts::Cell(CellTurn {
+            pos: cause.pos,
+            machine: cause.machine,
+            at,
+            priority: seat.priority,
+            order: seat.id,
+        }))
+    }
+
+    // ------------------------------------------------------------------------
+    // The world's mobs
+    // ------------------------------------------------------------------------
+
+    /// A mob in the world, with the draws it will take, in the order the AI takes them. A record
+    /// that runs out is a refusal, never a guess: the world holds the record, not a source.
+    ///
+    /// The mob is placed on the **world's own calendar**, in the mob column, so from here on its
+    /// turns are the same tick's turns as the cells' — one clock, one wheel, one `step_tick`.
+    pub fn spawn(
+        &mut self,
+        row: &'static crate::mob::Row,
+        position: Vec3,
+        id: i32,
+        draws: &'a [crate::mob::Draw],
+    ) -> u32 {
+        let slot = self.mobs.len() as u32;
+        self.mobs.push(crate::mob::Mob::new(row, position, id));
+        self.mob_draws.push(crate::mob::Draws::new(draws));
+        self.mob_last.push(self.game_time.max(0) as u64);
+        let facts = self.mob_facts(slot);
+        let handle = self.calendar.place(turn_entry(&TurnFacts::Mob(facts)));
+        self.mob_handles.push(handle);
+        slot
+    }
+
+    /// A body the world's mobs can perceive. The nearest within `FOLLOW_RANGE` whose sight line is
+    /// clear wins, whatever position in the slice it holds.
+    pub fn pose(&mut self, body: crate::mob::Body) -> usize {
+        self.mob_posed.push(body);
+        self.mob_posed.len() - 1
+    }
+
+    pub fn mobs(&self) -> &[crate::mob::Mob] {
+        &self.mobs
+    }
+
+    pub fn mob(&self, slot: u32) -> &crate::mob::Mob {
+        &self.mobs[slot as usize]
+    }
+
+    /// The caller's one lever on a mob: its route. `Step::drawn` is where a wander's point comes
+    /// from, and a route is the caller's — `PathNavigation` searches, this module does not. Steering
+    /// is an **input**, so it re-derives the mob's entry in place: a body handed somewhere to be owes
+    /// the next tick, and a schedule that did not hear that would carry a walking body as though it
+    /// stood still.
+    pub fn steer(&mut self, slot: u32, route: Vec<[f64; 3]>) {
+        self.mobs[slot as usize].route = route;
+        self.renew_mob(slot);
+    }
+
+    /// The draws this mob has taken: the cadence's own price, read off the record.
+    pub fn draws_taken(&self, slot: u32) -> usize {
+        self.mob_draws[slot as usize].taken()
+    }
+
+    /// What the mob turns of the last tick did: the causes, the blows, the points the goals drew and
+    /// the bodies that jumped. Read after [`SimWorld::step_tick`]; cleared at the start of each tick.
+    pub fn mob_log(&self) -> &MobTurnLog {
+        &self.mob_log
+    }
+
+    /// The facts behind a mob's entry: the whole of what an edit's wake needs to re-derive it.
+    fn mob_facts(&self, slot: u32) -> crate::mob::Facts {
+        let m = &self.mobs[slot as usize];
+        crate::mob::Facts {
+            mob: slot,
+            tick_count: m.tick_count,
+            id: m.id,
+            moving: m.moving(),
+            cadences: m.row.cadences(),
+            // `Entity.getOnPos`: the cell the body stands on, by the expression `travel` reads.
+            feet: block_pos(Vec3::new(m.position.x, m.position.y - 0.500001, m.position.z)),
+            here: block_pos(m.position),
+            from: self.game_time.max(0) as u64,
+            horizon: u64::MAX,
+        }
+    }
+
+    fn renew_mob(&mut self, slot: u32) {
+        let facts = self.mob_facts(slot);
+        if let Some(&handle) = self.mob_handles.get(slot as usize) {
+            self.calendar.renew(handle, &TurnFacts::Mob(facts));
+        }
+    }
+
+    /// One mob turn: the body's carried ticks, then the tick the calendar asked for.
+    ///
+    /// The ticks a mob spends between two of its turns are not skipped: [`crate::mob::Mob::idle`] runs
+    /// the body's own tick for each of them, so a turned-over mob stands exactly where a
+    /// ticked-every-tick mob stands, to the bit. What is not run is the AI: no parity, no gate, no
+    /// draw.
+    ///
+    /// The mob reads **the world**, not the base it was built over: a bot's edit is a cell a cow's
+    /// tick reads, and a cow that read a different world from the bot beside it would be the second
+    /// world this lane exists to delete.
+    fn run_mob_turn(&mut self, cause: crate::mob::MobCause, now: u64) {
+        let i = cause.mob as usize;
+        let gap = now.saturating_sub(self.mob_last[i]);
+        {
+            let Self { world, mobs, mob_draws, mob_posed, mob_log, .. } = self;
+            mob_log.causes.push(cause);
+            if gap > 1 {
+                mobs[i].idle(&*world, (gap - 1) as i32);
+            }
+            let step = mobs[i].tick(&*world, mob_posed, &mut mob_draws[i]);
+            if let Some((body, hit)) = step.hit {
+                mob_log.hits.push((i, body, hit));
+            }
+            if let Some(point) = step.drawn {
+                mob_log.drawn.push((i, point));
+            }
+            if step.jumped {
+                mob_log.jumped.push(i);
+            }
+        }
+        self.mob_last[i] = now;
+        self.renew_mob(cause.mob);
     }
 
     pub fn queue_block_event(&mut self, pos: BlockPos, block_id: BlockId, event_id: i32, param: i32) {
@@ -3087,16 +3342,22 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// 2. `BlockTicks` (`MAX_TICKS_PER_TICK` cap)
     /// 3. `FluidTicks` (`MAX_TICKS_PER_TICK` cap)
     /// 4. `BlockEvents` (pistons)
-    /// 5. `Entities` (falling blocks, boats, pearls, living/crowd push, plate/tripwire hooks)
+    /// 5. `Entities` (mobs, falling blocks, boats, pearls, living/crowd push, plate/tripwire hooks)
     /// 6. `BlockEntities` (moving pistons)
     ///
     /// Phases 2 and 3 are the world's own calendar read once each: `collect_due` gathered a whole
     /// phase before any of its ticks ran, so a turn scheduled *by* a tick — even with a delay of
     /// zero — waits for the next tick, exactly as the jar's two `collect_due` calls did.
+    ///
+    /// The mob column belongs to phase 5, which is the jar's `entityTickList.forEach`, and it is read
+    /// **only when it holds a turn**: iterating an empty collection is not work, so a world that
+    /// spawns no mob reads the two columns it always read, and its account — `consulted()`,
+    /// `looked()`, `fired()`, `wakes()` — is the account it gave before there was a mob column.
     pub fn step_tick(&mut self) -> WorldTick {
         self.game_time += 1;
         let gt = self.game_time;
         let now = gt.max(0) as u64;
+        self.mob_log.clear();
 
         self.handling_tick = true;
         let mut scratch = std::mem::take(&mut self.turn_scratch);
@@ -3114,13 +3375,29 @@ impl<'a, W: World> SimWorld<'a, W> {
         for c in &scratch {
             self.run_turn(c.cause);
         }
-        self.turn_scratch = scratch;
         self.handling_tick = false;
 
         // Phase 3: BlockEvents (pistons)
         let block_events_ran = self.run_block_events();
 
-        // Phase 4: Entities
+        // Phase 4: Entities. The mob column first: its turns are the ones the calendar schedules,
+        // and the passes below are the subsystems that were always run. The two do not read each
+        // other today, so the order inside this phase is unobservable — it is written here because
+        // the phase is the jar's one entity loop and a scheduled turn is the part of it this world
+        // knows the tick of in advance.
+        let mob_ticks_ran = if self.calendar.holds(Class::Mob) {
+            self.calendar.due_class_into(Class::Mob, now, MAX_TICKS_PER_TICK, &mut scratch);
+            let ran = scratch.len();
+            let causes: Vec<Turn> = scratch.iter().map(|c| c.cause).collect();
+            for cause in causes {
+                self.run_turn(cause);
+            }
+            ran
+        } else {
+            0
+        };
+        self.turn_scratch = scratch;
+
         let falling_blocks_ticked = self.tick_falling_blocks();
         let boats_ticked = self.tick_boats();
         let pearls_ticked = self.tick_pearls();
@@ -3134,6 +3411,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             game_time: gt,
             block_ticks_ran,
             fluid_ticks_ran,
+            mob_ticks_ran,
             block_events_ran,
             block_entities_ticked,
             falling_blocks_ticked,
@@ -3148,12 +3426,22 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// as it drains), so a rule that re-schedules the same cell inside this call is accepted — the
     /// jar's own order, where `LevelChunkTicks.poll` releases the `(kind, pos)` key before the tick
     /// body runs.
-    fn run_turn(&mut self, cause: CellCause) {
-        match cause.machine {
-            Machine::Block(kind) => self.run_block_tick(cause.pos, kind),
-            Machine::Fluid(kind) => self.run_fluid_tick(cause.pos, kind),
+    fn run_turn(&mut self, cause: Turn) {
+        match cause {
+            Turn::Cell(CellCause { pos, machine }) => {
+                match machine {
+                    Machine::Block(kind) => self.run_block_tick(pos, kind),
+                    Machine::Fluid(kind) => self.run_fluid_tick(pos, kind),
+                }
+                self.finish_turn(CellCause { pos, machine });
+            }
+            // The mob column is drained by [`SimWorld::step_tick`]'s entity phase, which needs the
+            // tick number for the carried gap; a mob cause cannot reach here.
+            Turn::Mob(cause) => {
+                let now = self.game_time.max(0) as u64;
+                self.run_mob_turn(cause, now);
+            }
         }
-        self.finish_turn(cause);
     }
 }
 

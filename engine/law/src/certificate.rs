@@ -642,6 +642,42 @@ impl<C, F> Certificate<C, F> {
             && self.deps == other.deps
             && self.form == other.form
     }
+
+    /// The same claim in a **wider alphabet**: one calendar can then hold two generators' turns
+    /// without either generator knowing the other exists.
+    ///
+    /// A wheel is `Wheel<C, F>`, so a column per [`Class`] is not enough to put a cell's machine and
+    /// a mob's cadence in one calendar: the cause type itself has to be the world's, not the
+    /// generator's. `widen` is the whole of the conversion — one map over the form, with the seat,
+    /// the dependencies and the horizon moving across unchanged, because they are facts about *when*
+    /// and *what it reads*, and not about which generator wrote them.
+    ///
+    /// `F` is dropped, and that is the point rather than a loss: an entry stores only its deriver,
+    /// so the wider entry stores the wider deriver. `wrap` injects the narrow cause into the wider
+    /// alphabet and `derive` is the wider alphabet's re-deriver — it must be the function that
+    /// unwraps the wide facts and calls the generator again, or an edit's wake would re-derive a
+    /// claim into the narrow alphabet and lose it.
+    ///
+    /// The key is unchanged, so a widened entry sorts where it sorted. Two generators whose kinds
+    /// collide in the key's last slot cannot collide on the wheel either, because a kind is only
+    /// ever compared inside one column.
+    pub fn widen<D, G>(
+        self,
+        wrap: fn(C) -> D,
+        derive: fn(&G) -> Certificate<D, G>,
+    ) -> Certificate<D, G>
+    where
+        C: Copy,
+    {
+        let form = match self.form {
+            Form::Settled => Form::Settled,
+            Form::Crossings(list) => Form::Crossings(
+                list.iter().map(|c| Crossing { at: c.at, cause: wrap(c.cause) }).collect(),
+            ),
+            Form::Gait { first, period, cause } => Form::Gait { first, period, cause: wrap(cause) },
+        };
+        Certificate { seat: self.seat, form, deps: self.deps, horizon: self.horizon, derive }
+    }
 }
 
 impl<C: Copy, F> Certificate<C, F> {
@@ -899,6 +935,17 @@ impl<C, F> Wheel<C, F> {
 
     pub fn column(&self, class: Class) -> impl Iterator<Item = u32> + '_ {
         self.columns[class.column()].iter().copied()
+    }
+
+    /// Does this column hold a turn? One `is_empty`, whatever the world has in it.
+    ///
+    /// The world asks this before it reads a column, and the answer is why a world that spawns no
+    /// mob reads two columns a tick and not three: iterating an empty collection is not work, so a
+    /// world with no mob does not drain the mob column and its [`Wheel::consulted`] says so. The
+    /// count of columns read stays a statement about the world's shape, not about the number of
+    /// entries — this test is O(1) and never materialises an entry, so it cannot be a scan.
+    pub fn holds(&self, class: Class) -> bool {
+        !self.columns[class.column()].is_empty()
     }
 
     pub fn resting(&self) -> &[u32] {
