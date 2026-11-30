@@ -378,3 +378,36 @@ fn an_entry_is_a_few_words() {
     assert!(dep <= 24, "a dep is {dep} B: a kind and a position");
     assert!(crossing <= 16, "a crossing is {crossing} B: a tick and its cause");
 }
+
+/// The wheel is the world's question and a row is its answer: what a class's column hands back,
+/// what the phase reads at a tick, and what releasing a claim leaves behind. The row states the
+/// crossings, so every one of the three is checked against the row and not against the wheel.
+#[test]
+fn the_wheels_drain_hands_back_the_rows_crossings() {
+    for (i, line) in rows().iter().enumerate() {
+        let row = parse(i as u16 + 1, line);
+        let label = line.split('\t').nth(9).unwrap_or("?");
+        let cert = daylight::derive(&row.facts);
+
+        // `next_at_or_after(t)` is the same list read from `t`: the first crossing at or after it.
+        for t in 0..=row.horizon_eff {
+            let want = row.crossings.iter().copied().find(|c| c.at >= t);
+            assert_eq!(cert.next_at_or_after(t), want, "row {i} ({label}): next at or after {t}");
+        }
+
+        // The drain: one column, read to the row's own horizon, one cause per crossing.
+        let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
+        let handle = wheel.place(cert.clone());
+        let mut out = Vec::new();
+        wheel.due_class_into(Class::Sensor, row.horizon_eff, row.crossings.len().max(1), &mut out);
+        assert_eq!(out, row.crossings, "row {i} ({label}): the drain");
+        assert_eq!(wheel.entry(handle).is_some(), true, "row {i} ({label}): still held");
+
+        // A released claim owes nothing: its slot is free and the drain finds nothing.
+        assert!(wheel.release(handle), "row {i} ({label}): release");
+        assert_eq!(wheel.entry(handle).is_some(), false, "row {i} ({label}): released");
+        let mut after = Vec::new();
+        wheel.due_class_into(Class::Sensor, row.horizon_eff, row.crossings.len().max(1), &mut after);
+        assert!(after.is_empty(), "row {i} ({label}): a released claim owes nothing");
+    }
+}

@@ -198,6 +198,24 @@ fn the_table_in_the_witness_is_the_table_in_the_law() {
         assert_eq!(row.flags, num(f[7]).map(|flags| flags as i32), "{} flags", f[0]);
         assert_eq!(row.feedback, feedback(f[8]), "{} feedback", f[0]);
         assert_eq!(row.until, until(f[9]), "{} certificate", f[0]);
+        // The row's `press` and `until` columns are the deadline this cell owes, so ask the row's
+        // own `Sensor::deadline` for them: the seat carries the row it came from, the number is the
+        // press, and the cause is the word in `until`.
+        let pos = [0, 64, 0];
+        let facts = row.deadline(pos, true, 11, 2_000);
+        assert_eq!(facts.pos, pos, "{} deadline cell", f[0]);
+        assert_eq!(facts.pressed_at, 11, "{} deadline tick", f[0]);
+        assert_eq!(facts.horizon, 2_000, "{} deadline horizon", f[0]);
+        assert_eq!(facts.owes, num(f[5]).unwrap_or(0), "{} deadline owes the press", f[0]);
+        assert_eq!(
+            facts.cause,
+            match f[9] {
+                "timer" => law::sensors::deadline::Cause::End,
+                _ => law::sensors::deadline::Cause::Recheck,
+            },
+            "{} deadline cause is the row's `until`",
+            f[0]
+        );
         // The provenance names rows that must exist in the jar table it cites; a `kind/a,b` group
         // carries its kind to the names that follow it in the same group.
         let jar = f[10].strip_prefix("jar:").expect("provenance starts with jar:");

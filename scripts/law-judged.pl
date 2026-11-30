@@ -1,11 +1,13 @@
 #!/usr/bin/perl
 # How much of the law do the tables judge?
 #
-# A counted line of engine/law/src is *judged* when it sits inside a function whose name a test that
-# reads a table from engine/law/tests/data/ calls. Attribution is by name, and only for a name the
-# law declares once, so a function reached through a wrapper, a trait impl or an alias scores zero:
-# the number is a floor, never a ceiling. It is not executed-line coverage — this tree carries no
-# instrumentation. Method and its first reading: jobs/yarn-ball/judged.md.
+# A counted line of engine/law/src is *judged* when it sits inside a function a test that reads a
+# table from engine/law/tests/data/ names. Attribution is by name, and a bare name counts only when
+# the law declares it once; a **qualified** name — `items::tick(` — counts when the file whose stem
+# is that module declares it once, because the path states which `tick` is meant. A function reached
+# only through a wrapper, a trait impl or an alias still scores zero: the number is a floor, never a
+# ceiling. It is not executed-line coverage — this tree carries no instrumentation. Method and its
+# first reading: jobs/yarn-ball/judged.md; the qualified rule and what it moved: the same file.
 #
 # A table is *count-protected* when a test that reads it asserts its row total, so deleting a row is
 # a red build. Count protection is a control, not evidence: it says a row cannot disappear, not that
@@ -76,6 +78,34 @@ sub functions {
     return @out;
 }
 
+sub modules {
+    # Every `pub mod NAME {…}` of a file, as { name, from, to }: the first and last line of the
+    # block, so a function can be asked whether it sits inside one.
+    my ($src) = @_;
+    my $blank = blanked($src);
+    my @starts = (0);
+    while ($src =~ /\n/g) { push @starts, pos($src) }
+    my @out;
+    while ($blank =~ /\bpub\s+mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g) {
+        my $name = $1;
+        my $open = index($blank, '{', $-[0]);
+        next if $open < 0;
+        my ($depth, $end) = (0, undef);
+        for (my $i = $open; $i < length($blank); $i++) {
+            my $ch = substr($blank, $i, 1);
+            if ($ch eq '{') { $depth++ }
+            elsif ($ch eq '}') { $depth--; if ($depth == 0) { $end = $i; last } }
+        }
+        next unless defined $end;
+        push @out, {
+            name => $name,
+            from => 1 + scalar(grep { $_ <= $open } @starts),
+            to   => 1 + scalar(grep { $_ <= $end } @starts),
+        };
+    }
+    return @out;
+}
+
 # 1. The tests that read a table: their text decides which names carry a verdict.
 my (%reads, %test_src);
 my $judged_text = '';
@@ -90,19 +120,30 @@ for my $t (@TESTDIR) {
     }
 }
 my %called = map { $_ => 1 } ($judged_text =~ /\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g);
+my (%qualified, %path);    # `module::name(` and `file::module::name(`, which say which one is meant
 {   # A name in a comment is not a call. Strings stay: they carry the table paths read above.
     my $uncommented = $judged_text;
     $uncommented =~ s{//[^\n]*}{' ' x length $&}ge;
     %called = map { $_ => 1 } ($uncommented =~ /\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g);
+    while ($uncommented =~ /\b([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\(/g) {
+        $qualified{"$1::$2"} = 1;
+    }
+    while ($uncommented =~ /\b([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\(/g) {
+        $path{"$1::$2::$3"} = 1;
+    }
 }
 
 # 2. The law's functions, and the names it declares once.
-my (%declared, @fns, %src_of);
+my (%declared, @fns, %src_of, %stem_of, %in_file, %nested_in, %mod_file);
 my $src_counted = 0;
 for my $f (@SRC) {
     my $src = slurp($f);
     $src_of{$f} = $src;
     $src_counted += counted_lines($src);
+    (my $stem = $f) =~ s{^.*/}{}; $stem =~ s{\.rs$}{};
+    $stem_of{$f} = $stem;
+    my @mod_spans = modules($src);
+    $mod_file{ $_->{name} }{ $f } = 1 for @mod_spans;
     my @in_test;
     open my $sp, '-|', 'perl', 'scripts/law-lines.pl', '--test-spans', $f or die;
     while (<$sp>) { chomp; my ($a, $b) = split /:/; push @in_test, [ $a, $b ] }
@@ -113,6 +154,15 @@ for my $f (@SRC) {
         for my $s (@in_test) { $inside = 1 if $fn->{from} >= $s->[0] && $fn->{from} <= $s->[1] }
         $fn->{in_test} = $inside;
         $declared{ $fn->{name} }++ unless $inside;
+        $in_file{$stem}{ $fn->{name} }++ unless $inside;
+        # A `pub mod sub { … }` block in this file: a function inside one is named `sub::name(`
+        # by a test, and that path is as good a name as the file stem is.
+        for my $m (@mod_spans) {
+            next unless $fn->{from} >= $m->{from} && $fn->{to} <= $m->{to};
+            $fn->{nest}{ $m->{name} } = 1;
+            next if $inside;
+            $nested_in{$f}{$m->{name}}{ $fn->{name} }++ ;
+        }
         push @fns, $fn;
     }
 }
@@ -127,7 +177,23 @@ for my $f (@SRC) {
         $covered_to = $fn->{to};
         my $n = counted_lines($src_of{$f}, $fn->{from}, $fn->{to});
         $body_lines += $n;
-        if ($called{ $fn->{name} } && ($declared{ $fn->{name} } || 0) == 1) {
+        my $stem = $stem_of{$f};
+        my $named = ($called{ $fn->{name} } && ($declared{ $fn->{name} } || 0) == 1)
+            || ($qualified{"${stem}::$fn->{name}"} && ($in_file{$stem}{ $fn->{name} } || 0) == 1);
+        if (!$named && $fn->{nest}) {
+            for my $mod (sort keys %{ $fn->{nest} }) {
+                # A three-segment path — `certificate::daylight::at(` — names the file and the
+                # module, so it disambiguates on its own. A two-segment path, `daylight::at(`,
+                # needs the whole law to declare one module of that name. Either way the module
+                # must declare the function once, or the path would still be a guess.
+                my $declares_once = ($nested_in{$f}{$mod}{ $fn->{name} } || 0) == 1;
+                next unless $declares_once;
+                $named = 1, last if $path{"${stem}::${mod}::$fn->{name}"};
+                $named = 1, last if $qualified{"${mod}::$fn->{name}"}
+                    && scalar(keys %{ $mod_file{$mod} || {} }) == 1;
+            }
+        }
+        if ($named) {
             $judged += $n;
             $per_file{$f}{judged} += $n;
         } else {
