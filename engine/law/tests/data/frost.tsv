@@ -1,0 +1,26 @@
+# LivingEntity.aiStep:697-768 (removeFrost / tryAddFrost / getPercentFrozen / isFullyFrozen),
+# the law's port at engine/law/src/core.rs:966-969. A freeze tick is a cause, not a poll.
+# columns: provenance ticks_frozen in_powder_snow can_freeze feet_non_air tick frozen frost_bits damage_bits
+# provenance: derived - re-computed in f32 from the Mojang expression, not from the law:
+#   frozen = in_powder_snow && can_freeze ? ticks_frozen : max(ticks_frozen - 2, 0);
+#   speed   = feet_non_air && frozen > 0 ? -0.05f * (min(frozen,140) as f32 / 140.0f) : none;
+#   damage  = tick % 40 == 0 && frozen >= 140 && can_freeze ? 1.0f : none.
+derived:core.rs:966	0	0	1	1	0	0	-	-
+derived:core.rs:966	1	0	1	1	0	0	-	-
+derived:core.rs:966	2	0	1	1	0	0	-	-
+derived:core.rs:966	3	0	1	1	1	1	bf3767dce0000000	-
+derived:core.rs:966	10	0	1	1	7	8	bf6767dce0000000	-
+derived:core.rs:966	10	1	1	1	7	10	bf6d41d440000000	-
+derived:core.rs:966	10	1	0	1	7	8	bf6767dce0000000	-
+derived:core.rs:966	70	1	1	1	0	70	bf999999a0000000	-
+derived:core.rs:966	69	1	1	1	0	69	bf993bfa20000000	-
+derived:core.rs:966	139	1	1	1	0	139	bfa96ac9e0000000	-
+derived:core.rs:966	140	1	1	1	0	140	bfa99999a0000000	3f800000
+derived:core.rs:966	140	1	1	1	39	140	bfa99999a0000000	-
+derived:core.rs:966	140	1	1	1	40	140	bfa99999a0000000	3f800000
+derived:core.rs:966	141	1	1	1	40	141	bfa99999a0000000	3f800000
+derived:core.rs:966	140	1	0	1	40	138	bfa93bfa20000000	-
+derived:core.rs:966	140	0	1	1	40	138	bfa93bfa20000000	-
+derived:core.rs:966	140	1	1	0	40	140	-	3f800000
+derived:core.rs:966	141	1	1	1	80	141	bfa99999a0000000	3f800000
+derived:core.rs:966	280	1	1	1	0	280	bfa99999a0000000	3f800000

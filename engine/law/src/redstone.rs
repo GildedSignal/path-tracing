@@ -489,3 +489,202 @@ pub mod daylight {
     }
 
 }
+
+/// `DaylightDetectorBlock`'s schedule: the sun angles at which the output next changes, computed
+/// forward once, and the emptiness that says nothing can happen until an edit.
+///
+/// The detector does not sense. At placement, and again at every edit that breaks its key, the law
+/// marches `updateSignalStrength` forward through one full turn of the sun and hands back each
+/// change as a cause. Between two changes the output is a constant, so there is nothing to poll;
+/// and when the march finds no change at all the certificate is *empty*, which is the proof that
+/// nothing happens for the whole turn.
+///
+/// The march steps one entry of the sine table, which is the primitive's own quantum: the level
+/// cannot change between two steps without showing it at one of them. The cost is one turn's
+/// entries, paid at placement and at each edit, never per tick.
+pub mod daylight_schedule {
+    use super::daylight::update_signal_strength;
+
+    /// The angle domain a certificate covers: one full turn of the sun.
+    pub const TURN_DEG: f32 = 360.0;
+    /// The march's step: one entry of `sin.bin` (65,536 to the turn).
+    pub const STEP_DEG: f32 = TURN_DEG / 65536.0;
+    /// The most changes one turn can hold. A turn visits 16 levels at most, so 32 changes; the
+    /// full-sky detector's turn is 30.
+    pub const MAX_CHANGES: usize = 34;
+
+    /// The facts a certificate is computed from: the sky's access and the weather's darken (the two
+    /// `sky_brightness` is the difference of, kept apart so either edit is seen), and the block's
+    /// own `inverted` property.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Key {
+        pub sky_access: i32,
+        pub darken: i32,
+        pub inverted: bool,
+    }
+
+    impl Key {
+        /// `Level.getEffectiveSkyBrightness(pos)`: `skyLight - skyDarken`.
+        pub const fn brightness(self) -> i32 { self.sky_access - self.darken }
+        pub fn strength(self, angle_deg: f32) -> i32 {
+            update_signal_strength(self.brightness(), angle_deg, self.inverted)
+        }
+    }
+
+    /// What ends a certificate. `Time` is the dimension's time row (the phase's origin and rate):
+    /// the schedule still stands as the phase advances, because the next change is the one it
+    /// already names. Any of the others re-derives it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Edit {
+        /// The sky's access to the detector changed (a block placed or broken above it).
+        SkyAccess,
+        /// The weather's darken changed.
+        Weather,
+        /// The dimension's time row changed.
+        Time,
+        /// The block's own state changed (`inverted`, or the block replaced).
+        State,
+    }
+
+    /// One change of the output: the sun angle at which it happens, and the level it changes to.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Change {
+        pub angle_deg: f32,
+        pub level: i32,
+    }
+
+    /// The schedule: every change in the turn ahead, in order. Empty is a proof, not a gap.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Certificate {
+        pub key: Key,
+        changes: [Change; MAX_CHANGES],
+        len: usize,
+    }
+
+    impl Certificate {
+        pub fn changes(&self) -> &[Change] { &self.changes[..self.len] }
+        /// The next cause to enqueue; `None` when the certificate is empty.
+        pub fn next(&self) -> Option<Change> { self.changes().first().copied() }
+        pub fn is_empty(&self) -> bool { self.len == 0 }
+        /// Whether the schedule still stands under `edit`.
+        pub fn survives(&self, edit: Edit) -> bool { edit == Edit::Time }
+        /// The level the output holds at `angle_deg`, which is also the one the turn returns to.
+        pub fn level_at(&self, angle_deg: f32) -> i32 { self.key.strength(angle_deg) }
+    }
+
+    /// Computes the schedule forward from `from_deg` over one turn, one sine-table entry apart.
+    pub fn schedule(key: Key, from_deg: f32) -> Certificate {
+        let mut changes = [Change { angle_deg: 0.0, level: 0 }; MAX_CHANGES];
+        let mut len = 0;
+        let mut level = key.strength(from_deg);
+        for i in 1..=65536u32 {
+            let angle = wrap_turn(from_deg + (i as f32) * STEP_DEG);
+            let next = key.strength(angle);
+            if next != level {
+                debug_assert!(len < MAX_CHANGES, "daylight: more changes than a turn can hold");
+                changes[len] = Change { angle_deg: angle, level: next };
+                len += 1;
+                level = next;
+            }
+        }
+        Certificate { key, changes, len }
+    }
+
+    /// The next change only; `None` when the certificate is empty.
+    pub fn next_change(key: Key, from_deg: f32) -> Option<Change> { schedule(key, from_deg).next() }
+
+    pub(crate) fn wrap_turn(mut angle: f32) -> f32 {
+        while angle >= TURN_DEG { angle -= TURN_DEG; }
+        while angle < 0.0 { angle += TURN_DEG; }
+        angle
+    }
+}
+
+#[cfg(test)]
+mod daylight_certificate {
+    use super::daylight::update_signal_strength;
+    use super::daylight_schedule::*;
+
+    fn from_bits(s: &str) -> f32 { f64::from_bits(u64::from_str_radix(s, 16).unwrap()) as f32 }
+
+    /// `engine/law/tests/data/daylight.tsv`: the certificate, re-derived from `sin.bin` and the
+    /// Mojang expression rather than from the code under test.
+    #[test]
+    fn witnessed_daylight_certificate() {
+        let mut count = 0usize;
+        for (line, row) in include_str!("../tests/data/daylight.tsv").lines().enumerate() {
+            if row.starts_with('#') || row.trim().is_empty() { continue; }
+            let c: Vec<&str> = row.split('\t').collect();
+            assert_eq!(c.len(), 8, "line {line}: eight columns");
+            let key = Key { sky_access: c[0].parse().unwrap(), darken: c[1].parse().unwrap(), inverted: c[2] == "1" };
+            let from = from_bits(c[3]);
+            let expected: usize = c[4].parse().unwrap();
+            let certificate = schedule(key, from);
+            assert_eq!(certificate.key, key, "line {line} key");
+            assert_eq!(certificate.changes().len(), expected, "line {line} count from {from} deg");
+            match (certificate.next(), c[5]) {
+                (None, "-") => {}
+                (None, angle) => panic!("line {line}: empty certificate, row says {angle}"),
+                (Some(change), "-") => panic!("line {line}: certificate starts at {}, row says empty", change.angle_deg),
+                (Some(change), angle) => {
+                    assert_eq!(change.angle_deg.to_bits(), from_bits(angle).to_bits(), "line {line} first angle");
+                    assert_eq!(change.level, c[6].parse::<i32>().unwrap(), "line {line} first level");
+                    assert_eq!(change.level, key.strength(change.angle_deg), "line {line}: the level it changes to");
+                }
+            }
+            let held = certificate.changes().last().map_or(key.strength(from), |change| change.level);
+            assert_eq!(held, c[7].parse::<i32>().unwrap(), "line {line} last level");
+            for change in certificate.changes() {
+                let before = wrap_turn(change.angle_deg - STEP_DEG);
+                assert_ne!(key.strength(before), change.level, "line {line}: no change at {} deg", change.angle_deg);
+            }
+            count += 1;
+        }
+        assert_eq!(count, 29, "daylight certificate rows");
+    }
+
+    /// The schedule is the tick law: stepping the angle one entry at a time never disagrees with
+    /// it, and an empty certificate means one level for the whole turn.
+    #[test]
+    fn certificate_agrees_with_the_strength_law() {
+        for sky_access in 0..=15 {
+            for inverted in [false, true] {
+                let key = Key { sky_access, darken: 0, inverted };
+                let from = 17.5f32;
+                let certificate = schedule(key, from);
+                let mut level = key.strength(from);
+                let mut seen = 0;
+                for i in 1..=65536u32 {
+                    let angle = wrap_turn(from + (i as f32) * STEP_DEG);
+                    let next = key.strength(angle);
+                    if next != level {
+                        assert_eq!(certificate.changes()[seen].level, next, "sky {sky_access} inverted {inverted} at {angle} deg");
+                        seen += 1;
+                        level = next;
+                    }
+                }
+                assert_eq!(seen, certificate.changes().len(), "sky {sky_access} inverted {inverted}");
+                assert_eq!(certificate.is_empty(), seen == 0);
+            }
+        }
+    }
+
+    /// A certificate is broken by an edit to its key and by nothing else; the phase advancing is
+    /// what the schedule already answers.
+    #[test]
+    fn only_the_phase_advance_keeps_a_certificate() {
+        let certificate = schedule(Key { sky_access: 15, darken: 0, inverted: false }, 0.0);
+        assert!(!certificate.is_empty());
+        assert!(certificate.survives(Edit::Time));
+        for edit in [Edit::SkyAccess, Edit::Weather, Edit::State] {
+            assert!(!certificate.survives(edit), "{edit:?} re-derives the schedule");
+        }
+        let dark = schedule(Key { sky_access: 0, darken: 0, inverted: false }, 0.0);
+        assert!(dark.is_empty());
+        assert_eq!(dark.level_at(0.0), update_signal_strength(0, 0.0, false));
+        let inverted_full = schedule(Key { sky_access: 15, darken: 0, inverted: true }, 0.0);
+        assert!(inverted_full.is_empty());
+        assert_eq!(inverted_full.level_at(123.0), 0);
+        assert!(schedule(Key { sky_access: 15, darken: 15, inverted: false }, 0.0).is_empty());
+    }
+}
