@@ -17,6 +17,9 @@
 //!
 //! `crossings` is `tick:signal` pairs, ascending, comma-separated, or `-` for none — the
 //! certificate that finds nothing. `label` is prose for the reader and is not otherwise used.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::certificate::{
     daylight, Certificate, Class, Crossing, Dep, Deps, Edit, Evidence, Generator, Local, Phase,
@@ -42,9 +45,7 @@ fn row_seat(row: u16) -> Seat {
 }
 
 fn rows() -> Vec<&'static str> {
-    include_str!("data/certificate.tsv").lines()
-        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
-        .collect()
+    walk::rows!("data/certificate.tsv").rows().iter().map(|row| row.written()).collect()
 }
 
 struct Row {

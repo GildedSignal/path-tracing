@@ -9,6 +9,9 @@
 //! `fire_walk` is **not** a row: it runs the recurrence over a stated draw stream and pins the shape
 //! of a fire's life (15 rungs of 30 ticks, then the death draw). It may change with the code; the
 //! rows above may not.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::basis::cell::{BlockId, StateId};
 use law::fire;
@@ -17,10 +20,7 @@ use law::{Aabb, Inside, piston::PushReaction};
 
 /// The rows: tag, then its fields, then the provenance the table's last column carries.
 fn rows() -> impl Iterator<Item = Vec<&'static str>> {
-    include_str!("data/fire.tsv")
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .map(|l| l.split('\t').map(|f| f.trim_end_matches('\r')).collect())
+    walk::rows!("data/fire.tsv", kinds).into_iter().map(|row| row.fields().to_vec())
 }
 
 #[test]

@@ -14,12 +14,14 @@
 //!
 //! The module is **scenery** — `the_module_states_that_it_is_scenery` guards the banner that says
 //! so. Nothing here pins an implementation: a row is state in, decisions out.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::items::Stock;
 use law::trading::{self, Cost, Offer};
 
 const SOURCE: &str = include_str!("../src/trading.rs");
-const ROWS: &str = include_str!("data/trading.tsv");
 const TAGS: [&str; 15] = [
     "DEMAND", "PRICE", "REP", "HERO", "OUT_OF_STOCK", "NEEDS_RESTOCK", "FORCE_OUT_OF_STOCK",
     "USE_ONE", "RESTOCK", "CATCHUP", "RESTOCK_ALLOWED", "NEXT_RESTOCK", "SATISFIED", "TAKE",
@@ -38,10 +40,9 @@ fn offer(cost_a: i32, max_uses: i32, demand: i32, multiplier: f32, special: i32,
 }
 
 fn rows(tag: &str) -> Vec<(usize, Vec<&'static str>)> {
-    ROWS.lines()
-        .enumerate()
-        .map(|(line, row)| (line, row.split_whitespace().collect::<Vec<_>>()))
-        .filter(|(_, fields)| fields.first() == Some(&tag))
+    walk::rows!("data/trading.tsv", kinds).into_iter()
+        .filter(|row| row.kind() == tag)
+        .map(|row| (row.line(), row.fields().to_vec()))
         .collect()
 }
 
@@ -93,15 +94,13 @@ fn restock_allowed(restocks_today: i32, now: i64, last_restock_game_time: i64) -
 #[test]
 fn every_row_is_a_known_tag_and_names_its_provenance() {
     let mut seen = 0;
-    for (line, fields) in ROWS.lines().enumerate() {
-        if fields.trim().is_empty() || fields.trim_start().starts_with('#') {
-            continue;
-        }
-        provenance(line, fields.split_whitespace().last().unwrap());
-        assert!(TAGS.contains(&fields.split_whitespace().next().unwrap()), "row {line} carries an unknown tag");
+    for row in walk::rows!("data/trading.tsv", kinds) {
+        let fields = row.fields();
+        provenance(row.line(), fields.last().unwrap());
+        assert!(TAGS.contains(&fields.first().unwrap()), "{row} carries an unknown tag");
         seen += 1;
     }
-    assert_eq!(seen, ROWS.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).count());
+    assert_eq!(seen, walk::rows!("data/trading.tsv", kinds).len());
 }
 
 #[test]

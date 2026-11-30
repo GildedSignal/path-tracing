@@ -14,6 +14,9 @@
 //!
 //! Nothing here resolves a collision or reads a fluid: a cart on rails has the law set its height
 //! from the rail line, and both are documented out of `rail_wire`.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::basis::cell::{BlockId, StateId};
 use law::minecart::{CartConditions, Minecart, RailShape};
@@ -99,8 +102,8 @@ fn shape_of(name: &str) -> RailShape {
 fn rail_wire_witness() {
     // The jar's executed trace: `MC_TICK scene tick px py pz vx vy vz`, every value raw `f64` bits.
     let mut jar: HashMap<(&'static str, usize), [u64; 6]> = HashMap::new();
-    for row in include_str!("data/world_items_vehicles.tsv").lines() {
-        let f: Vec<&str> = row.split('\t').collect();
+    for row in walk::rows!("data/world_items_vehicles.tsv", kinds) {
+        let f = row.fields();
         if f[0] != "MC_TICK" {
             continue;
         }
@@ -113,11 +116,8 @@ fn rail_wire_witness() {
 
     // This witness: the rail the cart is on, per scene and tick.
     let mut expected: HashMap<(&'static str, usize), (BlockPos, RailShape, bool, bool)> = HashMap::new();
-    for row in include_str!("data/rail_wire.tsv").lines() {
-        if row.trim().is_empty() || row.starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = row.split('\t').collect();
+    for row in walk::rows!("data/rail_wire.tsv") {
+        let f = row.fields();
         let cell: BlockPos = [f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap()];
         expected.insert((f[0], f[1].parse().unwrap()), (cell, shape_of(f[5]), f[6] == "1", f[7] == "1"));
     }
@@ -163,7 +163,7 @@ fn table_row_counts() {
     assert_eq!(rows_of(include_str!("data/world_items_vehicles.tsv")), 467, "data/world_items_vehicles.tsv");
 }
 
-/// Data rows: not blank, not a comment.
+/// Data rows: not blank, not a comment — the walker's own count.
 fn rows_of(text: &str) -> usize {
-    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+    walk::Table::ragged("a counted table", text).len()
 }

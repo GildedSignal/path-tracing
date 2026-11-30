@@ -26,7 +26,8 @@ use law::piston::{
 use law::piston::Direction;
 use law::{Aabb, BlockPos, Vec3};
 
-const TABLE: &str = include_str!("data/piston.tsv");
+#[path = "support/walk.rs"]
+mod walk;
 
 // ============================================================================
 // The block kinds a row may name, and the bounds a row may give the level
@@ -840,13 +841,8 @@ fn rows() -> Vec<String> {
     rows
 }
 
-fn table_rows() -> Vec<(usize, String)> {
-    TABLE
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty() && !line.starts_with('#'))
-        .map(|(n, line)| (n + 1, line.trim_end().to_string()))
-        .collect()
+fn table_rows() -> Vec<(usize, &'static str)> {
+    walk::rows!("data/piston.tsv", kinds).into_iter().map(|row| (row.line(), row.written())).collect()
 }
 
 fn family(row: &str) -> &str {
@@ -855,7 +851,7 @@ fn family(row: &str) -> &str {
 
 /// The one comparison the table stands on: every emitted row against its expected row, in order,
 /// with the row named when they differ.
-fn compare(produced: &[String], table: &[(usize, String)]) -> Result<(), String> {
+fn compare(produced: &[String], table: &[(usize, &str)]) -> Result<(), String> {
     if produced.len() != table.len() {
         return Err(format!(
             "the table holds {} rows, the law emits {}",
@@ -953,13 +949,13 @@ fn one_step_mutations_are_caught() {
             .iter()
             .position(|(_, row)| family(row) == name && (name != "RUNS" || row.contains(';')))
             .unwrap_or_else(|| panic!("{name}: no row to perturb"));
-        let original = table[index].1.clone();
+        let original = table[index].1.to_string();
         let perturbed = mutate(&original);
         assert_ne!(perturbed, original, "{name}: the one-step mutation changed nothing");
 
         // the expected row moves, as a hand edit of the table would move it
         let mut edited = table.clone();
-        edited[index].1 = perturbed.clone();
+        edited[index].1 = &perturbed;
         let err = compare(&produced, &edited)
             .expect_err(&format!("{name}: a one-step change to the expected row passed the check"));
         assert!(err.contains(&format!("row {index} ")), "{name}: rejected, but not at row {index}: {err}");

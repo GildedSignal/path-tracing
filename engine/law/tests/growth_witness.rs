@@ -9,6 +9,9 @@
 //! Every `act` row now stands in a world and asks `growth::around` for its neighbourhood, light
 //! included: the row's four light numbers reach the law only as a plane's answers ([`Stated`]), so a
 //! row cannot hand the law a number the plane could not have produced without saying so.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 #[path = "support/scene.rs"]
 mod scene;
@@ -19,8 +22,6 @@ use law::light::{Brightness, Channel, Optics, Plane};
 use law::BlockPos;
 use scene::Scene;
 use std::collections::HashMap;
-
-const TABLE: &str = include_str!("data/growth.tsv");
 
 fn block(name: &str) -> StateId {
     BlockId::of(name).default_state()
@@ -170,12 +171,8 @@ fn above_name(writes: Option<Writes>, cell: StateId, values: i32) -> String {
 fn growth_rows() {
     let mut speed_rows = 0usize;
     let mut act_rows = 0usize;
-    for (index, raw) in TABLE.lines().enumerate() {
-        if raw.trim().is_empty() || raw.trim_start().starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = raw.split('\t').collect();
-        let row = index + 1;
+    for row in walk::rows!("data/growth.tsv", kinds) {
+        let f = row.fields();
         match f[0] {
             "speed" => {
                 assert_eq!(f.len(), 5, "row {row}: speed row shape");

@@ -1,3 +1,6 @@
+#[path = "support/walk.rs"]
+mod walk;
+
 // The witness for `env_damage`: what a hit costs, and which of the body's facts may ask for one.
 //
 // `data/env_damage.tsv` — one observation per row: a body in a state, and what one call to the
@@ -106,12 +109,9 @@ fn provenance(field: &str) -> bool {
 #[test]
 fn one_row_is_one_observation() {
     let mut count = 0;
-    for (line, row) in include_str!("data/env_damage.tsv").lines().enumerate() {
-        if row.trim().is_empty() || row.trim_start().starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = row.split('\t').collect();
-        assert_eq!(f.len(), 17, "row {line} has {} fields: {row}", f.len());
+    for row in walk::rows!("data/env_damage.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 17, "{row:?} states {} fields", f.len());
         let (sources, asked, landed) = (mask(f[1]), mask(f[9]), mask(f[10]));
         let mut state = PlayerState {
             health: h32(f[4]),
@@ -120,25 +120,25 @@ fn one_row_is_one_observation() {
             ..PlayerState::default()
         };
         if f[8] != "-" {
-            assert_eq!(f[8], "invulnerable", "row {line}: {row}");
+            assert_eq!(f[8], "invulnerable", "row {row}: {row}");
             state.profile = Profile { invulnerable: true, ..Profile::default() }.into();
         }
         let exposure = Exposure { sources, wall: wall(f[3]), tick: f[2].parse().unwrap() };
 
         let actual = ask(&mut state, exposure);
 
-        assert_eq!(actual.0, asked, "row {line} {}: asked {} != {}", f[0], names(actual.0), f[9]);
-        assert_eq!(actual.1, landed, "row {line} {}: landed {} != {}", f[0], names(actual.1), f[10]);
+        assert_eq!(actual.0, asked, "row {row} {}: asked {} != {}", f[0], names(actual.0), f[9]);
+        assert_eq!(actual.1, landed, "row {row} {}: landed {} != {}", f[0], names(actual.1), f[10]);
         for (what, got, want) in [
             ("health", state.health, h32(f[11])),
             ("last", state.hurt_cooldown.last_raw_hit, h32(f[13])),
             ("absorption", state.absorption, h32(f[14])),
             ("exhaustion", state.exhaustion, h32(f[15])),
         ] {
-            assert_eq!(got.to_bits(), want.to_bits(), "row {line} {}: {what} {got:?} != {want:?}", f[0]);
+            assert_eq!(got.to_bits(), want.to_bits(), "row {row} {}: {what} {got:?} != {want:?}", f[0]);
         }
-        assert_eq!(state.hurt_cooldown.remaining_ticks, f[12].parse::<i32>().unwrap(), "row {line} {}: cooldown", f[0]);
-        assert!(provenance(f[16]), "row {line} {}: provenance {} does not resolve", f[0], f[16]);
+        assert_eq!(state.hurt_cooldown.remaining_ticks, f[12].parse::<i32>().unwrap(), "row {row} {}: cooldown", f[0]);
+        assert!(provenance(f[16]), "row {row} {}: provenance {} does not resolve", f[0], f[16]);
         count += 1;
     }
     assert_eq!(count, 15, "rows in env_damage.tsv");

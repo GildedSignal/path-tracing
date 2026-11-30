@@ -8,6 +8,9 @@
 //! 2. `Tool.getMiningSpeed` and `Tool.isCorrectForDrops` are two independent first-match scans
 //!    over ONE row set, so a row may answer one column and be skipped by the other. The cases
 //!    below name which row index won each column, so the independence is asserted, not assumed.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::elytra::next_damage_will_break;
 use law::items::{self, Stock};
@@ -18,16 +21,15 @@ use std::fs;
 fn table() -> Vec<(&'static str, Vec<String>)> {
     let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/items_law.tsv"))
         .expect("tests/data/items_law.tsv");
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with('#') && !line.is_empty())
-        .map(|line| {
-            let mut fields = line.split('\t').map(str::to_string);
-            let kind: &'static str = match fields.next().expect("section tag").as_str() {
+    walk::Table::named("data/items_law.tsv", &text)
+        .into_iter()
+        .map(|row| {
+            let kind: &'static str = match row.kind() {
                 "item" => "item",
                 "rule" => "rule",
-                other => panic!("unknown item table section {other}"),
+                other => panic!("{row}: unknown item table section {other}"),
             };
-            (kind, fields.collect())
+            (kind, row.fields()[1..].iter().map(|field| field.to_string()).collect())
         })
         .collect()
 }
@@ -241,10 +243,5 @@ fn use_on_cell_is_derived_from_the_block_table_and_the_two_buckets() {
 /// it stands.
 #[test]
 fn table_row_counts() {
-    assert_eq!(rows_of(&fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/items_law.tsv")).expect("items_law.tsv")), 22, "data/items_law.tsv");
-}
-
-/// Data rows: not blank, not a comment.
-fn rows_of(text: &str) -> usize {
-    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+    assert_eq!(walk::Table::named("data/items_law.tsv", &fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/items_law.tsv")).expect("items_law.tsv")).len(), 22, "data/items_law.tsv");
 }

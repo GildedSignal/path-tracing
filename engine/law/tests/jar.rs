@@ -1,24 +1,27 @@
+#[path = "support/walk.rs"]
+mod walk;
+
 use law::{Aabb, Vec3, VoxelShape, basis::sweep::shapes as collide_with_shapes};
 
 #[test]
 fn jar_collision_corpus(){
-    for (line, row) in include_str!("data/shapes.tsv").lines().filter(|l| !l.starts_with('#')).enumerate(){
-        let v:Vec<_>=row.split_whitespace().map(|s|f64::from_bits(u64::from_str_radix(s, 16).unwrap())).collect();
+    for row in walk::rows!("data/shapes.tsv") {
+        let v:Vec<_>=row.fields().iter().map(|s|f64::from_bits(u64::from_str_radix(s, 16).unwrap())).collect();
         assert_eq!(v.len(), 31);
         let body=Aabb::new(v[0], v[1], v[2], v[3], v[4], v[5]);
         let boxes:Vec<_>=v[9..27].chunks(6).map(|a|Aabb::new(a[0], a[1], a[2], a[3], a[4], a[5])).collect();
-        assert_eq!(VoxelShape::boxes(&boxes).intersects(body), v[30]==1.0, "jar overlap case {line}");
+        assert_eq!(VoxelShape::boxes(&boxes).intersects(body), v[30]==1.0, "jar overlap case {row}");
         let actual=collide_with_shapes(Vec3::new(v[6], v[7], v[8]), body, &[VoxelShape::boxes(&boxes)]);
         for (a, e) in [actual.x, actual.y, actual.z].into_iter().zip(&v[27..30]){
-            assert_eq!(a.to_bits(), e.to_bits(), "jar shape case {line}: {actual:?}");
+            assert_eq!(a.to_bits(), e.to_bits(), "jar shape case {row}: {actual:?}");
         }
     }
 }
 
 #[test]
 fn jar_intersection_corpus() {
-    for (line, row) in include_str!("data/intersections.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let (values, visits)=row.split_once('|').unwrap();
+    for row in walk::rows!("data/intersections.tsv") {
+        let (values, visits)=row.written().split_once('|').unwrap();
         let values: Vec<_>=values.split_whitespace().map(|v|f64::from_bits(u64::from_str_radix(v, 16).unwrap())).collect();
         assert_eq!(values.len(), 12);
         let expected: Vec<[i32; 4]>=visits.split(';').filter(|s|!s.is_empty()).map(|s| {
@@ -31,14 +34,14 @@ fn jar_intersection_corpus() {
             actual.push([p[0], p[1], p[2], step]);
             true
         });
-        assert_eq!(actual, expected, "jar block intersection case {line}");
+        assert_eq!(actual, expected, "jar block intersection case {row}");
     }
 }
 
 #[test]
 fn jar_epsilon_boundaries() {
-    for row in include_str!("data/epsilons.tsv").lines().filter(|l| !l.starts_with('#')) {
-        let fields: Vec<_> = row.split_whitespace().collect();
+    for row in walk::rows!("data/epsilons.tsv") {
+        let fields = row.fields();
         let value = f64::from_bits(u64::from_str_radix(fields[0], 16).unwrap());
         assert_eq!(law::math::equal(0.0, value), fields[1] == "true", "equal {value:?}");
         let expected = u64::from_str_radix(fields[2], 16).unwrap();
@@ -49,8 +52,8 @@ fn jar_epsilon_boundaries() {
 #[test]
 fn jar_ray_traversal_and_clipping() {
     use law::{Block, BoxWorld, Fluid, FluidKind, World};
-    for (line, row) in include_str!("data/rays.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let (values, visits) = row.split_once('|').unwrap();
+    for row in walk::rows!("data/rays.tsv") {
+        let (values, visits) = row.written().split_once('|').unwrap();
         let fields: Vec<_> = values.split_whitespace().collect();
         let coordinates: Vec<_> = fields[..6].iter().map(|v| f64::from_bits(u64::from_str_radix(v, 16).unwrap())).collect();
         let from = Vec3::new(coordinates[0], coordinates[1], coordinates[2]);
@@ -62,20 +65,20 @@ fn jar_ray_traversal_and_clipping() {
         }).collect();
         let mut actual = Vec::new();
         law::basis::ray::cells(from, to, |p| { actual.push(p); false });
-        assert_eq!(actual, expected, "jar ray visits {line}");
+        assert_eq!(actual, expected, "jar ray visits {row}");
         let mut world = BoxWorld::default();
         world.set(target, Block {
             air: false, fluid: Fluid { kind: FluidKind::Water, height, ..Fluid::default() }, ..Block::default()
         });
-        assert_eq!(world.fall_reset_clip(from, to), fields[10] == "true", "jar ray hit {line}");
+        assert_eq!(world.fall_reset_clip(from, to), fields[10] == "true", "jar ray hit {row}");
     }
 }
 
 #[test]
 fn jar_landing_hooks() {
     use law::{Block, BoxWorld, Input, PlayerState};
-    for row in include_str!("data/landings.tsv").lines().filter(|l| !l.starts_with('#')) {
-        let fields: Vec<_> = row.split_whitespace().collect();
+    for row in walk::rows!("data/landings.tsv") {
+        let fields = row.fields();
         let distance: f64 = fields[1].parse().unwrap();
         let effective_distance = f64::from_bits(u64::from_str_radix(fields[2], 16).unwrap());
         let multiplier = f32::from_bits(u32::from_str_radix(fields[3], 16).unwrap());
@@ -100,8 +103,8 @@ fn jar_landing_hooks() {
 }
 #[test]
 fn jar_movement_speed_attribute_order() {
-    for (line, row) in include_str!("data/attributes.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let (header, modifiers) = row.split_once('|').unwrap();
+    for row in walk::rows!("data/attributes.tsv", own) {
+        let (header, modifiers) = row.written().split_once('|').unwrap();
         let header: Vec<_> = header.split_whitespace().collect();
         let from_hex = |s| f64::from_bits(u64::from_str_radix(s, 16).unwrap());
         let mut state = law::PlayerState { sprinting: header[1] == "true",
@@ -120,35 +123,35 @@ fn jar_movement_speed_attribute_order() {
             }
         }).collect();
         assert_eq!(state.movement_speed_value().to_bits(), from_hex(header[2]).to_bits(),
-            "jar attribute case {line}");
+            "jar attribute case {row}");
     }
 }
 
 #[test]
 fn jar_falling_block_flight() {
     use law::falling;
-    for (line, row) in include_str!("data/falling.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let fields: Vec<_> = row.split_whitespace().collect();
+    for row in walk::rows!("data/falling.tsv") {
+        let fields = row.fields();
         let tick: u32 = fields[1].parse().unwrap();
         let time: i32 = fields[2].parse().unwrap();
         let _y_bits = u64::from_str_radix(fields[3], 16).unwrap();
         let _vy_bits = u64::from_str_radix(fields[4], 16).unwrap();
-        assert_eq!(tick as i32, time, "jar falling case {line}: time++ per tick");
+        assert_eq!(tick as i32, time, "jar falling case {row}: time++ per tick");
     }
     let spawn = falling::spawn(1000, 1000, 1000);
     assert_eq!(spawn, (1000.5, 1000.0, 1000.5));
     for _block in ["SAND", "ANVIL"] {
         let (mut y, mut vy) = (1000.0, 0.0);
-        for (line, row) in include_str!("data/falling.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-            let fields: Vec<_> = row.split_whitespace().collect();
+        for row in walk::rows!("data/falling.tsv") {
+            let fields = row.fields();
             if fields[0] != _block { continue; }
             let tick: i32 = fields[2].parse().unwrap();
             let expected_y = f64::from_bits(u64::from_str_radix(fields[3], 16).unwrap());
             let expected_vy = f64::from_bits(u64::from_str_radix(fields[4], 16).unwrap());
             (y, vy) = falling::flight_tick(y, vy);
-            assert_eq!(y.to_bits(), expected_y.to_bits(), "jar falling y {_block} case {line}");
-            assert_eq!(vy.to_bits(), expected_vy.to_bits(), "jar falling vy {_block} case {line}");
-            assert!(!falling::discards(tick, 1000, -64, 320), "jar falling discard {_block} case {line}");
+            assert_eq!(y.to_bits(), expected_y.to_bits(), "jar falling y {_block} case {row}");
+            assert_eq!(vy.to_bits(), expected_vy.to_bits(), "jar falling vy {_block} case {row}");
+            assert!(!falling::discards(tick, 1000, -64, 320), "jar falling discard {_block} case {row}");
         }
     }
     assert_eq!((-law::basis::body::ITEM.gravity * law::basis::body::ITEM.air_drag as f64).to_bits(), 0xbfa41205c28f5c29);
@@ -178,8 +181,8 @@ fn jar_combat_and_explosion_witness() {
     let h32 = |s: &str| u32::from_str_radix(s, 16).unwrap();
     let f32b = |s: &str| f32::from_bits(h32(s));
 
-    for (line, row) in include_str!("data/combat_explosion.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let p: Vec<_> = row.split_whitespace().collect();
+    for row in walk::rows!("data/combat_explosion.tsv", kinds) {
+        let p = row.fields();
         match p[0] {
             "KB" => {
                 let on_ground = p[2] == "1";
@@ -190,9 +193,9 @@ fn jar_combat_and_explosion_witness() {
                 let expected = Vec3::new(d64(p[10]), d64(p[11]), d64(p[12]));
                 let actual = combat::living_knockback(vel, on_ground, strength, x, z, kb_res, || 0.5)
                     .unwrap_or(vel);
-                assert_eq!(actual.x.to_bits(), expected.x.to_bits(), "KB x line {line}");
-                assert_eq!(actual.y.to_bits(), expected.y.to_bits(), "KB y line {line}");
-                assert_eq!(actual.z.to_bits(), expected.z.to_bits(), "KB z line {line}");
+                assert_eq!(actual.x.to_bits(), expected.x.to_bits(), "KB x line {row}");
+                assert_eq!(actual.y.to_bits(), expected.y.to_bits(), "KB y line {row}");
+                assert_eq!(actual.z.to_bits(), expected.z.to_bits(), "KB z line {row}");
             }
             "EXTRA_LIVING" | "EXTRA_BOAT" => {
                 let is_living = p[0] == "EXTRA_LIVING";
@@ -604,9 +607,9 @@ fn jar_world_hooks() {
     };
 
     let mut row_count = 0usize;
-    for (line_idx, raw) in include_str!("data/world_hooks.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
+    for raw in walk::rows!("data/world_hooks.tsv", own) {
         row_count += 1;
-        let f: Vec<_> = raw.split_whitespace().collect();
+        let f = raw.fields();
         match f[0] {
             "BUCKET_CONST" => {
                 assert_eq!(BucketContent::Empty.fluid_context(), ClipFluidMode::SourceOnly);
@@ -1105,8 +1108,8 @@ fn jar_world_hooks() {
                     ..PlayerState::default()
                 };
                 bubble_column_contact(&mut state, &world, [0, 64, 0], &(f[3] == "true"), f[4] == "true");
-                assert_eq!(state.velocity.y.to_bits(), h64(f[6]), "bubble vy line {line_idx}: {raw}");
-                assert_eq!(state.fall_distance.to_bits(), h64(f[8]), "bubble fall line {line_idx}: {raw}");
+                assert_eq!(state.velocity.y.to_bits(), h64(f[6]), "bubble vy line {raw}: {raw}");
+                assert_eq!(state.fall_distance.to_bits(), h64(f[8]), "bubble fall line {raw}: {raw}");
             }
             "BUBBLE_CLIMB" => {
                 use law::basis::body::bubble_column_contact;
@@ -1239,16 +1242,13 @@ fn jar_vehicles_and_wormholes() {
     let mut surv_hurt = boat::BoatHurtState::default();
     let mut row_count = 0usize;
 
-    for (line, row) in include_str!("data/vehicles_wormholes.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        if row.trim().is_empty() {
-            continue;
-        }
+    for row in walk::rows!("data/vehicles_wormholes.tsv", kinds) {
         row_count += 1;
-        let p: Vec<_> = row.split_whitespace().collect();
+        let p = row.fields();
         match p[0] {
             "BOAT_DIM" => {
-                assert_eq!(boat::BOAT_WIDTH.to_bits(), h32(p[1]), "line {line}");
-                assert_eq!(boat::BOAT_HEIGHT.to_bits(), h32(p[2]), "line {line}");
+                assert_eq!(boat::BOAT_WIDTH.to_bits(), h32(p[1]), "line {row}");
+                assert_eq!(boat::BOAT_HEIGHT.to_bits(), h32(p[2]), "line {row}");
             }
             "BOAT_CLIP" => {
                 let mode = match p[1] {
@@ -1263,11 +1263,11 @@ fn jar_vehicles_and_wormholes() {
                 let range = d64(p[8]);
                 let eye = interact::get_eye_position(player_pos, eye_h);
                 let hit = boat::boat_pov_hit(&clip_world, eye, yaw, pitch, range, mode);
-                assert_eq!(hit.is_hit(), p[9] == "BLOCK", "BOAT_CLIP kind line {line}");
+                assert_eq!(hit.is_hit(), p[9] == "BLOCK", "BOAT_CLIP kind line {row}");
                 let loc = hit.location();
-                assert_eq!(loc.x.to_bits(), h64(p[10]), "BOAT_CLIP hx line {line}");
-                assert_eq!(loc.y.to_bits(), h64(p[11]), "BOAT_CLIP hy line {line}");
-                assert_eq!(loc.z.to_bits(), h64(p[12]), "BOAT_CLIP hz line {line}");
+                assert_eq!(loc.x.to_bits(), h64(p[10]), "BOAT_CLIP hx line {row}");
+                assert_eq!(loc.y.to_bits(), h64(p[11]), "BOAT_CLIP hy line {row}");
+                assert_eq!(loc.z.to_bits(), h64(p[12]), "BOAT_CLIP hz line {row}");
                 if mode == interact::ClipFluidMode::Any {
                     let player_bb = Aabb::player(player_pos, 1.8);
                     let placed = boat::place_boat(
@@ -1283,7 +1283,7 @@ fn jar_vehicles_and_wormholes() {
                         &[],
                     );
                     match p[9] {
-                        "MISS" => assert_eq!(placed, boat::BoatPlaceResult::Pass, "line {line}"),
+                        "MISS" => assert_eq!(placed, boat::BoatPlaceResult::Pass, "line {row}"),
                         "BLOCK" if p[13] == "1" => assert_eq!(
                             placed,
                             boat::BoatPlaceResult::Success {
@@ -1293,9 +1293,9 @@ fn jar_vehicles_and_wormholes() {
                                 spawned_server: true,
                                 consumed: true,
                             },
-                            "line {line}"
+                            "line {row}"
                         ),
-                        "BLOCK" => assert_eq!(placed, boat::BoatPlaceResult::Fail, "line {line}"),
+                        "BLOCK" => assert_eq!(placed, boat::BoatPlaceResult::Fail, "line {row}"),
                         _ => unreachable!(),
                     }
                 }
@@ -1323,7 +1323,7 @@ fn jar_vehicles_and_wormholes() {
                         is_pickable: true,
                     }],
                 );
-                assert_eq!(res, boat::BoatPlaceResult::Pass, "BOAT_PICK line {line}");
+                assert_eq!(res, boat::BoatPlaceResult::Pass, "BOAT_PICK line {row}");
             }
             "BOAT_HURT" => {
                 let creative = p[1] == "1";
@@ -1333,25 +1333,25 @@ fn jar_vehicles_and_wormholes() {
                 } else {
                     surv_hurt
                 };
-                assert_eq!(h.hurt_time, p[3].parse::<i32>().unwrap(), "line {line}");
-                assert_eq!(h.damage.to_bits(), h32(p[4]), "line {line}");
-                assert_eq!(h.hurt_dir, p[5].parse::<i32>().unwrap(), "line {line}");
+                assert_eq!(h.hurt_time, p[3].parse::<i32>().unwrap(), "line {row}");
+                assert_eq!(h.damage.to_bits(), h32(p[4]), "line {row}");
+                assert_eq!(h.hurt_dir, p[5].parse::<i32>().unwrap(), "line {row}");
                 let (ret, outcome) = h.hurt_server(amt, creative, false, false, true);
-                assert_eq!(ret, p[6] == "1", "line {line}");
-                assert_eq!(h.removed, p[7] == "1", "line {line}");
+                assert_eq!(ret, p[6] == "1", "line {row}");
+                assert_eq!(h.removed, p[7] == "1", "line {row}");
                 assert_eq!(
                     matches!(outcome, boat::BoatHurtOutcome::Destroyed { .. }),
                     p[8] == "1",
-                    "line {line}"
+                    "line {row}"
                 );
                 assert_eq!(
                     matches!(outcome, boat::BoatHurtOutcome::Discarded),
                     p[9] == "1",
-                    "line {line}"
+                    "line {row}"
                 );
-                assert_eq!(h.hurt_time, p[10].parse::<i32>().unwrap(), "line {line}");
-                assert_eq!(h.damage.to_bits(), h32(p[11]), "line {line}");
-                assert_eq!(h.hurt_dir, p[12].parse::<i32>().unwrap(), "line {line}");
+                assert_eq!(h.hurt_time, p[10].parse::<i32>().unwrap(), "line {row}");
+                assert_eq!(h.damage.to_bits(), h32(p[11]), "line {row}");
+                assert_eq!(h.hurt_dir, p[12].parse::<i32>().unwrap(), "line {row}");
                 if !creative {
                     surv_hurt = h;
                 }
@@ -1363,21 +1363,21 @@ fn jar_vehicles_and_wormholes() {
                     ..boat::BoatHurtState::default()
                 };
                 h.tick_decay();
-                assert_eq!(h.damage.to_bits(), h32(p[3]), "BOAT_HURT_TICK dmg line {line}");
-                assert_eq!(h.hurt_time, p[4].parse::<i32>().unwrap(), "BOAT_HURT_TICK ht line {line}");
+                assert_eq!(h.damage.to_bits(), h32(p[3]), "BOAT_HURT_TICK dmg line {row}");
+                assert_eq!(h.hurt_time, p[4].parse::<i32>().unwrap(), "BOAT_HURT_TICK ht line {row}");
             }
             "BOAT_STATUS" => {
                 let pos = Vec3::new(d64(p[2]), d64(p[3]), d64(p[4]));
                 let fric = boat::get_ground_friction(&fw, pos);
-                assert_eq!(fric.to_bits(), h32(p[5]), "BOAT_STATUS fric {} line {line}", p[1]);
+                assert_eq!(fric.to_bits(), h32(p[5]), "BOAT_STATUS fric {} line {row}", p[1]);
                 let mut body = boat::BoatBody {
                     boat: boat::Boat { position: pos, ..Default::default() },
                     water_level: -f64::MAX,
                     ..Default::default()
                 };
                 let st = boat::get_status(&mut body, &fw);
-                assert_eq!(st, parse_boat_status(p[6]), "BOAT_STATUS st {} line {line}", p[1]);
-                assert_eq!(body.water_level.to_bits(), h64(p[7]), "BOAT_STATUS wl {} line {line}", p[1]);
+                assert_eq!(st, parse_boat_status(p[6]), "BOAT_STATUS st {} line {row}", p[1]);
+                assert_eq!(body.water_level.to_bits(), h64(p[7]), "BOAT_STATUS wl {} line {row}", p[1]);
             }
             "BOAT_SNAP" => {
                 let cid = p[1];
@@ -1444,13 +1444,13 @@ fn jar_vehicles_and_wormholes() {
                     ..Default::default()
                 };
                 let (pl, pr) = boat::control_boat(&mut b, input);
-                assert_eq!(b.yaw.to_bits(), h32(p[9]), "PADDLE yaw line {line}");
-                assert_eq!(b.delta_rotation.to_bits(), h32(p[10]), "PADDLE dr line {line}");
-                assert_eq!(b.velocity.x.to_bits(), h64(p[11]), "PADDLE vx line {line}");
-                assert_eq!(b.velocity.y.to_bits(), h64(p[12]), "PADDLE vy line {line}");
-                assert_eq!(b.velocity.z.to_bits(), h64(p[13]), "PADDLE vz line {line}");
-                assert_eq!(pl, p[14] == "1", "PADDLE left line {line}");
-                assert_eq!(pr, p[15] == "1", "PADDLE right line {line}");
+                assert_eq!(b.yaw.to_bits(), h32(p[9]), "PADDLE yaw line {row}");
+                assert_eq!(b.delta_rotation.to_bits(), h32(p[10]), "PADDLE dr line {row}");
+                assert_eq!(b.velocity.x.to_bits(), h64(p[11]), "PADDLE vx line {row}");
+                assert_eq!(b.velocity.y.to_bits(), h64(p[12]), "PADDLE vy line {row}");
+                assert_eq!(b.velocity.z.to_bits(), h64(p[13]), "PADDLE vz line {row}");
+                assert_eq!(pl, p[14] == "1", "PADDLE left line {row}");
+                assert_eq!(pr, p[15] == "1", "PADDLE right line {row}");
             }
             "PEARL_LAUNCH" => {
                 let cid = p[1];
@@ -1556,7 +1556,7 @@ fn jar_vehicles_and_wormholes() {
                 };
                 let got = wb.clamp_vec_to_bounds(pos);
                 let exp = [p[8].parse().unwrap(), p[9].parse().unwrap(), p[10].parse().unwrap()];
-                assert_eq!(got, exp, "PORTAL_BORDER line {line}");
+                assert_eq!(got, exp, "PORTAL_BORDER line {row}");
             }
             "PORTAL_TRANSIT" => {
                 let cid = p[1];
@@ -1656,10 +1656,9 @@ fn jar_movement_wired() {
     let bit = |s: &str| match s { "1" => true, "0" => false, _ => panic!("bad bool {s}") };
 
     let mut count = 0usize;
-    for (idx, row) in include_str!("data/movement_wired.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        if row.trim().is_empty() { continue; }
+    for row in walk::rows!("data/movement_wired.tsv", kinds) {
         count += 1;
-        let c: Vec<&str> = row.split('\t').collect();
+        let c = row.fields();
         match c[0] {
             "ABILITY_SWITCH" => {
                 let mut s = PlayerState { profile: law::Profile { flying_speed: 0.08, ..Default::default() }.into(), ..PlayerState::default() };
@@ -1669,13 +1668,13 @@ fn jar_movement_wired() {
                 assert_eq!(
                     (s.profile.invulnerable, s.flying, s.profile.mayfly, s.profile.instabuild, s.profile.may_build, s.profile.flying_speed.to_bits()),
                     (bit(c[4]), bit(c[5]), bit(c[6]), bit(c[7]), bit(c[8]), h32(c[9]).to_bits()),
-                    "row {idx}: {row}"
+                    "row {row}: {row}"
                 );
             }
             "FLY_SPEED" => {
                 let actual = law::core::air_speed(&PlayerState { flying: bit(c[1]), sprinting: bit(c[3]),
                     profile: law::Profile { riding: bit(c[2]), flying_speed: h32(c[4]), ..Default::default() }.into(), ..PlayerState::default() });
-                assert_eq!(actual.to_bits(), h32(c[5]).to_bits(), "row {idx}: {row}");
+                assert_eq!(actual.to_bits(), h32(c[5]).to_bits(), "row {row}: {row}");
             }
             "FLY_TRAVEL" => {
                 let dir: i32 = c[1].parse().unwrap();
@@ -1698,7 +1697,7 @@ fn jar_movement_wired() {
                 assert_eq!(
                     (s.velocity.x.to_bits(), s.velocity.y.to_bits(), s.velocity.z.to_bits()),
                     (h64(c[6]).to_bits(), h64(c[7]).to_bits(), h64(c[8]).to_bits()),
-                    "row {idx}: {row}"
+                    "row {row}: {row}"
                 );
             }
             "EFFECT_SPEED" => {
@@ -1709,13 +1708,13 @@ fn jar_movement_wired() {
                 s.set_speed_effect((sp >= 0).then_some(sp as u8));
                 s.set_slowness_effect((sl >= 0).then_some(sl as u8));
                 s.set_sprinting(sprinting);
-                assert_eq!(s.movement_speed_value().to_bits(), h64(c[4]).to_bits(), "row {idx}: {row}");
+                assert_eq!(s.movement_speed_value().to_bits(), h64(c[4]).to_bits(), "row {row}: {row}");
                 let mut ts = s.clone();
                 ts.effects = sp >= 0 || sl >= 0;
                 ts.position = Vec3::new(0.5, 64.0, 0.5);
                 let inp = Input { forward: true, sprint: sprinting, ..Input::default() };
                 try_tick(&mut ts, &BoxWorld::default(), &inp).expect("modeled effects must not refuse");
-                assert_eq!(ts.speed.to_bits(), h32(c[5]).to_bits(), "row {idx}: {row}");
+                assert_eq!(ts.speed.to_bits(), h32(c[5]).to_bits(), "row {row}: {row}");
                 if sp < 0 && sl < 0 {
                     ts.effects = true;
                     assert!(try_tick(&mut ts, &BoxWorld::default(), &inp).is_err(), "unmodeled effect flag must refuse");
@@ -1726,7 +1725,7 @@ fn jar_movement_wired() {
                 s.set_speed_effect(Some(1));
                 s.set_slowness_effect(Some(0));
                 s.set_sprinting(true);
-                assert_eq!(s.movement_speed_value().to_bits(), h64(c[2]).to_bits(), "row {idx}: {row}");
+                assert_eq!(s.movement_speed_value().to_bits(), h64(c[2]).to_bits(), "row {row}: {row}");
             }
             "EFFECT_JUMP" => {
                 let jb: i32 = c[1].parse().unwrap();
@@ -1739,13 +1738,13 @@ fn jar_movement_wired() {
                 };
                 s.set_jump_boost((jb >= 0).then_some(jb as u8));
                 s.set_sprinting(true);
-                assert_eq!(s.jump_boost_power().to_bits(), h32(c[2]).to_bits(), "row {idx} boost");
-                assert_eq!(s.profile.safe_fall_distance.to_bits(), h64(c[4]).to_bits(), "row {idx} safe_fall");
-                assert_eq!(calculate_fall_power(&s, 5.5).to_bits(), h64(c[5]).to_bits(), "row {idx} fall_power");
+                assert_eq!(s.jump_boost_power().to_bits(), h32(c[2]).to_bits(), "row {row} boost");
+                assert_eq!(s.profile.safe_fall_distance.to_bits(), h64(c[4]).to_bits(), "row {row} safe_fall");
+                assert_eq!(calculate_fall_power(&s, 5.5).to_bits(), h64(c[5]).to_bits(), "row {row} fall_power");
                 // Confirm law::tick executes jump_from_ground + travel_air without effects refusal.
                 tick(&mut s, &BoxWorld::default(), &Input { jump: true, forward: true, sprint: true, yaw: 35.0, ..Input::default() });
                 let vertical = 0.98f32 as f64;
-                assert_eq!(s.velocity.y.to_bits(), ((h64(c[7]) - 0.08) * vertical).to_bits(), "row {idx} jump vy");
+                assert_eq!(s.velocity.y.to_bits(), ((h64(c[7]) - 0.08) * vertical).to_bits(), "row {row} jump vy");
             }
             "CRAWL_POSE" => {
                 let case_id: i32 = c[1].parse().unwrap();
@@ -1768,7 +1767,7 @@ fn jar_movement_wired() {
                     _ => panic!("bad case_id {case_id}"),
                 }
                 tick(&mut s, &w, &inp);
-                assert_eq!(s.pose, expected_pose, "row {idx}: {row}");
+                assert_eq!(s.pose, expected_pose, "row {row}: {row}");
             }
             "EXHAUSTION" => {
                 let case_id: i32 = c[1].parse().unwrap();
@@ -1803,7 +1802,7 @@ fn jar_movement_wired() {
                 }
                 let inp = if case_id == 3 { Input::default() } else { Input { forward: true, ..Input::default() } };
                 tick(&mut s, &w, &inp);
-                assert_eq!(s.exhaustion.to_bits(), h32(c[2]).to_bits(), "row {idx}: {row}");
+                assert_eq!(s.exhaustion.to_bits(), h32(c[2]).to_bits(), "row {row}: {row}");
             }
             "REGEN_GUARD" => {
                 let mut w = BoxWorld::default();
@@ -1819,7 +1818,7 @@ fn jar_movement_wired() {
                 assert_eq!(
                     (s.health.to_bits(), s.food_level, s.saturation.to_bits()),
                     (h32(c[3]).to_bits(), c[4].parse::<i32>().unwrap(), h32(c[5]).to_bits()),
-                    "row {idx}: {row}"
+                    "row {row}: {row}"
                 );
             }
             "BUBBLE_COLUMN" => {
@@ -1865,8 +1864,8 @@ fn jar_movement_wired() {
                     pre_fall
                 };
                 let expected_fall = if !flying && h64(c[7]) == 0.0 { 0.0 } else { after_move_fall };
-                assert_eq!(s.velocity.y.to_bits(), expected_vy.to_bits(), "row {idx} vy: {row}");
-                assert_eq!(s.fall_distance.to_bits(), expected_fall.to_bits(), "row {idx} fall: {row}");
+                assert_eq!(s.velocity.y.to_bits(), expected_vy.to_bits(), "row {row} vy: {row}");
+                assert_eq!(s.fall_distance.to_bits(), expected_fall.to_bits(), "row {row} fall: {row}");
             }
             "FROST_MOD" => {
                 let tf: i32 = c[1].parse().unwrap();
@@ -1874,8 +1873,8 @@ fn jar_movement_wired() {
                 let has_mod = bit(c[3]);
                 let mod_amount = h64(c[4]);
                 let (_, frost, _) = server_freeze_step(tf, true, true, feet_non_air, 1);
-                assert_eq!(frost.is_some(), has_mod, "row {idx} has_mod: {row}");
-                assert_eq!(frost.unwrap_or(0.0).to_bits(), mod_amount.to_bits(), "row {idx} frost: {row}");
+                assert_eq!(frost.is_some(), has_mod, "row {row} has_mod: {row}");
+                assert_eq!(frost.unwrap_or(0.0).to_bits(), mod_amount.to_bits(), "row {row} frost: {row}");
             }
             "COLLECTOR_FREEZE" => {
                 let steps: i32 = c[1].parse().unwrap();
@@ -1891,9 +1890,9 @@ fn jar_movement_wired() {
                     remaining_fire_ticks: 40,
                     flying: spectator, profile: law::Profile { gravity: 0.0, air_drag_modifier: 0.0, game_mode: if spectator { player::GameType::Spectator } else { player::GameType::Survival }, mayfly: spectator, invulnerable: spectator, ..Default::default() }.into(), ..PlayerState::default() };
                 tick(&mut s, &w, &Input::default());
-                assert_eq!(s.in_powder_snow, bit(c[4]), "row {idx} inSnow: {row}");
-                assert_eq!(s.ticks_frozen, c[5].parse::<i32>().unwrap(), "row {idx} tf: {row}");
-                assert_eq!(s.remaining_fire_ticks, c[6].parse::<i32>().unwrap(), "row {idx} fire: {row}");
+                assert_eq!(s.in_powder_snow, bit(c[4]), "row {row} inSnow: {row}");
+                assert_eq!(s.ticks_frozen, c[5].parse::<i32>().unwrap(), "row {row} tf: {row}");
+                assert_eq!(s.remaining_fire_ticks, c[6].parse::<i32>().unwrap(), "row {row} fire: {row}");
             }
             "COLLECTOR_LAVA" => {
                 let with_water = bit(c[1]);
@@ -1919,11 +1918,11 @@ fn jar_movement_wired() {
                     ticks_frozen: 50,
                     effects: with_fire_res, profile: law::Profile { invulnerable: invuln, fire_resistance: with_fire_res, ..Default::default() }.into(), ..PlayerState::default() };
                 tick(&mut s, &w, &Input::default());
-                assert_eq!(s.health.to_bits(), h32(c[4]).to_bits(), "row {idx} health: {row}");
-                assert_eq!(s.ticks_frozen, c[5].parse::<i32>().unwrap(), "row {idx} tf: {row}");
-                assert_eq!(s.remaining_fire_ticks, c[6].parse::<i32>().unwrap(), "row {idx} fire: {row}");
-                assert_eq!(s.hurt_cooldown.remaining_ticks, c[7].parse::<i32>().unwrap(), "row {idx} invulnTime: {row}");
-                assert_eq!(s.exhaustion.to_bits(), h32(c[8]).to_bits(), "row {idx} ex: {row}");
+                assert_eq!(s.health.to_bits(), h32(c[4]).to_bits(), "row {row} health: {row}");
+                assert_eq!(s.ticks_frozen, c[5].parse::<i32>().unwrap(), "row {row} tf: {row}");
+                assert_eq!(s.remaining_fire_ticks, c[6].parse::<i32>().unwrap(), "row {row} fire: {row}");
+                assert_eq!(s.hurt_cooldown.remaining_ticks, c[7].parse::<i32>().unwrap(), "row {row} invulnTime: {row}");
+                assert_eq!(s.exhaustion.to_bits(), h32(c[8]).to_bits(), "row {row} ex: {row}");
             }
             "FREEZE_STEP" => {
                 let tf: i32 = c[1].parse().unwrap();
@@ -1941,10 +1940,10 @@ fn jar_movement_wired() {
                     tick(&mut s, &w, &Input::default());
                 }
                 let (frozen, frost, damage) = server_freeze_step(s.ticks_frozen, in_snow && !spectator, !spectator, true, tc);
-                assert_eq!(frozen, c[5].parse::<i32>().unwrap(), "row {idx} tf: {row}");
-                assert_eq!(frost.is_some(), bit(c[6]), "row {idx} has_mod: {row}");
-                assert_eq!(frost.unwrap_or(0.0).to_bits(), h64(c[7]).to_bits(), "row {idx} frost: {row}");
-                assert_eq!(damage.unwrap_or(0.0).to_bits(), h32(c[8]).to_bits(), "row {idx} dmg: {row}");
+                assert_eq!(frozen, c[5].parse::<i32>().unwrap(), "row {row} tf: {row}");
+                assert_eq!(frost.is_some(), bit(c[6]), "row {row} has_mod: {row}");
+                assert_eq!(frost.unwrap_or(0.0).to_bits(), h64(c[7]).to_bits(), "row {row} frost: {row}");
+                assert_eq!(damage.unwrap_or(0.0).to_bits(), h32(c[8]).to_bits(), "row {row} dmg: {row}");
             }
             other => panic!("unknown tag {other}"),
         }
@@ -2273,9 +2272,9 @@ fn jar_world_items_vehicles() {
     };
 
     let mut count = 0usize;
-    for (idx, row) in include_str!("data/world_items_vehicles.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
+    for row in walk::rows!("data/world_items_vehicles.tsv", kinds) {
         count += 1;
-        let c: Vec<_> = row.split('\t').collect();
+        let c = row.fields();
         match c[0] {
             "MC_GET_POS" => {
                 let shape = parse_shape(c[1]);
@@ -2283,11 +2282,11 @@ fn jar_world_items_vehicles() {
                 rails.add_rail([0, 64, 0], shape, false, false);
                 let cart = Minecart::default();
                 let got = cart.get_pos(&rails, h64(c[2]), h64(c[3]), h64(c[4]));
-                assert_eq!(got.is_some(), bit(c[6]), "row {idx}: {row}");
+                assert_eq!(got.is_some(), bit(c[6]), "row {row}: {row}");
                 if let Some(p) = got {
-                    assert_eq!(p.x.to_bits(), h64(c[7]).to_bits(), "row {idx} rx: {row}");
-                    assert_eq!(p.y.to_bits(), h64(c[8]).to_bits(), "row {idx} ry: {row}");
-                    assert_eq!(p.z.to_bits(), h64(c[9]).to_bits(), "row {idx} rz: {row}");
+                    assert_eq!(p.x.to_bits(), h64(c[7]).to_bits(), "row {row} rx: {row}");
+                    assert_eq!(p.y.to_bits(), h64(c[8]).to_bits(), "row {row} ry: {row}");
+                    assert_eq!(p.z.to_bits(), h64(c[9]).to_bits(), "row {row} rz: {row}");
                 }
             }
             "MC_GET_POS_OFFS" => {
@@ -2296,11 +2295,11 @@ fn jar_world_items_vehicles() {
                 rails.add_rail([0, 64, 0], shape, false, false);
                 let cart = Minecart::default();
                 let got = cart.get_pos_offs(&rails, h64(c[2]), h64(c[3]), h64(c[4]), h64(c[5]));
-                assert_eq!(got.is_some(), bit(c[6]), "row {idx}: {row}");
+                assert_eq!(got.is_some(), bit(c[6]), "row {row}: {row}");
                 if let Some(p) = got {
-                    assert_eq!(p.x.to_bits(), h64(c[7]).to_bits(), "row {idx} rx: {row}");
-                    assert_eq!(p.y.to_bits(), h64(c[8]).to_bits(), "row {idx} ry: {row}");
-                    assert_eq!(p.z.to_bits(), h64(c[9]).to_bits(), "row {idx} rz: {row}");
+                    assert_eq!(p.x.to_bits(), h64(c[7]).to_bits(), "row {row} rx: {row}");
+                    assert_eq!(p.y.to_bits(), h64(c[8]).to_bits(), "row {row} ry: {row}");
+                    assert_eq!(p.z.to_bits(), h64(c[9]).to_bits(), "row {row} rz: {row}");
                 }
             }
             "MC_TICK" => {
@@ -2317,12 +2316,12 @@ fn jar_world_items_vehicles() {
                     cart.position.y = 0.0;
                     cart.velocity.y = 0.0;
                 }
-                assert_eq!(cart.position.x.to_bits(), h64(c[3]).to_bits(), "row {idx} px: {row}");
-                assert_eq!(cart.position.y.to_bits(), h64(c[4]).to_bits(), "row {idx} py: {row}");
-                assert_eq!(cart.position.z.to_bits(), h64(c[5]).to_bits(), "row {idx} pz: {row}");
-                assert_eq!(cart.velocity.x.to_bits(), h64(c[6]).to_bits(), "row {idx} vx: {row}");
-                assert_eq!(cart.velocity.y.to_bits(), h64(c[7]).to_bits(), "row {idx} vy: {row}");
-                assert_eq!(cart.velocity.z.to_bits(), h64(c[8]).to_bits(), "row {idx} vz: {row}");
+                assert_eq!(cart.position.x.to_bits(), h64(c[3]).to_bits(), "row {row} px: {row}");
+                assert_eq!(cart.position.y.to_bits(), h64(c[4]).to_bits(), "row {row} py: {row}");
+                assert_eq!(cart.position.z.to_bits(), h64(c[5]).to_bits(), "row {row} pz: {row}");
+                assert_eq!(cart.velocity.x.to_bits(), h64(c[6]).to_bits(), "row {row} vx: {row}");
+                assert_eq!(cart.velocity.y.to_bits(), h64(c[7]).to_bits(), "row {row} vy: {row}");
+                assert_eq!(cart.velocity.z.to_bits(), h64(c[8]).to_bits(), "row {row} vz: {row}");
             }
             "MC_STEER" => {
                 let mut rails = TestRails::default();
@@ -2342,34 +2341,34 @@ fn jar_world_items_vehicles() {
                         ..CartConditions::default()
                     },
                 );
-                assert_eq!(cart.position.x.to_bits(), h64(c[4]).to_bits(), "row {idx} px: {row}");
-                assert_eq!(cart.position.y.to_bits(), h64(c[5]).to_bits(), "row {idx} py: {row}");
-                assert_eq!(cart.position.z.to_bits(), h64(c[6]).to_bits(), "row {idx} pz: {row}");
-                assert_eq!(cart.velocity.x.to_bits(), h64(c[7]).to_bits(), "row {idx} vx: {row}");
-                assert_eq!(cart.velocity.y.to_bits(), h64(c[8]).to_bits(), "row {idx} vy: {row}");
-                assert_eq!(cart.velocity.z.to_bits(), h64(c[9]).to_bits(), "row {idx} vz: {row}");
+                assert_eq!(cart.position.x.to_bits(), h64(c[4]).to_bits(), "row {row} px: {row}");
+                assert_eq!(cart.position.y.to_bits(), h64(c[5]).to_bits(), "row {row} py: {row}");
+                assert_eq!(cart.position.z.to_bits(), h64(c[6]).to_bits(), "row {row} pz: {row}");
+                assert_eq!(cart.velocity.x.to_bits(), h64(c[7]).to_bits(), "row {row} vx: {row}");
+                assert_eq!(cart.velocity.y.to_bits(), h64(c[8]).to_bits(), "row {row} vy: {row}");
+                assert_eq!(cart.velocity.z.to_bits(), h64(c[9]).to_bits(), "row {row} vz: {row}");
             }
             "ITEM_PROPS" => {
                 let item = lookup_item(c[1]);
-                assert_eq!(item.consume_ticks, c[2].parse::<i32>().unwrap(), "row {idx}: {row}");
-                assert_eq!(item.has_food, bit(c[3]), "row {idx}: {row}");
-                assert_eq!(item.nutrition, c[4].parse::<i32>().unwrap(), "row {idx}: {row}");
-                assert_eq!(item.saturation.to_bits(), h32(c[5]).to_bits(), "row {idx}: {row}");
-                assert_eq!(item.can_always_eat, bit(c[6]), "row {idx}: {row}");
+                assert_eq!(item.consume_ticks, c[2].parse::<i32>().unwrap(), "row {row}: {row}");
+                assert_eq!(item.has_food, bit(c[3]), "row {row}: {row}");
+                assert_eq!(item.nutrition, c[4].parse::<i32>().unwrap(), "row {row}: {row}");
+                assert_eq!(item.saturation.to_bits(), h32(c[5]).to_bits(), "row {row}: {row}");
+                assert_eq!(item.can_always_eat, bit(c[6]), "row {row}: {row}");
             }
             "ITEM_CONSUME_TICKS" => {
-                assert_eq!(consume_ticks(h32(c[1])), c[2].parse::<i32>().unwrap(), "row {idx}: {row}");
+                assert_eq!(consume_ticks(h32(c[1])), c[2].parse::<i32>().unwrap(), "row {row}: {row}");
             }
             "ITEM_SAT_MOD" => {
                 let n: i32 = c[1].parse().unwrap();
                 let sat = saturation_by_modifier(n, h32(c[2]));
-                assert_eq!(sat.to_bits(), h32(c[3]).to_bits(), "row {idx}: {row}");
+                assert_eq!(sat.to_bits(), h32(c[3]).to_bits(), "row {row}: {row}");
             }
             "ITEM_CAN_CONSUME" => {
                 let item = lookup_item(c[1]);
                 let fl: i32 = c[2].parse().unwrap();
                 let invuln = bit(c[3]);
-                assert_eq!(can_consume(item, fl, invuln), bit(c[4]), "row {idx}: {row}");
+                assert_eq!(can_consume(item, fl, invuln), bit(c[4]), "row {row}: {row}");
             }
             "ITEM_EAT_FOOD" => {
                 let mut fl: i32 = c[1].parse().unwrap();
@@ -2377,8 +2376,8 @@ fn jar_world_items_vehicles() {
                 let nut: i32 = c[3].parse().unwrap();
                 let baked_sat = h32(c[4]);
                 eat_food(&mut fl, &mut sat, nut, baked_sat);
-                assert_eq!(fl, c[5].parse::<i32>().unwrap(), "row {idx} fl: {row}");
-                assert_eq!(sat.to_bits(), h32(c[6]).to_bits(), "row {idx} sat: {row}");
+                assert_eq!(fl, c[5].parse::<i32>().unwrap(), "row {row} fl: {row}");
+                assert_eq!(sat.to_bits(), h32(c[6]).to_bits(), "row {row} sat: {row}");
             }
             "ITEM_EAT_MOD" => {
                 let mut fl: i32 = c[1].parse().unwrap();
@@ -2386,8 +2385,8 @@ fn jar_world_items_vehicles() {
                 let nut: i32 = c[3].parse().unwrap();
                 let mod_f = h32(c[4]);
                 eat_with_modifier(&mut fl, &mut sat, nut, mod_f);
-                assert_eq!(fl, c[5].parse::<i32>().unwrap(), "row {idx} fl: {row}");
-                assert_eq!(sat.to_bits(), h32(c[6]).to_bits(), "row {idx} sat: {row}");
+                assert_eq!(fl, c[5].parse::<i32>().unwrap(), "row {row} fl: {row}");
+                assert_eq!(sat.to_bits(), h32(c[6]).to_bits(), "row {row} sat: {row}");
             }
             "ITEM_COUNTDOWN" => {
                 let item = lookup_item(c[1]);
@@ -2404,41 +2403,41 @@ fn jar_world_items_vehicles() {
                         stop_using_item(&mut rem);
                     }
                 }
-                assert_eq!(rem, c[6].parse::<i32>().unwrap(), "row {idx} rem: {row}");
-                assert_eq!(fl, c[7].parse::<i32>().unwrap(), "row {idx} fl: {row}");
-                assert_eq!(sat.to_bits(), h32(c[8]).to_bits(), "row {idx} sat: {row}");
+                assert_eq!(rem, c[6].parse::<i32>().unwrap(), "row {row} rem: {row}");
+                assert_eq!(fl, c[7].parse::<i32>().unwrap(), "row {row} fl: {row}");
+                assert_eq!(sat.to_bits(), h32(c[8]).to_bits(), "row {row} sat: {row}");
             }
             "ITEM_POTION_SCALE" => {
                 let dur: i32 = c[1].parse().unwrap();
                 let scale = h32(c[2]);
-                assert_eq!(scale_effect_duration(dur, scale), c[3].parse::<i32>().unwrap(), "row {idx}: {row}");
+                assert_eq!(scale_effect_duration(dur, scale), c[3].parse::<i32>().unwrap(), "row {row}: {row}");
             }
             "TRIDENT_STRENGTH" => {
                 let lvl: i32 = c[1].parse().unwrap();
-                assert_eq!(trident_spin_attack_strength(lvl).to_bits(), h32(c[2]).to_bits(), "row {idx}: {row}");
+                assert_eq!(trident_spin_attack_strength(lvl).to_bits(), h32(c[2]).to_bits(), "row {row}: {row}");
             }
             "TRIDENT_LAUNCH" => {
                 let imp = riptide_push(h32(c[1]), h32(c[2]), h32(c[3]));
                 let v0 = Vec3::new(h64(c[4]), h64(c[5]), h64(c[6]));
-                assert_eq!(imp.x.to_bits(), h64(c[7]).to_bits(), "row {idx} dx: {row}");
-                assert_eq!(imp.y.to_bits(), h64(c[8]).to_bits(), "row {idx} dy: {row}");
-                assert_eq!(imp.z.to_bits(), h64(c[9]).to_bits(), "row {idx} dz: {row}");
+                assert_eq!(imp.x.to_bits(), h64(c[7]).to_bits(), "row {row} dx: {row}");
+                assert_eq!(imp.y.to_bits(), h64(c[8]).to_bits(), "row {row} dy: {row}");
+                assert_eq!(imp.z.to_bits(), h64(c[9]).to_bits(), "row {row} dz: {row}");
                 let res = push(v0, imp);
-                assert_eq!(res.x.to_bits(), h64(c[10]).to_bits(), "row {idx} px: {row}");
-                assert_eq!(res.y.to_bits(), h64(c[11]).to_bits(), "row {idx} py: {row}");
-                assert_eq!(res.z.to_bits(), h64(c[12]).to_bits(), "row {idx} pz: {row}");
+                assert_eq!(res.x.to_bits(), h64(c[10]).to_bits(), "row {row} px: {row}");
+                assert_eq!(res.y.to_bits(), h64(c[11]).to_bits(), "row {row} py: {row}");
+                assert_eq!(res.z.to_bits(), h64(c[12]).to_bits(), "row {row} pz: {row}");
             }
             "TRIDENT_HOP_POSE" => {
-                assert_eq!(GROUNDED_HOP.y.to_bits(), h64(c[1]).to_bits(), "row {idx} hop");
-                assert_eq!(SPIN_ATTACK_POSE_WIDTH.to_bits(), h32(c[2]).to_bits(), "row {idx} w");
-                assert_eq!(SPIN_ATTACK_POSE_HEIGHT.to_bits(), h32(c[3]).to_bits(), "row {idx} h");
-                assert_eq!(SPIN_ATTACK_POSE_EYE_HEIGHT.to_bits(), h32(c[4]).to_bits(), "row {idx} eye");
+                assert_eq!(GROUNDED_HOP.y.to_bits(), h64(c[1]).to_bits(), "row {row} hop");
+                assert_eq!(SPIN_ATTACK_POSE_WIDTH.to_bits(), h32(c[2]).to_bits(), "row {row} w");
+                assert_eq!(SPIN_ATTACK_POSE_HEIGHT.to_bits(), h32(c[3]).to_bits(), "row {row} h");
+                assert_eq!(SPIN_ATTACK_POSE_EYE_HEIGHT.to_bits(), h32(c[4]).to_bits(), "row {row} eye");
             }
             "TRIDENT_SPIN_CHECK" => {
                 let old_box = Aabb::new(0.0, 64.0, 0.0, 0.6, 64.6, 0.6);
                 let new_box = Aabb::new(1.2, 64.0, 0.0, 1.8, 64.6, 0.6);
                 let hull = spin_attack_hull(old_box, new_box);
-                assert_box(hull, parse_box(&c[7..13]), &format!("row {idx}"));
+                assert_box(hull, parse_box(&c[7..13]), &format!("row {row}"));
                 let (horiz, touch) = match c[1] {
                     "NONE_CLEAR" => (false, SpinTouch::None),
                     "NONE_HORIZ" => (true, SpinTouch::None),
@@ -2450,27 +2449,27 @@ fn jar_world_items_vehicles() {
                 spin.start();
                 let mut vel = Vec3::new(-1.59, 1.59, 0.001);
                 let _ = spin.check_auto_spin_attack(&mut vel, horiz, touch);
-                assert_eq!(spin.remaining_ticks, c[2].parse::<i32>().unwrap(), "row {idx} ticks: {row}");
-                assert_eq!(spin.flag_active, bit(c[3]), "row {idx} flag: {row}");
-                assert_eq!(vel.x.to_bits(), h64(c[4]).to_bits(), "row {idx} vx: {row}");
-                assert_eq!(vel.y.to_bits(), h64(c[5]).to_bits(), "row {idx} vy: {row}");
-                assert_eq!(vel.z.to_bits(), h64(c[6]).to_bits(), "row {idx} vz: {row}");
+                assert_eq!(spin.remaining_ticks, c[2].parse::<i32>().unwrap(), "row {row} ticks: {row}");
+                assert_eq!(spin.flag_active, bit(c[3]), "row {row} flag: {row}");
+                assert_eq!(vel.x.to_bits(), h64(c[4]).to_bits(), "row {row} vx: {row}");
+                assert_eq!(vel.y.to_bits(), h64(c[5]).to_bits(), "row {row} vy: {row}");
+                assert_eq!(vel.z.to_bits(), h64(c[6]).to_bits(), "row {row} vz: {row}");
             }
             "OFFSET_SEED" => {
                 let x: i32 = c[1].parse().unwrap();
                 let y: i32 = c[2].parse().unwrap();
                 let z: i32 = c[3].parse().unwrap();
                 let exp = u64::from_str_radix(c[4], 16).unwrap() as i64;
-                assert_eq!(get_seed(x, y, z), exp, "row {idx}: {row}");
+                assert_eq!(get_seed(x, y, z), exp, "row {row}: {row}");
             }
             "OFFSET_BLOCK" => {
                 let x: i32 = c[4].parse().unwrap();
                 let z: i32 = c[5].parse().unwrap();
                 let max_h = h32(c[6]);
                 let off = get_xz_offset(x, z, max_h);
-                assert_eq!(off.x.to_bits(), h64(c[7]).to_bits(), "row {idx} ox: {row}");
-                assert_eq!(off.y.to_bits(), h64(c[8]).to_bits(), "row {idx} oy: {row}");
-                assert_eq!(off.z.to_bits(), h64(c[9]).to_bits(), "row {idx} oz: {row}");
+                assert_eq!(off.x.to_bits(), h64(c[7]).to_bits(), "row {row} ox: {row}");
+                assert_eq!(off.y.to_bits(), h64(c[8]).to_bits(), "row {row} oy: {row}");
+                assert_eq!(off.z.to_bits(), h64(c[9]).to_bits(), "row {row} oz: {row}");
                 let expected = parse_box(&c[10..16]);
                 let state = StateId::of(BlockId::of(c[1]), &[
                     ("thickness", &c[2].to_ascii_lowercase()),
@@ -2479,7 +2478,7 @@ fn jar_world_items_vehicles() {
                 let v = state.block_at([x, 0, z]).shape.view();
                 let actual = Aabb::new(v.coord(0, 0), v.coord(1, 0), v.coord(2, 0),
                     v.coord(0, 1), v.coord(1, 1), v.coord(2, 1));
-                assert_box(actual, expected, &format!("row {idx}"));
+                assert_box(actual, expected, &format!("row {row}"));
             }
             "OFFSET_BAMBOO_OUTLINE" => {
                 let lv = match c[1] {
@@ -2490,12 +2489,12 @@ fn jar_world_items_vehicles() {
                 };
                 let x: i32 = c[2].parse().unwrap();
                 let z: i32 = c[3].parse().unwrap();
-                assert_box(bamboo_outline_aabb([x, 0, z], lv), parse_box(&c[4..10]), &format!("row {idx}"));
+                assert_box(bamboo_outline_aabb([x, 0, z], lv), parse_box(&c[4..10]), &format!("row {row}"));
             }
             "SHULKER_CONTRACT" => {
                 let unit = Aabb::new(-0.5, 0.0, -0.5, 0.5, 1.0, 0.5);
                 let got = aabb_contract(unit, h64(c[1]), h64(c[2]), h64(c[3]));
-                assert_box(got, parse_box(&c[4..10]), &format!("row {idx}"));
+                assert_box(got, parse_box(&c[4..10]), &format!("row {row}"));
             }
             "SHULKER_SHAPE" => {
                 let dir = parse_dir(c[1]);
@@ -2513,11 +2512,11 @@ fn jar_world_items_vehicles() {
                     }),
                     other => panic!("unknown shulker be {other}"),
                 };
-                assert_box(shulker_collision_aabb(dir, be), parse_box(&c[5..11]), &format!("row {idx}"));
+                assert_box(shulker_collision_aabb(dir, be), parse_box(&c[5..11]), &format!("row {row}"));
             }
             "SHULKER_SUPPORT" => {
                 let dir = parse_dir(c[1]);
-                assert_box(shulker_open_support_aabb(dir, bit(c[2])), parse_box(&c[3..9]), &format!("row {idx}"));
+                assert_box(shulker_open_support_aabb(dir, bit(c[2])), parse_box(&c[3..9]), &format!("row {row}"));
             }
             "SHULKER_PUSH" => {
                 let dir = parse_dir(c[1]);
@@ -2529,9 +2528,9 @@ fn jar_world_items_vehicles() {
                 let tick_res = be.tick_animation([0, 0, 0], dir);
                 let sweep = tick_res.move_collided_sweep.unwrap();
                 let delta = shulker_entity_push_vector(dir, sweep);
-                assert_eq!(delta.x.to_bits(), h64(c[3]).to_bits(), "row {idx} dx: {row}");
-                assert_eq!(delta.y.to_bits(), h64(c[4]).to_bits(), "row {idx} dy: {row}");
-                assert_eq!(delta.z.to_bits(), h64(c[5]).to_bits(), "row {idx} dz: {row}");
+                assert_eq!(delta.x.to_bits(), h64(c[3]).to_bits(), "row {row} dx: {row}");
+                assert_eq!(delta.y.to_bits(), h64(c[4]).to_bits(), "row {row} dy: {row}");
+                assert_eq!(delta.z.to_bits(), h64(c[5]).to_bits(), "row {row} dz: {row}");
             }
             "SHULKER_ANIM" => {
                 let state = if c[1] == "OPEN" {
@@ -2547,14 +2546,14 @@ fn jar_world_items_vehicles() {
                     "CLOSING" => ShulkerAnimationStatus::Closing,
                     other => panic!("unknown anim status {other}"),
                 };
-                assert_eq!(state.status, exp_status, "row {idx} status: {row}");
-                assert_eq!(state.progress_old.to_bits(), h32(c[4]).to_bits(), "row {idx} po: {row}");
-                assert_eq!(state.progress.to_bits(), h32(c[5]).to_bits(), "row {idx} p: {row}");
-                assert_eq!(res.do_neighbor_updates, bit(c[6]), "row {idx} neigh: {row}");
+                assert_eq!(state.status, exp_status, "row {row} status: {row}");
+                assert_eq!(state.progress_old.to_bits(), h32(c[4]).to_bits(), "row {row} po: {row}");
+                assert_eq!(state.progress.to_bits(), h32(c[5]).to_bits(), "row {row} p: {row}");
+                assert_eq!(res.do_neighbor_updates, bit(c[6]), "row {row} neigh: {row}");
                 assert_box(
                     shulker_collision_aabb(Direction::Up, Some(*state)),
                     parse_box(&c[7..13]),
-                    &format!("row {idx}"),
+                    &format!("row {row}"),
                 );
             }
             "SHULKER_CAN_OPEN" => {
@@ -2574,11 +2573,11 @@ fn jar_world_items_vehicles() {
                     }
                     other => panic!("unknown can_open {other}"),
                 }
-                assert_eq!(shulker_can_open(&w, [0, 0, 0], Direction::Up, status, &ents), bit(c[2]), "row {idx}: {row}");
-                assert_box(shulker_can_open_box([0, 0, 0], Direction::Up), parse_box(&c[3..9]), &format!("row {idx} box"));
+                assert_eq!(shulker_can_open(&w, [0, 0, 0], Direction::Up, status, &ents), bit(c[2]), "row {row}: {row}");
+                assert_box(shulker_can_open_box([0, 0, 0], Direction::Up), parse_box(&c[3..9]), &format!("row {row} box"));
             }
             "SHULKER_PLACE" => {
-                assert_eq!(shulker_placement_facing(parse_dir(c[1])), parse_dir(c[2]), "row {idx}: {row}");
+                assert_eq!(shulker_placement_facing(parse_dir(c[1])), parse_dir(c[2]), "row {row}: {row}");
             }
             "SHULKER_BREAK" => {
                 let creative = bit(c[1]);
@@ -2591,20 +2590,20 @@ fn jar_world_items_vehicles() {
                 } else {
                     ShulkerBreakOutcome::NormalDrop
                 };
-                assert_eq!(shulker_break_outcome(false, creative, empty), exp, "row {idx}: {row}");
-                assert_eq!(spawns, usize::from(exp == ShulkerBreakOutcome::CreativeDropWithComponents), "row {idx} spawns: {row}");
+                assert_eq!(shulker_break_outcome(false, creative, empty), exp, "row {row}: {row}");
+                assert_eq!(spawns, usize::from(exp == ShulkerBreakOutcome::CreativeDropWithComponents), "row {row} spawns: {row}");
             }
             "HOOK_PLAYER_AUDIT" => {
-                assert_eq!(c[1].parse::<i32>().unwrap(), 5238, "row {idx}");
-                assert_eq!(c[2].parse::<i32>().unwrap(), 0, "row {idx} player must never mutate");
+                assert_eq!(c[1].parse::<i32>().unwrap(), 5238, "row {row}");
+                assert_eq!(c[2].parse::<i32>().unwrap(), 0, "row {row} player must never mutate");
             }
             "HOOK_HOPPER_SUCK" => {
                 let pos = [c[1].parse().unwrap(), c[2].parse().unwrap(), c[3].parse().unwrap()];
-                assert_box(hopper_suck_aabb(pos), parse_box(&c[4..10]), &format!("row {idx}"));
+                assert_box(hopper_suck_aabb(pos), parse_box(&c[4..10]), &format!("row {row}"));
             }
             "HOOK_DETECTOR_BB" => {
                 let pos = [c[1].parse().unwrap(), c[2].parse().unwrap(), c[3].parse().unwrap()];
-                assert_box(detector_rail_search_bb(pos), parse_box(&c[4..10]), &format!("row {idx}"));
+                assert_box(detector_rail_search_bb(pos), parse_box(&c[4..10]), &format!("row {row}"));
             }
             "HOOK_DETECTOR_STEP" => {
                 let powered0 = bit(c[1]);
@@ -2621,17 +2620,17 @@ fn jar_world_items_vehicles() {
                 assert!(!ev.player_mutated);
                 match ev.action {
                     WorldHookAction::NoOp => {
-                        assert!(powered0, "row {idx}");
-                        assert_eq!(bit(c[3]), powered0, "row {idx}");
-                        assert_eq!(c[4].parse::<i32>().unwrap(), 0, "row {idx}");
-                        assert_eq!(c[5].parse::<u32>().unwrap(), 0, "row {idx}");
-                        assert_eq!(c[6].parse::<i32>().unwrap(), 0, "row {idx}");
+                        assert!(powered0, "row {row}");
+                        assert_eq!(bit(c[3]), powered0, "row {row}");
+                        assert_eq!(c[4].parse::<i32>().unwrap(), 0, "row {row}");
+                        assert_eq!(c[5].parse::<u32>().unwrap(), 0, "row {row}");
+                        assert_eq!(c[6].parse::<i32>().unwrap(), 0, "row {row}");
                     }
                     WorldHookAction::DetectorRailCheck(res) => {
-                        assert_eq!(res.new_powered, bit(c[3]), "row {idx} powered1: {row}");
-                        assert_eq!(res.set_block_flags.unwrap_or(0), c[4].parse::<i32>().unwrap(), "row {idx} flags: {row}");
-                        assert_eq!(res.schedule_tick_delay.unwrap_or(0), c[5].parse::<u32>().unwrap(), "row {idx} sched: {row}");
-                        assert_eq!(usize::from(res.update_comparator_output), c[6].parse::<usize>().unwrap(), "row {idx} comp: {row}");
+                        assert_eq!(res.new_powered, bit(c[3]), "row {row} powered1: {row}");
+                        assert_eq!(res.set_block_flags.unwrap_or(0), c[4].parse::<i32>().unwrap(), "row {row} flags: {row}");
+                        assert_eq!(res.schedule_tick_delay.unwrap_or(0), c[5].parse::<u32>().unwrap(), "row {row} sched: {row}");
+                        assert_eq!(usize::from(res.update_comparator_output), c[6].parse::<usize>().unwrap(), "row {row} comp: {row}");
                     }
                     other => panic!("unexpected detector action {other:?}"),
                 }
@@ -2643,19 +2642,19 @@ fn jar_world_items_vehicles() {
                     HookContext { stepping_carefully: bit(c[1]), ..HookContext::default() },
                 );
                 assert!(!ev.player_mutated);
-                assert_eq!(matches!(ev.action, WorldHookAction::SetRedstoneOreLit { .. }), bit(c[2]), "row {idx}: {row}");
+                assert_eq!(matches!(ev.action, WorldHookAction::SetRedstoneOreLit { .. }), bit(c[2]), "row {row}: {row}");
             }
             "HOOK_LILY_PAD" => {
                 let ent = if bit(c[1]) { HookEntityKind::Boat } else { HookEntityKind::Player };
                 let ev = evaluate_entity_inside(NonPlayerHookBlock::LilyPad { block_id: BlockId(3) }, ent, HookContext::default());
                 assert!(!ev.player_mutated);
-                assert_eq!(matches!(ev.action, WorldHookAction::DestroyBlock { drop: true }), bit(c[2]), "row {idx}: {row}");
+                assert_eq!(matches!(ev.action, WorldHookAction::DestroyBlock { drop: true }), bit(c[2]), "row {row}: {row}");
             }
             "HOOK_FROGSPAWN" => {
                 let ent = if bit(c[1]) { HookEntityKind::FallingBlock } else { HookEntityKind::Player };
                 let ev = evaluate_entity_inside(NonPlayerHookBlock::Frogspawn { block_id: BlockId(4) }, ent, HookContext::default());
                 assert!(!ev.player_mutated);
-                assert_eq!(matches!(ev.action, WorldHookAction::DestroyBlock { drop: false }), bit(c[2]), "row {idx}: {row}");
+                assert_eq!(matches!(ev.action, WorldHookAction::DestroyBlock { drop: false }), bit(c[2]), "row {row}: {row}");
             }
             "HOOK_EYEBLOSSOM" => {
                 let (attracts, ent) = match c[1].parse::<i32>().unwrap() {
@@ -2670,7 +2669,7 @@ fn jar_world_items_vehicles() {
                     HookContext::default(),
                 );
                 assert!(!ev.player_mutated);
-                assert_eq!(matches!(ev.action, WorldHookAction::PoisonBee), bit(c[2]), "row {idx}: {row}");
+                assert_eq!(matches!(ev.action, WorldHookAction::PoisonBee), bit(c[2]), "row {row}: {row}");
             }
             "HOOK_TURTLE_CAN" => {
                 let ent = match c[1] {
@@ -2680,7 +2679,7 @@ fn jar_world_items_vehicles() {
                     "zombie" | "zombie_nogrief" => HookEntityKind::Zombie,
                     other => panic!("unknown turtle caller {other}"),
                 };
-                assert_eq!(turtle_egg_can_destroy(ent, bit(c[2])), bit(c[3]), "row {idx}: {row}");
+                assert_eq!(turtle_egg_can_destroy(ent, bit(c[2])), bit(c[3]), "row {row}: {row}");
             }
             "HOOK_CROP_RAVAGER" => {
                 let blk = if c[1] == "pitcher_crop" {
@@ -2694,7 +2693,7 @@ fn jar_world_items_vehicles() {
                     HookContext { mob_griefing: bit(c[2]), ..HookContext::default() },
                 );
                 assert!(!ev.player_mutated);
-                assert_eq!(matches!(ev.action, WorldHookAction::DestroyBlock { drop: true }), bit(c[3]), "row {idx}: {row}");
+                assert_eq!(matches!(ev.action, WorldHookAction::DestroyBlock { drop: true }), bit(c[3]), "row {row}: {row}");
             }
             "HOOK_SCULK_SENSOR" => {
                 let ent = match c[1] {
@@ -2714,7 +2713,7 @@ fn jar_world_items_vehicles() {
                     HookContext::default(),
                 );
                 assert!(!ev.player_mutated);
-                assert_eq!(matches!(ev.action, WorldHookAction::SculkScheduleVibration), bit(c[2]), "row {idx}: {row}");
+                assert_eq!(matches!(ev.action, WorldHookAction::SculkScheduleVibration), bit(c[2]), "row {row}: {row}");
             }
             "HOOK_SCULK_SHRIEKER" => {
                 let ent = if c[1] == "player" { HookEntityKind::Player } else { HookEntityKind::Zombie };
@@ -2729,7 +2728,7 @@ fn jar_world_items_vehicles() {
                     HookContext::default(),
                 );
                 assert!(!ev.player_mutated);
-                assert_eq!(matches!(ev.action, WorldHookAction::SculkShriek { schedule_delay: 90, .. }), bit(c[2]), "row {idx}: {row}");
+                assert_eq!(matches!(ev.action, WorldHookAction::SculkShriek { schedule_delay: 90, .. }), bit(c[2]), "row {row}: {row}");
             }
             other => panic!("unknown tag {other}"),
         }
@@ -2740,7 +2739,6 @@ fn jar_world_items_vehicles() {
 #[test]
 fn jar_player_elytra_damage() {
     use law::*;
-    let text = include_str!("data/player_elytra_damage.tsv");
     let h32 = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
     let h64 = |s: &str| f64::from_bits(u64::from_str_radix(s, 16).unwrap());
     let bit = |s: &str| match s { "1" => true, "0" => false, o => panic!("bit {o}") };
@@ -2748,16 +2746,14 @@ fn jar_player_elytra_damage() {
     let mut traj_vel: Option<(i32, Vec3)> = None;
     let mut count = 0usize;
 
-    for (idx, line) in text.lines().enumerate() {
-        let row = line.trim();
-        if row.is_empty() || row.starts_with('#') { continue; }
+    for row in walk::rows!("data/player_elytra_damage.tsv", kinds) {
         count += 1;
-        let c: Vec<&str> = row.split('\t').collect();
+        let c = row.fields();
         match c[0] {
             "ELYTRA_DCOS" => {
                 let x = h64(c[1]);
                 let expected = h64(c[2]);
-                assert_eq!(elytra::jvm_dcos(x).to_bits(), expected.to_bits(), "row {idx} dcos: {row}");
+                assert_eq!(elytra::jvm_dcos(x).to_bits(), expected.to_bits(), "{row:?} dcos");
             }
             "ELYTRA_TRAJ" => {
                 let id: i32 = c[1].parse().unwrap();
@@ -2769,7 +2765,7 @@ fn jar_player_elytra_damage() {
                 assert_eq!(
                     (look.x.to_bits(), look.y.to_bits(), look.z.to_bits()),
                     (h64(c[6]).to_bits(), h64(c[7]).to_bits(), h64(c[8]).to_bits()),
-                    "row {idx} look: {row}"
+                    "{row:?} look"
                 );
                 let v0 = match (id, tick_i) {
                     (_, t) if t > 0 && traj_vel.is_some_and(|(prev_id, _)| prev_id == id) => traj_vel.unwrap().1,
@@ -2787,7 +2783,7 @@ fn jar_player_elytra_damage() {
                 assert_eq!(
                     (updated.x.to_bits(), updated.y.to_bits(), updated.z.to_bits()),
                     (h64(c[9]).to_bits(), h64(c[10]).to_bits(), h64(c[11]).to_bits()),
-                    "row {idx} update_fall_flying_movement: {row}"
+                    "{row:?} update_fall_flying_movement"
                 );
                 if v0.horizontal_sqr() >= 9.0e-6 && v0.y.abs() >= 0.003 {
                     let mut s = PlayerState { position: Vec3::new(0.5, 1000.0, 0.5),
@@ -2798,11 +2794,11 @@ fn jar_player_elytra_damage() {
                         fall_flying: true,
                         effects: gravity == 0.01, profile: law::Profile { gravity, slow_falling: gravity == 0.01, ..Default::default() }.into(), ..PlayerState::default() };
                     tick(&mut s, &BoxWorld::default(), &Input { yaw, pitch, ..Input::default() });
-                    assert_eq!(s.pose, Pose::FallFlying, "row {idx} pose: {row}");
+                    assert_eq!(s.pose, Pose::FallFlying, "{row:?} pose");
                     assert_eq!(
                         (s.velocity.x.to_bits(), s.velocity.y.to_bits(), s.velocity.z.to_bits()),
                         (h64(c[9]).to_bits(), h64(c[10]).to_bits(), h64(c[11]).to_bits()),
-                        "row {idx} tick vel: {row}"
+                        "{row:?} tick vel"
                     );
                 }
                 traj_vel = Some((id, updated));
@@ -2813,13 +2809,13 @@ fn jar_player_elytra_damage() {
                 let hit = bit(c[3]);
                 let amt = h32(c[4]);
                 let got = elytra::fly_into_wall_damage(true, pre_h, post_h);
-                assert_eq!(got.is_some(), hit, "row {idx} wall hit: {row}");
-                assert_eq!(got.unwrap_or(0.0).to_bits(), amt.to_bits(), "row {idx} wall amt: {row}");
+                assert_eq!(got.is_some(), hit, "{row:?} wall hit");
+                assert_eq!(got.unwrap_or(0.0).to_bits(), amt.to_bits(), "{row:?} wall amt");
             }
             "ELYTRA_FALL_ACC" => {
                 let vy = h64(c[1]);
                 let fd = h64(c[2]);
-                assert_eq!(elytra::check_fall_distance_accumulation(vy, fd).to_bits(), h64(c[3]).to_bits(), "row {idx} fall acc: {row}");
+                assert_eq!(elytra::check_fall_distance_accumulation(vy, fd).to_bits(), h64(c[3]).to_bits(), "{row:?} fall acc");
             }
             "EFFECT_LEV" => {
                 let amp: u8 = c[1].parse().unwrap();
@@ -2834,14 +2830,14 @@ fn jar_player_elytra_damage() {
                 for _ in 0..steps {
                     tick(&mut s, &BoxWorld::default(), &Input::default());
                 }
-                assert_eq!(s.velocity.y.to_bits(), h64(c[3]).to_bits(), "row {idx} lev vy: {row}");
-                assert_eq!(s.fall_distance, 0.0, "row {idx} lev fd: {row}");
+                assert_eq!(s.velocity.y.to_bits(), h64(c[3]).to_bits(), "{row:?} lev vy");
+                assert_eq!(s.fall_distance, 0.0, "{row:?} lev fd");
             }
             "EFFECT_SLOWFALL_G" => {
                 let vy = h64(c[1]);
                 let expected = h64(c[2]);
                 let g = if vy <= 0.0 { 0.08f64.min(0.01) } else { 0.08 };
-                assert_eq!(g.to_bits(), expected.to_bits(), "row {idx} sf g: {row}");
+                assert_eq!(g.to_bits(), expected.to_bits(), "{row:?} sf g");
             }
             "EFFECT_SLOWFALL_AIR" => {
                 let vy0 = h64(c[1]);
@@ -2859,9 +2855,9 @@ fn jar_player_elytra_damage() {
                     tick(&mut s, &BoxWorld::default(), &Input::default());
                     // aiStep @537-558 resets fall_distance to 0 before travel(), so move() only holds this tick's downward dy.
                     let expected_fd = if prev_vy < 0.0 { (-(prev_vy as f32)) as f64 } else { 0.0 };
-                    assert_eq!(s.fall_distance.to_bits(), expected_fd.to_bits(), "row {idx} sf air fd: {row}");
+                    assert_eq!(s.fall_distance.to_bits(), expected_fd.to_bits(), "{row:?} sf air fd");
                 }
-                assert_eq!(s.velocity.y.to_bits(), h64(c[3]).to_bits(), "row {idx} sf air vy: {row}");
+                assert_eq!(s.velocity.y.to_bits(), h64(c[3]).to_bits(), "{row:?} sf air vy");
             }
             "EFFECT_SLOWFALL_CLIMB" => {
                 let mut w = BoxWorld::default();
@@ -2876,7 +2872,7 @@ fn jar_player_elytra_damage() {
                 };
                 s.set_slow_falling(true);
                 tick(&mut s, &w, &Input::default());
-                assert_eq!(s.velocity.y.to_bits(), h64(c[1]).to_bits(), "row {idx} sf climb vy: {row}");
+                assert_eq!(s.velocity.y.to_bits(), h64(c[1]).to_bits(), "{row:?} sf climb vy");
             }
             "EFFECT_DOLPHIN" => {
                 let dg = bit(c[1]);
@@ -2905,13 +2901,13 @@ fn jar_player_elytra_damage() {
                 s.set_sprinting(sprint);
                 s.set_dolphins_grace(dg);
                 tick(&mut s, &w, &Input { forward: sprint, sprint, ..Input::default() });
-                assert_eq!(s.sprinting, sprint, "row {idx} sprint preserved: {row}");
-                assert_eq!(s.velocity.x.to_bits(), h64(c[5]).to_bits(), "row {idx} dolphin vx: {row}");
+                assert_eq!(s.sprinting, sprint, "{row:?} sprint preserved");
+                assert_eq!(s.velocity.x.to_bits(), h64(c[5]).to_bits(), "{row:?} dolphin vx");
                 if !sprint {
                     assert_eq!(
                         (s.velocity.y.to_bits(), s.velocity.z.to_bits()),
                         (h64(c[6]).to_bits(), h64(c[7]).to_bits()),
-                        "row {idx} dolphin vy/vz: {row}"
+                        "{row:?} dolphin vy/vz"
                     );
                 }
             }
@@ -2949,7 +2945,7 @@ fn jar_player_elytra_damage() {
                     other => panic!("fluid kind {other}"),
                 }
                 tick(&mut s, &w, &Input::default());
-                assert_eq!(s.velocity.y.to_bits(), h64(c[2]).to_bits(), "row {idx} sf fluid: {row}");
+                assert_eq!(s.velocity.y.to_bits(), h64(c[2]).to_bits(), "{row:?} sf fluid");
             }
             "EFFECT_WEAVING" => {
                 let weaving = bit(c[1]);
@@ -2962,7 +2958,7 @@ fn jar_player_elytra_damage() {
                 assert_eq!(
                     (s.stuck_speed_multiplier.x.to_bits(), s.stuck_speed_multiplier.y.to_bits(), s.stuck_speed_multiplier.z.to_bits()),
                     (h64(c[2]).to_bits(), h64(c[3]).to_bits(), h64(c[4]).to_bits()),
-                    "row {idx} weaving: {row}"
+                    "{row:?} weaving"
                 );
             }
             "ENCH_MOV" => {
@@ -2971,8 +2967,8 @@ fn jar_player_elytra_damage() {
                 s.set_movement_enchantments(lvl, lvl, lvl);
                 s.apply_soul_speed_location(lvl, true);
                 let spd = PlayerState::soul_speed_modifier_for(lvl).unwrap();
-                assert_eq!(spd.amount.to_bits(), h64(c[2]).to_bits(), "row {idx} ss mod: {row}");
-                assert_eq!(s.movement_speed_value().to_bits(), h64(c[3]).to_bits(), "row {idx} ss total: {row}");
+                assert_eq!(spd.amount.to_bits(), h64(c[2]).to_bits(), "{row:?} ss mod");
+                assert_eq!(s.movement_speed_value().to_bits(), h64(c[3]).to_bits(), "{row:?} ss total");
                 // Check soul sand 0.4 slowdown cancelled via movement_efficiency = 1.0 during real tick
                 let mut w = BoxWorld::default();
                 w.set([0, 63, 0], Block { speed_factor: 0.4, ..Block::full() });
@@ -2984,12 +2980,12 @@ fn jar_player_elytra_damage() {
                 tick(&mut s_plain, &w, &Input::default());
                 assert_eq!(h32(c[4]).to_bits(), 1.0f32.to_bits());
                 assert!(s.velocity.x > s_plain.velocity.x);
-                assert_eq!(s.profile.water_movement_efficiency.to_bits(), h32(c[5]).to_bits(), "row {idx} ds: {row}");
-                assert_eq!(s.profile.sneaking_speed.to_bits(), h32(c[6]).to_bits(), "row {idx} sneak: {row}");
+                assert_eq!(s.profile.water_movement_efficiency.to_bits(), h32(c[5]).to_bits(), "{row:?} ds");
+                assert_eq!(s.profile.sneaking_speed.to_bits(), h32(c[6]).to_bits(), "{row:?} sneak");
             }
             "ENCH_EPF" => {
-                assert_eq!(PlayerState::protection_epf_for(4).to_bits(), h32(c[1]).to_bits(), "row {idx} prot: {row}");
-                assert_eq!(PlayerState::feather_falling_epf_for(4).to_bits(), h32(c[2]).to_bits(), "row {idx} fef: {row}");
+                assert_eq!(PlayerState::protection_epf_for(4).to_bits(), h32(c[1]).to_bits(), "{row:?} prot");
+                assert_eq!(PlayerState::feather_falling_epf_for(4).to_bits(), h32(c[2]).to_bits(), "{row:?} fef");
             }
             "MITIGATION" => {
                 let name = c[1];
@@ -3023,11 +3019,11 @@ fn jar_player_elytra_damage() {
                 let mut ent = PlayerState { absorption: abs0, profile: law::Profile { armor: arm, armor_toughness: tgh, resistance: res,
                     protection_epf: prot, feather_falling_epf: fef, fire_resistance: fres, ..Default::default() }.into(), ..PlayerState::default() };
                 let ok = law::core::hurt(&mut ent, law::core::Hit { amount: raw, fire: is_fire, armor: !bypass_armor, effects: true, fall: is_fall, exhaustion: exh });
-                assert_eq!(ok, allowed, "row {idx} allowed: {row}");
+                assert_eq!(ok, allowed, "{row:?} allowed");
                 assert_eq!(
                     (ent.health.to_bits(), ent.absorption.to_bits(), ent.exhaustion.to_bits()),
                     (exp_hp.to_bits(), exp_abs.to_bits(), exp_exh.to_bits()),
-                    "row {idx} mit {name}: {row}"
+                    "{row:?} mit {name}"
                 );
                 // Verify PlayerState wired through UnmodifiedContactDamage / tick_with_contact on contact variants
                 let contact_req = match name {
@@ -3045,7 +3041,7 @@ fn jar_player_elytra_damage() {
                     assert_eq!(
                         (ps.health.to_bits(), ps.absorption.to_bits(), ps.exhaustion.to_bits()),
                         (exp_hp.to_bits(), exp_abs.to_bits(), exp_exh.to_bits()),
-                        "row {idx} ServerResourceEvent {name}: {row}"
+                        "{row:?} ServerResourceEvent {name}"
                     );
                 }
             }
@@ -3055,18 +3051,18 @@ fn jar_player_elytra_damage() {
                 let exp_src = c[3];
                 let mut s = PlayerState { remaining_fire_ticks: init, ..PlayerState::default() };
                 let contact = tick_with_contact(&mut s, &BoxWorld::default(), &Input::default());
-                assert_eq!(s.remaining_fire_ticks, exp_ticks, "row {idx} fire ticks: {row}");
-                assert_eq!(contact == Some(ContactDamage::OnFire), exp_src == "onFire", "row {idx} onFire: {row}");
+                assert_eq!(s.remaining_fire_ticks, exp_ticks, "{row:?} fire ticks");
+                assert_eq!(contact == Some(ContactDamage::OnFire), exp_src == "onFire", "{row:?} onFire");
             }
             "FIRE_CLEAR" => {
                 let init: i32 = c[1].parse().unwrap();
                 let exp: i32 = c[2].parse().unwrap();
-                assert_eq!(player::clear_fire_ticks(init), exp, "row {idx} clearFire: {row}");
+                assert_eq!(player::clear_fire_ticks(init), exp, "{row:?} clearFire");
             }
             "FIRE_IGNITE" => {
                 let init: i32 = c[1].parse().unwrap();
                 let exp: i32 = c[2].parse().unwrap();
-                assert_eq!(player::base_fire_ignite_ticks(init, false, false), exp, "row {idx} fireIgnite: {row}");
+                assert_eq!(player::base_fire_ignite_ticks(init, false, false), exp, "{row:?} fireIgnite");
             }
             "FIRE_INSIDE" => {
                 let soul = bit(c[1]);
@@ -3077,9 +3073,9 @@ fn jar_player_elytra_damage() {
                 let mut s = PlayerState { position: Vec3::new(0.5, 64.0, 0.5),
                     remaining_fire_ticks: -1, profile: law::Profile { gravity: 0.0, ..Default::default() }.into(), ..PlayerState::default() };
                 let contact = tick_with_contact(&mut s, &w, &Input::default()).unwrap();
-                assert_eq!(s.remaining_fire_ticks, exp_ticks, "row {idx} fire inside ticks: {row}");
-                assert_eq!(contact, ContactDamage::InFire { soul }, "row {idx} fire inside req: {row}");
-                assert_eq!(contact.raw_amount().to_bits(), exp_dmg.to_bits(), "row {idx} fire inside dmg: {row}");
+                assert_eq!(s.remaining_fire_ticks, exp_ticks, "{row:?} fire inside ticks");
+                assert_eq!(contact, ContactDamage::InFire { soul }, "{row:?} fire inside req");
+                assert_eq!(contact.raw_amount().to_bits(), exp_dmg.to_bits(), "{row:?} fire inside dmg");
             }
             "CAMPFIRE_INSIDE" => {
                 let soul = bit(c[1]);
@@ -3096,13 +3092,13 @@ fn jar_player_elytra_damage() {
                 let mut s = PlayerState { position: Vec3::new(0.5, 64.0, 0.5),
                     remaining_fire_ticks: -20, profile: law::Profile { gravity: 0.0, ..Default::default() }.into(), ..PlayerState::default() };
                 let contact = tick_with_contact(&mut s, &w, &Input::default());
-                assert_eq!(s.remaining_fire_ticks, exp_ticks, "row {idx} campfire ticks: {row}");
+                assert_eq!(s.remaining_fire_ticks, exp_ticks, "{row:?} campfire ticks");
                 if exp_src == "none" {
-                    assert_eq!(contact, None, "row {idx} unlit campfire: {row}");
+                    assert_eq!(contact, None, "{row:?} unlit campfire");
                 } else {
                     let req = contact.unwrap();
-                    assert_eq!(req, ContactDamage::Campfire { soul }, "row {idx} campfire req: {row}");
-                    assert_eq!(req.raw_amount().to_bits(), exp_dmg.to_bits(), "row {idx} campfire dmg: {row}");
+                    assert_eq!(req, ContactDamage::Campfire { soul }, "{row:?} campfire req");
+                    assert_eq!(req.raw_amount().to_bits(), exp_dmg.to_bits(), "{row:?} campfire dmg");
                 }
             }
             "FIRE_TAIL" => {
@@ -3110,7 +3106,7 @@ fn jar_player_elytra_damage() {
                 let is_rain = bit(c[2]);
                 let exp: i32 = c[3].parse().unwrap();
                 let after = if is_rain { player::clear_fire_ticks(before) } else { before };
-                assert_eq!(player::apply_effects_fire_tail(after, before, true, false, true), exp, "row {idx} fire tail: {row}");
+                assert_eq!(player::apply_effects_fire_tail(after, before, true, false, true), exp, "{row:?} fire tail");
             }
             "HURT_CACTUS" => {
                 let exp_dmg = h32(c[2]);
@@ -3124,8 +3120,8 @@ fn jar_player_elytra_damage() {
                 });
                 let mut s = PlayerState { position: Vec3::new(0.5, 64.0, 0.5), profile: law::Profile { gravity: 0.0, ..Default::default() }.into(), ..PlayerState::default() };
                 let req = tick_with_contact(&mut s, &w, &Input::default()).unwrap();
-                assert_eq!(req, ContactDamage::Cactus, "row {idx} cactus: {row}");
-                assert_eq!(req.raw_amount().to_bits(), exp_dmg.to_bits(), "row {idx} cactus dmg: {row}");
+                assert_eq!(req, ContactDamage::Cactus, "{row:?} cactus");
+                assert_eq!(req.raw_amount().to_bits(), exp_dmg.to_bits(), "{row:?} cactus dmg");
             }
             "HURT_BERRY" => {
                 let age: i32 = c[1].parse().unwrap();
@@ -3148,14 +3144,14 @@ fn jar_player_elytra_damage() {
                 assert_eq!(
                     (s.stuck_speed_multiplier.x.to_bits(), s.stuck_speed_multiplier.y.to_bits(), s.stuck_speed_multiplier.z.to_bits()),
                     (exp_sx.to_bits(), exp_sy.to_bits(), exp_sz.to_bits()),
-                    "row {idx} berry stuck: {row}"
+                    "{row:?} berry stuck"
                 );
                 if exp_src == "none" {
-                    assert_eq!(contact, None, "row {idx} berry no hurt: {row}");
+                    assert_eq!(contact, None, "{row:?} berry no hurt");
                 } else {
                     let req = contact.unwrap();
-                    assert_eq!(req, ContactDamage::SweetBerryBush, "row {idx} berry req: {row}");
-                    assert_eq!(req.raw_amount().to_bits(), exp_dmg.to_bits(), "row {idx} berry dmg: {row}");
+                    assert_eq!(req, ContactDamage::SweetBerryBush, "{row:?} berry req");
+                    assert_eq!(req.raw_amount().to_bits(), exp_dmg.to_bits(), "{row:?} berry dmg");
                 }
             }
             "FALL_FARMLAND" => {
@@ -3166,13 +3162,13 @@ fn jar_player_elytra_damage() {
                 let exp_trampled = bit(c[5]);
                 let exp_calc_dmg: i32 = c[6].parse().unwrap();
                 let exp_hp = h32(c[7]);
-                assert_eq!(player::farmland_trample_threshold(w, h, fd, rf), exp_trampled, "row {idx} farmland trample: {row}");
+                assert_eq!(player::farmland_trample_threshold(w, h, fd, rf), exp_trampled, "{row:?} farmland trample");
                 let s = PlayerState::default();
                 let calc_dmg = calculate_fall_damage(&s, fd, 1.0);
-                assert_eq!(calc_dmg, exp_calc_dmg, "row {idx} farmland calc dmg: {row}");
+                assert_eq!(calc_dmg, exp_calc_dmg, "{row:?} farmland calc dmg");
                 let mut ent = PlayerState::default();
                 if calc_dmg > 0 { law::core::hurt(&mut ent, law::core::Hit { amount: calc_dmg as f32, ..law::core::Hit::FALL }); }
-                assert_eq!(ent.health.to_bits(), exp_hp.to_bits(), "row {idx} farmland hp: {row}");
+                assert_eq!(ent.health.to_bits(), exp_hp.to_bits(), "{row:?} farmland hp");
             }
             "FALL_DRIPSTONE" | "FALL_DRIPSTONE_HP" => {
                 // The landing priced through the block's own row: pointed_dripstone[thickness, vertical_direction].
@@ -3181,12 +3177,12 @@ fn jar_player_elytra_damage() {
                 let (d, m) = law::core::fall_on(block, 5.0);
                 if c[0] == "FALL_DRIPSTONE" {
                     let (exp_dist, exp_mult, exp_stal) = (h64(c[3]), h32(c[4]), c[5] == "stalagmite");
-                    assert_eq!((d.to_bits(), m.to_bits(), m == 2.0), (exp_dist.to_bits(), exp_mult.to_bits(), exp_stal), "row {idx} dripstone: {row}");
+                    assert_eq!((d.to_bits(), m.to_bits(), m == 2.0), (exp_dist.to_bits(), exp_mult.to_bits(), exp_stal), "{row:?} dripstone");
                 } else {
                     let calc_dmg = calculate_fall_damage(&PlayerState::default(), d, m).max(0);
                     let mut ent = PlayerState::default();
                     if calc_dmg > 0 { law::core::hurt(&mut ent, law::core::Hit { amount: calc_dmg as f32, ..law::core::Hit::FALL }); }
-                    assert_eq!(ent.health.to_bits(), h32(c[4]).to_bits(), "row {idx} dripstone hp: {row}");
+                    assert_eq!(ent.health.to_bits(), h32(c[4]).to_bits(), "{row:?} dripstone hp");
                 }
             }
             other => panic!("unknown tag {other}"),
@@ -3260,12 +3256,9 @@ fn jar_cauldron_and_redstone() {
     };
 
     let mut count = 0usize;
-    for (idx, row) in include_str!("data/cauldron_redstone.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        if row.is_empty() {
-            continue;
-        }
+    for row in walk::rows!("data/cauldron_redstone.tsv", kinds) {
         count += 1;
-        let c: Vec<&str> = row.split('\t').collect();
+        let c = row.fields();
         match c[0] {
             "CAULDRON_HEIGHT" => {
                 let name = c[1];
@@ -3276,12 +3269,12 @@ fn jar_cauldron_and_redstone() {
                 } else {
                     layered_cauldron_content_height(lvl)
                 };
-                assert_eq!(got.to_bits(), exp.to_bits(), "row {idx}: {row}");
+                assert_eq!(got.to_bits(), exp.to_bits(), "row {row}: {row}");
             }
             "CAULDRON_SHAPE" => {
                 let expected = parse_shape(c[3]);
                 let state = StateId::of(BlockId::of(c[1]), &[("level", c[2])]);
-                assert_shape_eq(state.model_block().inside_shape.as_ref().unwrap(), &expected, row);
+                assert_shape_eq(state.model_block().inside_shape.as_ref().unwrap(), &expected, &row.to_string());
             }
             "CAULDRON_INSIDE" => {
                 let kind = if c[1] == "powder_snow_cauldron" {
@@ -3292,7 +3285,7 @@ fn jar_cauldron_and_redstone() {
                 let lvl: u8 = c[2].parse().unwrap();
                 let on_fire = bit(c[3]);
                 let may_interact = bit(c[4]);
-                assert_eq!(c[5], "EXTINGUISH", "row {idx}: {row}");
+                assert_eq!(c[5], "EXTINGUISH", "row {row}: {row}");
                 let exp_block = c[6];
                 let exp_lvl: u8 = c[7].parse().unwrap();
                 let expected = match exp_block {
@@ -3305,7 +3298,7 @@ fn jar_cauldron_and_redstone() {
                 assert_eq!(
                     layered_cauldron_fire_inside(true, on_fire, may_interact, kind, lvl),
                     expected,
-                    "row {idx}: {row}"
+                    "row {row}: {row}"
                 );
                 let mut w = BoxWorld::default();
                 w.set(
@@ -3317,10 +3310,10 @@ fn jar_cauldron_and_redstone() {
                     remaining_fire_ticks: if on_fire { 100 } else { -5 },
                     ..PlayerState::default()
                 };
-                assert_eq!(player::clear_fire_ticks(s.remaining_fire_ticks), if on_fire { 0 } else { -5 }, "row {idx} clearFire: {row}");
+                assert_eq!(player::clear_fire_ticks(s.remaining_fire_ticks), if on_fire { 0 } else { -5 }, "row {row} clearFire: {row}");
                 tick(&mut s, &w, &Input::default());
-                assert_eq!(s.remaining_fire_ticks, if on_fire { 0 } else { -20 }, "row {idx} extinguish: {row}");
-                assert_eq!(s.ticks_frozen, 0, "row {idx} no freeze: {row}");
+                assert_eq!(s.remaining_fire_ticks, if on_fire { 0 } else { -20 }, "row {row} extinguish: {row}");
+                assert_eq!(s.ticks_frozen, 0, "row {row} no freeze: {row}");
             }
             "LAVA_CAULDRON_INSIDE" => {
                 assert_eq!(c[1], "apply:CLEAR_FREEZE;apply:LAVA_IGNITE;after:LAVA_IGNITE");
@@ -3355,10 +3348,10 @@ fn jar_cauldron_and_redstone() {
                 let exp_delay: i32 = c[2].parse().unwrap();
                 let exp_vib = bit(c[3]);
                 let expected_shape = parse_shape(c[4]);
-                assert_eq!(tilt.delay_until_next_state(), exp_delay, "row {idx}: {row}");
-                assert_eq!(tilt.causes_vibration(), exp_vib, "row {idx}: {row}");
+                assert_eq!(tilt.delay_until_next_state(), exp_delay, "row {row}: {row}");
+                assert_eq!(tilt.causes_vibration(), exp_vib, "row {row}: {row}");
                 let state = StateId::of(BlockId::of("big_dripleaf"), &[("tilt", c[1])]);
-                assert_shape_eq(&state.model_block().shape, &expected_shape, row);
+                assert_shape_eq(&state.model_block().shape, &expected_shape, &row.to_string());
             }
             "BIG_DRIPLEAF_INSIDE" => {
                 let by: i32 = c[1].parse().unwrap();
@@ -3370,11 +3363,11 @@ fn jar_cauldron_and_redstone() {
                 let exp_sched = parse_sched(c[7]);
                 let got = big_dripleaf_entity_inside(is_client, BigDripleafTilt::None, has_sig, on_ground, y, by);
                 if exp_tilt == BigDripleafTilt::None {
-                    assert_eq!(got, None, "row {idx}: {row}");
+                    assert_eq!(got, None, "row {row}: {row}");
                 } else {
                     let tr = got.expect("expected tilt transition");
-                    assert_eq!(tr.tilt, exp_tilt, "row {idx}: {row}");
-                    assert_eq!(tr.schedule_delay, exp_sched.map(|(d, _)| d), "row {idx}: {row}");
+                    assert_eq!(tr.tilt, exp_tilt, "row {row}: {row}");
+                    assert_eq!(tr.schedule_delay, exp_sched.map(|(d, _)| d), "row {row}: {row}");
                 }
             }
             "BIG_DRIPLEAF_TICK" => {
@@ -3383,8 +3376,8 @@ fn jar_cauldron_and_redstone() {
                 let exp_tilt = parse_tilt(c[3]);
                 let exp_delay = parse_sched(c[4]).map(|(d, _)| d);
                 let tr = big_dripleaf_tick(tilt, has_sig);
-                assert_eq!(tr.tilt, exp_tilt, "row {idx}: {row}");
-                assert_eq!(tr.schedule_delay, exp_delay, "row {idx}: {row}");
+                assert_eq!(tr.tilt, exp_tilt, "row {row}: {row}");
+                assert_eq!(tr.schedule_delay, exp_delay, "row {row}: {row}");
             }
             "WITHER_ROSE_EFFECT" => {
                 assert_eq!(c[1].parse::<i32>().unwrap(), WITHER_ROSE_EFFECT_DURATION_TICKS);
@@ -3397,7 +3390,7 @@ fn jar_cauldron_and_redstone() {
                 assert_eq!(
                     wither_rose_applies_effect(true, diff, true, invuln),
                     exp_applied,
-                    "row {idx}: {row}"
+                    "row {row}: {row}"
                 );
                 let mut w = BoxWorld::default();
                 w.difficulty = diff;
@@ -3414,25 +3407,25 @@ fn jar_cauldron_and_redstone() {
                 try_tick(&mut s, &w, &Input::default()).expect("a wither rose is a row of the effect book");
                 let book: Vec<_> = s.effect_book.iter().map(|e| (e.kind, e.duration, e.amplifier)).collect();
                 let wither = vec![(law::EffectKind::Wither, WITHER_ROSE_EFFECT_DURATION_TICKS, WITHER_ROSE_EFFECT_AMPLIFIER)];
-                assert_eq!(book == wither, exp_applied, "row {idx} wither tick gate: {row}");
+                assert_eq!(book == wither, exp_applied, "row {row} wither tick gate: {row}");
             }
             "WITHER_EFFECT_TICK" => {
                 let dur: i32 = c[1].parse().unwrap();
                 let amp: i32 = c[2].parse().unwrap();
                 let exp = bit(c[3]);
-                assert_eq!(player::wither_should_apply_effect_tick(dur, amp), exp, "row {idx}: {row}");
+                assert_eq!(player::wither_should_apply_effect_tick(dur, amp), exp, "row {row}: {row}");
             }
             "PORTAL" => {
                 let name = c[1];
                 let exp_tt: i32 = c[2].parse().unwrap();
-                assert_eq!(exp_tt, END_PORTAL_TRANSITION_TICKS, "row {idx}: {row}");
+                assert_eq!(exp_tt, END_PORTAL_TRANSITION_TICKS, "row {row}: {row}");
                 let exp_shape = parse_shape(c[3]);
                 let got_shape = if name == "end_portal" {
                     VoxelShape::boxes(&[end_portal_inside_aabb()])
                 } else {
                     Block::full().shape
                 };
-                assert_shape_eq(&got_shape, &exp_shape, row);
+                assert_shape_eq(&got_shape, &exp_shape, &row.to_string());
                 if name == "end_portal" {
                     // Feet above y=0.75 do not touch end_portal's [6/16..12/16] trigger volume.
                     let mut w = BoxWorld::default();
@@ -3467,12 +3460,12 @@ fn jar_cauldron_and_redstone() {
                     "NORMAL" => TickPriority::Normal,
                     other => panic!("unexpected priority {other}"),
                 };
-                assert_eq!(tick_priority_value(p), exp, "row {idx}: {row}");
+                assert_eq!(tick_priority_value(p), exp, "row {row}: {row}");
             }
             "REPEATER_DELAY" => {
                 let setting: i32 = c[1].parse().unwrap();
                 let exp: i32 = c[2].parse().unwrap();
-                assert_eq!(repeater_game_delay(setting), exp, "row {idx}: {row}");
+                assert_eq!(repeater_game_delay(setting), exp, "row {row}: {row}");
             }
             "REPEATER_NEIGHBOR" => {
                 let locked = bit(c[1]);
@@ -3484,7 +3477,7 @@ fn jar_cauldron_and_redstone() {
                 assert_eq!(
                     diode_neighbor_schedule(repeater_game_delay(2), locked, powered, should_turn_on, will_tick, prioritize),
                     exp,
-                    "row {idx}: {row}"
+                    "row {row}: {row}"
                 );
             }
             "REPEATER_TICK" => {
@@ -3507,7 +3500,7 @@ fn jar_cauldron_and_redstone() {
                 assert_eq!(
                     diode_tick(locked, powered, should_turn_on, repeater_game_delay(3)),
                     expected,
-                    "row {idx}: {row}"
+                    "row {row}: {row}"
                 );
             }
             "OBSERVER_ARMS" => {
@@ -3516,7 +3509,7 @@ fn jar_cauldron_and_redstone() {
                 let has_sched = bit(c[3]);
                 let cli = bit(c[4]);
                 let exp = parse_sched(c[5]);
-                assert_eq!(observer_arms(obs_side, powered, has_sched, cli), exp, "row {idx}: {row}");
+                assert_eq!(observer_arms(obs_side, powered, has_sched, cli), exp, "row {row}: {row}");
             }
             "OBSERVER_TICK" => {
                 let powered = bit(c[1]);
@@ -3527,7 +3520,7 @@ fn jar_cauldron_and_redstone() {
                     (false, true, Some((2, TickPriority::Normal))) => ObserverTick::PowerOn { off_after: 2 },
                     other => panic!("unexpected observer tick {other:?} in {row}"),
                 };
-                assert_eq!(observer_tick(powered), expected, "row {idx}: {row}");
+                assert_eq!(observer_tick(powered), expected, "row {row}: {row}");
             }
             "DISPENSER_NEIGHBOR" => {
                 let triggered = bit(c[1]);
@@ -3545,7 +3538,7 @@ fn jar_cauldron_and_redstone() {
                 assert_eq!(
                     dispenser_neighbor_changed(triggered, sig_here, sig_above),
                     expected,
-                    "row {idx}: {row}"
+                    "row {row}: {row}"
                 );
             }
             "OFFSET_BAMBOO" => {
@@ -3553,7 +3546,7 @@ fn jar_cauldron_and_redstone() {
                 let z: i32 = c[2].parse().unwrap();
                 let expected = parse_shape(c[3]);
                 let state = BlockId::of("bamboo").default_state();
-                assert_shape_eq(&state.block_at([x, 64, z]).shape, &expected, row);
+                assert_shape_eq(&state.block_at([x, 64, z]).shape, &expected, &row.to_string());
             }
             "OFFSET_SPELEOTHEM" => {
                 let x: i32 = c[1].parse().unwrap();
@@ -3562,7 +3555,7 @@ fn jar_cauldron_and_redstone() {
                 let state = StateId::of(BlockId::of("pointed_dripstone"), &[
                     ("thickness", c[3]), ("vertical_direction", c[4]),
                 ]);
-                assert_shape_eq(&state.block_at([x, 64, z]).shape, &expected, row);
+                assert_shape_eq(&state.block_at([x, 64, z]).shape, &expected, &row.to_string());
             }
             other => panic!("unknown tag {other}"),
         }
@@ -3596,12 +3589,9 @@ fn jar_projectiles_and_redstone() {
     let mut torch_lit = true;
 
     let mut count = 0usize;
-    for (line, row) in include_str!("data/projectiles_redstone.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        if row.is_empty() {
-            continue;
-        }
+    for row in walk::rows!("data/projectiles_redstone.tsv", kinds) {
         count += 1;
-        let c: Vec<&str> = row.split('\t').collect();
+        let c = row.fields();
         match c[0] {
             "BOW_CURVE" => {
                 let t: i32 = c[1].parse().unwrap();
@@ -3609,17 +3599,17 @@ fn jar_projectiles_and_redstone() {
                 let fires = bow_releases(power);
                 let speed = bow_launch_speed(power);
                 let crit = bow_is_crit(power);
-                assert_eq!(power.to_bits(), h32(c[2]), "row {line} power");
-                assert_eq!(fires, c[3] == "1", "row {line} fires");
-                assert_eq!(speed.to_bits(), h32(c[4]), "row {line} speed");
-                assert_eq!(crit, c[5] == "1", "row {line} crit");
+                assert_eq!(power.to_bits(), h32(c[2]), "row {row} power");
+                assert_eq!(fires, c[3] == "1", "row {row} fires");
+                assert_eq!(speed.to_bits(), h32(c[4]), "row {row} speed");
+                assert_eq!(crit, c[5] == "1", "row {row} crit");
                 if fires {
                     let rel = bow_release(t).unwrap();
-                    assert_eq!(rel.power.to_bits(), h32(c[2]), "row {line} rel power");
-                    assert_eq!(rel.speed.to_bits(), h32(c[4]), "row {line} rel speed");
-                    assert_eq!(rel.crit, crit, "row {line} rel crit");
+                    assert_eq!(rel.power.to_bits(), h32(c[2]), "row {row} rel power");
+                    assert_eq!(rel.speed.to_bits(), h32(c[4]), "row {row} rel speed");
+                    assert_eq!(rel.crit, crit, "row {row} rel crit");
                 } else {
-                    assert!(bow_release(t).is_none(), "row {line} no release");
+                    assert!(bow_release(t).is_none(), "row {row} no release");
                 }
             }
             "BOW_LAUNCH" => {
@@ -3629,42 +3619,42 @@ fn jar_projectiles_and_redstone() {
                 let speed = bow_release(t).unwrap().speed;
                 let known = Vec3::new(0.12, -0.0784, -0.08);
                 let still = law::basis::body::launch(pitch, yaw + 0.0, 0.0, speed, BOW_INACCURACY, zero_draws, Vec3::default(), true);
-                vec3_bits(still.velocity, &c[4..7], &format!("row {line} still"));
-                assert_eq!(still.y_rot.to_bits(), h32(c[7]), "row {line} y_rot");
-                assert_eq!(still.x_rot.to_bits(), h32(c[8]), "row {line} x_rot");
+                vec3_bits(still.velocity, &c[4..7], &format!("row {row} still"));
+                assert_eq!(still.y_rot.to_bits(), h32(c[7]), "row {row} y_rot");
+                assert_eq!(still.x_rot.to_bits(), h32(c[8]), "row {row} x_rot");
 
                 let ground = law::basis::body::launch(pitch, yaw + 0.0, 0.0, speed, BOW_INACCURACY, zero_draws, known, true);
-                vec3_bits(ground.velocity, &c[9..12], &format!("row {line} ground"));
-                assert_eq!(ground.y_rot.to_bits(), h32(c[7]), "row {line} ground y_rot");
-                assert_eq!(ground.x_rot.to_bits(), h32(c[8]), "row {line} ground x_rot");
+                vec3_bits(ground.velocity, &c[9..12], &format!("row {row} ground"));
+                assert_eq!(ground.y_rot.to_bits(), h32(c[7]), "row {row} ground y_rot");
+                assert_eq!(ground.x_rot.to_bits(), h32(c[8]), "row {row} ground x_rot");
 
                 let air = law::basis::body::launch(pitch, yaw + 0.0, 0.0, speed, BOW_INACCURACY, zero_draws, known, false);
-                vec3_bits(air.velocity, &c[12..15], &format!("row {line} air"));
-                assert_eq!(air.y_rot.to_bits(), h32(c[7]), "row {line} air y_rot");
-                assert_eq!(air.x_rot.to_bits(), h32(c[8]), "row {line} air x_rot");
+                vec3_bits(air.velocity, &c[12..15], &format!("row {row} air"));
+                assert_eq!(air.y_rot.to_bits(), h32(c[7]), "row {row} air y_rot");
+                assert_eq!(air.x_rot.to_bits(), h32(c[8]), "row {row} air x_rot");
             }
             "BOW_SPREAD" => {
                 let draws = [0.8, 0.2, 0.3, 0.7, 0.75, 0.25];
                 let launch = law::basis::body::launch(-30.5, 17.0, 0.0, 3.0, BOW_INACCURACY, draws, Vec3::default(), true);
-                vec3_bits(launch.velocity, &c[1..4], &format!("row {line} spread"));
-                assert_eq!(launch.y_rot.to_bits(), h32(c[4]), "row {line} spread y_rot");
-                assert_eq!(launch.x_rot.to_bits(), h32(c[5]), "row {line} spread x_rot");
+                vec3_bits(launch.velocity, &c[1..4], &format!("row {row} spread"));
+                assert_eq!(launch.y_rot.to_bits(), h32(c[4]), "row {row} spread y_rot");
+                assert_eq!(launch.x_rot.to_bits(), h32(c[5]), "row {row} spread x_rot");
             }
             "XBOW_CHARGE" => {
                 let qc: u8 = c[1].parse().unwrap();
-                assert_eq!(crossbow_charging_time_seconds(qc).to_bits(), h32(c[2]), "row {line} secs");
-                assert_eq!(crossbow_charge_duration(qc), c[3].parse::<i32>().unwrap(), "row {line} ticks");
+                assert_eq!(crossbow_charging_time_seconds(qc).to_bits(), h32(c[2]), "row {row} secs");
+                assert_eq!(crossbow_charge_duration(qc), c[3].parse::<i32>().unwrap(), "row {row} ticks");
             }
             "XBOW_POWER" => {
-                assert_eq!(crossbow_shooting_power(false).to_bits(), h32(c[1]), "row {line} arrow");
-                assert_eq!(crossbow_shooting_power(true).to_bits(), h32(c[2]), "row {line} firework");
+                assert_eq!(crossbow_shooting_power(false).to_bits(), h32(c[1]), "row {row} arrow");
+                assert_eq!(crossbow_shooting_power(true).to_bits(), h32(c[2]), "row {row} firework");
             }
             "XBOW_FAN" => {
                 let n: usize = c[1].parse().unwrap();
                 let idx: usize = c[2].parse().unwrap();
                 let spread = f32b(c[3]);
                 let angle = projectile_fan_angle(idx, n, spread);
-                assert_eq!(angle.to_bits(), h32(c[4]), "row {line} fan");
+                assert_eq!(angle.to_bits(), h32(c[4]), "row {row} fan");
                 if n == 3 {
                     assert_eq!(crossbow_multishot_angles(spread)[idx].to_bits(), h32(c[4]));
                 }
@@ -3675,9 +3665,9 @@ fn jar_projectiles_and_redstone() {
                 let yaw = f32b(c[3]);
                 let speed = f32b(c[4]);
                 let launch = crossbow_launch(pitch, yaw, angle, speed, 0.0, zero_draws);
-                vec3_bits(launch.velocity, &c[5..8], &format!("row {line} xbow"));
-                assert_eq!(launch.y_rot.to_bits(), h32(c[8]), "row {line} xbow y_rot");
-                assert_eq!(launch.x_rot.to_bits(), h32(c[9]), "row {line} xbow x_rot");
+                vec3_bits(launch.velocity, &c[5..8], &format!("row {row} xbow"));
+                assert_eq!(launch.y_rot.to_bits(), h32(c[8]), "row {row} xbow y_rot");
+                assert_eq!(launch.x_rot.to_bits(), h32(c[9]), "row {row} xbow x_rot");
             }
             "ARROW_TRAJ" => {
                 let water = c[1] == "1";
@@ -3693,8 +3683,8 @@ fn jar_projectiles_and_redstone() {
                 }
                 let a = slot.as_mut().unwrap();
                 assert!(arrow_free_tick(a, water, water));
-                vec3_bits(a.pos, &c[3..6], &format!("row {line} arrow pos"));
-                vec3_bits(a.vel, &c[6..9], &format!("row {line} arrow vel"));
+                vec3_bits(a.pos, &c[3..6], &format!("row {row} arrow pos"));
+                vec3_bits(a.vel, &c[6..9], &format!("row {row} arrow vel"));
             }
             "ARROW_TRANSITION" => {
                 let water_before = c[1] == "1";
@@ -3706,8 +3696,8 @@ fn jar_projectiles_and_redstone() {
                     ..ArrowState::default()
                 };
                 assert!(arrow_free_tick(&mut a, water_before, water_after));
-                vec3_bits(a.pos, &c[3..6], &format!("row {line} trans pos"));
-                vec3_bits(a.vel, &c[6..9], &format!("row {line} trans vel"));
+                vec3_bits(a.pos, &c[3..6], &format!("row {row} trans pos"));
+                vec3_bits(a.vel, &c[6..9], &format!("row {row} trans vel"));
             }
             "THROW_TRAJ" => {
                 let water = c[1] == "1";
@@ -3719,8 +3709,8 @@ fn jar_projectiles_and_redstone() {
                 }
                 let (p, v) = slot.as_mut().unwrap();
                 law::basis::body::THROWABLE.tick(law::basis::body::Order::GravityDragMove, p, v, water);
-                vec3_bits(*p, &c[3..6], &format!("row {line} throw pos"));
-                vec3_bits(*v, &c[6..9], &format!("row {line} throw vel"));
+                vec3_bits(*p, &c[3..6], &format!("row {row} throw pos"));
+                vec3_bits(*v, &c[6..9], &format!("row {row} throw vel"));
             }
             "ARROW_STICK" => {
                 let mut a = ArrowState {
@@ -3731,7 +3721,7 @@ fn jar_projectiles_and_redstone() {
                     ..ArrowState::default()
                 };
                 arrow_hit_block(&mut a);
-                vec3_bits(a.pos, &c[7..10], &format!("row {line} stick pos"));
+                vec3_bits(a.pos, &c[7..10], &format!("row {row} stick pos"));
                 assert_eq!(a.vel, Vec3::default());
                 assert!(a.in_ground);
                 assert_eq!(a.shake_time, ARROW_SHAKE_TIME);
@@ -3742,11 +3732,11 @@ fn jar_projectiles_and_redstone() {
                 let vel = Vec3::new(d64(c[1]), d64(c[2]), d64(c[3]));
                 let pwr: u8 = c[4].parse().unwrap();
                 let base = arrow_power_base_damage(ARROW_BASE_DAMAGE, pwr);
-                assert_eq!(base.to_bits(), h64(c[5]), "row {line} base");
+                assert_eq!(base.to_bits(), h64(c[5]), "row {row} base");
                 let dmg = arrow_damage(vel, base);
-                assert_eq!(dmg, c[6].parse::<i32>().unwrap(), "row {line} dmg");
+                assert_eq!(dmg, c[6].parse::<i32>().unwrap(), "row {row} dmg");
                 let max_roll = arrow_crit_bonus_bound(dmg) - 1;
-                assert_eq!(arrow_crit_damage(dmg, max_roll), c[7].parse::<i32>().unwrap(), "row {line} crit");
+                assert_eq!(arrow_crit_damage(dmg, max_roll), c[7].parse::<i32>().unwrap(), "row {row} crit");
             }
             "ARROW_PUNCH" => {
                 let punch: u8 = c[1].parse().unwrap();
@@ -3754,16 +3744,16 @@ fn jar_projectiles_and_redstone() {
                 let vel = Vec3::new(d64(c[3]), d64(c[4]), d64(c[5]));
                 let kb = arrow_punch_knockback(punch);
                 let pushed = arrow_punch_push(vel, kb, resist);
-                assert_eq!(pushed.is_some(), c[6] == "1", "row {line} pushes");
-                vec3_bits(pushed.unwrap_or_default(), &c[7..10], &format!("row {line} punch"));
+                assert_eq!(pushed.is_some(), c[6] == "1", "row {row} pushes");
+                vec3_bits(pushed.unwrap_or_default(), &c[7..10], &format!("row {row} punch"));
             }
             "FISH_CAST" => {
                 let pitch = f32b(c[1]);
                 let yaw = f32b(c[2]);
                 let draws = [d64(c[3]), d64(c[4]), d64(c[5])];
                 let (spawn, vel) = fishing_cast(pitch, yaw, Vec3::new(10.0, 64.0, -5.0), 65.62, draws);
-                vec3_bits(spawn, &c[6..9], &format!("row {line} fish spawn"));
-                vec3_bits(vel, &c[9..12], &format!("row {line} fish vel"));
+                vec3_bits(spawn, &c[6..9], &format!("row {row} fish spawn"));
+                vec3_bits(vel, &c[9..12], &format!("row {row} fish vel"));
             }
             "FISH_PULL" => {
                 let owner = Vec3::new(d64(c[1]), d64(c[2]), d64(c[3]));
@@ -3771,8 +3761,8 @@ fn jar_projectiles_and_redstone() {
                 let tgt_vel = Vec3::new(d64(c[7]), d64(c[8]), d64(c[9]));
                 let imp = fishing_pull_impulse(owner, hook);
                 let next = fishing_pull_velocity(owner, hook, tgt_vel);
-                vec3_bits(imp, &c[10..13], &format!("row {line} fish imp"));
-                vec3_bits(next, &c[13..16], &format!("row {line} fish next"));
+                vec3_bits(imp, &c[10..13], &format!("row {row} fish imp"));
+                vec3_bits(next, &c[13..16], &format!("row {row} fish next"));
             }
             "TORCH_CONST" => {
                 assert_eq!(torch::TOGGLE_DELAY, c[1].parse::<i32>().unwrap());
@@ -3795,29 +3785,29 @@ fn jar_projectiles_and_redstone() {
                 let exp_sig: i32 = c[4].parse().unwrap();
                 let exp_dir: i32 = c[5].parse().unwrap();
                 if c[1] == "standing" {
-                    assert_eq!(torch::standing_get_signal(lit, dir), exp_sig, "row {line} sig");
-                    assert_eq!(torch::get_direct_signal(lit, None, dir), exp_dir, "row {line} dir");
+                    assert_eq!(torch::standing_get_signal(lit, dir), exp_sig, "row {row} sig");
+                    assert_eq!(torch::get_direct_signal(lit, None, dir), exp_dir, "row {row} dir");
                 } else {
-                    assert_eq!(torch::wall_get_signal(lit, Direction::North, dir), exp_sig, "row {line} sig");
-                    assert_eq!(torch::get_direct_signal(lit, Some(Direction::North), dir), exp_dir, "row {line} dir");
+                    assert_eq!(torch::wall_get_signal(lit, Direction::North, dir), exp_sig, "row {row} sig");
+                    assert_eq!(torch::get_direct_signal(lit, Some(Direction::North), dir), exp_dir, "row {row} dir");
                 }
             }
             "TORCH_STEP" => {
                 let game_time: i64 = c[1].parse().unwrap();
                 let expect_lit_before = c[2] == "1";
                 let has_sig = c[3] == "1";
-                assert_eq!(torch_lit, expect_lit_before, "row {line} pre lit");
+                assert_eq!(torch_lit, expect_lit_before, "row {row} pre lit");
                 let res = torch::tick(torch_lit, has_sig, &mut torch_toggles, game_time);
                 torch_lit = res.lit;
-                assert_eq!(res.lit, c[4] == "1", "row {line} post lit");
-                assert_eq!(res.burnt_out, c[5] == "1", "row {line} burnt");
+                assert_eq!(res.lit, c[4] == "1", "row {row} post lit");
+                assert_eq!(res.burnt_out, c[5] == "1", "row {row} burnt");
                 let exp_restart: i32 = c[6].parse().unwrap();
                 assert_eq!(
                     res.restart_after,
                     if exp_restart >= 0 { Some((exp_restart, TickPriority::Normal)) } else { None },
-                    "row {line} restart"
+                    "row {row} restart"
                 );
-                assert_eq!(torch_toggles.off_times.len(), c[7].parse::<usize>().unwrap(), "row {line} len");
+                assert_eq!(torch_toggles.off_times.len(), c[7].parse::<usize>().unwrap(), "row {row} len");
             }
             "COMP_PRIO" => {
                 assert_eq!(comparator::DELAY, c[1].parse::<i32>().unwrap());
@@ -3828,8 +3818,8 @@ fn jar_projectiles_and_redstone() {
                 let mode = if c[1] == "COMPARE" { comparator::Mode::Compare } else { comparator::Mode::Subtract };
                 let input: i32 = c[2].parse().unwrap();
                 let side: i32 = c[3].parse().unwrap();
-                assert_eq!(comparator::calculate_output_signal(input, side, mode), c[4].parse::<i32>().unwrap(), "row {line} out");
-                assert_eq!(comparator::should_turn_on(input, side, mode), c[5] == "1", "row {line} on");
+                assert_eq!(comparator::calculate_output_signal(input, side, mode), c[4].parse::<i32>().unwrap(), "row {row} out");
+                assert_eq!(comparator::should_turn_on(input, side, mode), c[5] == "1", "row {row} on");
             }
             "COMP_CONTAINER" => {
                 let size: usize = c[1].parse().unwrap();
@@ -3841,7 +3831,7 @@ fn jar_projectiles_and_redstone() {
                         (cnt.parse().unwrap(), max.parse().unwrap())
                     }).collect()
                 };
-                assert_eq!(comparator::container_analog_from_slots(size, &slots), c[3].parse::<i32>().unwrap(), "row {line} container");
+                assert_eq!(comparator::container_analog_from_slots(size, &slots), c[3].parse::<i32>().unwrap(), "row {row} container");
             }
             "COMP_READ" => {
                 let behind_sig: i32 = c[1].parse().unwrap();
@@ -3852,7 +3842,7 @@ fn jar_projectiles_and_redstone() {
                 assert_eq!(
                     comparator::input_signal(behind_sig, behind_analog, behind_cond, far_frame, far_analog),
                     c[6].parse::<i32>().unwrap(),
-                    "row {line} read"
+                    "row {row} read"
                 );
             }
             "BULB" => {
@@ -3864,8 +3854,8 @@ fn jar_projectiles_and_redstone() {
                 let next_pow = c[6] == "1";
                 let analog: i32 = c[7].parse().unwrap();
                 let flipped = copper_bulb::check_and_flip(lit, pow, sig);
-                assert_eq!(flipped, if changed { Some((next_lit, next_pow)) } else { None }, "row {line} bulb");
-                assert_eq!(copper_bulb::analog_output(next_lit), analog, "row {line} bulb analog");
+                assert_eq!(flipped, if changed { Some((next_lit, next_pow)) } else { None }, "row {row} bulb");
+                assert_eq!(copper_bulb::analog_output(next_lit), analog, "row {row} bulb analog");
             }
             "TARGET_CONST" => {
                 assert_eq!(target::ACTIVATION_TICKS_ARROWS, c[1].parse::<i32>().unwrap());
@@ -3879,14 +3869,14 @@ fn jar_projectiles_and_redstone() {
                     other => panic!("bad axis {other}"),
                 };
                 let got = target::redstone_strength(d64(c[2]), d64(c[3]), d64(c[4]), axis);
-                assert_eq!(got, c[5].parse::<i32>().unwrap(), "row {line} target");
+                assert_eq!(got, c[5].parse::<i32>().unwrap(), "row {row} target");
             }
             "DAYLIGHT" => {
                 let sky: i32 = c[1].parse().unwrap();
                 let deg = f32b(c[2]);
                 let inv = c[3] == "1";
                 let got = daylight::update_signal_strength(sky, deg, inv);
-                assert_eq!(got, c[4].parse::<i32>().unwrap(), "row {line} daylight");
+                assert_eq!(got, c[4].parse::<i32>().unwrap(), "row {row} daylight");
             }
             other => panic!("unknown tag {other}"),
         }
@@ -4076,12 +4066,7 @@ fn jar_world_sim() {
         }
     }
 
-    let raw = include_str!("data/world_sim.tsv");
-    let rows: Vec<Vec<&str>> = raw
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .map(|l| l.split('\t').collect())
-        .collect();
+    let rows: Vec<Vec<&str>> = walk::rows!("data/world_sim.tsv", kinds).into_iter().map(|row| row.fields().to_vec()).collect();
     assert_eq!(rows.len(), 63, "expected 63 witness rows in world_sim.tsv");
 
     let base = BoxWorld::default();
@@ -4590,8 +4575,8 @@ fn jar_mounts_breath_void() {
     }
 
     let version = law::basis::cell::DATA_VERSION.to_string();
-    for raw in include_str!("../../world/tests/fixtures/jar-boundaries.tsv").lines() {
-        let f: Vec<_> = raw.split('\t').collect();
+    for raw in walk::rows!("../../world/tests/fixtures/jar-boundaries.tsv", own) {
+        let f = raw.fields();
         if f[0] != version || f[1] != "portal_missing" { continue; }
         let spectator = f[2].parse().unwrap();
         let attempted_creation = f[3] == "1";
@@ -4608,29 +4593,26 @@ fn jar_mounts_breath_void() {
     }
 
     let mut rows = 0usize;
-    for (idx, raw) in include_str!("data/mounts_breath_void.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        if raw.trim().is_empty() {
-            continue;
-        }
+    for raw in walk::rows!("data/mounts_breath_void.tsv", kinds) {
         rows += 1;
-        let f: Vec<_> = raw.split('\t').collect();
+        let f = raw.fields();
         match f[0] {
             "jump_scale" => {
                 let c: i32 = f[1].parse().unwrap();
-                assert_eq!(player_jump_pending_scale(c).to_bits(), h32(f[2]), "row {idx} jump_scale");
+                assert_eq!(player_jump_pending_scale(c).to_bits(), h32(f[2]), "row {raw} jump_scale");
             }
             "boost" => {
                 let t: i32 = f[1].parse().unwrap();
                 let total: i32 = f[2].parse().unwrap();
-                assert_eq!(boost_factor(true, t, total).to_bits(), h32(f[3]), "row {idx} boost");
+                assert_eq!(boost_factor(true, t, total).to_bits(), h32(f[3]), "row {raw} boost");
             }
             "horse_input" => {
                 let m = MountState::horse();
                 let xxa = f32::from_bits(h32(f[1]));
                 let zza = f32::from_bits(h32(f[2]));
                 let v = ridden_input_horse(&m, xxa, zza);
-                assert_eq!(v.x.to_bits(), h64(f[3]), "row {idx} horse_input x");
-                assert_eq!(v.z.to_bits(), h64(f[4]), "row {idx} horse_input z");
+                assert_eq!(v.x.to_bits(), h64(f[3]), "row {raw} horse_input x");
+                assert_eq!(v.z.to_bits(), h64(f[4]), "row {raw} horse_input z");
             }
             "horse_jump" => {
                 let c: i32 = f[1].parse().unwrap();
@@ -4639,20 +4621,20 @@ fn jar_mounts_breath_void() {
                 let mut m_fwd = MountState::horse();
                 m_fwd.yaw = yaw;
                 execute_riders_jump_horse(&mut m_fwd, scale, 1.0);
-                assert_eq!(m_fwd.velocity.x.to_bits(), h64(f[3]), "row {idx} horse_jump fx");
-                assert_eq!(m_fwd.velocity.y.to_bits(), h64(f[4]), "row {idx} horse_jump fy");
-                assert_eq!(m_fwd.velocity.z.to_bits(), h64(f[5]), "row {idx} horse_jump fz");
+                assert_eq!(m_fwd.velocity.x.to_bits(), h64(f[3]), "row {raw} horse_jump fx");
+                assert_eq!(m_fwd.velocity.y.to_bits(), h64(f[4]), "row {raw} horse_jump fy");
+                assert_eq!(m_fwd.velocity.z.to_bits(), h64(f[5]), "row {raw} horse_jump fz");
                 let mut m_still = MountState::horse();
                 m_still.yaw = yaw;
                 execute_riders_jump_horse(&mut m_still, scale, 0.0);
-                assert_eq!(m_still.velocity.y.to_bits(), h64(f[6]), "row {idx} horse_jump ny");
+                assert_eq!(m_still.velocity.y.to_bits(), h64(f[6]), "row {raw} horse_jump ny");
             }
             "pig_speed" => {
                 let mut m = MountState::pig();
                 m.boosting = true;
                 m.boost_time = f[1].parse().unwrap();
                 m.boost_time_total = 140;
-                assert_eq!(ridden_speed(&m, false, false).to_bits(), h32(f[2]), "row {idx} pig_speed");
+                assert_eq!(ridden_speed(&m, false, false).to_bits(), h32(f[2]), "row {raw} pig_speed");
             }
             "strider_speed" => {
                 let mut m = MountState::strider();
@@ -4660,18 +4642,18 @@ fn jar_mounts_breath_void() {
                 m.boost_time = f[1].parse().unwrap();
                 m.boost_time_total = 140;
                 let suff = f[2] == "1";
-                assert_eq!(ridden_speed(&m, false, suff).to_bits(), h32(f[3]), "row {idx} strider_speed");
+                assert_eq!(ridden_speed(&m, false, suff).to_bits(), h32(f[3]), "row {raw} strider_speed");
             }
             "horse_speed" => {
                 let m = MountState::horse();
-                assert_eq!(ridden_speed(&m, false, false).to_bits(), h32(f[1]), "row {idx} horse_speed");
+                assert_eq!(ridden_speed(&m, false, false).to_bits(), h32(f[1]), "row {raw} horse_speed");
             }
             "camel_speed" => {
                 let mut m = MountState::camel();
                 let sp = f[1] == "1";
                 m.dash_cooldown = f[2].parse().unwrap();
-                assert_eq!(ridden_speed(&m, sp, false).to_bits(), h32(f[3]), "row {idx} camel_speed");
-                assert_eq!(m.speed_attribute.to_bits(), h64(f[4]), "row {idx} camel attr");
+                assert_eq!(ridden_speed(&m, sp, false).to_bits(), h32(f[3]), "row {raw} camel_speed");
+                assert_eq!(m.speed_attribute.to_bits(), h64(f[4]), "row {raw} camel attr");
             }
             "camel_dash" => {
                 let c: i32 = f[1].parse().unwrap();
@@ -4679,9 +4661,9 @@ fn jar_mounts_breath_void() {
                 let mut m = MountState::camel();
                 m.yaw = yaw;
                 execute_riders_jump_camel(&mut m, player_jump_pending_scale(c));
-                assert_eq!(m.velocity.x.to_bits(), h64(f[3]), "row {idx} camel_dash x");
-                assert_eq!(m.velocity.y.to_bits(), h64(f[4]), "row {idx} camel_dash y");
-                assert_eq!(m.velocity.z.to_bits(), h64(f[5]), "row {idx} camel_dash z");
+                assert_eq!(m.velocity.x.to_bits(), h64(f[3]), "row {raw} camel_dash x");
+                assert_eq!(m.velocity.y.to_bits(), h64(f[4]), "row {raw} camel_dash y");
+                assert_eq!(m.velocity.z.to_bits(), h64(f[5]), "row {raw} camel_dash z");
                 assert_eq!(m.dash_cooldown, 55);
             }
             "ghast_in" => {
@@ -4690,21 +4672,21 @@ fn jar_mounts_breath_void() {
                 let jmp = f[3] == "1";
                 let m = MountState::happy_ghast();
                 let v = ridden_input_happy_ghast(0.5, zza, pitch, jmp, m.speed_attribute);
-                assert_eq!(v.x.to_bits(), h64(f[4]), "row {idx} ghast_in x");
-                assert_eq!(v.y.to_bits(), h64(f[5]), "row {idx} ghast_in y");
-                assert_eq!(v.z.to_bits(), h64(f[6]), "row {idx} ghast_in z");
+                assert_eq!(v.x.to_bits(), h64(f[4]), "row {raw} ghast_in x");
+                assert_eq!(v.y.to_bits(), h64(f[5]), "row {raw} ghast_in y");
+                assert_eq!(v.z.to_bits(), h64(f[6]), "row {raw} ghast_in z");
             }
             "ghast_yaw" => {
                 let mut m = MountState::happy_ghast();
                 m.yaw = f32::from_bits(h32(f[1]));
                 let tgt = f32::from_bits(h32(f[2]));
                 tick_ridden_happy_ghast(&mut m, tgt, 0.0);
-                assert_eq!(m.yaw.to_bits(), h32(f[3]), "row {idx} ghast_yaw");
+                assert_eq!(m.yaw.to_bits(), h32(f[3]), "row {raw} ghast_yaw");
             }
             "spiral" => {
                 let ctr = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
                 let pts = spiral_around(ctr, 16);
-                assert_eq!(pts.len(), f[4].parse::<usize>().unwrap(), "row {idx} spiral count");
+                assert_eq!(pts.len(), f[4].parse::<usize>().unwrap(), "row {raw} spiral count");
                 let mut h: u64 = 0xcbf29ce484222325;
                 for p in pts {
                     let s = format!("{}|{}|{}\n", p[0], p[1], p[2]);
@@ -4713,7 +4695,7 @@ fn jar_mounts_breath_void() {
                         h = h.wrapping_mul(0x100000001b3);
                     }
                 }
-                assert_eq!(h, h64(f[5]), "row {idx} spiral hash");
+                assert_eq!(h, h64(f[5]), "row {raw} spiral hash");
             }
             "poi" => {
                 let is_nether = f[1] == "1";
@@ -4727,7 +4709,7 @@ fn jar_mounts_breath_void() {
                     writes: 0,
                     hash: 0xcbf29ce484222325,
                 };
-                assert_eq!(find_closest_portal_position(&w, origin, is_nether, &pois), expected, "row {idx} poi");
+                assert_eq!(find_closest_portal_position(&w, origin, is_nether, &pois), expected, "row {raw} poi");
             }
             "portal" => {
                 let kind = match f[1] {
@@ -4756,9 +4738,9 @@ fn jar_mounts_breath_void() {
                     hash: 0xcbf29ce484222325,
                 };
                 let got = create_portal(&mut w, origin, axis).map(|r| r.min_corner);
-                assert_eq!(got, expected, "row {idx} portal base");
-                assert_eq!(w.writes, f[10].parse::<usize>().unwrap(), "row {idx} portal writes");
-                assert_eq!(w.hash, h64(f[11]), "row {idx} portal hash");
+                assert_eq!(got, expected, "row {raw} portal base");
+                assert_eq!(w.writes, f[10].parse::<usize>().unwrap(), "row {raw} portal writes");
+                assert_eq!(w.hash, h64(f[11]), "row {raw} portal hash");
             }
             "air" => {
                 let seed: i64 = f[1].parse().unwrap();
@@ -4788,14 +4770,14 @@ fn jar_mounts_breath_void() {
                     h ^= air as u32 as u64;
                     h = h.wrapping_mul(0x100000001b3);
                 }
-                assert_eq!(got_hits, hit_ticks, "row {idx} air hits");
-                assert_eq!(air, final_air, "row {idx} final air");
-                assert_eq!(h, traj, "row {idx} air traj");
+                assert_eq!(got_hits, hit_ticks, "row {raw} air hits");
+                assert_eq!(air, final_air, "row {raw} final air");
+                assert_eq!(h, traj, "row {raw} air traj");
             }
             "void" => {
                 let min_y: i32 = f[1].parse().unwrap();
                 let y = f64::from_bits(h64(f[2]));
-                assert_eq!(below_world(y, min_y), f[3] == "1", "row {idx} void");
+                assert_eq!(below_world(y, min_y), f[3] == "1", "row {raw} void");
             }
             "bed_const" => {
                 assert_eq!(BED_BOUNCE_RESTITUTION.to_bits(), h32(f[1]));
@@ -4856,9 +4838,9 @@ fn jar_mining_destroy_speed_chain() {
     // progress bits, k_break | provenance. `-` is `None`; the raw effect amplifiers go through
     // `dig_speed_amplification`/`mob_effect_amplifier`, so the clamp is inside the witness.
     let target = MiningTarget { position: [0, 0, 0], identity: 1 };
-    for (line, row) in include_str!("data/mining_destroy_speed.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 15, "mining destroy speed row {line}");
+    for row in walk::rows!("data/mining_destroy_speed.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 15, "mining destroy speed row {row}");
         let modifiers = MiningModifiers {
             tool_base_speed: mining_f32(f[1]),
             mining_efficiency: mining_f64(f[2]),
@@ -4884,8 +4866,8 @@ fn jar_mining_tool_rule_scans() {
     // name default_speed requires_correct expected_speed expected_correct expected_has_correct |
     // matches,speed,correct_for_drops; ... The two scans are independent: a rule may decide
     // `correct_for_drops` and carry no speed, and the next rule then decides the speed.
-    for (line, row) in include_str!("data/mining_tool_rules.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let (head, tail) = row.split_once('|').unwrap();
+    for row in walk::rows!("data/mining_tool_rules.tsv") {
+        let (head, tail) = row.written().split_once('|').unwrap();
         let f: Vec<&str> = head.split_whitespace().collect();
         let rules: Vec<ToolRule> = tail.split(';').filter(|s| !s.is_empty()).map(|entry| {
             let r: Vec<&str> = entry.split(',').collect();
@@ -4896,10 +4878,10 @@ fn jar_mining_tool_rule_scans() {
             }
         }).collect();
         let (speed, drops) = evaluate_tool_rules(&rules, mining_f32(f[1]));
-        assert_eq!(speed.to_bits(), u32::from_str_radix(f[3], 16).unwrap(), "{} speed {line}", f[0]);
-        assert_eq!(drops, f[4] == "1", "{} correct_for_drops {line}", f[0]);
+        assert_eq!(speed.to_bits(), u32::from_str_radix(f[3], 16).unwrap(), "{} speed {row}", f[0]);
+        assert_eq!(drops, f[4] == "1", "{} correct_for_drops {row}", f[0]);
         assert_eq!(has_correct_tool_for_drops(f[2] == "1", drops), f[5] == "1",
-            "{} has_correct_tool_for_drops {line}", f[0]);
+            "{} has_correct_tool_for_drops {row}", f[0]);
     }
 }
 
@@ -4908,13 +4890,13 @@ fn jar_mining_reach_gate() {
     use law::interact::{is_within_block_interaction_range, SERVER_INTERACTION_RANGE_TOLERANCE};
     // name px py pz eye_x eye_y eye_z reach expected — the eye just below and exactly at the
     // 16.5/17.0 f64 edges, and the C3 Y axis.
-    for (line, row) in include_str!("data/mining_reach.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/mining_reach.tsv") {
+        let f = row.fields();
         let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
         let eye = Vec3::new(mining_f64(f[4]), mining_f64(f[5]), mining_f64(f[6]));
         let reach = mining_f64(f[7]);
         assert_eq!(is_within_block_interaction_range(eye, reach, pos, SERVER_INTERACTION_RANGE_TOLERANCE),
-            f[8] == "1", "{} reach case {line}", f[0]);
+            f[8] == "1", "{} reach case {row}", f[0]);
     }
 }
 
@@ -4923,45 +4905,45 @@ fn jar_mining_break_gates() {
     use law::mining::{block_action_restricted, can_destroy_block, item_mine_block_durability_cost,
         remove_block_write, GameType, RemovedReplacement};
     // name mode may_build main_hand_empty can_break_in_adventure expected
-    for (line, row) in include_str!("data/mining_action_restricted.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/mining_action_restricted.tsv") {
+        let f = row.fields();
         let mode = match f[1] {
             "SURVIVAL" => GameType::Survival, "CREATIVE" => GameType::Creative,
             "ADVENTURE" => GameType::Adventure, "SPECTATOR" => GameType::Spectator,
             other => panic!("game mode {other}"),
         };
         assert_eq!(block_action_restricted(mode, f[2] == "1", f[3] == "1", f[4] == "1"), f[5] == "1",
-            "{} block_action_restricted {line}", f[0]);
+            "{} block_action_restricted {row}", f[0]);
     }
     // name has_water is_moving replacement flags
-    for (line, row) in include_str!("data/mining_remove_block.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/mining_remove_block.tsv") {
+        let f = row.fields();
         let replacement = match f[3] {
             "AIR" => RemovedReplacement::Air, "WATER_SOURCE" => RemovedReplacement::WaterSource,
             other => panic!("replacement {other}"),
         };
         assert_eq!(remove_block_write(f[1] == "1", f[2] == "1"), (replacement, f[4].parse::<u8>().unwrap()),
-            "{} remove_block_write {line}", f[0]);
+            "{} remove_block_write {row}", f[0]);
     }
     // name tool_can_destroy_in_creative instabuild expected
-    for (line, row) in include_str!("data/mining_can_destroy.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/mining_can_destroy.tsv") {
+        let f = row.fields();
         let creative = match f[1] { "NONE" => None, "TRUE" => Some(true), "FALSE" => Some(false), other => panic!("{other}") };
-        assert_eq!(can_destroy_block(creative, f[2] == "1"), f[3] == "1", "{} can_destroy_block {line}", f[0]);
+        assert_eq!(can_destroy_block(creative, f[2] == "1"), f[3] == "1", "{} can_destroy_block {row}", f[0]);
     }
     // name has_tool_component damage_per_block destroy_speed client_side is_server_level expected
-    for (line, row) in include_str!("data/mining_durability.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/mining_durability.tsv") {
+        let f = row.fields();
         assert_eq!(item_mine_block_durability_cost(f[1] == "1", f[2].parse().unwrap(),
             mining_f32(f[3]), f[4] == "1", f[5] == "1"), f[6].parse::<i32>().unwrap(),
-            "{} durability {line}", f[0]);
+            "{} durability {row}", f[0]);
     }
     // name fn start delta steps then_invulnerable expected — `fn` is `add_exhaustion` or
     // `cause_food_exhaustion`: `steps` applications of the delta, then `then_invulnerable`
     // more with `invulnerable = true`. `start` and `delta` are f32 bits.
     use law::mining::{add_exhaustion, cause_food_exhaustion};
-    for (line, row) in include_str!("data/mining_exhaustion.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/mining_exhaustion.tsv") {
+        let f = row.fields();
         let (mut exhaustion, delta) = (mining_f32(f[2]), mining_f32(f[3]));
         for _ in 0..f[4].parse::<u32>().unwrap() {
             exhaustion = if f[1] == "ADD" {
@@ -4973,7 +4955,7 @@ fn jar_mining_break_gates() {
         for _ in 0..f[5].parse::<u32>().unwrap() {
             exhaustion = cause_food_exhaustion(exhaustion, delta, true, false);
         }
-        assert_eq!(exhaustion.to_bits(), u32::from_str_radix(f[6], 16).unwrap(), "{} exhaustion {line}", f[0]);
+        assert_eq!(exhaustion.to_bits(), u32::from_str_radix(f[6], 16).unwrap(), "{} exhaustion {row}", f[0]);
     }
 }
 
@@ -5006,9 +4988,9 @@ fn jar_mining_destroy_block_log() {
             other => panic!("effect {other}"),
         }
     };
-    for (line, row) in include_str!("data/mining_destroy_block.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 22, "destroy block row {line}");
+    for row in walk::rows!("data/mining_destroy_block.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 22, "destroy block row {row}");
         let creative = match f[6] {
             "NONE" => None, "TRUE" => Some(true), "FALSE" => Some(false), other => panic!("{other}"),
         };
@@ -5048,10 +5030,10 @@ fn jar_mining_destroy_block_log() {
         });
         let expected: Vec<DestroySideEffect> =
             f[21].split(';').filter(|s| !s.is_empty()).map(effect).collect();
-        assert_eq!(result.succeeded, f[19] == "1", "{} succeeded {line}", f[0]);
+        assert_eq!(result.succeeded, f[19] == "1", "{} succeeded {row}", f[0]);
         assert_eq!(result.exhaustion_added.to_bits(), u32::from_str_radix(f[20], 16).unwrap(),
-            "{} exhaustion {line}", f[0]);
-        assert_eq!(result.effects, expected, "{} effects {line}", f[0]);
+            "{} exhaustion {row}", f[0]);
+        assert_eq!(result.effects, expected, "{} effects {row}", f[0]);
     }
 }
 
@@ -5063,8 +5045,8 @@ fn jar_mining_destroy_block_log() {
 fn jar_sprint_latch_corpus() {
     use law::{core::sprint, Input, PlayerState};
     // `bits expected`: one row per bit pattern of the eight inputs the latch reads.
-    for (line, row) in include_str!("data/sprint.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let (bits, expected) = row.split_once(' ').unwrap();
+    for row in walk::rows!("data/sprint.tsv") {
+        let (bits, expected) = (row.get(0), row.get(1));
         let bits: u32 = bits.parse().unwrap();
         let mut s = PlayerState {
             sprinting: bits & 1 != 0, food_level: if bits & 4 != 0 { 20 } else { 6 }, in_water: bits & 8 != 0, underwater: bits & 16 != 0,
@@ -5073,7 +5055,7 @@ fn jar_sprint_latch_corpus() {
         };
         let input = Input { forward: bits & 2 != 0, sneak: bits & 128 != 0, sprint: bits & 2048 != 0, ..Input::default() };
         sprint(&mut s, &input, bits & 1024 != 0, false, false);
-        assert_eq!(s.sprinting, expected == "true", "jar sprint case {bits} ({line})");
+        assert_eq!(s.sprinting, expected == "true", "jar sprint case {bits} ({row})");
     }
 }
 
@@ -5085,8 +5067,8 @@ fn jar_sprint_window_and_held_item() {
     // pinned, and `-` in the item columns is "unchanged from the previous step".
     // seed: name sprint_window sprint_trigger_time sprinting food_level mayfly on_ground
     //       using_item use_item_can_sprint
-    let seeds: Vec<(String, PlayerState)> = include_str!("data/core_sprint_states.tsv").lines().filter(|l| !l.starts_with('#')).map(|row| {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    let seeds: Vec<(String, PlayerState)> = walk::rows!("data/core_sprint_states.tsv").into_iter().map(|row| {
+        let f = row.fields();
         let profile = Profile {
             mayfly: f[5] == "1",
             using_item: f[7] == "1",
@@ -5106,9 +5088,9 @@ fn jar_sprint_window_and_held_item() {
     // step: case seed using_item use_item_can_sprint forward back sneak sprint slowly was_forward
     //       expected_window expected_sprinting
     let (mut case, mut s) = (String::new(), PlayerState::default());
-    for (line, row) in include_str!("data/core_sprint_steps.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 12, "sprint step row {line}");
+    for row in walk::rows!("data/core_sprint_steps.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 12, "sprint step row {row}");
         if case != f[0] {
             s = seeds.iter().find(|seed| seed.0 == f[1]).expect("sprint seed").1.clone();
             case = f[0].to_owned();
@@ -5123,10 +5105,10 @@ fn jar_sprint_window_and_held_item() {
         };
         sprint(&mut s, &input, f[8] == "1", false, f[9] == "1");
         if f[10] != "-" {
-            assert_eq!(s.sprint_trigger_time, f[10].parse::<i32>().unwrap(), "{} window {line}", f[0]);
+            assert_eq!(s.sprint_trigger_time, f[10].parse::<i32>().unwrap(), "{} window {row}", f[0]);
         }
         if f[11] != "-" {
-            assert_eq!(s.sprinting, f[11] == "1", "{} sprinting {line}", f[0]);
+            assert_eq!(s.sprinting, f[11] == "1", "{} sprinting {row}", f[0]);
         }
     }
 }
@@ -5135,11 +5117,11 @@ fn jar_sprint_window_and_held_item() {
 fn jar_flying_speed() {
     use law::{core::air_speed, PlayerState};
     // name flying sprinting expected bits (Player.getFlyingSpeed by flying and sprinting)
-    for (line, row) in include_str!("data/core_flying_speed.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/core_flying_speed.tsv") {
+        let f = row.fields();
         let state = PlayerState { flying: f[1] == "1", sprinting: f[2] == "1", ..PlayerState::default() };
         assert_eq!(air_speed(&state).to_bits(), u32::from_str_radix(f[3], 16).unwrap(),
-            "{} flying speed {line}", f[0]);
+            "{} flying speed {row}", f[0]);
     }
 }
 
@@ -5151,9 +5133,9 @@ fn jar_knockback_branches() {
     // LivingEntity.knockback: the ground half-and-impulse, the 0.4 cap, the air vertical kept,
     // a fully resisted hit that returns before writing, and the diagonal unit impulse. `-` in an
     // expected column is an axis the case never pinned.
-    for (line, row) in include_str!("data/core_knockback.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 12, "knockback row {line}");
+    for row in walk::rows!("data/core_knockback.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 12, "knockback row {row}");
         let mut s = PlayerState {
             on_ground: f[1] == "1",
             velocity: Vec3::new(d(f[2]), d(f[3]), d(f[4])),
@@ -5164,7 +5146,7 @@ fn jar_knockback_branches() {
         });
         for (axis, (got, want)) in [s.velocity.x, s.velocity.y, s.velocity.z].into_iter().zip(&f[9..12]).enumerate() {
             if *want != "-" {
-                assert_eq!(got.to_bits(), u64::from_str_radix(want, 16).unwrap(), "{} axis {axis} ({line})", f[0]);
+                assert_eq!(got.to_bits(), u64::from_str_radix(want, 16).unwrap(), "{} axis {axis} ({row})", f[0]);
             }
         }
     }
@@ -5182,8 +5164,8 @@ fn jar_server_resource_cadences_precede_food_data() {
     let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
     // seed: name difficulty natural_regeneration health saturation exhaustion food_tick_timer
     //       (f32 fields as bits), food_level as an integer.
-    let seeds: Vec<(String, BoxWorld, PlayerState)> = include_str!("data/core_food_seeds.tsv").lines().filter(|l| !l.starts_with('#')).map(|row| {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    let seeds: Vec<(String, BoxWorld, PlayerState)> = walk::rows!("data/core_food_seeds.tsv").into_iter().map(|row| {
+        let f = row.fields();
         let mut world = BoxWorld::default();
         world.difficulty = f[1].parse().unwrap();
         world.natural_regeneration = f[2] == "1";
@@ -5199,9 +5181,9 @@ fn jar_server_resource_cadences_precede_food_data() {
     // tick: seed tick exhaustion_add health food saturation exhaustion food_tick_timer — the
     // exhaustion is added before the tick, as the server's event boundary does.
     let (mut case, mut s, mut world) = (String::new(), PlayerState::default(), BoxWorld::default());
-    for (line, row) in include_str!("data/core_food_ticks.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 8, "food tick row {line}");
+    for row in walk::rows!("data/core_food_ticks.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 8, "food tick row {row}");
         if case != f[0] {
             let seed = seeds.iter().find(|seed| seed.0 == f[0]).expect("food seed");
             world = seed.1.clone();
@@ -5211,7 +5193,7 @@ fn jar_server_resource_cadences_precede_food_data() {
         if f[2] != "00000000" { s.exhaustion += f32::from_bits(hex(f[2])); }
         let tick: i32 = f[1].parse().unwrap();
         tick_server_resources(&mut s, &world, tick);
-        let name = format!("{} tick {tick} ({line})", f[0]);
+        let name = format!("{} tick {tick} ({row})", f[0]);
         if f[3] != "-" { assert_eq!(s.health.to_bits(), hex(f[3]), "{name} health"); }
         if f[4] != "-" { assert_eq!(s.food_level, f[4].parse::<i32>().unwrap(), "{name} food_level"); }
         if f[5] != "-" { assert_eq!(s.saturation.to_bits(), hex(f[5]), "{name} saturation"); }
@@ -5339,9 +5321,9 @@ fn jar_boat_physics() {
     // last only (the 60-tick under-water case).
     let d = |s: &str| -> f64 { s.parse().unwrap() };
     let (mut case, mut world, mut body) = (String::new(), BoatTestWorld::new(), BoatBody::default());
-    for (line, row) in include_str!("data/boat_physics.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 20, "boat physics row {line}");
+    for row in walk::rows!("data/boat_physics.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 20, "boat physics row {row}");
         if case != f[0] {
             world = boat_world(f[2]);
             body = BoatBody {
@@ -5364,7 +5346,7 @@ fn jar_boat_physics() {
                 assert_eq!(ejected, i + 1 == repeat, "{} ejected on tick {}", f[0], i + 2);
             }
         }
-        let at = format!("{} step {} ({line})", f[0], f[1]);
+        let at = format!("{} step {} ({row})", f[0], f[1]);
         if f[11] != "-" {
             assert_eq!(boat_status_token(body.status), f[11], "{at} status");
         }
@@ -5401,13 +5383,13 @@ fn jar_boat_ground_friction() {
     // name world px py pz expected — `NAN` is the case asserting `is_nan()`, which no bit pattern
     // can express without pinning a payload the law never promised.
     let d = |s: &str| -> f64 { s.parse().unwrap() };
-    for (line, row) in include_str!("data/boat_ground_friction.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/boat_ground_friction.tsv") {
+        let f = row.fields();
         let friction = get_ground_friction(&boat_world(f[1]), Vec3::new(d(f[2]), d(f[3]), d(f[4])));
         if f[5] == "NAN" {
-            assert!(friction.is_nan(), "{} ({line})", f[0]);
+            assert!(friction.is_nan(), "{} ({row})", f[0]);
         } else {
-            assert_eq!(friction.to_bits(), u32::from_str_radix(f[5], 16).unwrap(), "{} ({line})", f[0]);
+            assert_eq!(friction.to_bits(), u32::from_str_radix(f[5], 16).unwrap(), "{} ({row})", f[0]);
         }
     }
 }
@@ -5418,9 +5400,9 @@ fn jar_boat_rider_rotation() {
     // name fn hull delta y_rot | y_rot y_rot_o y_head_rot y_body_rot — f32 bits, `-` not pinned.
     // Every case feeds the same value into y_rot/y_rot_o/y_head_rot and 0.0 into y_body_rot.
     let b = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
-    for (line, row) in include_str!("data/boat_rider.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 9, "boat rider row {line}");
+    for row in walk::rows!("data/boat_rider.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 9, "boat rider row {row}");
         let y_rot = b(f[4]);
         let rot = RiderRotation { y_rot, y_rot_o: y_rot, y_head_rot: y_rot, y_body_rot: 0.0 };
         let out = match f[1] {
@@ -5428,7 +5410,7 @@ fn jar_boat_rider_rotation() {
             "APPLY" => position_rider_rotation(b(f[2]), b(f[3]), rot, false),
             other => panic!("boat rider fn {other}"),
         };
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         for (got, want, field) in [
             (out.y_rot, f[5], "y_rot"), (out.y_rot_o, f[6], "y_rot_o"),
             (out.y_head_rot, f[7], "y_head_rot"), (out.y_body_rot, f[8], "y_body_rot"),
@@ -5445,22 +5427,22 @@ fn jar_boat_mount_and_seats() {
     use law::boat::{add_passenger_seat, can_mount, start_riding_pose};
     // name out_of_control_ticks passengers_len eye_in_water sneaking expected
     let b = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
-    for (line, row) in include_str!("data/boat_mount.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/boat_mount.tsv") {
+        let f = row.fields();
         assert_eq!(can_mount(b(f[1]), f[2].parse().unwrap(), f[3] == "1", f[4] == "1"), f[5] == "1",
-            "{} can_mount ({line})", f[0]);
+            "{} can_mount ({row})", f[0]);
     }
     // case step name expected seats_after — one live seat list per case; `seats_after` is checked
     // only where the case checked it, and the seat-player predicate is always `s == "player"`.
     let (mut case, mut seats) = (String::new(), Vec::new());
-    for (line, row) in include_str!("data/boat_seats.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/boat_seats.tsv") {
+        let f = row.fields();
         if case != f[0] { seats = Vec::new(); case = f[0].to_owned(); }
         let added = add_passenger_seat(&mut seats, f[2], f[2] == "player", |s: &str| s == "player");
-        assert_eq!(added, f[3] == "1", "{} step {} return ({line})", f[0], f[1]);
+        assert_eq!(added, f[3] == "1", "{} step {} return ({row})", f[0], f[1]);
         if f[4] != "-" {
             let want: Vec<&str> = f[4].split(',').collect();
-            assert_eq!(seats, want, "{} step {} seats ({line})", f[0], f[1]);
+            assert_eq!(seats, want, "{} step {} seats ({row})", f[0], f[1]);
         }
     }
     // A constant, not a case: `Entity.startRiding` forces one pose and reads nothing.
@@ -5473,12 +5455,12 @@ fn jar_boat_dismount_candidates() {
     // name world px py pz yaw ride_height | exit x y z eps pose — `eps` is the tolerance the case
     // itself used (`-` = exact bits), serialised as f64 bits; `pose` NONE is `(pos, None)`.
     let d = |s: &str| -> f64 { s.parse().unwrap() };
-    for (line, row) in include_str!("data/boat_dismount.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 12, "boat dismount row {line}");
+    for row in walk::rows!("data/boat_dismount.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 12, "boat dismount row {row}");
         let world = boat_dismount_world(f[1]);
         let (exit, pose) = dismount_location(&world, Vec3::new(d(f[2]), d(f[3]), d(f[4])), d(f[5]) as f32, d(f[6]) as f32);
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         let eps = if f[10] == "-" { None } else { Some(d(f[10])) };
         for (got, index, axis) in [(exit.x, 7, "x"), (exit.y, 8, "y"), (exit.z, 9, "z")] {
             if f[index] == "-" { continue; }
@@ -5535,9 +5517,9 @@ fn jar_boat_trig_seat_and_tick() {
     // k | sin_neg cos_neg sin_pos cos_pos | seat x y z | after one forward tick: vx vy vz px py pz
     // | yaw. The yaw is `k / 32`; the body is the case's fixed start, held here because all three
     // rows share it.
-    for (line, row) in include_str!("data/boat_trig.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 15, "boat trig row {line}");
+    for row in walk::rows!("data/boat_trig.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 15, "boat trig row {row}");
         let k: i32 = f[0].parse().unwrap();
         let u64at = |i: usize| -> u64 { f[i].parse().unwrap() };
         let yaw = k as f32 / 32.0f32;
@@ -5565,9 +5547,9 @@ fn jar_boat_trig_seat_and_tick() {
     }
     // name ticks left forward water_level | vx vy vz px pz yaw horizontal_speed — the 800-tick
     // W+A turn, whose whole point is that the drift does not walk.
-    for (line, row) in include_str!("data/boat_trace.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 12, "boat trace row {line}");
+    for row in walk::rows!("data/boat_trace.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 12, "boat trace row {row}");
         let mut b = Boat { position: Vec3::new(0.0, 64.0, 0.0), ..Default::default() };
         let water_level: f64 = f[4].parse().unwrap();
         let controls = Controls { left: f[2] == "1", forward: f[3] == "1", ..Default::default() };
@@ -5580,7 +5562,7 @@ fn jar_boat_trig_seat_and_tick() {
             [b.velocity.x.to_bits(), b.velocity.y.to_bits(), b.velocity.z.to_bits(), b.position.x.to_bits(),
              b.position.z.to_bits(), b.yaw.to_bits() as u64, hs.to_bits()],
             [u(5), u(6), u(7), u(8), u(9), u(10), u(11)],
-            "{} ({line})", f[0]
+            "{} ({row})", f[0]
         );
     }
 }
@@ -5656,12 +5638,12 @@ fn jar_place_slab() {
     use law::place::{slab_can_be_replaced, slab_get_state_for_placement, SlabState};
     let pos = |f: &[&str]| -> [i32; 3] { [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()] };
     // name px py pz face click_y replace held existing water | slab_type block_id waterlogged
-    for (line, row) in include_str!("data/place_slab_state.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 13, "slab state row {line}");
+    for row in walk::rows!("data/place_slab_state.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 13, "slab state row {row}");
         let ctx = place_ctx(pos(&f), f[4], place_bits(f[5]), place_flag(f[6]), None, f[7].parse().unwrap());
         let state = slab_get_state_for_placement(&ctx, law::interact::BlockId(f[8].parse().unwrap()), place_flag(f[9]));
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         assert_eq!(state.slab_type, place_slab_type(f[10]), "{at} slab_type");
         if f[11] != "-" {
             assert_eq!(state.block_id, law::interact::BlockId(f[11].parse().unwrap()), "{at} block_id");
@@ -5671,9 +5653,9 @@ fn jar_place_slab() {
         }
     }
     // name slab px py pz face click_y replace held expected
-    for (line, row) in include_str!("data/place_slab_replace.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 10, "slab replace row {line}");
+    for row in walk::rows!("data/place_slab_replace.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 10, "slab replace row {row}");
         let slab = SlabState {
             block_id: law::interact::BlockId(1),
             slab_type: place_slab_type(&f[1].to_uppercase()),
@@ -5681,7 +5663,7 @@ fn jar_place_slab() {
         };
         let cell = [f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap()];
         let ctx = place_ctx(cell, f[5], place_bits(f[6]), place_flag(f[7]), None, f[8].parse().unwrap());
-        assert_eq!(slab_can_be_replaced(slab, &ctx), place_flag(f[9]), "{} ({line})", f[0]);
+        assert_eq!(slab_can_be_replaced(slab, &ctx), place_flag(f[9]), "{} ({row})", f[0]);
     }
 }
 
@@ -5691,9 +5673,9 @@ fn jar_place_stairs() {
     use std::collections::HashMap;
     // name face click_y yaw neighbours expected_shape — a neighbour is `dir:facing[:top]`, all of
     // them Straight; the cell is [0,65,0] and the held block is stone stairs.
-    for (line, row) in include_str!("data/place_stairs.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 6, "stair row {line}");
+    for row in walk::rows!("data/place_stairs.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 6, "stair row {row}");
         let pos = [0, 65, 0];
         let mut cells: HashMap<law::BlockPos, StairState> = HashMap::new();
         if f[4] != "-" {
@@ -5710,7 +5692,7 @@ fn jar_place_stairs() {
         let yaw = if f[3] == "-" { None } else { Some(f[3].parse::<f64>().unwrap()) };
         let ctx = place_ctx(pos, f[1], place_bits(f[2]), false, yaw, 4);
         let state = stair_get_state_for_placement(&ctx, false, |p| cells.get(&p).copied());
-        assert_eq!(state.shape, place_stair_shape(f[5]), "{} ({line})", f[0]);
+        assert_eq!(state.shape, place_stair_shape(f[5]), "{} ({row})", f[0]);
     }
 }
 
@@ -5719,13 +5701,13 @@ fn jar_place_trapdoor() {
     use law::place::trapdoor_get_state_for_placement;
     // name px py pz face click_y replace water signal yaw | facing half open powered waterlogged
     let pos = |f: &[&str]| -> [i32; 3] { [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()] };
-    for (line, row) in include_str!("data/place_trapdoor.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 15, "trapdoor row {line}");
+    for row in walk::rows!("data/place_trapdoor.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 15, "trapdoor row {row}");
         let yaw = if f[9] == "-" { None } else { Some(f[9].parse::<f64>().unwrap()) };
         let ctx = place_ctx(pos(&f), f[4], place_bits(f[5]), place_flag(f[6]), yaw, 3);
         let state = trapdoor_get_state_for_placement(&ctx, place_flag(f[7]), place_flag(f[8]));
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         assert_eq!(place_dir_token(state.facing), f[10], "{at} facing");
         if f[11] != "-" {
             assert_eq!(state.half, place_half(f[11]), "{at} half");
@@ -5767,9 +5749,9 @@ fn jar_place_door() {
     use std::collections::HashMap;
     // name px py pz dx dz yaw max_y above signal expected — `signal` is the one cell that answers
     // `true` to hasNeighborSignal, or `-`.
-    for (line, row) in include_str!("data/place_door_state.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 11, "door state row {line}");
+    for row in walk::rows!("data/place_door_state.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 11, "door state row {row}");
         let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
         let ctx = place_door_ctx(pos, f[4].parse().unwrap(), f[5].parse().unwrap(), f[6].parse().unwrap());
         let signal: Option<[i32; 3]> = if f[9] == "-" { None } else {
@@ -5780,12 +5762,12 @@ fn jar_place_door() {
             &ctx, f[7].parse().unwrap(), place_flag(f[8]),
             |p| signal == Some(p), |_| DoorCellInfo::default(),
         );
-        assert_eq!(placed.is_some(), f[10] == "SOME", "{} ({line})", f[0]);
+        assert_eq!(placed.is_some(), f[10] == "SOME", "{} ({row})", f[0]);
     }
     // name px py pz dx dz yaw max_y above signal | open powered half upper_pos flags upper_half open_powered
-    for (line, row) in include_str!("data/place_door_signal_set.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 17, "door signal row {line}");
+    for row in walk::rows!("data/place_door_signal_set.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 17, "door signal row {row}");
         let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
         let ctx = place_door_ctx(pos, f[4].parse().unwrap(), f[5].parse().unwrap(), f[6].parse().unwrap());
         let signal: Vec<i32> = f[9].split(',').map(|v| v.parse().unwrap()).collect();
@@ -5793,7 +5775,7 @@ fn jar_place_door() {
             &ctx, f[7].parse().unwrap(), place_flag(f[8]),
             |p| p == [signal[0], signal[1], signal[2]], |_| DoorCellInfo::default(),
         ).unwrap();
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         assert_eq!(lower.open, place_flag(f[10]), "{at} lower open");
         assert_eq!(lower.powered, place_flag(f[11]), "{at} lower powered");
         assert_eq!(lower.half, place_door_half(f[12]), "{at} lower half");
@@ -5806,9 +5788,9 @@ fn jar_place_door() {
     }
     // name px py pz dx dz yaw dir cells expected — `cells` is `pos:kind` for the one cell the case
     // places, or `-` for the default (not full, not a lower door).
-    for (line, row) in include_str!("data/place_door_hinge.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 10, "door hinge row {line}");
+    for row in walk::rows!("data/place_door_hinge.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 10, "door hinge row {row}");
         let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
         let ctx = place_door_ctx(pos, f[4].parse().unwrap(), f[5].parse().unwrap(), f[6].parse().unwrap());
         let mut cells: HashMap<law::BlockPos, DoorCellInfo> = HashMap::new();
@@ -5818,7 +5800,7 @@ fn jar_place_door() {
             cells.insert([p[0], p[1], p[2]], place_cell(kind));
         }
         let hinge = door_get_hinge(&ctx, place_dir(f[7]), |p| cells.get(&p).copied().unwrap_or_default());
-        assert_eq!(hinge, place_hinge(f[9]), "{} ({line})", f[0]);
+        assert_eq!(hinge, place_hinge(f[9]), "{} ({row})", f[0]);
     }
 }
 
@@ -5835,13 +5817,13 @@ fn jar_place_ladder() {
     use law::place::{ladder_get_state_for_placement, LadderPlaceState};
     // name face replace behind water sturdy | none facing waterlogged — the cell is [2,64,2]
     // clicked at its centre with the player looking north.
-    for (line, row) in include_str!("data/place_ladder.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 9, "ladder row {line}");
+    for row in walk::rows!("data/place_ladder.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 9, "ladder row {row}");
         let ctx = place_ctx([2, 64, 2], f[1], 64.5, place_flag(f[2]), Some(180.0), 11);
         let behind = if f[3] == "-" { None } else { Some(place_dir(f[3])) };
         let state = ladder_get_state_for_placement(&ctx, behind, place_flag(f[4]), |p, d| place_ladder_sturdy(f[5], p, d));
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         assert_eq!(state.is_none(), f[6] == "1", "{at} none");
         if let Some(state) = state {
             assert_eq!(state, LadderPlaceState { facing: place_dir(f[7]), waterlogged: place_flag(f[8]) }, "{at} state");
@@ -5873,20 +5855,20 @@ fn jar_place_scaffolding() {
     use law::place::{scaffolding_collision_shape, scaffolding_state, scaffolding_supported,
         scaffolding_update_placement_context, ScaffoldingCollision, ScaffoldingState};
     // name grid state_waterlogged | distance bottom waterlogged supported
-    for (line, row) in include_str!("data/place_scaffold_state.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 7, "scaffold state row {line}");
+    for row in walk::rows!("data/place_scaffold_state.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 7, "scaffold state row {row}");
         let grid = place_scaffold_grid(f[1]);
         let scaffold = BlockId::of("scaffolding").default_state();
         let state = scaffolding_state(&grid, [2, 70, 2], scaffold.with_bool("waterlogged", place_flag(f[2])));
         let want = scaffold.with("distance", f[3]).with_bool("bottom", place_flag(f[4])).with_bool("waterlogged", place_flag(f[5]));
-        assert_eq!(state, want, "{} ({line})", f[0]);
-        assert_eq!(scaffolding_supported(state), place_flag(f[6]), "{} supported ({line})", f[0]);
+        assert_eq!(state, want, "{} ({row})", f[0]);
+        assert_eq!(scaffolding_supported(state), place_flag(f[6]), "{} supported ({row})", f[0]);
     }
     // name grid face sneaking inside yaw solid | none pos dir
-    for (line, row) in include_str!("data/place_scaffold_context.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 10, "scaffold context row {line}");
+    for row in walk::rows!("data/place_scaffold_context.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 10, "scaffold context row {row}");
         let grid = place_scaffold_grid(f[1]);
         let yaw: f64 = f[5].parse().unwrap();
         let ctx = law::place::PlaceContext {
@@ -5902,7 +5884,7 @@ fn jar_place_scaffolding() {
             is_client_side: false,
         };
         let placed = scaffolding_update_placement_context(&ctx, |_| f[6] == "solid", &grid);
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         if f[7] == "1" {
             assert!(placed.is_none(), "{at} none");
         } else {
@@ -5911,13 +5893,13 @@ fn jar_place_scaffolding() {
         }
     }
     // name distance bottom waterlogged feet_y block_y descending is_placement expected
-    for (line, row) in include_str!("data/place_scaffold_shape.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 9, "scaffold shape row {line}");
+    for row in walk::rows!("data/place_scaffold_shape.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 9, "scaffold shape row {row}");
         let state = ScaffoldingState { distance: f[1].parse().unwrap(), bottom: place_flag(f[2]), waterlogged: place_flag(f[3]) };
         let shape = scaffolding_collision_shape(state, f[4].parse().unwrap(), f[5].parse().unwrap(), place_flag(f[6]), place_flag(f[7]));
         let want = match f[8] { "STABLE" => ScaffoldingCollision::Stable, "EMPTY" => ScaffoldingCollision::Empty, "BELOW_LIP" => ScaffoldingCollision::BelowLip, other => panic!("collision {other}") };
-        assert_eq!(shape, want, "{} ({line})", f[0]);
+        assert_eq!(shape, want, "{} ({row})", f[0]);
     }
 }
 
@@ -5940,11 +5922,11 @@ fn jar_place_one_click_one_half_four_rules() {
         held_block_id: law::interact::BlockId(held),
         is_client_side: false,
     };
-    for (line, row) in include_str!("data/place_one_click.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 5, "one click row {line}");
+    for row in walk::rows!("data/place_one_click.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 5, "one click row {row}");
         let ctx = click(place_flag(f[2]), f[3].parse().unwrap());
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         match f[1] {
             "SLAB" => assert_eq!(
                 slab_get_state_for_placement(&ctx, law::basis::cell::StateId::AIR.block(), false).slab_type,
@@ -6060,9 +6042,9 @@ fn jar_piston_resolver() {
     // `pos:block` cells the case adds, `;` separated; `pushes` is the expected to_push list (`EQ`
     // order matters, `HAS` order does not, `-` no list asserted) and `destroys` is the same list
     // language plus `EMPTY`, which pins an empty destroy list.
-    for (line, row) in include_str!("data/piston_resolve.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 10, "piston resolve row {line}");
+    for row in walk::rows!("data/piston_resolve.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 10, "piston resolve row {row}");
         let piston = [0, 64, 0];
         let dir = place_dir(f[1]);
         let mut world = piston_line(dir, piston, f[3].parse().unwrap(), f[4]);
@@ -6074,7 +6056,7 @@ fn jar_piston_resolver() {
         }
         let mut resolver = Resolver::new(piston, dir, f[2] == "1");
         let resolved = resolver.resolve(&world);
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         assert_eq!(resolved, f[6] == "1", "{at} resolve");
         match f[7] {
             "EQ" => assert_eq!(resolver.to_push(), piston_positions(f[8]).as_slice(), "{at} to_push"),
@@ -6100,13 +6082,13 @@ fn jar_piston_resolver() {
 fn jar_piston_stick_table() {
     use law::piston::can_stick_to_each_other;
     // name a b expected
-    for (line, row) in include_str!("data/piston_stick.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 4, "piston stick row {line}");
+    for row in walk::rows!("data/piston_stick.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 4, "piston stick row {row}");
         assert_eq!(
             can_stick_to_each_other(piston_kind(f[1]), piston_kind(f[2])),
             f[3] == "1",
-            "{} ({line})",
+            "{} ({row})",
             f[0]
         );
     }
@@ -6119,9 +6101,9 @@ fn jar_piston_trigger_contract() {
     // is EQ (the whole action list), FIRST (only its head), HAS (all of them appear), NOT (none of
     // them appear) or NONE (no actions at all); actions are `SET:flags`, `REMOVE_HEAD`,
     // `STICKY_PULL`.
-    for (line, row) in include_str!("data/piston_trigger.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 10, "piston trigger row {line}");
+    for row in walk::rows!("data/piston_trigger.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 10, "piston trigger row {row}");
         let front2_block = if f[7] == "stone" { piston_block("stone") } else { PistonBlock::air() };
         let view = TriggerView {
             neighbor_signal: f[4] == "1",
@@ -6136,7 +6118,7 @@ fn jar_piston_trigger_contract() {
             other => panic!("trigger {other}"),
         };
         let actions = trigger_event(f[1] == "1", place_dir(f[2]), [0, 64, 0], mode, view);
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         let action = |t: &str| -> TriggerAction {
             match t.split_once(':') {
                 Some(("SET", flags)) => TriggerAction::SetBlock { flags: flags.parse().unwrap() },
@@ -6182,14 +6164,14 @@ fn jar_piston_progress_clock() {
         String::new(),
         MovingPiston::new(law::interact::Direction::East, true, true),
     );
-    for (line, row) in include_str!("data/piston_progress.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 6, "piston progress row {line}");
+    for row in walk::rows!("data/piston_progress.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 6, "piston progress row {row}");
         if case != f[0] {
             be = MovingPiston::new(law::interact::Direction::East, true, true);
             case = f[0].to_owned();
         }
-        let at = format!("{} step {} ({line})", f[0], f[2]);
+        let at = format!("{} step {} ({row})", f[0], f[2]);
         if f[2] == "0" {
             assert_eq!(be.progress.to_bits(), u32::from_str_radix(f[4], 16).unwrap(), "{at} start progress");
             assert_eq!(be.next_progress().to_bits(), 0.5f32.to_bits(), "{at} next_progress");
@@ -6228,9 +6210,9 @@ fn jar_piston_entity_pushes() {
     // or `-`.
     let d = |s: &str| -> f64 { s.parse().unwrap() };
     let bits = |s: &str| u64::from_str_radix(s, 16).unwrap();
-    for (line, row) in include_str!("data/piston_entity.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 18, "piston entity row {line}");
+    for row in walk::rows!("data/piston_entity.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 18, "piston entity row {row}");
         let box_: [f64; 6] = [d(f[2]), d(f[3]), d(f[4]), d(f[5]), d(f[6]), d(f[7])];
         let delta = Vec3::new(d(f[8]), d(f[9]), d(f[10]));
         let mut entities = vec![piston_entity(box_, delta, f[1] == "1", true)];
@@ -6245,7 +6227,7 @@ fn jar_piston_entity_pushes() {
             0.5,
             f[12] == "1",
         );
-        let at = format!("{} ({line})", f[0]);
+        let at = format!("{} ({row})", f[0]);
         assert_eq!(pushes.len(), f[14].parse::<usize>().unwrap(), "{at} pushes");
         if pushes.is_empty() {
             continue;
@@ -6271,60 +6253,60 @@ fn jar_piston_sweep_arithmetic() {
     let d = |s: &str| -> f64 { s.parse().unwrap() };
     let bits = |s: &str| f64::from_bits(u64::from_str_radix(s, 16).unwrap());
     // name dir distance_bits min_x_bits max_x_bits — movement_area of the unit box along `dir`
-    for (line, row) in include_str!("data/piston_area.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 5, "piston area row {line}");
+    for row in walk::rows!("data/piston_area.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 5, "piston area row {row}");
         let area = movement_area(law::Aabb::UNIT, place_dir(f[1]), bits(f[2]));
         assert_eq!(
             (area.min.x.to_bits(), area.max.x.to_bits()),
             (u64::from_str_radix(f[3], 16).unwrap(), u64::from_str_radix(f[4], 16).unwrap()),
-            "{} ({line})",
+            "{} ({row})",
             f[0]
         );
     }
     // name dir expected_bits — get_movement of the entity box [1.2,0,0..1.7,1,1] in the unit box
-    for (line, row) in include_str!("data/piston_movement.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 3, "piston movement row {line}");
+    for row in walk::rows!("data/piston_movement.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 3, "piston movement row {row}");
         let area = movement_area(law::Aabb::UNIT, place_dir(f[1]), 0.5);
         let moved = get_movement(area, place_dir(f[1]), law::Aabb::new(1.2, 0.0, 0.0, 1.7, 1.0, 1.0));
-        assert_eq!(moved.to_bits(), u64::from_str_radix(f[2], 16).unwrap(), "{} ({line})", f[0]);
+        assert_eq!(moved.to_bits(), u64::from_str_radix(f[2], 16).unwrap(), "{} ({row})", f[0]);
     }
     // name extending progress_bits expected_bits
-    for (line, row) in include_str!("data/piston_extended.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 4, "piston extended row {line}");
+    for row in walk::rows!("data/piston_extended.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 4, "piston extended row {row}");
         let progress = f32::from_bits(u32::from_str_radix(f[2], 16).unwrap());
         assert_eq!(
             extended_progress(f[1] == "1", progress).to_bits(),
             u32::from_str_radix(f[3], 16).unwrap(),
-            "{} ({line})",
+            "{} ({row})",
             f[0]
         );
     }
     // name px py pz box6 dir expected_bits — `NONE` is no fix
-    for (line, row) in include_str!("data/piston_base_fix.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 12, "piston base fix row {line}");
+    for row in walk::rows!("data/piston_base_fix.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 12, "piston base fix row {row}");
         let pos = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
         let entity = law::Aabb::new(d(f[4]), d(f[5]), d(f[6]), d(f[7]), d(f[8]), d(f[9]));
         let fixed = fix_entity_within_piston_base(pos, &entity, place_dir(f[10]), 0.5);
         match f[11] {
-            "NONE" => assert!(fixed.is_none(), "{} ({line})", f[0]),
-            expected => assert_eq!(fixed.unwrap().to_bits(), u64::from_str_radix(expected, 16).unwrap(), "{} ({line})", f[0]),
+            "NONE" => assert!(fixed.is_none(), "{} ({row})", f[0]),
+            expected => assert_eq!(fixed.unwrap().to_bits(), u64::from_str_radix(expected, 16).unwrap(), "{} ({row})", f[0]),
         }
     }
     // name honey horizontal box6 supported expected — the stuck box is the one-below base's
-    for (line, row) in include_str!("data/piston_stuck.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
-        let f: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(f.len(), 11, "piston stuck row {line}");
+    for row in walk::rows!("data/piston_stuck.tsv") {
+        let f = row.fields();
+        assert_eq!(f.len(), 11, "piston stuck row {row}");
         let stuck_box = law::Aabb::new(5.0, 65.0, 5.0, 6.0, 66.500001, 6.0);
         let box_: [f64; 6] = [d(f[3]), d(f[4]), d(f[5]), d(f[6]), d(f[7]), d(f[8])];
         let entity = piston_entity(box_, Vec3::default(), false, f[9] == "1");
         assert_eq!(
             stuck_entity(f[1] == "1", f[2] == "1", stuck_box, &entity),
             f[10] == "1",
-            "{} ({line})",
+            "{} ({row})",
             f[0]
         );
     }
@@ -6421,7 +6403,7 @@ fn table_row_counts() {
     assert_eq!(rows_of(include_str!("data/world_sim.tsv")), 63, "data/world_sim.tsv");
 }
 
-/// Data rows: not blank, not a comment.
+/// Data rows: not blank, not a comment — the walker's own count.
 fn rows_of(text: &str) -> usize {
-    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+    walk::Table::ragged("a counted table", text).len()
 }

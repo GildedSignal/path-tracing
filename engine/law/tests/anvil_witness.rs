@@ -6,14 +6,15 @@
 //! disassembled with the rig's `javap`, never remembered. `derived:` and `recording:` name the
 //! law file and line, or the recording. A row without provenance, or a kind this file does not
 //! know, fails.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::anvil::{
     ANVIL, Charge, Extent, GRINDSTONE, PAYABLE, fuse, increased_repair_cost,
     increased_repair_cost_n, level_cost, merge_enchant, repair_units, result_repair_cost,
 };
 use law::items::Stock;
-
-const ROWS: &str = include_str!("data/anvil.tsv");
 
 fn number(field: &str) -> i32 {
     field.parse().unwrap_or_else(|_| panic!("anvil row field {field:?} is not a number"))
@@ -40,13 +41,9 @@ fn provenance(token: &str, row: &str) {
 fn anvil_rows_hold() {
     let mut rows = 0usize;
     let mut kinds = [0usize; 6];
-    for (index, row) in ROWS.lines().enumerate() {
-        let row = row.trim_end_matches('\r');
-        if row.trim().is_empty() || row.starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = row.split('\t').collect();
-        let at = format!("anvil.tsv:{} {row}", index + 1);
+    for row in walk::rows!("data/anvil.tsv", kinds) {
+        let f = row.fields();
+        let at = format!("{row:?}");
         provenance(f.last().copied().unwrap_or(""), &at);
         rows += 1;
         match f[0] {
