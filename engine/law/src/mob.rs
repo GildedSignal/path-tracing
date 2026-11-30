@@ -16,13 +16,40 @@
 //! planner already answers that question for its own body: `Step::drawn` hands a goal's point out,
 //! and `Mob::route` takes the waypoints a caller filled in for it, advancing them by
 //! `PathNavigation.followThePath`'s own rule. On clear ground a route is the point itself.
+//!
+//! The **schedule** is the last piece and it is the world's: [`MobWorld`] holds a
+//! [`Wheel`](crate::certificate::Wheel) whose entries are a mob's *turns*, and the world reads one
+//! column per tick and nothing per mob. A turn is due when the body has somewhere to be (a route to
+//! steer at, ground to find, an input, a velocity the box can feel), and otherwise on the AI's own
+//! parity — `(tickCount + id) % 2`, the expression [`ai_turn`] states once and both the tick and the
+//! schedule ask. Between its turns a mob is not asked anything: no goal selector, no sight ray, no
+//! draw, no sweep. The ticks it spends there are carried by [`Mob::idle`], which is `travel`'s own
+//! arithmetic with the clip's answer known, and a witness pins it bit-identical to the ticks.
+//!
+//! The four numbers a kind's cadences come down to ([`Cadences`]) are read where they act, and the
+//! module says plainly what each is: the **parity** is a period; the wander's `reduced(interval)`
+//! and the hunt's `reduced(10)` are the **bounds of the draws** a gate takes on each of its turns;
+//! and the twenty-tick re-check and the ten-tick jump delay are **holds that refuse a gate inside a
+//! turn**, because the gate draws before it checks. Each is named in [`Cadences`].
 
 use crate::basis::body::Moved;
 use crate::basis::sweep;
 use crate::basis::{body, clock};
+use crate::certificate::{
+    Certificate, Class, Crossing, Dep, Deps, Edit, Evidence, Generator, Kind, Local, Seat, Table, Wheel,
+};
 use crate::core::Hit;
+use crate::ticks::{TickPriority, MAX_TICKS_PER_TICK};
 use crate::world::BlockPos;
 use crate::{block_pos, math, Aabb, CollisionContext, Vec3, World};
+
+/// `Entity.tickCount` parity: `Mob.serverAiStep` is asked when `(tickCount + id)` is even, and on
+/// the body's own first tick whatever its id. One expression, because a schedule that disagreed with
+/// the tick by one tick would be the schedule of a different mob.
+#[inline]
+pub fn ai_turn(tick_count: i32, id: i32) -> bool {
+    tick_count <= 1 || tick_count.wrapping_add(id) % 2 == 0
+}
 
 /// `Mob.isWithinMeleeAttackRange`'s reach when the hand holds nothing with an `ATTACK_RANGE`
 /// component: `Math.sqrt(2.0399999618530273) - 0.6000000238418579`, the mace's reach less the
@@ -197,12 +224,72 @@ impl Mob {
 
     pub fn body(&self) -> Body { Body { position: self.position, width: self.row.width, height: self.row.height, eye: self.row.eye } }
 
+    /// The body has somewhere to be: a route `MoveControl` is steering at, an input that asks for
+    /// motion, ground it has not found, or a horizontal velocity the box's own last bit can still
+    /// feel. A body with none of those is the recurrence's rest — a tick writes the same box back —
+    /// and the only turn it owes is the AI's parity turn.
+    ///
+    /// The vertical velocity is deliberately not read: on the ground the sweep clips it to nothing,
+    /// which is why the resting vertical term is the gravity fixed point and not zero.
+    pub fn moving(&self) -> bool {
+        !self.route.is_empty()
+            || !self.on_ground
+            || self.jumping
+            || self.forward != 0.0
+            || self.sideways != 0.0
+            || self.position.x + self.velocity.x != self.position.x
+            || self.position.z + self.velocity.z != self.position.z
+    }
+
+    /// The ticks between two of a mob's turns, for a body at rest on the ground: the counts, and the
+    /// body's own recurrence with its sweep's answer already known.
+    ///
+    /// This is [`travel`] specialised, not a second tick, and the claim that lets it skip the sweep
+    /// is the entry's own: [`moving`] says the wanted horizontal move is below the box's last bit,
+    /// so the clip returns it unchanged and the position is not touched; and the two cells the tick
+    /// reads — the ground's friction and its speed factor — are the entry's dependencies
+    /// ([`deps`]), so nothing can change them between two turns. What is left is
+    /// `getBlockSpeedFactor`'s multiply and `after_move`'s drag, in the jar's order, and the vertical
+    /// term `restitute` zeroes and gravity then re-makes.
+    ///
+    /// The witness that pins it is the grid: for stone, ice and soul sand, over a range of residual
+    /// velocities and tick counts, this is bit-identical to the ticks themselves. What a turned-over
+    /// mob does **not** cost the world between its turns is the AI: no goal selector, no sight ray,
+    /// no draw.
+    pub fn idle(&mut self, world: &impl World, ticks: i32) {
+        debug_assert!(self.route.is_empty() && self.on_ground && !self.jumping, "idle is for a body at rest");
+        let below = block_pos(Vec3::new(self.position.x, self.position.y - 0.500001, self.position.z));
+        let f = math::modified_friction(world.block(below).friction, 1.0);
+        let here = world.block(block_pos(self.position));
+        let sf = if here.speed_factor as f64 == 1.0 { world.block(below).speed_factor } else { here.speed_factor };
+        self.jumping = false;                                        // MoveControl with no waypoint
+        self.forward = 0.0;
+        self.no_jump_delay = 0;                                      // the jump gate, no request
+        self.horizontal_collision = false;                           // the sweep's answer, unchanged
+        self.on_ground = true;
+        for _ in 0..ticks {
+            self.tick_count += 1;                                    // ServerLevel.tickNonPassenger
+            self.game_time += 1;                                     // Level.tick
+            self.no_action_time += 1;                                // Mob.serverAiStep
+            // `handleRelativeFrictionAndCalculateMovement` with the move's answer known: the input
+            // is the zero vector `getInputVector` returns for no input, the clip changes nothing
+            // (`restituteMovementAfterCollisions` zeroes the vertical term it clipped, and neither
+            // horizontal axis is a hit), the block's speed factor, then the drag.
+            self.velocity = self.velocity.plus(Vec3::default());
+            self.velocity.y = 0.0;
+            if sf != 1.0 {
+                self.velocity = self.velocity.multiply(Vec3::new(sf as f64, 1.0, sf as f64));
+            }
+            self.velocity = body::LIVING.after_move(self.velocity, f, |v| v.y -= 0.08);
+        }
+    }
+
     /// One tick, in `Mob.serverAiStep`'s order.
     pub fn tick(&mut self, world: &impl World, foes: &[Body], draws: &mut Draws) -> Step {
         self.tick_count += 1;                                        // ServerLevel.tickNonPassenger
         self.game_time += 1;                                         // Level.tick
         self.no_action_time += 1;                                    // Mob.serverAiStep
-        let ai = (self.tick_count.wrapping_add(self.id)) % 2 == 0 || self.tick_count <= 1;
+        let ai = ai_turn(self.tick_count, self.id);
         let mut out = Step::default();
         if ai {
             // GoalSelector.tick: stop a running goal that cannot continue, then start the first goal
@@ -518,4 +605,389 @@ fn travel(world: &impl World, m: &mut Mob) {
     let factor = if here.speed_factor as f64 == 1.0 { world.block(below).speed_factor } else { here.speed_factor };
     if factor != 1.0 { m.velocity = m.velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64)); }
     m.velocity = body::LIVING.after_move(m.velocity, f, |v| v.y -= 0.08);   // Attributes.GRAVITY
+}
+
+// ============================================================================
+// The cadences: a mob's turns on the world's calendar
+// ============================================================================
+
+/// `NearestAttackableTargetGoal.init`'s random interval, before `Goal.reducedTickDelay` halves it.
+pub const TARGET_INTERVAL: i32 = 10;
+/// `MeleeAttackGoal.lastCanUseCheck`: twenty ticks between the looks that found a target.
+pub const RECHECK: i32 = 20;
+/// `LivingEntity.noJumpDelay`'s first value after `jumpFromGround`.
+pub const JUMP_HOLD: i32 = 10;
+/// `Mob.serverAiStep`'s rate: the AI is asked on every second tick ([`ai_turn`]).
+pub const PARITY: i32 = 2;
+
+/// The cadences a kind's AI owns, as the jar's numbers — one [`Row`] buys all five, and no kind has
+/// a cadence of its own.
+///
+/// One of them is a **period**, two are the **bounds of a draw** and two are **holds**, and the
+/// difference is the whole of what a schedule can honestly say:
+///
+/// - the parity is a period: the AI's turn comes round every [`PARITY`] ticks, whatever the mob is
+///   doing;
+/// - [`Cadences::wander`] and [`Cadences::hunt`] are bounds, not periods.
+///   `RandomStrollGoal.canUse` draws `nextInt(reduced(interval))` on *every* AI turn and starts a
+///   walk on a zero, so the wait is geometric with mean `interval` ticks — a wheel entry with
+///   `interval` as its period would be that mean, and the law holds no expected values;
+/// - [`Cadences::recheck`] and [`Cadences::jump`] are holds that refuse a gate inside a turn: the
+///   hunt draws before it checks `lastCanUseCheck`, so its twenty ticks refuse a look rather than
+///   defer a turn, and the jump gate is read by the body's own tick, which happens anyway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cadences {
+    pub parity: i32,
+    pub wander: i32,
+    pub hunt: i32,
+    pub recheck: i32,
+    pub jump: i32,
+}
+
+impl Row {
+    /// The cadences this kind's goals own, read off the row's goal list: a row with no melee goal
+    /// has no hunt and no re-check, and a row with no wander goal draws nothing against an interval.
+    pub fn cadences(&self) -> Cadences {
+        let mut out = Cadences { parity: PARITY, wander: 0, hunt: 0, recheck: 0, jump: JUMP_HOLD };
+        for goal in self.goals {
+            match *goal {
+                Goal::Wander { interval, .. } => out.wander = clock::reduced(interval),
+                Goal::Melee { .. } => {
+                    out.hunt = clock::reduced(TARGET_INTERVAL);
+                    out.recheck = RECHECK;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Which cadence makes a mob's next turn due. Two, and neither is a goal's: the goal's numbers are
+/// what the turn reads, and the turn is the body's or the AI's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cadence {
+    /// The body has somewhere to be — a route to steer at, or ground to find — so it owes a tick
+    /// every tick: `MoveControl` steers at the waypoint, the sweep moves the box.
+    Move,
+    /// The body is at rest: its only turn is the AI's parity, where the goal selector asks its
+    /// gates and draws against their rows.
+    Ai,
+}
+
+impl Kind for Cadence {
+    /// The cadence as the key's last slot. Written out, not read off a discriminant: an entry whose
+    /// cadence moves must be a compile error here, not a silently re-ordered key.
+    #[inline]
+    fn kind(&self) -> i64 {
+        match self {
+            Cadence::Move => 0,
+            Cadence::Ai => 1,
+        }
+    }
+}
+
+/// What a turn carries into the world: which mob, and which cadence made it due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MobCause {
+    /// The mob's slot in the world.
+    pub mob: u32,
+    pub cadence: Cadence,
+}
+
+impl Kind for MobCause {
+    #[inline]
+    fn kind(&self) -> i64 {
+        self.cadence.kind()
+    }
+}
+
+/// What re-derives a mob's entry: its own two clocks, the body's rest, its kind's cadences, and the
+/// one cell an edit can move — the ground under its feet.
+#[derive(Clone, Copy, Debug)]
+pub struct Facts {
+    /// The mob's slot: the cause's own name for it, and the key's tie slot.
+    pub mob: u32,
+    /// `Entity.tickCount` and `Entity.getId()`: the parity's two numbers.
+    pub tick_count: i32,
+    pub id: i32,
+    /// [`Mob::moving`]: the body has somewhere to be, so it owes a tick every tick.
+    pub moving: bool,
+    pub cadences: Cadences,
+    /// The cell the body stands on, which is what a player's edit can change under it.
+    pub feet: BlockPos,
+    /// The cell the body stands in: `getBlockSpeedFactor` reads its `speed_factor` before the
+    /// ground's, so an edit there changes the drag a carried tick applies.
+    pub here: BlockPos,
+    /// The tick the claim starts at: the world's own clock.
+    pub from: u64,
+    pub horizon: u64,
+}
+
+/// The rows of `tests/data/mob.tsv` that judge a cadence, as the table counts its lines
+/// ([`walk::Row::line`](file:///tests/support/walk.rs), one-based with the comments included). The
+/// witness that walks the table asserts the tag at each line, so an inserted row fails loudly
+/// instead of pointing a seat at a stranger.
+const GOAL_WANDER: u16 = 16;   // `goal cow 0 wander 3ff0000000000000 120 10 7`
+const GOAL_MELEE: u16 = 17;    // `goal zombie 0 melee 3ff0000000000000 - - -`
+const WANDER_BOUND: u16 = 28;  // `wander reduced_interval 60`
+const HUNT_BOUND: u16 = 34;    // `wander target_interval 5`
+
+/// The row that judges one turn: a body on its way is judged by the goal row that gives it
+/// somewhere to be, and an AI turn by the bound of the gate it will draw against.
+pub fn evidence(cadence: Cadence, cadences: Cadences) -> u16 {
+    match (cadence, cadences.hunt > 0) {
+        (Cadence::Move, false) => GOAL_WANDER,
+        (Cadence::Move, true) => GOAL_MELEE,
+        (Cadence::Ai, false) => WANDER_BOUND,
+        (Cadence::Ai, true) => HUNT_BOUND,
+    }
+}
+
+/// The next tick this mob owes the world a turn, and the cadence that names it.
+///
+/// A body with somewhere to be owes the next tick. A body at rest owes the next AI turn, which is
+/// [`ai_turn`] itself — the expression the tick asks — so the schedule and the tick cannot disagree
+/// about which mob runs when. Two ticks are enough to find it: the parity's period is two, so one of
+/// `tick_count + 1` and `tick_count + 2` is even, and the first-tick clause can only make it earlier.
+pub fn next_turn(f: &Facts) -> (u64, Cadence) {
+    if f.moving {
+        return (f.from + 1, Cadence::Move);
+    }
+    let k = if ai_turn(f.tick_count + 1, f.id) { 1 } else { 2 };
+    debug_assert!(ai_turn(f.tick_count + k, f.id), "the parity lands inside one period");
+    (f.from + k as u64, Cadence::Ai)
+}
+
+/// The seat a mob's turn sits in: the mob column, the mob's slot for the tie, this generator as
+/// owner, and the row of the kind's table that judged the cadence.
+pub fn seat(f: &Facts, cadence: Cadence) -> Seat {
+    Seat {
+        class: Class::Mob,
+        priority: TickPriority::Normal,
+        id: f.mob as i64,
+        owner: Generator::Mob,
+        evidence: Evidence { table: Table::Mob, row: evidence(cadence, f.cadences) },
+        local: Local::ROOT,
+    }
+}
+
+/// What the claim read: the two cells the body's tick reads — the ground under it for the friction,
+/// and its own cell for the speed factor. A player's edit there is the only outside act that can
+/// change what the body owes: a hole under it and the next tick is the body's, not the AI's; soul
+/// sand under it and a carried tick's drag is a different number.
+pub fn deps(f: &Facts) -> Deps {
+    Deps::of(&[Dep::Cell(f.feet), Dep::Cell(f.here)])
+}
+
+/// One mob's turn as an entry: a crossing of one, re-derived under the same handle after every turn
+/// (`Wheel::renew`), so a mob costs one slot for its whole life and its next turn is never a second
+/// slot. A period would be wrong here for a body on its way — its turns end when its route does —
+/// and for an idle body the gait's phase would have to be read per tick, which is the poll this
+/// replaces.
+pub fn turn(f: &Facts) -> Certificate<MobCause, Facts> {
+    let (at, cadence) = next_turn(f);
+    Certificate::new(
+        seat(f, cadence),
+        Box::new([Crossing { at, cause: MobCause { mob: f.mob, cadence } }]),
+        deps(f),
+        f.horizon.max(at),
+        turn,
+    )
+}
+
+/// What one world tick did. Every number is the world's own, so a claim about a mob's cost is made
+/// by running [`MobWorld::step_tick`] and reading this — never by a test looping over entries.
+#[derive(Clone, Debug, Default)]
+pub struct MobTick {
+    pub game_time: i64,
+    /// The turns the wheel handed over.
+    pub turns: usize,
+    pub causes: Vec<MobCause>,
+    /// `(mob, body, row)` for every blow landed.
+    pub hits: Vec<(usize, usize, Hit)>,
+    /// `(mob, point)` for every point a goal drew: what a route search would take from here.
+    pub drawn: Vec<(usize, [f64; 3])>,
+    /// `(mob, draws taken)` on the turn: the cadence's own price.
+    pub drew: Vec<(usize, usize)>,
+    /// The mobs whose jump gate fired.
+    pub jumped: Vec<usize>,
+}
+
+/// The world's mobs, on the world's own calendar.
+///
+/// The world reads **one column per tick** (`Wheel::consulted`) and the wheel hands over exactly the
+/// turns that came due (`Wheel::looked`); between them no mob is asked anything — not its parity,
+/// not its gate, not its sight line, not its draw. A mob's turn is re-derived under its own handle
+/// after it runs, so a mob that turns a thousand times costs one slot, and an edit at the cell under
+/// it wakes that one entry.
+///
+/// The world's base is read-only: it is the caller's world, and an edit's write is the caller's.
+/// [`MobWorld::edit`] is what the law owes an edit — the wake and the re-derivation it buys.
+pub struct MobWorld<'a, W: World> {
+    base: &'a W,
+    mobs: Vec<Mob>,
+    draws: Vec<Draws<'a>>,
+    /// The bodies a mob can perceive: `Sensing`'s entries, in the caller's order.
+    posed: Vec<Body>,
+    calendar: Wheel<MobCause, Facts>,
+    handles: Vec<u32>,
+    /// The tick each mob last ran a turn under; the gap is the ticks it was carried over.
+    last: Vec<u64>,
+    scratch: Vec<Crossing<MobCause>>,
+    game_time: i64,
+}
+
+impl<'a, W: World> MobWorld<'a, W> {
+    pub fn new(base: &'a W) -> Self {
+        Self {
+            base,
+            mobs: Vec::new(),
+            draws: Vec::new(),
+            posed: Vec::new(),
+            calendar: Wheel::new(),
+            handles: Vec::new(),
+            last: Vec::new(),
+            scratch: Vec::new(),
+            game_time: 0,
+        }
+    }
+
+    /// A mob in the world, with the draws it will take, in the order the AI takes them. A record
+    /// that runs out is a refusal, never a guess: the world holds the record, not a source.
+    pub fn spawn(&mut self, row: &'static Row, position: Vec3, id: i32, draws: &'a [Draw]) -> u32 {
+        let slot = self.mobs.len() as u32;
+        self.mobs.push(Mob::new(row, position, id));
+        self.draws.push(Draws::new(draws));
+        self.last.push(self.game_time.max(0) as u64);
+        let facts = self.facts(slot);
+        let handle = self.calendar.place(turn(&facts));
+        self.handles.push(handle);
+        slot
+    }
+
+    /// A body the mobs can perceive. The nearest within `FOLLOW_RANGE` whose sight line is clear
+    /// wins, whatever position in the slice it holds.
+    pub fn pose(&mut self, body: Body) -> usize {
+        self.posed.push(body);
+        self.posed.len() - 1
+    }
+
+    pub fn game_time(&self) -> i64 {
+        self.game_time
+    }
+
+    pub fn mobs(&self) -> &[Mob] {
+        &self.mobs
+    }
+
+    pub fn mob(&self, slot: u32) -> &Mob {
+        &self.mobs[slot as usize]
+    }
+
+    /// The caller's one lever on a mob: its route. `Step::drawn` is where a wander's point comes
+    /// from, and a route is the caller's — `PathNavigation` searches, this module does not. Steering
+    /// is an **input**, so it re-derives the mob's entry in place: a body handed somewhere to be
+    /// owes the next tick, and a schedule that did not hear that would carry a walking body as
+    /// though it stood still.
+    pub fn steer(&mut self, slot: u32, route: Vec<[f64; 3]>) {
+        self.mobs[slot as usize].route = route;
+        self.renew(slot);
+    }
+
+    /// The draws this mob has taken: the cadence's own price, read off the record.
+    pub fn draws_taken(&self, slot: u32) -> usize {
+        self.draws[slot as usize].taken()
+    }
+
+    /// The world's calendar: the wake-up, look-up and fire counts a world is judged by.
+    pub fn calendar(&self) -> &Wheel<MobCause, Facts> {
+        &self.calendar
+    }
+
+    /// The handle a mob's turn sits under: one for the whole life of the mob.
+    pub fn handle(&self, slot: u32) -> u32 {
+        self.handles[slot as usize]
+    }
+
+    /// The facts behind a mob's entry: the whole of what an edit's wake needs to re-derive it.
+    fn facts(&self, slot: u32) -> Facts {
+        let m = &self.mobs[slot as usize];
+        Facts {
+            mob: slot,
+            tick_count: m.tick_count,
+            id: m.id,
+            moving: m.moving(),
+            cadences: m.row.cadences(),
+            // `Entity.getOnPos`: the cell the body stands on, by the expression `travel` reads.
+            feet: block_pos(Vec3::new(m.position.x, m.position.y - 0.500001, m.position.z)),
+            here: block_pos(m.position),
+            from: self.game_time.max(0) as u64,
+            horizon: u64::MAX,
+        }
+    }
+
+    fn renew(&mut self, slot: u32) {
+        let facts = self.facts(slot);
+        if let Some(&handle) = self.handles.get(slot as usize) {
+            self.calendar.renew(handle, &facts);
+        }
+    }
+
+    /// One server tick: the world's clock, one column of the calendar, and the turns it hands over.
+    ///
+    /// The ticks a mob spends between two of its turns are not skipped: [`Mob::idle`] runs the
+    /// body's own tick for each of them, so a turned-over mob stands exactly where a ticked-every-
+    /// tick mob stands, to the bit. What is not run is the AI: no parity, no gate, no draw.
+    pub fn step_tick(&mut self) -> MobTick {
+        self.game_time += 1;
+        let now = self.game_time.max(0) as u64;
+        let mut scratch = std::mem::take(&mut self.scratch);
+        self.calendar.due_class_into(Class::Mob, now, MAX_TICKS_PER_TICK, &mut scratch);
+        let causes: Vec<MobCause> = scratch.iter().map(|c| c.cause).collect();
+        self.scratch = scratch;
+        let mut out = MobTick { game_time: self.game_time, turns: causes.len(), causes: causes.clone(), ..Default::default() };
+        for cause in &causes {
+            self.run_turn(*cause, now, &mut out);
+        }
+        out
+    }
+
+    /// One turn: the body's carried ticks, then the tick the calendar asked for.
+    fn run_turn(&mut self, cause: MobCause, now: u64, out: &mut MobTick) {
+        let i = cause.mob as usize;
+        let gap = now.saturating_sub(self.last[i]);
+        {
+            let Self { base, mobs, draws, posed, .. } = self;
+            if gap > 1 {
+                mobs[i].idle(*base, (gap - 1) as i32);
+            }
+            let taken = draws[i].taken();
+            let step = mobs[i].tick(*base, posed, &mut draws[i]);
+            out.drew.push((i, draws[i].taken() - taken));
+            if let Some((body, hit)) = step.hit {
+                out.hits.push((i, body, hit));
+            }
+            if let Some(point) = step.drawn {
+                out.drawn.push((i, point));
+            }
+            if step.jumped {
+                out.jumped.push(i);
+            }
+        }
+        self.last[i] = now;
+        self.renew(cause.mob);
+    }
+
+    /// A **player's** edit at a cell: every entry that named it wakes and is re-derived under its
+    /// own handle. For a turn that re-derivation is the same claim — `setBlock` does not move the
+    /// jar's AI — so the wake is what the law owes, and the outcome is decided at the turn.
+    pub fn edit(&mut self, pos: BlockPos) -> Vec<u32> {
+        let woken = self.calendar.wake(Edit::Player(pos));
+        for &handle in &woken {
+            if let Some(slot) = self.handles.iter().position(|h| *h == handle) {
+                self.renew(slot as u32);
+            }
+        }
+        woken
+    }
 }
