@@ -33,6 +33,7 @@ pub use core::{
     calculate_fall_power,
     tick,
     try_tick,
+    server_tick,
     Refusal,
     tick_with_collision,
     try_tick_with_collision,

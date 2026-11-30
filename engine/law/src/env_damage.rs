@@ -23,20 +23,20 @@
 //!
 //! Nothing here re-implements the pipeline. [`ask`] calls `core::hurt` for five rows and, for
 //! `out_of_world`, the window plus the health debit — because that damage type bypasses armour,
-//! resistance and invulnerability, creative included (`core.rs` `FellOutOfWorld`).
+//! resistance and invulnerability, creative included (`core.rs` `FellOutOfWorld`). The contact the
+//! move made (`core::Effect::contact`) arrives as [`Exposure::contact`]: it is the cell walk's own
+//! request, so it lands in the cell walk's place in the order — as its row where the table keeps
+//! one (`cactus`, `hot_floor`), and through the same `Damage::Contact` arm where it keeps none.
 //!
-//! **There is no schedule here, and that is a finding, not an omission.** A forward schedule was
-//! written and proved the gate's inverse (`b3857a53`), then deleted: nothing in the tree can call
-//! it. The whole damage path has no engine caller — the engine's tick is `law::try_tick`, called
-//! from `mind/src/pool.rs` and `native/src/resident.rs`, and it *drops* the contact request that
-//! `tick_with_contact` returns. `ServerResourceEvent` (the event that carries a contact, the void
-//! and the hurt-cooldown tick), `tick_server_resources`, `PlayerState::tick_effects`,
-//! `breath::tick_air` and `core::server_freeze_step` have **no caller outside `tests/`**. And
-//! `try_tick` carries no world tick, so the `every` column below cannot be evaluated inside the
-//! law's tick at all, even by a caller that wanted to. What the schedule must become is a
-//! `calendar::Wheel` entry (class: the body's presence; key: the body; invalidated by any move, an
-//! edit inside its box, death), and the calendar does not exist in the law yet. Writing the second
-//! under the first's name is the mistake `jobs/yarn-ball/pipeline.md` warns about.
+//! **The chain has a caller now: `core::server_tick`.** It runs one server tick — the movement
+//! tick, then the breath clock, the effect book, the freeze counter, this table for the tick's
+//! requests, and the resources — in the order `ServerPlayer.doTick` runs them, and it hands the
+//! `every` column the tick count it reads (`Entity.tickCount`, raised by
+//! `ServerLevel.tickNonPassenger` before every body's tick). What is still missing is the
+//! *skipping*: a `calendar::Wheel` entry (class: the body's presence; key: the body; invalidated
+//! by any move, an edit inside its box, death) would let a quiet body owe zero evaluations. That
+//! is a schedule over this driver, not a second statement of the rate, and it is the wheel's job
+//! (`jobs/yarn-ball/pipeline.md`).
 //!
 //! Every amount is joined to its provenance in `tests/data/env_damage.tsv`, and the witness
 //! (`tests/env_damage_witness.rs`) fails if a cited path does not exist.
@@ -65,6 +65,18 @@ impl Source {
     /// One bit each, so a tick's exposure and its outcome are one `u8` and witnessable as a mask.
     pub const fn bit(self) -> u8 {
         1 << self as u8
+    }
+
+    /// The row the table keeps for a contact the cells asked for, where it keeps one. Two block
+    /// hooks are rows here (`CactusBlock.entityInside`, `MagmaBlock.stepOn`); the rest
+    /// ([`crate::ContactDamage::OnFire`], `InFire`, `Campfire`, `SweetBerryBush`) are their own
+    /// amount, and [`Damage::Contact`] prices them without a row.
+    pub fn of(contact: ContactDamage) -> Option<Self> {
+        match contact {
+            ContactDamage::Cactus => Some(Self::Cactus),
+            ContactDamage::HotFloor => Some(Self::HotFloor),
+            _ => None,
+        }
     }
 }
 
@@ -146,6 +158,10 @@ pub const RATES: [Rate; 6] = [
 pub struct Exposure {
     /// The sources whose condition holds this tick, OR'd out of [`Source::bit`].
     pub sources: u8,
+    /// The contact the cells asked for this tick (`core::Effect::contact`, `stepOn` and
+    /// `entityInside`): the move's own request, so it lands with the cell walk's rows. A request
+    /// the table names is its row; one it does not name is priced by [`Damage::Contact`].
+    pub contact: Option<ContactDamage>,
     /// `handleFallFlyingCollisions`: `(pre, post)` horizontal speed when the glide collided.
     pub wall: Option<(f64, f64)>,
     /// The world tick (`Entity.tickCount`), read only by a row with `every`.
@@ -156,21 +172,36 @@ pub struct Exposure {
 ///
 /// Returns `(asked, landed)`: `asked` is the mask of rows whose condition and period were met and
 /// whose own gate allowed a request, `landed` the mask of those the pipeline accepted. The two
-/// differ exactly where the shared window refused, which is the rate the behaviour is about.
+/// differ exactly where the shared window refused, which is the rate the behaviour is about. A
+/// contact with no row is not in either mask — it is not a row — and its outcome is the state's.
 ///
 /// This is the *cause*, not the poll: a caller schedules [`due`] and fires this when the cause
 /// arrives. Firing it off-schedule changes nothing, because the window refuses the same ticks
 /// either way — that is what makes the schedule safe to add.
 pub fn ask(s: &mut PlayerState, exposure: Exposure) -> (u8, u8) {
+    // The cells' request joins the mask where the table names it, and is priced by the same
+    // `Damage::Contact` arm where it does not, so one call answers the whole tick.
+    let mut sources = exposure.sources;
+    let mut unnamed = None;
+    if let Some(contact) = exposure.contact {
+        match Source::of(contact) {
+            Some(row) => sources |= row.bit(),
+            None => unnamed = Some(contact),
+        }
+    }
     let (mut asked, mut landed) = (0u8, 0u8);
     for row in RATES {
         let bit = row.source.bit();
-        if exposure.sources & bit == 0 { continue; }
+        if sources & bit == 0 { continue; }
         if row.every != 0 && exposure.tick % row.every != 0 { continue; }
         let Some(hit) = row.damage.hit(exposure.wall) else { continue };
         asked |= bit;
         let accepted = if row.window_only { window_only(s, hit.amount) } else { crate::core::hurt(s, hit) };
         if accepted { landed |= bit; }
+    }
+    if let Some(contact) = unnamed {
+        // A contact with no row is still a request with an amount, and `Contact` never refuses.
+        if let Some(hit) = Damage::Contact(contact).hit(None) { crate::core::hurt(s, hit); }
     }
     (asked, landed)
 }

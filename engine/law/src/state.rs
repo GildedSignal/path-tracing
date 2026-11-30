@@ -143,6 +143,9 @@ player_state! {
         in_powder_snow: bool = false,
         was_in_powder_snow: bool = false,
         ticks_frozen: i32 = 0,
+        /// `Entity.airSupply`, spawned full: the carrier of the breath clock (`breath::tick_air`).
+        /// Outside `bits`: the bot's mod does not send it yet, and the frozen fixtures pin that wire.
+        air: i32 = crate::breath::MAX_AIR_SUPPLY,
         /// Observed Player.getSpeed(), refreshed from the attribute before travel.
         speed: f32 = 0.1,
         fall_flying: bool = false,

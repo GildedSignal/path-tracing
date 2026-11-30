@@ -912,7 +912,7 @@ fn inputs(source: &Source, programs: &[words::Program], start: &PlayerState, wor
             None => { let (_,i) = program.select(world,state,elapsed,args).ok_or("a word's program has no row here")?; (i, (i.yaw, i.pitch)) }
         };
         let keys = [input.forward,input.back,input.left,input.right,input.jump,input.sneak,input.sprint].iter().enumerate().fold(0,|n,(i,b)| n | ((*b as u64)<<i));
-        law::try_tick(state,world,&input).map_err(|e| e.0)?;
+        law::server_tick(state,world,&input).map(|_| ()).map_err(|e| e.0)?;
         Ok([keys,look.0.to_bits() as u64,look.1.to_bits() as u64])
     }
     let edits = words.iter().any(|w| w.edit.is_some());
@@ -1200,7 +1200,7 @@ mod tests {
                 jump: (k & 16) != 0, sneak: (k & 32) != 0, sprint: (k & 64) != 0,
                 yaw: f32::from_bits(inp_words[1] as u32), pitch: f32::from_bits(inp_words[2] as u32),
             };
-            law::try_tick(&mut sim, &source, &inp).unwrap();
+            law::server_tick(&mut sim, &source, &inp).unwrap();
             if target.reached_boxes(before, &sim) { hit.get_or_insert(idx + 1); }
         }
         assert_eq!(hit, Some(all_inputs.len()));

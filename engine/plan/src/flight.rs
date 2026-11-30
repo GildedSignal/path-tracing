@@ -70,7 +70,7 @@ impl Track {
         state.velocity.y = -state.profile.gravity * f64::from(0.98f32);
         let position = state.position;
         let velocity = state.velocity;
-        law::try_tick(&mut state, &world, &Default::default()).map_err(|e| e.0)?;
+        law::server_tick(&mut state, &world, &Default::default()).map_err(|e| e.0)?;
         world.check()?;
         if !state.on_ground || state.position != position || state.velocity != velocity || state.main_supporting_block != Some(self.a) {
             return Err(format!("no settled support at {:?}", self.a));
@@ -93,7 +93,7 @@ fn write_script(path: &std::path::Path, track:&Track, programs: &[Program], star
             if state.on_ground && state.main_supporting_block==Some(track.a) {last_on_a=tick;}
             let (_, input) = programs[program as usize].select(&world, &state, elapsed, args).ok_or("no row matches")?;
             let before = state.bounding_box();
-            law::try_tick(&mut state, &world, &input).map_err(|e| e.0)?;
+            law::server_tick(&mut state, &world, &input).map_err(|e| e.0)?;
             world.check()?;
             if goal.touched_boxes(before,state.bounding_box()) { touch.get_or_insert(tick+1); }
             writeln!(out, "{{\"t\":{},\"forward\":{},\"back\":{},\"left\":{},\"right\":{},\"jump\":{},\"sneak\":{},\"sprint\":{},\"yaw\":{},\"pitch\":{},\"yaw_bits\":{},\"pitch_bits\":{},\"position_bits\":[{},{},{}],\"velocity_bits\":[{},{},{}],\"onGround\":{},\"state_bits\":{:?}}}",

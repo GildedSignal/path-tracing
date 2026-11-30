@@ -7,7 +7,8 @@
 //! for counters, `ray` for the cells crossed). Every damage goes through one `hurt`.
 use crate::{
     basis::{body::{input_vector, AffineBody, Moved, LIVING}, clock::{self, COOLDOWN}, ray::{cells_along, BlockSet, SeenBlocks}, sweep::axis_order},
-    math, player::GameType, world::block_pos, Aabb, Axis, Block, BlockPos, CollisionContext, ContactDamage, FluidKind,
+    breath, env_damage::{self, Exposure, Source},
+    math::{self, JavaRandom}, player::GameType, world::block_pos, Aabb, Axis, Block, BlockPos, CollisionContext, ContactDamage, FluidKind,
     GroundedContact, HurtCooldown, Input, Inside, PlayerState, Pose, Vec3, VoxelShape, World,
 };
 
@@ -29,6 +30,44 @@ fn unported(s: &mut PlayerState, world: &impl World, input: &Input) -> Effect {
 }
 /// Player.tick; Entity.baseTick; LocalPlayer.aiStep; LivingEntity.aiStep.
 pub fn tick(s: &mut PlayerState, world: &impl World, input: &Input) { unported(s, world, input); }
+/// One server tick: the movement tick, then the server-owned chain the map calls server-exact —
+/// the breath clock, the effect book, the freeze counter, the tick's damage requests and the
+/// resources — in the order `ServerPlayer.doTick` runs them. The movement tick hands its contact
+/// request to this caller instead of dropping it.
+pub fn server_tick(s: &mut PlayerState, world: &impl World, input: &Input) -> Result<Effect, Refusal> {
+    // `ServerLevel.tickNonPassenger` raises `Entity.tickCount` before `Entity.tick`, so the tick
+    // that is about to run is the one after the ticks already counted in `s.t`.
+    let tick_count = s.t as i32 + 1;
+    // ServerPlayer.tick, before the connection's doTick: the hurt window's own countdown.
+    COOLDOWN.cool(&mut s.hurt_cooldown.remaining_ticks);
+    let effect = step_with(s, world, input, Resources::ServerChain)?;
+    let mut exposure = Exposure { contact: effect.contact, tick: tick_count, ..Exposure::default() };
+    // LivingEntity.baseTick's air section. The fluid trackers it reads are the movement tick's
+    // pre-move ones (`Entity.updateFluidInteraction`, `core::immerse`), which is the same input.
+    // The three water-breathing gates are read clear: the book holds no row for them, and a body
+    // carrying an effect the book cannot hold is refused by the movement tick's `modeled_effects`.
+    let (air, drown) = breath::tick_air(
+        s.air, s.eye_in_water, false, &breath::BreathEffects::default(), 0.0, s.profile.invulnerable, false,
+        &mut JavaRandom::new(0),
+    );
+    s.air = air;
+    if drown.is_some() { exposure.sources |= Source::Drown.bit(); }
+    // LivingEntity.tickEffects, the last cause of baseTick.
+    s.tick_effects(tick_count);
+    // The freezing block at the end of LivingEntity.aiStep: the counter, then the request its
+    // forty-tick beat makes. `tryAddFrost`'s speed modifier is server-driven (the map: recorded
+    // per tick and read as input, never simulated), so it is not written here.
+    let (frozen, _frost, _beat) = server_freeze_step(s.ticks_frozen, s.in_powder_snow, can_freeze(s), feet_non_air(s, world), tick_count);
+    s.ticks_frozen = frozen;
+    if frozen >= FULLY_FROZEN_TICKS && can_freeze(s) { exposure.sources |= Source::Freeze.bit(); }
+    // Entity.checkBelowWorld, from Entity.baseTick: below the minimum Y less 64.
+    if s.position.y < f64::from(world.min_y() - 64) { exposure.sources |= Source::OutOfWorld.bit(); }
+    // One pipeline for the whole tick's requests, in the table's order.
+    env_damage::ask(s, exposure);
+    // ServerPlayer.tickRegeneration, then FoodData.tick, at doTick's phase.
+    tick_server_resources(s, world, tick_count);
+    Ok(effect)
+}
 /// The tick, returning the request and result at Entity.collide.
 pub fn tick_with_collision(s: &mut PlayerState, world: &impl World, input: &Input) -> Option<(Vec3, Vec3)> { unported(s, world, input).collision }
 /// Same collision readout, returning an unported-rule refusal instead of panicking.
@@ -44,8 +83,19 @@ fn modeled_effects(s: &PlayerState) -> bool {
         || p.levitation.is_some() || p.slow_falling || p.dolphins_grace || p.weaving || p.resistance.is_some() || !s.effect_book.is_empty()
 }
 
+/// Who ticks the resource clocks. The client's coupled movement tick estimates them inside
+/// `step`; a server player's own `FoodData.tick` runs in `server_tick`, at `doTick`'s phase, so
+/// the estimate stands aside there and one clock keeps one caller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resources { ClientEstimate, ServerChain }
+
 /// One input, every cause it fires, in the game's order.
 pub fn step(s: &mut PlayerState, world: &impl World, input: &Input) -> Result<Effect, Refusal> {
+    step_with(s, world, input, Resources::ClientEstimate)
+}
+
+/// The same tick, saying who owns the resource clocks this tick.
+fn step_with(s: &mut PlayerState, world: &impl World, input: &Input, resources: Resources) -> Result<Effect, Refusal> {
     world.observe_tick();
     use crate::state_reads::{StateField, StateReads, TICK_WRITES_FIRST as FIRST};
     // The previous input is read only where creative flight or the sprint window asks for it.
@@ -135,7 +185,9 @@ pub fn step(s: &mut PlayerState, world: &impl World, input: &Input) -> Result<Ef
     s.on_climbable = climbable_cached(s, world, &mut climb_cache);
     // Cause: the distance walked, then the food clock.
     walked(s, s.position.minus(start));
-    food(s, world);
+    // The client's coupled estimate of resources; a server player's own `FoodData.tick` runs in
+    // `server_tick`, at the phase `ServerPlayer.doTick` gives it, and this one stays out of the way.
+    if resources == Resources::ClientEstimate { food(s, world); }
     s.t += 1;
     Ok(Effect { collision, contact, jumped })
 }
@@ -645,7 +697,7 @@ impl Collector {
             match op {
                 Op::Kind(FREEZE) => {
                     s.in_powder_snow = true;
-                    if s.profile.game_mode != GameType::Spectator && !s.profile.leather_boots { s.ticks_frozen = (s.ticks_frozen + 1).min(140); }
+                    if can_freeze(s) { s.ticks_frozen = (s.ticks_frozen + 1).min(FULLY_FROZEN_TICKS); }
                 }
                 Op::Kind(CLEAR_FREEZE) => s.ticks_frozen = 0,
                 // BaseFireBlock.fireIgnite: a server player gains one tick, then burns at least 8 seconds.
@@ -962,12 +1014,28 @@ fn regenerate(s: &mut PlayerState, world: &impl World, tick: i32) {
     if clock::in_phase(tick, 10) && s.food_level < 20 { s.food_level += 1; }
 }
 
+/// `Entity.getTicksRequiredToFreeze`: the counter at which `isFullyFrozen` holds.
+pub const FULLY_FROZEN_TICKS: i32 = 140;
+
+/// `Entity.canFreeze` as `LivingEntity` refines it: not a spectator, and no armour slot holding an
+/// item in `ItemTags.FREEZE_IMMUNE_WEARABLES` (leather boots), which the profile carries as one bit.
+pub fn can_freeze(s: &PlayerState) -> bool {
+    s.profile.game_mode != GameType::Spectator && !s.profile.leather_boots
+}
+
+/// `Entity.getBlockStateOnLegacy`: the block below the body's own cell, which is what `tryAddFrost`
+/// asks before it adds the frost speed modifier.
+fn feet_non_air(s: &PlayerState, world: &impl World) -> bool {
+    let p = block_pos(s.position);
+    !world.hook_block([p[0], p[1] - 1, p[2]]).air
+}
+
 /// The server's freeze clock after travel (LivingEntity.aiStep:697-768, removeFrost/tryAddFrost,
 /// getPercentFrozen, isFullyFrozen): the counter, the speed modifier and the damage request.
 pub fn server_freeze_step(ticks_frozen: i32, in_powder_snow: bool, can_freeze: bool, feet_non_air: bool, tick_count: i32) -> (i32, Option<f64>, Option<f32>) {
     let frozen = if in_powder_snow && can_freeze { ticks_frozen } else { (ticks_frozen - 2).max(0) };
-    let frost = (feet_non_air && frozen > 0).then(|| (-0.05f32 * (frozen.min(140) as f32 / 140.0f32)) as f64);
-    (frozen, frost, (clock::in_phase(tick_count, 40) && frozen >= 140 && can_freeze).then_some(1.0f32))
+    let frost = (feet_non_air && frozen > 0).then(|| (-0.05f32 * (frozen.min(FULLY_FROZEN_TICKS) as f32 / FULLY_FROZEN_TICKS as f32)) as f64);
+    (frozen, frost, (clock::in_phase(tick_count, 40) && frozen >= FULLY_FROZEN_TICKS && can_freeze).then_some(1.0f32))
 }
 
 #[cfg(test)]
