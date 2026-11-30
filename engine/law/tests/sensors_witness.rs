@@ -705,10 +705,13 @@ fn a_re_armed_deadline_has_nowhere_to_go() {
     assert_eq!(fired, vec![20, 30], "the cancelled end fires anyway: `Timer` is unrepresentable");
     assert_eq!(wheel.wakes(), 0, "and no edit was needed to see it — the calendar itself is wrong");
 
-    // A spent entry also keeps its old form in its slot (`due` re-inserts only while crossings
-    // remain), so `is_settled()` answers about the past. Two more things a sensor's entry needs:
-    // a `replace(handle, entry)` that re-keys the column, and a slot that empties when it is spent.
+    // The gap this test used to end on is closed, and it is closed *in the wheel*, not here: a
+    // spent entry leaves its column and its slot says so (`first_tick` is `u64::MAX`), and
+    // `Wheel::renew` installs a re-derived entry under the handle it was placed with. What is still
+    // unwritten is the sensor's own use of it — re-arming `Until::Timer` means `deadline::derive`
+    // re-derived from the re-arm, which is the sensor's call, not the wheel's.
     let spent = wheel.entry(first).expect("the slot is kept");
-    assert!(!spent.is_settled(), "a fired entry still claims its crossing");
-    assert_eq!(wheel.wake(Edit::Player([3, 64, 5])).len(), 2, "both dead entries still wake");
+    assert!(spent.is_settled(), "a spent entry owes nothing and says so");
+    assert_eq!(spent.first_tick(), u64::MAX, "so the wheel never looks at it again");
+    assert_eq!(wheel.wake(Edit::Player([3, 64, 5])).len(), 2, "the wake is the deps', not the form's");
 }

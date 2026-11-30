@@ -6,6 +6,12 @@
 //! - [`SimWorld`] executes [`SERVER_TICK_PHASES`] (`ticks::LevelTicks`, `fluid`, `neighbor`,
 //!   `piston`, `falling`, `entity_contact`, `boat`, `pearl`, `place`, `mining`, `interact`,
 //!   `world_hooks`, `explosion`, `combat`) against the cells' canonical states.
+//! - [`SimWorld`] holds its own **calendar** ([`crate::certificate::Wheel`]): one entry per turn a
+//!   cell owes ([`CellTurn`]), in the jar's two columns — the cells' turns and the fluid's. The tick
+//!   reads one column per phase and nothing else, so the world's per-tick cost follows its phases
+//!   and never its machines: an undisturbed world wakes nothing (`Wheel::wakes`), materialises only
+//!   what came due (`Wheel::looked`), and a player's edit reaches exactly the entries that named the
+//!   cell ([`SimWorld::player_edit`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -35,9 +41,11 @@ use crate::place;
 use crate::portal::DimensionHeightBounds;
 use crate::basis::cell::{DIRECTION, StateId};
 use crate::basis::sweep::shapes as collide_with_shapes;
-use crate::ticks::{
-    ChunkPos, LevelTicks, MAX_TICKS_PER_TICK, ScheduledTick, SubTickCounter, TickPriority,
+use crate::certificate::{
+    Certificate, Class, Crossing, Dep, Deps, Edit, Evidence, Form, Generator, Kind, Local, Seat,
+    Table, Wheel,
 };
+use crate::ticks::{MAX_TICKS_PER_TICK, SubTickCounter, TickPriority};
 use crate::world::block_pos;
 use crate::world_hooks::{
     self, BucketContent, BucketSound, BucketStack, BucketUseResult, CellEvent,
@@ -257,6 +265,121 @@ impl From<FlowKind> for FluidTickKind {
             FlowKind::Lava { .. } => Self::Lava,
         }
     }
+}
+
+/// The world's machines: the two kinds of turn a cell can owe the world. One enum, because the
+/// calendar's locator is keyed by `(machine, cell)` and a machine's column is a function of it.
+///
+/// This is not a Mojang class and is not named after one: a machine is "a cell will do something at
+/// `t`", and the jar's `blockTicks` and `fluidTicks` are that one machine drained in two phases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Machine {
+    Block(BlockTickKind),
+    Fluid(FluidTickKind),
+}
+
+impl Machine {
+    /// The column it sits in. `ServerLevel.tick` drains every block tick before it drains a fluid
+    /// tick, so the two queues are two columns and the calendar's drain order is that order.
+    #[inline]
+    pub const fn class(self) -> Class {
+        match self {
+            Machine::Block(_) => Class::Cell,
+            Machine::Fluid(_) => Class::Fluid,
+        }
+    }
+
+    /// The event's [`Kind`] in the key's last slot. One cell can owe two machines on one tick — a
+    /// waterlogged cell owes its block turn and its fluid turn — and those are two events.
+    ///
+    /// The integers are written down here, not read off an enum's discriminant: a variant added or
+    /// moved must not silently move a key's fourth slot, so the match is total and adding a machine
+    /// is a compile error at this line.
+    #[inline]
+    pub const fn kind(self) -> i64 {
+        match self {
+            Machine::Block(BlockTickKind::FallingBlock) => 0,
+            Machine::Block(BlockTickKind::Button) => 1,
+            Machine::Block(BlockTickKind::PressurePlate) => 2,
+            Machine::Block(BlockTickKind::TripwireWire) => 3,
+            Machine::Block(BlockTickKind::TripwireHook) => 4,
+            Machine::Block(BlockTickKind::Scaffolding) => 5,
+            Machine::Fluid(FluidTickKind::Water) => 8,
+            Machine::Fluid(FluidTickKind::Lava) => 9,
+        }
+    }
+}
+
+/// What a turn carries into the tick that runs it: which cell, and which machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellCause {
+    pub pos: BlockPos,
+    pub machine: Machine,
+}
+
+impl Kind for CellCause {
+    /// A turn's kind is its machine's: two turns of one cell on one tick differ by what they do.
+    #[inline]
+    fn kind(&self) -> i64 {
+        self.machine.kind()
+    }
+}
+
+/// A machine's own facts: the cell, the machine, and the tick the turn is owed. The calendar's entry
+/// is the *derivation* of these, so the schedule is held once and the claim is rebuilt from it —
+/// which is the shape [`Certificate::derive`] exists for, and what an edit's wake re-runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellTurn {
+    pub pos: BlockPos,
+    pub machine: Machine,
+    pub at: u64,
+    pub priority: TickPriority,
+    pub order: i64,
+}
+
+impl CellTurn {
+    /// The cell's own seat: the column its machine names, the jar's priority, its sub-tick order in
+    /// the key's tie slot, this generator as owner. No row: a scheduled tick has no witness table,
+    /// and `Table::Unwitnessed` exists so that the entry without one can be found rather than hidden
+    /// — this lane's witness is the test that drives the world's own tick.
+    fn seat(&self) -> Seat {
+        Seat {
+            class: self.machine.class(),
+            priority: self.priority,
+            id: self.order,
+            owner: Generator::Cell,
+            evidence: Evidence { table: Table::Unwitnessed, row: 0 },
+            local: Local::ROOT,
+        }
+    }
+}
+
+/// One turn as an entry on the world's calendar: a crossing list of one, and the cell it names. A
+/// machine that repeats on a fixed period is [`Certificate::gait`] instead; no machine in this world
+/// is one yet, because every turn here is decided at the previous turn, which is the jar's own rule.
+fn cell_calendar(t: &CellTurn) -> Certificate<CellCause, CellTurn> {
+    Certificate::new(
+        t.seat(),
+        Box::new([Crossing { at: t.at, cause: CellCause { pos: t.pos, machine: t.machine } }]),
+        Deps::of(&[Dep::Cell(t.pos)]),
+        u64::MAX,
+        cell_calendar,
+    )
+}
+
+/// The facts behind a placed entry: the whole of what an edit's wake needs to re-derive the claim.
+/// `None` for an entry that owes nothing, which has no claim left to re-derive.
+fn turn_of(entry: &Certificate<CellCause, CellTurn>) -> Option<CellTurn> {
+    let (at, cause) = match entry.form() {
+        Form::Crossings(list) => {
+            let first = list.first()?;
+            (first.at, first.cause)
+        }
+        Form::Gait { first, cause, .. } => (*first, *cause),
+        Form::Settled => return None,
+    };
+    let seat = entry.seat();
+    Some(CellTurn { pos: cause.pos, machine: cause.machine, at, priority: seat.priority, order: seat.id })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -489,8 +612,15 @@ pub struct SimWorld<'a, W: World> {
     pub water_evaporates: bool,
     handling_tick: bool,
     sub_tick_counter: SubTickCounter,
-    pub block_ticks: LevelTicks<BlockTickKind>,
-    pub fluid_ticks: LevelTicks<FluidTickKind>,
+    /// The world's calendar: one entry per turn a cell owes, in the jar's two columns. An
+    /// undisturbed world reads the two columns and wakes nothing; this is where `blockTicks` and
+    /// `fluidTicks` used to be two heaps.
+    calendar: Wheel<CellCause, CellTurn>,
+    /// Where a machine's entry sits. One machine per `(machine, cell)` — the jar's own key, the one
+    /// `LevelChunkTicks.ticksPerPosition` dedupes by — so the refusal and the schedule are one fact.
+    machines: HashMap<(Machine, BlockPos), u32>,
+    /// One buffer, reused: the turns a phase handed over, before any of them runs.
+    turn_scratch: Vec<Crossing<CellCause>>,
     neighbor_updater: NeighborQueue<BlockId>,
     block_events: VecDeque<BlockEvent>,
     block_events_set: HashSet<BlockEvent>,
@@ -504,8 +634,6 @@ pub struct SimWorld<'a, W: World> {
     pub tripwire_positions: BTreeSet<BlockPos>,
     crowd_index: SpatialCrowdIndex,
     piston_push_scratch: Vec<Push>,
-    block_tick_scratch: Vec<ScheduledTick<BlockTickKind>>,
-    fluid_tick_scratch: Vec<ScheduledTick<FluidTickKind>>,
     rng_state: u64,
 }
 
@@ -523,8 +651,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             water_evaporates: false,
             handling_tick: false,
             sub_tick_counter: SubTickCounter::default(),
-            block_ticks: LevelTicks::new(),
-            fluid_ticks: LevelTicks::new(),
+            calendar: Wheel::new(),
+            machines: HashMap::new(),
+            turn_scratch: Vec::new(),
             neighbor_updater: NeighborQueue::new(1_000_000),
             block_events: VecDeque::new(),
             block_events_set: HashSet::new(),
@@ -538,8 +667,6 @@ impl<'a, W: World> SimWorld<'a, W> {
             tripwire_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
-            block_tick_scratch: Vec::new(),
-            fluid_tick_scratch: Vec::new(),
             rng_state: 0x517c_c1b7_2722_0a95,
         }
     }
@@ -634,25 +761,81 @@ impl<'a, W: World> SimWorld<'a, W> {
         delay: u32,
         priority: TickPriority,
     ) -> bool {
-        let order = self.sub_tick_counter.next();
-        self.block_ticks.schedule(ScheduledTick {
-            kind,
-            pos,
-            trigger_tick: self.game_time + delay as i64,
-            priority,
-            sub_tick_order: order,
-        })
+        self.schedule_turn(pos, Machine::Block(kind), delay, priority)
     }
 
     pub fn schedule_fluid_tick(&mut self, pos: BlockPos, kind: FluidTickKind, delay: u32) -> bool {
+        self.schedule_turn(pos, Machine::Fluid(kind), delay, TickPriority::Normal)
+    }
+
+    /// The jar's `LevelChunkTicks.schedule`, over the calendar: a machine the world already owes at
+    /// that cell **refuses** the second request, whatever its due time or priority — first wins —
+    /// and otherwise the turn is placed, or the machine's own entry is re-derived in place. A
+    /// re-schedule therefore costs one slot for the whole life of the machine, not one per turn.
+    ///
+    /// "Owed" is read off the entry (`first_tick`), so the refusal and the schedule are one fact and
+    /// not a set beside a queue.
+    fn schedule_turn(
+        &mut self,
+        pos: BlockPos,
+        machine: Machine,
+        delay: u32,
+        priority: TickPriority,
+    ) -> bool {
         let order = self.sub_tick_counter.next();
-        self.fluid_ticks.schedule(ScheduledTick {
-            kind,
-            pos,
-            trigger_tick: self.game_time + delay as i64,
-            priority: TickPriority::Normal,
-            sub_tick_order: order,
-        })
+        // The jar's `triggerTick` is `gameTime + delay` in a signed clock; a calendar root tick is
+        // unsigned, so the sum is taken in the jar's own type and clamped once, where a sign can
+        // exist at all.
+        let at = (self.game_time + delay as i64).max(0) as u64;
+        let turn = CellTurn { pos, machine, at, priority, order };
+        match self.machines.get(&(machine, pos)) {
+            Some(&handle) if self.owed(handle) => false,
+            Some(&handle) => {
+                self.calendar.renew(handle, &turn);
+                true
+            }
+            None => {
+                let handle = self.calendar.place(cell_calendar(&turn));
+                self.machines.insert((machine, pos), handle);
+                true
+            }
+        }
+    }
+
+    /// Does the machine at this handle still owe a turn? The entry's own key answers.
+    fn owed(&self, handle: u32) -> bool {
+        self.calendar.entry(handle).is_some_and(|e| e.first_tick() != u64::MAX)
+    }
+
+    /// The world's calendar, read-only: the wake-up, look-up and fire counts an undisturbed world is
+    /// judged by.
+    pub fn calendar(&self) -> &Wheel<CellCause, CellTurn> {
+        &self.calendar
+    }
+
+    /// The handle a machine's turn sits under, if the cell has ever owed that machine a turn.
+    pub fn machine_handle(&self, pos: BlockPos, machine: Machine) -> Option<u32> {
+        self.machines.get(&(machine, pos)).copied()
+    }
+
+    /// A **player's** edit: the one footprint outside the law. The cell is written as any edit is,
+    /// and then the calendar is asked which entry named it — one hash, one AND per handle in that
+    /// section, no scan of the world.
+    ///
+    /// Each woken entry is re-derived from its own facts and put back under the same handle
+    /// ([`Wheel::renew`]). For a scheduled turn that re-derivation is the same claim, and that is a
+    /// fact about the jar, not a shortcut: `LevelChunkTicks` is not touched by `setBlock`, so a turn
+    /// an edit lands on still runs, and the block re-reads itself when it does. The wake is what the
+    /// world must not lose — the outcome is decided at the turn.
+    pub fn player_edit(&mut self, pos: BlockPos, cell: StateId) -> Vec<u32> {
+        self.set_cell_with_flags(pos, cell, update_flags::ALL);
+        let woken = self.calendar.wake(Edit::Player(pos));
+        for &handle in &woken {
+            if let Some(turn) = self.calendar.entry(handle).and_then(turn_of) {
+                self.calendar.renew(handle, &turn);
+            }
+        }
+        woken
     }
 
     pub fn queue_block_event(&mut self, pos: BlockPos, block_id: BlockId, event_id: i32, param: i32) {
@@ -2582,32 +2765,32 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// 4. `BlockEvents` (pistons)
     /// 5. `Entities` (falling blocks, boats, pearls, living/crowd push, plate/tripwire hooks)
     /// 6. `BlockEntities` (moving pistons)
+    ///
+    /// Phases 2 and 3 are the world's own calendar read once each: `collect_due` gathered a whole
+    /// phase before any of its ticks ran, so a turn scheduled *by* a tick — even with a delay of
+    /// zero — waits for the next tick, exactly as the jar's two `collect_due` calls did.
     pub fn step_tick(&mut self) -> WorldTick {
         self.game_time += 1;
         let gt = self.game_time;
+        let now = gt.max(0) as u64;
 
         self.handling_tick = true;
-        // Phase 1: BlockTicks
-        let mut b_scratch = std::mem::take(&mut self.block_tick_scratch);
-        self.block_ticks
-            .collect_due(gt, MAX_TICKS_PER_TICK, |_| true, &mut b_scratch);
-        let block_ticks_ran = b_scratch.len();
-        for t in &b_scratch {
-            self.run_block_tick(t.pos, t.kind);
-        }
-        b_scratch.clear();
-        self.block_tick_scratch = b_scratch;
+        let mut scratch = std::mem::take(&mut self.turn_scratch);
 
-        // Phase 2: FluidTicks
-        let mut f_scratch = std::mem::take(&mut self.fluid_tick_scratch);
-        self.fluid_ticks
-            .collect_due(gt, MAX_TICKS_PER_TICK, |_| true, &mut f_scratch);
-        let fluid_ticks_ran = f_scratch.len();
-        for t in &f_scratch {
-            self.run_fluid_tick(t.pos, t.kind);
+        // Phase 1: the cells' own turns (the jar's `blockTicks` column).
+        self.calendar.due_class_into(Class::Cell, now, MAX_TICKS_PER_TICK, &mut scratch);
+        let block_ticks_ran = scratch.len();
+        for c in &scratch {
+            self.run_turn(c.cause);
         }
-        f_scratch.clear();
-        self.fluid_tick_scratch = f_scratch;
+
+        // Phase 2: the fluid's turns (the jar's `fluidTicks` column).
+        self.calendar.due_class_into(Class::Fluid, now, MAX_TICKS_PER_TICK, &mut scratch);
+        let fluid_ticks_ran = scratch.len();
+        for c in &scratch {
+            self.run_turn(c.cause);
+        }
+        self.turn_scratch = scratch;
         self.handling_tick = false;
 
         // Phase 3: BlockEvents (pistons)
@@ -2634,6 +2817,17 @@ impl<'a, W: World> SimWorld<'a, W> {
             pearls_ticked,
             crowd_cram_damage_events,
             neighbor_stats: DrainStats::default(),
+        }
+    }
+
+    /// One turn the calendar handed over. The entry has already left its column (the wheel spends it
+    /// as it drains), so a rule that re-schedules the same cell inside this call is accepted — the
+    /// jar's own order, where `LevelChunkTicks.poll` releases the `(kind, pos)` key before the tick
+    /// body runs.
+    fn run_turn(&mut self, cause: CellCause) {
+        match cause.machine {
+            Machine::Block(kind) => self.run_block_tick(cause.pos, kind),
+            Machine::Fluid(kind) => self.run_fluid_tick(cause.pos, kind),
         }
     }
 }
@@ -2666,7 +2860,8 @@ impl<W: World> WorldMut for SimWorld<'_, W> {
             "tripwire" => BlockTickKind::TripwireWire,
             _ => return false,
         };
-        self.block_ticks.container(ChunkPos::from_block_pos(pos)).is_some_and(|c| c.has_scheduled_tick(kind, pos))
+        // The entry is the queue: a machine that still owes a turn is a machine that is scheduled.
+        self.machine_handle(pos, Machine::Block(kind)).is_some_and(|h| self.owed(h))
     }
 }
 

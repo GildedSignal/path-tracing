@@ -849,10 +849,10 @@ pub enum RestCause {
     Despawn,
 }
 
-/// The four crossings as kinds, so two of them on one cell at one tick keep a total order. The
-/// order is the law's, taken from `ItemEntity.tick`'s own read order: pickup delay 19-43, the move
-/// and drag 221-319, the merge cadence 366-461, age and despawn 464-555. So `Pickup` < `Gait` <
-/// `Merge` < `Despawn`, and insertion order never decides.
+/// The four crossings' [`Kind`](crate::certificate::Kind), in the order the rest tick reads them:
+/// the pickup gate, the move, the merge, the age. The four entries of one item are already told
+/// apart by their ids (`0` gait, `1` merge, `2` pickup, `3` despawn), so this slot only decides the
+/// order of two crossings a placer gives one id — and then it is the order the law ran them in.
 impl crate::certificate::Kind for RestCause {
     #[inline]
     fn kind(&self) -> i64 {

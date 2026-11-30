@@ -354,13 +354,12 @@ pub enum PeriodCause {
     Fire,
 }
 
-/// A period has one crossing, so its kind is one value and the tie never needs it.
+/// An effect produces one kind of event, so its kind is a constant: the key's last slot exists to
+/// separate two *different* events that share a tick, and a fire is a fire.
 impl crate::certificate::Kind for PeriodCause {
     #[inline]
     fn kind(&self) -> i64 {
-        match self {
-            PeriodCause::Fire => 0,
-        }
+        0
     }
 }
 
