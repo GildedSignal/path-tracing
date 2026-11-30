@@ -1,4 +1,4 @@
-# source: jar mojang-26.2-server@a3e71b01
+# source: jar 26.2 ServerLevel.tick 0-581
 # Mojang 26.2 ServerLevel coupled multi-tick world simulation witness TSV
 A_CASCADE	0	ON	lever:1	wire:15	wire:8	wire:13	iron_door:1:1	iron_door:1:1	oak_trapdoor:1:1:1	air
 A_CASCADE	1	TICK	lever:1	wire:15	wire:8	wire:13	iron_door:1:1	iron_door:1:1	oak_trapdoor:1:1:1	air

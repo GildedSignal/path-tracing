@@ -1,4 +1,5 @@
-# source: jar mojang-26.2-server@e4cecb06
+# source: jar 26.2 DispenserBlockEntity.getRandomSlot 7-57
+# source: jar 26.2 HopperBlockEntity.tryMoveInItem 39-185
 # containers.tsv — one row per observation of `law::containers` (a place hands one item over).
 #
 # PROVENANCE, first field after the kind.

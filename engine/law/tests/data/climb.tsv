@@ -1,4 +1,4 @@
-# source: jar mojang-26.2-server@a6ca8404
+# source: jar 26.2 LivingEntity.travelInAir 0-263
 # climb.tsv: what a cell does to a body's own motion, one observation per row. Floats are hex bit
 # patterns (f32 = 8 digits, f64 = 16). The last field is the row's PROVENANCE: `jar:<table>` names a
 # value the generated tables hold, `derived:<file:line>` names the crate's line the number was

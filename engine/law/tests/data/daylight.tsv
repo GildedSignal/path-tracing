@@ -1,3 +1,4 @@
+# source: jar 26.2 DaylightDetectorBlock.updateSignalStrength 0-127
 # DaylightDetectorBlock.updateSignalStrength (bytecode at 0-127) as a certificate: the
 # sun angles at which the output changes, marched forward one sine-table entry at a time
 # from the current angle through one full turn, so a change can be missed by neither side.

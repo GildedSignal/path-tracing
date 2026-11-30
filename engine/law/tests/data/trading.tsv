@@ -1,4 +1,4 @@
-# source: jar mojang-26.2-server@6856b104
+# source: jar 26.2 Villager.allowedToRestock 0-39
 DEMAND 0 0 12 -12 derived:trading.rs:update_demand
 DEMAND 0 12 12 12 derived:trading.rs:update_demand
 DEMAND 0 5 12 -2 derived:trading.rs:update_demand

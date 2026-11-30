@@ -1,4 +1,4 @@
-# source: jar mojang-26.2-server@92fb5b2e
+# source: jar 26.2 AnvilMenu.createResult 704-948
 # charge: an amount owed, grown by a saturating step, read against a ceiling.
 #
 # PROVENANCE. Every row states where its numbers come from in its last column:

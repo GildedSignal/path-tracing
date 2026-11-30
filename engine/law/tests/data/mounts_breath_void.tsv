@@ -1,4 +1,5 @@
-# source: jar mojang-26.2-server@b605c9b7
+# source: jar 26.2 LivingEntity.getJumpPower 0-20
+# source: jar 26.2 LivingEntity.decreaseAirSupply 0-51
 jump_scale	0	3ecccccd
 jump_scale	1	3ecf1358
 jump_scale	2	3ed159e3
