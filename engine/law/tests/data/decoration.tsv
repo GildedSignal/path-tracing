@@ -1,4 +1,7 @@
 # source: jar 26.2 ArmorStandItem.useOn 163-186
+# source: jar 26.2 ItemFrame.createBoundingBox 0-115
+# source: jar 26.2 ItemFrame.getAnalogOutput 0-21
+# source: jar 26.2 ItemFrame.survives 0-78
 # Decorations: the item frame's box, step and signal, and the armour stand's box and aim.
 #
 # PROVENANCE. Every row states where its numbers come from in its last column.

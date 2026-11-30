@@ -1,4 +1,21 @@
-# source: jar 26.2 ServerLevel.advanceWeatherCycle 5-311
+# source: jar 26.2 ServerLevel.advanceWeatherCycle 0-557
+# source: jar 26.2 Biome.coldEnoughToSnow 0-14
+# source: jar 26.2 Biome.getHeightAdjustedTemperature 0-85
+# source: jar 26.2 Biome.getPrecipitationAt 0-29
+# source: jar 26.2 Biome.shouldSnow 0-89
+# source: jar 26.2 Biome.warmEnoughToRain 0-17
+# source: jar 26.2 CauldronBlock.shouldHandlePrecipitation 0-57
+# source: jar 26.2 IceBlock.randomTick 0-25
+# source: jar 26.2 LayeredCauldronBlock.handlePrecipitation 0-69
+# source: jar 26.2 Level.getRainLevel 0-12
+# source: jar 26.2 Level.getThunderLevel 0-18
+# source: jar 26.2 Level.isRaining 0-25
+# source: jar 26.2 Level.isThundering 0-25
+# source: jar 26.2 Level.precipitationAt 0-68
+# source: jar 26.2 LightningBolt.spawnFire 0-195
+# source: jar 26.2 LightningBolt.tick 0-557
+# source: jar 26.2 ServerLevel.tickPrecipitation 0-231
+# source: jar 26.2 ServerLevel.tickThunder 0-282
 SKY	ow	0	0	0	0	0	00000000	00000000	12000	180000	12000	12000	180000	13000	0	12000	13000	0	0	00000000	00000000	jar:ServerLevel.advanceWeatherCycle@65-232
 SKY	ow	0	0	0	1	1	00000000	00000000	3600	15600	6000	12000	24000	7000	0	6000	7000	1	1	3c23d70a	3c23d70a	jar:ServerLevel.advanceWeatherCycle@133-231
 SKY	ow	0	1	1	0	0	00000000	00000000	-	-	-	-	-	-	0	0	0	1	1	3c23d70a	3c23d70a	jar:ServerLevel.advanceWeatherCycle@105-200

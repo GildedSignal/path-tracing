@@ -1,4 +1,9 @@
 # source: jar 26.2 ExperienceOrb.getExperienceValue 91-99
+# source: jar 26.2 ExperienceOrb.awardWithDirection 0-45
+# source: jar 26.2 ExperienceOrb.followNearbyPlayer 0-183
+# source: jar 26.2 ExperienceOrb.merge 0-32
+# source: jar 26.2 ExperienceOrb.playerTouch 0-74
+# source: jar 26.2 ExperienceOrb.tick 0-403
 # Experience orbs: the ladder an award is cut on, the body, and the four things an orb can do.
 #
 # PROVENANCE. Every row states where its numbers come from in its last column.

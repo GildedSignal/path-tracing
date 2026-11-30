@@ -38,6 +38,20 @@ sub counted_lines {
     return $c;
 }
 
+sub table_lines {
+    # A table's row is a data line: `#` is a cite, a column word or a note, and the witness floor
+    # and `support/walk.rs` both read rows this way. `counted_lines` is the law's own rule and keeps
+    # `#[derive]` attributes, so the two are separate: one grammar, one row per table.
+    my ($src) = @_;
+    my $c = 0;
+    for my $l (split /\n/, $src, -1) {
+        next if $l =~ /^\s*$/;
+        next if $l =~ /^\s*#/;
+        $c++;
+    }
+    return $c;
+}
+
 sub blanked {
     # Strings, chars and comments become spaces of the same length, so a brace inside one cannot
     # unbalance the span search and byte offsets stay usable.
@@ -141,7 +155,7 @@ for my $f (@SRC) {
 my ($protected, @tables);
 for my $t (sort @TABLES) {
     my ($base) = $t =~ m{([^/]+)\.tsv$};
-    my $rows = counted_lines(slurp($t));
+    my $rows = table_lines(slurp($t));
     my $ok = 0;
     for my $fn (@{ $reads{"$base.tsv"} || [] }) {
         my $test = $test_src{ $fn->{file} };

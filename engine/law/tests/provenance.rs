@@ -30,11 +30,28 @@
 //! passed itself off as jar evidence, and the audit's lesson was that a table citing a table is a
 //! copy with extra steps.
 //!
-//! A corpus table — one table that gathers rows from several members — names its spine, and its
-//! `kind` column names the rest; seven tables carry a per-row `jar:<Class>.<member>@<first>-<last>`
-//! in their last column already.
+//! A corpus table — one table that gathers rows from several members, versions or recordings —
+//! says which rows each cite explains: **the plural form** is a second cite line, and a cite that
+//! explains only part of the table names its rows after `rows`, by the value its first column
+//! already holds.
+//!
+//! ```text
+//! # source: jar 26.2 EnderpearlItem.use 0-102 rows 4903
+//! # source: jar 26.3 EnderpearlItem.use 0-102 rows 5023
+//! ```
+//!
+//! A table that names one version per row must, or the reader cannot tell which version a row is;
+//! so once any cite carries `rows`, every row is claimed by exactly one cite, and a selector that
+//! names no row is a failure. Rows that name their own member (`jar:<Class>.<member>@<first>-<last>`
+//! in the last column, as 22 tables do) are not this form: the row is already its own cite.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use walk::Table;
+
+#[path = "support/walk.rs"]
+mod walk;
 
 /// What a cite says its rows are: the jar's bytecode or its data, a recording, or the port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,13 +61,15 @@ enum Kind {
     Derived,
 }
 
-/// One table's cite: the file, the line it stands on, its kind and its text.
+/// One table's cite: the file, the line it stands on, its kind, its text, and the rows it claims
+/// (empty when it claims the table, which a table of one source may say).
 #[derive(Clone, Debug)]
 struct Cite {
     file: String,
     line: usize,
     kind: Kind,
     text: String,
+    rows: Vec<String>,
 }
 
 fn data_dir() -> PathBuf {
@@ -115,8 +134,38 @@ fn resource_ok(token: &str) -> bool {
 
 /// One cite, checked. The message names the file and the line, so a planted table says where it
 /// stands: `planted.tsv:1: ...`.
+///
+/// The plural form comes first: `rows <value>[,<value>…]` says which rows of the table this cite
+/// explains, and everything before it is the source, checked exactly as it was before there was a
+/// plural.
 fn check(file: &str, line: usize, source: &str, versions: &[String]) -> Result<Cite, String> {
     let at = |body: &str| format!("{file}:{line}: {body}");
+    let (source, rows) = match source.rsplit_once(" rows ") {
+        Some((body, selectors)) => {
+            let rows: Vec<String> = selectors.split(',').map(|s| s.trim().to_string()).collect();
+            if rows.iter().any(String::is_empty) {
+                return Err(at(&format!(
+                    "`rows` takes a comma-separated list of the table's first-column values, and \
+                     {selectors:?} holds an empty one"
+                )));
+            }
+            for row in &rows {
+                if row.split_whitespace().count() != 1 {
+                    return Err(at(&format!(
+                        "{row:?} cannot be a row: a row selector is one value, with no space in it"
+                    )));
+                }
+            }
+            let mut seen = rows.clone();
+            seen.sort();
+            seen.dedup();
+            if seen.len() != rows.len() {
+                return Err(at(&format!("`rows {selectors}` names a row twice")));
+            }
+            (body.trim_end(), rows)
+        }
+        None => (source, Vec::new()),
+    };
     if source.contains("tests/data") {
         return Err(at(&format!(
             "a table may not cite another table as its source, and {source:?} does"
@@ -207,7 +256,7 @@ fn check(file: &str, line: usize, source: &str, versions: &[String]) -> Result<C
             "{source:?} is none of `jar`, `recording` or `derived from`"
         )));
     };
-    Ok(Cite { file: file.to_string(), line, kind, text: source.to_string() })
+    Ok(Cite { file: file.to_string(), line, kind, text: source.to_string(), rows })
 }
 
 /// Every cite of one table, in the order it stands in the file.
@@ -240,7 +289,70 @@ fn cites_of(path: &Path) -> Result<Vec<Cite>, String> {
 
 /// A table without a cite is a table without evidence, and the message says which.
 fn cites(path: &Path) -> Vec<Cite> {
-    cites_of(path).unwrap_or_else(|message| panic!("{message}"))
+    let cites = cites_of(path).unwrap_or_else(|message| panic!("{message}"));
+    claims(path, &cites).unwrap_or_else(|message| panic!("{message}"));
+    cites
+}
+
+/// The plural form, held to the rows it names. A cite that explains part of a table says which
+/// rows; a table with such a cite must have every row explained exactly once, or a reader cannot
+/// say which source a row is. The rows are read by the one walker (`support/walk.rs`), so a
+/// selector is compared with the value the table's own reader sees.
+fn claims(path: &Path, cites: &[Cite]) -> Result<(), String> {
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if cites.iter().all(|cite| cite.rows.is_empty()) {
+        return Ok(()); // one source over the whole table: there is nothing to divide
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"))?;
+    let table = Table::ragged(&file, &text);
+    let keys: Vec<&str> = table.rows().iter().map(|row| row.get(0)).collect();
+    let mut claimed: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    for cite in cites {
+        let at = format!("{}:{}", cite.file, cite.line);
+        if cite.rows.is_empty() {
+            return Err(format!(
+                "{at}: this cite claims the whole table, and another one divides it by `rows`; a \
+                 table says which rows a cite explains, or says it of none"
+            ));
+        }
+        for selector in &cite.rows {
+            let hits = keys.iter().filter(|key| **key == selector.as_str()).count();
+            if hits == 0 {
+                return Err(format!(
+                    "{at}: `rows {selector}` names no row of {file}, whose first column holds {}",
+                    first_column(&keys)
+                ));
+            }
+            if let Some((first, _)) = claimed.insert(selector.clone(), (at.clone(), hits)) {
+                return Err(format!(
+                    "{at}: `rows {selector}` is claimed again here, and first by {first}; one row \
+                     has one source"
+                ));
+            }
+        }
+    }
+    let unclaimed: Vec<&str> =
+        keys.iter().copied().filter(|key| !claimed.contains_key(*key)).collect();
+    if !unclaimed.is_empty() {
+        return Err(format!(
+            "{file}: `rows` divides this table and {} of its {} rows are claimed by no cite: {}",
+            unclaimed.len(),
+            keys.len(),
+            unclaimed.join(",")
+        ));
+    }
+    Ok(())
+}
+
+/// The distinct values of a table's first column, for a message: never the whole table.
+fn first_column(keys: &[&str]) -> String {
+    let mut out: Vec<&str> = keys.to_vec();
+    out.sort();
+    out.dedup();
+    out.join(",")
 }
 
 fn tables() -> Vec<PathBuf> {
@@ -282,7 +394,20 @@ fn every_table_names_its_source() {
         (37, 2, 60),
         "tables by the kind of their head cite"
     );
-    assert_eq!(sources.len(), 105, "99 tables, and six of them say a second source");
+    assert_eq!(
+        sources.len(),
+        278,
+        "99 tables; 105 cites before the row census, and 173 members named by a row and cited \
+         by none — one line each, read from the jar"
+    );
+    let divided: Vec<&Cite> = sources.iter().filter(|cite| !cite.rows.is_empty()).collect();
+    assert_eq!(
+        divided.len(),
+        2,
+        "one table divides its rows between two versions: {:?}",
+        divided.iter().map(|c| format!("{}:{}", c.file, c.line)).collect::<Vec<_>>()
+    );
+    assert!(divided.iter().all(|cite| cite.file == "pearl_momentum.tsv"));
 }
 
 /// The header is the *first* line, not a paragraph somewhere below the data: that is what a parser
@@ -317,6 +442,68 @@ fn a_jar_cite_names_a_version_the_manifest_knows() {
     }
 }
 
+/// The version a table's rows are: `26.2` is DataVersion 4903, as `scripts/versions.json` states.
+/// The parse is the same line-wise one the version keys use, because the manifest is data and a
+/// second copy of it would be a second truth.
+fn data_versions() -> Vec<(String, u32)> {
+    let path = root().join("scripts/versions.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut out = Vec::new();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('"') && t.ends_with('{') {
+            current = Some(t[1..].split('"').next().unwrap_or("").to_string());
+        } else if let Some(rest) = t.strip_prefix("\"dataVersion\":") {
+            let number: u32 = rest
+                .trim()
+                .trim_end_matches(',')
+                .parse()
+                .unwrap_or_else(|_| panic!("{}: `dataVersion` is not a number: {t:?}", path.display()));
+            if let Some(version) = &current {
+                out.push((version.clone(), number));
+            }
+        }
+    }
+    assert!(!out.is_empty(), "{} names no dataVersion", path.display());
+    out
+}
+
+/// The plural form on a table that really reads two versions row by row: each row's DataVersion is
+/// the version its own cite names, and the two cites divide the table between them. This is the
+/// check the grammar lacked — before it, one version quietly spoke for the other.
+#[test]
+fn a_dual_version_table_says_which_rows_each_version_is() {
+    let path = data_dir().join("pearl_momentum.tsv");
+    let cites = cites(&path);
+    assert_eq!(cites.len(), 2, "the pearl is read once per version");
+    let versions = data_versions();
+    let mut seen = Vec::new();
+    for cite in &cites {
+        let named = cite.text.split_whitespace().nth(1).expect("a version").to_string();
+        assert!(!cite.rows.is_empty(), "{}:{}: a dual-version cite names its rows", cite.file, cite.line);
+        for row in &cite.rows {
+            let data_version: u32 = row.parse().unwrap_or_else(|_| {
+                panic!("{}:{}: `rows {row}` is not a DataVersion", cite.file, cite.line)
+            });
+            let (version, _) = versions
+                .iter()
+                .find(|(_, number)| *number == data_version)
+                .unwrap_or_else(|| panic!("{data_version} is no version of the jar"));
+            assert_eq!(
+                version, &named,
+                "{}:{}: the cite names {named} and its row is DataVersion {data_version}, which is \
+                 {version}",
+                cite.file, cite.line
+            );
+            seen.push(row.clone());
+        }
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 2, "the two versions are two rows");
+}
+
 /// The gate this file answers: a table that dresses a commit as a source fails, and the failure
 /// names the file and the line. The two planted tables are the shapes the fleet actually wrote.
 #[test]
@@ -349,6 +536,75 @@ fn a_planted_commit_hash_fails_with_the_file_and_the_line() {
     let cites = cites_of(&good).expect("a well-formed cite passes");
     assert_eq!(cites.len(), 1);
     assert_eq!(cites[0].kind, Kind::Jar);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The plural form, judged the same way: four tables that divide their rows wrongly must fail, and
+/// each failure names the file and the line. The shapes are the ones a corpus table actually takes
+/// — a version typo, a row claimed twice, a table divided by one cite and claimed whole by another,
+/// and a row left over.
+#[test]
+fn a_planted_row_selector_fails_with_the_file_and_the_line() {
+    let dir = std::env::temp_dir().join(format!("provenance-rows-planted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    let planted = [
+        (
+            "planted_orphan.tsv",
+            "# source: jar 26.2 EnderpearlItem.use 0-102 rows 4904\n# source: jar 26.3 EnderpearlItem.use 0-102 rows 5023\n4903\ta\n5023\tb\n",
+            "names no row",
+            "planted_orphan.tsv:1",
+        ),
+        (
+            "planted_double.tsv",
+            "# source: jar 26.2 EnderpearlItem.use 0-102 rows 4903\n# source: jar 26.3 EnderpearlItem.use 0-102 rows 4903\n4903\ta\n",
+            "claimed again",
+            "planted_double.tsv:2",
+        ),
+        (
+            "planted_half.tsv",
+            "# source: jar 26.2 EnderpearlItem.use 0-102 rows 4903\n# source: jar 26.3 EnderpearlItem.use 0-102\n4903\ta\n5023\tb\n",
+            "claims the whole table",
+            "planted_half.tsv:2",
+        ),
+        (
+            "planted_hole.tsv",
+            "# source: jar 26.2 EnderpearlItem.use 0-102 rows 4903\n# source: jar 26.3 EnderpearlItem.use 0-102 rows 5023\n4903\ta\n5023\tb\n7777\tc\n",
+            "claimed by no cite",
+            "planted_hole.tsv:",
+        ),
+        (
+            "planted_space.tsv",
+            "# source: jar 26.2 EnderpearlItem.use 0-102 rows 49 03\n4903\ta\n",
+            "one value",
+            "planted_space.tsv:1",
+        ),
+    ];
+    for (name, text, needle, at) in planted {
+        let path = dir.join(name);
+        std::fs::write(&path, text).expect("write the planted table");
+        // A selector is checked where it is written (`planted_space`) and then against the rows it
+        // names; a planted table may fail either way, and both name the file and the line.
+        let message = match cites_of(&path) {
+            Err(message) => message,
+            Ok(cites) => claims(&path, &cites).expect_err("a planted division must not pass"),
+        };
+        assert!(message.contains(name), "the failure must name the file: {message}");
+        assert!(message.contains(at), "the failure must name the line ({at}): {message}");
+        assert!(message.contains(needle), "{name}: the failure must say what is wrong: {message}");
+    }
+    // The same table, divided correctly, passes: a control, so the four above fail for their own
+    // reason and not because any `rows` at all is refused.
+    let good = dir.join("planted_rows_good.tsv");
+    std::fs::write(
+        &good,
+        "# source: jar 26.2 EnderpearlItem.use 0-102 rows 4903\n# source: jar 26.3 EnderpearlItem.use 0-102 rows 5023\n4903\ta\n5023\tb\n",
+    )
+    .expect("write");
+    let cites = cites_of(&good).expect("a divided table's cites parse");
+    assert_eq!(cites.len(), 2);
+    assert_eq!(cites[1].rows, vec!["5023".to_string()]);
+    claims(&good, &cites).expect("a table that divides its rows among its cites passes");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

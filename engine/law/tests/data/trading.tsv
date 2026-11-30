@@ -1,4 +1,7 @@
 # source: jar 26.2 Villager.allowedToRestock 0-39
+# source: jar 26.2 MerchantOffer.increaseUses 0-10
+# source: jar 26.2 MerchantOffer.isOutOfStock 0-16
+# source: jar 26.2 MerchantOffer.needsRestock 0-12
 DEMAND 0 0 12 -12 derived:trading.rs:update_demand
 DEMAND 0 12 12 12 derived:trading.rs:update_demand
 DEMAND 0 5 12 -2 derived:trading.rs:update_demand

@@ -1617,13 +1617,14 @@ pub struct Facts {
 }
 
 /// The rows of `tests/data/mob.tsv` that judge a cadence, as the table counts its lines
-/// ([`walk::Row::line`](file:///tests/support/walk.rs), one-based with the comments included). The
-/// witness that walks the table asserts the tag at each line, so an inserted row fails loudly
-/// instead of pointing a seat at a stranger.
-const GOAL_WANDER: u16 = 16;   // `goal cow 0 wander 3ff0000000000000 120 10 7`
-const GOAL_MELEE: u16 = 17;    // `goal zombie 0 melee 3ff0000000000000 - - -`
-const WANDER_BOUND: u16 = 28;  // `wander reduced_interval 60`
-const HUNT_BOUND: u16 = 34;    // `wander target_interval 5`
+/// ([`walk::Row::line`](file:///tests/support/walk.rs), one-based with the comments included, so a
+/// cite line added above them moves them). The witness that walks the table asserts the tag at each
+/// line, so an inserted row — or an inserted cite — fails loudly instead of pointing a seat at a
+/// stranger.
+const GOAL_WANDER: u16 = 112;   // `goal cow 0 wander 3ff0000000000000 120 10 7`
+const GOAL_MELEE: u16 = 113;    // `goal zombie 0 melee 3ff0000000000000 - - -`
+const WANDER_BOUND: u16 = 124;  // `wander reduced_interval 60`
+const HUNT_BOUND: u16 = 130;    // `wander target_interval 5`
 
 /// The row that judges one turn: a body on its way is judged by the goal row that gives it
 /// somewhere to be, and an AI turn by the bound of the gate it will draw against.
