@@ -106,7 +106,7 @@ engine/law/src/redstone.rs                     +515  -6   net +509
 engine/law/tests/data/redstone_parts.tsv       +280  -0   net +280
 engine/law/tests/provenance.rs                 +4    -2   net +2
 engine/law/tests/redstone_parts_witness.rs     +473  -0   net +473
-jobs/yarn-ball/redstone-parts.md               +121  -0   net +121
+jobs/yarn-ball/redstone-parts.md               this report, not a measured line
 scripts/witnesses.floor                        +1    -1   net 0
 ```
 
