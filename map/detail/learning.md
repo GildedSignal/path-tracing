@@ -4,7 +4,7 @@
 
 ## 0. Acting: one loop for every terrain
 
-The [takeoff join](../../engine/plan/src/joint.rs) composes a run-up, free arc, optional rebound, and brake for a settled goal. It tries the entry phases of one gait period and bearings derived from the goal. A contact passes the law's full outgoing state to the next word. Each row witnesses its own entry. The certifier replays the winning sentence. Other relations still use the defect search. Compounds keep their children and share a store entry when their atomic sequences agree. [Spiral checkpoint and rebound evidence](../../jobs/folded-planner/report.md).
+The [takeoff join](../../engine/plan/src/joint.rs) composes a run-up, free arc, optional rebound, and brake for a settled goal. It tries the entry phases of one gait period and bearings derived from the goal. A contact passes the law's full outgoing state to the next word. Each row witnesses its own entry. The certifier replays the winning sentence. Other relations still use the defect search. Compounds keep their children and share a store entry when their atomic sequences agree. The native bot settles a slime rebound in the isolated flight. Spiral checkpoint 1 has a server packet witness and an unresolved motion deviation under normal controls. [Flight evidence](../../jobs/folded-planner/report.md).
 
 **One mechanism** (S161: "we can't have two paths like that "easy" or "hard" it should be the same mechanism"). No kind of terrain has its own code path. A spec, a design or a judge's prompt is checked against this section before it is accepted.
 
