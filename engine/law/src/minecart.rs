@@ -175,6 +175,50 @@ fn rail_at_position(world: &impl WorldMut, position: Vec3) -> (BlockPos, Option<
     (pos, world.rail_at(pos))
 }
 
+/// The rail line's two ends in world space: `blockX + 0.5 + a[0]/2` on x and z, and
+/// `blockY + 0.0625 + a[1]/2` on y — the straight run a cart is snapped to and sampled along.
+fn line([bx, by, bz]: BlockPos, shape: RailShape) -> (Vec3, Vec3) {
+    let (a, b) = shape.exits();
+    let end = |e: BlockPos| Vec3::new(
+        bx as f64 + 0.5 + e[0] as f64 * 0.5,
+        by as f64 + RAIL_TOP_OFFSET + e[1] as f64 * 0.5,
+        bz as f64 + 0.5 + e[2] as f64 * 0.5,
+    );
+    (end(a), end(b))
+}
+
+/// The line parameter a point projects to. `getPos @1140` and `moveAlongTrack @634` ask it the
+/// same three ways: a run that falls along one axis reads that axis's own offset, a diagonal
+/// reads the doubled dot product.
+fn line_t(x: f64, z: f64, (a, b): (Vec3, Vec3), [bx, _, bz]: BlockPos) -> f64 {
+    let (dx, dz) = (b.x - a.x, b.z - a.z);
+    if dx == 0.0 {
+        z - bz as f64
+    } else if dz == 0.0 {
+        x - bx as f64
+    } else {
+        ((x - a.x) * dx + (z - a.z) * dz) * 2.0
+    }
+}
+
+/// The cart's own row: the speed its move is clamped to (`getMaxSpeed`), the friction it keeps
+/// each tick (`getSlowdownFactor`), and the factor an occupied cart's move takes.
+struct CartRow {
+    max_speed: f64,
+    slowdown: f64,
+    move_scale: f64,
+}
+
+impl CartConditions {
+    fn row(self) -> CartRow {
+        CartRow {
+            max_speed: if self.in_water { MAX_SPEED_WATER } else { MAX_SPEED_LAND },
+            slowdown: if self.occupied { SLOWDOWN_OCCUPIED } else { SLOWDOWN_EMPTY },
+            move_scale: if self.occupied { 0.75 } else { 1.0 },
+        }
+    }
+}
+
 impl Minecart {
     /// Steps one server tick of `OldMinecartBehavior` motion (collision-free; caller supplies
     /// `c.on_ground` for `comeOffTrack`).
@@ -258,32 +302,17 @@ impl Minecart {
         }
 
         // Exit-line snap before move (@634-834).
-        let ax = bx as f64 + 0.5 + a[0] as f64 * 0.5;
-        let az = bz as f64 + 0.5 + a[2] as f64 * 0.5;
-        let bx_exit = bx as f64 + 0.5 + b[0] as f64 * 0.5;
-        let bz_exit = bz as f64 + 0.5 + b[2] as f64 * 0.5;
-        let seg_x = bx_exit - ax;
-        let seg_z = bz_exit - az;
-        let t = if seg_x == 0.0 {
-            self.position.z - bz as f64
-        } else if seg_z == 0.0 {
-            self.position.x - bx as f64
-        } else {
-            ((self.position.x - ax) * seg_x + (self.position.z - az) * seg_z) * 2.0
-        };
-        self.position = Vec3::new(ax + seg_x * t, target_y, az + seg_z * t);
+        let ends = line(rail_pos, rail.shape);
+        let t = line_t(self.position.x, self.position.z, ends, rail_pos);
+        let (p, q) = ends;
+        self.position = Vec3::new(p.x + (q.x - p.x) * t, target_y, p.z + (q.z - p.z) * t);
 
         // Clamped move (@837-919): occupied carts move at 0.75x; velocity itself is NOT clamped.
-        let move_scale = if c.occupied { 0.75 } else { 1.0 };
-        let max_speed = if c.in_water {
-            MAX_SPEED_WATER
-        } else {
-            MAX_SPEED_LAND
-        };
+        let row = c.row();
         let mv = Vec3::new(
-            clamp_f64(move_scale * self.velocity.x, -max_speed, max_speed),
+            clamp_f64(row.move_scale * self.velocity.x, -row.max_speed, row.max_speed),
             0.0,
-            clamp_f64(move_scale * self.velocity.z, -max_speed, max_speed),
+            clamp_f64(row.move_scale * self.velocity.z, -row.max_speed, row.max_speed),
         );
         self.position = self.position.plus(mv);
 
@@ -297,15 +326,10 @@ impl Minecart {
         }
 
         // Natural slowdown (@1097-1109 + AbstractMinecart.applyNaturalSlowdown @946-966).
-        let slowdown = if c.occupied {
-            SLOWDOWN_OCCUPIED
-        } else {
-            SLOWDOWN_EMPTY
-        };
         self.velocity = Vec3::new(
-            self.velocity.x * slowdown,
+            self.velocity.x * row.slowdown,
             self.velocity.y * 0.0,
-            self.velocity.z * slowdown,
+            self.velocity.z * row.slowdown,
         );
         if c.in_water {
             crate::basis::body::MINECART.inertia(&mut self.velocity);
@@ -372,11 +396,7 @@ impl Minecart {
 
     /// `AbstractMinecart.comeOffTrack` (`@694-744`).
     pub fn come_off_track(&mut self, c: CartConditions) {
-        let max_speed = if c.in_water {
-            MAX_SPEED_WATER
-        } else {
-            MAX_SPEED_LAND
-        };
+        let max_speed = c.row().max_speed;
         self.velocity.x = clamp_f64(self.velocity.x, -max_speed, max_speed);
         self.velocity.z = clamp_f64(self.velocity.z, -max_speed, max_speed);
         if c.on_ground {
@@ -391,34 +411,17 @@ impl Minecart {
     /// `OldMinecartBehavior.getPos` (`@1140-1359`): projects `(x, y, z)` onto the rail line at
     /// `blockY + 0.0625`, lifting slopes so the low end sits at `blockY + 0.0625`.
     pub fn get_pos(&self, world: &impl WorldMut, x: f64, y: f64, z: f64) -> Option<Vec3> {
-        let ([bx, by, bz], rail) = rail_at_position(world, Vec3::new(x, y, z));
-        let rail = rail?;
-        let (a, b) = rail.shape.exits();
-        let ax = bx as f64 + 0.5 + a[0] as f64 * 0.5;
-        let ay = by as f64 + RAIL_TOP_OFFSET + a[1] as f64 * 0.5;
-        let az = bz as f64 + 0.5 + a[2] as f64 * 0.5;
-        let bx_exit = bx as f64 + 0.5 + b[0] as f64 * 0.5;
-        let by_exit = by as f64 + RAIL_TOP_OFFSET + b[1] as f64 * 0.5;
-        let bz_exit = bz as f64 + 0.5 + b[2] as f64 * 0.5;
-        let dx = bx_exit - ax;
-        let dy = (by_exit - ay) * 2.0;
-        let dz = bz_exit - az;
-        let t = if dx == 0.0 {
-            z - bz as f64
-        } else if dz == 0.0 {
-            x - bx as f64
-        } else {
-            ((x - ax) * dx + (z - az) * dz) * 2.0
-        };
-        let px = ax + dx * t;
-        let mut py = ay + dy * t;
-        let pz = az + dz * t;
+        let (pos, rail) = rail_at_position(world, Vec3::new(x, y, z));
+        let (a, b) = line(pos, rail?.shape);
+        let t = line_t(x, z, (a, b), pos);
+        let dy = (b.y - a.y) * 2.0;
+        let mut py = a.y + dy * t;
         if dy < 0.0 {
             py += 1.0;
         } else if dy > 0.0 {
             py += 0.5;
         }
-        Some(Vec3::new(px, py, pz))
+        Some(Vec3::new(a.x + (b.x - a.x) * t, py, a.z + (b.z - a.z) * t))
     }
 
     /// `OldMinecartBehavior.getPosOffs` (`@972-1138`): samples `getPos` shifted by `offset`
@@ -431,22 +434,16 @@ impl Minecart {
         mut z: f64,
         offset: f64,
     ) -> Option<Vec3> {
-        let ([bx, by, bz], rail) = rail_at_position(world, Vec3::new(x, y, z));
+        let (pos, rail) = rail_at_position(world, Vec3::new(x, y, z));
         let rail = rail?;
-        y = by as f64;
-        if rail.shape.is_slope() {
-            y = (by + 1) as f64;
-        }
+        let [bx, by, bz] = pos;
+        y = if rail.shape.is_slope() { (by + 1) as f64 } else { by as f64 };
         let (a, b) = rail.shape.exits();
-        let mut dx = (b[0] - a[0]) as f64;
-        let mut dz = (b[2] - a[2]) as f64;
+        let (dx, dz) = ((b[0] - a[0]) as f64, (b[2] - a[2]) as f64);
         let len = (dx * dx + dz * dz).sqrt();
-        dx /= len;
-        dz /= len;
-        x += dx * offset;
-        z += dz * offset;
-        let fx = math::floor(x);
-        let fz = math::floor(z);
+        x += dx / len * offset;
+        z += dz / len * offset;
+        let (fx, fz) = (math::floor(x), math::floor(z));
         if a[1] != 0 && fx - bx == a[0] && fz - bz == a[2] {
             y += a[1] as f64;
         } else if b[1] != 0 && fx - bx == b[0] && fz - bz == b[2] {

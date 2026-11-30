@@ -7,14 +7,12 @@
 use crate::{items::Stock, math, Vec3};
 
 /// `FireworkRocketEntity.tick` (`@75-174`) velocity rewrite in Mojang's exact
-/// bytecode association: `v + look * 0.1 + (look * 1.5 - v) * 0.5`.
+/// bytecode association: `v + look * 0.1 + (look * 1.5 - v) * 0.5`. One rule for the three
+/// components, because it is one rule: an add along the look, then a pull toward it.
 pub fn firework_boost(vel: Vec3, yaw: f32, pitch: f32) -> Vec3 {
     let look = crate::math::calculate_view_vector(yaw, pitch);
-    vel.plus(Vec3::new(
-        look.x * 0.1 + (look.x * 1.5 - vel.x) * 0.5,
-        look.y * 0.1 + (look.y * 1.5 - vel.y) * 0.5,
-        look.z * 0.1 + (look.z * 1.5 - vel.z) * 0.5,
-    ))
+    let pull = |l: f64, v: f64| l * 0.1 + (l * 1.5 - v) * 0.5;
+    vel.plus(Vec3::new(pull(look.x, vel.x), pull(look.y, vel.y), pull(look.z, vel.z)))
 }
 
 /// `FireworkRocketEntity.<init>(Level, double, double, double, ItemStack)` (`@47-141`):
@@ -120,55 +118,46 @@ pub fn jvm_dcos(x: f64) -> f64 {
     fdlibm_cos(x)
 }
 
+/// `updateFallFlyingMovement @249-262`: the final drag, `0.99` horizontally and `0.98`
+/// vertically — the f32 constants widened, which is why neither is a short decimal.
+const DRAG_XZ: f64 = 0.99f32 as f64;
+const DRAG_Y: f64 = 0.98f32 as f64;
+
 /// `LivingEntity.updateFallFlyingMovement` (`@0-262`): one tick of the glide velocity
 /// recurrence. `look` is `crate::math::calculate_view_vector(yaw, pitch)`; `gravity` is `effective_gravity`.
-pub fn update_fall_flying_movement(v: Vec3, look: Vec3, pitch: f32, gravity: f64) -> Vec3 {
+/// Three of its four terms are affine in `v`; the fourth is the horizontal speed `d1 = ‖v_xz‖`.
+pub fn update_fall_flying_movement(mut v: Vec3, look: Vec3, pitch: f32, gravity: f64) -> Vec3 {
     let f = f32_rad(pitch);
     // @14-36 d0 = sqrt(look.x*look.x + look.z*look.z)
-    let d0 = (look.x * look.x + look.z * look.z).sqrt();
-    // @38-42 d1 = vec.horizontalDistance()
-    let d1 = (v.x * v.x + v.z * v.z).sqrt();
+    let d0 = look.horizontal_sqr().sqrt();
+    // @38-42 d1 = vec.horizontalDistance() — the one term that is not affine in `v`
+    let d1 = v.horizontal_sqr().sqrt();
     // @50-58 d10 = Mth.square(Math.cos((double) f))
     let c = jvm_dcos(f as f64);
     let d10 = c * c;
     // @60-75 vec = vec.add(0, gravity * (-1 + d10*0.75), 0)
-    let mut v = Vec3 {
-        x: v.x,
-        y: v.y + gravity * (-1.0 + d10 * 0.75),
-        z: v.z,
-    };
+    v.y += gravity * (-1.0 + d10 * 0.75);
     // @80-135 dive boost: vec.y < 0 && d0 > 0
     if v.y < 0.0 && d0 > 0.0 {
         let d12 = v.y * -0.1 * d10;
-        v = Vec3 {
-            x: v.x + look.x * d12 / d0,
-            y: v.y + d12,
-            z: v.z + look.z * d12 / d0,
-        };
+        v.x += look.x * d12 / d0;
+        v.y += d12;
+        v.z += look.z * d12 / d0;
     }
     // @136-197 pull-up conversion: f < 0 && d0 > 0
     if f < 0.0 && d0 > 0.0 {
         let d12 = d1 * (-(math::sin(f as f64) as f64)) * 0.04;
-        v = Vec3 {
-            x: v.x + -look.x * d12 / d0,
-            y: v.y + d12 * 3.2,
-            z: v.z + -look.z * d12 / d0,
-        };
+        v.x += -look.x * d12 / d0;
+        v.y += d12 * 3.2;
+        v.z += -look.z * d12 / d0;
     }
-    // @198-245 horizontal alignment: d0 > 0
+    // @198-245 horizontal alignment: d0 > 0 — a contraction toward the aim at the speed `d1`
     if d0 > 0.0 {
-        v = Vec3 {
-            x: v.x + (look.x / d0 * d1 - v.x) * 0.1,
-            y: v.y,
-            z: v.z + (look.z / d0 * d1 - v.z) * 0.1,
-        };
+        v.x += (look.x / d0 * d1 - v.x) * 0.1;
+        v.z += (look.z / d0 * d1 - v.z) * 0.1;
     }
     // @249-262 final drag
-    Vec3 {
-        x: v.x * 0.9900000095367432,
-        y: v.y * 0.9800000190734863,
-        z: v.z * 0.9900000095367432,
-    }
+    Vec3 { x: v.x * DRAG_XZ, y: v.y * DRAG_Y, z: v.z * DRAG_XZ }
 }
 
 const PIO2_1: f64 = 1.5707963267341256;

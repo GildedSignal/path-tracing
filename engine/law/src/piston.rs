@@ -51,25 +51,13 @@ pub struct PistonBlock {
 impl PistonBlock {
     #[inline]
     pub const fn air() -> Self {
-        Self {
-            air: true,
-            destroy_speed: 0.0,
-            has_block_entity: false,
-            push_reaction: PushReaction::Normal,
-            kind: BlockKind::Other,
-        }
+        Self { air: true, destroy_speed: 0.0, has_block_entity: false, push_reaction: PushReaction::Normal, kind: BlockKind::Other }
     }
 
     /// An ordinary pushable full block (stone: destroy speed 1.5).
     #[inline]
     pub const fn pushable() -> Self {
-        Self {
-            air: false,
-            destroy_speed: 1.5,
-            has_block_entity: false,
-            push_reaction: PushReaction::Normal,
-            kind: BlockKind::Other,
-        }
+        Self { air: false, destroy_speed: 1.5, ..Self::air() }
     }
 }
 
@@ -586,6 +574,13 @@ pub struct TriggerActions {
 }
 
 impl TriggerActions {
+    const EMPTY: Self = Self { items: [TriggerAction::RemoveHead; 4], len: 0 };
+
+    /// The one action an event answers with when nothing about it is in doubt.
+    const fn single(action: TriggerAction) -> Self {
+        Self { items: [action; 4], len: 1 }
+    }
+
     #[inline]
     pub fn as_slice(&self) -> &[TriggerAction] {
         &self.items[..self.len as usize]
@@ -609,18 +604,12 @@ pub fn trigger_event(
 ) -> Option<TriggerActions> {
     if view.neighbor_signal {
         if event == trigger::CONTRACT || event == trigger::DROP {
-            let mut out = TriggerActions {
-                items: [TriggerAction::SetBlock { flags: set_block_flags::EVENT_CANCEL }; 4],
-                len: 1,
-            };
-            let _ = &mut out;
-            return Some(out);
+            return Some(TriggerActions::single(TriggerAction::SetBlock { flags: set_block_flags::EVENT_CANCEL }));
         }
     } else if event == trigger::EXTEND {
         return None;
     }
-    let dummy = TriggerAction::RemoveHead;
-    let mut actions = TriggerActions { items: [dummy; 4], len: 0 };
+    let mut actions = TriggerActions::EMPTY;
     match event {
         trigger::EXTEND => {
             actions.push(TriggerAction::MoveBlocks { extending: true });
@@ -817,7 +806,6 @@ pub fn move_collided_entities(
     out
 }
 
-
 pub fn fix_entity_within_piston_base(
     position: BlockPos,
     entity_aabb: &Aabb,
@@ -870,14 +858,7 @@ pub struct MovingPiston {
 
 impl MovingPiston {
     pub const fn new(direction: Direction, extending: bool, is_source_piston: bool) -> Self {
-        Self {
-            direction,
-            extending,
-            is_source_piston,
-            progress: 0.0,
-            progress_o: 0.0,
-            death_ticks: 0,
-        }
+        Self { direction, extending, is_source_piston, progress: 0.0, progress_o: 0.0, death_ticks: 0 }
     }
 
     #[inline]
