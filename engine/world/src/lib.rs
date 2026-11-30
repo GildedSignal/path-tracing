@@ -3,7 +3,7 @@ pub mod inflate;
 mod nbt;
 mod region;
 mod snapshot;
-pub use region::{BlockState, WorldReader, DEFAULT_CACHE_BYTES};
+pub use region::{BlockState, RawChunk, RawSection, WorldReader, DEFAULT_CACHE_BYTES, MAX_SECTION, MIN_SECTION, raw_chunk, region_bytes};
 pub use snapshot::{WorldSnapshot, model, model_table, state_id};
 use std::{fmt, path::PathBuf};
 

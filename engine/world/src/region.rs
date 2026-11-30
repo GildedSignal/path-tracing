@@ -6,8 +6,9 @@ const CACHE_SLOTS: usize = 16;
 // The location table has 1024 entries of at most 255 inline sectors each.
 const MAX_REGION_BYTES: u64 = (2 + 1024 * 255) * 4096;
 const MAX_NBT_BYTES: usize = 16 * 1024 * 1024;
-const MIN_SECTION: i8 = -4;
-const MAX_SECTION: i8 = 19;
+/// The overworld's build height in sections.
+pub const MIN_SECTION: i8 = -4;
+pub const MAX_SECTION: i8 = 19;
 const COMPACT_STATE_VERSION: i32 = 5023;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -32,10 +33,13 @@ impl fmt::Display for BlockState {
         Ok(())
     }
 }
-struct Section { palette: Vec<BlockState>, indices: Option<Box<[u16; 4096]>> }
-/// Sections Y = -4..=19 in order: a full overworld chunk saves every one.
-struct Chunk { sections: Vec<Section> }
-impl Chunk {
+/// One saved section: the palette as the file holds it, and the packed indices when the palette
+/// names more than one state (`indices[ly*256 + lz*16 + lx]` addresses the palette).
+pub struct RawSection { pub palette: Vec<BlockState>, pub indices: Option<Box<[u16; 4096]>> }
+/// A saved chunk's sections, Y = `MIN_SECTION..=MAX_SECTION` in order, and the DataVersion the
+/// chunk itself declares: it is what decides how the chunk's palette is written.
+pub struct RawChunk { pub data_version: i32, pub sections: Vec<RawSection> }
+impl RawChunk {
     /// `y` is within the build height; `WorldReader::block_state` answers outside it.
     fn state(&self, [x,y,z]: [i32;3]) -> &BlockState {
         let section = &self.sections[(y.div_euclid(16) - MIN_SECTION as i32) as usize];
@@ -43,13 +47,13 @@ impl Chunk {
         &section.palette[section.indices.as_ref().map_or(0, |v| v[index] as usize)]
     }
     fn heap_bytes(&self) -> usize {
-        self.sections.capacity()*size_of::<Section>() + self.sections.iter().map(|s| {
+        self.sections.capacity()*size_of::<RawSection>() + self.sections.iter().map(|s| {
             s.palette.capacity()*size_of::<BlockState>() + s.palette.iter().map(BlockState::heap_bytes).sum::<usize>()
                 + if s.indices.is_some() { 4096*size_of::<u16>() } else { 0 }
         }).sum::<usize>()
     }
 }
-struct CacheEntry { coord: [i32;2], chunk: Chunk, bytes: usize }
+struct CacheEntry { coord: [i32;2], chunk: RawChunk, bytes: usize }
 
 /// Static saved-world reader. Cache entries are private and never escape by ownership.
 /// A query borrows its result until the next mutable query. Reopen to observe edits.
@@ -128,6 +132,9 @@ impl WorldReader {
     }
 }
 
+/// One `.mca` file, opened shared so a server that is writing it never blocks, bounded by the
+/// largest region its location table can address.
+pub fn region_bytes(path: &Path) -> Result<Vec<u8>, LoadError> { read_copy(path, MAX_REGION_BYTES) }
 pub(crate) fn read_copy(path: &Path, limit: u64) -> Result<Vec<u8>, LoadError> {
     let io = |source| LoadError::Io { path: path.to_owned(), source };
     let mut options = OpenOptions::new(); options.read(true);
@@ -193,16 +200,28 @@ fn palette_state(entry: nbt::Tag<'_>, compact: bool) -> Result<BlockState, LoadE
     Ok(BlockState { name: name.string()?, properties })
 }
 
-fn parse_chunk(bytes: &[u8], coord: [i32;2], expected: i32) -> Result<Chunk, LoadError> {
+/// The sections of one saved chunk, from the bytes of the region file that holds it. The chunk's
+/// own DataVersion says how its palette is written, so any version this reader knows decodes; a
+/// caller whose law is version-matched compares `data_version` itself.
+pub fn raw_chunk(region: &[u8], coord: [i32;2]) -> Result<RawChunk, LoadError> {
+    decode_chunk(&chunk_payload(region, coord)?, coord)
+}
+
+fn parse_chunk(bytes: &[u8], coord: [i32;2], expected: i32) -> Result<RawChunk, LoadError> {
+    let chunk = decode_chunk(bytes, coord)?;
+    if chunk.data_version != expected { return Err(LoadError::VersionMismatch { chunk: coord, expected, found: chunk.data_version }); }
+    Ok(chunk)
+}
+
+fn decode_chunk(bytes: &[u8], coord: [i32;2]) -> Result<RawChunk, LoadError> {
     let root = nbt::root(bytes)?;
-    let found = root.required("DataVersion")?.int()?;
-    if found != expected { return Err(LoadError::VersionMismatch { chunk: coord, expected, found }); }
-    let compact = found == COMPACT_STATE_VERSION;
+    let data_version = root.required("DataVersion")?.int()?;
+    let compact = data_version == COMPACT_STATE_VERSION;
     let palette_types: &[u8] = if compact { &[8, 10] } else { &[10] };
     if [root.required("xPos")?.int()?, root.required("zPos")?.int()?] != coord { return Err(LoadError::Invalid(format!("chunk coordinates differ from region slot {coord:?}"))); }
     let status = root.required("Status")?.string()?;
     if status != "minecraft:full" { return Err(LoadError::Unsupported(format!("chunk {coord:?} is {status}, not minecraft:full"))); }
-    let mut sections: Vec<Option<Section>> = (MIN_SECTION..=MAX_SECTION).map(|_| None).collect();
+    let mut sections: Vec<Option<RawSection>> = (MIN_SECTION..=MAX_SECTION).map(|_| None).collect();
     let mut seen = Vec::new();
     for section in root.required("sections")?.list(10)? {
         let y = section.required("Y")?.byte()?;
@@ -240,11 +259,11 @@ fn parse_chunk(bytes: &[u8], coord: [i32;2], expected: i32) -> Result<Chunk, Loa
             }
             Some(indices)
         };
-        sections[(y - MIN_SECTION) as usize] = Some(Section { palette, indices });
+        sections[(y - MIN_SECTION) as usize] = Some(RawSection { palette, indices });
     }
     let sections = sections.into_iter().zip(MIN_SECTION..).map(|(s, y)| s.ok_or_else(|| LoadError::Invalid(format!("missing section Y={y}"))))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Chunk { sections })
+    Ok(RawChunk { data_version, sections })
 }
 
 #[cfg(test)]
