@@ -1,5 +1,6 @@
 //! Boat laws: placement, damage/break, water-entry snap, IN_WATER/land/air physics, mount/clamp/dismount.
 use crate::{
+    basis::body::AffineBody,
     interact::{self, BlockHitResult, ClipFluidMode},
     math,
 
@@ -25,6 +26,13 @@ pub const BOAT_HURT_MULTIPLIER: f32 = 10.0;
 pub const BOAT_HURT_TIME: i32 = 10;
 /// `AbstractBoat.tick @110`: `damage` decays by `1.0f` per tick while `> 0.0f`.
 pub const BOAT_DAMAGE_DECAY: f32 = 1.0;
+
+/// The boat as a body row: `getDefaultGravity` 0.04; `floatBoat`'s drag 0.9 in water and air,
+/// 0.45 submerged. `drag_y` is 1: a boat has no vertical drag — its vertical term is the float.
+pub const BOAT: AffineBody = AffineBody { gravity: 0.04, water_gravity: None, air_drag: 0.9, drag_y: 1.0, water_drag: 0.45 };
+/// `AbstractBoat.floatBoat @138-167`: the buoyant term `d3 · 0.04/0.65`, damped by 0.75.
+const BUOYANCY: f64 = 0.04 / 0.65;
+const FLOAT_DAMP: f64 = 0.75;
 
 // EntityDimensions.makeBoundingBox for EntityTypes.OAK_BOAT (1.375 x 0.5625).
 pub fn boat_aabb(position: Vec3) -> Aabb {
@@ -65,15 +73,23 @@ pub fn control_boat(boat: &mut Boat, input: Controls) -> (bool, bool) {
 // AbstractBoat.tick 150,164,191-199; floatBoat 138-167,270-359;
 // getDefaultGravity 0-3; controlBoat 0-152. Water level is supplied by the caller.
 pub fn tick(boat: &mut Boat, water_level: f64, input: Controls) {
-    let draft = (water_level - boat.position.y) / (0.5625f32 as f64);
-    let drag = 0.9f32;
-    boat.velocity.x *= drag as f64;
-    boat.velocity.y += -0.04f64;
-    boat.velocity.z *= drag as f64;
-    boat.delta_rotation *= drag;
-    if draft > 0.0 { boat.velocity.y = (boat.velocity.y + draft * (0.04f64 / 0.65f64)) * 0.75f64; }
-    let _ = control_boat(boat, input);
+    // The free face is IN_WATER by construction: the row's own drag and gravity, no world.
+    float(&mut boat.velocity, &mut boat.delta_rotation, BOAT.air_drag, -BOAT.gravity,
+        (water_level - boat.position.y) / (BOAT_HEIGHT as f64));
+    control_boat(boat, input);
     boat.position = boat.position.plus(boat.velocity);
+}
+
+/// `AbstractBoat.floatBoat @110-167`: the recurrence, written once — the drag `f` on the two
+/// horizontal axes and the rotation, the lift on `vy`, then the buoyant term of the float `d3`.
+fn float(v: &mut Vec3, delta_rotation: &mut f32, f: f32, lift: f64, d3: f64) {
+    v.x *= f as f64;
+    v.y += lift;
+    v.z *= f as f64;
+    *delta_rotation *= f;
+    if d3 > 0.0 {
+        v.y = (v.y + d3 * BUOYANCY) * FLOAT_DAMP;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +113,7 @@ pub enum Spring {
 #[derive(Clone, Copy, Debug)]
 pub enum Drag { Constant(f32), Ground }
 
-/// One row per `BoatStatus`: the four numbers `AbstractBoat.floatBoat` reads, plus the
+/// One row per `BoatStatus`: the three numbers `AbstractBoat.floatBoat` reads, plus the
 /// submerged flag the out-of-control count uses. A new status is a line here, not a
 /// branch at each consumer.
 #[derive(Clone, Copy, Debug)]
@@ -105,11 +121,11 @@ pub struct StatusRow { pub gravity: Option<f64>, pub spring: Spring, pub drag: D
 
 // Ordinal order: InWater, UnderWater, UnderFlowingWater, OnLand, InAir.
 const STATUS_ROWS: [StatusRow; 5] = [
-    StatusRow { gravity: None, spring: Spring::Level, drag: Drag::Constant(0.9), submerged: false },
-    StatusRow { gravity: None, spring: Spring::Fixed(0.01f32 as f64), drag: Drag::Constant(0.45), submerged: true },
-    StatusRow { gravity: Some(-7.0e-4), spring: Spring::None, drag: Drag::Constant(0.9), submerged: true },
+    StatusRow { gravity: None, spring: Spring::Level, drag: Drag::Constant(BOAT.air_drag), submerged: false },
+    StatusRow { gravity: None, spring: Spring::Fixed(0.01f32 as f64), drag: Drag::Constant(BOAT.water_drag), submerged: true },
+    StatusRow { gravity: Some(-7.0e-4), spring: Spring::None, drag: Drag::Constant(BOAT.air_drag), submerged: true },
     StatusRow { gravity: None, spring: Spring::None, drag: Drag::Ground, submerged: false },
-    StatusRow { gravity: None, spring: Spring::None, drag: Drag::Constant(0.9), submerged: false },
+    StatusRow { gravity: None, spring: Spring::None, drag: Drag::Constant(BOAT.air_drag), submerged: false },
 ];
 
 impl BoatStatus {
@@ -122,9 +138,7 @@ impl BoatStatus {
 /// `FluidState.isSource` for water, read by `AbstractBoat.isUnderwater`.
 fn is_water_source(world: &impl World, pos: BlockPos) -> bool {
     let fluid = world.fluid_block(pos).fluid;
-        fluid.kind == FluidKind::Water
-            && fluid.raw_amount == Some(8)
-            && fluid.raw_falling != Some(true)
+    fluid.kind == FluidKind::Water && fluid.raw_amount == Some(8) && fluid.raw_falling != Some(true)
 }
 
 /// `VehicleEntity` hit/break state (`DATA_ID_HURT`, `DATA_ID_HURTDIR`, `DATA_ID_DAMAGE`).
@@ -137,14 +151,7 @@ pub struct BoatHurtState {
 }
 
 impl Default for BoatHurtState {
-    fn default() -> Self {
-        Self {
-            hurt_time: 0,
-            hurt_dir: 1,
-            damage: 0.0,
-            removed: false,
-        }
-    }
+    fn default() -> Self { Self { hurt_time: 0, hurt_dir: 1, damage: 0.0, removed: false } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,7 +312,7 @@ pub fn place_boat(
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct BoatBody {
     pub boat: Boat,
     pub status: Option<BoatStatus>,
@@ -323,37 +330,17 @@ pub struct BoatBody {
     pub hurt: BoatHurtState,
 }
 
-impl Default for BoatBody {
-    fn default() -> Self {
-        Self {
-            boat: Boat::default(),
-            status: None,
-            old_status: None,
-            land_friction: 0.0,
-            out_of_control_ticks: 0.0,
-            water_level: 0.0,
-            last_yd: 0.0,
-            on_ground: false,
-            horizontal_collision: false,
-            no_gravity: false,
-            has_passenger: false,
-            paddle_left: false,
-            paddle_right: false,
-            hurt: BoatHurtState::default(),
-        }
-    }
-}
+/// `Mth.floor(min)..Mth.ceil(max)` on one axis, widened by `grow` cells: the six bounds every
+/// `AbstractBoat` scan below needs, from one rule. Each scan keeps the range its method asks for.
+fn span(lo: f64, hi: f64, grow: i32) -> [i32; 2] { [math::floor(lo) - grow, math::ceil(hi) + grow] }
 
 // AbstractBoat.getGroundFriction @5-340
 pub fn get_ground_friction(world: &impl World, position: Vec3) -> f32 {
     let bb = boat_aabb(position);
     let probe = Aabb::new(bb.min.x, bb.min.y - 0.001, bb.min.z, bb.max.x, bb.min.y, bb.max.z);
-    let x0 = math::floor(probe.min.x) - 1;
-    let x1 = probe.max.x.ceil() as i32 + 1;
-    let y0 = math::floor(probe.min.y) - 1;
-    let y1 = probe.max.y.ceil() as i32 + 1;
-    let z0 = math::floor(probe.min.z) - 1;
-    let z1 = probe.max.z.ceil() as i32 + 1;
+    let [x0, x1] = span(probe.min.x, probe.max.x, 1);
+    let [y0, y1] = span(probe.min.y, probe.max.y, 1);
+    let [z0, z1] = span(probe.min.z, probe.max.z, 1);
     let context = CollisionContext::empty(position.y);
     let mut sum = 0.0f32;
     let mut count = 0i32;
@@ -386,12 +373,9 @@ pub fn get_ground_friction(world: &impl World, position: Vec3) -> f32 {
 // AbstractBoat.isUnderwater @0-216
 fn is_underwater(world: &impl World, bb: Aabb) -> Option<BoatStatus> {
     let top = bb.max.y + 0.001;
-    let x0 = math::floor(bb.min.x);
-    let x1 = bb.max.x.ceil() as i32;
-    let y0 = math::floor(bb.max.y);
-    let y1 = top.ceil() as i32;
-    let z0 = math::floor(bb.min.z);
-    let z1 = bb.max.z.ceil() as i32;
+    let [x0, x1] = span(bb.min.x, bb.max.x, 0);
+    let [y0, y1] = span(bb.max.y, top, 0);
+    let [z0, z1] = span(bb.min.z, bb.max.z, 0);
     let mut under_source = false;
     for x in x0..x1 {
         for y in y0..y1 {
@@ -416,12 +400,9 @@ fn is_underwater(world: &impl World, bb: Aabb) -> Option<BoatStatus> {
 
 // AbstractBoat.checkInWater @0-220
 fn check_in_water(world: &impl World, bb: Aabb, water_level: &mut f64) -> bool {
-    let x0 = math::floor(bb.min.x);
-    let x1 = bb.max.x.ceil() as i32;
-    let y0 = math::floor(bb.min.y);
-    let y1 = (bb.min.y + 0.001).ceil() as i32;
-    let z0 = math::floor(bb.min.z);
-    let z1 = bb.max.z.ceil() as i32;
+    let [x0, x1] = span(bb.min.x, bb.max.x, 0);
+    let [y0, y1] = span(bb.min.y, bb.min.y + 0.001, 0);
+    let [z0, z1] = span(bb.min.z, bb.max.z, 0);
     let mut in_water = false;
     *water_level = -f64::MAX;
     for x in x0..x1 {
@@ -443,12 +424,9 @@ fn check_in_water(world: &impl World, bb: Aabb, water_level: &mut f64) -> bool {
 
 // AbstractBoat.getWaterLevelAbove @0-207
 fn water_level_above(world: &impl World, bb: Aabb, last_yd: f64) -> f32 {
-    let x0 = math::floor(bb.min.x);
-    let x1 = bb.max.x.ceil() as i32;
-    let y0 = math::floor(bb.max.y);
-    let y1 = (bb.max.y - last_yd).ceil() as i32;
-    let z0 = math::floor(bb.min.z);
-    let z1 = bb.max.z.ceil() as i32;
+    let [x0, x1] = span(bb.min.x, bb.max.x, 0);
+    let [y0, y1] = span(bb.max.y, bb.max.y - last_yd, 0);
+    let [z0, z1] = span(bb.min.z, bb.max.z, 0);
     for y in y0..y1 {
         let mut h = 0.0f32;
         for x in x0..x1 {
@@ -528,18 +506,20 @@ fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool)
         return;
     };
     let row = status.row();
-    let d1 = row.gravity.unwrap_or(if body.no_gravity { 0.0 } else { -0.04 });
+    let d1 = row.gravity.unwrap_or(if body.no_gravity { 0.0 } else { -BOAT.gravity });
     let mut d3 = 0.0;
     if body.old_status == Some(BoatStatus::InAir)
         && !matches!(status, BoatStatus::InAir | BoatStatus::OnLand)
     {
+        // Air -> water: `water_entry` is the one rule; this only supplies what it reads.
         body.water_level = body.boat.position.y + BOAT_HEIGHT as f64;
         let bb = boat_aabb(body.boat.position);
         let wla = water_level_above(world, bb, body.last_yd);
-        let target_y = water_entry_target(wla, BOAT_HEIGHT);
-        let moved = bb.moved(Vec3::new(0.0, target_y - body.boat.position.y, 0.0));
-        if world.no_collision(moved, CollisionContext::empty(body.boat.position.y)) {
-            body.boat.position.y = target_y;
+        let target = water_entry_target(wla, BOAT_HEIGHT);
+        let moved = bb.moved(Vec3::new(0.0, target - body.boat.position.y, 0.0));
+        let clear = world.no_collision(moved, CollisionContext::empty(body.boat.position.y));
+        if let Some(WaterEntry::Snap(y)) = water_entry(true, false, false, wla, BOAT_HEIGHT, clear) {
+            body.boat.position.y = y;
             // v.multiply(1, 0, 1): preserves negative zero when falling.
             body.boat.velocity = body.boat.velocity.multiply(Vec3::new(1.0, 0.0, 1.0));
             body.last_yd = 0.0;
@@ -564,13 +544,7 @@ fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool)
             friction
         }
     };
-    body.boat.velocity.x *= f as f64;
-    body.boat.velocity.y += d1;
-    body.boat.velocity.z *= f as f64;
-    body.boat.delta_rotation *= f;
-    if d3 > 0.0 {
-        body.boat.velocity.y = (body.boat.velocity.y + d3 * (0.04 / 0.65)) * 0.75;
-    }
+    float(&mut body.boat.velocity, &mut body.boat.delta_rotation, f, d1, d3);
 }
 
 /// `AbstractBoat.tick` (`@0-209`) + `Entity.move` (`maxUpStep = 0.0f`) +
