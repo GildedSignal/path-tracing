@@ -1,9 +1,33 @@
 //! Mojang 26.2 melee combat (`Player.attack`, `Player.causeExtraKnockback`,
 //! `Player.getAttackStrengthScale`, `Player.isSweepAttack`, `LivingEntity.knockback`,
-//! `Entity.push(DDD)`).
+//! `Entity.push(DDD)`, `LivingEntity.applyItemBlocking`, `MaceItem`).
 //!
 //! Verified directly against `server-26.2.jar` bytecode + `CombatExplosionWitness.java`
 //! (`tests/data/combat_explosion.tsv`).
+//!
+//! # What this file is, against the basis
+//!
+//! **No rule here is a mechanism of its own.** Every one is a parameter row of a generator that
+//! already exists, and the ones that were not rows were the duplicates this file used to hold:
+//!
+//! | rule | generator | parameters |
+//! |---|---|---|
+//! | the attack charge | `clock` (a one-step-toward-a-bound read as a phase) | `attack_speed` -> delay `20 / speed`, `base_time = 0.5`, landing on 1 |
+//! | the damage ramp | `scale` (one written `Add`/`Mul` chain) | `0.2 + s*s*0.8`, then `+ item_bonus`, then `* 1.5` |
+//! | crit, sprint-KB, sweep | a gate: a conjunction of named facts, one spelling each | [`CritGate`] (8), [`is_sweep`] (6), [`can_smash`] (2) |
+//! | the knockback | `body` (a one-shot impulse on a velocity) | damp `1/2` on xz, vertical `Keep` / `Grounded{cap 0.4}` / `Add`, `0.6` on the attacker |
+//! | `Entity.push` | `body` (an additive finite delta) | the three deltas |
+//! | hurt time, the invulnerability window | `clock` (`COOLDOWN`, `Crossing`) -- **not here**; `core::hurt` | 20 ticks, 10 for the whole hit |
+//! | reach | `ray` / a distance -- **not here**; `interact` | `block_interaction_range` 4.5, entity 3.0 |
+//! | seconds -> ticks | `clock`'s own conversion, kept local until a second file asks | `* 20`, the `f32` `Math.round` |
+//! | the shield | `scale`'s gated reduction -- refused, see below | angle limit 90 deg, `base + factor * amount` |
+//! | mace, density, wind burst | data rows | `3.0`/`8.0` tiers, `0.5 + 0.5*(level-1)`, `[1.2, 1.75, 2.2]` |
+//!
+//! The hurt pipeline (window, armour, resistance, enchantment, absorption) and reach are rows of
+//! `clock` and `ray` that live in `core.rs` and `interact.rs`; `combat.rs` owns the *mouth* of the
+//! pipeline (the charge and the four gates that set the amount it receives), one stage ahead of it
+//! (the shield, `LivingEntity.applyItemBlocking`), and the *triggers* of its tail (exhaustion, the
+//! knockback impulse). A file full of `Player.` names is not a mechanism.
 
 use crate::{math, Vec3};
 
@@ -196,6 +220,8 @@ pub fn cause_extra_knockback(
 }
 
 /// Inputs for `Player.attack(Entity) @0-355` (post-`cannotAttack`, post-`deflectProjectile`).
+/// The eight facts `canCriticalAttack` reads are [`CritGate`] itself, not a second copy of them:
+/// the gate is one row and the attack reads that row.
 #[derive(Clone, Copy, Debug)]
 pub struct AttackInput {
     pub base_attack_damage: f32,
@@ -207,13 +233,7 @@ pub struct AttackInput {
     pub attacker_known_movement: Vec3,
     pub attacker_speed: f32,
     pub attacker_yaw: f32,
-    pub attacker_on_ground: bool,
-    pub attacker_on_climbable: bool,
-    pub attacker_in_water: bool,
-    pub attacker_mobility_restricted: bool,
-    pub attacker_is_passenger: bool,
-    pub attacker_fall_distance: f64,
-    pub attacker_sprinting: bool,
+    pub crit: CritGate,
     pub holding_sword: bool,
     /// `LivingEntity.getKnockback`: `(ATTACK_KNOCKBACK + enchant) / 2.0f` (`0.0f` unenchanted).
     pub weapon_knockback: f32,
@@ -228,9 +248,6 @@ pub struct AttackInput {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AttackResult {
-    pub strength_scale: f32,
-    pub base_damage: f32,
-    pub enchanted_bonus: f32,
     pub total_damage: f32,
     pub critical: bool,
     pub sprint_knockback: bool,
@@ -256,19 +273,9 @@ pub fn resolve_player_attack(input: AttackInput, next_double: impl FnMut() -> f6
     // and the crit multiplier: the two reads are not the same test, so it is not hoisted.
     if base > 0.0 || enchanted_bonus > 0.0 {
         let full_strength = scale > FULL_STRENGTH_THRESHOLD;
-        sprint_knockback = input.attacker_sprinting && full_strength;
+        sprint_knockback = input.crit.sprinting && full_strength;
         base += input.item_damage_bonus;
-        critical = full_strength
-            && can_critical_attack(&CritGate {
-                fall_distance: input.attacker_fall_distance,
-                on_ground: input.attacker_on_ground,
-                on_climbable: input.attacker_on_climbable,
-                in_water: input.attacker_in_water,
-                blind: input.attacker_mobility_restricted,
-                passenger: input.attacker_is_passenger,
-                target_is_living: input.target_is_living,
-                sprinting: input.attacker_sprinting,
-            });
+        critical = full_strength && can_critical_attack(&input.crit);
         if critical {
             base *= CRIT_MULTIPLIER;
         }
@@ -276,7 +283,7 @@ pub fn resolve_player_attack(input: AttackInput, next_double: impl FnMut() -> f6
             full_strength,
             critical,
             sprint_knockback,
-            input.attacker_on_ground,
+            input.crit.on_ground,
             input.attacker_known_movement.horizontal_sqr(),
             input.attacker_speed,
             input.holding_sword,
@@ -290,7 +297,7 @@ pub fn resolve_player_attack(input: AttackInput, next_double: impl FnMut() -> f6
         exhaustion_added = ATTACK_EXHAUSTION;
         cause_extra_knockback(
             input.attacker_velocity,
-            input.attacker_sprinting,
+            input.crit.sprinting,
             input.attacker_yaw,
             input.target_velocity,
             input.target_on_ground,
@@ -303,16 +310,13 @@ pub fn resolve_player_attack(input: AttackInput, next_double: impl FnMut() -> f6
     } else {
         ExtraKnockbackResult {
             attacker_velocity: input.attacker_velocity,
-            attacker_sprinting: input.attacker_sprinting,
+            attacker_sprinting: input.crit.sprinting,
             target_packet_velocity: input.target_velocity,
             target_server_velocity: input.target_velocity,
         }
     };
 
     AttackResult {
-        strength_scale: scale,
-        base_damage: base,
-        enchanted_bonus,
         total_damage,
         critical,
         sprint_knockback,
@@ -345,13 +349,16 @@ mod tests {
             attacker_known_movement: Vec3::default(),
             attacker_speed: 0.13,
             attacker_yaw: 0.0,
-            attacker_on_ground: true,
-            attacker_on_climbable: false,
-            attacker_in_water: false,
-            attacker_mobility_restricted: false,
-            attacker_is_passenger: false,
-            attacker_fall_distance: 0.0,
-            attacker_sprinting: true,
+            crit: CritGate {
+                fall_distance: 0.0,
+                on_ground: true,
+                on_climbable: false,
+                in_water: false,
+                blind: false,
+                passenger: false,
+                target_is_living: true,
+                sprinting: true,
+            },
             holding_sword: false,
             weapon_knockback: 0.0,
             target_is_living: true,

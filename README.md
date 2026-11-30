@@ -73,7 +73,7 @@ The long-term target is an AI body and swarm substrate across every dimension of
   - **Resident stick mod (`engine/native` + `bot/`):** flies open ground up to `46` blocks; `NeedsJoints` on fences/stairs, air-lag inspection, and direct word execution in the client are the active bottlenecks on `main`.
 - **The law, measured (`scripts/yardstick.sh`):**
   <!-- yardstick -->
-  law 39136 lines with the tests (20731 code, 18405 test), 103 files; judged 3634 of 24497 (14.8%); witnesses 11414 rows in 85 tables, floor 11414, 67 count-protected
+  law 39085 lines with the tests (20672 code, 18413 test), 103 files; judged 3623 of 24443 (14.8%); witnesses 11414 rows in 85 tables, floor 11414, 67 count-protected
   <!-- /yardstick -->
   Every ported state is pinned by bit-exact `server-26.2.jar` rows ([`tests/jar.rs`](engine/law/tests/jar.rs)), replayed against recordings, and flown in his game.
 - **Active order of work:** uncover the generators the port writes out by hand — `scale` (one base under gated factors), the settle cascade after an edit, quantities with capacity — so the law shrinks, new words and cycles surface, and a batch of bots fits a GPU; then wire them into `solve` slice by slice, and scale to `10⁴` lazy bots and `(max, +)` building.
