@@ -1,0 +1,62 @@
+# source: jar 26.2 ExperienceOrb.getExperienceValue 91-99
+# Experience orbs: the ladder an award is cut on, the body, and the four things an orb can do.
+#
+# PROVENANCE. Every row states where its numbers come from in its last column.
+# `jar:<Class>.<method>@<first>-<last>` is that bytecode range of
+# `META-INF/versions/26.2/server-26.2.jar` (read with the rig's `javap` at the commit in the
+# header's source line), evaluated for the row's inputs; `derived:` names the law file whose
+# composition of those constants the row pins, and its evaluation is IEEE arithmetic.
+#
+# Kinds:
+#   VALUE  <points> <rung>
+#   SPLIT  <points> <rung,rung,...>            (the pieces awardWithDirection spawns, in order)
+#   CANMERGE <own id> <own value> <other id> <other value> <other removed> <can merge>
+#   MERGE  <count> <age> <other count> <other age> <count out> <age out>
+#   COLLECT <take xp delay> <collects> ; TAKEN <count> <count out> <discard>
+#   SCAN   <tick count> <scans>
+#   PULL   <orb x> <orb y> <orb z> <player x> <player y> <player z> <eye height> <vx bits> <vy bits> <vz bits>
+#   BODY   <tick> <vx bits> <vy bits> <vz bits>
+#   WATER  <start vy> <vx bits> <vy out bits> <vz bits>
+#   DRAG   <on ground> <friction bits> <factor bits>
+#   CONSTS <life> <scan period> <merge distance bits> <follow dist bits> <take delay> <lava lift bits> <bounce bits> <gravity bits> <air drag bits>
+VALUE 0 1 jar:ExperienceOrb.getExperienceValue:91-99
+VALUE 1 1 jar:ExperienceOrb.getExperienceValue:91-99
+VALUE 3 3 jar:ExperienceOrb.getExperienceValue:82-97
+VALUE 7 7 jar:ExperienceOrb.getExperienceValue:73-90
+VALUE 17 17 jar:ExperienceOrb.getExperienceValue:64-81
+VALUE 37 37 jar:ExperienceOrb.getExperienceValue:55-72
+VALUE 73 73 jar:ExperienceOrb.getExperienceValue:44-63
+VALUE 149 149 jar:ExperienceOrb.getExperienceValue:33-54
+VALUE 307 307 jar:ExperienceOrb.getExperienceValue:22-43
+VALUE 617 617 jar:ExperienceOrb.getExperienceValue:11-32
+VALUE 1237 1237 jar:ExperienceOrb.getExperienceValue:0-21
+VALUE 2477 2477 jar:ExperienceOrb.getExperienceValue:0-10
+VALUE 2500 2477 jar:ExperienceOrb.getExperienceValue:0-10
+SPLIT 0 - jar:ExperienceOrb.awardWithDirection:0-45
+SPLIT 1 1 jar:ExperienceOrb.awardWithDirection:0-45
+SPLIT 10 7,3 jar:ExperienceOrb.awardWithDirection:0-45
+SPLIT 100 73,17,7,3 jar:ExperienceOrb.awardWithDirection:0-45
+SPLIT 300 149,149,1,1 jar:ExperienceOrb.awardWithDirection:0-45
+SPLIT 2500 2477,17,3,3 jar:ExperienceOrb.awardWithDirection:0-45
+SPLIT 4000 2477,1237,149,73,37,17,7,3 jar:ExperienceOrb.awardWithDirection:0-45
+CANMERGE 7 5 47 5 0 1 jar:ExperienceOrb.canMerge:0-32
+CANMERGE 7 5 8 5 0 0 jar:ExperienceOrb.canMerge:7-16
+CANMERGE 7 5 47 6 0 0 jar:ExperienceOrb.canMerge:19-24
+CANMERGE 7 5 47 5 1 0 jar:ExperienceOrb.canMerge:0-7
+MERGE 3 40 4 90 7 40 jar:ExperienceOrb.merge:0-32
+MERGE 1 0 1 5000 2 0 jar:ExperienceOrb.merge:14-25
+COLLECT 0 1 jar:ExperienceOrb.playerTouch:16-23
+COLLECT 1 0 jar:ExperienceOrb.playerTouch:16-23
+TAKEN 1 0 1 jar:ExperienceOrb.playerTouch:53-71
+TAKEN 2 1 0 jar:ExperienceOrb.playerTouch:53-71
+SCAN 1 1 jar:ExperienceOrb.tick:152-166
+SCAN 21 1 jar:ExperienceOrb.tick:152-166
+SCAN 20 0 jar:ExperienceOrb.tick:152-166
+PULL 0.5 65.0 0.5 3.5 64.0 0.5 1.62 3fa3e97c0ada3db3 bf642d73709008c1 0000000000000000 jar:ExperienceOrb.followNearbyPlayer:75-190
+BODY 1 3fd9168733333334 3fdd7a7875c28f5c bfc9168733333334 derived:engine/law/src/experience.rs:181-214
+BODY 2 3fd89613e32a0667 3fdb01da0713f07a bfc89613e32a0667 derived:engine/law/src/experience.rs:181-214
+BODY 3 3fd818323d874a14 3fd895e299d192b7 bfc818323d874a14 derived:engine/law/src/experience.rs:181-214
+WATER 3fd999999999999a 3fe0000000000000 bfc999999999999a 3fd8d64d8b2e9ccd 3fae1b08988ce700 bfc8d64d8b2e9ccd derived:engine/law/src/experience.rs:186-193
+DRAG 1 3f19999a 3fe2d0e580000000 derived:engine/law/src/basis/body.rs:106-112
+DRAG 0 3f19999a 3fef5c2900000000 derived:engine/law/src/basis/body.rs:106-112
+CONSTS 6000 20 3fe0000000000000 4020000000000000 2 3fc99999a0000000 3fd999999999999a 3f9eb851eb851eb8 3f7ae148 derived:engine/law/src/experience.rs:20-58

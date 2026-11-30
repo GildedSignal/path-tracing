@@ -209,13 +209,13 @@ impl<'f, 't> IntoIterator for Table<'f, 't> {
 /// cannot disagree; the shape is a word beside the path, and its absence means one width.
 macro_rules! rows {
     ($path:literal) => {
-        $crate::walk::Table::named($path, include_str!($path))
+        self::walk::Table::named($path, include_str!($path))
     };
     ($path:literal, kinds) => {
-        $crate::walk::Table::kinds($path, include_str!($path))
+        self::walk::Table::kinds($path, include_str!($path))
     };
     ($path:literal, own) => {
-        $crate::walk::Table::ragged($path, include_str!($path))
+        self::walk::Table::ragged($path, include_str!($path))
     };
 }
 

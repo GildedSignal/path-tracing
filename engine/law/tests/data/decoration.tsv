@@ -1,0 +1,50 @@
+# source: jar 26.2 ArmorStandItem.useOn 163-186
+# Decorations: the item frame's box, step and signal, and the armour stand's box and aim.
+#
+# PROVENANCE. Every row states where its numbers come from in its last column.
+# `jar:<Class>.<method>@<first>-<last>` is that bytecode range (offsets, not lines) of
+# `META-INF/versions/26.2/server-26.2.jar`, read with the rig's `javap` at the commit in the
+# header's source line. Every number here is exactly representable, so the rows carry decimals and
+# the test compares them with `==`, never a tolerance.
+#
+# Kinds:
+#   FRAMEBOX <centre x> <centre y> <centre z> <facing> <side> <min x> <min y> <min z> <max x> <max y> <max z>
+#   ROTATE   <step> <rotation>
+#   SIGNAL   <item empty> <step> <signal>
+#   SURVIVES <fixed> <pop box free> <support solid> <support diode> <horizontal> <can coexist> <survives>
+#   YAW      <aim> <yaw out>
+#   SIZE     <marker> <small> <width> <height> <eye height>
+#   GATE     <no collision> <no entities> <places>
+#   COUNTS   <frame depth> <frame side> <frame rotations> <frame backing>
+FRAMEBOX 0.5 64.5 0.5 north 0.75 0.125 64.125 0.9375 0.875 64.875 1.0 jar:ItemFrame.createBoundingBox:0-115
+FRAMEBOX 0.5 64.5 0.5 east 0.75 0.0 64.125 0.125 0.0625 64.875 0.875 jar:ItemFrame.createBoundingBox:0-115
+FRAMEBOX 0.5 64.5 0.5 up 0.75 0.125 64.0 0.125 0.875 64.0625 0.875 jar:ItemFrame.createBoundingBox:0-115
+FRAMEBOX 0.5 64.5 0.5 south 1.0 0.0 64.0 0.0 1.0 65.0 0.0625 jar:ItemFrame.createBoundingBox:25-39
+ROTATE 0 0 jar:ItemFrame.setRotation:0-16
+ROTATE 7 7 jar:ItemFrame.setRotation:0-16
+ROTATE 8 0 jar:ItemFrame.setRotation:0-16
+ROTATE -1 7 jar:ItemFrame.setRotation:0-16
+SIGNAL 1 0 0 jar:ItemFrame.getAnalogOutput:0-21
+SIGNAL 0 0 1 jar:ItemFrame.getAnalogOutput:12-21
+SIGNAL 0 7 8 jar:ItemFrame.getAnalogOutput:12-21
+SIGNAL 0 8 1 jar:ItemFrame.getAnalogOutput:12-21
+SURVIVES 1 0 0 0 0 0 1 jar:ItemFrame.survives:0-8
+SURVIVES 0 1 1 0 0 1 1 jar:ItemFrame.survives:9-78
+SURVIVES 0 0 1 0 0 1 0 jar:ItemFrame.survives:9-22
+SURVIVES 0 1 0 0 0 1 0 jar:ItemFrame.survives:44-72
+SURVIVES 0 1 0 0 1 1 0 jar:ItemFrame.survives:51-72
+SURVIVES 0 1 0 1 1 1 1 jar:ItemFrame.survives:51-73
+SURVIVES 0 1 1 0 0 0 0 jar:ItemFrame.survives:73-78
+YAW 0 -180 jar:ArmorStandItem.useOn:163-186
+YAW 10 -180 jar:ArmorStandItem.useOn:163-186
+YAW 22.5 -135 jar:ArmorStandItem.useOn:163-186
+YAW 90 -90 jar:ArmorStandItem.useOn:163-186
+YAW 180 0 jar:ArmorStandItem.useOn:163-186
+YAW 250 90 jar:ArmorStandItem.useOn:163-186
+SIZE 0 0 0.5 1.975 1.7775 jar:EntityTypes.ARMOR_STAND:212-246
+SIZE 0 1 0.25 0.9875 0.9875 jar:ArmorStand.static:98-116
+SIZE 1 0 0.0 0.0 0.0 jar:ArmorStand.static:90-95
+GATE 1 1 1 jar:ArmorStandItem.useOn:77-105
+GATE 0 1 0 jar:ArmorStandItem.useOn:77-105
+GATE 1 0 0 jar:ArmorStandItem.useOn:87-105
+COUNTS 0.0625 0.75 8 -0.46875 jar:ItemFrame.DEPTH:9-17

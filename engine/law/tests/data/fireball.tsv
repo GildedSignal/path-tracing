@@ -1,0 +1,48 @@
+# source: jar 26.2 SmallFireball.onHitBlock 70-101
+# Fireballs: one body row (no gravity, a self-acceleration and the medium's inertia), a ray and an
+# entity sweep, and the two bursts.
+#
+# PROVENANCE. Every row states where its numbers come from in its last column.
+# `jar:<Class>.<method>@<first>-<last>` is that bytecode range of
+# `META-INF/versions/26.2/server-26.2.jar` (read with the rig's `javap` at the commit in the
+# header's source line), evaluated for the row's inputs; `derived:` names the law file whose
+# composition of those constants the row pins, and its evaluation is IEEE arithmetic.
+#
+# Kinds:
+#   BODY    <tick> <vel x bits> <vel y bits> <vel z bits>
+#   DEFLECT <acceleration power bits> <deflected> <power out bits>
+#   SIZE    <kind> <width bits> <height bits>
+#   DAMAGE  <kind> <damage bits>
+#   BURST   <power> <mob griefing> <power bits> <fire> <source>
+#   IGNITE  <existing fire ticks> <seconds bits> <ticks out>
+#   REFUSE  <existing fire ticks> <ticks out>            (a hurt that fails puts the fire back)
+#   FIRE    <owner is mob> <mob griefing> <cell empty> <places fire>
+#   MARGIN  <tick count> <margin bits>
+#   HIT     <block|entity> <tick count> <target id> <x bits> <y bits> <z bits>
+#   CONSTS  <initial acceleration bits> <deflection scale bits> <inertia bits> <liquid inertia bits> <large power>
+BODY 1 3fd71d667762c074 3fbed1ddf483ab47 bfced1ddf483ab47 derived:engine/law/src/fireball.rs:120-136
+BODY 2 3fdad57d90faaf97 3fc1e3a90b51ca66 bfd1e3a90b51ca66 derived:engine/law/src/fireball.rs:120-136
+BODY 3 3fde5df9e88c9af3 3fc43ea69b08674e bfd43ea69b08674e derived:engine/law/src/fireball.rs:120-136
+DEFLECT 3fb999999999999a 1 3fb999999999999a jar:AbstractHurtingProjectile.onDeflection:0-31
+DEFLECT 3fb999999999999a 0 3fa999999999999a jar:AbstractHurtingProjectile.onDeflection:19-31
+DEFLECT 3fb999999999999a 0 3fa999999999999a derived:engine/law/src/fireball.rs:100-104
+SIZE large 3f800000 3f800000 jar:EntityTypes.FIREBALL:2273-2307
+SIZE small 3ea00000 3ea00000 jar:EntityTypes.SMALL_FIREBALL:5434-5472
+DAMAGE large 40c00000 jar:LargeFireball.onHitEntity:49-56
+DAMAGE small 40a00000 jar:SmallFireball.onHitEntity:61-67
+BURST 1 1 3f800000 1 mob jar:LargeFireball.onHit:39-68
+BURST 1 0 3f800000 0 mob jar:LargeFireball.onHit:22-38
+IGNITE 0 40a00000 100 jar:Entity.igniteForTicks:0-17
+IGNITE 150 40a00000 150 jar:Entity.igniteForTicks:0-11
+IGNITE 20 3f800000 20 jar:Entity.igniteForTicks:0-17
+IGNITE 0 3f800000 20 jar:Entity.igniteForTicks:0-17
+REFUSE 40 40 jar:SmallFireball.onHitEntity:70-79
+FIRE 1 0 1 0 jar:SmallFireball.onHitBlock:31-57
+FIRE 1 1 1 1 jar:SmallFireball.onHitBlock:38-101
+FIRE 0 0 1 1 jar:SmallFireball.onHitBlock:31-101
+FIRE 0 0 0 0 jar:SmallFireball.onHitBlock:70-101
+MARGIN 1 00000000 jar:ProjectileUtil.computeMargin:0-19
+MARGIN 10 3e99999a jar:ProjectileUtil.computeMargin:0-19
+HIT block 1 0 4010000000000000 4050600000000000 3fe0000000000000 jar:ProjectileUtil.getHitResult:0-46
+HIT entity 10 7 3ff3333330000000 4050600000000000 3fe0000000000000 jar:ProjectileUtil.getEntityHitResult:51-118
+CONSTS 3fb999999999999a 3fe0000000000000 3f733333 3f4ccccd 1 jar:AbstractHurtingProjectile.INITAL_ACCELERATION_POWER:1-6

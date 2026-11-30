@@ -1,0 +1,44 @@
+# source: jar 26.2 FishingHook.catchingFish 16-75
+# The fishing bobber: its body, the four draws its bite clock spends, and its two exits.
+#
+# PROVENANCE. Every row states where its numbers come from in its last column.
+# `jar:<Class>.<method>@<first>-<last>` is that bytecode range (offsets) of
+# `META-INF/versions/26.2/server-26.2.jar`, read with the rig's `javap` at the commit in the
+# header's source line.
+#
+# Kinds:
+#   BODY   <tick> <vx bits> <vy bits> <vz bits>
+#   CONSTS <dry cap> <drag bits> <gravity bits> <lure min> <lure max> <hook min> <hook max> <nibble min> <nibble max> <angle max bits>
+#   LURE   <draw> <lure speed> <time until lured>
+#   TICK   <draw> <time until hooked>            (nextInt(20, 80), passed through)
+#   NIBBLE <draw> <nibble>                       (nextInt(20, 40), passed through)
+#   ANGLE  <draw bits> <angle bits>
+#   SPEED  <rain draw bits> <raining> <sky draw bits> <can see sky> <lure speed>
+#   DRY    <before> <after> ; WET <before> <after>
+#   STOP   <holds rod> <can interact> <stops>
+BODY 1 3fd1a9fbe76c8b44 3fc404ea4a8c154d bfb78d4fdf3b645b derived:engine/law/src/fishing.rs:100-116
+BODY 2 3fd04039abf33872 3fbdc50ce4ead0c5 bfb5aaf78feef5ee derived:engine/law/src/fishing.rs:100-116
+CONSTS 10 3fed70a3d70a3d71 3f9eb851eb851eb8 100 600 20 80 20 40 43b40000 jar:FishingHook.MAX_OUT_OF_WATER_TIME:9-33
+LURE 100 1 99 jar:FishingHook.catchingFish:870-896
+LURE 100 0 100 jar:FishingHook.catchingFish:870-896
+LURE 100 2 98 jar:FishingHook.catchingFish:870-896
+LURE 599 1 598 jar:FishingHook.catchingFish:870-896
+TICK 20 20 jar:FishingHook.catchingFish:852-864
+TICK 79 79 jar:FishingHook.catchingFish:852-864
+NIBBLE 20 20 jar:FishingHook.catchingFish:534-541
+NIBBLE 39 39 jar:FishingHook.catchingFish:534-541
+ANGLE 3fe0000000000000 43340000 jar:FishingHook.catchingFish:837-849
+ANGLE 0000000000000000 00000000 jar:FishingHook.catchingFish:837-849
+SPEED 3fd0000000000000 1 3fe0000000000000 1 1 jar:FishingHook.catchingFish:16-75
+SPEED 3fc0000000000000 1 3fe0000000000000 0 2 jar:FishingHook.catchingFish:16-75
+SPEED 3fd0000000000000 0 3fe0000000000000 1 1 jar:FishingHook.catchingFish:16-75
+SPEED 3fd0000000000000 0 3fe0000000000000 0 1 jar:FishingHook.catchingFish:16-75
+SPEED 3fe0000000000000 1 0000000000000000 0 0 jar:FishingHook.catchingFish:16-75
+DRY 0 1 jar:FishingHook.tick:493-508
+DRY 9 10 jar:FishingHook.tick:493-508
+DRY 10 10 jar:FishingHook.tick:575-587
+WET 5 4 jar:FishingHook.tick:498-506
+WET 0 0 jar:FishingHook.tick:498-506
+STOP 1 1 0 jar:FishingHook.shouldStopFishing:0-59
+STOP 0 1 1 jar:FishingHook.shouldStopFishing:0-45
+STOP 1 0 1 jar:FishingHook.shouldStopFishing:0-7
