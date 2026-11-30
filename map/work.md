@@ -36,7 +36,7 @@ A clear goal, in one line under the prompt's title, the conditions, the gate (a 
 | a commit touches `engine/` | it touches `map/` or carries `Map: unchanged, because …` | `.git/hooks/commit-msg` |
 | a push | refused if it carries his private email or an Antigravity log | `.git/hooks/pre-push` |
 | a meter passes 80% | it is reported | `scripts/meters.ps1 -WatchAt 80` |
-| a number is reported as progress | it comes from the scoreboard, beside its floor; a doc number is quoted by the yardstick or a proposal | `scripts/scoreboard.ps1`, `scripts/yardstick.sh` |
+| a number is reported as progress | it comes from the scoreboard, beside its floor; a doc number is quoted by the yardstick or a proposal; two instruments that count the same thing agree | `scripts/scoreboard.ps1`, `scripts/yardstick.sh` |
 | a commit changes code | its net lines print; growth in `engine/` or `bot/` needs a `Bought:` line | `.git/hooks/commit-msg` |
 
 An edge that never fires or never catches anything is deleted. A new failure changes an edge, never adds prose.
