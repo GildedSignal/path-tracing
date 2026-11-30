@@ -10,6 +10,9 @@
 //! `box,x0,y0,z0,x1,y1,z1,dampening,emission` for a filled box, joined by `;` — `-` for a world of
 //! nothing but sky. A column's top is the scene's own: one above its highest cell with a dampening,
 //! `-64` where a column has none (`SkyLightEngine.getLowestSourceY`).
+#[path = "support/walk.rs"]
+mod walk;
+
 
 #[path = "support/scene.rs"]
 mod scene;
@@ -85,12 +88,7 @@ fn provenance<'a>(row: &[&'a str], line: usize) -> &'a str {
 }
 
 fn rows() -> Vec<(usize, Vec<&'static str>)> {
-    include_str!("data/light.tsv")
-        .lines()
-        .enumerate()
-        .filter(|(_, row)| !row.trim().is_empty() && !row.trim_start().starts_with('#'))
-        .map(|(line, row)| (line + 1, row.split_whitespace().collect()))
-        .collect()
+    walk::rows!("data/light.tsv", kinds).into_iter().map(|row| (row.line(), row.fields().to_vec())).collect()
 }
 
 /// `Level.getBrightness(LightLayer, pos)`: the sky's and a source's level at one cell.

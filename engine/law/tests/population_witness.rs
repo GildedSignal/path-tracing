@@ -10,12 +10,13 @@
 //! Every row also carries the law's own invariant, checked after it runs: the region's
 //! total is the field's sum, and the field's sum is the live count. The total is never a
 //! stored counter, so the two cannot drift.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::entity_contact::{CRAMMING_DAMAGE, ContactEntity, push_entities};
 use law::items::{INFINITE_LIFETIME_AGE, ItemBody, LIFETIME, Rest};
 use law::population::{Rule, Resident, expired, relax, total};
-
-const TABLE: &str = include_str!("data/population.tsv");
 
 fn num<T: std::str::FromStr>(s: &str) -> T
 where T::Err: std::fmt::Debug {
@@ -37,11 +38,8 @@ fn draws(cycle: &[u32]) -> impl FnMut(u32) -> Option<u32> + '_ {
 #[test]
 fn population_witness() {
     let mut rows = 0usize;
-    for (index, raw) in TABLE.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') { continue; }
-        let f: Vec<&str> = line.split('\t').collect();
-        let row = index + 1;
+    for row in walk::rows!("data/population.tsv", kinds) {
+        let f = row.fields();
         let provenance = *f.last().expect("provenance field");
         assert!(
             ["jar:", "recording:", "derived:"].iter().any(|p| provenance.starts_with(p)),

@@ -5,6 +5,9 @@
 //! which takes the friction at the call — for **every** friction the jar holds, every body row,
 //! and the extreme velocities. A row is labelled `jar:` only where a generated table holds the
 //! number; every other row names the crate line it was reconstructed from.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::climb::Surface;
 use law::{Block, Vec3};
@@ -38,9 +41,8 @@ fn trapdoor_and_ladder(trapdoor_facing: &str, ladder_facing: &str) -> (&'static 
 
 #[test]
 fn every_row_of_the_surface_table() {
-    for line in include_str!("data/climb.tsv").lines() {
-        if line.starts_with('#') || line.trim().is_empty() { continue; }
-        let f: Vec<&str> = line.split_whitespace().collect();
+    for row in walk::rows!("data/climb.tsv", kinds) {
+        let f = row.fields();
         provenance(f.last().expect("a row states its provenance"));
         match f[0] {
             // The friction in the row, dragged with friction 1, against the law's own drag call.
@@ -57,36 +59,36 @@ fn every_row_of_the_surface_table() {
                 let b = cell(f[1]);
                 let mut v = point(&f, 2);
                 Surface::of(b, b, b, false).climb(&mut v, f[5] == "1");
-                assert_eq!(bits(v), bits(point(&f, 6)), "climb.tsv climb {line}");
+                assert_eq!(bits(v), bits(point(&f, 6)), "climb {row}");
             }
             "bump" => {
                 let b = cell(f[1]);
                 let mut v = Vec3::new(0.0, f64_of(f[2]), 0.0);
                 Surface::of(b, b, b, false).bump(&mut v, f[3] == "1", f[4] == "1");
-                assert_eq!(v.y.to_bits(), f64_of(f[5]).to_bits(), "climb.tsv bump {line}");
+                assert_eq!(v.y.to_bits(), f64_of(f[5]).to_bits(), "bump {row}");
             }
             "speed" => {
                 let b = cell(f[1]);
                 let mut v = Vec3::new(0.3, -0.2, -0.7);
                 Surface::of(b, b, b, false).speed(&mut v, f32_of(f[2]));
-                assert_eq!(bits(v), bits(point(&f, 3)), "climb.tsv speed {line}");
+                assert_eq!(bits(v), bits(point(&f, 3)), "speed {row}");
             }
             "jump" => {
                 let b = cell(f[1]);
                 let power = Surface::of(b, b, b, false).jump(f32_of(f[2]), f32_of(f[3]));
-                assert_eq!(power.to_bits(), f32_of(f[4]).to_bits(), "climb.tsv jump {line}");
+                assert_eq!(power.to_bits(), f32_of(f[4]).to_bits(), "jump {row}");
             }
             "stuck" => {
                 let b = cell(f[1]);
                 let mut v = Vec3::new(0.4, 0.5, -0.2);
                 let moved = Surface::of(b, b, b, f[2] == "1").stuck(Vec3::new(0.3, -0.2, 0.05), &mut v);
-                assert_eq!(bits(moved), bits(point(&f, 3)), "climb.tsv stuck delta {line}");
-                assert_eq!(bits(v), bits(point(&f, 6)), "climb.tsv stuck velocity {line}");
+                assert_eq!(bits(moved), bits(point(&f, 3)), "stuck delta {row}");
+                assert_eq!(bits(v), bits(point(&f, 6)), "stuck velocity {row}");
             }
             "grip" => {
                 let (trapdoor, ladder) = trapdoor_and_ladder(f[1], f[2]);
                 let grip = Surface::of(trapdoor, trapdoor, ladder, false).grip;
-                assert_eq!(grip, f[3] == "1", "climb.tsv grip {line}");
+                assert_eq!(grip, f[3] == "1", "grip {row}");
             }
             kind => panic!("climb.tsv row kind {kind}"),
         }

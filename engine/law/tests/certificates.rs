@@ -5,6 +5,9 @@
 //! effect's period fires. The rows were written against the per-tick code, so they pin the law
 //! independently of how it is computed — which is what lets the same rows be re-run after the
 //! polls become a schedule.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::effects;
 use law::items::{self, Fluid, ItemBody, Rest};
@@ -19,12 +22,11 @@ struct Row {
 fn rows() -> Vec<Row> {
     let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/items_rest.tsv"))
         .expect("tests/data/items_rest.tsv");
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
-        .map(|line| {
-            let mut fields: Vec<String> = line.split('\t').map(str::to_string).collect();
-            let section = fields.remove(0);
-            Row { section, fields }
+    walk::Table::kinds("data/items_rest.tsv", &text)
+        .into_iter()
+        .map(|row| Row {
+            section: row.kind().to_string(),
+            fields: row.fields()[1..].iter().map(|field| field.to_string()).collect(),
         })
         .collect()
 }

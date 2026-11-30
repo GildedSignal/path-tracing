@@ -4,6 +4,9 @@
 //! column: `jar:<Class>.<method>@<first>-<last>` is that bytecode range of 26.2 `server-26.2.jar`
 //! evaluated for the row's inputs, `derived:` names a law already in the crate, `recording:` a run.
 //! A row without provenance, or a kind this file does not know, fails.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::basis::clock::{Step, SATURATED};
 use law::basis::clock::sum;
@@ -11,8 +14,6 @@ use law::charge::{
     Ceiling, PAYABLE, Read, level, read, spend,
 };
 use law::items::Stock;
-
-const ROWS: &str = include_str!("data/charge.tsv");
 
 fn number(field: &str) -> i32 {
     field.parse().unwrap_or_else(|_| panic!("charge row field {field:?} is not a number"))
@@ -51,13 +52,9 @@ fn tuple(answer: Read) -> (i32, i32, i32) {
 #[test]
 fn charge_rows_hold() {
     let (mut rows, mut kinds) = (0usize, [0usize; 5]);
-    for (index, row) in ROWS.lines().enumerate() {
-        let row = row.trim_end_matches('\r');
-        if row.trim().is_empty() || row.starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = row.split('\t').collect();
-        let at = format!("charge.tsv:{} {row}", index + 1);
+    for row in walk::rows!("data/charge.tsv", kinds) {
+        let f = row.fields();
+        let at = format!("{row:?}");
         provenance(f.last().copied().unwrap_or(""), &at);
         rows += 1;
         match f[0] {

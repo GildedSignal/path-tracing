@@ -3,6 +3,9 @@
 //! Every row is state in -> state out at the rule's boundary. The rules are transcribed from the
 //! decompiled bytecode ranges cited in `fluid_flow.rs`; the coupled run that judges them as a whole
 //! is `world_sim.tsv` (B_FLUID), which reads the same arithmetic through `sim`.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::fluid::{Amount, FlowKind, LavaContact, SpreadWrite, TargetBlock, TargetCell};
 use law::fluid_flow::{
@@ -13,11 +16,7 @@ use law::fluid_flow::{
 use law::neighbor::Direction;
 
 fn rows() -> impl Iterator<Item = (usize, Vec<&'static str>)> {
-    include_str!("data/fluid_flow.tsv")
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.starts_with('#') && !line.trim().is_empty())
-        .map(|(line, row)| (line + 1, row.split('\t').collect()))
+    walk::rows!("data/fluid_flow.tsv", kinds).into_iter().map(|row| (row.line(), row.fields().to_vec()))
 }
 
 fn family<'a>(fields: &[&'a str]) -> &'a str { fields[0] }

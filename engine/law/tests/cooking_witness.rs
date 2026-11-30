@@ -16,6 +16,9 @@
 //! row's `ticks` (the 26.3 data says 200 for furnace, smoker and blast furnace alike, 600 for the
 //! campfire), the brewing stand (its mixes and its brew time are code, and no dossier exists in this
 //! worktree), fuel, experience, and the output slot's capacity.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::basis::clock::Crossing;
 use law::cooking::{row, Cook, Recipe, Station};
@@ -41,12 +44,9 @@ fn station_of(name: &str) -> Station {
 }
 
 fn table() -> Vec<Row> {
-    include_str!("data/cooking.tsv")
-        .lines()
-        .filter(|line| !line.starts_with('#') && !line.is_empty())
-        .map(|line| {
-            let field: Vec<&'static str> = line.split('\t').collect();
-            assert_eq!(field.len(), 5, "row must have 5 fields: {line}");
+    walk::rows!("data/cooking.tsv").into_iter().map(|line| {
+            let field = line.fields();
+            assert_eq!(field.len(), 5, "row must have 5 fields: {line:?}");
             Row {
                 station: station_of(field[0]),
                 inputs: field[1].split(',').collect(),

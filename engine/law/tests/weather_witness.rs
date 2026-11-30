@@ -5,6 +5,9 @@
 //! class-file reader kept outside the crate: the citation names the instruction offsets, so a
 //! disputed row is re-read, not argued about. `derived:` rows name a file and line of the crate.
 //! No row is a guess, and no expected value was taken from running this port.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::weather::{
     cauldron_fills, cauldron_level_fills, ice_melts, lerp, lightning_strikes, strike_fire_spread,
@@ -82,24 +85,21 @@ fn provenance<'a>(row: &[&'a str], line: usize) -> &'a str {
 fn weather_witness() {
     let mut rows = 0usize;
     let mut tags = std::collections::BTreeMap::new();
-    for (line, text) in include_str!("data/weather.tsv").lines().enumerate() {
-        if text.trim().is_empty() || text.trim_start().starts_with('#') {
-            continue;
-        }
+    for row in walk::rows!("data/weather.tsv", kinds) {
         rows += 1;
-        let f: Vec<&str> = text.split('\t').map(str::trim).collect();
-        provenance(&f, line);
+        let f = row.fields();
+        provenance(&f, row.line());
         *tags.entry(f[0]).or_insert(0usize) += 1;
         match f[0] {
             // `ServerLevel.advanceWeatherCycle`, one tick. The scripted sampler states the bounds the
             // jar asks for and the value it returns; the row states the state after the tick.
             "SKY" => {
-                assert_eq!(f.len(), 23, "row {line}");
+                assert_eq!(f.len(), 23, "row {row}");
                 let rules = match f[1] {
                     "ow" => SkyRules::OVERWORLD,
                     "frozen" => SkyRules { advance_weather: false, ..SkyRules::OVERWORLD },
                     "nosky" => SkyRules::NO_SKY,
-                    other => panic!("row {line}: unknown rules {other}"),
+                    other => panic!("row {row}: unknown rules {other}"),
                 };
                 let mut sky = Sky {
                     clear_weather_time: int(f[2]),
@@ -123,34 +123,34 @@ fn weather_witness() {
                 sky.advance(rules, |bounds| {
                     seen.push(bounds);
                     let (expected, returns) = scripted[seen.len() - 1];
-                    assert_eq!(bounds, expected, "row {line}: the sampler's bounds");
+                    assert_eq!(bounds, expected, "row {row}: the sampler's bounds");
                     returns
                 });
-                assert_eq!(seen.len(), scripted.len(), "row {line}: sampler calls");
-                assert_eq!(sky.clear_weather_time, int(f[15]), "row {line} clear");
-                assert_eq!(sky.thunder_time, int(f[16]), "row {line} thunder_time");
-                assert_eq!(sky.rain_time, int(f[17]), "row {line} rain_time");
-                assert_eq!(sky.thundering, flag(f[18]), "row {line} thundering");
-                assert_eq!(sky.raining, flag(f[19]), "row {line} raining");
-                assert_eq!(hex(sky.rain_level), f[20], "row {line} rain_level");
-                assert_eq!(hex(sky.thunder_level), f[21], "row {line} thunder_level");
+                assert_eq!(seen.len(), scripted.len(), "row {row}: sampler calls");
+                assert_eq!(sky.clear_weather_time, int(f[15]), "row {row} clear");
+                assert_eq!(sky.thunder_time, int(f[16]), "row {row} thunder_time");
+                assert_eq!(sky.rain_time, int(f[17]), "row {row} rain_time");
+                assert_eq!(sky.thundering, flag(f[18]), "row {row} thundering");
+                assert_eq!(sky.raining, flag(f[19]), "row {row} raining");
+                assert_eq!(hex(sky.rain_level), f[20], "row {row} rain_level");
+                assert_eq!(hex(sky.thunder_level), f[21], "row {row} thunder_level");
             }
             // `Level.getRainLevel(delta)` = `Mth.lerp(delta, oRainLevel, rainLevel)`.
             "LEVEL" => {
-                assert_eq!(f.len(), 6, "row {line}");
-                assert_eq!(hex(lerp(h32(f[1]), h32(f[2]), h32(f[3]))), f[4], "row {line}");
+                assert_eq!(f.len(), 6, "row {row}");
+                assert_eq!(hex(lerp(h32(f[1]), h32(f[2]), h32(f[3]))), f[4], "row {row}");
             }
             // `Level.isRaining`: the level, `canHaveWeather`, and the answer.
             "RAINING" => {
-                assert_eq!(f.len(), 5, "row {line}");
+                assert_eq!(f.len(), 5, "row {row}");
                 let rules = SkyRules { can_have_weather: flag(f[2]), ..SkyRules::OVERWORLD };
                 let sky = settled(h32(f[1]));
-                assert_eq!(hex(sky.rain_level_at(1.0)), f[1], "row {line}: a settled level");
-                assert_eq!(sky.is_raining(rules), flag(f[3]), "row {line}");
+                assert_eq!(hex(sky.rain_level_at(1.0)), f[1], "row {row}: a settled level");
+                assert_eq!(sky.is_raining(rules), flag(f[3]), "row {row}");
             }
             // `Level.getThunderLevel(delta)`: the thunder lerp times the rain lerp.
             "TLEVEL" => {
-                assert_eq!(f.len(), 8, "row {line}");
+                assert_eq!(f.len(), 8, "row {row}");
                 let sky = Sky {
                     o_thunder_level: h32(f[2]),
                     thunder_level: h32(f[3]),
@@ -158,17 +158,17 @@ fn weather_witness() {
                     rain_level: h32(f[5]),
                     ..Sky::default()
                 };
-                assert_eq!(hex(sky.thunder_level_at(h32(f[1]))), f[6], "row {line}");
+                assert_eq!(hex(sky.thunder_level_at(h32(f[1]))), f[6], "row {row}");
             }
             // `Biome.getHeightAdjustedTemperature`.
             "TEMP" => {
-                assert_eq!(f.len(), 7, "row {line}");
+                assert_eq!(f.len(), 7, "row {row}");
                 let noise: f64 = f[2].parse().unwrap();
-                assert_eq!(hex(temperature_at(h32(f[1]), noise, int(f[3]), int(f[4]))), f[5], "row {line}");
+                assert_eq!(hex(temperature_at(h32(f[1]), noise, int(f[3]), int(f[4]))), f[5], "row {row}");
             }
             // `Level.precipitationAt`: the sky, the three gates, and the biome's temperature.
             "PRECIP" => {
-                assert_eq!(f.len(), 8, "row {line}");
+                assert_eq!(f.len(), 8, "row {row}");
                 let rules = SkyRules::OVERWORLD;
                 let sky = settled(h32(f[1]));
                 let column = Column {
@@ -189,12 +189,12 @@ fn weather_witness() {
                     top_in_build_height: true,
                     below_in_build_height: true,
                 };
-                assert_eq!(sky.precipitation_at(rules, &column), precipitation(f[6]), "row {line}");
+                assert_eq!(sky.precipitation_at(rules, &column), precipitation(f[6]), "row {row}");
             }
             // `ServerLevel.tickPrecipitation`: the freeze below, the snow on top, and what the cell
             // below reports to its block.
             "EFFECT" => {
-                assert_eq!(f.len(), 22, "row {line}");
+                assert_eq!(f.len(), 22, "row {row}");
                 let rules = SkyRules { max_snow_height: int(f[2]), ..SkyRules::OVERWORLD };
                 let sky = settled(h32(f[1]));
                 let column = Column {
@@ -216,54 +216,54 @@ fn weather_witness() {
                     below_open_water: flag(f[13]),
                 };
                 let effect = sky.effect_at(rules, &column);
-                assert_eq!(effect.freeze_below, flag(f[18]), "row {line} freeze");
-                assert_eq!(effect.snow, snow_step(f[19]), "row {line} snow");
-                assert_eq!(effect.below, precipitation(f[20]), "row {line} below");
+                assert_eq!(effect.freeze_below, flag(f[18]), "row {row} freeze");
+                assert_eq!(effect.snow, snow_step(f[19]), "row {row} snow");
+                assert_eq!(effect.below, precipitation(f[20]), "row {row} below");
             }
             // `IceBlock.randomTick`.
             "ICE" => {
-                assert_eq!(f.len(), 5, "row {line}");
-                assert_eq!(ice_melts(int(f[1]) as u8, int(f[2]) as u8), flag(f[3]), "row {line}");
+                assert_eq!(f.len(), 5, "row {row}");
+                assert_eq!(ice_melts(int(f[1]) as u8, int(f[2]) as u8), flag(f[3]), "row {row}");
             }
             // `CauldronBlock.shouldHandlePrecipitation`.
             "CAULDRON" => {
-                assert_eq!(f.len(), 5, "row {line}");
-                assert_eq!(cauldron_fills(precipitation(f[1]), h32(f[2])), flag(f[3]), "row {line}");
+                assert_eq!(f.len(), 5, "row {row}");
+                assert_eq!(cauldron_fills(precipitation(f[1]), h32(f[2])), flag(f[3]), "row {row}");
             }
             // `LayeredCauldronBlock.handlePrecipitation`.
             "CLEVEL" => {
-                assert_eq!(f.len(), 7, "row {line}");
+                assert_eq!(f.len(), 7, "row {row}");
                 let next = cauldron_level_fills(int(f[1]) as u8, precipitation(f[2]), precipitation(f[3]), h32(f[4]));
                 let expected = if f[5] == "-" { None } else { Some(int(f[5]) as u8) };
-                assert_eq!(next, expected, "row {line}");
+                assert_eq!(next, expected, "row {row}");
             }
             // `ServerLevel.tickThunder`.
             "STRIKE" => {
-                assert_eq!(f.len(), 6, "row {line}");
-                assert_eq!(lightning_strikes(flag(f[1]), flag(f[2]), int(f[3])), flag(f[4]), "row {line}");
+                assert_eq!(f.len(), 6, "row {row}");
+                assert_eq!(lightning_strikes(flag(f[1]), flag(f[2]), int(f[3])), flag(f[4]), "row {row}");
             }
             // `LightningBolt.tick`: the fire a strike asks for, by difficulty.
             "SPREAD" => {
-                assert_eq!(f.len(), 4, "row {line}");
+                assert_eq!(f.len(), 4, "row {row}");
                 let difficulty = match f[1] {
                     "0" => Difficulty::Peaceful,
                     "1" => Difficulty::Easy,
                     "2" => Difficulty::Normal,
                     "3" => Difficulty::Hard,
-                    other => panic!("row {line}: unknown difficulty {other}"),
+                    other => panic!("row {row}: unknown difficulty {other}"),
                 };
-                assert_eq!(strike_fire_spread(difficulty), int(f[2]) as u32, "row {line}");
+                assert_eq!(strike_fire_spread(difficulty), int(f[2]) as u32, "row {row}");
             }
             // `LightningBolt.spawnFire`: the four gates before fire is written.
             "IGNITE" => {
-                assert_eq!(f.len(), 7, "row {line}");
+                assert_eq!(f.len(), 7, "row {row}");
                 assert_eq!(
                     strike_ignites(flag(f[1]), flag(f[2]), flag(f[3]), flag(f[4])),
                     flag(f[5]),
-                    "row {line}"
+                    "row {row}"
                 );
             }
-            other => panic!("row {line}: unknown tag {other}"),
+            other => panic!("row {row}: unknown tag {other}"),
         }
     }
     assert!(rows >= 80, "the table is short: {rows} rows");

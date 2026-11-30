@@ -13,6 +13,9 @@
 //! `PORTAL_TRANSIT` rows of `data/vehicles_wormholes.tsv`. So it is judged here by what the world
 //! adds — the body lands inside the frame the engine built, on its floor, and turns only on an axis
 //! change.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::basis::cell::{BlockId, StateId, WorldMut};
 use law::portal::{self, DimensionHeightBounds, FoundRectangle, PortalAxis, PortalTransit, WorldBorderBounds};
@@ -21,8 +24,6 @@ use law::{Block, BlockPos, BoxWorld, Vec3};
 
 // The portal rows are `mounts_breath_void.tsv`'s `portal` and `poi` rows, re-run here on the engine's
 // own world; `portal_wire.tsv` was their duplicate and is gone (S236).
-const TABLE: &str = include_str!("data/mounts_breath_void.tsv");
-
 fn stone() -> Block {
     Block { air: false, ..Block::default() }
 }
@@ -97,11 +98,8 @@ fn hash(h: &mut u64, write: &portal_wire::PortalWrite) {
 #[test]
 fn portal_build_rows_run_on_the_engine_world() {
     let mut rows = 0usize;
-    for (idx, raw) in TABLE.lines().enumerate() {
-        if raw.trim().is_empty() || raw.starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = raw.split('\t').collect();
+    for raw in walk::rows!("data/mounts_breath_void.tsv", kinds) {
+        let f = raw.fields();
         if f[0] != "PORTAL_BUILD" && f[0] != "portal" {
             continue;
         }
@@ -122,13 +120,13 @@ fn portal_build_rows_run_on_the_engine_world() {
         let mut wire = Wire::engine(&base, dims);
         let got = portal::nether_exit(&mut wire, None, origin, axis, false).map(|r| r.min_corner);
 
-        assert_eq!(got, expected, "row {idx} ({}) portal base on the engine's world: {raw}", f[1]);
-        assert_eq!(wire.writes().len(), expected_writes, "row {idx} portal writes: {raw}");
+        assert_eq!(got, expected, "row {raw} ({}) portal base on the engine's world: {raw}", f[1]);
+        assert_eq!(wire.writes().len(), expected_writes, "row {raw} portal writes: {raw}");
         let mut h: u64 = 0xcbf29ce484222325;
         for write in wire.writes() {
             hash(&mut h, write);
         }
-        assert_eq!(h, expected_hash, "row {idx} portal write log: {raw}");
+        assert_eq!(h, expected_hash, "row {raw} portal write log: {raw}");
 
         // The frame the law just built, read back out of the cells: `getExitPortal`'s own path, so
         // the builder and the read-back must name the same rectangle. Before this lane the read-back
@@ -138,7 +136,7 @@ fn portal_build_rows_run_on_the_engine_world() {
             assert_eq!(
                 portal_wire::frame_at(&wire, corner),
                 Some((built, axis)),
-                "row {idx} frame read back from the cells: {raw}"
+                "row {raw} frame read back from the cells: {raw}"
             );
         }
     }
@@ -152,11 +150,8 @@ fn portal_poi_rows_read_the_filter_from_the_world() {
     let portal_x = BlockId::of("nether_portal").default_state().with("axis", "x");
     let dims = DimensionHeightBounds::default_mc();
     let mut rows = 0usize;
-    for (idx, raw) in TABLE.lines().enumerate() {
-        if raw.trim().is_empty() || raw.starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = raw.split('\t').collect();
+    for raw in walk::rows!("data/mounts_breath_void.tsv", kinds) {
+        let f = raw.fields();
         if f[0] != "PORTAL_POI" && f[0] != "poi" {
             continue;
         }
@@ -173,7 +168,7 @@ fn portal_poi_rows_read_the_filter_from_the_world() {
         assert_eq!(
             portal::find_closest_portal_position(&wire, origin, is_nether, &candidates),
             expected,
-            "row {idx} poi on the engine's cells: {raw}"
+            "{raw:?} poi on the engine's cells"
         );
         drop(wire);
     }
@@ -265,8 +260,6 @@ fn portal_wire_reports_the_engine_write_log_and_the_dimension_it_was_given() {
     assert_eq!(wire.writes().iter().filter(|w| w.flags == 3).count(), 14, "the 4x5 ring, flag 3");
 }
 
-const TRANSIT: &str = include_str!("data/vehicles_wormholes.tsv");
-
 /// The engine's saved world: `engine/world/tests/fixtures/world`, read by its own snapshot reader.
 fn saved_world() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../world/tests/fixtures/world")
@@ -302,8 +295,8 @@ fn portal_transit_rows_cross_with_frames_read_from_the_world() {
     let f32b = |s: &str| f32::from_bits(b32(s));
     let d64 = |s: &str| f64::from_bits(b64(s));
     let (mut rows, mut degenerate) = (0usize, 0usize);
-    for (idx, raw) in TRANSIT.lines().enumerate() {
-        let f: Vec<&str> = raw.split_whitespace().collect();
+    for raw in walk::rows!("data/vehicles_wormholes.tsv", kinds) {
+        let f = raw.fields();
         if f[0] != "PORTAL_TRANSIT" {
             continue;
         }
@@ -344,33 +337,33 @@ fn portal_transit_rows_cross_with_frames_read_from_the_world() {
         assert_eq!(
             portal_wire::frame_at(&wire, entry_cell),
             Some((entry_rect, entry_axis)),
-            "row {idx} {} entry frame read back",
+            "row {raw} {} entry frame read back",
             f[1]
         );
         assert_eq!(
             portal_wire::frame_at(&wire, exit_cell),
             Some((exit_rect, exit_axis)),
-            "row {idx} {} exit frame read back",
+            "row {raw} {} exit frame read back",
             f[1]
         );
 
         let crossing = portal_wire::cross_portal(
             &mut wire, entry_cell, exit_cell, true, &[exit_cell], (0.6, 1.8), from,
         )
-        .unwrap_or_else(|| panic!("row {idx} {}: no crossing", f[1]));
-        assert_eq!((crossing.entry, crossing.entry_axis), (entry_rect, entry_axis), "row {idx} {}", f[1]);
-        assert_eq!((crossing.exit, crossing.exit_axis), (exit_rect, exit_axis), "row {idx} {}", f[1]);
-        assert_eq!(crossing.found, Some(exit_cell), "row {idx} {} record", f[1]);
+        .unwrap_or_else(|| panic!("row {raw} {}: no crossing", f[1]));
+        assert_eq!((crossing.entry, crossing.entry_axis), (entry_rect, entry_axis), "row {raw} {}", f[1]);
+        assert_eq!((crossing.exit, crossing.exit_axis), (exit_rect, exit_axis), "row {raw} {}", f[1]);
+        assert_eq!(crossing.found, Some(exit_cell), "row {raw} {} record", f[1]);
 
         let got = crossing.landed;
-        assert_eq!(got.position.x.to_bits(), b64(f[28]), "row {idx} {} abs.x", f[1]);
-        assert_eq!(got.position.y.to_bits(), b64(f[29]), "row {idx} {} abs.y", f[1]);
-        assert_eq!(got.position.z.to_bits(), b64(f[30]), "row {idx} {} abs.z", f[1]);
-        assert_eq!(got.velocity.x.to_bits(), b64(f[31]), "row {idx} {} abs.vx", f[1]);
-        assert_eq!(got.velocity.y.to_bits(), b64(f[32]), "row {idx} {} abs.vy", f[1]);
-        assert_eq!(got.velocity.z.to_bits(), b64(f[33]), "row {idx} {} abs.vz", f[1]);
-        assert_eq!(got.yaw.to_bits(), b32(f[34]), "row {idx} {} abs.yRot", f[1]);
-        assert_eq!(got.pitch.to_bits(), b32(f[35]), "row {idx} {} abs.xRot", f[1]);
+        assert_eq!(got.position.x.to_bits(), b64(f[28]), "row {raw} {} abs.x", f[1]);
+        assert_eq!(got.position.y.to_bits(), b64(f[29]), "row {raw} {} abs.y", f[1]);
+        assert_eq!(got.position.z.to_bits(), b64(f[30]), "row {raw} {} abs.z", f[1]);
+        assert_eq!(got.velocity.x.to_bits(), b64(f[31]), "row {raw} {} abs.vx", f[1]);
+        assert_eq!(got.velocity.y.to_bits(), b64(f[32]), "row {raw} {} abs.vy", f[1]);
+        assert_eq!(got.velocity.z.to_bits(), b64(f[33]), "row {raw} {} abs.vz", f[1]);
+        assert_eq!(got.yaw.to_bits(), b32(f[34]), "row {raw} {} abs.yRot", f[1]);
+        assert_eq!(got.pitch.to_bits(), b32(f[35]), "row {raw} {} abs.xRot", f[1]);
     }
     assert_eq!((rows, degenerate), (5, 1), "the transit rows, and the one a world cannot hold");
 }

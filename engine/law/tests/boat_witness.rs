@@ -3,6 +3,9 @@
 //! / `box_scene` below, verbatim from that witness. A case that pins a value as a bit pattern is
 //! compared with `to_bits`; a case whose gold prints `%.4f`/`%.6f` is compared as a literal, or
 //! as `~x` for the two rows that used a `1e-6` tolerance.
+#[path = "support/walk.rs"]
+mod walk;
+
 use law::boat::{self, Boat, BoatBody, BoatStatus, Controls};
 use law::math;
 use law::{Aabb, Block, BlockPos, BoxWorld, Fluid, FluidFlowBlock, FluidKind, Pose, Vec3, World};
@@ -276,14 +279,10 @@ fn controls_of(s: &str) -> Controls {
 fn boat_rows() {
     // A row that runs a tick continues the body of the same `(scene, run)`; a new run starts over.
     let mut runs: HashMap<String, (BoatTestWorld, BoatBody)> = HashMap::new();
-    for (line, row) in include_str!("data/boat.tsv").lines().enumerate() {
-        let row = row.trim();
-        if row.is_empty() || row.starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = row.split_whitespace().collect();
-        let at = |i: usize| *f.get(i).unwrap_or_else(|| panic!("row {line} ({row}): no field {i}"));
-        let case = || format!("boat row {line}: {row}");
+    for row in walk::rows!("data/boat.tsv", kinds) {
+        let f = row.fields();
+        let at = |i: usize| *f.get(i).unwrap_or_else(|| panic!("{row}: no field {i}"));
+        let case = || format!("{row:?}");
         match f[0] {
             "TICK" | "EJECT" => {
                 let (scene, run) = (at(1), at(2));
@@ -492,7 +491,7 @@ fn boat_rows() {
                 assert_eq!(b.yaw.to_bits(), at(8).parse::<u32>().unwrap(), "{} trace yaw", case());
                 assert_eq!(hs.to_bits(), at(9).parse::<u64>().unwrap(), "{} trace horizontal speed", case());
             }
-            other => panic!("boat row {line}: unknown kind {other}"),
+            other => panic!("{row}: unknown kind {other}"),
         }
     }
 }

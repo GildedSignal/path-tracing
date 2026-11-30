@@ -1,3 +1,6 @@
+#[path = "support/walk.rs"]
+mod walk;
+
 #[path = "support/json.rs"]
 mod json;
 #[path = "support/server_resources.rs"]
@@ -1024,7 +1027,7 @@ fn replay_track(path: &Path) -> Result<u64, String> {
 fn tracks() {
     let root = std::env::var_os("PATHTRACING_RECORDINGS").map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../recordings"));
-    let gate: Vec<&str> = include_str!("data/track_gate.txt").lines().filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let gate: Vec<&str> = walk::rows!("data/track_gate.txt").rows().iter().map(|row| row.written()).collect();
     if !root.exists() {
         println!("tracks: no recordings at {}; the track gate is not judged here", root.display());
         return;
@@ -1083,7 +1086,7 @@ fn event_face() {
     let tracks = std::env::var_os("PATHTRACING_RECORDINGS").map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../recordings"));
     if tracks.exists() {
-        for name in include_str!("data/track_gate.txt").lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        for name in walk::rows!("data/track_gate.txt").rows().iter().map(|row| row.written()) {
             let text = fs::read_to_string(tracks.join(name)).unwrap();
             let state = load_state(&Object::parse(text.lines().next().unwrap()).object("initialPlayer"));
             let (min, max) = track_bounds(&text, &state);

@@ -22,6 +22,9 @@
 //! One gap is written nowhere rather than invented: the creeper (power `3.0`, charged `6.0`, fire
 //! false, source mob). No harness, dossier, recording or crate line in this tree carries its power,
 //! so `Blast` has no `CREEPER` row and `Source::Mob` has no row yet.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::{blast, explosion::ExplosionProfile, Aabb, Block, BoxWorld, CollisionContext, Fluid, FluidKind, Vec3, World};
 
@@ -78,31 +81,30 @@ fn cells(fields: &[&str], at: usize) -> (BoxWorld, usize) {
 #[test]
 fn blast_rows() {
     let context = CollisionContext::empty(0.0);
-    for (line, row) in include_str!("data/blast.tsv").lines().enumerate() {
-        if row.trim().is_empty() || row.starts_with('#') { continue; }
-        let fields: Vec<&str> = row.split_whitespace().collect();
+    for row in walk::rows!("data/blast.tsv", own) {
+        let fields = row.fields();
         let provenance = *fields.last().unwrap();
         assert!(
             provenance.starts_with("jar:") || provenance.starts_with("recording:") || provenance.starts_with("derived:"),
-            "row {line} states no provenance: {row}"
+            "{row:?} states no provenance"
         );
         match fields[0] {
             // The row itself: a cause enters nothing but power, fire and source.
             "ROW" => {
-                assert_eq!(fields.len(), 6, "row {line}");
+                assert_eq!(fields.len(), 6, "{row}");
                 let blast = burst(fields[1]);
-                assert_eq!(blast.power.to_bits(), u32::from_str_radix(fields[2], 16).unwrap(), "row {line} power");
-                assert_eq!(blast.fire, fields[3] == "1", "row {line} fire");
-                assert_eq!(blast.source, source(fields[4]), "row {line} source");
+                assert_eq!(blast.power.to_bits(), u32::from_str_radix(fields[2], 16).unwrap(), "{row} power");
+                assert_eq!(blast.fire, fields[3] == "1", "{row} fire");
+                assert_eq!(blast.source, source(fields[4]), "{row} source");
                 // One profile for every cause that hurts a body: the crate's own TNT row at `power`.
                 assert_eq!(blast.profile(), ExplosionProfile {
                     radius: blast.power,
                     damages_entities: true,
                     knockback_multiplier: 1.0,
                     zero_kb_for_flying_player: false,
-                }, "row {line} profile");
+                }, "{row} profile");
                 if fields[1] == "TNT" {
-                    assert_eq!(blast.profile(), ExplosionProfile::tnt(), "row {line} is the pinned TNT profile");
+                    assert_eq!(blast.profile(), ExplosionProfile::tnt(), "{row} is the pinned TNT profile");
                 }
             }
             // The ray the field is built on: a fluid never blocks, a solid does, a target inside a
@@ -110,39 +112,39 @@ fn blast_rows() {
             "SEES" => {
                 let (from, to) = (point(&fields, 1), point(&fields, 4));
                 let (world, at) = cells(&fields, 7);
-                assert_eq!(at + 2, fields.len(), "row {line} field count");
+                assert_eq!(at + 2, fields.len(), "{row} field count");
                 let reaches = blast::misses(from, to, |p| world.collision_shape(p, context));
-                assert_eq!(reaches, fields[at] == "1", "row {line} sees: {row}");
+                assert_eq!(reaches, fields[at] == "1", "{row} sees");
             }
             // The field alone: the share of the body's sample rays that reach the point.
             "FIELD" => {
                 let (centre, lo, hi) = (point(&fields, 1), point(&fields, 4), point(&fields, 7));
                 let body = Aabb::new(lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
                 let (world, at) = cells(&fields, 10);
-                assert_eq!(at + 2, fields.len(), "row {line} field count");
+                assert_eq!(at + 2, fields.len(), "{row} field count");
                 let exposure = blast::exposure_in(centre, body, &world, context);
-                assert_eq!(exposure.to_bits(), h32(fields[at]).to_bits(), "row {line} exposure: {row}");
+                assert_eq!(exposure.to_bits(), h32(fields[at]).to_bits(), "{row} exposure");
             }
             // The falloff alone: what the cause contributes is `power` and nothing else.
             "CURVE" => {
-                assert_eq!(fields.len(), 6, "row {line}");
+                assert_eq!(fields.len(), 6, "{row}");
                 let dist_sqr = f64::from_bits(u64::from_str_radix(fields[2], 16).unwrap());
                 let damage = blast::damage(burst(fields[1]), dist_sqr, h32(fields[3]));
-                assert_eq!(damage.to_bits(), h32(fields[4]).to_bits(), "row {line} damage: {row}");
+                assert_eq!(damage.to_bits(), h32(fields[4]).to_bits(), "{row} damage");
             }
             // The whole behaviour: a burst at a point, a body, and the world between them.
             "BODY" => {
                 let (centre, feet) = (point(&fields, 2), point(&fields, 5));
                 let height: f32 = fields[8].parse().unwrap();
                 let (world, at) = cells(&fields, 9);
-                assert_eq!(at + 2, fields.len(), "row {line} field count");
+                assert_eq!(at + 2, fields.len(), "{row} field count");
                 let body = Aabb::player(feet, height);
                 let exposure = blast::exposure_in(centre, body, &world, context);
                 let dist_sqr = feet.minus(centre).length_sqr();
                 let damage = blast::damage(burst(fields[1]), dist_sqr, exposure);
-                assert_eq!(damage.to_bits(), h32(fields[at]).to_bits(), "row {line} damage: {row}");
+                assert_eq!(damage.to_bits(), h32(fields[at]).to_bits(), "{row} damage");
             }
-            other => panic!("row {line}: unknown kind {other}"),
+            other => panic!("{row}: unknown kind {other}"),
         }
     }
 }
@@ -151,10 +153,5 @@ fn blast_rows() {
 /// this pins the set of rows itself, so deleting a row fails the build. N is the table as it stands.
 #[test]
 fn table_row_counts() {
-    assert_eq!(rows_of(include_str!("data/blast.tsv")), 21, "data/blast.tsv");
-}
-
-/// Data rows: not blank, not a comment.
-fn rows_of(text: &str) -> usize {
-    text.lines().filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty()).count()
+    assert_eq!(walk::rows!("data/blast.tsv", own).len(), 21, "data/blast.tsv");
 }

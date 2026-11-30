@@ -6,12 +6,14 @@
 //! carry. A row is a claim about those tables, so a claim that drifts fails against the jar, not
 //! against itself. `data/sensors.tsv`'s `provenance` column is checked too: every row name it
 //! cites must exist in the table it names.
+#[path = "support/walk.rs"]
+mod walk;
+
 
 use law::interact::Direction;
 use law::sensors::{self, Face, Feedback, Map, Sense, Support, Until};
 use law::{redstone, shapes::Axis};
 
-const TABLE: &str = include_str!("data/sensors.tsv");
 const HOOKS: &str = include_str!("data/world_hooks.tsv");
 const REDSTONE: &str = include_str!("data/cauldron_redstone.tsv");
 const PROJECTILES: &str = include_str!("data/projectiles_redstone.tsv");
@@ -19,11 +21,10 @@ const ITEMS: &str = include_str!("data/world_items_vehicles.tsv");
 
 // ---------------------------------------------------------------- the jar tables, as rows
 
-fn rows<'a>(table: &'a str, kind: &str) -> Vec<Vec<&'a str>> {
-    table
-        .lines()
-        .filter(|line| line.split_whitespace().next() == Some(kind))
-        .map(|line| line.split_whitespace().collect())
+fn rows(file: &str, kind: &str) -> Vec<Vec<&'static str>> {
+    walk::Table::ragged(file, table_named(file)).into_iter()
+        .filter(|row| row.kind() == kind)
+        .map(|row| row.fields().to_vec())
         .collect()
 }
 
@@ -185,8 +186,8 @@ fn feedback(s: &str) -> Feedback {
 fn the_table_in_the_witness_is_the_table_in_the_law() {
     let num = |s: &str| if s == "-" { None } else { Some(s.parse::<u32>().unwrap()) };
     let mut seen = 0;
-    for line in TABLE.lines().filter(|line| !line.starts_with('#') && !line.trim().is_empty()) {
-        let f: Vec<&str> = line.split_whitespace().collect();
+    for row in walk::rows!("data/sensors.tsv") {
+        let f = row.fields();
         let row = sensors::row(f[0]).unwrap_or_else(|| panic!("no row named {}", f[0]));
         assert_eq!(row.sense, sense(f[1]), "{} sense", f[0]);
         assert_eq!(row.map, map(f[2]), "{} map", f[0]);
@@ -207,15 +208,15 @@ fn the_table_in_the_witness_is_the_table_in_the_law() {
             match name.split_once('/') {
                 Some((k, cited)) => {
                     kind = k;
-                    let found = rows(table_named(table), kind);
+                    let found = rows(table, kind);
                     assert!(found.iter().any(|r| r.get(1) == Some(&cited)), "{table}:{kind}/{cited} is cited but absent");
                 }
-                None if !rows(table_named(table), name).is_empty() => {}
+                None if !rows(table, name).is_empty() => {}
                 None if kind.is_empty() => {
                     panic!("{table}:{name} is cited but absent");
                 }
                 None => {
-                    let found = rows(table_named(table), kind);
+                    let found = rows(table, kind);
                     assert!(found.iter().any(|r| r.get(1) == Some(&name)), "{table}:{kind}/{name} is cited but absent");
                 }
             }
@@ -230,7 +231,7 @@ fn the_table_in_the_witness_is_the_table_in_the_law() {
 #[test]
 fn the_plate_rows_are_the_jar_log() {
     let mut traces = 0;
-    for row in rows(HOOKS, "PLATE_TRACE") {
+    for row in rows("world_hooks.tsv", "PLATE_TRACE") {
         let (name, log) = (row[1], last(&row));
         let weighted = log.contains("weighted_pressure_plate");
         let plate = if weighted { sensors::PLATE_WEIGHTED_LIGHT } else { sensors::PLATE_STANDARD };
@@ -249,16 +250,16 @@ fn the_plate_rows_are_the_jar_log() {
     }
     assert_eq!(traces, 13);
     // A release writes and owes nothing; a held press writes nothing and owes the re-read.
-    let release = rows(HOOKS, "PLATE_TRACE").into_iter().find(|r| r[1] == "wood_release_tick").unwrap();
+    let release = rows("world_hooks.tsv", "PLATE_TRACE").into_iter().find(|r| r[1] == "wood_release_tick").unwrap();
     assert_eq!(field(&sets(last(&release))[0], "pow"), Some("false"), "the release row no longer releases");
     assert!(scheduled(last(&release)).is_empty(), "the release row schedules nothing");
     assert_eq!(sensors::PLATE_STANDARD.fall_tick(true), None, "a plate owes no tick on release");
-    let held = rows(HOOKS, "PLATE_TRACE").into_iter().find(|r| r[1] == "wood_held_tick").unwrap();
+    let held = rows("world_hooks.tsv", "PLATE_TRACE").into_iter().find(|r| r[1] == "wood_held_tick").unwrap();
     assert!(sets(last(&held)).is_empty() && !scheduled(last(&held)).is_empty(), "the held row is a bare tick");
 
     // The weighted plates: the weight, the count, its signal and its press — 22 rows.
     let mut weighted = 0;
-    for row in rows(HOOKS, "PLATE_WEIGHTED") {
+    for row in rows("world_hooks.tsv", "PLATE_WEIGHTED") {
         let max: i32 = row[1].parse().unwrap();
         let count: i32 = row[2].parse().unwrap();
         let signal: u8 = row[3].parse().unwrap();
@@ -272,7 +273,7 @@ fn the_plate_rows_are_the_jar_log() {
     assert_eq!(weighted, 22);
 
     // The plate's face is `Up`, on all six sides.
-    let signals = rows(HOOKS, "PLATE_SIGNALS").remove(0);
+    let signals = rows("world_hooks.tsv", "PLATE_SIGNALS").remove(0);
     let own: u8 = signals[1].strip_prefix("own=").unwrap().parse().unwrap();
     for kv in signals[2].split(',') {
         let (side, want) = kv.split_once('=').unwrap();
@@ -301,7 +302,7 @@ fn connected(face: &str, facing: Direction) -> Direction {
 #[test]
 fn the_button_rows_are_the_jar_log() {
     let mut saw = 0;
-    for row in rows(HOOKS, "BUTTON_TRACE").into_iter().chain(rows(HOOKS, "BUTTON_GEOM")) {
+    for row in rows("world_hooks.tsv", "BUTTON_TRACE").into_iter().chain(rows("world_hooks.tsv", "BUTTON_GEOM")) {
         let (name, log) = (row[1], last(&row));
         let Some(set) = sets(log).into_iter().next() else { continue };
         let wooden = set.block.starts_with("oak");
@@ -333,7 +334,7 @@ fn the_button_rows_are_the_jar_log() {
     }
     assert_eq!(saw, 11, "six BUTTON_GEOM rows and five trace rows that write");
     // The two pressed times and the counts they belong to: `BUTTON_META 12 30 2 20`.
-    let meta = rows(HOOKS, "BUTTON_META").remove(0);
+    let meta = rows("world_hooks.tsv", "BUTTON_META").remove(0);
     assert_eq!(sensors::BUTTON_WOOD.press, Some(meta[2].parse().unwrap()), "12 wooden buttons hold 30");
     assert_eq!(sensors::BUTTON_STONE.press, Some(meta[4].parse().unwrap()), "2 stone buttons hold 20");
     assert_eq!(sensors::BUTTON_STONE.fall_tick(true), None, "a button owes no tick on release");
@@ -346,7 +347,7 @@ fn the_button_rows_are_the_jar_log() {
 fn the_tripwire_rows_are_the_jar_log() {
     let (wire, hook) = (sensors::TRIPWIRE_WIRE, sensors::TRIPWIRE_HOOK);
     let (mut traces, mut echoes, mut hooks) = (0, 0, 0);
-    for row in rows(HOOKS, "TRIPWIRE_TRACE") {
+    for row in rows("world_hooks.tsv", "TRIPWIRE_TRACE") {
         let (name, log) = (row[1], last(&row));
         for set in sets(log) {
             match set.block {
@@ -387,7 +388,7 @@ fn the_tripwire_rows_are_the_jar_log() {
     assert_eq!(wire.support, None, "the wire announces no support — it scans for its hook");
     assert_eq!(wire.release, Some(0));
     // `TRIPWIRE_HOOK_SIGNAL DOWN=0,…,EAST=15` for `facing = East`.
-    let signals = rows(HOOKS, "TRIPWIRE_HOOK_SIGNAL").remove(0);
+    let signals = rows("world_hooks.tsv", "TRIPWIRE_HOOK_SIGNAL").remove(0);
     for kv in signals[1].split(',') {
         let (side, want) = kv.split_once('=').unwrap();
         assert_eq!(hook.direct(15, Direction::East, named(side)), want.parse::<u8>().unwrap(), "HOOK_SIGNAL {side}");
@@ -401,7 +402,7 @@ fn the_tripwire_rows_are_the_jar_log() {
 fn the_observer_row_is_the_jar_rows() {
     let observer = sensors::OBSERVER;
     let mut arms = 0;
-    for row in rows(REDSTONE, "OBSERVER_ARMS") {
+    for row in rows("cauldron_redstone.tsv", "OBSERVER_ARMS") {
         let bit = |i: usize| row[i] == "1";
         let sensed = bit(1) && !bit(3) && !bit(4);
         let want = match row[5] {
@@ -420,7 +421,7 @@ fn the_observer_row_is_the_jar_rows() {
     }
     assert_eq!(arms, 16);
     // The tick: a rise owes `press` (the off), a fall owes nothing.
-    for row in rows(REDSTONE, "OBSERVER_TICK") {
+    for row in rows("cauldron_redstone.tsv", "OBSERVER_TICK") {
         let (powered, after) = (row[1] == "1", row[2] == "1");
         assert_ne!(powered, after, "an observer tick moves the field");
         if powered {
@@ -445,7 +446,7 @@ fn the_detector_rows_are_the_jar_tables() {
     // `DAYLIGHT <sky> <sun angle, f32 bits> <inverted> <level>`: 140 rows.
     let mut daylight = 0;
     let mut levels = std::collections::BTreeSet::new();
-    for row in rows(PROJECTILES, "DAYLIGHT") {
+    for row in rows("projectiles_redstone.tsv", "DAYLIGHT") {
         let sky: i32 = row[1].parse().unwrap();
         let angle = f32::from_bits(u32::from_str_radix(row[2], 16).unwrap());
         let inverted = row[3] == "1";
@@ -462,7 +463,7 @@ fn the_detector_rows_are_the_jar_tables() {
 
     // `TARGET_STR <axis> <hit> <hit> <hit> <strength>`, `TARGET_CONST <arrows> <other>`.
     let mut target = 0;
-    for row in rows(PROJECTILES, "TARGET_STR") {
+    for row in rows("projectiles_redstone.tsv", "TARGET_STR") {
         let axis = match row[1] {
             "x" => Axis::X,
             "y" => Axis::Y,
@@ -479,7 +480,7 @@ fn the_detector_rows_are_the_jar_tables() {
     // `TARGET_CONST 20 8`: one jar row with both numbers is the two rows the block is — the end's
     // delay belongs to the trigger, so the table splits the block rather than growing a second
     // delay column that every other row would carry empty.
-    let constant = rows(PROJECTILES, "TARGET_CONST").remove(0);
+    let constant = rows("projectiles_redstone.tsv", "TARGET_CONST").remove(0);
     let arrows: u32 = constant[1].parse().unwrap();
     let other: u32 = constant[2].parse().unwrap();
     assert_eq!(sensors::TARGET_ARROW.press, Some(arrows), "an arrow's end is 20");
@@ -507,7 +508,7 @@ fn the_detector_rows_are_the_jar_tables() {
 fn the_detector_rail_row_is_the_jar_table() {
     let rail = sensors::DETECTOR_RAIL;
     let mut presses = 0;
-    for (idx, row) in rows(ITEMS, "HOOK_DETECTOR_STEP").into_iter().enumerate() {
+    for (idx, row) in rows("world_items_vehicles.tsv", "HOOK_DETECTOR_STEP").into_iter().enumerate() {
         let powered = row[1] == "1";
         let cart = row[2] == "1";
         let flags: i32 = row[4].parse().unwrap();
@@ -522,7 +523,7 @@ fn the_detector_rail_row_is_the_jar_table() {
     }
     assert_eq!(presses, 1);
     // `HOOK_DETECTOR_BB`: the search box is the cell, a fifth in from every side but the top.
-    let bb = rows(ITEMS, "HOOK_DETECTOR_BB").remove(0);
+    let bb = rows("world_items_vehicles.tsv", "HOOK_DETECTOR_BB").remove(0);
     let pos = [bb[1].parse().unwrap(), bb[2].parse().unwrap(), bb[3].parse().unwrap()];
     let want: Vec<f64> = bb[4..10].iter().map(|h| f64::from_bits(u64::from_str_radix(h, 16).unwrap())).collect();
     let got = law::block_hooks::detector_rail_search_bb(pos);
@@ -544,7 +545,7 @@ fn the_detector_rail_row_is_the_jar_table() {
 #[test]
 fn the_rail_certificate_is_the_jar_rows() {
     let mut owed_at = Vec::new();
-    for row in rows(ITEMS, "HOOK_DETECTOR_STEP") {
+    for row in rows("world_items_vehicles.tsv", "HOOK_DETECTOR_STEP") {
         let (powered0, has_cart) = (row[1] == "1", row[2] == "1");
         let cert = law::block_hooks::detector_rail_certificate(powered0, has_cart);
         assert_eq!(cert.field, has_cart, "{}: the field is the cart", row[1]);
