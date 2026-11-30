@@ -132,6 +132,11 @@ final class ResidentRunner {
     }
     static void tick(Minecraft mc) {
         if (mc.player == null || mc.level == null || NativeChannel.loadFailure() != null) return;
+        // LocalPlayer.tick returns before reading inputs until the client has loaded.
+        if (!mc.player.connection.hasClientLoaded()) {
+            if (executing && !retryActive(mc)) cancel(mc);
+            return;
+        }
         long[] answer = null;
         if (pending != null) {
             ResidentSource.difficulty(mc);

@@ -38,6 +38,11 @@ pub fn try_tick_with_collision(s: &mut PlayerState, world: &impl World, input: &
 /// The tick, returning its contact damage request (resolved on the server's timeline, never here).
 pub fn tick_with_contact(s: &mut PlayerState, world: &impl World, input: &Input) -> Option<ContactDamage> { unported(s, world, input).contact }
 
+/// The horizontal dead zone applied by LivingEntity.aiStep before travel.
+pub fn snaps_horizontal_to_zero(velocity: Vec3) -> bool {
+    velocity.horizontal_sqr() < 9.0e-6
+}
+
 fn modeled_effects(s: &PlayerState) -> bool {
     let p = &s.profile;
     p.jump_boost.is_some() || p.speed_effect.is_some() || p.slowness_effect.is_some() || p.blindness || p.fire_resistance
@@ -99,7 +104,7 @@ pub fn step(s: &mut PlayerState, world: &impl World, input: &Input) -> Result<Ef
     s.speed = s.movement_speed_value() as f32;
     if !s.flying && s.in_water && input.sneak { s.velocity.y -= 0.04f32 as f64; }
     COOLDOWN.cool(&mut s.no_jump_delay);
-    if s.velocity.horizontal_sqr() < 9.0e-6 { (s.velocity.x, s.velocity.z) = (0.0, 0.0); }
+    if snaps_horizontal_to_zero(s.velocity) { (s.velocity.x, s.velocity.z) = (0.0, 0.0); }
     if s.velocity.y.abs() < 0.003 { s.velocity.y = 0.0; }
     let mut movement = steer(input, slowly, s);
     let mut climb_cache = (block_pos(s.position), climbable(s, world));

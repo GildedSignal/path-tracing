@@ -66,3 +66,26 @@ lunch my client and the bot's client on your version so that i can check the spi
 ---
 
 my client crashed
+
+---
+
+alright this is actually quite good, it can now do independent things easily and quite fast but medium and longer things it keeps failing, is this because you have not finished? Two issues is that it got got by cacti and was stuck in a loop of hurting but i guess it's because the port is not done totally and same idea i supppose when he died in lava. 
+
+---
+
+why did it fell in the lava in the first place then? did it not saw it as danger? the bot is ok with dmg but it should foresee that it is mortal and therefore a T that's too long compared to alternatives 
+
+---
+
+my pc was lagging so it may have caused small deviations but it should not have fallen into the lava in the first place. No it has no **T = ∞**  that's not true it depends on where it respawn.&#x20;
+
+Anyway what are the next steps in your plan? 
+
+---
+
+"**Reproduce the lava approach and find the first divergence**  " yes
+"**Make the planner prove the next joint before it commits.**  " busy work or not? just make it good first.
+"**Make that failure teach the next flight.**  " yes.
+"**Use those same joins for medium and long routes.**   " no don't goodhart just design the rest of algo like you're supposed to.
+
+also btw on its own branch deepseek is working on porting the game fully&#x20;

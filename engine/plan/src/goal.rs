@@ -1,5 +1,5 @@
 //! The goal is a region, and the lower bound nothing can beat.
-use law::{Aabb, BlockPos, Vec3};
+use law::{Aabb, BlockPos, PlayerState, Vec3, World};
 
 /// A face of B: the law's `Direction`, in Mojang's 3D-data order (down, up, north, south,
 /// west, east), which is also its wire value.
@@ -13,7 +13,6 @@ pub const C: f64 = 19.902886 / 20.0;
 /// The axis (0 x, 1 y, 2 z) of each face in 3D-data order; an even face is the cell's low
 /// plane on it, an odd face its high plane.
 const AXIS: [usize; 6] = [1, 1, 2, 2, 0, 0];
-const SETTLED_SPEED_SQ: f64 = 0.01;
 
 /// The face named as in block states and track definitions (`"west"`).
 pub fn face_named(name: &str) -> Result<Face, String> {
@@ -25,24 +24,41 @@ pub fn face_named(name: &str) -> Result<Face, String> {
 /// B: closed on the face's plane, open on its two tangent axes, without epsilon. Standing
 /// exactly on B touches its top; an edge or a corner alone touches nothing. A selected face
 /// is the only face that counts; `None` is any face.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Goal { pub cell: BlockPos, pub face: Option<Face>, pub settle: bool }
 impl Goal {
     /// B, any face.
     pub const fn of(cell: BlockPos) -> Self { Self { cell, face: None, settle: false } }
-    /// Completion check: earliest touch when `!self.settle`, or grounded & slow on target when `self.settle`.
+    /// Geometric arrival. A settled command also checks the released controls in `reached_in`.
     pub fn reached(&self, before: &impl crate::state_view::StateSource, after: &impl crate::state_view::StateSource) -> bool {
         if !self.settle { return self.touched(before, after); }
         let a = after.view();
-        a.phase.on_ground && a.phase.velocity.horizontal_sqr() <= SETTLED_SPEED_SQ && self.touched(after, after)
+        Self::settled(a.phase) && self.touched(after, after)
     }
     pub fn reached_boxes(&self, before: Aabb, after: &law::PlayerState) -> bool {
         if !self.settle { return self.touched_boxes(before, after.bounding_box()); }
         let b = after.bounding_box();
         Self::settled(after) && self.touched_boxes(b, b)
     }
+    /// A settled command releases the controls. Check the stationary contact in the law
+    /// with a fresh damage window so an active cooldown cannot mask a recurring hit.
+    pub fn reached_in(&self, world: &impl World, before: Aabb, after: &PlayerState) -> bool {
+        if !self.reached_boxes(before, after) { return false; }
+        if !self.settle { return true; }
+        let mut hold = after.clone();
+        hold.hurt_cooldown = Default::default();
+        // Residual fire from the approach belongs to the arrival state. This probe asks
+        // whether the place itself starts or continues a damaging contact.
+        hold.remaining_fire_ticks = 0;
+        let input = law::Input { yaw: hold.yaw, pitch: hold.pitch, ..Default::default() };
+        law::try_tick(&mut hold, world, &input).is_ok()
+            && hold.position == after.position
+            && hold.health > 0.0
+            && Self::settled(&hold)
+            && hold.hurt_cooldown.last_raw_hit == 0.0
+    }
     pub(crate) fn settled(state: &law::PlayerState) -> bool {
-        state.on_ground && state.velocity.horizontal_sqr() <= SETTLED_SPEED_SQ
+        state.on_ground && law::core::snaps_horizontal_to_zero(state.velocity)
     }
     /// The region to reach: B's cell, or the selected face's square.
     pub fn zone(&self) -> Aabb {

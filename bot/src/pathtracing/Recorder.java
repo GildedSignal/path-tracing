@@ -40,7 +40,7 @@ public final class Recorder {
 
     /** R0 in-memory playback entry. No file, JSONL parser, teleport or settle. */
     static void legacy_sentence_adapter(Minecraft mc, List<TickInput> inputs) {
-        if (active() || planInputs != null) throw new IllegalStateException("Recording or playback already active");
+        if (replaying() || planInputs != null) throw new IllegalStateException("Playback already active");
         TickInput.holdSettings(mc);
         if (inputs.isEmpty()) throw new IllegalArgumentException("Empty native sentence");
         planInputs = new ArrayList<>(inputs); planTick = 0;
@@ -332,6 +332,7 @@ public final class Recorder {
     private static void startTick(Minecraft mc) {
         if (planInputs != null) {
             if (mc.player == null || mc.level == null || planTick == planInputs.size()) cancelPlan(mc);
+            else if (!mc.player.connection.hasClientLoaded()) TickInput.release(mc);
             else {
                 TickInput input = planInputs.get(planTick++);
                 input.apply(mc);

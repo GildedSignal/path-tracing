@@ -45,7 +45,8 @@ pub(crate) fn certify_route<W: World>(
     let mut applied_ops: Vec<(usize, KitOp)> = Vec::new();
     let mut state = from.clone();
     let mut certified_steps: List<WordStep, 12> = List::new();
-    let mut touch: Option<u64> = (!has_edits && goal.reached(from, from)).then_some(0);
+    let mut touch = (!has_edits && goal.reached_in(&obs, from.bounding_box(), from) && obs.check().is_ok()).then_some(0);
+    obs.reset_missing();
     let mut reads_map: BTreeMap<(BlockPos, u8), u128> = BTreeMap::new();
     let mut lo = [i32::MAX; 3];
     let mut hi = [i32::MIN; 3];
@@ -98,7 +99,9 @@ pub(crate) fn certify_route<W: World>(
                     if state.health <= 0.0 {
                         return Err((Refusal::StateOrContext, "dead-delta"));
                     }
-                    if goal.reached_boxes(before_box, &state) {
+                    let reached = goal.reached_in(&rec, before_box, &state);
+                    if obs.check().is_err() { return Err((Refusal::Coverage, "goal-delta")); }
+                    if reached {
                         let clean = !restore_required || edited_positions.iter().all(|&p| d.state_id(p) == obs.state_id(p));
                         if !clean {
                             return Err((Refusal::StateOrContext, "touched-unrestored"));
@@ -136,14 +139,16 @@ pub(crate) fn certify_route<W: World>(
                 if state.health <= 0.0 {
                     return Err((Refusal::StateOrContext, "dead-obs"));
                 }
-                if goal.reached_boxes(before_box, &state) {
+                let reached = goal.reached_in(&rec, before_box, &state);
+                if obs.check().is_err() { return Err((Refusal::Coverage, "goal-obs")); }
+                if reached {
                     touch.get_or_insert(state.t - from.t);
                     break;
                 }
             }
             rec.take()
         };
-        if is_break && is_last_step && (touched_during_step || goal.reached(&state, &state)) {
+        if is_break && is_last_step && touched_during_step {
             touch.get_or_insert(state.t - from.t);
         }
 

@@ -919,7 +919,7 @@ fn inputs(source: &Source, programs: &[words::Program], start: &PlayerState, wor
     let mut delta = WorldDelta::new(source);
     let mut carried = carried.clone();
     let (mut state, mut inputs, mut actions, mut emptied) = (start.clone(), Vec::new(), Vec::new(), None);
-    let mut first_touch = (!edits && goal.reached(start, start)).then_some(0u64);
+    let mut first_touch = (!edits && goal.reached_in(source, start.bounding_box(), start)).then_some(0u64);
     for (i, w) in words.iter().enumerate() {
         let counts = !edits || i + 1 == words.len();
         let mut still = None;
@@ -934,10 +934,10 @@ fn inputs(source: &Source, programs: &[words::Program], start: &PlayerState, wor
             let before = state.bounding_box();
             let program = &programs[w.program as usize];
             inputs.extend(if edits { tick(&delta,program,&mut state,elapsed,w.args,still)? } else { tick(source,program,&mut state,elapsed,w.args,None)? });
-            touched |= goal.reached_boxes(before, &state);
+            touched |= if edits { goal.reached_in(&delta, before, &state) } else { goal.reached_in(source, before, &state) };
             if touched && counts && still.is_none() { first_touch.get_or_insert(state.t - start.t); }
         }
-        if counts && still.is_some() && (touched || goal.reached(&state, &state)) { first_touch.get_or_insert(state.t - start.t); }
+        if counts && still.is_some() && touched { first_touch.get_or_insert(state.t - start.t); }
     }
     if predicted_ticks > 0 && first_touch != Some(predicted_ticks) {
         return Err(format!("replay deviates: first touch {:?} predicted {}", first_touch, predicted_ticks));

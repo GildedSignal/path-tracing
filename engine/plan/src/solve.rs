@@ -428,7 +428,12 @@ pub fn solve_step<S: CorridorSource>(
     let mut note: Option<String> = None;
     let work = (|| -> Result<PlanOutcome, String> {
         if !store.bind_codec(codec) { return Ok(PlanOutcome::Unknown(Refusal::Schema)); }
-        let at_goal = to.reached(from, from);
+        let at_goal = if to.settle {
+            let observed = crate::source::ObservedWorld::new(source);
+            to.reached_in(&observed, from.bounding_box(), from) && observed.check().is_ok()
+        } else {
+            to.reached(from, from)
+        };
         let known = if at_goal { None } else { store.words.borrow().route_for_kit_in_world(from, to, kit_key, source) };
         let label = match known.as_ref().and_then(|route| route.words.first()) {
             Some(word) => word.certificate.label,

@@ -1066,7 +1066,7 @@ fn exec_atomic_raw<W: World>(
         if collected_now {
             any_drop_collected = true;
         }
-        if goal.reached_boxes(prev_box, &s) {
+        if goal.reached_in(world, prev_box, &s) && grid_missing.is_none_or(|g| g.check().is_ok()) {
             hit_goal = true;
             break;
         }
@@ -1171,7 +1171,7 @@ fn exec_atomic_raw<W: World>(
             return AtomicOutcome::Failed;
         }
 
-        let braked = !holding_for_drop && program_id == words::program::P_BRAKE && s.on_ground && s.velocity.horizontal_sqr() <= 0.01;
+        let braked = !holding_for_drop && program_id == words::program::P_BRAKE && Goal::settled(&s);
         if landed || stepped || hit_wall || stalled || stuck_on_ground || support_ends || medium_changed || opening_cleared || kit_window || braked {
             break;
         }
@@ -1476,7 +1476,7 @@ fn step_kit_node<S: World>(
             delta.rollback(mark);
             return None;
         }
-        if goal.reached_boxes(prev, &s) {
+        if goal.reached_in(delta, prev, &s) && grid.check().is_ok() {
             if t < land {
                 if restore_required {
                     delta.rollback(mark);
@@ -1493,7 +1493,7 @@ fn step_kit_node<S: World>(
             break;
         }
     }
-    if still && goal.reached(&s, &s) {
+    if still && goal.reached_in(delta, s.bounding_box(), &s) && grid.check().is_ok() {
         hit_goal = true;
     }
     delta.rollback(mark);
@@ -1775,7 +1775,11 @@ pub(super) fn solve_defect<S: CorridorSource>(
             best_bucket.insert(b, arena[idx].arrival);
             pops += 1;
 
-            if goal.reached(&arena[idx].state, &arena[idx].state) && clear(&arena[idx]) {
+            delta.rollback(0);
+            for &(p, id) in &arena[idx].edits { delta.set(p, id); }
+            let state = &arena[idx].state;
+            grid.reset_missing();
+            if clear(&arena[idx]) && goal.reached_in(&delta, state.bounding_box(), state) && grid.check().is_ok() {
                 let (pl, steps, obs) = reconstruct(&arena, idx, Vec::new(), Vec::new());
                 best = Some((arena[idx].arrival, pl, steps, obs));
                 best_guessed = guessed[idx];
@@ -1987,7 +1991,13 @@ pub(super) fn solve_defect<S: CorridorSource>(
             }
             pb.best_bucket.insert(b, pb.arena[idx].arrival);
 
-            if goal.reached(&pb.arena[idx].state, &pb.arena[idx].state) && (!restore_required || pb.arena[idx].ledger.open.is_empty()) {
+            delta.rollback(0);
+            for &(ep, es) in &pb.arena[idx].edits {
+                delta.set(ep, es);
+            }
+            let state = &pb.arena[idx].state;
+            grid.reset_missing();
+            if (!restore_required || pb.arena[idx].ledger.open.is_empty()) && goal.reached_in(&delta, state.bounding_box(), state) && grid.check().is_ok() {
                 if pb.arena[idx].arrival < ub {
                     let (pl, steps, obs) = reconstruct(&pb.arena, idx, Vec::new(), Vec::new());
                     *pb.best = Some((pb.arena[idx].arrival, pl, steps, obs));
@@ -2005,11 +2015,6 @@ pub(super) fn solve_defect<S: CorridorSource>(
                         pb.incumbent_at.get_or_insert(raw_learn_ticks);
                     }
                 }
-            }
-
-            delta.rollback(0);
-            for &(ep, es) in &pb.arena[idx].edits {
-                delta.set(ep, es);
             }
 
             if let Some(kv) = kit {

@@ -108,7 +108,7 @@ fn arc<W: World>(
         if !tick(world, &mut state, &input, work) || state.in_lava || state.position.y < floor {
             return None;
         }
-        let reached = goal.reached_boxes(before, &state);
+        let reached = goal.reached_in(world, before, &state) && world.check().is_ok();
         if reached || state.on_ground || state.in_water {
             return Some((state, reached));
         }
@@ -170,7 +170,7 @@ fn brake<W: World>(
         {
             break;
         }
-        if goal.reached_boxes(before, &state) {
+        if goal.reached_in(world, before, &state) && world.check().is_ok() {
             return Some(state);
         }
         if Goal::settled(&state) {
@@ -304,7 +304,7 @@ pub(super) fn jump<W: World>(
                 || entry.in_water
                 || entry.in_lava
                 || entry.position.y != from.position.y
-                || goal.reached_boxes(before, &entry)
+                || goal.reached_in(world, before, &entry)
             {
                 break;
             }

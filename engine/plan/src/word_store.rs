@@ -544,7 +544,7 @@ pub struct WordStore {
     coarse_index: HashMap<(u64, EntryClass), Vec<WordId>>,
     effect_index: HashMap<EffectKey, Vec<WordId>>,
     zipf_head: HashMap<EntryClass, Vec<WordId>>,
-    routes: HashMap<BlockPos, Vec<CachedRoute>>,
+    routes: HashMap<Goal, Vec<CachedRoute>>,
 }
 
 impl WordStore {
@@ -561,7 +561,7 @@ impl WordStore {
     }
 
     pub fn route_for_kit(&self, start: &PlayerState, goal: Goal, kit_key: u64) -> Option<Route> {
-        let list = self.routes.get(&goal.cell)?;
+        let list = self.routes.get(&goal)?;
         let mk = motion_key(start);
         let guard = Guard::of(start);
         let entry = list
@@ -577,7 +577,7 @@ impl WordStore {
         kit_key: u64,
         world: &impl World,
     ) -> Option<Route> {
-        let list = self.routes.get(&goal.cell)?;
+        let list = self.routes.get(&goal)?;
         let mk = motion_key(start);
         let guard = Guard::of(start);
         let env = (world.difficulty(), world.natural_regeneration(), world.min_y(), world.fast_lava());
@@ -603,7 +603,7 @@ impl WordStore {
 
     pub fn file_route_for_kit(&mut self, _start: &PlayerState, goal: Goal, kit_key: u64, mut cached: CachedRoute) {
         cached.kit_key = kit_key;
-        let bucket = self.routes.entry(goal.cell).or_default();
+        let bucket = self.routes.entry(goal).or_default();
         if let Some(slot) = bucket.iter_mut().find(|c| {
             c.kit_key == cached.kit_key
                 && c.motion_key == cached.motion_key
