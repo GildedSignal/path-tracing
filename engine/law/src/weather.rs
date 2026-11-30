@@ -1,14 +1,14 @@
-//! The sky: a slow global clock, and the one predicate it answers about a cell.
+//! The sky: a slow global clock, and the rows it answers about a cell.
 //!
-//! `ServerLevel.advanceWeatherCycle` is the clock: three countdowns and two switches, plus the two
-//! level pairs that ramp by `0.01f` a tick. `Level.precipitationAt` is the predicate: rain is
-//! global, but whether a *cell* gets it is a question about the sky above that cell, an
-//! unobstructed column, and the biome's temperature at that height. Everything else the weather
-//! does is a row of "what the cell does when the predicate says Rain or Snow": a cauldron fills, a
-//! snow layer grows, ice forms below, ice melts under light, lightning ignites. The sky holds nine
-//! numbers and the cell holds the answers; no scene, no sky graph.
+//! `Sky::advance` is **clock** rows — two timers count down a tick and toggle their switch on the
+//! tick they land on 0 (`Crossing`), the clear-weather timer cools onto its pin (`Cooldown`), the two
+//! levels ramp `0.01f` a tick and rest on the bound their switch names — written as Mojang writes
+//! them, because the basis' row costs a line more than the arithmetic it replaces. `precipitation_at`
+//! and `effect_at` are **cell** rows over a column: rain is global, but whether a *cell* gets it is
+//! the sky above it, an unobstructed column and the biome's temperature at that height. The rest is
+//! one cell's row of "what it does when the sky says Rain or Snow".
 //!
-//! Every constant and every comparison below is read from `minecraft-26.2-server.jar`
+//! Jar: every constant and comparison below is read from `minecraft-26.2-server.jar`
 //! (`META-INF/versions/26.2/server-26.2.jar`, class major 69), cited as `Class.method@offset`.
 
 /// `ServerLevel.<clinit>@15-24`: `RAIN_DELAY = UniformInt.of(12000, 180000)`.
@@ -39,7 +39,7 @@ pub const TEMPERATURE_FALLOFF_START: i32 = 17;
 pub const TEMPERATURE_FALLOFF: f32 = 0.05f32;
 /// `@79`: `40f`, its divisor — the jar divides, so the port divides.
 pub const TEMPERATURE_FALLOFF_DIVISOR: f32 = 40.0f32;
-/// `@39`/`@48`: the temperature noise is sampled at `x / 93.0` and `z / 93.0`.
+/// `@39`/`@48`: the caller samples the temperature noise at `x / 93.0` and `z / 93.0`.
 pub const TEMPERATURE_NOISE_SCALE: f32 = 93.0f32;
 /// `@56`: `8.0d`, the noise's amplitude before it is narrowed to `f32`.
 pub const TEMPERATURE_NOISE_AMPLITUDE: f64 = 8.0;
@@ -57,6 +57,7 @@ pub const CAULDRON_SNOW_CHANCE: f32 = 0.1f32;
 /// `LayeredCauldronBlock.handlePrecipitation@22`: level 3 is full and never cycles.
 pub const CAULDRON_FULL_LEVEL: u8 = 3;
 /// `ServerLevel.tickChunk@45-52`: 16 `nextInt(48) == 0` draws per chunk, each a precipitation tick.
+/// The chunk tick is the world model's and no rule here runs it yet, so this row has no caller.
 pub const PRECIPITATION_TRIES: i32 = 16;
 /// `ServerLevel.tickChunk@45-47`: the draw's bound.
 pub const PRECIPITATION_ODDS: i32 = 48;
@@ -90,8 +91,9 @@ pub enum Precipitation {
     Snow,
 }
 
-/// The sky's nine numbers: three countdowns, two switches, and the level pair the ramp lerps.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The sky's nine numbers: three countdowns, two switches, and the level pair the ramp lerps. A
+/// fresh world is the zero state (`Default`), which is what `ServerLevel`'s fields start as.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sky {
     pub clear_weather_time: i32,
     pub thunder_time: i32,
@@ -105,26 +107,12 @@ pub struct Sky {
 }
 
 impl Sky {
-    /// A fresh world: clear, every timer at zero, both levels at zero.
-    pub const CLEAR: Self = Self {
-        clear_weather_time: 0,
-        thunder_time: 0,
-        rain_time: 0,
-        thundering: false,
-        raining: false,
-        rain_level: 0.0,
-        thunder_level: 0.0,
-        o_rain_level: 0.0,
-        o_thunder_level: 0.0,
-    };
-
-    /// `ServerLevel.advanceWeatherCycle@0-558`, one tick. `sample` is `IntProvider.sample`: it gets
-    /// the inclusive `UniformInt` bounds the jar asks for and returns the drawn timer.
-    ///
-    /// The order is the jar's: the clear-weather branch writes the *toggled* timers before the
-    /// switches clear; both switches toggle only on the tick their timer reaches zero; a timer
-    /// already at zero is re-drawn; and the two levels ramp even on a tick where the rules froze
-    /// the timers, because the ramp reads the stored switch (`@266`/`@325`).
+    /// `ServerLevel.advanceWeatherCycle@0-558`, one tick: the clock rows, then the two ramps.
+    /// `sample` is `IntProvider.sample` — it gets the inclusive `UniformInt` bounds the jar asks for
+    /// and returns the drawn timer. The order is the jar's: the clear-weather branch writes the
+    /// primed timers before the switches clear; a switch toggles only on the tick its timer reaches
+    /// zero; and the ramps run even on a tick the rules froze the timers, because they read the
+    /// stored switch (`@266`/`@325`).
     pub fn advance(&mut self, rules: SkyRules, mut sample: impl FnMut((i32, i32)) -> i32) {
         if !rules.can_have_weather {
             return;
@@ -196,12 +184,10 @@ pub fn lerp(delta: f32, start: f32, end: f32) -> f32 {
     start + delta * (end - start)
 }
 
-/// `Biome.getHeightAdjustedTemperature(pos, seaLevel)` (`@0-86`).
-///
-/// The temperature modifier is applied first (`@1-15`, a per-biome noise the caller has already
-/// applied), then, above `seaLevel + 17`, the jar *adds the height term to the noise before the
-/// falloff*: `f - (((noise * 8 + y) - (seaLevel + 17)) * 0.05f / 40f)`. The noise is `f32`-narrowed
-/// after the `* 8.0d` (`@56-61`).
+/// `Biome.getHeightAdjustedTemperature(pos, seaLevel)` (`@0-86`): above `seaLevel + 17` the jar adds
+/// the height term to the noise *before* the falloff —
+/// `f - (((noise * 8 + y) - (seaLevel + 17)) * 0.05f / 40f)` — and the noise is `f32`-narrowed after
+/// the `* 8.0d` (`@56-61`). The per-biome modifier is the caller's.
 pub fn temperature_at(base: f32, noise: f64, y: i32, sea_level: i32) -> f32 {
     let start = sea_level + TEMPERATURE_FALLOFF_START;
     if y <= start {
@@ -253,8 +239,9 @@ pub struct Column {
     /// The temperature noise at `(x / 93, z / 93)`, before the `* 8.0d`.
     pub temperature_noise: f64,
     pub sea_level: i32,
+    /// The motion-blocking top the question is asked at — the cell itself.
     pub y: i32,
-    pub top_y: i32,
+    /// `y - 1`: the cell `tickPrecipitation` freezes and reads the block of.
     pub below_y: i32,
     pub top_block_light: u8,
     pub below_block_light: u8,
@@ -303,12 +290,10 @@ pub enum SnowStep {
 }
 
 impl Sky {
-    /// `Level.precipitationAt` (`@0-69`): rain, in the sky, over a cold-enough biome.
+    /// `Level.precipitationAt` (`@0-69`): rain, in the sky, over a cold-enough biome — three gates
+    /// and the temperature at the cell's own height.
     pub fn precipitation_at(&self, rules: SkyRules, column: &Column) -> Precipitation {
-        if !self.is_raining(rules) {
-            return Precipitation::None;
-        }
-        if !column.sky_visible || column.blocked {
+        if !self.is_raining(rules) || !column.sky_visible || column.blocked {
             return Precipitation::None;
         }
         let temperature = temperature_at(column.base_temperature, column.temperature_noise, column.y, column.sea_level);
@@ -333,7 +318,7 @@ impl Sky {
         let mut snow = SnowStep::None;
         if rules.max_snow_height > 0 {
             let top_temperature =
-                temperature_at(column.base_temperature, column.temperature_noise, column.top_y, column.sea_level);
+                temperature_at(column.base_temperature, column.temperature_noise, column.y, column.sea_level);
             let snows = column.top_in_build_height
                 && column.top_block_light < PRECIPITATION_LIGHT_LIMIT as u8
                 && biome_precipitation(column.has_precipitation, top_temperature) == Precipitation::Snow
@@ -429,7 +414,7 @@ mod tests {
 
     #[test]
     fn the_clock_toggles_on_the_tick_a_timer_reaches_zero() {
-        let mut sky = Sky { rain_time: 2, ..Sky::CLEAR };
+        let mut sky = Sky { rain_time: 2, ..Sky::default() };
         let mut one = std::iter::once(7);
         let mut bounds = Vec::new();
         // thunder_time is 0, so the thunder timer is drawn first (THUNDER_DELAY), then rain 2 -> 1.
@@ -452,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_skyless_dimension_never_advances() {
-        let mut sky = Sky { rain_time: 5, raining: true, rain_level: 1.0, o_rain_level: 1.0, ..Sky::CLEAR };
+        let mut sky = Sky { rain_time: 5, raining: true, rain_level: 1.0, o_rain_level: 1.0, ..Sky::default() };
         let before = sky;
         let mut none = std::iter::empty();
         let mut bounds = Vec::new();

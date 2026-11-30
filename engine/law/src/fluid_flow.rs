@@ -1,14 +1,19 @@
 //! One relaxation for a flowing fluid: a bounded level that settles, converts to a source, and
-//! writes below itself and beside itself. Ported from `FlowingFluid`, `WaterFluid`, `LavaFluid`,
-//! `LiquidBlock` and `SimpleWaterloggedBlock`; each rule cites its bytecode range.
+//! writes below itself and beside itself.
 //!
-//! `fluid` holds the quantity (`Amount`) and the kind's parameters (`FlowKind`); this module holds
-//! every rule that moves or classifies it. `relax` is one whole turn — the rules in `ORDER` — and
-//! each rule it is built from is the same function `sim` calls on its own, so the law has it once.
+//! `fluid` holds the quantity (`Amount`) and the kind's parameters (`FlowKind`); every rule that
+//! moves or classifies it is a row here. The generator is the **cell row** — a cell reads its
+//! neighbourhood (`Around`) and writes cells — and the four rows of `ORDER` are one turn of it:
+//! `Contact` is the **contact** row (a cell meets another kind and converts), `Settle`, `Down` and
+//! `Outward` are the same cell row applied to the cell, the cell below and the four sides. The
+//! level's decrement (`relax_level`) is the **clock**'s step toward a bound with its floor written
+//! in; `compute_spread_directions` is one question over the **cell graph** (the basis' `ray` walks
+//! a straight segment only — see the job report).
 //!
-//! Ported from `lab/results/local-20261118-2302-1-0-port-fluid-spread-distance/dossier.md`,
-//! `local-20261114-2031-1-0-port-fluid-tick-delay`, `local-20261114-2033-1-0-port-water-source-
-//! neighbor-count` and `local-20261114-1013-1-0-port-fluid-rules`.
+//! Jar: `FlowingFluid`, `WaterFluid`, `LavaFluid`, `LiquidBlock`, `SimpleWaterloggedBlock`, each
+//! row citing its bytecode range. Ported from the four fluid dossiers in `lab/results/`
+//! (`local-20261118-2302-1-0-port-fluid-spread-distance`, `-20261114-2031-1-0-port-fluid-tick-delay`,
+//! `-20261114-2033-1-0-port-water-source-neighbor-count`, `-20261114-1013-1-0-port-fluid-rules`).
 
 use crate::fluid::{Amount, FlowKind, LavaContact, SpreadWrite, TargetBlock, TargetCell};
 use crate::neighbor::Direction;
@@ -54,12 +59,12 @@ pub struct Turn {
     /// What the cell below takes.
     pub down: Option<Amount>,
     /// What each side takes, in `Direction::HORIZONTAL` order. A side is `None` when the gate is
-    /// closed, the slope search dropped it, or its own settle is dry — so the amount written beside
-    /// a cell is that side's level, never the carry's (`spreadToSides`'s carry is a gate).
+    /// closed, the slope search dropped it, or its own settle is dry — the amount written beside a
+    /// cell is that side's level, never the carry's (`spreadToSides`'s carry is a gate).
     pub outward: [Option<Amount>; 4],
 }
 
-/// The facts a level rule reads for one cell.
+/// The facts a level row reads for one cell: the cell query's answers, taken once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Neighbours {
     /// The cell above holds the same fluid.
@@ -72,9 +77,10 @@ pub struct Neighbours {
     pub below_solid_or_same_source: bool,
 }
 
-/// Everything one turn reads. A caller that can see the world answers these once: `below` is the
-/// same four facts for the cell below, `sides` is `compute_spread_directions`' mask, and
-/// `below_takes` is the conjunction `sim` splits into `can_maybe_down` and its replace/hold test.
+/// Everything one turn reads: six `Neighbours` and the gates over them. A caller that can see the
+/// world answers these once — `below` is the cell below's four facts, `sides` is
+/// `compute_spread_directions`' mask, and `below_takes` is the conjunction `sim` splits into
+/// `can_maybe_down` and its replace/hold test.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Around {
     pub cell: Neighbours,
@@ -98,7 +104,7 @@ pub struct Around {
     pub blue_ice_touches: bool,
 }
 
-/// One whole turn: the rules of `ORDER`. A rule reads what the earlier ones decided — `Settle`
+/// One whole turn: the rows of `ORDER`. A row reads what the earlier ones decided — `Settle`
 /// decides whether the cell is a source before `Outward`'s gate reads it, and `Down` decides
 /// whether outward needs three source neighbours.
 pub fn relax(kind: FlowKind, cell: Amount, around: Around) -> Turn {
@@ -135,8 +141,7 @@ pub fn relax(kind: FlowKind, cell: Amount, around: Around) -> Turn {
             {
                 for (i, side) in around.side.into_iter().enumerate() {
                     if around.sides & (1 << i) != 0 && around.side_takes[i] {
-                        turn.outward[i] = settle_amount(kind, side, around.converts)
-                            .filter(|amount| amount.amount > 0);
+                        turn.outward[i] = settle_amount(kind, side, around.converts);
                     }
                 }
             }
@@ -182,7 +187,8 @@ pub fn get_new_liquid(
     settle_amount(kind, around, can_convert_to_source).unwrap_or(Amount::EMPTY)
 }
 
-/// The settle rule's answer as the amount written, or `None` when the cell dries.
+/// The settle row's answer as the amount written, or `None` when the cell dries. This is the
+/// `Down` and `Outward` form of the same row: they ask it of another cell and write the answer.
 #[inline]
 pub fn settle_amount(kind: FlowKind, around: Neighbours, converts: bool) -> Option<Amount> {
     match settle(kind, Amount::EMPTY, around, converts) {
@@ -191,15 +197,9 @@ pub fn settle_amount(kind: FlowKind, around: Neighbours, converts: bool) -> Opti
     }
 }
 
-/// One form of a bounded level relaxing by a decay, which is the same value three call sites used to
-/// compute for themselves: a fluid's outward carry, a fluid's settle, and the redstone wire's
-/// `incoming - 1` bounded by 15.
-///
-/// `value - decay`, floored at 0 and capped at `cap`. This is the form that survives because it is
-/// total on `u8` (no signed intermediate, no `as` cast whose reachability depends on a later test),
-/// it states the floor and the bound as the same two operations, and the bound is a parameter
-/// rather than a literal at the use site. The gate (`None` vs amount 0) is the caller's absence
-/// convention, not part of the arithmetic.
+/// The clock's step with the floor written in: `value - decay`, floored at 0 and capped at `cap`.
+/// Total on `u8`, and the bound is a parameter, not a literal at the use site. Its rows are the
+/// fluid's level and carry (`drop_off`, 8) and the redstone wire's `incoming - 1` (1, 15).
 #[inline]
 pub const fn relax_level(value: u8, decay: u8, cap: u8) -> u8 {
     // Rust has no `min` on integers in a `const fn` yet; this is the same cap as `.min(cap)`.
@@ -231,7 +231,7 @@ pub const fn side_amount(from: Amount, kind: FlowKind) -> Option<Amount> {
     }
 }
 
-/// `FlowingFluid.spread 23-149`: downhill before outward. Withdownhill taken, the sides spread only
+/// `FlowingFluid.spread 23-149`: downhill before outward. With downhill taken, the sides spread only
 /// with three source neighbours; with downhill blocked, a source or a dry downhill cell spreads.
 #[inline]
 pub const fn spreads_to_sides(
@@ -248,8 +248,9 @@ pub const fn spreads_to_sides(
 }
 
 /// `FlowingFluid.spreadTo 6-65` / `LavaFluid.spreadTo 0-81` / `SimpleWaterloggedBlock.canPlaceLiquid
-/// 0-13`: the shape of one write. Lava falling into water becomes stone on a liquid block and only
-/// fizzles otherwise; a container takes the fluid waterlogged; anything else takes a level.
+/// 0-13`: the shape of one write, a row of the target cell's class. Lava falling into water becomes
+/// stone on a liquid block and only fizzles otherwise; a container takes the fluid waterlogged;
+/// anything else takes a level.
 pub fn spread_write(lava: bool, direction: Direction, target: TargetCell) -> SpreadWrite {
     if lava && direction == Direction::Down && target.fluid_is_water {
         return if target.block_is_liquid {
@@ -267,7 +268,8 @@ pub fn spread_write(lava: bool, direction: Direction, target: TargetCell) -> Spr
 }
 
 /// `SimpleWaterloggedBlock.canPlaceLiquid 0-13`: only a water **source** waterlogs a container;
-/// flowing water never waterlogs dry stairs, slabs or containers. `sim` hands the conjunction in.
+/// flowing water never waterlogs dry stairs, slabs or containers. `sim` hands the conjunction in;
+/// [`waterlogs`] is the rule itself, and the day `sim` calls it the identity goes.
 #[inline]
 pub const fn can_waterlog_container(fluid_is_water_source: bool) -> bool {
     fluid_is_water_source
@@ -343,34 +345,21 @@ where
         }
     }
 
+    /// One cached question: `hole` picks the half of the byte, so the two queries are one function.
+    /// A cell outside the 11×11 the radius can reach is asked straight through.
     #[inline]
-    fn is_passable(&mut self, x: i32, z: i32) -> bool {
-        if let Some(i) = self.idx(x, z) {
-            let s = self.state[i];
-            if (s & 1) != 0 {
-                return (s & 2) != 0;
-            }
-            let v = (self.passable)(x, z);
-            self.state[i] = s | 1 | if v { 2 } else { 0 };
-            v
-        } else {
-            (self.passable)(x, z)
+    fn ask(&mut self, x: i32, z: i32, hole: bool) -> bool {
+        let Some(i) = self.idx(x, z) else {
+            return if hole { (self.hole)(x, z) } else { (self.passable)(x, z) };
+        };
+        let (known, value) = if hole { (4u8, 8u8) } else { (1u8, 2u8) };
+        let s = self.state[i];
+        if s & known != 0 {
+            return s & value != 0;
         }
-    }
-
-    #[inline]
-    fn is_hole(&mut self, x: i32, z: i32) -> bool {
-        if let Some(i) = self.idx(x, z) {
-            let s = self.state[i];
-            if (s & 4) != 0 {
-                return (s & 8) != 0;
-            }
-            let v = (self.hole)(x, z);
-            self.state[i] = s | 4 | if v { 8 } else { 0 };
-            v
-        } else {
-            (self.hole)(x, z)
-        }
+        let answer = if hole { (self.hole)(x, z) } else { (self.passable)(x, z) };
+        self.state[i] = s | known | if answer { value } else { 0 };
+        answer
     }
 
     fn recurse(&mut self, max_dist: u8, from: (i32, i32), came_from: Direction, distance: u8) -> u16 {
@@ -381,10 +370,10 @@ where
             }
             let [sx, _, sz] = dir.step();
             let next = (from.0 + sx, from.1 + sz);
-            if !self.is_passable(next.0, next.1) {
+            if !self.ask(next.0, next.1, false) {
                 continue;
             }
-            if self.is_hole(next.0, next.1) {
+            if self.ask(next.0, next.1, true) {
                 return distance as u16;
             }
             if distance < max_dist {
@@ -402,6 +391,9 @@ where
 /// bit `i` corresponds to `Direction::HORIZONTAL[i]` (`N=0, E=1, S=2, W=3`). The nearest hole wins;
 /// ties keep every direction at that distance; `can_replace(dir)` is checked only after minimum
 /// distance selection (`@192-207`).
+///
+/// The one question over the cell graph in this module: `passable` and `hole` are the graph, the
+/// radius is the kind's, and the walk may turn (the basis' `ray` walks a straight segment only).
 pub fn compute_spread_directions<P, H, R>(
     kind: FlowKind,
     origin: (i32, i32),
@@ -428,10 +420,10 @@ where
         let [sx, _, sz] = dir.step();
         let nx = origin.0 + sx;
         let nz = origin.1 + sz;
-        if !cache.is_passable(nx, nz) {
+        if !cache.ask(nx, nz, false) {
             continue;
         }
-        let d = if cache.is_hole(nx, nz) {
+        let d = if cache.ask(nx, nz, true) {
             0
         } else {
             cache.recurse(max_dist, (nx, nz), dir.opposite(), 1)

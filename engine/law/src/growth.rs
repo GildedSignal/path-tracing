@@ -1,38 +1,17 @@
-//! `growth`: a cell that acts on a random tick. One recurrence — the wait it draws, the predicate
-//! over its neighbourhood it must pass, and the cell it becomes — with every kind a row.
+//! `growth`: a cell that acts on a random tick. One **cell** row — the draw it waits for, the facts
+//! it needs, the cells it writes — and the age of the plants that count is a **clock** row
+//! (`Crossing`) inside it: the crossing is the event that writes the cell above. The crop's speed is
+//! **scale** (a base under gated terms) and its bound a closed form.
 //!
-//! `CropBlock.randomTick`, `SugarCaneBlock.randomTick`, `CactusBlock.randomTick`,
+//! Jar: `CropBlock.randomTick`, `SugarCaneBlock.randomTick`, `CactusBlock.randomTick`,
 //! `GrowingPlantHeadBlock.randomTick` (kelp), `IceBlock.randomTick`, `SnowLayerBlock.randomTick`.
-//! The stage tables (ages, stage flags, layers) are the cell's own properties, so the row names
-//! only its values.
-//!
-//! What it decomposes into, and what it does not:
-//! - **Not `basis::clock`.** A clock counts a fixed step per tick (`Clock { step, at, reset }`).
-//!   A random tick draws: `nextInt(n) == 0` (a crop, a sapling, bamboo) and `nextDouble() < p`
-//!   (kelp) are memoryless, so no step and no threshold can express them. `Wait` is that row; the
-//!   cane's age 0..15 *is* a `clock` row, stepped once per random tick, and it shows where the two
-//!   differ: the cane acts on every random tick and counts, the crop draws and does not count.
-//! - **`basis::cell` answers the neighbourhood**, except the light. Light is not a cell fact:
-//!   `getRawBrightness`, `getMaxLocalRawBrightness` and `getBrightness(BLOCK, …)` are a second
-//!   query, so [`around`] reads them from [`crate::light::Brightness`] — the plane a world has, or
-//!   a row's own answers — and never from a number handed alongside. The same goes for the
-//!   `GROWS_CROPS` tag (farmland) and for the random-tick cadence itself, which is the world
-//!   model's (three cells per section per tick), not the cell's.
-//! - **The crop's speed is `basis::scale`** over a 3×3 of the cells below: a base under gated
-//!   factors (moisture, the same crop beside and around it), then one halving.
-//!
-//! A row is `(Wait, &[Need], what it becomes, the two flags)`; `act` is the whole recurrence.
-//!
-//! Not every kind the world grows is this recurrence, and the rows say which are not:
-//! - **Ice and snow forming is not a random tick.** `SnowAndFreezeFeature` (and powder snow's
-//!   freezing) place them from a worldgen step; the rows here are their random tick, which melts.
-//! - **A sapling becomes a tree**, not a cell: that is the structure generator, so no row.
-//! - **Vines, mushrooms and grass spread** write a cell they choose from their own draws (a face,
-//!   a direction, a random offset), so their `becomes` is a write set over a region, not two
-//!   cells; the row shape here would have to grow a set. Bamboo's shoot is a stack with its own
-//!   draws for the same reason.
+//! Not this recurrence, so no row: ice and snow *forming* (`SnowAndFreezeFeature`, a worldgen step);
+//! a sapling (the structure generator); vines, mushrooms, grass and bamboo, whose cells are chosen
+//! from their own draws. The random-tick cadence is the world model's, not the cell's.
 
 use crate::basis::cell::{BlockId, StateId};
+use crate::basis::clock::Crossing;
+use crate::basis::scale::{self, Step};
 use crate::light::{Brightness, Channel};
 use crate::BlockPos;
 
@@ -81,13 +60,17 @@ pub struct Light {
     pub dampening: i32,
 }
 
-/// The neighbourhood's answers, taken once per random tick.
+/// The neighbourhood's answers, taken once per random tick: the cells by the cell query, the light by
+/// the plane (`getRawBrightness(pos, 0)`, `getMaxLocalRawBrightness(pos.above())`,
+/// `getBrightness(BLOCK, pos)` and the cell's own `getLightDampening` — a cell does not hold light,
+/// so it is asked of one [`Brightness`] and never handed alongside).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Around {
     pub light: Light,
     /// The cell's own `age` value, when it has the property.
     pub age: i32,
-    /// How many of the cell's own block stand below it.
+    /// `while (level.getBlockState(pos.below(i)).is(this)) i++`: every cell of the same block below,
+    /// down to the world's floor.
     pub column: i32,
     /// `isEmptyBlock(pos.above())`.
     pub above_empty: bool,
@@ -134,13 +117,9 @@ impl Need {
     }
 }
 
-/// The neighbourhood's answers: the cells by the cell query, the light by the plane.
-///
-/// The cane and the cactus count with `while (level.getBlockState(pos.below(i)).is(this)) i++`,
-/// so `column` is every cell of the same block down to the world's floor. The four light numbers are
-/// asked of [`Brightness`], never handed in: `own` is `getRawBrightness(pos, 0)` (no sky darken),
-/// `above` is `getMaxLocalRawBrightness(pos.above())` (the level's darken), `block` is
-/// `getBrightness(BLOCK, pos)` and `dampening` is the cell's own.
+/// The cell query's one call: the cell, the cell above and the column below by
+/// [`crate::basis::cell::WorldMut`], the four light numbers by [`Brightness`] (`sky_darken` is the
+/// level's darken, which only the "above" question sees).
 pub fn around(
     world: &impl crate::basis::cell::WorldMut,
     pos: BlockPos,
@@ -176,16 +155,34 @@ pub fn holds(needs: &[Need], around: &Around) -> bool {
 }
 
 /// What the row leaves at the cell itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Own {
     /// Nothing: a plant that only extends upward.
     Idle,
     /// Its age one higher; the row's `AgeBelow` names where it stops.
     AgeStep,
-    /// Its age back to 0: the counter a cane or a cactus grows on.
-    Reset,
+    /// Its age is a counter: [`Crossing`] steps it and reports the crossing, which is the row's
+    /// event — the cell above is written only then (`SugarCaneBlock`, `CactusBlock`).
+    Counter(Crossing<i32>),
     /// Another block (ice becomes water, snow becomes air).
     Block(&'static str),
+}
+
+impl Own {
+    /// The cell's own write, and whether this row's event fired on it: a row with no counter is
+    /// always at its crossing.
+    fn write(self, cell: StateId) -> (Option<StateId>, bool) {
+        match self {
+            Own::Idle => (None, true),
+            Own::AgeStep => (Some(age_step(cell)), true),
+            Own::Block(name) => (Some(BlockId::of(name).default_state()), true),
+            Own::Counter(counter) => {
+                let mut age = age(cell).unwrap_or(0);
+                let crossed = counter.tick(&mut age);
+                (Some(with_age(cell, age)), crossed)
+            }
+        }
+    }
 }
 
 /// What the row leaves at the cell above.
@@ -193,8 +190,9 @@ pub enum Own {
 pub enum Above {
     /// Nothing.
     Idle,
-    /// A block, at its default state (a cane, a cactus, a cactus flower).
-    Block(&'static str),
+    /// A block at its default state (a cane, a cactus, a cactus flower), written when the row's
+    /// event fires and every one of `needs` holds; when one does not, the row writes nothing.
+    Block(&'static str, &'static [Need]),
     /// The cell's own block with its age cycled at `values` (kelp's head).
     NextAge(i32),
 }
@@ -253,15 +251,12 @@ pub fn act(cell: StateId, around: &Around, rule: &Rule, draw: Draw) -> Option<Wr
     if !rule.wait.fires(draw) || !holds(rule.needs, around) {
         return None;
     }
-    let own = match rule.own {
-        Own::Idle => None,
-        Own::AgeStep => Some(age_step(cell)),
-        Own::Reset => Some(with_age(cell, 0)),
-        Own::Block(name) => Some(BlockId::of(name).default_state()),
-    };
+    let (own, crossed) = rule.own.write(cell);
     let above = match rule.above {
         Above::Idle => None,
-        Above::Block(name) => Some(BlockId::of(name).default_state()),
+        Above::Block(..) if !crossed => None,
+        Above::Block(name, needs) if holds(needs, around) => Some(BlockId::of(name).default_state()),
+        Above::Block(..) => return None,
         Above::NextAge(values) => Some(age_cycle(cell, values)),
     };
     (own.is_some() || above.is_some()).then_some(Writes { own, above, own_flag: rule.own_flag, above_flag: rule.above_flag })
@@ -284,32 +279,27 @@ pub struct Ground {
 /// stands on both sides, or failing that on one of the four diagonals.
 ///
 /// `row` is the west-or-east neighbour and `column` the north-or-south one; `diagonal` is any of
-/// the four diagonals. The order is the jar's: nine sums, then one halving.
+/// the four diagonals. The terms are summed in the jar's order (x outermost, z inside it) and the
+/// halving is the last term, so the chain is the jar's arithmetic one step at a time.
 pub fn crop_speed(below: [[Ground; 3]; 3], row: bool, column: bool, diagonal: bool) -> f32 {
-    let mut speed = 1.0f32;
-    // The jar sums the x offset outermost and the z offset inside it.
+    let mut steps = [Step::Add(0.0f32); 10];
     for dx in 0..3 {
         for dz in 0..3 {
             let ground = below[dz][dx];
             let mut g = 0.0f32;
             if ground.grows_crops {
-                g = 1.0;
-                if ground.moist {
-                    g = 3.0;
-                }
+                g = if ground.moist { 3.0 } else { 1.0 };
             }
             if dx != 1 || dz != 1 {
                 g /= 4.0;
             }
-            speed += g;
+            steps[dx * 3 + dz] = Step::Add(g);
         }
     }
-    if row && column {
-        speed /= 2.0;
-    } else if diagonal {
-        speed /= 2.0;
+    if (row && column) || diagonal {
+        steps[9] = Step::Div(2.0);
     }
-    speed
+    scale::chain(1.0f32, &steps)
 }
 
 /// `(int) (25.0F / getGrowthSpeed(…)) + 1`: the bound of the `nextInt` a crop draws, in `f32`.
@@ -338,50 +328,31 @@ pub const CROP_AGE_3: &[Need] = &[Need::OwnLight(9), Need::AgeBelow(3)];
 
 // ---------------------------------------------------------------------------
 // The rows. Ages and layer counts are the block's own property values (`states.tsv`); the
-// numbers are the jar's literals, named on each row.
+// numbers are the jar's literals, named or cited on each row.
 // ---------------------------------------------------------------------------
 
-/// `SugarCaneBlock.randomTick` with the age below 15: the count steps, flag 260
-/// (`SKIP_BLOCK_ENTITY_SIDEEFFECTS | INVISIBLE`).
-pub const CANE_STEP: Rule = Rule {
-    wait: Wait::Every,
-    needs: &[Need::AboveEmpty, Need::ColumnBelow(2), Need::AgeBelow(15)],
-    own: Own::AgeStep,
-    above: Above::Idle,
-    own_flag: 260,
-    above_flag: 0,
-};
+/// The cane's and the cactus's age: a `clock` counter, one higher a firing, back to 0 past 15.
+/// `at` is 16 because the age's band is `0..=15`: the step that would leave it is the crossing.
+pub const CLIMB: Crossing<i32> = Crossing { step: 1, at: 16, land: 0 };
 
-/// `SugarCaneBlock.randomTick` at age 15: one cane above at flag 3 (`setBlockAndUpdate`), the age
-/// back to 0 at flag 260.
-pub const CANE_GROW: Rule = Rule {
+/// `SugarCaneBlock.randomTick@0-129`: one row. Below 15 the counter steps (flag 260,
+/// `SKIP_BLOCK_ENTITY_SIDEEFFECTS | INVISIBLE`); at the crossing it places one cane above at flag 3
+/// (`setBlockAndUpdate`) and starts again — but only with fewer than two canes below it, and then it
+/// writes nothing at all (`@37-40`: `iconst_3`; `@0-8`: `isEmptyBlock`).
+pub const SUGAR_CANE: Rule = Rule {
     wait: Wait::Every,
-    needs: &[Need::AboveEmpty, Need::ColumnBelow(2), Need::AgeIs(15)],
-    own: Own::Reset,
-    above: Above::Block("sugar_cane"),
+    needs: &[Need::AboveEmpty],
+    own: Own::Counter(CLIMB),
+    above: Above::Block("sugar_cane", &[Need::ColumnBelow(2)]),
     own_flag: 260,
     above_flag: 3,
 };
 
-/// `CactusBlock.randomTick` with the age below 15: the count steps, flag 260.
-pub const CACTUS_STEP: Rule = Rule {
-    wait: Wait::Every,
-    needs: &[Need::AboveEmpty, Need::AgeBelow(15)],
-    own: Own::AgeStep,
-    above: Above::Idle,
-    own_flag: 260,
-    above_flag: 0,
-};
-
-/// `CactusBlock.randomTick` at age 15 under three cactuses or fewer: one cactus above at flag 3,
-/// the age back to 0 at flag 260, and the neighbour update replayed by hand (the caller's).
-pub const CACTUS_GROW: Rule = Rule {
-    wait: Wait::Every,
-    needs: &[Need::AboveEmpty, Need::ColumnBelow(2), Need::AgeIs(15)],
-    own: Own::Reset,
-    above: Above::Block("cactus"),
-    own_flag: 260,
-    above_flag: 3,
+/// `CactusBlock.randomTick@0-228`: the cane's row, one block name apart. Its flower is a draw at
+/// age 8 (`@91-133`), not the crossing, so the two flower rows below stand on their own.
+pub const CACTUS: Rule = Rule {
+    above: Above::Block("cactus", &[Need::ColumnBelow(2)]),
+    ..SUGAR_CANE
 };
 
 /// `CactusBlock.randomTick` at age 8 on a short cactus: a flower above with chance 0.1.
@@ -389,7 +360,7 @@ pub const CACTUS_FLOWER_SHORT: Rule = Rule {
     wait: Wait::NextDouble(0.1),
     needs: &[Need::AboveEmpty, Need::ColumnBelow(2), Need::AgeIs(8)],
     own: Own::Idle,
-    above: Above::Block("cactus_flower"),
+    above: Above::Block("cactus_flower", &[]),
     own_flag: 0,
     above_flag: 3,
 };
@@ -399,7 +370,7 @@ pub const CACTUS_FLOWER_TALL: Rule = Rule {
     wait: Wait::NextDouble(0.25),
     needs: &[Need::AboveEmpty, Need::ColumnAtLeast(2), Need::AgeIs(8)],
     own: Own::Idle,
-    above: Above::Block("cactus_flower"),
+    above: Above::Block("cactus_flower", &[]),
     own_flag: 0,
     above_flag: 3,
 };

@@ -127,10 +127,10 @@ fn rule(name: &str) -> Rule {
     match name {
         "crop/wheat" => growth::crop(growth::CROP_AGE_7, 1.0),
         "crop/beetroots" => growth::crop(growth::CROP_AGE_3, 1.0),
-        "cane_step" => growth::CANE_STEP,
-        "cane_grow" => growth::CANE_GROW,
-        "cactus_step" => growth::CACTUS_STEP,
-        "cactus_grow" => growth::CACTUS_GROW,
+        // One row: `cane_step` and `cane_grow` are the two halves of one counter — the step below
+        // the band's edge and the crossing at it — so one row must answer both families.
+        "cane_step" | "cane_grow" => growth::SUGAR_CANE,
+        "cactus_step" | "cactus_grow" => growth::CACTUS,
         "cactus_flower_short" => growth::CACTUS_FLOWER_SHORT,
         "cactus_flower_tall" => growth::CACTUS_FLOWER_TALL,
         "kelp" => growth::KELP,
@@ -247,12 +247,19 @@ fn growth_around_the_cell() {
     assert_eq!(third.column, 2, "two canes below the third");
     assert_eq!(third.age, 15);
     assert!(third.above_empty, "open sky above the cane");
-    assert!(growth::act(world.cell([0, 64, 0]), &third, &growth::CANE_GROW, draw).is_none(), "a three-tall cane stops");
-    assert!(growth::act(world.cell([0, 64, 0]), &third, &growth::CANE_STEP, draw).is_none(), "age 15 does not step");
+    assert!(growth::act(world.cell([0, 64, 0]), &third, &growth::SUGAR_CANE, draw).is_none(), "a three-tall cane stops, and its age does not reset either");
+
+    // The column is the crossing's need, not the counter's: at age 5 the same three-tall column
+    // steps, and writes nothing above.
+    world.insert([0, 64, 0], rule_cell("cane_grow", 5));
+    let step = growth::act(world.cell([0, 64, 0]), &third, &growth::SUGAR_CANE, draw).unwrap();
+    assert_eq!(step.own, Some(rule_cell("cane_grow", 6)), "the counter steps whatever stands below");
+    assert_eq!(step.above, None, "no crossing, no cane placed");
+    world.insert([0, 64, 0], rule_cell("cane_grow", 15));
 
     let second = growth::around(&world, [4, 63, 0], 0, &light);
     assert_eq!(second.column, 1);
-    let writes = growth::act(world.cell([4, 63, 0]), &second, &growth::CANE_GROW, draw).unwrap();
+    let writes = growth::act(world.cell([4, 63, 0]), &second, &growth::SUGAR_CANE, draw).unwrap();
     assert_eq!(writes.above, Some(block("sugar_cane")), "one cane above");
     assert_eq!(writes.above_flag, 3);
     assert_eq!(writes.own, Some(rule_cell("cane_grow", 0)), "the age back to 0");
