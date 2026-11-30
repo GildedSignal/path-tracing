@@ -519,3 +519,172 @@ fn mutf8(bytes: &[u8]) -> Result<String, String> {
     }
     String::from_utf16(&units).map_err(|_| "unpaired UTF-16 surrogate".into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeMap, path::PathBuf};
+    use world::WorldReader;
+
+    fn air() -> StateId {
+        world::state_id(&world::BlockState { name: "minecraft:air".to_owned(), properties: Vec::new() })
+            .expect("minecraft:air is a 26.2 state")
+    }
+
+    /// The world the checked-in region fixtures live in; `PATHTRACING_TRACK_WORLD` names a real
+    /// track world instead, as `world`'s own reader test does.
+    fn fixture() -> PathBuf {
+        std::env::var_os("PATHTRACING_TRACK_WORLD")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../world/tests/fixtures/world")
+            })
+    }
+
+    /// The chunks a `.mca` file's own location table declares, read here so the list under test is
+    /// the file's ground truth and not the reader's answer.
+    fn chunk_slots(region: &[u8], file: [i32; 2]) -> Vec<[i32; 2]> {
+        let mut out = Vec::new();
+        for slot in 0..1024 {
+            let Some(word) = region.get(slot * 4..slot * 4 + 4) else { break };
+            let location = u32::from_be_bytes(word.try_into().unwrap());
+            if location >> 8 < 2 || location & 255 == 0 {
+                continue;
+            }
+            let (x, z) = ((slot % 32) as i32, (slot / 32) as i32);
+            out.push([file[0] * 32 + x, file[1] * 32 + z]);
+        }
+        out
+    }
+
+    /// The 4096 canonical states of one section, in the disk order `indices[ly*256 + lz*16 + lx]`.
+    fn cells(section: &RawDiskSection, air: StateId) -> Vec<Cell> {
+        match section {
+            RawDiskSection::AllAir => vec![Ok(air); 4096],
+            RawDiskSection::Layered(layers) => layers
+                .iter()
+                .flat_map(|layer| std::iter::repeat_n(layer.clone(), 256))
+                .collect(),
+            RawDiskSection::Palette { palette, indices } => {
+                indices.iter().map(|&i| palette[i as usize].clone()).collect()
+            }
+        }
+    }
+
+    fn fnv(bytes: impl Iterator<Item = u64>) -> u64 {
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in bytes {
+            hash = (hash ^ byte).wrapping_mul(0x100000001b3);
+        }
+        hash
+    }
+
+    /// One line per section: the canonical `StateId` palette in first-seen order, then a digest of
+    /// the packing. Two readers agree on a section iff their lines are identical.
+    fn canonical_lines(coord: [i32; 2], sections: &[(i32, RawDiskSection)]) -> Vec<String> {
+        let air = air();
+        sections
+            .iter()
+            .map(|(y, section)| {
+                let cells = cells(section, air);
+                let mut palette: Vec<&Cell> = Vec::new();
+                let mut indices = Vec::with_capacity(cells.len());
+                for cell in &cells {
+                    let at = palette.iter().position(|p| *p == cell).unwrap_or_else(|| {
+                        palette.push(cell);
+                        palette.len() - 1
+                    });
+                    indices.push(at as u16);
+                }
+                let palette = palette
+                    .iter()
+                    .map(|cell| match cell {
+                        Ok(id) => id.0.to_string(),
+                        Err(why) => format!("!{why}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    "{} {} {} |{palette}| {:016x}\n",
+                    coord[0],
+                    coord[1],
+                    y,
+                    fnv(indices.into_iter().map(u64::from))
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_fixture_section_is_the_states_the_world_reader_answers() {
+        let dir = fixture();
+        let region_dir = dir.join("dimensions/minecraft/overworld/region");
+        assert!(region_dir.is_dir(), "no region directory at {}", region_dir.display());
+        let mut wanted = Vec::new();
+        for entry in std::fs::read_dir(&region_dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let Some(stem) = name.strip_prefix("r.").and_then(|n| n.strip_suffix(".mca")) else {
+                continue;
+            };
+            let mut parts = stem.split('.');
+            let (Some(x), Some(z), None) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            let file = [x.parse().unwrap(), z.parse().unwrap()];
+            wanted.extend(chunk_slots(&std::fs::read(&path).unwrap(), file));
+        }
+        wanted.sort();
+        wanted.dedup();
+        assert!(wanted.len() >= 8, "the fixture holds {} chunks", wanted.len());
+
+        let air = air();
+        let mut decoded = DiskWorld::open(&dir)
+            .load_chunks_parallel(&wanted, air)
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let chunks = decoded.len();
+        let mut reader = WorldReader::with_cache_limit(&dir, usize::MAX).unwrap();
+
+        let mut lines = Vec::new();
+        for coord in &wanted {
+            let Some(chunk) = decoded.remove(coord) else {
+                // A skipped chunk must be one the world refuses too, or a corridor reads air where
+                // the world holds terrain.
+                assert!(
+                    reader.block_state([coord[0] * 16, -64, coord[1] * 16]).is_err(),
+                    "{coord:?}: the disk loader skips a chunk the world reader answers"
+                );
+                continue;
+            };
+            lines.extend(canonical_lines(*coord, &chunk));
+            for (y, raw) in &chunk {
+                let disk = cells(raw, air);
+                let mut world = Vec::with_capacity(4096);
+                for ly in 0..16 {
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            let state = reader
+                                .block_state([coord[0] * 16 + lx, y * 16 + ly, coord[1] * 16 + lz])
+                                .unwrap();
+                            world.push(world::state_id(state));
+                        }
+                    }
+                }
+                assert_eq!(
+                    disk, world,
+                    "chunk {coord:?} section Y={y}: the disk palette and the world reader disagree"
+                );
+            }
+        }
+
+        let mut dump = format!("chunks {chunks} sections {}\n", lines.len());
+        for line in lines {
+            dump.push_str(&line);
+        }
+        if let Some(path) = std::env::var_os("PATHTRACING_MIND_DUMP") {
+            std::fs::write(path, &dump).unwrap();
+        }
+        eprintln!("{}", dump.lines().next().unwrap());
+    }
+}
