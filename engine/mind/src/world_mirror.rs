@@ -1020,7 +1020,7 @@ impl CorridorSource for WorldMirror {
             classes[i] = Some(codec.legs(self.block(p), true, role).map_err(Refusal::Law)?);
         }
         let classes = classes.map(Option::unwrap);
-        codec.bare_legs_label(classes).ok_or(Refusal::Schema)
+        codec.bare_legs_label(classes, None).ok_or(Refusal::Schema)
     }
 
     fn corridor_query(
@@ -1068,7 +1068,7 @@ impl CorridorSource for WorldMirror {
                 Err(e) => return CorridorResult::Unknown(Refusal::Law(e)),
             }
         }
-        let Some(base_label) = codec.bare_legs_label(classes.map(Option::unwrap)) else {
+        let Some(base_label) = codec.bare_legs_label(classes.map(Option::unwrap), None) else {
             return CorridorResult::Unknown(Refusal::Schema);
         };
         if base_label != expected {

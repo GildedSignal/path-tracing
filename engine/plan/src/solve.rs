@@ -99,7 +99,9 @@ impl Motion {
         let x = axis(self.v.x, dir[0]);
         let z = axis(self.v.z, dir[1]);
         self.wanted = Vec3::new(x, row.wanted_y, z);
-        let moved = |d: f64| if row.contact && d.abs() < 1.0e-7 { 0.0 } else { d };
+        // The move takes the row's displacement, a `stuck` block scaling it; the velocity is the
+        // row's own drag times what the move carried.
+        let moved = |d: f64| if row.contact && d.abs() < 1.0e-7 { 0.0 } else { d * row.stuck };
         let ds = [moved(x), moved(z)];
         self.p.x += ds[0];
         self.p.z += ds[1];
@@ -212,7 +214,8 @@ impl Crossing<'_> {
                 if projection <= edge && !held && before.phase == 0 {
                     m = before;
                     self.emit(start, m, gait.phases.last().unwrap(), program, yaw, 1)?;
-                    let ground_body = body(Vec3::new(m.p.x, self.top, m.p.z));
+                    // Walking lands on its floor; a mode without one holds its own depth.
+                    let ground_body = body(Vec3::new(m.p.x, if gait.floor { self.top } else { m.p.y }, m.p.z));
                     let (above, below) = self.goal.axis_sides(ground_body, ground_body, 1);
                     if !(above && below) { return Err("goal lies outside the landing's vertical interval".into()); }
                     held = true;
@@ -288,11 +291,9 @@ pub(crate) fn extend_corridor<S: CorridorSource>(
     store: &GeneratorStore,
     codec: &mut Interner,
 ) -> Result<List<WordStep, 12>, String> {
-    let program = if sprint_allowed(from) { SPRINT_JUMP } else { WALK };
-    let g = store.gait(label, source, from, program)?;
+    let g = store.mode(label, source, from)?;
     let support = source.support_cell(from);
-    let height = source.block(support).shape.coords[1].last().copied().ok_or("support is empty")?;
-    let top = f64::from(support[1]) + height;
+    let top = crate::store::support_top(source.block(support), support[1]);
     let phase = g.entry(from, top).ok_or("vertical phase outside this word")?;
     let m = Motion { p: from.position, v: from.velocity, phase, t: from.t, wanted: from.movement_this_tick.unwrap_or_default() };
     let radius = Aabb::player(Vec3::default(), from.pose.height()).max.x;
@@ -460,20 +461,18 @@ pub fn solve_step<S: CorridorSource>(
                 let hi = [p[0].max(to.cell[0]) + 2, p[1].max(to.cell[1]) + 4, p[2].max(to.cell[2]) + 2];
                 cut::Cut::Defect(cut::Window { first: p, exceptions: 1, bounds: (lo, hi), prefixes: Vec::new() })
             };
-            let cut_outcome = if from.in_water || from.in_lava || from.crouching || to.settle {
+            let cut_outcome = if from.crouching || to.settle {
                 Ok(defect_window())
             } else {
                 (|| -> Result<cut::Cut, String> {
-                    let program = if sprint_allowed(from) { SPRINT_JUMP } else { WALK };
                     let ticks = store.preparation_ticks();
-                    let g = store.gait(label, source, from, program)?;
+                    let g = store.mode(label, source, from)?;
                     thinking.entry_ns = clock.elapsed().as_nanos();
                     if store.preparation_ticks() != ticks {
-                        stages.push(Stage::Learn { program, ticks: store.preparation_ticks() - ticks, nanos: thinking.entry_ns });
+                        stages.push(Stage::Learn { program: g.program, ticks: store.preparation_ticks() - ticks, nanos: thinking.entry_ns });
                     }
                     let support = source.support_cell(from);
-                    let height = source.block(support).shape.coords[1].last().copied().ok_or("support is empty")?;
-                    let top = f64::from(support[1]) + height;
+                    let top = crate::store::support_top(source.block(support), support[1]);
                     let phase = g.entry(from, top).ok_or("vertical phase outside this word")?;
                     let m = Motion { p: from.position, v: from.velocity, phase, t: from.t, wanted: from.movement_this_tick.unwrap_or_default() };
                     let radius = Aabb::player(Vec3::default(), from.pose.height()).max.x;

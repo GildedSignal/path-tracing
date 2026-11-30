@@ -408,10 +408,11 @@ fn travel_air<'w>(
         (v.x, v.z, v.y) = (v.x.clamp(-c, c), v.z.clamp(-c, c), v.y.max(-c));
         if v.y < 0.0 && !world.hook_block(block_pos(s.position)).scaffolding && s.shift_key_down { s.velocity.y = 0.0; }
     }
+    let stuck = stuck_row(s);
     let result = move_body(s, world, s.velocity)?;
     let m = s.profile.air_drag_modifier;
     let row = AffineBody { air_drag: math::modified_friction(LIVING.air_drag, m), drag_y: math::modified_friction(LIVING.drag_y, m), ..LIVING };
-    world.observe_air_travel(movement.z * acceleration as f64, f * row.air_drag);
+    world.observe_travel(movement.z * acceleration as f64, drag_after(stuck, f * row.air_drag), stuck);
     s.velocity = row.after_move(s.velocity, f, |v| {
         let pre_bump_vy = v.y;
         if (s.horizontal_collision || s.input.jump) && (climbable_cached(s, world, climb_cache) || s.was_in_powder_snow && s.profile.leather_boots) { v.y = 0.2; }
@@ -441,14 +442,19 @@ fn travel_fluid<'w>(
         if efficiency > 0.0 { drag += (0.54600006f32 - drag) * efficiency; acceleration += (s.speed - acceleration) * efficiency; }
         if s.profile.dolphins_grace { drag = 0.96f32; }
         s.velocity = s.velocity.plus(input_vector(movement, acceleration, s.input.yaw));
+        let stuck = stuck_row(s);
         let result = move_body(s, world, s.velocity)?;
         if s.horizontal_collision && climbable_cached(s, world, climb_cache) { s.velocity.y = 0.2; }
+        // The same row as air travel: what the stroke adds, and the water's inertia.
+        world.observe_travel(movement.z * acceleration as f64, drag_after(stuck, drag), stuck);
         s.velocity = s.velocity.multiply(Vec3::new(drag as f64, 0.8f32 as f64, drag as f64));
         fall_adjust(s);
         result
     } else {
         s.velocity = s.velocity.plus(input_vector(movement, 0.02, s.input.yaw));
+        let stuck = stuck_row(s);
         let result = move_body(s, world, s.velocity)?;
+        world.observe_travel(movement.z * 0.02, drag_after(stuck, 0.5), stuck);
         if s.lava_height <= 0.4 { s.velocity = s.velocity.multiply(Vec3::new(0.5, 0.8f32 as f64, 0.5)); fall_adjust(s); }
         else { s.velocity = s.velocity.scale(0.5); }
         if g != 0.0 { s.velocity.y += -g / 4.0; }
@@ -522,10 +528,28 @@ pub(crate) fn support(s: &mut PlayerState, world: &impl World, moved: Vec3) {
     s.on_ground_no_blocks = s.main_supporting_block.is_none();
 }
 
+/// The `stuck` multiplier a block's `entityInside` set on the body (`PowderSnowBlock`,
+// `WebBlock`), where it is held for this tick's move.
+fn sticking(s: &PlayerState) -> Option<Vec3> {
+    (s.stuck_speed_multiplier.length_sqr() > 1.0e-7).then_some(s.stuck_speed_multiplier)
+}
+
+/// The row's horizontal `stuck`: one scalar, because every block that sticks is isotropic across
+/// x and z, and the move scales both by it. 1 where no block sticks.
+fn stuck_row(s: &PlayerState) -> f32 {
+    sticking(s).map_or(1.0, |m| m.x as f32)
+}
+
+/// The drag the tick leaves: none where a block stuck, because the move took the speed away
+/// before the drag ran.
+fn drag_after(stuck: f32, drag: f32) -> f32 {
+    if stuck == 1.0 { drag } else { 0.0 }
+}
+
 // Entity.move; Entity.collide; Entity.restituteMovementAfterCollisions
 fn move_body<'w>(s: &mut PlayerState, world: &'w impl World, mut wanted: Vec3) -> Result<(Option<(Vec3, Vec3)>, Option<&'w Block>), Refusal> {
     if s.profile.no_physics { s.position = s.position.plus(wanted); return Ok((None, None)); }
-    if s.stuck_speed_multiplier.length_sqr() > 1.0e-7 {
+    if sticking(s).is_some() {
         wanted = wanted.multiply(std::mem::take(&mut s.stuck_speed_multiplier));
         s.velocity = Vec3::default();
     }
