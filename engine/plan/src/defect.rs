@@ -64,7 +64,7 @@ pub(crate) struct Legs {
 
 /// One cycle of a gait is the affine contraction `v -> a v + b` (section 10): its advance from
 /// the fixed point `b / (1 - a)`.
-fn cycle_advance(rows: &[crate::store::Phase]) -> f64 {
+pub(crate) fn cycle_advance(rows: &[crate::store::Phase]) -> f64 {
     let (a, b) = rows.iter().fold((1.0, 0.0), |(a, b), p| {
         let f = p.factor * p.drag;
         (a * f, (b + p.impulse + p.forward) * f)
@@ -73,7 +73,7 @@ fn cycle_advance(rows: &[crate::store::Phase]) -> f64 {
     let mut advance = 0.0;
     for p in rows {
         let x = v + p.impulse + p.forward;
-        advance += x;
+        advance += p.stuck * x;
         v = x * p.factor * p.drag;
     }
     advance
@@ -1225,10 +1225,9 @@ fn try_tail_extend<S: CorridorSource>(
     store: &GeneratorStore,
     codec: &mut Interner,
 ) -> Option<Vec<WordStep>> {
-    if state.crouching || state.in_water || state.in_lava || goal.settle || state.pose != PlayerState::default().pose || !state.on_ground || goal.cell[1] != source.floor_y(state) {
-        return None;
-    }
-    if !state.main_supporting_block.is_some_and(|p| p[1] == goal.cell[1]) {
+    // The body's own mode finishes the way; the corridor query is what refuses a way it cannot
+    // certify, so nothing here may assume the floor a gait was learned on.
+    if state.crouching || goal.settle || state.pose != PlayerState::default().pose && !state.in_water {
         return None;
     }
     let label = source.entry_label(codec, state).ok()?;
@@ -1561,6 +1560,7 @@ impl PhaseB<'_> {
             }
             return false;
         }
+
         let b = Bucket::of(&end, ehash, ledger.open.len() as u16, counts.blocks > 0, ledger.pending_drops());
         if self.best_bucket.get(&b).is_some_and(|&prev| prev <= arr) { return false; }
         let p = priority_key_topo(arr, &end, self.goal, self.topo, &edits, &ledger, self.kit);

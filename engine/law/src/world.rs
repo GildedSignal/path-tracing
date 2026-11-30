@@ -359,7 +359,12 @@ impl CollisionContext {
 pub trait World {
     /// Observation at the shared native tick entry, including refused ticks.
     fn observe_tick(&self) {}
-    fn observe_air_travel(&self, _forward: f64, _drag: f32) {}
+    /// The body generator's horizontal row for one tick, whatever the medium: the move takes
+    /// `stuck · (v + forward)` along the yaw and the velocity the tick leaves is
+    /// `drag · (v + forward)`. Air reports the friction under the body times the air drag, water
+    /// and lava their inertia, and a `stuck` block (powder snow, cobweb) a multiplier with no
+    /// drag, because its move takes the speed away. One row, read by whoever learns a mode.
+    fn observe_travel(&self, _forward: f64, _drag: f32, _stuck: f32) {}
     fn observe_speed_factor(&self, _factor: f64) {}
     fn observe_axis_contact(&self,_contact:crate::basis::sweep::AxisContact) {}
     fn block(&self, position: BlockPos) -> &Block;
