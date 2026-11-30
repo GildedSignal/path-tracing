@@ -222,7 +222,8 @@ pasted in `README.md` and `map/now.md` in this commit.
 | `scripts/witnesses.floor` | 12200 → 12215 |
 | `README.md`, `map/now.md` | the line, and the kinds sentence |
 
-465 insertions, 59 deletions, 7 files. `map/` is 39,113 bytes, under the 40,000 cap.
+465 insertions, 59 deletions, 7 files. The commit is 701 insertions over 8: these seven, plus this
+report. `map/` is 39,113 bytes, under the 40,000 cap.
 
 ## What is next
 
