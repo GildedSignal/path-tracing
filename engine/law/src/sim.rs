@@ -728,20 +728,15 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.world.set(pos, cell);
     }
 
+    /// The two classes the entity phase polls are indexed by position: a cell claims its index
+    /// when written and gives up every index when another class overwrites it.
     fn update_hook_tracking(&mut self, pos: BlockPos, cell: &StateId) {
+        self.pressure_plate_positions.remove(&pos);
+        self.tripwire_positions.remove(&pos);
         match cell.kind() {
-            CellState::PressurePlate(_) => {
-                self.pressure_plate_positions.insert(pos);
-                self.tripwire_positions.remove(&pos);
-            }
-            CellState::TripwireWire(_) => {
-                self.tripwire_positions.insert(pos);
-                self.pressure_plate_positions.remove(&pos);
-            }
-            _ => {
-                self.pressure_plate_positions.remove(&pos);
-                self.tripwire_positions.remove(&pos);
-            }
+            CellState::PressurePlate(_) => { self.pressure_plate_positions.insert(pos); }
+            CellState::TripwireWire(_) => { self.tripwire_positions.insert(pos); }
+            _ => {}
         }
     }
 
@@ -972,15 +967,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             sensor @ (CellState::Button(_) | CellState::PressurePlate(_) |
             CellState::TripwireWire(_) | CellState::TripwireHook(_)) => {
-                let mut events = Vec::new();
-                match sensor {
-                    CellState::Button(button) => world_hooks::button_after_removal(button, pos, moved_by_piston, &mut events),
-                    CellState::PressurePlate(plate) => world_hooks::pressure_plate_after_removal(plate, pos, moved_by_piston, &mut events),
-                    CellState::TripwireWire(wire) => world_hooks::tripwire_after_removal(&mut Pending::new(self), pos, wire, moved_by_piston, &mut events),
-                    CellState::TripwireHook(hook) => world_hooks::tripwire_hook_after_removal(&mut Pending::new(self), pos, hook, moved_by_piston, &mut events),
+                self.rule(queue, |sim, events| match sensor {
+                    CellState::Button(button) => world_hooks::button_after_removal(button, pos, moved_by_piston, events),
+                    CellState::PressurePlate(plate) => world_hooks::pressure_plate_after_removal(plate, pos, moved_by_piston, events),
+                    CellState::TripwireWire(wire) => world_hooks::tripwire_after_removal(&mut Pending::new(sim), pos, wire, moved_by_piston, events),
+                    CellState::TripwireHook(hook) => world_hooks::tripwire_hook_after_removal(&mut Pending::new(sim), pos, hook, moved_by_piston, events),
                     _ => unreachable!(),
-                }
-                self.apply_cell_events(queue, &events);
+                });
             }
             CellState::RedstoneWire { .. } if !moved_by_piston => {
                 for dir in Direction::ALL {
@@ -1027,12 +1020,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
                 self.update_wire_neighbors(queue, pos, new_cell.block());
             }
-            CellState::Piston {
-                sticky,
-                facing,
-                extended,
-            } if old_cell.block() != new_cell.block() => {
-                self.piston_check_if_extend(pos, new_cell.block(), sticky, facing, extended);
+            CellState::Piston { .. } if old_cell.block() != new_cell.block() => {
+                self.piston_check_if_extend(pos, *new_cell);
             }
             _ => {}
         }
@@ -1105,20 +1094,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.apply_redstone_event(queue, event);
                         }
                     }
-                    CellState::Piston {
-                        sticky,
-                        facing,
-                        extended,
-                    } => {
-                        self.piston_check_if_extend(pos, cell.block(), sticky, facing, extended);
+                    CellState::Piston { .. } => {
+                        self.piston_check_if_extend(pos, cell);
                     }
                     CellState::Fluid { kind, cell: fcell } => {
-                        self.handle_liquid_block_place_or_neighbor(
-                            Some(queue),
-                            pos,
-                            kind,
-                            fcell,
-                        );
+                        self.handle_liquid_block_place_or_neighbor(Some(queue), pos, kind, fcell);
                     }
                     _ => {}
                 }
@@ -1143,13 +1123,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         };
                         if direction == Direction::Down && door.half == DoorHalf::Lower {
                             if !self.cell(neighbor_pos).is_sturdy(Direction::Up) {
-                                let action = neighbor::decide_update_or_destroy(
-                                    true,
-                                    true,
-                                    flags,
-                                    recursion_left,
-                                );
-                                self.execute_update_or_destroy(Some(queue), pos, action, None);
+                                self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                             }
                         } else if direction == other_dir {
                             let neighbor = self.cell(neighbor_pos);
@@ -1173,13 +1147,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                                     return;
                                 }
                             }
-                            let action = neighbor::decide_update_or_destroy(
-                                true,
-                                true,
-                                flags,
-                                recursion_left,
-                            );
-                            self.execute_update_or_destroy(Some(queue), pos, action, None);
+                            self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         }
                     }
                     CellState::Fluid { kind, cell: fcell } => {
@@ -1208,13 +1176,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     _ => {
                         if cell.survive_rule() != SurviveRule::Always && !self.can_survive(pos, cell)
                         {
-                            let action = neighbor::decide_update_or_destroy(
-                                true,
-                                true,
-                                flags,
-                                recursion_left,
-                            );
-                            self.execute_update_or_destroy(Some(queue), pos, action, None);
+                            self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         } else if matches!(
                             cell.fluid_info(self.fast_lava),
                             Some((FlowKind::Water, FluidCell { source: true, .. }))
@@ -1225,6 +1187,19 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
+    }
+
+    /// The shape site's commonest row, spelled three times in it: the cell that a changed
+    /// neighbour no longer holds goes.
+    fn destroy_on_shape(
+        &mut self,
+        queue: Option<&mut NeighborQueue<BlockId>>,
+        pos: BlockPos,
+        flags: i32,
+        recursion_left: i32,
+    ) {
+        let action = neighbor::decide_update_or_destroy(true, true, flags, recursion_left);
+        self.execute_update_or_destroy(queue, pos, action, None);
     }
 
     fn execute_update_or_destroy(
@@ -1258,37 +1233,38 @@ impl<'a, W: World> SimWorld<'a, W> {
     // Redstone signals & wire evaluation (reusing interact.rs & neighbor.rs)
     // ------------------------------------------------------------------------
 
+    /// A wire's four horizontal sides, each as the three cells its connection and its power both
+    /// read: the side itself, the cell above it and the cell below it (`RedStoneWireBlock`).
+    fn wire_sides(&self, pos: BlockPos) -> [(StateId, StateId, StateId); 4] {
+        Direction::HORIZONTAL.map(|dir| {
+            let side = dir.relative_by(pos, 1);
+            (
+                self.cell(side),
+                self.cell(Direction::Up.relative_by(side, 1)),
+                self.cell(Direction::Down.relative_by(side, 1)),
+            )
+        })
+    }
+
     fn wire_has_connections(&self, pos: BlockPos) -> [bool; 4] {
         let above_conductor = self
             .cell(Direction::Up.relative_by(pos, 1))
             .is_redstone_conductor();
-        let mut conn = [false; 4];
-        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-            let side = dir.relative_by(pos, 1);
-            let sc = self.cell(side);
-            let flat = matches!(sc.kind(), CellState::RedstoneWire { .. }) || sc.rules().is_signal_source;
-            if flat {
-                conn[i] = true;
-            } else if sc.is_redstone_conductor() {
-                if !above_conductor {
-                    let up = Direction::Up.relative_by(side, 1);
-                    conn[i] = matches!(self.cell(up).kind(), CellState::RedstoneWire { .. });
-                }
+        let wire = |c: StateId| matches!(c.kind(), CellState::RedstoneWire { .. });
+        let conn = self.wire_sides(pos).map(|(side, up, down)| {
+            if wire(side) || side.rules().is_signal_source {
+                true
+            } else if side.is_redstone_conductor() {
+                !above_conductor && wire(up)
             } else {
-                let down = Direction::Down.relative_by(side, 1);
-                conn[i] = matches!(self.cell(down).kind(), CellState::RedstoneWire { .. });
+                wire(down)
             }
-        }
+        });
         // Straight-line and cross connection rules (`RedStoneWireBlock.getConnectionState`):
         let [n, e, s, w] = conn;
         let ns_empty = !n && !s;
         let ew_empty = !e && !w;
-        [
-            n || ew_empty,
-            e || ns_empty,
-            s || ew_empty,
-            w || ns_empty,
-        ]
+        [n || ew_empty, e || ns_empty, s || ew_empty, w || ns_empty]
     }
 
     pub fn get_signal(&self, pos: BlockPos, dir: Direction, wire_should_signal: bool) -> u8 {
@@ -1392,30 +1368,19 @@ impl<'a, W: World> SimWorld<'a, W> {
         let above_conductor = self
             .cell(Direction::Up.relative_by(pos, 1))
             .is_redstone_conductor();
-        let mut incoming = [0u8; 4];
-        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-            let side = dir.relative_by(pos, 1);
-            let side_cell = self.cell(side);
-            let flat = match side_cell.kind() {
-                CellState::RedstoneWire { power: p } => Some(p),
-                _ => None,
-            };
-            let up_wire = match self.cell(Direction::Up.relative_by(side, 1)).kind() {
-                CellState::RedstoneWire { power: p } => Some(p),
-                _ => None,
-            };
-            let down_wire = match self.cell(Direction::Down.relative_by(side, 1)).kind() {
-                CellState::RedstoneWire { power: p } => Some(p),
-                _ => None,
-            };
-            incoming[i] = neighbor::redstone_wire_side_signal(
-                flat,
-                side_cell.is_redstone_conductor(),
+        let wire_power = |c: StateId| match c.kind() {
+            CellState::RedstoneWire { power } => Some(power),
+            _ => None,
+        };
+        let incoming = self.wire_sides(pos).map(|(side, up, down)| {
+            neighbor::redstone_wire_side_signal(
+                wire_power(side),
+                side.is_redstone_conductor(),
                 above_conductor,
-                up_wire,
-                down_wire,
-            );
-        }
+                wire_power(up),
+                wire_power(down),
+            )
+        });
         let target = neighbor::redstone_wire_target_strength(block_sig, incoming);
         if target != power {
             let wire_id = wire.block();
@@ -1427,15 +1392,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                 update_flags::CLIENTS,
                 update_flags::DEFAULT_LIMIT,
             );
-            let mut fan = Vec::with_capacity(7);
-            fan.push(pos);
-            for dir in Direction::ALL {
-                let np = dir.relative_by(pos, 1);
-                if !fan.contains(&np) {
-                    fan.push(np);
-                }
-            }
-            for target_pos in fan {
+            // The wire's own cell and its six neighbours; no direction repeats a position.
+            for target_pos in std::iter::once(pos).chain(Direction::ALL.map(|dir| dir.relative_by(pos, 1))) {
                 self.enqueue_update_neighbors(queue.as_deref_mut(), target_pos, wire_id, None);
             }
         }
@@ -1456,13 +1414,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let mut water_above_or_beside = false;
         let mut blue_ice_above_or_beside = false;
         if is_lava {
-            for dir in [
-                Direction::Up,
-                Direction::North,
-                Direction::South,
-                Direction::East,
-                Direction::West,
-            ] {
+            for dir in Direction::ALL.into_iter().filter(|d| *d != Direction::Down) {
                 let nc = self.cell(dir.relative_by(pos, 1));
                 if nc.fluid_info(self.fast_lava).is_some_and(|(k, _)| matches!(k, FlowKind::Water)) {
                     water_above_or_beside = true;
@@ -1480,41 +1432,27 @@ impl<'a, W: World> SimWorld<'a, W> {
             soul_soil_below,
             blue_ice_above_or_beside,
         );
-        match contact {
-            LavaContact::Obsidian => {
-                let obs = BlockId::of("obsidian").default_state();
-                self.apply_set_cell(
-                    queue,
-                    pos,
-                    obs,
-                    update_flags::ALL,
-                    update_flags::DEFAULT_LIMIT,
-                );
-            }
-            LavaContact::Cobblestone => {
-                let cobble = BlockId::of("cobblestone").default_state();
-                self.apply_set_cell(
-                    queue,
-                    pos,
-                    cobble,
-                    update_flags::ALL,
-                    update_flags::DEFAULT_LIMIT,
-                );
-            }
-            LavaContact::Basalt => {
-                let basalt = BlockId::of("basalt").default_state();
-                self.apply_set_cell(
-                    queue,
-                    pos,
-                    basalt,
-                    update_flags::ALL,
-                    update_flags::DEFAULT_LIMIT,
-                );
-            }
-            LavaContact::None => {}
+        // `LiquidBlock.shouldSpreadLiquid`: a contact is one row — the block the lava becomes.
+        if let Some(block) = Self::lava_contact_block(contact) {
+            self.apply_set_cell(
+                queue,
+                pos,
+                block.default_state(),
+                update_flags::ALL,
+                update_flags::DEFAULT_LIMIT,
+            );
         }
         if should_sched {
             self.schedule_fluid_tick(pos, FluidTickKind::from(kind), kind.tick_delay() as u32);
+        }
+    }
+
+    fn lava_contact_block(contact: LavaContact) -> Option<BlockId> {
+        match contact {
+            LavaContact::Obsidian => Some(BlockId::of("obsidian")),
+            LavaContact::Cobblestone => Some(BlockId::of("cobblestone")),
+            LavaContact::Basalt => Some(BlockId::of("basalt")),
+            LavaContact::None => None,
         }
     }
 
@@ -1803,14 +1741,13 @@ impl<'a, W: World> SimWorld<'a, W> {
     // Pistons & MovingPistonBlockEntity (reusing piston.rs)
     // ------------------------------------------------------------------------
 
-    fn piston_check_if_extend(
-        &mut self,
-        pos: BlockPos,
-        block_id: BlockId,
-        sticky: bool,
-        facing: Direction,
-        extended: bool,
-    ) {
+    /// `PistonBaseBlock`: the piston class's row on a change — extend on a signal, retract
+    /// without one. `sticky` is not a parameter: the head and the pull are the event's.
+    fn piston_check_if_extend(&mut self, pos: BlockPos, cell: StateId) {
+        let CellState::Piston { facing, extended, .. } = cell.kind() else {
+            return;
+        };
+        let block_id = cell.block();
         let has_signal = self.piston_has_neighbor_signal(pos, facing);
         if has_signal && !extended {
             let mut resolver = Resolver::new(pos, facing, true);
@@ -1830,7 +1767,6 @@ impl<'a, W: World> SimWorld<'a, W> {
                     event = piston_trigger::DROP;
                 }
             }
-            let _ = sticky;
             self.queue_block_event(pos, block_id, event, facing as i32);
         }
     }
@@ -2071,6 +2007,14 @@ impl<'a, W: World> SimWorld<'a, W> {
         (boxes, count)
     }
 
+    /// The one move with contacts: the displacement a body wants, the colliders it meets on the
+    /// way, and the displacement that survives (`Entity.move` → `collide`).
+    fn swept_move(&self, body: Aabb, wanted: Vec3, fall_distance: f64) -> Vec3 {
+        if wanted.length_sqr() == 0.0 { return wanted; }
+        let ctx = CollisionContext { feet_y: body.min.y, descending: false, fall_distance, leather_boots: false };
+        collide_with_shapes(wanted, body, &self.collect_world_collisions(body.expand(wanted), ctx))
+    }
+
     fn collect_world_collisions(&self, bounds: Aabb, ctx: CollisionContext) -> Vec<VoxelShape> {
         let mut shapes = self.world.collisions(bounds, ctx);
         for entry in self.moving_pistons.values() {
@@ -2223,18 +2167,10 @@ impl<'a, W: World> SimWorld<'a, W> {
 
             BlockTickKind::TripwireWire => {
                 let triggers = self.trigger_entities();
-                let mut tw =
-                    Pending::new(self);
-                let mut evs = Vec::new();
-                world_hooks::tripwire_tick(&mut tw, pos, &triggers, &mut evs);
-                self.apply_cell_events(None, &evs);
+                self.rule(None, |sim, evs| world_hooks::tripwire_tick(&mut Pending::new(sim), pos, &triggers, evs));
             }
             BlockTickKind::TripwireHook => {
-                let mut tw =
-                    Pending::new(self);
-                let mut evs = Vec::new();
-                world_hooks::tripwire_hook_tick(&mut tw, pos, &mut evs);
-                self.apply_cell_events(None, &evs);
+                self.rule(None, |sim, evs| world_hooks::tripwire_hook_tick(&mut Pending::new(sim), pos, evs));
             }
             BlockTickKind::Scaffolding => {
                 if matches!(cell.kind(), CellState::Scaffolding(_)) {
@@ -2268,18 +2204,7 @@ impl<'a, W: World> SimWorld<'a, W> {
 
             let bounds = fb.aabb();
             let wanted = fb.vel;
-            let moved = if wanted.length_sqr() == 0.0 {
-                wanted
-            } else {
-                let ctx = CollisionContext {
-                    feet_y: bounds.min.y,
-                    descending: false,
-                    fall_distance: fb.fall_distance,
-                    leather_boots: false,
-                };
-                let shapes = self.collect_world_collisions(bounds.expand(wanted), ctx);
-                collide_with_shapes(wanted, bounds, &shapes)
-            };
+            let moved = self.swept_move(bounds, wanted, fb.fall_distance);
             fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
 
             let bpos = block_pos(fb.pos);
@@ -2336,15 +2261,7 @@ impl<'a, W: World> SimWorld<'a, W> {
 
             let solidify_powder = if is_concrete_powder {
                 let mut neigh_water = [false; 6];
-                let dirs = [
-                    Direction::Down,
-                    Direction::Up,
-                    Direction::North,
-                    Direction::South,
-                    Direction::West,
-                    Direction::East,
-                ];
-                for (di, d) in dirs.into_iter().enumerate() {
+                for (di, d) in Direction::ALL.into_iter().enumerate() {
                     let nc = self.cell(d.relative_by(bpos, 1));
                     let has_w = nc
                         .fluid_info(self.fast_lava)
@@ -2534,18 +2451,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let was_on_ground = e.on_ground;
                     let bounds = e.aabb();
                     let wanted = e.velocity;
-                    let moved = if wanted.length_sqr() == 0.0 {
-                        wanted
-                    } else {
-                        let ctx = CollisionContext {
-                            feet_y: bounds.min.y,
-                            descending: false,
-                            fall_distance: e.fall_distance,
-                            leather_boots: false,
-                        };
-                        let shapes = self.collect_world_collisions(bounds.expand(wanted), ctx);
-                        collide_with_shapes(wanted, bounds, &shapes)
-                    };
+                    let moved = self.swept_move(bounds, wanted, e.fall_distance);
                     let em = &mut self.living_entities[i];
                     em.on_ground = crate::basis::body::settle(&mut em.position, &mut em.velocity, moved).below();
                     // The default block friction 0.6 under it.
@@ -2638,11 +2544,23 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn sensor_input(
         &mut self, pos: BlockPos, input: SensorInput<'_>,
     ) -> (Option<ButtonUseResult>, Vec<CellEvent>) {
-        let mut events = Vec::new();
-        let result = world_hooks::sensor_events(self.cell(pos), pos, input, &mut events);
-        self.apply_cell_events(None, &events);
-        (result, events)
+        self.rule(None, |sim, events| world_hooks::sensor_events(sim.cell(pos), pos, input, events))
     }
+
+    /// A rule's run: it holds the sim as its world, and the events it emits *are* its writes —
+    /// the sim applies them here, in its own neighbour queue when it is inside an edit, else in
+    /// a fresh one. One place builds the event list, one place applies it.
+    fn rule<R>(
+        &mut self,
+        queue: Option<&mut NeighborQueue<BlockId>>,
+        run: impl FnOnce(&mut Self, &mut Vec<CellEvent>) -> R,
+    ) -> (R, Vec<CellEvent>) {
+        let mut events = Vec::new();
+        let out = run(self, &mut events);
+        self.apply_cell_events(queue, &events);
+        (out, events)
+    }
+
     fn apply_cell_events(
         &mut self, mut queue: Option<&mut NeighborQueue<BlockId>>, events: &[CellEvent],
     ) {
@@ -2694,17 +2612,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         &mut self, pos: BlockPos, content: BucketContent,
         hit: Option<(BlockPos, Direction)>, is_sneaking: bool,
     ) -> (bool, Vec<CellEvent>) {
-        let mut events = Vec::new();
-        let ok = world_hooks::bucket_empty_contents(self, self.water_evaporates, content, pos, hit, is_sneaking, false, &mut events);
-        self.apply_cell_events(None, &events);
-        (ok, events)
+        self.rule(None, |sim, events| world_hooks::bucket_empty_contents(sim, sim.water_evaporates, content, pos, hit, is_sneaking, false, events))
     }
 
     pub fn pickup_bucket(&mut self, pos: BlockPos) -> (Option<(BucketStack, BucketSound)>, Vec<CellEvent>) {
-        let mut events = Vec::new();
-        let result = world_hooks::bucket_pickup_block(self, pos, &mut events);
-        self.apply_cell_events(None, &events);
-        (result, events)
+        self.rule(None, |sim, events| world_hooks::bucket_pickup_block(sim, pos, events))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2713,12 +2625,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         may_use_item_at_offset: bool, is_sneaking: bool, has_infinite_materials: bool,
         inventory_contains_result: bool, inventory_can_add_result: bool, is_client_side: bool,
     ) -> (BucketUseResult, Vec<CellEvent>) {
-        let mut events = Vec::new();
-        let result = world_hooks::bucket_use(self, self.water_evaporates, held, hit, may_interact,
+        self.rule(None, |sim, events| world_hooks::bucket_use(sim, sim.water_evaporates, held, hit, may_interact,
             may_use_item_at_offset, is_sneaking, has_infinite_materials, inventory_contains_result,
-            inventory_can_add_result, is_client_side, &mut events);
-        self.apply_cell_events(None, &events);
-        (result, events)
+            inventory_can_add_result, is_client_side, events))
     }
 
 
@@ -2738,15 +2647,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             let wires: Vec<BlockPos> = self.tripwire_positions.iter().copied().collect();
             for w in wires {
                 if let CellState::TripwireWire(wire_st) = self.cell(w).kind() {
-                    let box_w = wire_st
-                        .shape()
-                        .moved(Vec3::block_corner(w));
+                    let box_w = wire_st.shape().moved(Vec3::block_corner(w));
                     for &tr in &triggers {
                         if tr.bbox.intersects(box_w) {
-                            let mut tw = Pending::new(self);
-                            let mut evs = Vec::new();
-                            world_hooks::tripwire_entity_inside(&mut tw, w, false, tr, &mut evs);
-                            self.apply_cell_events(None, &evs);
+                            self.rule(None, |sim, evs| world_hooks::tripwire_entity_inside(&mut Pending::new(sim), w, false, tr, evs));
                         }
                     }
                 }
