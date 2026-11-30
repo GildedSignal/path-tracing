@@ -132,12 +132,18 @@ pub enum Class {
     Gait,
     /// A fluid's turn (`sim::Machine::Fluid`).
     Fluid,
+    /// A mob's turn (`crate::mob`): the tick at which its body has somewhere to be, or its AI is
+    /// asked. Added because the class **is** the phase: `ServerLevel.tick` ticks entities after it
+    /// has drained the fluid column, so a mob's turn sorted into the gait column or the cell column
+    /// would drain on the wrong side of the fluids — a different order, and therefore a different
+    /// law.
+    Mob,
     Cascade,
 }
 
 impl Class {
-    pub const ALL: [Class; 5] =
-        [Class::Sensor, Class::Cell, Class::Gait, Class::Fluid, Class::Cascade];
+    pub const ALL: [Class; 6] =
+        [Class::Sensor, Class::Cell, Class::Gait, Class::Fluid, Class::Mob, Class::Cascade];
 
     /// The number of columns: one slot per [`Class`].
     pub const COLUMNS: usize = Class::ALL.len();
@@ -167,6 +173,10 @@ pub enum Table {
     Sensors,
     ItemsRest,
     EnvDamage,
+    /// `tests/data/mob.tsv`: a kind's rows — its attributes, its box, its goals, and the wander
+    /// draw's own numbers. A mob's seat names the row that judges its cadence, and the witness that
+    /// walks the table asserts the tag at that line, so the evidence cannot drift onto a stranger.
+    Mob,
     /// No row: a defect, named so that it can be found and closed.
     Unwitnessed,
 }
@@ -180,6 +190,7 @@ impl Table {
             Table::Sensors => "tests/data/sensors.tsv",
             Table::ItemsRest => "tests/data/items_rest.tsv",
             Table::EnvDamage => "tests/data/env_damage.tsv",
+            Table::Mob => "tests/data/mob.tsv",
             Table::Unwitnessed => "",
         }
     }
@@ -199,6 +210,11 @@ pub enum Generator {
     /// A cell's own scheduled turn (`crate::sim`): the jar's `LevelChunkTicks` entry, re-derived by
     /// `sim::cell_calendar`. Its period, when a machine has one, is the machine's, not a cell's.
     Cell,
+    /// A mob's turn (`crate::mob::turn`): the parity the AI is asked on, or the tick its body has
+    /// somewhere to be. Added because the registry's job is to answer "who re-derives this", and a
+    /// mob's cadence is re-derived from the mob's own `Row` and clock — no cell's and no item's
+    /// numbers compute it. (`items::rest_seat` borrows `Gait` for the same reason and names it.)
+    Mob,
 }
 
 /// A local clock, **carried** and never folded into the key: root = `origin + local`. ES's handoff
