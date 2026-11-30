@@ -36,13 +36,23 @@
 //! `KINDS` holds the 86 kinds `EntityTypes` registers outside `MISC`, in registry-id order, each a
 //! `const Row` read from the jar: `createAttributes`' numbers, `EntityTypes.<kind>`'s box and eye,
 //! and the goals its selectors hold. A row names a goal only where a `Goal` implements it —
-//! `Goal::Wander` for `WaterAvoidingRandomStrollGoal(mob, speed)` and `Goal::Melee` for
-//! `MeleeAttackGoal` and its one named subclass `ZombieAttackGoal`. Every other goal a kind holds is
-//! named in that row's own comment and is a gap, not a silence: a panic, a temptation or a breeding
-//! needs a player or a partner; a leap, a pounce or a stand needs a body branch; a ranged attack
-//! needs a shot; a look goal writes `yRot`, which is the input vector's frame; and a route needs the
-//! planner. A row is ten numbers and a goal list: it holds no health, no effects and no target
-//! filter, and the caller's foe slice stands in for the last.
+//! `Goal::Wander` for `WaterAvoidingRandomStrollGoal(mob, speed)`, `Goal::Melee` for
+//! `MeleeAttackGoal` and its one named subclass `ZombieAttackGoal`, `Goal::Leap` for
+//! `LeapAtTargetGoal` and `Goal::Ranged` for `RangedAttackGoal` over a kind whose
+//! `performRangedAttack` is a `Projectile.shoot`. The last two are the goals that write the body's
+//! own state instead of the navigation's: a leap replaces the velocity (`start`'s `setDeltaMovement`)
+//! with `body`'s direction, and a shot spends `body`'s launch — `spread`, `shoot`, `facing` — at the
+//! body the goal has. Every other goal a kind holds is named in that row's own comment and is a gap,
+//! not a silence: a panic, a temptation, a breeding or a following of an owner needs a player or a
+//! partner, which `Mob::tick`'s foe slice does not hold (it holds bodies, not hands or ages); a
+//! pounce, a roll and a stand are their own goal classes with their own rules, named per kind; a
+//! potion is chosen from the target's health, its effects and whether it is a raider, and a boss's
+//! three heads are its own scar; a look goal needs `LookControl`, which is a control loop of its own
+//! (a wanted point, thirty degrees a tick, `yHeadRot` apart from `yRot`, and a pitch the law does not
+//! carry) and which ticks *after* `MoveControl`, so the yaw it writes is the frame the body then
+//! walks in — a look row would move the body, not just turn it; and a route needs the planner. A row
+//! is ten numbers and a goal list: it holds no health, no effects and no target filter, and the
+//! caller's foe slice stands in for the last.
 
 use crate::basis::body::Moved;
 use crate::basis::sweep;
@@ -106,7 +116,38 @@ pub enum Goal {
     /// `MeleeAttackGoal` (a zombie's `ZombieAttackGoal`): walk at the body the target goal found and
     /// hit it on `Row::attack_interval` while it is within reach.
     Melee { speed_modifier: f64 },
+    /// `LeapAtTargetGoal`: the goal writes the body's velocity itself. `start` replaces it with the
+    /// direction to the target — `normalize() * 0.4 + the velocity it already had * 0.2`, and the raw
+    /// difference where that direction is shorter than `1e-7` — and the vertical `yd`. Nothing
+    /// steers it, so the horizontal arithmetic is `body`'s own direction, and `yd` is the kind's
+    /// number from the constructor (`0.3f` for a cat, `0.4f` for a spider, a fox and a wolf).
+    Leap { yd: f32 },
+    /// `RangedAttackGoal` over a kind whose `performRangedAttack` is a `Projectile.shoot`: the goal
+    /// keeps its own clock and, when it comes round with the target in sight, spends `body`'s shot.
+    /// `interval` is `attackIntervalMin` and `attackIntervalMax` (a llama passes the same number
+    /// twice), `radius` is `attackRadius`, and `power`/`inaccuracy` are the numbers the kind's
+    /// `performRangedAttack` hands `Projectile.shoot` — the goal's clamped distance factor is
+    /// computed and then dropped by a kind whose shot takes its power from itself, which is why the
+    /// row carries them here rather than in `Row`.
+    Ranged { speed_modifier: f64, interval: i32, radius: f32, power: f32, inaccuracy: f32 },
 }
+
+/// `LeapAtTargetGoal.canUse`'s distance band on the squared distance to the target: at least four
+/// and at most sixteen, so a leap is asked for between two and four blocks.
+pub const LEAP_NEAR: f64 = 4.0;
+pub const LEAP_FAR: f64 = 16.0;
+/// `LeapAtTargetGoal.start`'s two scales: the direction's `0.4` and the velocity it already had at
+/// `0.2`.
+pub const LEAP_ALONG: f64 = 0.4;
+pub const LEAP_KEEP: f64 = 0.2;
+/// `LeapAtTargetGoal.init`'s random interval, before `Goal.reducedTickDelay` halves it.
+pub const LEAP_INTERVAL: i32 = 5;
+/// `RangedAttackGoal.tick`'s sight guard: the goal will not loose a shot until it has seen the
+/// target for five ticks.
+pub const RANGED_SEEN: i32 = 5;
+/// `Mth.clamp(distanceFactor, 0.1f, 1.0f)`, the power a goal hands `performRangedAttack`.
+pub const RANGED_LOW: f32 = 0.1;
+pub const RANGED_HIGH: f32 = 1.0;
 
 /// `mob_attack`'s row (`data/minecraft/damage_type/mob_attack.json`): armour applies, exhaustion
 /// 0.1, scaled when a living non-player caused it. The amount is the attacker's.
@@ -241,24 +282,25 @@ pub const CAMEL_HUSK: Row = Row {
     goals: &[],
 };
 
-/// `Cat` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.CAT`'s 0.6 x 0.7 box and 0.35 eye.
-/// No other goal its selectors hold has a row yet: FloatGoal(1) TamableAnimal$TamableAnimalPanicGoal(1) SitWhenOrderedToGoal(2) Cat$CatRelaxOnOwnerGoal(3) CatLieOnBedGoal(5) FollowOwnerGoal(6) CatSitOnBlockGoal(7) LeapAtTargetGoal(8) OcelotAttackGoal(9) BreedGoal(10) WaterAvoidingRandomStrollGoal(11) LookAtPlayerGoal(12).
+/// `Cat` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.CAT`'s 0.6 x 0.7 box and 0.35 eye, and `Cat.registerGoals`'s first goal a `Goal` holds: the leap at 8, with `yd` `0.3f`.
+/// No other goal its selectors hold has a row yet: FloatGoal(1) TamableAnimal$TamableAnimalPanicGoal(1) SitWhenOrderedToGoal(2) Cat$CatRelaxOnOwnerGoal(3) CatLieOnBedGoal(5) FollowOwnerGoal(6) CatSitOnBlockGoal(7) OcelotAttackGoal(9) BreedGoal(10) WaterAvoidingRandomStrollGoal(11) LookAtPlayerGoal(12).
+/// Its stroll is `WaterAvoidingRandomStrollGoal(this, 0.8, 1.0000001E-5f)`: the third argument is the water test's probability, which `wander_target` holds at `0.001f`, so a `Wander` row here would take the wrong branch once in a hundred thousand draws. Named, not faked.
 /// Its target goals, which the caller's foe slice stands in for: NonTameRandomTargetGoal(1) NonTameRandomTargetGoal(1).
 pub const CAT: Row = Row {
     speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
     width: 0.6, height: 0.7, eye: 0.35,
     hit: None, attack_interval: 0,
-    goals: &[],
+    goals: &[Goal::Leap { yd: 0.3f32 }],
 };
 
-/// `CaveSpider` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.CAVE_SPIDER`'s 0.7 x 0.5 box and 0.45 eye, and `Spider.registerGoals`'s row: `Wander` at 5.
-/// No other goal its selectors hold has a row yet: FloatGoal(1) AvoidEntityGoal(2) LeapAtTargetGoal(3) Spider$SpiderAttackGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
+/// `CaveSpider` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.CAVE_SPIDER`'s 0.7 x 0.5 box and 0.45 eye, and `Spider.registerGoals`'s rows: the leap at 3 (`yd` 0.4f) and the wander at 5.
+/// No other goal its selectors hold has a row yet: FloatGoal(1) AvoidEntityGoal(2) Spider$SpiderAttackGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) Spider$SpiderTargetGoal(2) Spider$SpiderTargetGoal(3).
 pub const CAVE_SPIDER: Row = Row {
     speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
     width: 0.7, height: 0.5, eye: 0.45,
     hit: None, attack_interval: 0,
-    goals: &[Goal::Wander { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 }],
+    goals: &[Goal::Leap { yd: 0.4f32 }, Goal::Wander { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 }],
 };
 
 /// `Chicken` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.CHICKEN`'s 0.4 x 0.7 box and 0.644 eye, and `Chicken.registerGoals`'s row: `Wander` at 5.
@@ -376,14 +418,14 @@ pub const EVOKER: Row = Row {
     goals: &[],
 };
 
-/// `Fox` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 32.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.FOX`'s 0.6 x 0.7 box and 0.4 eye, and `Fox.registerGoals`'s row: `Wander` at 11.
-/// No other goal its selectors hold has a row yet: Fox$FoxFloatGoal(0) ClimbOnTopOfPowderSnowGoal(0) Fox$FaceplantGoal(1) Fox$FoxPanicGoal(2) Fox$FoxBreedGoal(3) AvoidEntityGoal(4) AvoidEntityGoal(4) AvoidEntityGoal(4) Fox$StalkPreyGoal(5) Fox$FoxPounceGoal(6) Fox$SeekShelterGoal(6) Fox$FoxMeleeAttackGoal(7) Fox$SleepGoal(7) Fox$FoxFollowParentGoal(8) Fox$FoxStrollThroughVillageGoal(9) Fox$FoxEatBerriesGoal(10) LeapAtTargetGoal(10) Fox$FoxSearchForItemsGoal(11) Fox$FoxLookAtPlayerGoal(12) Fox$PerchAndSearchGoal(13).
+/// `Fox` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 32.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.FOX`'s 0.6 x 0.7 box and 0.4 eye, and `Fox.registerGoals`'s rows a `Goal` holds: the leap at 10 (`yd` 0.4f) and the wander at 11.
+/// No other goal its selectors hold has a row yet: Fox$FoxFloatGoal(0) ClimbOnTopOfPowderSnowGoal(0) Fox$FaceplantGoal(1) Fox$FoxPanicGoal(2) Fox$FoxBreedGoal(3) AvoidEntityGoal(4) AvoidEntityGoal(4) AvoidEntityGoal(4) Fox$StalkPreyGoal(5) Fox$FoxPounceGoal(6) Fox$SeekShelterGoal(6) Fox$FoxMeleeAttackGoal(7) Fox$SleepGoal(7) Fox$FoxFollowParentGoal(8) Fox$FoxStrollThroughVillageGoal(9) Fox$FoxEatBerriesGoal(10) Fox$FoxSearchForItemsGoal(11) Fox$FoxLookAtPlayerGoal(12) Fox$PerchAndSearchGoal(13).
 /// Its target goals, which the caller's foe slice stands in for: Fox$DefendTrustedTargetGoal(3).
 pub const FOX: Row = Row {
     speed: 0.30000001192092896, follow: 32.0, step: 0.6, jump: 0.41999998688697815,
     width: 0.6, height: 0.7, eye: 0.4,
     hit: None, attack_interval: 0,
-    goals: &[Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }],
+    goals: &[Goal::Leap { yd: 0.4f32 }, Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }],
 };
 
 /// `Frog` (MOVEMENT_SPEED 1.0, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 10.0), `EntityTypes.FROG`'s 0.5 x 0.5 box and 0.425000012 eye.
@@ -489,14 +531,18 @@ pub const ILLUSIONER: Row = Row {
     goals: &[],
 };
 
-/// `Llama` (MOVEMENT_SPEED 0.17499999701976776, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.5), `EntityTypes.LLAMA`'s 0.9 x 1.87 box and 1.7765 eye, and `Llama.registerGoals`'s row: `Wander` at 7.
-/// No other goal its selectors hold has a row yet: FloatGoal(0) RunAroundLikeCrazyGoal(1) LlamaFollowCaravanGoal(2) RangedAttackGoal(3) PanicGoal(3) BreedGoal(4) TemptGoal(5) FollowParentGoal(6) LookAtPlayerGoal(8) RandomLookAroundGoal(9).
+/// `Llama` (MOVEMENT_SPEED 0.17499999701976776, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.5), `EntityTypes.LLAMA`'s 0.9 x 1.87 box and 1.7765 eye, and `Llama.registerGoals`'s rows a `Goal` holds: the shot at 3 — `RangedAttackGoal(this, 1.25, 40, 20.0f)`, whose `performRangedAttack` is `spit` — and the wander at 7 (0.7).
+/// `spit` is `Projectile.spawnProjectileUsingShoot(..., dx, dy + horiz, dz, 1.5f, 10.0f)`: a direction, not a pitch and yaw, so the row's shot is `body::spread` + `body::shoot` + `body::facing` — the three functions `body::launch` is made of — with the power and inaccuracy `shot llama 0` carries. `RangedAttackGoal`'s clamped distance factor is passed to `performRangedAttack` and dropped there, which is the jar's own code.
+/// No other goal its selectors hold has a row yet: FloatGoal(0) RunAroundLikeCrazyGoal(1) LlamaFollowCaravanGoal(2) PanicGoal(3) BreedGoal(4) TemptGoal(5) FollowParentGoal(6) LookAtPlayerGoal(8) RandomLookAroundGoal(9).
 /// Its target goals, which the caller's foe slice stands in for: Llama$LlamaHurtByTargetGoal(1) Llama$LlamaAttackWolfGoal(2).
 pub const LLAMA: Row = Row {
     speed: 0.17499999701976776, follow: 16.0, step: 1.0, jump: 0.5,
     width: 0.9, height: 1.87, eye: 1.7765,
     hit: None, attack_interval: 0,
-    goals: &[Goal::Wander { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 }],
+    goals: &[
+        Goal::Ranged { speed_modifier: 1.25, interval: 40, radius: 20.0, power: 1.5, inaccuracy: 10.0 },
+        Goal::Wander { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 },
+    ],
 };
 
 /// `MagmaCube` (MOVEMENT_SPEED 0.20000000298023224, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.MAGMA_CUBE`'s 0.52 x 0.52 box and 0.325 eye.
@@ -535,14 +581,15 @@ pub const NAUTILUS: Row = Row {
     goals: &[],
 };
 
-/// `Ocelot` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.OCELOT`'s 0.6 x 0.7 box and 0.595000007 eye.
-/// No other goal its selectors hold has a row yet: FloatGoal(1) LeapAtTargetGoal(7) OcelotAttackGoal(8) BreedGoal(9) WaterAvoidingRandomStrollGoal(10) LookAtPlayerGoal(11).
+/// `Ocelot` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.OCELOT`'s 0.6 x 0.7 box and 0.595000007 eye, and `Ocelot.registerGoals`'s first goal a `Goal` holds: the leap at 7, with `yd` `0.3f`.
+/// No other goal its selectors hold has a row yet: FloatGoal(1) OcelotAttackGoal(8) BreedGoal(9) WaterAvoidingRandomStrollGoal(10) LookAtPlayerGoal(11).
+/// Its stroll is `WaterAvoidingRandomStrollGoal(this, 0.8, 1.0000001E-5f)`, and the water test's probability is the one number `wander_target` holds at `0.001f`: a `Wander` row here would take the wrong branch once in a hundred thousand draws. Named, not faked.
 /// Its target goals, which the caller's foe slice stands in for: NearestAttackableTargetGoal(1) NearestAttackableTargetGoal(1).
 pub const OCELOT: Row = Row {
     speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
     width: 0.6, height: 0.7, eye: 0.595000007,
     hit: None, attack_interval: 0,
-    goals: &[],
+    goals: &[Goal::Leap { yd: 0.3f32 }],
 };
 
 /// `Panda` (MOVEMENT_SPEED 0.15000000596046448, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 6.0), `EntityTypes.PANDA`'s 1.3 x 1.25 box and 1.06250003 eye, and `Panda.registerGoals`'s row: `Wander` at 14.
@@ -734,14 +781,14 @@ pub const SNIFFER: Row = Row {
     goals: &[],
 };
 
-/// `Spider` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.SPIDER`'s 1.4 x 0.9 box and 0.65 eye, and `Spider.registerGoals`'s row: `Wander` at 5.
-/// No other goal its selectors hold has a row yet: FloatGoal(1) AvoidEntityGoal(2) LeapAtTargetGoal(3) Spider$SpiderAttackGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
+/// `Spider` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.SPIDER`'s 1.4 x 0.9 box and 0.65 eye, and `Spider.registerGoals`'s rows: the leap at 3 (`yd` 0.4f) and the wander at 5.
+/// No other goal its selectors hold has a row yet: FloatGoal(1) AvoidEntityGoal(2) Spider$SpiderAttackGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) Spider$SpiderTargetGoal(2) Spider$SpiderTargetGoal(3).
 pub const SPIDER: Row = Row {
     speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
     width: 1.4, height: 0.9, eye: 0.65,
     hit: None, attack_interval: 0,
-    goals: &[Goal::Wander { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 }],
+    goals: &[Goal::Leap { yd: 0.4f32 }, Goal::Wander { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 }],
 };
 
 /// `Squid` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.SQUID`'s 0.8 x 0.8 box and 0.4 eye.
@@ -886,14 +933,18 @@ pub const WITHER_SKELETON: Row = Row {
     goals: &[Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }],
 };
 
-/// `Wolf` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 4.0), `EntityTypes.WOLF`'s 0.6 x 0.85 box and 0.68 eye, and `Wolf.registerGoals`'s rows: `Melee` at 5 and `Wander` at 8.
-/// No other goal its selectors hold has a row yet: FloatGoal(1) TamableAnimal$TamableAnimalPanicGoal(1) SitWhenOrderedToGoal(2) Wolf$WolfAvoidEntityGoal(3) LeapAtTargetGoal(4) FollowOwnerGoal(6) BreedGoal(7) BegGoal(9) LookAtPlayerGoal(10) RandomLookAroundGoal(10).
+/// `Wolf` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 4.0), `EntityTypes.WOLF`'s 0.6 x 0.85 box and 0.68 eye, and `Wolf.registerGoals`'s rows: the leap at 4 (`yd` 0.4f), `Melee` at 5 and `Wander` at 8.
+/// No other goal its selectors hold has a row yet: FloatGoal(1) TamableAnimal$TamableAnimalPanicGoal(1) SitWhenOrderedToGoal(2) Wolf$WolfAvoidEntityGoal(3) FollowOwnerGoal(6) BreedGoal(7) BegGoal(9) LookAtPlayerGoal(10) RandomLookAroundGoal(10).
 /// Its target goals, which the caller's foe slice stands in for: OwnerHurtByTargetGoal(1) OwnerHurtTargetGoal(2) HurtByTargetGoal(3) NearestAttackableTargetGoal(4) NonTameRandomTargetGoal(5) NonTameRandomTargetGoal(6) NearestAttackableTargetGoal(7) ResetUniversalAngerTargetGoal(8).
 pub const WOLF: Row = Row {
     speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
     width: 0.6, height: 0.85, eye: 0.68,
     hit: Some(Hit { amount: 4.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[Goal::Melee { speed_modifier: 1.0 }, Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }],
+    goals: &[
+        Goal::Leap { yd: 0.4f32 },
+        Goal::Melee { speed_modifier: 1.0 },
+        Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 },
+    ],
 };
 
 /// `Zoglin` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 6.0), `EntityTypes.ZOGLIN`'s 1.3964844 x 1.4 box and 1.19000001 eye.
@@ -1057,6 +1108,10 @@ pub struct Step {
     pub hit: Option<(usize, Hit)>,
     /// `Entity.jumping` on the tick the jump gate fired.
     pub jumped: bool,
+    /// A projectile this tick loosed: its velocity and facing, from `body`'s shot. The goal says
+    /// what left the body; the entity it becomes (a llama's spit) is the caller's to spawn, because
+    /// the law has no spawner for a mob's shot and the goal is the only thing that decides when.
+    pub shot: Option<body::Launch>,
 }
 
 /// A mob's state: the body (`Entity`'s position, velocity and turn), the AI's counters, the route.
@@ -1098,6 +1153,10 @@ pub struct Mob {
     pub ticks_until_next_attack: i32,
     /// `MeleeAttackGoal.lastCanUseCheck`: the goal may only look for a path once in twenty ticks.
     pub last_can_use_check: i32,
+    /// `RangedAttackGoal.attackTime`, which starts at -1 and counts down to a shot.
+    pub attack_time: i32,
+    /// `RangedAttackGoal.seeTime`: the ticks the target has been in sight.
+    pub see_time: i32,
     /// `PathNavigation.speedModifier`, set by whichever goal started the walk.
     pub speed_modifier: f64,
 }
@@ -1108,7 +1167,7 @@ impl Mob {
             row, position, velocity: Vec3::default(), y_rot: 0.0, on_ground: false, horizontal_collision: false,
             speed: 0.0, forward: 0.0, sideways: 0.0, jumping: false, no_jump_delay: 0, tick_count: 0, game_time: 0, id,
             no_action_time: 0, route: Vec::new(), running: None, wanted: None, target: None,
-            ticks_until_next_attack: 0, last_can_use_check: 0, speed_modifier: 0.0,
+            ticks_until_next_attack: 0, last_can_use_check: 0, attack_time: -1, see_time: 0, speed_modifier: 0.0,
         }
     }
 
@@ -1187,7 +1246,7 @@ impl Mob {
         if ai {
             // GoalSelector.tick: stop a running goal that cannot continue, then start the first goal
             // of the row that can. The first to start holds its flags, so the rest wait.
-            if self.running.is_some_and(|i| !continues(self, i, foes)) { stop(self); }
+            if let Some(i) = self.running.filter(|i| !continues(self, *i, foes)) { stop(self, i); }
             if self.running.is_none() {
                 for (i, goal) in self.row.goals.iter().enumerate() {
                     if can_use(world, self, *goal, foes, draws, &mut out) { start(self, i, *goal, foes); break; }
@@ -1196,8 +1255,15 @@ impl Mob {
         }
         out.goal = self.running;
         // GoalSelector.tickRunningGoals: off the AI's tick only a goal that requires an update every
-        // tick runs, and `MeleeAttackGoal.requiresUpdateEveryTick` is true. The wander has no tick.
-        if let Some(Goal::Melee { .. }) = self.running.and_then(|i| self.row.goals.get(i)) { melee(world, self, foes, &mut out); }
+        // tick runs — `MeleeAttackGoal` and `RangedAttackGoal` say true, while `RandomStrollGoal` and
+        // `LeapAtTargetGoal` have no tick at all.
+        match self.running.and_then(|i| self.row.goals.get(i)).copied() {
+            Some(Goal::Melee { .. }) => melee(world, self, foes, &mut out),
+            Some(Goal::Ranged { speed_modifier, interval, radius, power, inaccuracy }) => {
+                ranged(world, self, foes, draws, &mut out, speed_modifier, interval, radius, power, inaccuracy);
+            }
+            _ => {}
+        }
         // PathNavigation.tick: drop the waypoints the body stands on, then steer at the next.
         advance(self);
         let steer = match self.route.first().copied() {
@@ -1226,7 +1292,7 @@ pub enum Steer {
 
 /// One recorded draw: what the game's `RandomSource` gave.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Draw { Int(i32), Float(f32) }
+pub enum Draw { Int(i32), Float(f32), Double(f64) }
 
 /// The draws, in the order the AI takes them, taken once each. The record is the input: a run that
 /// needs a draw the record does not have is a refusal, never a guess.
@@ -1259,6 +1325,16 @@ impl<'a> Draws<'a> {
         match self.next("nextFloat") {
             Draw::Float(v) if (0.0..1.0).contains(&v) => v,
             other => panic!("mob: nextFloat recorded {other:?}, which is not a draw in [0, 1)"),
+        }
+    }
+
+    /// `RandomSource.nextDouble`, which `RandomSource.triangle` takes twice an axis and
+    /// [`body::spread`] takes six of: a shot's own draw, kept apart from `nextFloat`'s so a record
+    /// cannot be read by the wrong generator.
+    pub fn next_double(&mut self) -> f64 {
+        match self.next("nextDouble") {
+            Draw::Double(v) if (0.0..1.0).contains(&v) => v,
+            other => panic!("mob: nextDouble recorded {other:?}, which is not a draw in [0, 1)"),
         }
     }
 }
@@ -1318,6 +1394,24 @@ fn can_use(world: &impl World, m: &mut Mob, goal: Goal, foes: &[Body], draws: &m
             m.target = Some(i);
             !m.route.is_empty() || in_reach(m, foes[i])
         }
+        // LeapAtTargetGoal.canUse, in the jar's order: a body nobody rides, a target, a squared
+        // distance between four and sixteen, ground under the feet, and one draw in `reduced(5)`.
+        Goal::Leap { .. } => {
+            if !m.on_ground { return false; }
+            let Some(i) = target_of(world, m, foes) else { return false };
+            let distance = foes[i].position.minus(m.position).length_sqr();
+            if !(LEAP_NEAR..=LEAP_FAR).contains(&distance) { return false; }
+            if draws.next_int(clock::reduced(LEAP_INTERVAL)) != 0 { return false; }
+            m.target = Some(i);
+            true
+        }
+        // RangedAttackGoal.canUse: `target != null && target.isAlive()`, and nothing else — no draw,
+        // no hold, no distance. The target is the one a target goal found; the law has no target
+        // goals, so the caller's foe slice is that goal (`target_of`).
+        Goal::Ranged { .. } => match target_of(world, m, foes) {
+            Some(i) => { m.target = Some(i); true }
+            None => false,
+        },
     }
 }
 
@@ -1336,17 +1430,99 @@ fn start(m: &mut Mob, index: usize, goal: Goal, foes: &[Body]) {
             m.ticks_until_next_attack = 0;
             if let Some(i) = m.target { m.wanted = foes.get(i).map(|f| f.position); }
         }
+        // LeapAtTargetGoal.start: the goal writes the body's velocity and touches no navigation.
+        Goal::Leap { yd } => leap(m, foes, yd),
+        // RangedAttackGoal has no `start`: its clock begins at -1 in the constructor.
+        Goal::Ranged { .. } => {}
     }
 }
 
+/// `LeapAtTargetGoal.start`: `setDeltaMovement(dir.x, yd, dir.z)`, where `dir` is the raw difference
+/// to the target and is replaced by `normalize() * 0.4 + deltaMovement * 0.2` when that difference is
+/// longer than `1e-7`. Not `jumpFromGround`: a leap replaces the velocity, takes no max with what the
+/// body had and adds no sprint term, so its vertical is the goal's own number and never
+/// `JUMP_STRENGTH`.
+fn leap(m: &mut Mob, foes: &[Body], yd: f32) {
+    let mut dir = match m.target.and_then(|i| foes.get(i)) {
+        Some(foe) => Vec3::new(foe.position.x - m.position.x, 0.0, foe.position.z - m.position.z),
+        None => Vec3::default(),
+    };
+    if dir.length_sqr() > 1.0e-7 { dir = dir.normalize().scale(LEAP_ALONG).plus(m.velocity.scale(LEAP_KEEP)); }
+    m.velocity = Vec3::new(dir.x, yd as f64, dir.z);
+}
+
+/// `RangedAttackGoal.tick` for a kind whose shot is a `Projectile.shoot`: the sight counter, the
+/// navigation's stop or go, and the shot on the goal's own clock.
+///
+/// Two of the jar's lines have nothing left to do once the numbers are the llama's, and they are
+/// named rather than written as dead code. The distance factor
+/// `f = (float)Math.sqrt(d2) / attackRadius` feeds `Mth.clamp(f, 0.1f, 1.0f)` — a power
+/// `Llama.spit` drops, because its `performRangedAttack` takes the target and nothing else — and it
+/// feeds `attackTime`, as `floor(f * (attackIntervalMax - attackIntervalMin) + attackIntervalMin)`,
+/// which with the two bounds equal to forty is forty whatever the distance. So the row's `power` and
+/// `inaccuracy` are what leaves, and the interval is the row's one number. A kind that passes two
+/// different bounds, or that reads the clamped factor, is a field away.
+fn ranged(world: &impl World, m: &mut Mob, foes: &[Body], draws: &mut Draws, out: &mut Step,
+          speed_modifier: f64, interval: i32, radius: f32, power: f32, inaccuracy: f32) {
+    let Some(i) = m.target.filter(|i| *i < foes.len()) else { return };
+    let target = foes[i];
+    let distance = target.position.minus(m.position).length_sqr();          // distanceToSqr(x, y, z)
+    let sight = sees(world, m.body(), target);
+    m.see_time = if sight { m.see_time + 1 } else { 0 };
+    let reach = (radius as f64) * (radius as f64);                          // attackRadiusSqr
+    if distance <= reach && m.see_time >= RANGED_SEEN {
+        m.wanted = None;                                                    // navigation.stop()
+    } else {
+        m.wanted = Some(target.position);                                   // navigation.moveTo(target, ..)
+        m.speed_modifier = speed_modifier;
+    }
+    // `LookControl.setLookAt(target, 30.0f, 30.0f)` runs after `MoveControl.tick` in
+    // `Mob.serverAiStep` and writes `yRot` toward the target — the frame the body then walks in — so
+    // it is a gap and not a no-op: [`Mob`] has no look control and no pitch field. The shot does not
+    // need it: `spit` takes its direction from the two positions, never from `yRot`.
+    m.attack_time -= 1;
+    if m.attack_time == 0 {
+        if !sight { return; }               // the jar returns before the clock is reset
+        out.shot = Some(spit(m, target, draws, power, inaccuracy));
+        m.attack_time = interval;           // floor(f * 0 + attackIntervalMin)
+    } else if m.attack_time < 0 {
+        m.attack_time = interval;           // Mth.lerp(x, attackIntervalMin, attackIntervalMax), equal
+    }
+}
+
+/// `Llama.spit` over `Projectile.shoot`: the direction to the target's third height from the mouth
+/// the spit leaves, its vertical lifted by a fifth of the horizontal distance, then `body`'s spread,
+/// shot and facing. The six draws are `RandomSource.triangle`'s two an axis.
+fn spit(m: &Mob, target: Body, draws: &mut Draws, power: f32, inaccuracy: f32) -> body::Launch {
+    let dx = target.position.x - m.position.x;
+    let mouth = m.position.y + m.row.eye as f64 - 0.10000000149011612;      // getEyeY() - 0.1
+    let dy = (target.position.y + target.height as f64 * (1.0 / 3.0)) - mouth;
+    let dz = target.position.z - m.position.z;
+    let lift = (dx * dx + dz * dz).sqrt() * 0.20000000298023224;
+    let spread = body::spread(inaccuracy, [
+        draws.next_double(), draws.next_double(), draws.next_double(),
+        draws.next_double(), draws.next_double(), draws.next_double(),
+    ]);
+    let velocity = body::shoot(Vec3::new(dx, dy + lift, dz), power, spread);
+    let (y_rot, x_rot) = body::facing(velocity);
+    body::Launch { velocity, y_rot, x_rot }
+}
+
 /// A goal that stops. `RandomStrollGoal.stop` and `MeleeAttackGoal.stop` both stop the navigation;
-/// the melee also reaches nothing any more.
-fn stop(m: &mut Mob) {
+/// `LeapAtTargetGoal` does not override `stop` at all, and `RangedAttackGoal.stop` clears its own
+/// three fields and leaves the navigation alone.
+fn stop(m: &mut Mob, index: usize) {
     m.running = None;
-    m.route.clear();
-    m.wanted = None;
-    m.forward = 0.0;
-    m.speed = 0.0;
+    match m.row.goals.get(index) {
+        Some(Goal::Leap { .. }) => {}
+        Some(Goal::Ranged { .. }) => { m.target = None; m.see_time = 0; m.attack_time = -1; }
+        _ => {
+            m.route.clear();
+            m.wanted = None;
+            m.forward = 0.0;
+            m.speed = 0.0;
+        }
+    }
 }
 
 fn continues(m: &Mob, index: usize, foes: &[Body]) -> bool {
@@ -1356,8 +1532,22 @@ fn continues(m: &Mob, index: usize, foes: &[Body]) -> bool {
         // MeleeAttackGoal.canContinueToUse with `followingTargetEvenIfNotSeen` false: a live target
         // and a path still being walked.
         Some(Goal::Melee { .. }) => m.target.is_some_and(|i| i < foes.len()) && !m.route.is_empty(),
+        // LeapAtTargetGoal.canContinueToUse: `!mob.onGround()`.
+        Some(Goal::Leap { .. }) => !m.on_ground,
+        // RangedAttackGoal.canContinueToUse: `canUse() || (target.isAlive() && !navigation.isDone())`.
+        Some(Goal::Ranged { .. }) => m.target.is_some_and(|i| i < foes.len()) || !m.route.is_empty(),
         None => false,
     }
+}
+
+/// Who a goal that spends a target spends it on. The jar's **target goals** pick this body
+/// (`NearestAttackableTargetGoal`, a hurt, an owner's enemy); the law has no target goals, so the
+/// caller's foe slice is the filter and a target the body already holds is kept — which is the field
+/// `LeapAtTargetGoal.canUse` and `RangedAttackGoal.canUse` read (`mob.getTarget()`) — with the
+/// nearest body within `FOLLOW_RANGE` and in sight standing in for the one a target goal would have
+/// found.
+fn target_of(world: &impl World, m: &Mob, foes: &[Body]) -> Option<usize> {
+    m.target.filter(|i| *i < foes.len()).or_else(|| nearest(world, m, foes))
 }
 
 /// `NearestAttackableTargetGoal.findTarget` under `TargetGoal.getFollowDistance`: the nearest body
@@ -1535,13 +1725,23 @@ pub struct Cadences {
     pub hunt: i32,
     pub recheck: i32,
     pub jump: i32,
+    /// `LeapAtTargetGoal`'s draw bound, `reduced(5)`: one draw an AI turn, a leap on a zero.
+    pub leap: i32,
+    /// `RangedAttackGoal`'s countdown, `attackIntervalMin` = `attackIntervalMax`. Not a period: the
+    /// first shot is one tick late (the clock starts at -1 and the first tick spends itself setting
+    /// it), and a shot due with no sight restarts the count instead of loosing.
+    pub shot: i32,
 }
 
 impl Row {
     /// The cadences this kind's goals own, read off the row's goal list: a row with no melee goal
-    /// has no hunt and no re-check, and a row with no wander goal draws nothing against an interval.
+    /// has no hunt and no re-check, a row with no wander goal draws nothing against an interval, a
+    /// row with no leap draws nothing against `reduced(5)`, and a row with no ranged goal has no
+    /// countdown.
     pub fn cadences(&self) -> Cadences {
-        let mut out = Cadences { parity: PARITY, wander: 0, hunt: 0, recheck: 0, jump: JUMP_HOLD };
+        let mut out = Cadences {
+            parity: PARITY, wander: 0, hunt: 0, recheck: 0, jump: JUMP_HOLD, leap: 0, shot: 0,
+        };
         for goal in self.goals {
             match *goal {
                 Goal::Wander { interval, .. } => out.wander = clock::reduced(interval),
@@ -1549,6 +1749,8 @@ impl Row {
                     out.hunt = clock::reduced(TARGET_INTERVAL);
                     out.recheck = RECHECK;
                 }
+                Goal::Leap { .. } => out.leap = clock::reduced(LEAP_INTERVAL),
+                Goal::Ranged { interval, .. } => out.shot = interval,
             }
         }
         out
@@ -1624,15 +1826,22 @@ const GOAL_WANDER: u16 = 16;   // `goal cow 0 wander 3ff0000000000000 120 10 7`
 const GOAL_MELEE: u16 = 17;    // `goal zombie 0 melee 3ff0000000000000 - - -`
 const WANDER_BOUND: u16 = 28;  // `wander reduced_interval 60`
 const HUNT_BOUND: u16 = 34;    // `wander target_interval 5`
+const LEAP_BOUND: u16 = 183;   // `leap reduced_interval 3`
+const SHOT_BOUND: u16 = 184;   // `ranged seen 5`
 
-/// The row that judges one turn: a body on its way is judged by the goal row that gives it
-/// somewhere to be, and an AI turn by the bound of the gate it will draw against.
+/// The row that judges one turn: a body on its way is judged by the goal row that gives it somewhere
+/// to be, and an AI turn by the bound of the gate it will draw against — the hunt's, the leap's, the
+/// shot's, or the wander's where the kind holds none of those three. A row the kind does not hold
+/// itself is still the row of the same *rule*, which is what a seat names: a sheep's turn costs the
+/// cow's wander draw, and a wolf's costs the same.
 pub fn evidence(cadence: Cadence, cadences: Cadences) -> u16 {
-    match (cadence, cadences.hunt > 0) {
-        (Cadence::Move, false) => GOAL_WANDER,
-        (Cadence::Move, true) => GOAL_MELEE,
-        (Cadence::Ai, false) => WANDER_BOUND,
-        (Cadence::Ai, true) => HUNT_BOUND,
+    match (cadence, cadences.hunt > 0, cadences.leap > 0, cadences.shot > 0) {
+        (Cadence::Move, false, _, _) => GOAL_WANDER,
+        (Cadence::Move, true, _, _) => GOAL_MELEE,
+        (Cadence::Ai, true, _, _) => HUNT_BOUND,
+        (Cadence::Ai, false, true, _) => LEAP_BOUND,
+        (Cadence::Ai, false, false, true) => SHOT_BOUND,
+        (Cadence::Ai, false, false, false) => WANDER_BOUND,
     }
 }
 
@@ -1704,6 +1913,8 @@ pub struct MobTick {
     pub drew: Vec<(usize, usize)>,
     /// The mobs whose jump gate fired.
     pub jumped: Vec<usize>,
+    /// `(mob, shot)` for every projectile a goal loosed: what left the body, for the caller to spawn.
+    pub shots: Vec<(usize, body::Launch)>,
 }
 
 /// The world's mobs, on the world's own calendar.
@@ -1865,6 +2076,9 @@ impl<'a, W: World> MobWorld<'a, W> {
             }
             if step.jumped {
                 out.jumped.push(i);
+            }
+            if let Some(shot) = step.shot {
+                out.shots.push((i, shot));
             }
         }
         self.last[i] = now;

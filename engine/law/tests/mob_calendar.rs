@@ -67,6 +67,8 @@ fn same(left: &Mob, right: &Mob, what: &str) {
     assert_eq!(left.target, right.target, "{what}: target");
     assert_eq!(left.ticks_until_next_attack, right.ticks_until_next_attack, "{what}: attack cooldown");
     assert_eq!(left.last_can_use_check, right.last_can_use_check, "{what}: lastCanUseCheck");
+    assert_eq!(left.attack_time, right.attack_time, "{what}: attackTime");
+    assert_eq!(left.see_time, right.see_time, "{what}: seeTime");
     assert_eq!(f64_bits(left.speed_modifier), f64_bits(right.speed_modifier), "{what}: speedModifier");
 }
 
@@ -392,4 +394,17 @@ fn the_cadences_are_the_rows_and_the_seat_names_them() {
     assert_eq!(law::basis::clock::reduced(mob::TARGET_INTERVAL), zombie.hunt, "`wander target_interval 5`");
     assert_eq!(ZOMBIE.attack_interval, zombie.recheck, "the same twenty, twice: the look and the blow");
     assert_eq!(mob::JUMP_HOLD, cow.jump, "`noJumpDelay`, the hold both kinds share");
+
+    // The two goals that write the body's own state carry a bound of their own, and their seats name
+    // their own rows: the leap's draw and the shot's sight guard.
+    let spider = row_of("spider").cadences();
+    assert_eq!((spider.leap, spider.shot), (3, 0), "`leap reduced_interval 3`");
+    let llama = row_of("llama").cadences();
+    assert_eq!((llama.leap, llama.shot, llama.wander), (0, 40, 60), "the shot's forty, and the wander behind it");
+    let leap = line(mob::evidence(Cadence::Ai, spider)).fields().to_vec();
+    assert_eq!((leap[0], leap[1]), ("leap", "reduced_interval"));
+    assert_eq!(leap[2].parse::<i32>().expect("a number"), spider.leap);
+    let shot = line(mob::evidence(Cadence::Ai, llama)).fields().to_vec();
+    assert_eq!((shot[0], shot[1]), ("ranged", "seen"));
+    assert_eq!(shot[2].parse::<i32>().expect("a number"), mob::RANGED_SEEN);
 }
