@@ -189,14 +189,15 @@ struct Facts {
     /// The body the claim is made about — resting, one cell, no fluid, no bounce. Its `Rest` is the
     /// schedule: the four crossings this claim is about, all read from there.
     body: ItemBody,
+    /// The tick the body came to rest at: the test's own fact, since the schedule keeps only
+    /// the crossings it derived from it. Passing it to `at_rest` and storing it here is what keeps
+    /// the two from drifting.
+    born: i32,
     horizon: u64,
 }
 
 impl Facts {
-    /// The tick the body was read at: the schedule's own `entered_at`, so the two cannot drift.
-    fn born(&self) -> i32 {
-        self.body.rest.entered_at
-    }
+    fn born(&self) -> i32 { self.born }
 }
 
 /// What the claim read, and so what breaks it: the body's own cell and the block it rests on. A
@@ -215,8 +216,8 @@ fn cadence(f: &Facts) -> Certificate<Edge, Facts> {
         deps(f),
         f.horizon,
         cadence,
-        rest.merge_at as u64,
-        rest.merge_every as u64,
+        rest.merge.first as u64,
+        rest.merge.every as u64,
         Edge::Merge,
     )
 }
@@ -294,15 +295,13 @@ impl Phase {
 /// Every number the body carries, as bits, at `now`: `+0.0` and `-0.0` are different answers, the
 /// whole schedule is compared as one (so a field added to it is compared without being named here),
 /// and the two counters that used to be fields are read where they now live, on the schedule.
-fn bits(b: &ItemBody, now: i32) -> ([u64; 6], i32, bool, Rest, i32, i32) {
+fn bits(b: &ItemBody) -> ([u64; 6], i32, bool, Rest) {
     let (p, v) = (b.position, b.velocity);
     (
         [p.x.to_bits(), p.y.to_bits(), p.z.to_bits(), v.x.to_bits(), v.y.to_bits(), v.z.to_bits()],
         b.id,
         b.on_ground,
         b.rest,
-        b.rest.age(now),
-        b.rest.pickup_delay(now),
     )
 }
 
@@ -330,6 +329,7 @@ fn one_machine_two_orders() {
             on_ground: true,
             rest: schedule,
         },
+        born: 0,
         horizon: LIFETIME as u64,
     };
 
@@ -338,11 +338,11 @@ fn one_machine_two_orders() {
     // form of the claim — not "two crossings this test computed land together", but the law's own
     // two fields on the body being equal.
     assert_eq!(schedule.pickup_at, Some(DROP_PICKUP_DELAY), "a drop becomes pickable on its fortieth tick");
-    assert_eq!(schedule.merge_at, MERGE_INTERVAL_RESTING, "and the rest cadence is due on its fortieth");
-    assert_eq!(schedule.pickup_at, Some(schedule.merge_at), "one tick, two kinds: the tie is the schedule's");
+    assert_eq!(schedule.merge.first, MERGE_INTERVAL_RESTING, "and the rest cadence is due on its fortieth");
+    assert_eq!(schedule.pickup_at, Some(schedule.merge.first), "one tick, two kinds: the tie is the schedule's");
     // A first due date is half the cadence; the other half is its period, and it is the law's
     // resting interval and not this test's arithmetic.
-    assert_eq!(schedule.merge_every, MERGE_INTERVAL_RESTING, "the cadence repeats on the resting interval");
+    assert_eq!(schedule.merge.every, MERGE_INTERVAL_RESTING, "the cadence repeats on the resting interval");
 
     let phase = facts.certifies();
     let entries = [cadence(&facts), pickable(&facts), despawn(&facts)];
@@ -401,8 +401,8 @@ fn one_machine_two_orders() {
         // computed, including the two counters read off the schedule.
         let carried = phase.body_at(t);
         assert_eq!(
-            bits(&carried, now),
-            bits(&dense, now),
+            bits(&carried),
+            bits(&dense),
             "tick {t}: the certificate and the stepping disagree\n  carried {carried:?}\n  stepped {dense:?}"
         );
 
@@ -430,7 +430,9 @@ fn one_machine_two_orders() {
         assert!(!events.crossed_block_boundary, "tick {t}: a resting body crosses no boundary");
     }
 
-    assert_eq!(dense.rest.age(LIFETIME), LIFETIME, "the walk ends where the certificate said it would");
-    assert_eq!(dense.rest.pickup_delay(LIFETIME), 0, "and the item has been pickable since tick forty");
+    // The end is the schedule's own: the despawn is due on the lifetime's tick, and the pickup gate
+    // opened forty ticks in. Both are readings of the schedule, not counters the walk kept.
+    assert_eq!(dense.rest.despawn_at, Some(LIFETIME), "the walk ends where the certificate said it would");
+    assert!(dense.rest.pickup_at.is_some_and(|at| at <= LIFETIME), "and the item has been pickable since tick forty");
     assert_eq!(dense.rest, carried_rest, "the walk never re-derived the schedule: nothing woke it");
 }
