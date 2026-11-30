@@ -49,9 +49,10 @@ bow's spread cannot drift (bit-identical: `body::spread`'s arithmetic is unchang
 `engine/law/tests/data/redstone_parts.tsv`, 196 rows in 22 kinds, walked with
 `tests/support/walk.rs` (`Table::kinds`), judged by `tests/redstone_parts_witness.rs` (5 tests).
 Every row's last column is a `javap -p -c` citation, `Class.method@offsets`; the witness fails a row
-whose citation is not that shape, so no row can arrive unsourced. The header names the jar by the
-sha256 `versions.list` declares for the inner jar (`183c0499…`), which is checkable with
-`sha256sum`, unlike the older per-table `@` suffixes.
+whose citation is not that shape, so no row can arrive unsourced. The header names the commit that
+took the rows (`@1c9e240c`), the form `tests/provenance.rs` reads; the jar itself is named in the
+comment block below it by the sha256 `versions.list` declares for the inner jar
+(`183c0499c5f8…`), which `sha256sum` reproduces.
 
 The jar's numbers in the rows: the 25 pitch floats are `(float) Math.pow(2.0, (note-12)/12.0)`
 evaluated by the JDK on this machine; the 18 eject rows are that jar's own `spawnItem` arithmetic on

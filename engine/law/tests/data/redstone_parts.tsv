@@ -1,10 +1,12 @@
-# source: jar mojang-26.2-server@183c0499
+# source: jar mojang-26.2-server@1c9e240c
 # The four redstone parts the law did not carry, one row per fact the jar states.
 #
-# `183c0499` is the sha256 of `META-INF/versions/26.2/server-26.2.jar`, the jar `versions.list`
-# names inside `/d/path-tracing-deps/minecraft-26.2-server.jar` (sha256 `cdacdfb2...`). Every
-# citation is a `javap -p -c -constants` bytecode offset of that jar: `<Class>.<method>@<offsets>`.
-# A row that carries no `@` fails the witness, so no row can arrive without its citation.
+# `1c9e240c` is the commit that took these rows out of the jar. The jar is
+# `META-INF/versions/26.2/server-26.2.jar` inside `/d/path-tracing-deps/minecraft-26.2-server.jar`,
+# sha256 `183c0499c5f855570ee487dd38e141a53f0121f83a0b07a3bac2d8b6698823e8`, the digest
+# `META-INF/versions.list` declares and `sha256sum` reproduces. Every citation below is a
+# `javap -p -c -constants` bytecode offset of that jar: `<Class>.<method>@<offsets>`. A row that
+# carries no `@` fails the witness, so no row can arrive without its citation.
 #
 # The last column is always the provenance. Floats are hex bit patterns; `-` is "no value".
 #
