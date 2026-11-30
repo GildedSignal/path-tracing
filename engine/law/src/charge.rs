@@ -1,8 +1,8 @@
 //! `charge`: an amount owed, read against a ceiling that keeps it, refuses it, drops the excess,
 //! or hands it back.
 //!
-//! The growth is `basis::step` (a saturating affine recurrence); this file is the read, and the
-//! two compositions that use it. They are kept apart because each has a user without the other:
+//! The growth is `basis::clock`'s value face (a saturating affine recurrence); this file is the
+//! read, and the two compositions that use it. They are kept apart because each has a user without the other:
 //! the enchanting table withdraws an offer against the player's level and grows nothing
 //! (`EnchantmentMenu$lambda$slotsChanged$0` @131-152 sets the offer to 0, `clickMenuButton`
 //! @99-125 refuses the click), while the item-borne charge only saturates and is read by nobody
@@ -17,7 +17,7 @@
 //! offsets from `javap -p -c -classpath server-26.2.jar <class>`; reproduce with the rig's
 //! `$Jdk\javap.exe`. No number here is remembered.
 
-use crate::basis::step::{sum, Step};
+use crate::basis::clock::{sum, Step};
 use crate::items::Stock;
 
 /// The ceiling a player can pay: `AnvilMenu.createResult` @904 reads `>= 40` as "nothing"
@@ -28,8 +28,8 @@ pub const PAYABLE: i32 = 39;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ceiling {
     /// Not read: the amount stands. No law calls this — the item-borne charge reaches
-    /// `basis::step` directly and is read by nobody — so the variant is kept by one row
-    /// (`READ 45 39 keep`) whose content is that the step has no ceiling at all.
+    /// `basis::clock`'s value face directly and is read by nobody — so the variant is kept by
+    /// one row (`READ 45 39 keep`) whose content is that the step has no ceiling at all.
     Keep,
     /// Read, nothing handed over, the number untouched (`AnvilMenu.createResult` @923-948).
     Refuse,

@@ -17,7 +17,7 @@
 //! offset from `javap -p -c -classpath server-26.2.jar <class>`; reproduce with the rig's
 //! `$Jdk\javap.exe` (`scripts/common.ps1`). No row here is a remembered constant.
 
-use crate::basis::step::Step;
+use crate::basis::clock::Step;
 use crate::items::Stock;
 
 /// Which maximum a container measures the bonus and the fold against.
@@ -74,14 +74,14 @@ pub fn repair_units(wear: Stock, supply: i32) -> Option<(Stock, i32)> {
     Some((Stock { amount: damage, ..wear }, units))
 }
 
-/// `AnvilMenu.calculateIncreasedRepairCost` @0-15 is `basis::step::Step::RIDE` (`min(2n + 1,
+/// `AnvilMenu.calculateIncreasedRepairCost` @0-15 is `basis::clock::Step::RIDE` (`min(2n + 1,
 /// i32::MAX)`); one step rides on the item after a real merge.
 pub fn increased_repair_cost(cost: i32) -> i32 {
     Step::RIDE.once(i64::from(cost))
 }
 
 /// The same step once per surviving enchantment (`GrindstoneMenu.removeNonCursesFrom` @35-71 loops
-/// `enchantments.size()` times, from 0): `step::Step::times`.
+/// `enchantments.size()` times, from 0): `Step::times`.
 pub fn increased_repair_cost_n(cost: i32, times: u32) -> i32 {
     Step::RIDE.times(cost, times)
 }
