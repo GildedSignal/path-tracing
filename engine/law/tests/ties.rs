@@ -14,21 +14,32 @@
 //!   stone, to its end both ways: the wheel with three certificates made once, and `items::tick`
 //!   stepped every tick. Every tick's bits, not the last.
 //!
+//! **The body is its schedule.** `ItemBody` carries no `age`, no `pickup_delay` and no `tick_count`:
+//! the four crossings live in the `Rest` it carries, derived once by `Rest::at_rest` — `pickup_at`,
+//! `merge_at` with `merge_every`, `despawn_at`, `gait_at` — and read back by `age(now)`,
+//! `pickup_delay(now)` and `is_gait/is_merge/is_pickup/is_despawn(now)`. So the certificates below
+//! read the crossings off that schedule instead of counting fields down, and the dense side is
+//! `items::tick(&mut body, now, …)`, which reads the same schedule the certificate read. A field that
+//! no longer exists cannot be compared, so the counters are compared where they now live: on the
+//! schedule, per tick.
+//!
 //! **What this is not.** The dense side is **one machine**, stepped by the law's own `k = 1` face.
 //! It is not a dense order: no lockstep over cells, no SIMD, no GPU, no crowd. The map's claim that
 //! both orders give the same bits is proven here for this machine and unproven for every other.
 //!
-//! The entries below name no row: no table in the tree judges an item entity's rest schedule
-//! (`Table::ItemsRest` names `tests/data/items_rest.tsv`, which does not exist), so their seat says
-//! [`Table::Unwitnessed`] and the evidence for the claim is the scan in this file.
+//! The entries below name no row: `Table::ItemsRest` names `tests/data/items_rest.tsv`, whose `rest`
+//! rows pin one crossing of one body each (`merge` at 40 and 80 for `id 0, now 0`, `gait` at 4, 8, 12,
+//! `despawn` for a body near its end, and `pickup` for delays 10, 1, 0 and 32767). None pins a drop's
+//! `pickup_at` of forty, and none pins all four crossings of one body agreeing on one machine, which
+//! is the claim here — so their seat says [`Table::Unwitnessed`] and the evidence is the scan in this
+//! file.
 
 use law::certificate::{
     Certificate, CertKey, Class, Crossing, Dep, Deps, Evidence, Generator, Kind, Local, Seat, Table,
     Wheel,
 };
 use law::items::{
-    self, Fluid, ItemBody, INFINITE_LIFETIME_AGE, INFINITE_PICKUP_DELAY, LIFETIME,
-    MERGE_INTERVAL_RESTING, REST_MOVE_MODULUS,
+    self, Fluid, ItemBody, Rest, LIFETIME, MERGE_INTERVAL_RESTING, REST_MOVE_MODULUS,
 };
 use law::ticks::TickPriority;
 use law::{BlockPos, Vec3};
@@ -126,11 +137,11 @@ fn the_pop_order_is_total() {
 /// cadence, and the item's end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Edge {
-    /// `pickup_delay` reached zero: from this tick a player can take it.
+    /// `pickup_at` was reached: from this tick a player can take it.
     Pickable,
-    /// `try_merge` came due: `ItemEntity.tick`'s rest cadence, every `MERGE_INTERVAL_RESTING`.
+    /// `merge_at` came due: `ItemEntity.tick`'s rest cadence, every `MERGE_INTERVAL_RESTING`.
     Merge,
-    /// `age` reached `LIFETIME`.
+    /// `despawn_at` was reached: `age` hit `LIFETIME`.
     Despawn,
 }
 
@@ -154,6 +165,8 @@ const CELL: BlockPos = [3, 64, 5];
 const GROUND: f64 = 64.0;
 /// Stone's `Block.getFriction()`.
 const STONE: f32 = 0.6;
+/// `ItemEntity.<init>` / `drop_origin`: every dropped stack carries this pickup delay.
+const DROP_PICKUP_DELAY: i32 = 40;
 /// One cell, one id: two events on it sort by kind, never by placement.
 const SEAT: Seat = Seat {
     class: Class::Gait,
@@ -164,151 +177,173 @@ const SEAT: Seat = Seat {
     local: Local::ROOT,
 };
 
-/// The facts a claim is made from: the body as the law reads it, the cell it stands in, the tick it
-/// is read at, and how far the caller trusts the claim.
+/// The facts a claim is made from: the body as the law reads it — with the schedule it carries —
+/// the cell it stands in, and how far the caller trusts the claim.
 #[derive(Clone, Copy, Debug)]
-struct Rest {
+struct Facts {
     seat: Seat,
     /// The body's cell.
     pos: BlockPos,
     /// The support plane: at rest the body sits on it, `y == ground` exactly.
     ground: f64,
-    /// The body the claim is made about — resting, one cell, no fluid, no bounce.
+    /// The body the claim is made about — resting, one cell, no fluid, no bounce. Its `Rest` is the
+    /// schedule: the four crossings this claim is about, all read from there.
     body: ItemBody,
-    /// The root tick `body` is read at.
-    born: u64,
     horizon: u64,
+}
+
+impl Facts {
+    /// The tick the body was read at: the schedule's own `entered_at`, so the two cannot drift.
+    fn born(&self) -> i32 {
+        self.body.rest.entered_at
+    }
 }
 
 /// What the claim read, and so what breaks it: the body's own cell and the block it rests on. A
 /// player's edit of either ends the rest; nothing else can, because the law is deterministic.
-fn deps(f: &Rest) -> Deps {
+fn deps(f: &Facts) -> Deps {
     Deps::of(&[Dep::Cell(f.pos), Dep::Cell([f.pos[0], f.pos[1] - 1, f.pos[2]])])
 }
 
-/// The rest cadence as a phase: the body's motion returns every `MERGE_INTERVAL_RESTING` ticks and
-/// the k-th attempt is `first + k*period`. The wheel materialises the first one and owes nothing
-/// after it: the law carries the phase.
-fn cadence(f: &Rest) -> Certificate<Edge, Rest> {
-    let first = (MERGE_INTERVAL_RESTING - f.body.tick_count % MERGE_INTERVAL_RESTING) as u64;
+/// The rest cadence as a phase: the schedule says when it is first due and every how many ticks
+/// after, and `at_rest` derived both. The wheel materialises the first one and owes nothing after
+/// it: the law carries the phase.
+fn cadence(f: &Facts) -> Certificate<Edge, Facts> {
+    let rest = f.body.rest;
     Certificate::gait(
         f.seat,
         deps(f),
         f.horizon,
         cadence,
-        f.born + first,
-        MERGE_INTERVAL_RESTING as u64,
+        rest.merge_at as u64,
+        rest.merge_every as u64,
         Edge::Merge,
     )
 }
 
-/// The pickup delay reaching zero: one crossing, or silence when it is already zero or never ends.
-/// A dropped stack's delay is `40` (`items::drop_origin`), the same forty the cadence turns on, so
-/// the two events are due on one tick of one cell.
-fn pickable(f: &Rest) -> Certificate<Edge, Rest> {
-    let delay = f.body.pickup_delay;
-    let at = f.born + delay as u64;
-    if delay <= 0 || delay == INFINITE_PICKUP_DELAY || at > f.horizon {
-        return Certificate::nothing(f.seat, deps(f), f.horizon, pickable);
+/// The pickup delay reaching zero: one crossing, or silence when the schedule says the item never
+/// becomes pickable (`setNeverPickUp` is `pickup_at: None`). A dropped stack's delay is `40`
+/// (`items::drop_origin`), the same forty the cadence turns on, so the two events are due on one
+/// tick of one cell.
+fn pickable(f: &Facts) -> Certificate<Edge, Facts> {
+    match f.body.rest.pickup_at {
+        Some(at) if at <= f.horizon as i32 => Certificate::new(
+            f.seat,
+            Box::new([Crossing { at: at as u64, cause: Edge::Pickable }]),
+            deps(f),
+            f.horizon,
+            pickable,
+        ),
+        _ => Certificate::nothing(f.seat, deps(f), f.horizon, pickable),
     }
-    Certificate::new(f.seat, Box::new([Crossing { at, cause: Edge::Pickable }]), deps(f), f.horizon, pickable)
 }
 
-/// The item's end: `age` reaches `LIFETIME` one tick at a time. One crossing, or silence for an
-/// unlimited lifetime.
-fn despawn(f: &Rest) -> Certificate<Edge, Rest> {
-    let left = (LIFETIME - f.body.age).max(0) as u64;
-    if f.body.age == INFINITE_LIFETIME_AGE || left == 0 || f.born + left > f.horizon {
-        return Certificate::nothing(f.seat, deps(f), f.horizon, despawn);
+/// The item's end: the schedule names the tick `age` reaches `LIFETIME`, or `None` for an unlimited
+/// lifetime (`despawn_at: None`). One crossing, or silence.
+fn despawn(f: &Facts) -> Certificate<Edge, Facts> {
+    match f.body.rest.despawn_at {
+        Some(at) if at <= f.horizon as i32 => Certificate::new(
+            f.seat,
+            Box::new([Crossing { at: at as u64, cause: Edge::Despawn }]),
+            deps(f),
+            f.horizon,
+            despawn,
+        ),
+        _ => Certificate::nothing(f.seat, deps(f), f.horizon, despawn),
     }
-    let at = f.born + left;
-    Certificate::new(f.seat, Box::new([Crossing { at, cause: Edge::Despawn }]), deps(f), f.horizon, despawn)
 }
 
 /// The certificate's carried phase: **one** certified cycle — the law stepped
-/// `REST_MOVE_MODULUS` ticks once, when the claim was made — and the counters, which do not repeat,
-/// as the law's own arithmetic.
+/// `REST_MOVE_MODULUS` ticks once, when the claim was made — and the schedule, which carries every
+/// other number instead of being stepped.
 struct Phase {
-    rest: Rest,
+    facts: Facts,
     cycle: [ItemBody; REST_MOVE_MODULUS as usize],
 }
 
-impl Rest {
+impl Facts {
     /// Certify once: step the law through one cycle and keep it. This is the only place the sparse
-    /// side touches `items::tick`.
+    /// side touches `items::tick`, and it is stepped with the schedule's own ticks.
     fn certifies(&self) -> Phase {
         let mut body = self.body;
         let mut cycle = [self.body; REST_MOVE_MODULUS as usize];
-        for slot in cycle.iter_mut() {
+        let born = self.born();
+        for (step, slot) in cycle.iter_mut().enumerate() {
             *slot = body;
-            items::tick(&mut body, Fluid::None, Some(self.ground), STONE, 0.0);
+            items::tick(&mut body, born + step as i32 + 1, Fluid::None, Some(self.ground), STONE, 0.0);
         }
-        Phase { rest: *self, cycle }
+        Phase { facts: *self, cycle }
     }
 }
 
 impl Phase {
-    /// The body at `t`, with no law call: the cycle's phase for the motion, arithmetic for the
-    /// counters the cycle does not repeat.
+    /// The body at `t`, with no law call: the cycle's phase for the motion, the schedule for
+    /// everything the body used to count. `age` and `pickup_delay` are no longer fields — they are
+    /// `Rest::age(now)` and `Rest::pickup_delay(now)`, read off the crossings — so there is nothing
+    /// left to count down, and the schedule rides in the cycle unwritten.
     fn body_at(&self, t: u64) -> ItemBody {
-        let k = (t - self.rest.born) as i32;
-        let start = self.rest.body;
-        let mut body = self.cycle[(t - self.rest.born) as usize % self.cycle.len()];
-        body.tick_count = start.tick_count + k;
-        body.age =
-            if start.age == INFINITE_LIFETIME_AGE { start.age } else { start.age + k };
-        body.pickup_delay = if start.pickup_delay > 0 && start.pickup_delay != INFINITE_PICKUP_DELAY {
-            (start.pickup_delay - k).max(0)
-        } else {
-            start.pickup_delay
-        };
-        body
+        self.cycle[(t - self.facts.born() as u64) as usize % self.cycle.len()]
+    }
+
+    /// The schedule the certificate read: the phase's crossings, frozen at the moment it was made.
+    fn rest(&self) -> Rest {
+        self.facts.body.rest
     }
 }
 
-/// Every field of the body as bits, so `+0.0` and `-0.0` are different answers.
-fn bits(b: &ItemBody) -> (u64, u64, u64, u64, u64, u64, i32, i32, i32, i32, bool) {
+/// Every number the body carries, as bits, at `now`: `+0.0` and `-0.0` are different answers, the
+/// whole schedule is compared as one (so a field added to it is compared without being named here),
+/// and the two counters that used to be fields are read where they now live, on the schedule.
+fn bits(b: &ItemBody, now: i32) -> ([u64; 6], i32, bool, Rest, i32, i32) {
+    let (p, v) = (b.position, b.velocity);
     (
-        b.position.x.to_bits(),
-        b.position.y.to_bits(),
-        b.position.z.to_bits(),
-        b.velocity.x.to_bits(),
-        b.velocity.y.to_bits(),
-        b.velocity.z.to_bits(),
-        b.age,
-        b.pickup_delay,
-        b.tick_count,
+        [p.x.to_bits(), p.y.to_bits(), p.z.to_bits(), v.x.to_bits(), v.y.to_bits(), v.z.to_bits()],
         b.id,
         b.on_ground,
+        b.rest,
+        b.rest.age(now),
+        b.rest.pickup_delay(now),
     )
 }
 
 /// **One machine, two evaluation orders, identical bits at every tick.**
 ///
-/// The machine: a dropped item at rest on stone. Sparse: three certificates made once and placed on
-/// the wheel — the rest cadence as a phase of forty, the pickup delay's one crossing, the despawn's
-/// one crossing — plus one certified cycle carried by the law. Dense: `items::tick`, stepped every
-/// tick, which is the law's own `k = 1` face. The two must agree on every field of every tick and on
-/// the events each tick carries.
+/// The machine: a dropped item at rest on stone, its schedule derived once by `Rest::at_rest`.
+/// Sparse: three certificates made once and placed on the wheel — the rest cadence as a phase of
+/// forty, the pickup delay's one crossing, the despawn's one crossing — plus one certified cycle
+/// carried by the law. Dense: `items::tick`, stepped every tick, which is the law's own `k = 1`
+/// face. The two must agree on every number of every tick and on the events each tick carries.
 #[test]
 fn one_machine_two_orders() {
-    let facts = Rest {
+    // A dropped stack: origin velocity zeroed by the landing, `pickup_delay = 40`, age 0, and it
+    // comes to rest at tick zero. Everything else about it is `at_rest`'s arithmetic, not this
+    // test's: the four crossings are the law's own numbers.
+    let schedule = Rest::at_rest(0, 0, DROP_PICKUP_DELAY, 0);
+    let facts = Facts {
         seat: SEAT,
         pos: CELL,
         ground: GROUND,
-        // A dropped stack: origin velocity zeroed by the landing, `pickup_delay = 40`, age 0.
         body: ItemBody {
             position: Vec3::new(3.5, GROUND, 5.5),
             velocity: Vec3::default(),
-            age: 0,
-            pickup_delay: 40,
             id: 0,
-            tick_count: 0,
             on_ground: true,
+            rest: schedule,
         },
-        born: 0,
         horizon: LIFETIME as u64,
     };
+
+    // The tie, on the schedule the law derived: a drop's pickup delay and its merge cadence are
+    // due on one tick of one cell, and it is `Rest::at_rest` that says so. This is the strongest
+    // form of the claim — not "two crossings this test computed land together", but the law's own
+    // two fields on the body being equal.
+    assert_eq!(schedule.pickup_at, Some(DROP_PICKUP_DELAY), "a drop becomes pickable on its fortieth tick");
+    assert_eq!(schedule.merge_at, MERGE_INTERVAL_RESTING, "and the rest cadence is due on its fortieth");
+    assert_eq!(schedule.pickup_at, Some(schedule.merge_at), "one tick, two kinds: the tie is the schedule's");
+    // A first due date is half the cadence; the other half is its period, and it is the law's
+    // resting interval and not this test's arithmetic.
+    assert_eq!(schedule.merge_every, MERGE_INTERVAL_RESTING, "the cadence repeats on the resting interval");
+
     let phase = facts.certifies();
     let entries = [cadence(&facts), pickable(&facts), despawn(&facts)];
 
@@ -317,12 +352,13 @@ fn one_machine_two_orders() {
     assert_eq!(keys[0][..3], keys[1][..3], "the pickup delay and the merge cadence are due on one tick");
     assert_ne!(keys[0], keys[1], "and the kind is what tells them apart");
     assert_eq!(keys[2][0], LIFETIME as i64, "the item's end");
+    assert_eq!(entries[0].period(), Some(MERGE_INTERVAL_RESTING as u64), "and the wheel carries the cadence as a phase, not a list");
 
     // The sparse order: the wheel pops each entry's next event once, in key order, whatever order
     // the entries were placed in.
     let mut sequences: Vec<Vec<(u64, Edge)>> = Vec::new();
     for order in [[0usize, 1, 2], [2, 1, 0], [1, 0, 2], [2, 0, 1]] {
-        let mut wheel: Wheel<Edge, Rest> = Wheel::new();
+        let mut wheel: Wheel<Edge, Facts> = Wheel::new();
         for slot in order {
             wheel.place(entries[slot].clone());
         }
@@ -346,16 +382,27 @@ fn one_machine_two_orders() {
     }
 
     // The dense order: the law's own tick, walked once, with its own events.
+    let carried_rest = phase.rest();
     let mut dense = facts.body;
     for t in 1..=LIFETIME as u64 {
-        let delay = dense.pickup_delay;
-        let events = items::tick(&mut dense, Fluid::None, Some(GROUND), STONE, 0.0);
+        let now = t as i32;
+        let events = items::tick(&mut dense, now, Fluid::None, Some(GROUND), STONE, 0.0);
 
-        // The bits: what the certificate names for this tick against what the law computed.
+        // The four crossings: what the law reported this tick against what the schedule the
+        // certificate read says is due. Three of them replace a field the body used to carry —
+        // `pickup_delay`, `age`, `tick_count` — and the fourth, the cadence, had no field of its
+        // own: each is now the schedule's answer for this tick instead of a counter decremented.
+        assert_eq!(events.pickup_opened, carried_rest.is_pickup(now), "tick {t}: the pickup gate is not the schedule's");
+        assert_eq!(events.try_merge, carried_rest.is_merge(now), "tick {t}: the merge cadence is not the schedule's");
+        assert_eq!(events.despawn, carried_rest.is_despawn(now), "tick {t}: the despawn is not the schedule's");
+        assert_eq!(events.moved, carried_rest.is_gait(now), "tick {t}: the gait is not the schedule's phase");
+
+        // The bits: every number the certificate carries for this tick against what the law
+        // computed, including the two counters read off the schedule.
         let carried = phase.body_at(t);
         assert_eq!(
-            bits(&carried),
-            bits(&dense),
+            bits(&carried, now),
+            bits(&dense, now),
             "tick {t}: the certificate and the stepping disagree\n  carried {carried:?}\n  stepped {dense:?}"
         );
 
@@ -372,7 +419,7 @@ fn one_machine_two_orders() {
         if events.try_merge {
             stepped.push(Edge::Merge);
         }
-        if delay > 0 && delay != INFINITE_PICKUP_DELAY && dense.pickup_delay == 0 {
+        if events.pickup_opened {
             stepped.push(Edge::Pickable);
         }
         if events.despawn {
@@ -383,6 +430,7 @@ fn one_machine_two_orders() {
         assert!(!events.crossed_block_boundary, "tick {t}: a resting body crosses no boundary");
     }
 
-    assert_eq!(dense.age, LIFETIME, "the walk ends where the certificate said it would");
-    assert!(dense.pickup_delay == 0, "and the item has been pickable since tick forty");
+    assert_eq!(dense.rest.age(LIFETIME), LIFETIME, "the walk ends where the certificate said it would");
+    assert_eq!(dense.rest.pickup_delay(LIFETIME), 0, "and the item has been pickable since tick forty");
+    assert_eq!(dense.rest, carried_rest, "the walk never re-derived the schedule: nothing woke it");
 }

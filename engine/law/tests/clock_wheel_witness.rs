@@ -31,7 +31,7 @@
 
 use law::basis::clock::{in_phase, next_wake};
 use law::certificate::{
-    Certificate, Class, Dep, Deps, Evidence, Generator, Local, Seat, Table, Wheel,
+    Certificate, Class, Dep, Deps, Evidence, Generator, Kind, Local, Seat, Table, Wheel,
 };
 use law::ticks::TickPriority;
 
@@ -49,6 +49,24 @@ enum Site {
     Glide,
     Wear,
     Items,
+}
+
+/// The site as the key's last slot, in the law's call order: the order a reader of `in_phase` meets
+/// the seven sites, which is the order the row's `id` follows. Two sites on one tick keep a total
+/// order by their own identity, never by the order a table happened to list them.
+impl Kind for Site {
+    fn kind(&self) -> i64 {
+        match self {
+            Site::Fire => 0,
+            Site::Regen20 => 1,
+            Site::Regen10 => 2,
+            Site::Frost => 3,
+            Site::Effect => 4,
+            Site::Glide => 5,
+            Site::Wear => 6,
+            Site::Items => 7,
+        }
+    }
 }
 
 /// One site's recurrence as a fact: its identity (`id`, in the law's call order), the root tick at
