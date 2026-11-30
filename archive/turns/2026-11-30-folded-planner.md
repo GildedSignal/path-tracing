@@ -62,3 +62,7 @@ explain me what you done and achieved so far
 ---
 
 lunch my client and the bot's client on your version so that i can check the spiral in game 
+
+---
+
+my client crashed
