@@ -59,6 +59,9 @@ says (`by_law == T`). The law's steady rates, from the learned gait's own row:
 Law suites: `cargo test --no-fail-fast -p law` — **43 targets, every one green**. `-p plan`:
 32 of 33 green; the one red is `deviation::solve_scripts_reach_the_saved_track_finish`,
 `MissingChunk { x: 18, z: -31 }`, which `map/now.md` item 4 already records as red on the base.
+`-p mind -p pathtracing_native -p world -p build -p gpu`: green but for
+`world::blocks::julien_tracks_load`, red with `MissingChunk { x: 2, z: -1 }` — checked on
+`18a415d9` itself under `git stash`, the same failure, so it is a fixture gap and not this lane's.
 
 ## What I refused, and why
 
