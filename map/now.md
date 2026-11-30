@@ -34,7 +34,7 @@ What is in flight and what comes next. Rewritten freely; history lives in git.
 | The world's laws (fluids, fire, growth, containers, furnaces, redstone's blocks, sensors, portals, rails, boats, mounts, items, pearls, weather, light, mining, placing, explosions) | `Sketch` to `Flying` per file | jar rows in every table; one machine's sparse/dense equality |
 | Server-owned outcomes (health, food, breaking, freeze, breath) | `Sketch` | ported, no caller |
 | Mobs, spawners | not built | law and contract known; deterministic |
-| `engine/mind`, `server-mod/`, `engine/gpu`, `engine/build` | `Flying` offline | `mind` 20/20, `gpu` 4/4, `build` 6/6; server flight pending |
+| `engine/mind`, `server-mod/`, `engine/gpu`, `engine/build` | `Flying` offline | `mind` 21/21 (the Anvil differential is the 21st), `gpu` 4/4, `build` 6/6; server flight pending |
 
 ## Branches and open notes
 

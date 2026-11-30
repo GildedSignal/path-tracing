@@ -126,6 +126,9 @@ impl<'a> Tag<'a> {
 
 // Java DataInput.readUTF: NUL uses C0 80, supplementary characters use surrogate pairs.
 fn mutf8(bytes: &[u8]) -> Result<String, LoadError> {
+    // A name, a property key and a property value in a chunk are ASCII; only a modded state pays
+    // for the units below.
+    if bytes.is_ascii() { return Ok(std::str::from_utf8(bytes).unwrap().to_owned()); }
     let mut units = Vec::new();
     let mut at = 0;
     while at < bytes.len() {

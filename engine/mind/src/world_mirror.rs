@@ -16,7 +16,7 @@ use law::{
 };
 use plan::source::{CorridorProof, CorridorResult, CorridorSource};
 
-use crate::disk_world::{DiskWorld, RawDiskSection};
+use crate::disk_world::{DiskSection, DiskWorld};
 
 #[derive(Default)]
 pub struct FxHasher(u64);
@@ -160,6 +160,39 @@ enum Section {
 }
 
 impl Section {
+    /// The section a palette and its packing name: all air, one state per layer, or the packing
+    /// itself, whichever holds the same 4096 cells for less.
+    fn from_raw(palette: Vec<Cell>, indices: Option<Box<[u16; 4096]>>, air: StateId) -> Self {
+        let Some(indices) = indices else {
+            let only = palette.into_iter().next().unwrap_or(Ok(air));
+            return if only.as_ref().is_ok_and(|&b| b == air) {
+                Self::AllAir
+            } else {
+                Self::layered(Box::new(std::array::from_fn(|_| only.clone())))
+            };
+        };
+        let mut layer_ids = [0usize; 16];
+        for (ly, id) in layer_ids.iter_mut().enumerate() {
+            let base = ly * 256;
+            let first = indices[base] as usize;
+            if !indices[base + 1..base + 256]
+                .iter()
+                .all(|&v| v as usize == first)
+            {
+                return Self::Palette(PaletteSection::from_raw(palette, indices));
+            }
+            *id = first;
+        }
+        if layer_ids
+            .iter()
+            .all(|&id| palette[id].as_ref().is_ok_and(|&b| b == air))
+        {
+            Self::AllAir
+        } else {
+            Self::layered(Box::new(std::array::from_fn(|ly| palette[layer_ids[ly]].clone())))
+        }
+    }
+
     fn layered(layers: Box<[Cell; 16]>) -> Self {
         let mut has_fluid = false;
         let mut has_inside = false;
@@ -363,37 +396,7 @@ impl WorldMirror {
             return Err(format!("RLE section incomplete: {cursor}/4096"));
         }
 
-        let mut all_layers_uniform = true;
-        let mut layer_ids = [0usize; 16];
-        for (ly, lid) in layer_ids.iter_mut().enumerate() {
-            let base = ly * 256;
-            let first = indices[base] as usize;
-            if indices[base + 1..base + 256]
-                .iter()
-                .all(|&v| v as usize == first)
-            {
-                *lid = first;
-            } else {
-                all_layers_uniform = false;
-                break;
-            }
-        }
-
-        let section = if all_layers_uniform {
-            if layer_ids.iter().all(|&id| {
-                palette[id]
-                    .as_ref()
-                    .is_ok_and(|&b| b == self.air)
-            }) {
-                Section::AllAir
-            } else {
-                let layers: Box<[Cell; 16]> =
-                    Box::new(std::array::from_fn(|ly| palette[layer_ids[ly]].clone()));
-                Section::layered(layers)
-            }
-        } else {
-            Section::Palette(PaletteSection::from_raw(palette, indices))
-        };
+        let section = Section::from_raw(palette, Some(indices), self.air);
 
         self.server_loaded_chunks.insert([cx, cz]);
         self.insert_section(
@@ -425,29 +428,22 @@ impl WorldMirror {
             .disk_world
             .as_mut()
             .unwrap()
-            .load_chunks_parallel(&missing, self.air);
+            .load_chunks_parallel(&missing);
         let mut inserted_chunks = 0usize;
         for (coord, secs) in loaded {
             if self.sections.contains_key(&[coord[0], -4, coord[1]]) {
                 continue;
             }
             inserted_chunks += 1;
-            for (cy, raw) in secs {
-                let key = [coord[0], cy, coord[1]];
+            for DiskSection { y, palette, indices } in secs {
+                let key = [coord[0], y, coord[1]];
                 if self.sections.contains_key(&key) {
                     continue;
                 }
-                let section = match raw {
-                    RawDiskSection::AllAir => Section::AllAir,
-                    RawDiskSection::Layered(layers) => Section::layered(Box::new(layers)),
-                    RawDiskSection::Palette { palette, indices } => {
-                        Section::Palette(PaletteSection::from_raw(palette, indices))
-                    }
-                };
                 self.insert_section(
                     key,
                     SectionEntry {
-                        section,
+                        section: Section::from_raw(palette, indices, self.air),
                         from_disk: true,
                     },
                 );
