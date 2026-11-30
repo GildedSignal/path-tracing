@@ -32,10 +32,11 @@ fn provenance(field: &str) {
 /// The jar's stone, from the generated tables.
 fn stone() -> &'static Block { law::basis::cell::BlockId::of("stone").default_state().model_block() }
 
-/// Flat stone: a floor at y = -1 and air above, out past the follow range.
+/// Flat stone: a floor at y = -1 and air above, out past the follow range and past two hundred ticks
+/// of the fastest row's gait (a filled region is one box, so the extent costs nothing).
 fn ground() -> BoxWorld {
     let mut world = BoxWorld::default();
-    world.fill([-64, -1, -64], [64, -1, 64], stone().clone());
+    world.fill([-1024, -1, -1024], [1024, -1, 1024], stone().clone());
     world
 }
 
@@ -186,7 +187,8 @@ fn both_kinds_obey_the_travel_recurrence() {
         // what keeps the sweep reporting the ground under the body.
         m.velocity = Vec3::new(0.0, (0.0 - law::basis::body::LIVING.gravity) * law::basis::body::LIVING.drag_y as f64, 0.0);
         m.speed_modifier = 1.0;
-        m.route = vec![[0.5, 0.0, 10.5]];                  // the route a caller gives for a point
+        m.route = vec![[0.5, 0.0, 10_000.5]];             // the route a caller gives for a point, out past
+                                                          // forty ticks of the fastest row's gait
         let mut draws = Draws::new(&[Draw::Int(1); 256]);
         let f = law::math::modified_friction(stone().friction, 1.0);
         let g = (f * law::basis::body::LIVING.air_drag) as f64;
@@ -197,7 +199,9 @@ fn both_kinds_obey_the_travel_recurrence() {
             // MoveControl takes the attribute's speed, and Mob.setSpeed writes zza with it.
             assert_eq!(m.speed, (1.0 * row.speed) as f32, "{name}: {tick} MoveControl's speed");
             assert_eq!(m.forward, m.speed, "{name}: {tick} zza");
-            let a = (m.speed as f64) * (acceleration as f64);              // moveRelative's input vector
+            // moveRelative normalizes the input when it is longer than one: the vector is the row's
+            // speed (a unit direction at most), times getFrictionInfluencedSpeed's acceleration.
+            let a = (m.speed.min(1.0) as f64) * (acceleration as f64);      // moveRelative's input vector
             // The position advances by the pre-drag velocity; the drag lands on v * (f * 0.91).
             assert_eq!(m.position.z, p0.z + (v0.z + a), "{name}: {tick} z position");
             assert_eq!(m.position.x, p0.x + v0.x, "{name}: {tick} no sideways input");
