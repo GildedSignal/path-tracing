@@ -73,6 +73,11 @@ pub use world::{
 };
 
 pub mod blast;
+pub mod fireball;
+pub mod experience;
+pub mod decoration;
+pub mod fishing;
+pub mod tnt;
 pub mod combat;
 pub mod entity_contact;
 pub mod explosion;

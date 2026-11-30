@@ -167,14 +167,19 @@ pub fn pearl_raytrace(
     pearl: &PearlState,
     entities: &[PearlEntityTarget],
 ) -> PearlHit {
-    trace_motion(world, pearl.pos, pearl.vel, pearl.tick_count, entities).0
+    trace_motion(world, pearl.pos, pearl.vel, pearl.tick_count, (PEARL_WIDTH, PEARL_HEIGHT), entities).0
 }
 
-fn trace_motion(
+/// `ProjectileUtil.getHitResultOnMoveVector` for any projectile body: the ray with
+/// `ClipContext.Block.COLLIDER` and `Fluid.NONE`, then the entity sweep over the body's own box
+/// (`size`) grown by the margin. The pearl was its first caller; a fireball is the second, and its
+/// `size` is the only thing that differs (`EntityTypes.FIREBALL`, `EntityTypes.SMALL_FIREBALL`).
+pub(crate) fn trace_motion(
     world: &impl World,
     from: Vec3,
     delta: Vec3,
     tick_count: i32,
+    size: (f32, f32),
     entities: &[PearlEntityTarget],
 ) -> (PearlHit, Vec3) {
     let mut to = from.plus(delta);
@@ -191,7 +196,7 @@ fn trace_motion(
     };
 
     // ProjectileUtil.getHitResult @54-81: bb.expandTowards(delta).inflate(1.0)
-    let sweep = pearl_aabb(from).expand(delta).deflate(-1.0);
+    let sweep = crate::Aabb::from_bottom(from, size.0, size.1).expand(delta).deflate(-1.0);
     let margin = compute_margin(tick_count) as f64;
     let mut best_dist = f64::MAX;
     let mut best_entity = None;
@@ -230,7 +235,7 @@ pub fn pearl_tick(
     pearl.tick_count += 1;
     use crate::basis::body::{Medium, Order, THROWABLE};
     let (hit, endpoint) = THROWABLE.advance(Order::GravityDragMove, &mut pearl.vel, Medium::Steady(pearl.in_water), 1.0, |delta| {
-        trace_motion(world, pearl.pos, delta, pearl.tick_count, entities)
+        trace_motion(world, pearl.pos, delta, pearl.tick_count, (PEARL_WIDTH, PEARL_HEIGHT), entities)
     });
     pearl.pos = endpoint;
 

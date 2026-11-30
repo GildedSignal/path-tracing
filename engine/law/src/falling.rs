@@ -46,6 +46,19 @@ pub fn fall_damage(cells: i32, per_distance: f32, max: i32) -> f32 {
     math::floor_f32(cells as f32 * per_distance).min(max) as f32
 }
 
+/// `FallingBlock.getDelayAfterPlace @0-3`: two ticks after a place or a shape update, in the
+/// scheduled-tick queue (`onPlace @0-9`, `updateShape @0-30`).
+pub const DELAY_AFTER_PLACE: i32 = 2;
+
+/// `FallingBlockEntity.fall` leaves `hurtEntities` `false` (`-…`); only two classes call
+/// `setHurtsEntities`, and this is the row of each: an anvil hurts `2.0f` a cell to `40`, a
+/// stalactite hurts its own height rule (see [`stalactite_hurt`]) to the same `40`, and every other
+/// falling block -- sand, red sand, gravel, the eight concrete powders, suspicious sand and gravel --
+/// hurts nothing at all.
+pub const ANVIL_HURT: Option<(f32, i32)> = Some((ANVIL_PER_DISTANCE, ANVIL_MAX_DAMAGE));
+/// The kinds that fall and never hurt.
+pub const INERT_HURT: Option<(f32, i32)> = None;
+
 pub const ANVIL_PER_DISTANCE: f32 = 2.0;
 pub const ANVIL_MAX_DAMAGE: i32 = 40;
 

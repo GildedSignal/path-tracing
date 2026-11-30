@@ -1,0 +1,56 @@
+# source: jar mojang-26.2-server@6635be7a
+# Falling blocks other than the anvil: which kinds fall, which ones hurt, and the gate they land on.
+#
+# PROVENANCE. Every row states where its numbers come from in its last column.
+# `jar:<Class>.<method>@<first>-<last>` is that bytecode range (offsets) of
+# `META-INF/versions/26.2/server-26.2.jar`, read with the rig's `javap` at the commit in the
+# header's source line; `derived:` names the law file whose composition of those constants the row
+# pins.
+#
+# Kinds:
+#   DELAY      <ticks>                              (FallingBlock.getDelayAfterPlace, one row)
+#   HURT       <kind> <per distance> <max>          (0 0 for a kind that hurts nothing)
+#   DAMAGE     <per distance> <max> <cells> <damage>
+#   CELLS      <fall distance> <cells>
+#   DISCARD    <time> <block y> <min y> <max y> <discards>
+#   FREE       <air> <fire> <liquid> <replaceable> <free>
+#   STALACTITE <break y> <tip y> <per distance> <max>
+#   DAMP       <vx> <vy> <vz> <vx out bits> <vy out bits> <vz out bits>
+#   STAGE      <stage> <stage after damage>
+#   SOLIDIFY   <cell is water> <water neighbour mask bits> <solidifies>
+DELAY 2 jar:FallingBlock.getDelayAfterPlace:0-3
+HURT sand 0 0 jar:FallingBlockEntity.hurtEntities:0-1
+HURT gravel 0 0 jar:FallingBlockEntity.hurtEntities:0-1
+HURT concrete_powder 0 0 jar:FallingBlockEntity.hurtEntities:0-1
+HURT suspicious_sand 0 0 jar:FallingBlockEntity.hurtEntities:0-1
+HURT anvil 2 40 jar:AnvilBlock.fall:0-40
+HURT stalactite 7 40 jar:SpeleothemBlock.spawnFallingStalactite:34-65
+DAMAGE 2 40 0 0 jar:FallingBlockEntity.causeFallDamage:82-100
+DAMAGE 2 40 3 6 jar:FallingBlockEntity.causeFallDamage:82-100
+DAMAGE 2 40 30 40 jar:FallingBlockEntity.causeFallDamage:82-100
+DAMAGE 1 6 10 6 jar:FallingBlockEntity.causeFallDamage:82-100
+DAMAGE 2.5 40 4 10 jar:FallingBlockEntity.causeFallDamage:82-100
+CELLS 0.5 0 jar:FallingBlockEntity.causeFallDamage:9-15
+CELLS 1.0 0 jar:FallingBlockEntity.causeFallDamage:9-15
+CELLS 2.5 2 jar:FallingBlockEntity.causeFallDamage:9-15
+CELLS 3.0 2 jar:FallingBlockEntity.causeFallDamage:9-15
+DISCARD 101 0 0 255 1 jar:FallingBlockEntity.tick:800-847
+DISCARD 101 64 0 255 0 jar:FallingBlockEntity.tick:800-847
+DISCARD 601 64 0 255 1 jar:FallingBlockEntity.tick:800-847
+DISCARD 600 64 0 255 0 jar:FallingBlockEntity.tick:800-847
+FREE 1 0 0 0 1 jar:FallingBlock.isFree:0-36
+FREE 0 1 0 0 1 jar:FallingBlock.isFree:0-36
+FREE 0 0 1 0 1 jar:FallingBlock.isFree:0-36
+FREE 0 0 0 0 0 jar:FallingBlock.isFree:0-36
+FREE 0 0 0 1 1 jar:FallingBlock.isFree:24-28
+STALACTITE 70 64 7 40 jar:SpeleothemBlock.spawnFallingStalactite:34-65
+STALACTITE 64 64 6 40 jar:SpeleothemBlock.spawnFallingStalactite:34-65
+STALACTITE 63 64 6 40 jar:SpeleothemBlock.spawnFallingStalactite:34-65
+DAMP 0.4 0.5 -0.2 3fd1eb851eb851eb bfd0000000000000 bfc1eb851eb851eb jar:FallingBlockEntity.tick:263-280
+STAGE intact chipped jar:AnvilBlock.damage:0-30
+STAGE chipped damaged jar:AnvilBlock.damage:0-30
+STAGE damaged broken jar:AnvilBlock.damage:0-30
+STAGE broken broken jar:AnvilBlock.damage:20-30
+SOLIDIFY 1 000000 1 jar:ConcretePowderBlock.touchesLiquid:0-30
+SOLIDIFY 0 100000 0 jar:ConcretePowderBlock.touchesLiquid:20-113
+SOLIDIFY 0 001000 1 jar:ConcretePowderBlock.touchesLiquid:20-113

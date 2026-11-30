@@ -98,6 +98,19 @@ impl AffineBody {
         Vec3::new(v.x * h, vy * self.drag_y as f64, v.z * h)
     }
 
+    /// The drag of a body whose one scalar scales the whole velocity and takes the friction of the
+    /// block below (`ExperienceOrb.tick @282-328`): the product is computed in `f32` and only then
+    /// widened, and it multiplies all three axes, which is why [`Self::friction_drag`] cannot say
+    /// it — there the vertical column keeps its own drag.
+    #[inline(always)]
+    pub fn whole_drag(&self, on_ground: bool, friction: f32) -> f64 {
+        let mut f = self.air_drag;
+        if on_ground {
+            f *= friction;
+        }
+        f as f64
+    }
+
     /// The row's drag of the medium: water the inertia, air the drag of the block under it.
     #[inline(always)]
     fn drag(&self, v: &mut Vec3, in_water: bool, friction: f32) {

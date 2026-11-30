@@ -1,0 +1,55 @@
+# source: jar mojang-26.2-server@6635be7a
+# TNT: the block's six mouths, the fuse, and the body the fuse rides.
+#
+# PROVENANCE. Every row states where its numbers come from in its last column.
+# `jar:<Class>.<method>@<first>-<last>` is that bytecode range of
+# `META-INF/versions/26.2/server-26.2.jar` (read with the rig's `javap` at the commit in the
+# header's source line), evaluated for the row's inputs; `derived:` names the law file and line
+# that composes those constants, and its evaluation is IEEE arithmetic with no decision in it.
+#
+# Kinds:
+#   FUSE   <cause> <signal> <unstable> <instabuild> <tnt_explodes> <draw> <response> <fuse> <removes>
+#   SHORT  <fuse> <draw> <fuse out>
+#   SPAWN  <x> <y> <z> <spawn x> <spawn y> <spawn z>
+#   CENTRE <y> <centre y bits>
+#   BURST  <power bits> <fire> <source> <is the crate's own tnt row>
+#   FLIGHT <tick> <pos x bits> <pos y bits> <pos z bits> <vel x bits> <vel y bits> <vel z bits>
+#   GROUND <start y> <velocity y> <pos y out bits> <vel y out bits> <on ground>
+#   COUNTS <fuse default> <no fuse> <power bits> <width bits> <height bits> <eye height bits>
+#
+# FUSE rows: the cause column is one of NEIGHBOUR_SIGNAL FLINT FIRE_CHARGE BURNING_PROJECTILE
+# BROKEN_UNSTABLE CAUGHT; the response column is one of primed not disabled.
+FUSE NEIGHBOUR_SIGNAL 1 0 0 1 0 primed 80 1 jar:TntBlock.onPlace:13-36
+FUSE NEIGHBOUR_SIGNAL 0 0 0 1 0 not -1 0 jar:TntBlock.onPlace:13-36
+FUSE NEIGHBOUR_SIGNAL 1 0 0 0 0 not -1 0 jar:TntBlock.prime:0-32
+FUSE FLINT 0 0 0 1 0 primed 80 1 jar:TntBlock.useItemOn:0-116
+FUSE FIRE_CHARGE 0 0 0 1 0 primed 80 1 jar:TntBlock.useItemOn:10-116
+FUSE FLINT 0 0 0 0 0 disabled -1 0 jar:TntBlock.useItemOn:116-162
+FUSE FIRE_CHARGE 0 0 0 0 0 disabled -1 0 jar:TntBlock.useItemOn:116-162
+FUSE BURNING_PROJECTILE 0 0 0 1 0 primed 80 1 jar:TntBlock.onProjectileHit:26-83
+FUSE BURNING_PROJECTILE 0 0 0 0 0 not -1 0 jar:TntBlock.prime:0-32
+FUSE BROKEN_UNSTABLE 0 1 0 1 0 primed 80 0 jar:TntBlock.playerWillDestroy:18-39
+FUSE BROKEN_UNSTABLE 0 1 1 1 0 not -1 0 jar:TntBlock.playerWillDestroy:9-15
+FUSE BROKEN_UNSTABLE 0 0 0 1 0 not -1 0 jar:TntBlock.playerWillDestroy:18-31
+FUSE BROKEN_UNSTABLE 0 1 0 0 0 not -1 0 jar:TntBlock.prime:0-32
+FUSE CAUGHT 0 0 0 1 0 primed 10 0 jar:TntBlock.wasExploded:59-73
+FUSE CAUGHT 0 0 0 1 19 primed 29 0 jar:TntBlock.wasExploded:59-73
+FUSE CAUGHT 0 0 0 0 0 not -1 0 jar:TntBlock.wasExploded:0-19
+SHORT 80 0 10 jar:PrimedTnt.getRandomShortFuse:0-18
+SHORT 80 19 29 jar:PrimedTnt.getRandomShortFuse:0-18
+SHORT 20 0 2 jar:PrimedTnt.getRandomShortFuse:0-18
+SHORT 20 4 6 jar:PrimedTnt.getRandomShortFuse:0-18
+SHORT 7 0 0 jar:PrimedTnt.getRandomShortFuse:0-18
+SHORT 1 0 0 jar:PrimedTnt.getRandomShortFuse:0-18
+SHORT 300 74 111 jar:PrimedTnt.getRandomShortFuse:0-18
+SPAWN 3 64 -2 3.5 64 -1.5 jar:TntBlock.prime:33-73
+SPAWN -7 0 12 -6.5 0 12.5 jar:TntBlock.wasExploded:20-55
+CENTRE 64.0 405003eb85200000 jar:PrimedTnt.explode:63-71
+CENTRE 0.0 3faf5c2900000000 jar:PrimedTnt.explode:63-71
+BURST 40800000 0 tnt 1 jar:PrimedTnt.explode:78-86
+BURST 3f800000 0 tnt 0 jar:PrimedTnt.explode:56-86
+FLIGHT 1 3feccccccccccccd 40519d70a3d70a3d 3fd3333333333333 3fd9168733333334 3fdcd9e847ae147b bfc9168733333334 derived:engine/law/src/tnt.rs:195-216
+FLIGHT 2 3ff4ac0833333334 4051b7bb2ff5c28f 3fba9fbe66666664 3fd89613e32a0667 3fd9c3efc01e68a4 bfc89613e32a0667 derived:engine/law/src/tnt.rs:195-216
+FLIGHT 3 3ffad18d2bfdb4ce 4051ceefc38ceb35 bfb68c695feda66a 3fd818323d874a14 3fd6bdc3de1f0f6e bfc818323d874a14 derived:engine/law/src/tnt.rs:195-216
+GROUND 64.5 -0.96 4050000000000000 8000000000000000 1 derived:engine/law/src/tnt.rs:195-216
+COUNTS 80 -1 40800000 3f7ae148 3f7ae148 3e19999a jar:PrimedTnt.DEFAULT_FUSE_TIME:1-27
