@@ -1,4 +1,19 @@
+//! Mining: a block's break, priced off the cell table and the clock.
+//!
+//! Every rule here is a row of a generator, and none is a kernel of its own:
+//! - `cell`: the tool's rule table (`evaluate_tool_rules`, two columns answered by one scan), the
+//!   block's `requires_correct_tool` and hardness rows, the game mode's restriction, the edit's
+//!   replacement and update flags, the partner overriders, and the destroy write log;
+//! - `scale`: the destroy-speed chain, and the destroy-progress chain two divisions further on;
+//! - `clock`: the crossing — a progress rate against its bound, `1.0` for a break and `0.7` for
+//!   the server's STOP gate, which is one reading asked forward and asked for its value.
+//!
+//! Rows that are not those say so where they stand: `add_exhaustion` is `step`'s saturation shape
+//! at an `f32` width, and `ToolRule`'s tag scan meets no tag table in the law yet.
+
+use crate::basis::clock::Rate;
 use crate::basis::scale::{chain, Step};
+pub use crate::player::GameType;
 
 /// A block at a position. The adapter changes the identity on replacement,
 /// including replacement by the same block state.
@@ -17,20 +32,17 @@ pub struct ToolRule {
     pub correct_for_drops: Option<bool>,
 }
 
-/// Evaluates `Tool.getMiningSpeed` (`@0-71`) and `Tool.isCorrectForDrops` (`@0-68`)
-/// as two independent first-match scans over `rules`.
+/// Evaluates `Tool.getMiningSpeed` (`@0-71`) and `Tool.isCorrectForDrops` (`@0-68`): one
+/// first-match scan of `rules`, two columns. The columns are independent — a rule may decide
+/// `correct_for_drops` and carry no speed, and the next rule then decides the speed — so each
+/// takes the first matching rule that answers it, `None` falling through to the default.
 pub fn evaluate_tool_rules(rules: &[ToolRule], default_mining_speed: f32) -> (f32, bool) {
-    let speed = rules
-        .iter()
-        .find(|rule| rule.matches && rule.speed.is_some())
-        .and_then(|rule| rule.speed)
-        .unwrap_or(default_mining_speed);
-    let correct_for_drops = rules
-        .iter()
-        .find(|rule| rule.matches && rule.correct_for_drops.is_some())
-        .and_then(|rule| rule.correct_for_drops)
-        .unwrap_or(false);
-    (speed, correct_for_drops)
+    let (mut speed, mut correct_for_drops) = (None, None);
+    for rule in rules.iter().filter(|rule| rule.matches) {
+        speed = speed.or(rule.speed);
+        correct_for_drops = correct_for_drops.or(rule.correct_for_drops);
+    }
+    (speed.unwrap_or(default_mining_speed), correct_for_drops.unwrap_or(false))
 }
 
 /// `Player.hasCorrectToolForDrops` (`@0-26`): blocks that do not require a
@@ -47,15 +59,12 @@ pub fn mob_effect_amplifier(raw_amplifier: i32) -> i32 {
     raw_amplifier.clamp(0, 255)
 }
 
-/// `MobEffectUtil.getDigSpeedAmplification` (`@0-51`): max amplifier over present
-/// `HASTE` and `CONDUIT_POWER` effects, or `None` when neither is active.
+/// `MobEffectUtil.getDigSpeedAmplification` (`@0-51`): the greater amplifier over the present
+/// `HASTE` and `CONDUIT_POWER` effects, or `None` when neither is active. The clamp is monotone,
+/// so the maximum of the clamped pair is the clamp of the pair's maximum, and `clamp(0, 255)` is
+/// already `>= 0`.
 pub fn dig_speed_amplification(haste_amp: Option<i32>, conduit_amp: Option<i32>) -> Option<i32> {
-    match (haste_amp, conduit_amp) {
-        (None, None) => None,
-        (Some(h), None) => Some(mob_effect_amplifier(h).max(0)),
-        (None, Some(c)) => Some(mob_effect_amplifier(c).max(0)),
-        (Some(h), Some(c)) => Some(mob_effect_amplifier(h).max(mob_effect_amplifier(c)).max(0)),
-    }
+    haste_amp.max(conduit_amp).map(mob_effect_amplifier)
 }
 
 /// Inputs to `Player.getDestroySpeed` (`@0-175`).
@@ -110,14 +119,10 @@ pub fn player_destroy_speed(modifiers: MiningModifiers) -> f32 {
 }
 
 impl MiningModifiers {
-    pub fn destroy_speed(self) -> f32 {
-        player_destroy_speed(self)
-    }
-
     pub fn into_sample(self, target: MiningTarget, hardness: f32, correct_tool: bool) -> MiningSample {
         MiningSample {
             target,
-            destroy_speed: self.destroy_speed(),
+            destroy_speed: player_destroy_speed(self),
             hardness,
             correct_tool,
         }
@@ -135,69 +140,25 @@ pub struct MiningSample {
 }
 
 impl MiningSample {
+    /// `BlockBehaviour.getDestroyProgress`: the destroy-speed chain's two divisions
+    /// (`speed / hardness / (canHarvest ? 30 : 100)`), on the same `chain` its speed came from.
     pub fn progress(self) -> f32 {
         if self.hardness == -1.0 {
             return 0.0;
         }
         let divisor = if self.correct_tool { 30.0 } else { 100.0 };
-        self.destroy_speed / self.hardness / divisor
+        chain(self.destroy_speed, &[Step::Div(self.hardness), Step::Div(divisor)])
     }
 
-    /// First tick count `n >= 1` where `self.progress() * (n as f32) >= 1.0`
-    /// (the same expression as `MiningWork::progress`).
+    /// The break: the crossing of the progress rate at `1.0`, asked forward.
     pub fn break_ticks(self) -> Option<u64> {
-        let p = self.progress();
-        first_tick(|n| p * n, 1.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MiningWork {
-    pub target: MiningTarget,
-    pub start_tick: i32,
-}
-
-fn progress_at(per_tick: f32, start: i32, now: i32) -> f32 {
-    per_tick * now.wrapping_sub(start).wrapping_add(1) as f32
-}
-
-/// The first `n >= 1` whose value `next(n)` reaches `at`: the closed form bisected, never summed.
-/// `p * n` and `n` additions of `p` are different `f32` functions — they disagree on 95.8 % of
-/// 5,160 sampled progress values, and `obsidian-hand-ground` breaks one tick later once summed.
-pub fn first_tick(next: impl Fn(f32) -> f32, at: f32) -> Option<u64> {
-    if !(next(1.0) > next(0.0)) || !(next(u64::MAX as f32) >= at) { return None; }
-    let (mut lo, mut hi) = (1u64, u64::MAX);
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if next(mid as f32) >= at { hi = mid } else { lo = mid + 1 }
-    }
-    Some(lo)
-}
-
-#[cfg(test)]
-impl MiningWork {
-    fn progress(self, game_ticks: i32, sample: MiningSample) -> f32 {
-        progress_at(sample.progress(), self.start_tick, game_ticks)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GameModeKind {
-    Survival,
-    Creative,
-    Adventure,
-    Spectator,
-}
-
-impl GameModeKind {
-    pub const fn is_block_placing_restricted(self) -> bool {
-        matches!(self, Self::Adventure | Self::Spectator)
+        Rate { rate: self.progress(), at: 1.0 }.first_count()
     }
 }
 
 /// `Player.blockActionRestricted(Level, BlockPos, GameType)` (`player-full.txt:181-216`).
 pub fn block_action_restricted(
-    mode: GameModeKind,
+    mode: GameType,
     may_build: bool,
     main_hand_empty: bool,
     can_break_in_adventure: bool,
@@ -205,7 +166,7 @@ pub fn block_action_restricted(
     if !mode.is_block_placing_restricted() {
         return false;
     }
-    if mode == GameModeKind::Spectator {
+    if mode == GameType::Spectator {
         return true;
     }
     if may_build {
@@ -336,12 +297,13 @@ pub fn handle_block_break_action(
             if clock.has_delayed_destroy {
                 return BreakPacketOutcome::StopNoopDelayedPending { world_read: true };
             }
+            let gate = Rate { rate: input.destroy_progress, at: 0.7f32 };
             let f = if input.target_is_air {
                 0.0f32
             } else {
-                progress_at(input.destroy_progress, clock.destroy_progress_start, clock.game_ticks)
+                gate.progress(clock.game_ticks.wrapping_sub(clock.destroy_progress_start).wrapping_add(1))
             };
-            if !input.target_is_air && f >= 0.7f32 {
+            if !input.target_is_air && f >= gate.at {
                 clock.is_destroying_block = false;
                 BreakPacketOutcome::StopDestroyed(input.pos)
             } else {
@@ -620,14 +582,13 @@ mod witnesses {
 
     // The two parts of this file that are not rows, and why.
 
-    /// Not a row: `MiningWork::progress` wraps the private `progress_at`, so a row would need a
-    /// new `pub` on the law to be read from `tests/jar.rs`. This is the only witness that the
-    /// closed form `p * (n as f32)` and `first_tick`'s bisection agree at the 5000th tick, and it
-    /// is the reason `first_tick` trisects the closed form instead of summing `p` n times.
+    /// Not a row: this is the only witness that a crossing's value form (`p * n`) and its forward
+    /// form (the bisection) agree at the 5000th count, and it is the reason the count is bisected
+    /// on the product instead of summing `p` n times.
     #[test]
     fn obsidian_break_bracket_is_five_thousand_ticks() {
         // Why obsidian-hand-ground is 5000 (not 5001): p = 0x3951_b717 < 0.0002 in f64
-        // so ceil(1/p) = 5001, whereas MiningWork::progress evaluates p * (n as f32) >= 1.0
+        // so ceil(1/p) = 5001, whereas the value form evaluates p * (n as f32) >= 1.0
         // and rounds p * 5000.0f32 up to 1.0f32.
         let target = MiningTarget { position: [0, 0, 0], identity: 1 };
         let obsidian_hard = f32::from_bits(0x4248_0000); // checker-output.txt:16 (50.0f)
@@ -637,9 +598,10 @@ mod witnesses {
             ..MiningModifiers::default()
         }
         .into_sample(target, obsidian_hard, false);
-        let work = MiningWork { target, start_tick: 0 };
-        assert!(work.progress(4998, obsidian_hand) < 1.0);
-        assert!(work.progress(4999, obsidian_hand) >= 1.0);
+        let rate = Rate { rate: obsidian_hand.progress(), at: 1.0 };
+        assert!(rate.progress(4999) < 1.0);
+        assert!(rate.progress(5000) >= 1.0);
+        assert_eq!(rate.first_count(), Some(5000));
         assert_eq!(obsidian_hand.break_ticks(), Some(5000));
     }
 

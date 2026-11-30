@@ -5,6 +5,11 @@
 //!
 //! One recurrence, one field generator, and four rules that are four.
 //!
+//! Every rule here is a `cell` row — the table's state, its shape and its survive rule — except
+//! `scaffolding_state`, which is the field generator: a bounded integer relaxing over the cell
+//! graph to a fixed point, the same recurrence as redstone wire's strength with the sign and the
+//! cap changed.
+//!
 //! The recurrence is `click -> state`: a click reads three facets off itself and the cell it
 //! lands in — the half it enters through ([`PlaceContext::click_half`]), the direction it looks
 //! ([`PlaceContext::horizontal_direction`]), and whether that cell holds water (the `waterlogged`

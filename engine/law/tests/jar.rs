@@ -4921,13 +4921,13 @@ fn jar_mining_reach_gate() {
 #[test]
 fn jar_mining_break_gates() {
     use law::mining::{block_action_restricted, can_destroy_block, item_mine_block_durability_cost,
-        remove_block_write, GameModeKind, RemovedReplacement};
+        remove_block_write, GameType, RemovedReplacement};
     // name mode may_build main_hand_empty can_break_in_adventure expected
     for (line, row) in include_str!("data/mining_action_restricted.tsv").lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = row.split_whitespace().collect();
         let mode = match f[1] {
-            "SURVIVAL" => GameModeKind::Survival, "CREATIVE" => GameModeKind::Creative,
-            "ADVENTURE" => GameModeKind::Adventure, "SPECTATOR" => GameModeKind::Spectator,
+            "SURVIVAL" => GameType::Survival, "CREATIVE" => GameType::Creative,
+            "ADVENTURE" => GameType::Adventure, "SPECTATOR" => GameType::Spectator,
             other => panic!("game mode {other}"),
         };
         assert_eq!(block_action_restricted(mode, f[2] == "1", f[3] == "1", f[4] == "1"), f[5] == "1",

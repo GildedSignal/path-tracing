@@ -1,4 +1,10 @@
 //! Interaction reach, eye ray / clip, and synchronous redstone interaction laws (26.2).
+//!
+//! Three generators and no kernel of its own: `body` is the eye and the box it sits on (the poses'
+//! dimensions, the eye height, the interpolation that is not the position), `ray` is the look (a
+//! direction's order by nearest, the reach's box-to-point distance, the clip), and `cell` is what
+//! the hand meets (the direction algebra on the grid, the attachment faces, a source's `Power`
+//! row, and the four openables as one rule with a class column).
 
 use crate::basis::cell::{CellState, StateId};
 use crate::{Aabb, BlockPos, Vec3};
