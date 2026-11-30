@@ -56,6 +56,24 @@
 //! [`Deps`], so the wake list is exact and nothing is assumed changed. A `Time` or `Weather` edit
 //! is one word per certificate that names it, because those are rare and cheap to compare.
 //!
+//! # What a world tick costs, per phase
+//!
+//! A world does not ask "is anything due?" once per entry — it asks it **once per phase**
+//! ([`Wheel::due_class`]), and each column answers by draining the prefix of its sorted handle list
+//! whose key is `<= now`. When nothing is due that prefix is empty and the answer costs the
+//! comparison that finds it; the entries that are *not* due are never touched. The two numbers an
+//! undisturbed world must keep are therefore a pair, and neither alone is a proof:
+//!
+//! - [`Wheel::wakes`] — re-derivations an edit bought. Zero, because nothing was edited.
+//! - [`Wheel::looked`] — entries the wheel had to materialise. Zero-wakes with `looked` at
+//!   `entries × ticks` is a driver that tested every entry every tick and called the result
+//!   silence; the wheel's `looked` is the causes it actually handed over, and it is the number that
+//!   says the world is not scanning.
+//!
+//! [`Wheel::renew`] is the other verb: an entry re-derived in place, under the same handle. It is
+//! how a machine that re-schedules itself keeps **one** slot instead of a slot per turn, and how an
+//! edit's wake is answered without moving the handle the claim was placed under.
+//!
 //! The crossing computation is bounded by the *value's* range, not by the horizon: the daylight
 //! sensor has at most 16 steps per monotone branch, so a horizon of 100,000 ticks costs what one
 //! of 1,440 does.
@@ -99,19 +117,30 @@ pub struct Crossing<C> {
     pub cause: C,
 }
 
-/// The calendar's columns, in drain order. A class is a column, never a code path: the four lanes
-/// the audit found (a sensor's crossings, a gait's periods, a fluid's turn, the cascade's writes)
-/// differ only in which column they sit in.
+/// The calendar's columns, in drain order. A class is a column, never a code path: the lanes the
+/// audit found (a sensor's crossings, a cell's own turn, a gait's periods, a fluid's turn, the
+/// cascade's writes) differ only in which column they sit in.
+///
+/// The order is a *phase* order, and it is why the block machinery and the fluid machinery are two
+/// columns and not one: `ServerLevel.tick` drains every block tick before it drains a fluid tick,
+/// and a single column would interleave them by `sub_tick_order` instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
     Sensor,
+    /// A cell's own scheduled turn: the world's block machines (`sim::Machine::Block`).
+    Cell,
     Gait,
+    /// A fluid's turn (`sim::Machine::Fluid`).
     Fluid,
     Cascade,
 }
 
 impl Class {
-    pub const ALL: [Class; 4] = [Class::Sensor, Class::Gait, Class::Fluid, Class::Cascade];
+    pub const ALL: [Class; 5] =
+        [Class::Sensor, Class::Cell, Class::Gait, Class::Fluid, Class::Cascade];
+
+    /// The number of columns: one slot per [`Class`].
+    pub const COLUMNS: usize = Class::ALL.len();
 
     #[inline]
     pub const fn column(self) -> usize {
@@ -167,6 +196,9 @@ pub enum Generator {
     /// by `crate::sensors::deadline::derive`. The daylight detector has its own row above because
     /// it was the wheel's first user, before the table existed.
     Sensor,
+    /// A cell's own scheduled turn (`crate::sim`): the jar's `LevelChunkTicks` entry, re-derived by
+    /// `sim::cell_calendar`. Its period, when a machine has one, is the machine's, not a cell's.
+    Cell,
 }
 
 /// A local clock, **carried** and never folded into the key: root = `origin + local`. ES's handoff
@@ -395,6 +427,13 @@ impl<C, F> Certificate<C, F> {
     /// A cycle: the state returns every `period` ticks. The wheel fires `first` once and then owes
     /// zero wake-ups; the period is a fact of the cycle, and the deps are what an edit must break
     /// to end it.
+    ///
+    /// A period of zero is **refused in every profile**, not only under `cfg(debug_assertions)`.
+    /// This is not a tidy-up: `phase_of` takes `(t - first) % period`, so a zero period is a
+    /// division by zero, and a guard that a release build does not contain leaves the shipped law
+    /// holding the one form it cannot answer. The claim is that a period is a *positive* number of
+    /// ticks — an amplifier that zeroes `base >> amplifier` fires every tick, which is no period at
+    /// all, and such a site is `Certificate::nothing` (see `effects::period_derived`).
     pub fn gait(
         seat: Seat,
         deps: Deps,
@@ -404,7 +443,7 @@ impl<C, F> Certificate<C, F> {
         period: u64,
         cause: C,
     ) -> Self {
-        debug_assert!(period > 0, "a period is a positive number of ticks");
+        assert!(period > 0, "a period is a positive number of ticks");
         debug_assert!(first <= horizon, "the cycle's first cause lies inside the horizon");
         Self { seat, form: Form::Gait { first, period, cause }, deps, horizon, derive }
     }
@@ -691,12 +730,14 @@ pub struct Wheel<C, F> {
     /// One slot per placed entry, never removed: the handle is the slot.
     slots: Vec<Option<Certificate<C, F>>>,
     /// Handles in class order, each column sorted by the entry's canonical key.
-    columns: [Vec<u32>; 4],
+    columns: [Vec<u32>; Class::COLUMNS],
     /// Gaits whose first cause has fired: zero wake-ups until an edit reaches them.
     resting: Vec<u32>,
     index: SpaceTimeIndex,
     wakes: u64,
     fired: u64,
+    looked: u64,
+    consulted: u64,
 }
 
 impl<C, F> Default for Wheel<C, F> {
@@ -714,6 +755,8 @@ impl<C, F> Wheel<C, F> {
             index: SpaceTimeIndex::default(),
             wakes: 0,
             fired: 0,
+            looked: 0,
+            consulted: 0,
         }
     }
 
@@ -786,6 +829,26 @@ impl<C, F> Wheel<C, F> {
         self.fired
     }
 
+    /// The entries the wheel had to **materialise** to answer a due question: one per entry that
+    /// came due, and nothing for the entries that did not.
+    ///
+    /// This is the number [`Wheel::wakes`] cannot be. `wakes` counts edit-driven re-derivations, so
+    /// a driver that walked every entry every tick and tested each one's form itself would still
+    /// report zero wakes — silence bought by scanning. `looked` is what such a driver cannot hide:
+    /// it is `entries × ticks` for a scan and `causes` for the wheel, so a zero-wake-up claim that
+    /// also pins `looked` is a claim about the *shape* of the work, not about the absence of an
+    /// edit.
+    pub fn looked(&self) -> u64 {
+        self.looked
+    }
+
+    /// The columns read: one per [`Wheel::due_class`] call, so a world that asks once per phase per
+    /// tick reads exactly that many and no more. Work that grows with the number of phases, never
+    /// with the number of entries.
+    pub fn consulted(&self) -> u64 {
+        self.consulted
+    }
+
     /// The wake-up an edit buys: the index's candidates, filtered by each entry's own deps, so the
     /// list is exact. One hash, one multiply and one AND per candidate handle; nothing else moves.
     pub fn wake(&mut self, edit: Edit) -> Vec<u32> {
@@ -806,43 +869,192 @@ impl<C, F> Wheel<C, F> {
     {
         let mut out: Vec<(Class, Crossing<C>)> = Vec::new();
         for class in Class::ALL {
-            // Everything due at `now` or earlier: a sentinel past every event this tick can hold.
-            let at = self.insert_at(class.column(), [now as i64, i64::MAX, i64::MAX, i64::MAX]);
-            let due: Vec<u32> = self.columns[class.column()].drain(..at).collect();
-            for handle in due {
-                let form = match self.slots[handle as usize].as_ref() {
-                    Some(entry) => entry.form().clone(),
-                    None => continue,
-                };
-                match form {
-                    Form::Settled => {}
-                    Form::Gait { first, cause, .. } => {
-                        out.push((class, Crossing { at: first, cause }));
-                        self.resting.push(handle);
-                        self.fired += 1;
+            for c in self.due_class(class, now, usize::MAX) {
+                out.push((class, c));
+            }
+        }
+        out
+    }
+
+    /// One column, drained to `now`, for at most `cap` causes. This is the world's own question —
+    /// `ServerLevel.tick` asks it once per phase, and the jar's cap (`MAX_TICKS_PER_TICK`) is a
+    /// property of the *queue*, so it is `cap` here and not a world-wide budget.
+    ///
+    /// A cause the cap could not reach stays owed in its slot and in its column, exactly as
+    /// `LevelChunkTicks` leaves `triggerTick > gameTime` queued for the next tick; its key is still
+    /// `<= now`, so the next drain reaches it first.
+    ///
+    /// An entry whose crossings are spent becomes [`Form::Settled`] and leaves its column: it owes
+    /// nothing, and its slot is free for [`Wheel::renew`] to fill again. That is what keeps a
+    /// machine that re-schedules itself from costing a slot per turn.
+    pub fn due_class(&mut self, class: Class, now: u64, cap: usize) -> Vec<Crossing<C>>
+    where
+        C: Copy + Kind,
+    {
+        let mut out = Vec::new();
+        self.due_class_into(class, now, cap, &mut out);
+        out
+    }
+
+    /// The same drain into a caller's buffer, so a world's tick keeps one buffer instead of buying
+    /// one per phase. `out` is cleared first: it is the answer, not an accumulation. With nothing
+    /// due the drained prefix is empty and the call allocates nothing at all; the only allocation
+    /// left is the drained prefix's own row, and only when a turn really is owed.
+    pub fn due_class_into(&mut self, class: Class, now: u64, cap: usize, out: &mut Vec<Crossing<C>>)
+    where
+        C: Copy + Kind,
+    {
+        self.consulted += 1;
+        out.clear();
+        let column = class.column();
+        if cap == 0 {
+            return;
+        }
+        // Everything due at `now` or earlier: a sentinel past every event this tick can hold.
+        let at = self.insert_at(column, [now as i64, i64::MAX, i64::MAX, i64::MAX]);
+        let due: Vec<u32> = self.columns[column].drain(..at).collect();
+        let mut unvisited: Vec<u32> = Vec::new();
+        let mut i = 0;
+        while i < due.len() {
+            if out.len() >= cap {
+                unvisited.extend_from_slice(&due[i..]);
+                break;
+            }
+            let handle = due[i];
+            i += 1;
+            self.looked += 1;
+            let form = match self.slots[handle as usize].as_ref() {
+                Some(entry) => entry.form().clone(),
+                None => continue,
+            };
+            match form {
+                Form::Settled => {}
+                Form::Gait { first, cause, .. } => {
+                    out.push(Crossing { at: first, cause });
+                    self.resting.push(handle);
+                    self.fired += 1;
+                }
+                Form::Crossings(list) => {
+                    let mut keep = Vec::new();
+                    for c in list {
+                        if c.at <= now && out.len() < cap {
+                            out.push(c);
+                            self.fired += 1;
+                        } else {
+                            keep.push(c);
+                        }
                     }
-                    Form::Crossings(list) => {
-                        let mut keep = Vec::new();
-                        for c in list {
-                            if c.at <= now {
-                                out.push((class, c));
-                                self.fired += 1;
-                            } else {
-                                keep.push(c);
-                            }
-                        }
-                        if !keep.is_empty() {
-                            let slot = self.slots[handle as usize].as_mut().expect("a live slot");
-                            slot.form = Form::Crossings(keep.into_boxed_slice());
-                            let key = slot.key();
-                            let at = self.insert_at(class.column(), key);
-                            self.columns[class.column()].insert(at, handle);
-                        }
+                    let slot = self.slots[handle as usize].as_mut().expect("a live slot");
+                    if keep.is_empty() {
+                        slot.form = Form::Settled;
+                        slot.horizon = 0;
+                    } else {
+                        slot.form = Form::Crossings(keep.into_boxed_slice());
+                    }
+                    // A kept entry's next crossing is past `now`, so its key sorts after every
+                    // entry the cap left unvisited: the two re-insertions cannot collide.
+                    let owed = slot.first_tick() != u64::MAX;
+                    let key = slot.key();
+                    if owed {
+                        let at = self.insert_at(column, key);
+                        self.columns[column].insert(at, handle);
                     }
                 }
             }
         }
-        out
+        for handle in unvisited.into_iter().rev() {
+            self.columns[column].insert(0, handle);
+        }
+    }
+
+    /// The earliest cause the calendar owes, or `None` when every entry is spent or settled. The
+    /// world's own question — *when does anything next change?* — and the `k = Δt` face of the same
+    /// arithmetic [`Certificate::next_at_or_after`] does for one entry.
+    ///
+    /// A column is sorted by key and every entry in it is keyed by its **next** crossing (a kept
+    /// crossing is re-keyed when it is drained), so a column's answer is the entry its scan finds
+    /// first; the answer across columns is the earliest tick, and the class's drain order breaks a
+    /// tie. Cost: one comparison per column when nothing is owed at all, and the same nothing when
+    /// everything is a hundred thousand ticks away.
+    pub fn earliest(&self) -> Option<(Class, Crossing<C>)>
+    where
+        C: Copy + Kind,
+    {
+        self.next_at_or_after(0)
+    }
+
+    /// The first cause at or after `t`, earliest tick first, then the drain order. A world that owes
+    /// nothing until tick `T` answers in one comparison per column instead of stepping to `T`.
+    ///
+    /// The scan stops at the first entry whose key is at or past `t`, because a column is sorted by
+    /// key and every entry in it is keyed by its **next** crossing: that entry's next crossing *is*
+    /// its key, and every entry behind it is later. The entries keyed *before* `t` are the reason
+    /// this is a scan and not an index: a crossing form keyed before `t` is already owed (it is
+    /// drained at its own tick), but a **gait** keyed before `t` still has a phase that can reach
+    /// `t`, and skipping it would answer with a later event than the calendar owes.
+    pub fn next_at_or_after(&self, t: u64) -> Option<(Class, Crossing<C>)>
+    where
+        C: Copy + Kind,
+    {
+        let tick = t as i64;
+        let mut best: Option<(Class, Crossing<C>)> = None;
+        for class in Class::ALL {
+            let mut here: Option<Crossing<C>> = None;
+            for &handle in &self.columns[class.column()] {
+                let Some(entry) = self.slots[handle as usize].as_ref() else { continue };
+                if self.key_of(handle)[0] >= tick {
+                    // Its next crossing is its key, and everything behind it is later.
+                    here = entry.next_at_or_after(t);
+                    break;
+                }
+                // Keyed before `t`: owed now, or a phase that still reaches `t`.
+                if let Some(c) = entry.next_at_or_after(t) {
+                    if here.is_none_or(|h| c.at < h.at) {
+                        here = Some(c);
+                    }
+                }
+            }
+            // Ties go to the earlier column: the drain order decides, never the scan.
+            if let Some(c) = here {
+                if best.is_none_or(|(_, b)| c.at < b.at) {
+                    best = Some((class, c));
+                }
+            }
+        }
+        best
+    }
+
+    /// Re-derive an entry from its facts and put it back where its new key belongs. The handle
+    /// never changes, so a machine that re-schedules itself every period costs **one slot**, not one
+    /// per period, and an edit's wake reaches the same handle the claim was placed under.
+    ///
+    /// This is the wheel's other verb, and the one an edit uses: `wake` says what the edit reached,
+    /// `renew` says what that entry now claims. It reads `false` for a handle that was never placed.
+    ///
+    /// The dependency set may have moved, and the index is only ever *widened* — a stale subcell bit
+    /// is a candidate the entry's own deps then reject, which is why the index can narrow with one
+    /// AND and still be exact. Rebuilding it would cost a walk of every section it sits in, to buy
+    /// back an AND.
+    pub fn renew(&mut self, handle: u32, facts: &F) -> bool
+    where
+        C: Kind,
+    {
+        let Some(slot) = self.slots.get(handle as usize).and_then(Option::as_ref) else {
+            return false;
+        };
+        let fresh = slot.re_derive(facts);
+        let (old, new) = (slot.class().column(), fresh.class().column());
+        let key = fresh.key();
+        self.columns[old].retain(|h| *h != handle);
+        if new != old {
+            self.columns[new].retain(|h| *h != handle);
+        }
+        self.resting.retain(|h| *h != handle);
+        self.index.insert(handle, fresh.deps());
+        self.slots[handle as usize] = Some(fresh);
+        let at = self.insert_at(new, key);
+        self.columns[new].insert(at, handle);
+        true
     }
 }
 
@@ -1094,6 +1306,115 @@ mod tests {
         assert!(wheel.wake(Edit::Player([3, 64, 6])).is_empty(), "same subcell, a different column");
         // The scalars are declared by the sensor, so they wake both entries.
         assert_eq!(wheel.wake(Edit::Time).len(), 2);
+    }
+
+    /// The wheel's second verb: an entry re-derived **in place**, under the same handle. A machine
+    /// that re-schedules itself costs one slot, and an edit's wake reaches the handle the claim was
+    /// placed under rather than a fresh one nobody is holding.
+    #[test]
+    fn a_renewed_entry_keeps_its_handle_and_moves_its_claim() {
+        let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
+        let handle = wheel.place(daylight::derive(&facts(0, 2000)));
+        assert_eq!(wheel.len(), 1);
+        assert_eq!(wheel.wake(Edit::Player([3, 64, 7])), vec![handle], "its own cell");
+
+        // The same claim re-derived at another cell and at another phase.
+        let moved = daylight::Facts {
+            pos: [60, 70, 60],
+            phase: Phase { start_deg: 180.0, step_deg: 0.25 },
+            ..facts(0, 2000)
+        };
+        let before = wheel.entry(handle).expect("a placed entry").first_tick();
+        assert!(wheel.renew(handle, &moved));
+        let after = wheel.entry(handle).expect("a placed entry").first_tick();
+        assert_eq!(wheel.len(), 1, "a renewal does not buy a slot");
+        assert_eq!(wheel.wake(Edit::Player([60, 70, 60])), vec![handle], "the new cell");
+        assert!(wheel.wake(Edit::Player([3, 64, 7])).is_empty(), "the old cell is not a dep");
+        assert_ne!(after, before, "the key follows the claim");
+        assert_eq!(wheel.wakes(), 2, "one wake before the renewal, one after");
+
+        // A handle nobody placed is not an entry, and renewing it is not a silent insert.
+        assert!(!wheel.renew(9, &moved));
+        assert_eq!(wheel.len(), 1);
+    }
+
+    /// An entry that has said everything it owes leaves its column and its slot says so: `first_tick`
+    /// is [`u64::MAX`], so the next question about it is answered without touching it. Renewing it
+    /// puts it back — the same slot, a new claim. (A **gait** is not this: it fires its first cause
+    /// and keeps its phase, which is why it costs nothing yet is never "spent".)
+    #[test]
+    fn a_spent_entry_owes_nothing_and_its_slot_can_be_filled_again() {
+        let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
+        let once = Certificate::new(
+            seat(Class::Cell, 1),
+            Box::new([Crossing { at: 2, cause: 15 }]),
+            Deps::of(&[Dep::Cell([1, 64, 1])]),
+            10_000,
+            daylight::derive as fn(&daylight::Facts) -> Certificate<i32, daylight::Facts>,
+        );
+        let handle = wheel.place(once);
+        assert_eq!(wheel.due(1), vec![], "not yet");
+        assert_eq!(wheel.due_class(Class::Cell, 2, usize::MAX).len(), 1, "the turn");
+        let spent = wheel.entry(handle).expect("a placed entry");
+        assert_eq!(spent.first_tick(), u64::MAX, "a spent entry never comes due");
+        assert_eq!(wheel.due(3), vec![], "and the wheel does not look at it again");
+        assert!(wheel.renew(handle, &facts(0, 2000)), "the slot is not dead");
+        assert_ne!(wheel.entry(handle).expect("a placed entry").first_tick(), u64::MAX);
+        assert_eq!(wheel.len(), 1, "still one slot");
+    }
+
+    /// The jar's cap belongs to the queue, so it is one column's cap: what the cap could not reach
+    /// stays owed, and the next drain reaches it first. `looked` is the entries actually
+    /// materialised — the number a driver that tested every entry every tick could not keep down.
+    #[test]
+    fn the_cap_defers_the_excess_and_looked_counts_only_what_was_materialised() {
+        let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
+        for id in 0..5 {
+            wheel.place(clock(id, 4, 4));
+        }
+        assert_eq!(wheel.due_class(Class::Gait, 3, 16).len(), 0, "nothing due");
+        assert_eq!(wheel.looked(), 0, "and nothing was even looked at");
+        assert_eq!(wheel.consulted(), 1);
+
+        let capped = wheel.due_class(Class::Gait, 4, 2);
+        assert_eq!(capped.len(), 2, "the cap bounds the causes");
+        assert_eq!(wheel.looked(), 2, "two entries, not five");
+        let rest = wheel.due_class(Class::Gait, 5, 16);
+        assert_eq!(rest.len(), 3, "the excess waited a tick, exactly as the queue defers it");
+        assert_eq!(wheel.looked(), 5);
+        assert_eq!(wheel.fired(), 5, "each gait fired its first cause once");
+        assert_eq!(wheel.wakes(), 0, "no edit reached the wheel");
+    }
+
+    /// The wheel's `k = Δt` question, and the reason it is a scan and not an index: a **gait** keyed
+    /// before `t` still has a phase that reaches `t`. Stopping at the first key past `t` would tell a
+    /// world its next change is further off than it is.
+    #[test]
+    fn the_next_cause_is_the_earliest_and_a_phase_behind_the_key_still_counts() {
+        let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
+        let crossing = |at, class, id, cell| {
+            Certificate::new(
+                seat(class, id),
+                Box::new([Crossing { at, cause: 15 }]),
+                Deps::of(&[Dep::Cell(cell)]),
+                10_000,
+                daylight::derive as fn(&daylight::Facts) -> Certificate<i32, daylight::Facts>,
+            )
+        };
+        wheel.place(clock(1, 2, 100));
+        wheel.place(crossing(200, Class::Cell, 2, [9, 64, 9]));
+        wheel.place(crossing(90, Class::Fluid, 3, [8, 64, 8]));
+
+        assert_eq!(wheel.earliest().map(|(_, c)| c.at), Some(2), "the gait's first cause");
+        assert_eq!(wheel.earliest().map(|(c, _)| c), Some(Class::Gait));
+        assert_eq!(
+            wheel.next_at_or_after(3).map(|(_, c)| c.at),
+            Some(90),
+            "its phase is at 102, and the fluid's crossing at 90 comes first"
+        );
+        assert_eq!(wheel.next_at_or_after(100).map(|(_, c)| c.at), Some(102), "the phase, not 200");
+        assert_eq!(wheel.next_at_or_after(150).map(|(_, c)| c.at), Some(200), "then the cell's");
+        assert_eq!(wheel.next_at_or_after(10_001), None, "and nothing past every horizon");
     }
 
     #[test]
