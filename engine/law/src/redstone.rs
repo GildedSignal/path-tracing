@@ -82,102 +82,6 @@ pub const fn control_input(cell: Control, diodes_only: bool) -> i32 {
     }
 }
 
-/// The two devices that are one `DiodeBlock` in the jar: a repeater carries a bit and can be
-/// locked, a comparator carries a level and cannot. Both answer on their `FACING` face only, both
-/// read the cell in front, and both take the *greater* of two cells beside them.
-pub mod diode {
-    use crate::neighbor::Direction;
-
-    /// `DiodeBlock.getAlternateSignal` @0-67: the two cells a diode reads at its sides, in the jar's
-    /// order — `facing.getClockWise()` first, `facing.getCounterClockWise()` second.
-    /// `Direction.getClockWise()` @0-77 is `North->East, South->West, West->North, East->South`
-    /// and `getCounterClockWise()` @0-77 the mirror; both throw for a vertical direction (`@60-76`),
-    /// which is `None` here. A diode's `FACING` is always horizontal
-    /// (`getStateForPlacement` @0-20 takes `getHorizontalDirection()`), so `None` is the throw the
-    /// jar keeps for a state no item can place.
-    #[inline]
-    pub const fn sides(facing: Direction) -> Option<(Direction, Direction)> {
-        match facing {
-            Direction::North => Some((Direction::East, Direction::West)),
-            Direction::South => Some((Direction::West, Direction::East)),
-            Direction::West => Some((Direction::North, Direction::South)),
-            Direction::East => Some((Direction::South, Direction::North)),
-            Direction::Up | Direction::Down => None,
-        }
-    }
-
-    /// `DiodeBlock.getAlternateSignal` @0-67's answer: the greater of the two sides' control reads —
-    /// a comparator's *side input*, and (asked through [`super::control_input`] with `diodes_only`)
-    /// a repeater's *lock*.
-    #[inline]
-    pub const fn alternate(clock_wise: i32, counter_clock_wise: i32) -> i32 {
-        if clock_wise > counter_clock_wise { clock_wise } else { counter_clock_wise }
-    }
-
-    /// `DiodeBlock.getSignal` @0-23: a diode answers on the face it points at and nowhere else —
-    /// [`super::signal_on_face`], which is the same rule the lever's `u8` answer reads. A signal is
-    /// `0..=15` ([`super::binary_signal`] and [`super::comparator::calculate_output_signal`] both
-    /// stay inside it), so the narrowing is exact rather than a clamp.
-    #[inline]
-    pub const fn get_signal(facing: Direction, query: Direction, own: i32) -> i32 {
-        super::signal_on_face(own as u8, facing, query) as i32
-    }
-
-    /// `DiodeBlock.getDirectSignal` @0-8 is `getSignal`: unlike a torch, a diode's direct signal is
-    /// its ordinary one, so a comparator reading a repeater through a block sees the same 15.
-    #[inline]
-    pub const fn get_direct_signal(facing: Direction, query: Direction, own: i32) -> i32 {
-        get_signal(facing, query, own)
-    }
-
-    /// `DiodeBlock.getInputSignal` @0-82, the read in front of a repeater: the cell's `getSignal`,
-    /// and — because a wire answers `getSignal` only on the faces it points at — a wire in front
-    /// also reports its own `POWER`. A signal already at `15` returns before the wire is looked at.
-    #[inline]
-    pub const fn input_signal(front_signal: i32, front_is_wire: bool, front_wire_power: i32) -> i32 {
-        if front_signal >= 15 {
-            return front_signal;
-        }
-        let wire = if front_is_wire { front_wire_power } else { 0 };
-        if front_signal > wire { front_signal } else { wire }
-    }
-
-    /// `RepeaterBlock.isLocked` @0-15: any reading at all, from either side, through
-    /// [`super::control_input`] with `diodes_only = true` (`sideInputDiodesOnly` @0-3). `DiodeBlock`'s
-    /// own `isLocked` @0-3 is `false`, which is the comparator: it has no `LOCKED` property to write.
-    #[inline]
-    pub const fn locked(alternate: i32) -> bool {
-        alternate > 0
-    }
-
-    /// `RepeaterBlock.updateShape` @27-96: the `LOCKED` property is written **only** by a lateral
-    /// shape update, server side — a comparator ticking beside a repeater rewrites nothing here, and
-    /// a client's shape update is dropped, so the bit a witness reads is not simply `isLocked`.
-    #[inline]
-    pub const fn lock_write(changed_axis_is_lateral: bool, client_side: bool, locked: bool) -> Option<bool> {
-        if changed_axis_is_lateral && !client_side { Some(locked) } else { None }
-    }
-
-    /// `RepeaterBlock.getOutputSignal` is `DiodeBlock`'s @0-2, `15`: a repeater's `ownSignal` is a
-    /// bit wearing a level's clothes. A comparator's is the block entity's stored level instead
-    /// ([`super::comparator::output_signal`]), which is the whole difference between the two.
-    #[inline]
-    pub const fn repeater_own_signal(powered: bool) -> i32 {
-        if powered { 15 } else { 0 }
-    }
-
-    /// `RepeaterBlock.useWithoutItem` @0-35: the `DELAY` property cycles `1 -> 2 -> 3 -> 4 -> 1`,
-    /// and only a player who may build can turn it. `RepeaterBlock.getDelay` @0-15 is that setting
-    /// doubled ([`super::repeater_game_delay`]).
-    #[inline]
-    pub const fn delay_cycle(may_build: bool, delay_setting: i32) -> Option<i32> {
-        if !may_build {
-            return None;
-        }
-        Some(if delay_setting >= 4 { 1 } else { delay_setting + 1 })
-    }
-}
-
 pub(crate) const fn signal_on_face(signal: u8, face: crate::neighbor::Direction, query: crate::neighbor::Direction) -> u8 {
     if face as u8 == query as u8 { signal } else { 0 }
 }
@@ -290,6 +194,102 @@ pub const fn diode_tick(
     }
     DiodeTick::TurnOn {
         held_off_after: Some((game_delay, DIODE_PRIORITY[false as usize][true as usize])),
+    }
+}
+
+/// The two devices that are one `DiodeBlock` in the jar: a repeater carries a bit and can be
+/// locked, a comparator carries a level and cannot. Both answer on their `FACING` face only, both
+/// read the cell in front, and both take the *greater* of two cells beside them.
+pub mod diode {
+    use crate::neighbor::Direction;
+
+    /// `DiodeBlock.getAlternateSignal` @0-67: the two cells a diode reads at its sides, in the jar's
+    /// order — `facing.getClockWise()` first, `facing.getCounterClockWise()` second.
+    /// `Direction.getClockWise()` @0-77 is `North->East, South->West, West->North, East->South`
+    /// and `getCounterClockWise()` @0-77 the mirror; both throw for a vertical direction (`@60-76`),
+    /// which is `None` here. A diode's `FACING` is always horizontal
+    /// (`getStateForPlacement` @0-20 takes `getHorizontalDirection()`), so `None` is the throw the
+    /// jar keeps for a state no item can place.
+    #[inline]
+    pub const fn sides(facing: Direction) -> Option<(Direction, Direction)> {
+        match facing {
+            Direction::North => Some((Direction::East, Direction::West)),
+            Direction::South => Some((Direction::West, Direction::East)),
+            Direction::West => Some((Direction::North, Direction::South)),
+            Direction::East => Some((Direction::South, Direction::North)),
+            Direction::Up | Direction::Down => None,
+        }
+    }
+
+    /// `DiodeBlock.getAlternateSignal` @0-67's answer: the greater of the two sides' control reads —
+    /// a comparator's *side input*, and (asked through [`super::control_input`] with `diodes_only`)
+    /// a repeater's *lock*.
+    #[inline]
+    pub const fn alternate(clock_wise: i32, counter_clock_wise: i32) -> i32 {
+        if clock_wise > counter_clock_wise { clock_wise } else { counter_clock_wise }
+    }
+
+    /// `DiodeBlock.getSignal` @0-23: a diode answers on the face it points at and nowhere else —
+    /// [`super::signal_on_face`], which is the same rule the lever's `u8` answer reads. A signal is
+    /// `0..=15` ([`super::binary_signal`] and [`super::comparator::calculate_output_signal`] both
+    /// stay inside it), so the narrowing is exact rather than a clamp.
+    #[inline]
+    pub const fn get_signal(facing: Direction, query: Direction, own: i32) -> i32 {
+        super::signal_on_face(own as u8, facing, query) as i32
+    }
+
+    /// `DiodeBlock.getDirectSignal` @0-8 is `getSignal`: unlike a torch, a diode's direct signal is
+    /// its ordinary one, so a comparator reading a repeater through a block sees the same 15.
+    #[inline]
+    pub const fn get_direct_signal(facing: Direction, query: Direction, own: i32) -> i32 {
+        get_signal(facing, query, own)
+    }
+
+    /// `DiodeBlock.getInputSignal` @0-82, the read in front of a repeater: the cell's `getSignal`,
+    /// and — because a wire answers `getSignal` only on the faces it points at — a wire in front
+    /// also reports its own `POWER`. A signal already at `15` returns before the wire is looked at.
+    #[inline]
+    pub const fn input_signal(front_signal: i32, front_is_wire: bool, front_wire_power: i32) -> i32 {
+        if front_signal >= 15 {
+            return front_signal;
+        }
+        let wire = if front_is_wire { front_wire_power } else { 0 };
+        if front_signal > wire { front_signal } else { wire }
+    }
+
+    /// `RepeaterBlock.isLocked` @0-15: any reading at all, from either side, through
+    /// [`super::control_input`] with `diodes_only = true` (`sideInputDiodesOnly` @0-3). `DiodeBlock`'s
+    /// own `isLocked` @0-3 is `false`, which is the comparator: it has no `LOCKED` property to write.
+    #[inline]
+    pub const fn locked(alternate: i32) -> bool {
+        alternate > 0
+    }
+
+    /// `RepeaterBlock.updateShape` @27-96: the `LOCKED` property is written **only** by a lateral
+    /// shape update, server side — a comparator ticking beside a repeater rewrites nothing here, and
+    /// a client's shape update is dropped, so the bit a witness reads is not simply `isLocked`.
+    #[inline]
+    pub const fn lock_write(changed_axis_is_lateral: bool, client_side: bool, locked: bool) -> Option<bool> {
+        if changed_axis_is_lateral && !client_side { Some(locked) } else { None }
+    }
+
+    /// `RepeaterBlock.getOutputSignal` is `DiodeBlock`'s @0-2, `15`: a repeater's `ownSignal` is a
+    /// bit wearing a level's clothes. A comparator's is the block entity's stored level instead
+    /// ([`super::comparator::output_signal`]), which is the whole difference between the two.
+    #[inline]
+    pub const fn repeater_own_signal(powered: bool) -> i32 {
+        if powered { 15 } else { 0 }
+    }
+
+    /// `RepeaterBlock.useWithoutItem` @0-35: the `DELAY` property cycles `1 -> 2 -> 3 -> 4 -> 1`,
+    /// and only a player who may build can turn it. `RepeaterBlock.getDelay` @0-15 is that setting
+    /// doubled ([`super::repeater_game_delay`]).
+    #[inline]
+    pub const fn delay_cycle(may_build: bool, delay_setting: i32) -> Option<i32> {
+        if !may_build {
+            return None;
+        }
+        Some(if delay_setting >= 4 { 1 } else { delay_setting + 1 })
     }
 }
 

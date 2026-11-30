@@ -91,7 +91,7 @@ ever moves it, the row fails loudly, which is what the row is for.
   (rows may only go up; `tests/row_walk.rs`'s `every_table_walks_and_holds_the_witness_floor` reads
   the floor file, and passed at 11,879 against 93 files).
 - Existing witness rows: **0 changed** (`git status` shows no `.tsv` of the 92 but the new one).
-- Lines, `perl scripts/law-lines.pl`: `redstone.rs` 389 → 680 code (+291), raw 690 → 1196;
+- Lines, `perl scripts/law-lines.pl`: `redstone.rs` 389 → 680 code (+291), raw 690 → 1199;
   `basis/body.rs` 164 → 172 code (+8), raw 250 → 262; the new witness 383 lines; the new table 196
   rows over 278 lines.
 - Suites, `cargo test -p law --no-fail-fast` (37 targets): **36 ok**, 1 red (`provenance`, above).
