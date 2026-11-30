@@ -1,4 +1,11 @@
 # source: jar 26.2 SmallFireball.onHitBlock 70-101
+# source: jar 26.2 AbstractHurtingProjectile.onDeflection 0-31
+# source: jar 26.2 Entity.igniteForTicks 0-17
+# source: jar 26.2 LargeFireball.onHit 0-72
+# source: jar 26.2 LargeFireball.onHitEntity 0-66
+# source: jar 26.2 ProjectileUtil.computeMargin 0-19
+# source: jar 26.2 ProjectileUtil.getHitResult 0-85
+# source: jar 26.2 SmallFireball.onHitEntity 0-89
 # Fireballs: one body row (no gravity, a self-acceleration and the medium's inertia), a ray and an
 # entity sweep, and the two bursts.
 #

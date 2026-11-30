@@ -1,4 +1,10 @@
 # source: jar 26.2 PrimedTnt.getRandomShortFuse 0-18
+# source: jar 26.2 PrimedTnt.explode 0-89
+# source: jar 26.2 TntBlock.onPlace 0-36
+# source: jar 26.2 TntBlock.onProjectileHit 0-84
+# source: jar 26.2 TntBlock.playerWillDestroy 0-49
+# source: jar 26.2 TntBlock.useItemOn 0-166
+# source: jar 26.2 TntBlock.wasExploded 0-83
 # TNT: the block's six mouths, the fuse, and the body the fuse rides.
 #
 # PROVENANCE. Every row states where its numbers come from in its last column.

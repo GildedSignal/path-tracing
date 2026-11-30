@@ -1,4 +1,10 @@
 # source: jar 26.2 FallingBlockEntity.causeFallDamage 82-100
+# source: jar 26.2 AnvilBlock.damage 0-73
+# source: jar 26.2 ConcretePowderBlock.touchesLiquid 0-114
+# source: jar 26.2 FallingBlock.getDelayAfterPlace 0-1
+# source: jar 26.2 FallingBlock.isFree 0-36
+# source: jar 26.2 FallingBlockEntity.tick 0-900
+# source: jar 26.2 SpeleothemBlock.spawnFallingStalactite 0-89
 # Falling blocks other than the anvil: which kinds fall, which ones hurt, and the gate they land on.
 #
 # PROVENANCE. Every row states where its numbers come from in its last column.

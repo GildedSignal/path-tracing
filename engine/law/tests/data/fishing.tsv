@@ -1,4 +1,6 @@
 # source: jar 26.2 FishingHook.catchingFish 16-75
+# source: jar 26.2 FishingHook.shouldStopFishing 0-64
+# source: jar 26.2 FishingHook.tick 0-704
 # The fishing bobber: its body, the four draws its bite clock spends, and its two exits.
 #
 # PROVENANCE. Every row states where its numbers come from in its last column.

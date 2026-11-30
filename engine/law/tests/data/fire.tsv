@@ -1,4 +1,10 @@
 # source: jar 26.2 FireBlock.bootStrap 8-1584
+# source: jar 26.2 FireBlock.canSurvive 0-40
+# source: jar 26.2 FireBlock.checkBurnOut 0-121
+# source: jar 26.2 FireBlock.getBurnOdds 0-41
+# source: jar 26.2 FireBlock.getFireTickDelay 0-11
+# source: jar 26.2 FireBlock.isNearRain 0-57
+# source: jar 26.2 FireBlock.tick 0-655
 # the artefact read: `net.minecraft.world.level.block.FireBlock` + `BaseFireBlock`, server-26.2.jar
 # sha256 183c0499c5f855570ee487dd38e141a53f0121f83a0b07a3bac2d8b6698823e8
 ENTRY	fire	30	10	jar:FireBlock.getFireTickDelay@0-11+FireBlock.tick@0-10

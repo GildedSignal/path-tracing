@@ -1,5 +1,14 @@
 # source: jar 26.2 DispenserBlockEntity.getRandomSlot 7-57
 # source: jar 26.2 HopperBlockEntity.tryMoveInItem 39-185
+# source: jar 26.2 BarrelBlockEntity.<init> 0-33
+# source: jar 26.2 ChestBlockEntity.getContainerSize 0-2
+# source: jar 26.2 HopperBlockEntity.canMergeItems 0-24
+# source: jar 26.2 HopperBlockEntity.canPlaceItemInContainer 0-44
+# source: jar 26.2 HopperBlockEntity.ejectItems 0-131
+# source: jar 26.2 HopperBlockEntity.getSlots 0-67
+# source: jar 26.2 HopperBlockEntity.isOnCustomCooldown 0-14
+# source: jar 26.2 HopperBlockEntity.pushItemsTick 0-45
+# source: jar 26.2 HopperBlockEntity.tryMoveItems 0-89
 # containers.tsv — one row per observation of `law::containers` (a place hands one item over).
 #
 # PROVENANCE, first field after the kind.

@@ -1,4 +1,7 @@
 # source: jar 26.2 AnvilMenu.createResult 178-1051
+# source: jar 26.2 AnvilMenu.calculateIncreasedRepairCost 0-15
+# source: jar 26.2 GrindstoneMenu.mergeItems 0-151
+# source: jar 26.2 GrindstoneMenu.removeNonCursesFrom 0-73
 # Anvil, grindstone and the enchanting charge: two worn things become one (26.2).
 #
 # PROVENANCE. Every row states where its numbers come from in the last column:

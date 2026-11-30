@@ -96,7 +96,7 @@ fn a_cow_standing_in_a_world_wakes_nothing_until_its_wander_is_due() {
     assert_eq!(placed.seat().owner, Generator::Mob, "re-derived by `mob::turn`");
     assert_eq!(
         placed.seat().evidence,
-        Evidence { table: Table::Mob, row: 16 },
+        Evidence { table: Table::Mob, row: 112 },
         "the goal row that gives this kind somewhere to be"
     );
 
@@ -126,7 +126,7 @@ fn a_cow_standing_in_a_world_wakes_nothing_until_its_wander_is_due() {
 
     // The entry now: the AI's, judged by the bound the gate will draw against.
     let entry = world.calendar().entry(handle).expect("a placed entry");
-    assert_eq!(entry.seat().evidence, Evidence { table: Table::Mob, row: 28 }, "`wander reduced_interval`");
+    assert_eq!(entry.seat().evidence, Evidence { table: Table::Mob, row: 124 }, "`wander reduced_interval`");
     assert_eq!(entry.first_tick(), 66, "the cow's next parity turn, one period on");
 
     // What a driver that was in fact scanning would have cost, printed so the zero is a number: one

@@ -1,4 +1,8 @@
 # source: jar 26.2 AnvilMenu.createResult 704-948
+# source: jar 26.2 AnvilMenu.calculateIncreasedRepairCost 0-15
+# source: jar 26.2 EnchantmentHelper.modifyDurabilityToRepairFromXp 0-30
+# source: jar 26.2 ExperienceOrb.repairPlayerItems 0-101
+# source: jar 26.2 GrindstoneMenu.removeNonCursesFrom 0-73
 # charge: an amount owed, grown by a saturating step, read against a ceiling.
 #
 # PROVENANCE. Every row states where its numbers come from in its last column:
