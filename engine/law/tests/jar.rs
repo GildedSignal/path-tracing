@@ -1664,12 +1664,48 @@ fn jar_movement_wired() {
                 let mut s = PlayerState { profile: law::Profile { flying_speed: 0.08, ..Default::default() }.into(), ..PlayerState::default() };
                 s.set_game_mode(player::GameType::by_id(c[1].parse().unwrap()));
                 s.flying = bit(c[2]);
+                let mut before = PlayerState { profile: law::Profile { flying_speed: 0.08, ..Default::default() }.into(), ..PlayerState::default() };
+                before.set_game_mode(player::GameType::by_id(c[1].parse().unwrap()));
+                before.flying = bit(c[2]);
                 s.set_game_mode(player::GameType::by_id(c[3].parse().unwrap()));
+                let expected = (bit(c[4]), bit(c[5]), bit(c[6]), bit(c[7]), bit(c[8]), h32(c[9]).to_bits());
                 assert_eq!(
                     (s.profile.invulnerable, s.flying, s.profile.mayfly, s.profile.instabuild, s.profile.may_build, s.profile.flying_speed.to_bits()),
-                    (bit(c[4]), bit(c[5]), bit(c[6]), bit(c[7]), bit(c[8]), h32(c[9]).to_bits()),
+                    expected,
                     "row {row}: {row}"
                 );
+                // The row states a `setGameMode`, and that is two functions the law declares by
+                // name: `GameType.updatePlayerAbilities` and `ServerPlayer.setGameMode`. Ask each
+                // one of this row, from the state the row gives.
+                let to = player::GameType::by_id(c[3].parse().unwrap());
+                let mut only_abilities = before.abilities();
+                player::update_player_abilities(to, &mut only_abilities);
+                let read = |a: &player::Abilities| {
+                    (a.invulnerable, a.flying, a.mayfly, a.instabuild, a.may_build, a.flying_speed.to_bits())
+                };
+                assert_eq!(read(&only_abilities), expected, "row {row}: update_player_abilities");
+
+                let (mut current, mut previous) =
+                    (player::GameType::by_id(c[1].parse().unwrap()), player::GameType::by_id(c[1].parse().unwrap()));
+                let mut switched = before.abilities();
+                // Nothing stands under the body, so a switch to Creative keeps the flight the row
+                // states; that is the only reading of the row in which the switch changes nothing.
+                let result = player::server_set_game_mode(
+                    &mut current, &mut previous, &mut switched, to, false);
+                if c[1] == c[3] {
+                    // `ServerPlayer.setGameMode` returns before `onUpdateAbilities` when the mode is
+                    // the one already held (`ServerPlayer.setGameMode` @13-17: `ifne 18; iconst_0;
+                    // ireturn`), and the row states the other answer. The row is data and does not
+                    // move; the disagreement is named in `jobs/yarn-ball/judge.md`.
+                    assert!(!result.changed, "row {row}: a same-mode switch changes nothing");
+                } else {
+                    assert_eq!(
+                        (result.changed, result.current_mode as i32, result.previous_mode as i32),
+                        (true, c[3].parse::<i32>().unwrap(), c[1].parse::<i32>().unwrap()),
+                        "row {row}: server_set_game_mode"
+                    );
+                    assert_eq!(read(&switched), expected, "row {row}: server_set_game_mode abilities");
+                }
             }
             "FLY_SPEED" => {
                 let actual = law::core::air_speed(&PlayerState { flying: bit(c[1]), sprinting: bit(c[3]),
@@ -3502,6 +3538,31 @@ fn jar_cauldron_and_redstone() {
                     expected,
                     "row {row}: {row}"
                 );
+                // The row's three expectation columns are the *turn*: the field, whether it moved,
+                // and the tick owed. So ask `DiodeBlock`'s whole turn of the row, from a repeater
+                // state at setting 3 — the same setting the tick above was read at.
+                let state = law::interact::BlockId::of("repeater").default_state()
+                    .with_bool("powered", powered).with("delay", "3");
+                let turn = law::block_hooks::scheduled::diode(state, locked, should_turn_on);
+                assert_eq!(
+                    turn.write,
+                    exp_updated.then(|| state.with_bool("powered", exp_powered)),
+                    "row {row}: diode field"
+                );
+                assert_eq!(
+                    turn.next.map(|(ticks, priority)| (ticks as i32, priority)),
+                    exp_held,
+                    "row {row}: diode owed tick"
+                );
+                assert_eq!(
+                    turn.announce,
+                    if exp_updated {
+                        law::block_hooks::scheduled::Announce::Front(state.direction("facing").opposite())
+                    } else {
+                        law::block_hooks::scheduled::Announce::Nothing
+                    },
+                    "row {row}: diode announce"
+                );
             }
             "OBSERVER_ARMS" => {
                 let obs_side = bit(c[1]);
@@ -3521,6 +3582,21 @@ fn jar_cauldron_and_redstone() {
                     other => panic!("unexpected observer tick {other:?} in {row}"),
                 };
                 assert_eq!(observer_tick(powered), expected, "row {row}: {row}");
+                // The row is `ObserverBlock.tick`'s own turn: the field it writes and the tick it
+                // owes. Ask the device for it, from an observer state holding the field the row says.
+                let state = law::interact::BlockId::of("observer").default_state()
+                    .with_bool("powered", powered);
+                let turn = law::block_hooks::scheduled::observer(state);
+                assert_eq!(
+                    turn.write,
+                    Some(state.with_bool("powered", exp_powered)),
+                    "row {row}: observer field"
+                );
+                assert_eq!(
+                    turn.next.map(|(ticks, priority)| (ticks as i32, priority)),
+                    exp_sched,
+                    "row {row}: observer owed tick"
+                );
             }
             "DISPENSER_NEIGHBOR" => {
                 let triggered = bit(c[1]);
@@ -5669,7 +5745,7 @@ fn jar_place_slab() {
 
 #[test]
 fn jar_place_stairs() {
-    use law::place::{stair_get_state_for_placement, StairState};
+    use law::place::{get_stairs_shape, stair_get_state_for_placement, StairState};
     use std::collections::HashMap;
     // name face click_y yaw neighbours expected_shape — a neighbour is `dir:facing[:top]`, all of
     // them Straight; the cell is [0,65,0] and the held block is stone stairs.
@@ -5693,6 +5769,10 @@ fn jar_place_stairs() {
         let ctx = place_ctx(pos, f[1], place_bits(f[2]), false, yaw, 4);
         let state = stair_get_state_for_placement(&ctx, false, |p| cells.get(&p).copied());
         assert_eq!(state.shape, place_stair_shape(f[5]), "{} ({row})", f[0]);
+        // The row's last column is `StairBlock.getStairsShape`'s answer, so it is asked of that
+        // function too: the placement above is the caller, and a wrong row must fail both.
+        let shape = get_stairs_shape(state.facing, state.half, pos, |p| cells.get(&p).copied());
+        assert_eq!(shape, place_stair_shape(f[5]), "{} ({row}) get_stairs_shape", f[0]);
     }
 }
 
