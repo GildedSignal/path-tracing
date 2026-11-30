@@ -8,7 +8,7 @@
 //! `heal` / `hurtServer`+`actuallyHurt` semantics for a bare survival player
 //! (no armor, no resistance, no enchantments): the hurt cooldown window is the
 //! same `LivingEntity.hurtServer` offsets 184-258 law already ported as
-//! `HurtCooldown`/`accept_raw_hit` in `movement.rs`; `p.absorption`
+//! `HurtCooldown`/`core::window` in `core.rs`; `p.absorption`
 //! covers `LivingEntity.actuallyHurt` offsets 27-144; health clamps are
 //! `LivingEntity.setHealth` (`Mth.clamp(v, 0, max)`).
 //!
@@ -43,75 +43,43 @@ impl EffectKind {
     }
 }
 
-/// The first tick at or after `now` in `origin, origin + every, ...`.
-fn on_or_after(origin: i32, every: i32, now: i32) -> i32 {
-    debug_assert!(every > 0);
-    now + (origin - now).rem_euclid(every)
-}
-
-/// A periodic effect's schedule: when it next fires, how often after that, and when the countdown
-/// is spent. Computed once — at `new`, and again in `update` when a stronger dose lands — instead
-/// of asking `duration % interval` on every tick.
-///
-/// `duration % interval == 0` is this schedule's `first_in == 0`: the modulo was the crossing
-/// discovered late, the certificate is the same crossing computed forward.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Period {
-    /// Ticks from the schedule's origin until the next fire.
-    pub first_in: i32,
-    /// Ticks between fires after the first (`base >> amplifier`).
-    pub every: i32,
-    /// Ticks from the origin until the countdown is spent; a fire needs `offset < ends_in`.
-    pub ends_in: i32,
-}
+/// A periodic effect's schedule is the same row an item at rest carries: the first landing, the
+/// spacing after it, and the tick the countdown is spent (a fire must land strictly before it).
+/// Computed once — at `new`, and again in `update` when a stronger dose lands — instead of asking
+/// `duration % interval` on every tick: the modulo was the crossing discovered late, and this row is
+/// the same crossing computed forward.
+pub use crate::items::Period;
 
 impl Period {
-    /// `base >> amplifier` ticks. `None` when there is no countdown to schedule: an infinite
-    /// duration reads the entity's tick count, which is the entity's phase, not this effect's.
+    /// `base >> amplifier` ticks between fires. `None` when there is no countdown to schedule: an
+    /// infinite duration reads the entity's tick count, which is the entity's phase, not this
+    /// effect's.
     pub const fn of(duration: i32, amplifier: i32, base: i32) -> Option<Self> {
         if duration < 0 {
             return None;
         }
-        let interval = base >> (amplifier & 31);
+        let every = interval(base, amplifier);
         // The jar fires every tick when the shift leaves nothing (`interval <= 0`).
-        if interval <= 0 {
-            return Some(Self { first_in: 0, every: 1, ends_in: duration });
+        if every <= 0 {
+            return Some(Self { first: 0, every: 1, ends: duration });
         }
-        Some(Self { first_in: duration % interval, every: interval, ends_in: duration })
-    }
-
-    /// Ticks until the next fire, or `None` when the countdown ends first.
-    pub fn next_in(&self, now: i32) -> Option<i32> {
-        let at = on_or_after(self.first_in, self.every, now);
-        (at < self.ends_in).then_some(at - now)
-    }
-
-    /// The fire offsets over the whole countdown, for a witness to read.
-    pub fn offsets(&self) -> impl Iterator<Item = i32> + '_ {
-        let mut next = self.first_in;
-        std::iter::from_fn(move || {
-            if next >= self.ends_in {
-                return None;
-            }
-            let at = next;
-            next += self.every;
-            Some(at)
-        })
+        Some(Self { first: duration % every, every, ends: duration })
     }
 }
 
-/// The periodic row of `MobEffect.shouldApplyEffectTickThisTick`, once for every kind that has
-/// one, read off [`Period`]: `first_in == 0` is the tick the schedule lands on.
+/// `MobEffect.shouldApplyEffectTickThisTick`'s spacing: `base >> amplifier`, with the shift masked
+/// to 5 bits as the jar's does, so a large amplifier is the same rule in both media.
 #[inline]
-pub const fn period_fires(duration: i32, amplifier: i32, base: i32) -> bool {
-    match Period::of(duration, amplifier, base) {
-        Some(period) => period.first_in == 0,
-        // An infinite duration reads the entity's tick count, not a countdown.
-        None => {
-            let interval = base >> (amplifier & 31);
-            interval <= 0 || duration % interval == 0
-        }
-    }
+pub const fn interval(base: i32, amplifier: i32) -> i32 {
+    base >> (amplifier & 31)
+}
+
+/// The periodic row of `MobEffect.shouldApplyEffectTickThisTick`, once for every kind that has one:
+/// `counter` is the countdown, or the entity's tick count while the duration is infinite.
+#[inline]
+pub const fn period_fires(counter: i32, amplifier: i32, base: i32) -> bool {
+    let every = interval(base, amplifier);
+    every <= 0 || counter.rem_euclid(every) == 0
 }
 
 /// `net.minecraft.world.effect.MobEffectInstance` in the tick-relevant fields.
@@ -153,10 +121,11 @@ impl MobEffectInstance {
         // 83-95: at 0 with a hidden stack, take its details and notify (onEffectUpdated).
         if self.duration == 0 && self.hidden.is_some() {
             let hidden = *self.hidden.take().expect("hidden presence checked");
-            self.set_details_from(&hidden);
+            // `MobEffectInstance.setDetailsFrom`: the hidden stack's duration and amplifier, and the
+            // visibility flags this grade does not hold; the runnable is onEffectUpdated(force=true),
+            // which re-adds the attribute modifiers and changes no resource here.
+            (self.duration, self.amplifier) = (hidden.duration, hidden.amplifier);
             self.hidden = hidden.hidden;
-            // The runnable is onEffectUpdated(force=true): attribute modifiers
-            // are removed and re-added; no resource changes at this grade.
         }
         // 96-100.
         self.duration > 0 || self.duration == -1
@@ -232,12 +201,6 @@ impl MobEffectInstance {
         crate::basis::clock::COOLDOWN.cool(&mut self.duration);
     }
 
-    /// `MobEffectInstance.setDetailsFrom`: duration, amplifier, visibility flags.
-    fn set_details_from(&mut self, other: &MobEffectInstance) {
-        self.duration = other.duration;
-        self.amplifier = other.amplifier;
-    }
-
     /// `MobEffectInstance.update(MobEffectInstance)`, javap offsets 0-227: merge
     /// a freshly applied instance into this one. Returns whether anything changed.
     pub fn update(&mut self, other: &MobEffectInstance) -> bool {
@@ -277,12 +240,13 @@ impl PlayerState {
     /// max(absorption, 4*(amp+1)); HEALTH_BOOST's MAX_HEALTH modifier).
     pub fn add_effect(&mut self, kind: EffectKind, duration: i32, amplifier: i32) {
         let fresh = MobEffectInstance::new(kind, duration, amplifier);
+        // The row's own clamp, once: `MobEffectInstance`'s constructor already applied it.
+        let amp = fresh.amplifier;
         if let Some(existing) = self.effect_book.iter_mut().find(|i| i.kind == kind) {
             existing.update(&fresh);
         } else {
             self.effect_book.push(fresh);
         }
-        let amp = amplifier.clamp(0, 255);
         match kind {
             // setAbsorptionAmount clamps to [0, max_absorption]; the modifier
             // is already in place when onEffectStarted runs, so 4*(amp+1) fits.
@@ -348,11 +312,9 @@ fn hurt(player: &mut PlayerState, amount: f32) {
 }
 
 
-// FoodData.eat -> FoodConstants.saturationByModifier(i, f) = i as f32 * f * 2.0f,
-// then FoodData.add: food clamps to [0, 20], saturation to [0, food].
+// `FoodData.eat(int, float)`'s two band steps are `items`' row, not a second copy of the clamps.
 fn eat(player: &mut PlayerState, food: i32, modifier: f32) {
-    player.food_level = (player.food_level + food).clamp(0, 20);
-    player.saturation = (player.saturation + food as f32 * modifier * 2.0f32).clamp(0.0, player.food_level as f32);
+    crate::items::eat_with_modifier(&mut player.food_level, &mut player.saturation, food, modifier);
 }
 
 impl EffectKind {
@@ -416,31 +378,17 @@ fn period_seat(row: u16) -> Seat {
     }
 }
 
-fn period_entry(facts: &PeriodFacts) -> Certificate<PeriodCause, PeriodFacts> {
-    period_derived(facts, facts.row)
-}
-
-fn period_derived(facts: &PeriodFacts, row: u16) -> Certificate<PeriodCause, PeriodFacts> {
+/// The effect's period as one wheel entry: a period is a gait `first + k*every`, ending when the
+/// countdown is spent, so the entry owes nothing past that end. The derive is this same function,
+/// which is why it has no second name.
+pub fn period_certificate(facts: &PeriodFacts) -> Certificate<PeriodCause, PeriodFacts> {
     match Period::of(facts.duration, facts.amplifier, facts.base) {
-        // A period is a gait: `first_in + k*every`, ending when the countdown is spent. The
-        // horizon is that end, so the entry owes nothing past it.
-        Some(period) => Certificate::gait(
-            period_seat(row),
-            Deps::of(&[]),
-            period.ends_in.max(0) as u64,
-            period_entry,
-            period.first_in.max(0) as u64,
-            period.every.max(1) as u64,
-            PeriodCause::Fire,
+        Some(period) => crate::items::gait_entry(
+            period_seat(facts.row), Deps::of(&[]), period.ends.max(0) as u64, period_certificate, period, PeriodCause::Fire,
         ),
         // An infinite duration reads the entity's tick count: no countdown, so no schedule.
-        None => Certificate::nothing(period_seat(row), Deps::of(&[]), u64::MAX, period_entry),
+        None => Certificate::nothing(period_seat(facts.row), Deps::of(&[]), u64::MAX, period_certificate),
     }
-}
-
-/// The effect's period as one wheel entry.
-pub fn period_certificate(facts: &PeriodFacts) -> Certificate<PeriodCause, PeriodFacts> {
-    period_derived(facts, facts.row)
 }
 
 #[cfg(test)]

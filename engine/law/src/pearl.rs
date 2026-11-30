@@ -102,7 +102,7 @@ pub fn use_ender_pearl(input: &PearlUseInput) -> PearlUseResult {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PearlState {
     pub pos: Vec3,
     pub old_pos: Vec3,
@@ -113,15 +113,10 @@ pub struct PearlState {
 }
 
 impl PearlState {
+    /// A pearl at its spawn point with the shot's velocity: `old_pos` is the spawn, and the
+    /// remaining fields are their zero.
     pub fn new(pos: Vec3, vel: Vec3) -> Self {
-        Self {
-            pos,
-            old_pos: pos,
-            vel,
-            tick_count: 0,
-            fall_distance: 0.0,
-            in_water: false,
-        }
+        Self { pos, old_pos: pos, vel, ..Self::default() }
     }
 }
 
@@ -159,9 +154,9 @@ pub fn pearl_aabb(pos: Vec3) -> Aabb {
     Aabb::from_bottom(pos, PEARL_WIDTH, PEARL_HEIGHT)
 }
 
-/// `ProjectileUtil.computeMargin` (`@0-19`).
+/// `ProjectileUtil.computeMargin` (`@0-19`): `Mth.clamp((tickCount - 2) / 20.0f, 0.0f, 0.3f)`.
 pub fn compute_margin(tick_count: i32) -> f32 {
-    0.0f32.max(0.3f32.min((tick_count - 2) as f32 / 20.0f32))
+    crate::math::clamp_f32((tick_count - 2) as f32 / 20.0f32, 0.0f32, 0.3f32)
 }
 
 /// `ProjectileUtil.getHitResultOnMoveVector` (`@0-32`) + `getHitResult` (`@0-85`):
