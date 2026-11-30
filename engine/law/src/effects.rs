@@ -392,6 +392,16 @@ pub enum PeriodCause {
     Fire,
 }
 
+/// A period has one crossing, so its kind is one value and the tie never needs it.
+impl crate::certificate::Kind for PeriodCause {
+    #[inline]
+    fn kind(&self) -> i64 {
+        match self {
+            PeriodCause::Fire => 0,
+        }
+    }
+}
+
 /// What re-derives an effect's period entry. An effect's phase is its own state, not a cell fact,
 /// so the dependency set is empty: nothing a player edits can break it. What ends it is the owner
 /// re-deriving — a stronger dose landing in `MobEffectInstance::update`, or the countdown spending.

@@ -862,6 +862,22 @@ pub enum RestCause {
     Despawn,
 }
 
+/// The four crossings as kinds, so two of them on one cell at one tick keep a total order. The
+/// order is the law's, taken from `ItemEntity.tick`'s own read order: pickup delay 19-43, the move
+/// and drag 221-319, the merge cadence 366-461, age and despawn 464-555. So `Pickup` < `Gait` <
+/// `Merge` < `Despawn`, and insertion order never decides.
+impl crate::certificate::Kind for RestCause {
+    #[inline]
+    fn kind(&self) -> i64 {
+        match self {
+            RestCause::Pickup => 0,
+            RestCause::Gait => 1,
+            RestCause::Merge => 2,
+            RestCause::Despawn => 3,
+        }
+    }
+}
+
 /// What re-derives an item's rest entries: the state it came to rest in, the cell beneath it, and
 /// the row that judged it. The support cell is the whole dependency — a block edit there is the
 /// only outside act that can end this schedule.
