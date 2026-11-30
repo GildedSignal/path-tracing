@@ -3,7 +3,7 @@
 > *"Make Minecraft's best path tracing algo in the world, which means we'll have to go first principles — it should be extremely fast to run and get to the point in the shortest amount of time T. We're building a cathedral here."*
 
 **A first-principles Rust physics & planning engine for Minecraft 26.2.**  
-Not a heuristic A\* block-walker: a bit-exact reproduction of Mojang's game (`0.6–0.95 µs/tick` per core) compressed through symmetry, events, and equivalence classes so a million-block run thinks in microseconds, chaotic 3D obstacle courses play effortlessly, tools edit and restore the world through **one mechanism**, and **10,000+ bots** act as real players from **one mind** inside the server.
+Not a heuristic A\* block-walker: a bit-exact reproduction of Mojang's game (<!-- meter:law-tick:range -->0.51–0.71 µs<!-- /meter --> per tick, one core) compressed through symmetry, events, and equivalence classes so a million-block run thinks in microseconds, chaotic 3D obstacle courses play effortlessly, tools edit and restore the world through **one mechanism**, and **10,000+ bots** act as real players from **one mind** inside the server.
 
 - **One currency — `T`:** server ticks elapsed from the click's server tick to arrival with the world restored and kit recovered. Thinking time, lag, tool use, and cleanup all count in `T`.
 - **Start with [`map/`](map/):** [`goal.md`](map/goal.md) · [`principles.md`](map/principles.md) · [`architecture.md`](map/architecture.md) · [`vocabulary.md`](map/vocabulary.md) · [`work.md`](map/work.md) · [`now.md`](map/now.md)
@@ -24,7 +24,7 @@ The long-term target is an AI body and swarm substrate across every dimension of
 
 | Approach | How it works | Where it breaks |
 |---|---|---|
-| **Grid A\*** (Baritone, Mineflayer, Azalea) | Throws away velocity and hitboxes; plans over integer blocks with ~20 hand-coded moves and guessed penalty weights. | Blind to momentum (misses head-hitters at `9.734 m/s`, ice tunnels at `19.345 m/s`), fakes tool costs, needs custom search code per mechanic, computes `O(distance)`. |
+| **Grid A\*** (Baritone, Mineflayer, Azalea) | Throws away velocity and hitboxes; plans over integer blocks with ~20 hand-coded moves and guessed penalty weights. | Blind to momentum (misses head-hitters at `9.734 m/s`, ice tunnels at `19.345 m/s`), fakes tool costs, needs custom search code per mechanic, computes `O(distance)`. | <!-- proposal -->
 | **Raw tick A\*** (Tungsten) | Runs A\* directly over real tick physics (`(pos, vel)`). | Solves tight parkour, then blows up exponentially with distance, tool edits, world mutation, and bot count inside JVM world state. |
 | **This engine** | Reproduces 26.2 bytecode bit-exact in Rust, then folds spacetime down to feedback **words** and equivalence classes. | Deliberate upfront physics & representation investment before scaling to complex kits and swarms. |
 
@@ -38,7 +38,7 @@ The long-term target is an AI body and swarm substrate across every dimension of
 2. **The space under a kit is a crystal with defects** ([`representation.md`](map/detail/representation.md))  
    Four folds collapse the raw `state × world × tick` space:
    - **Translational symmetry:** uniform ground drops position; travel becomes `(word, phase, count)`.
-   - **Dissipation:** drag erases velocity history beyond momentum's memory (~263–268 ticks on sprint-jump).
+   - **Dissipation:** drag erases velocity history beyond momentum's memory (~263–268 ticks on sprint-jump). <!-- proposal -->
    - **Events:** motion integrates between contacts instead of stepping tick-by-tick.
    - **Kit classes:** 32,366 block states collapse to their answers under the active **kit** (*"a flower is air"*).  
    Compute tracks **defects and surprises**, never path length.
@@ -64,13 +64,13 @@ The long-term target is an AI body and swarm substrate across every dimension of
 ## Measured Status ([`now.md`](map/now.md))
 
 - **Flown on `main` (`Load-bearing`):**
-  - **Movement law:** `0.6–0.95 µs/tick` on one 7800X3D core (`~5×10⁴×` real time; Fermi floor `~0.1–0.3 µs`).
+  - **Movement law:** <!-- meter:law-tick:range -->0.51–0.71 µs<!-- /meter --> per player tick on one 7800X3D core (`~5×10⁴×` real time; Fermi floor `~0.1–0.3 µs`). <!-- proposal -->
   - **Exact-tick live flights (`plan-track --mode solve`):** `straight100` `288/288`, `straight300` `845/845`, `straight800` `2,248/2,248`, `stonesimple` `85/85` (human best `86`).
-  - **Warm command latency (`real_time.rs`, 60 commands each):** median `16.75 µs` standing / `14.70 µs` moving, `5.20 µs` asked again (first command on a ground `194.5 µs`; floor `~1–10 µs`).
+  - **Warm command latency (`engine/plan/tests/real_time.rs`, 60 new goals each, one living store):** median <!-- meter:real-time:median.standing -->19.30 µs<!-- /meter --> standing / <!-- meter:real-time:median.moving -->18.55 µs<!-- /meter --> moving, <!-- meter:real-time:median.repeat -->4.90 µs<!-- /meter --> asked again, on <!-- meter:real-time:repeat.allocated -->0 B<!-- /meter --> allocated and <!-- meter:real-time:repeat.law_ticks -->0<!-- /meter --> law ticks; the first command on a ground the store has never seen pays <!-- meter:real-time:first -->370.50 µs<!-- /meter --> and <!-- meter:real-time:first.allocated -->11,603 B<!-- /meter -->. Floor `~1–10 µs`. <!-- proposal -->
   - **Resident stick mod (`engine/native` + `bot/`):** flies open ground up to `46` blocks; `NeedsJoints` on fences/stairs, air-lag inspection, and direct word execution in the client are the active bottlenecks on `main`.
 - **The law, measured (`scripts/yardstick.sh`):**
   <!-- yardstick -->
-  law 20681 code lines, 31745 raw, 71 files; witnesses 11414 rows in 85 tables
+  law 38600 lines with the tests (20738 code, 17862 test), 102 files; judged 3753 of 24550 (15.3%); witnesses 11414 rows in 85 tables, floor 11414, 67 count-protected
   <!-- /yardstick -->
   Every ported state is pinned by bit-exact `server-26.2.jar` rows ([`tests/jar.rs`](engine/law/tests/jar.rs)), replayed against recordings, and flown in his game.
 - **Active order of work:** uncover the generators the port writes out by hand — `scale` (one base under gated factors), the settle cascade after an edit, quantities with capacity — so the law shrinks, new words and cycles surface, and a batch of bots fits a GPU; then wire them into `solve` slice by slice, and scale to `10⁴` lazy bots and `(max, +)` building.
@@ -81,7 +81,7 @@ The long-term target is an AI body and swarm substrate across every dimension of
 
 | Path | Purpose |
 |---|---|
-| [`map/`](map/) & [`map/detail/`](map/detail/) | Living single source of truth (`AGENTS.md` + `map/*.md` stay `< 40 KB`, loaded whole on startup/compaction). |
+| [`map/`](map/) & [`map/detail/`](map/detail/) | Living single source of truth (`AGENTS.md` + `map/*.md` stay `< 40 KB`, loaded whole on startup/compaction). | <!-- proposal -->
 | `engine/law` | Tick physics & world-mutation laws, shapes, sine table (`sin.bin`), jar witness suite (`tests/jar.rs`), recorder replay (`tests/replay.rs`). |
 | `engine/world` | Region loader, `server-26.2.jar` block census & property extractor (`ModelTable.java`), snapshot grid. |
 | `engine/words` | Feedback programs, law-comparison equivalence classes, canonical gait discovery. |

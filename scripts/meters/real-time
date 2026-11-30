@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# The scoreboard's thinking number: one run of `engine/plan/tests/real_time.rs`, which asks 60 new
+# goals of one living store over a superflat generator — from standing, while moving, and the same
+# goal asked again — and prints the distribution of real time per command (S223).
+#
+# This file IS the command. It prints the reading block below; nothing else in the tree produces
+# these numbers.
+#   bash scripts/meters/real-time                     the numbers, as they are on this machine now
+#   bash scripts/yardstick.sh --record real-time      runs this and records what it printed
+# `scripts/yardstick.sh --check` never runs this (a minute of the machine is not a commit's cost):
+# it compares every doc against the block recorded here. So a number in a doc is either this
+# block's text, or the doc fails and names it. Re-record and re-quote together.
+#
+# The cost: a release build of engine/plan (its artifacts live in D:/path-tracing-target), then
+# about a minute of one core. `n=60` is the test's own count; a debug build asks 4, so run release.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} cargo test --manifest-path engine/Cargo.toml \
+  --release --offline -q -p plan --test real_time -- --nocapture 2>&1 | perl -e '
+my (%median, %p90, %gap, %refused, %n);
+my ($first_ns, $first_bytes, $repeat_bytes, $repeat_ticks) = (0, 0, 0, 0);
+my %series = ("new goal, from standing" => "standing",
+              "new goal, while moving"  => "moving",
+              "same goal again (repeat)" => "repeat");
+while (<STDIN>) {
+    if (my ($name, $rest) = /^REAL_TIME series="([^"]+)"(.*)$/) {
+        my $key = $series{$name} or next;
+        $n{$key}       = $1 if $rest =~ /\bn=(\d+)/;
+        $median{$key}  = $1 if $rest =~ /\bmedian_ns=([0-9.]+)/;
+        $p90{$key}     = $1 if $rest =~ /\bp90_ns=([0-9.]+)/;
+        $gap{$key}     = $1 if $rest =~ /\bmedian_gap_oom=(-?[0-9.]+)/;
+        $refused{$key} = $1 if $rest =~ /\brefused=(\d+)/;
+    }
+    # The first command on ground the store has never seen: cold, it pays for what it learns.
+    if (/^CMD from=first .*?ns=(\d+) allocated_bytes=(\d+) law_ticks=(\d+)/) {
+        ($first_ns, $first_bytes) = ($1, $2);
+    }
+    # The same goal again: a closed bracket, so zero allocation and zero law ticks is the claim.
+    if (/^CMD from=repeat .*?allocated_bytes=(\d+) law_ticks=(\d+)/) {
+        $repeat_bytes += $1; $repeat_ticks += $2;
+    }
+}
+sub us { my $ns = shift; sprintf "%.2f µs", $ns / 1000 }
+sub bytes { my $b = shift; 1 while $b =~ s/^(-?\d+)(\d{3})/$1,$2/; "$b B" }
+die "the real_time test printed no REAL_TIME line: did it fail?\n"
+    unless $median{standing} && $median{moving} && $median{repeat} && $first_ns;
+print "recorded = ", do { my @t = gmtime; sprintf "%04d-%02d-%02d", $t[5] + 1900, $t[4] + 1, $t[3] }, "\n";
+print "n = $n{standing} commands per series\n";
+print "median.standing = ", us($median{standing}), "\n";
+print "median.moving = ", us($median{moving}), "\n";
+print "median.repeat = ", us($median{repeat}), "\n";
+print "p90.standing = ", us($p90{standing}), "\n";
+print "p90.moving = ", us($p90{moving}), "\n";
+print "gap.standing = $gap{standing} order\n";
+print "gap.moving = $gap{moving} order\n";
+print "gap.repeat = $gap{repeat} order\n";
+print "refused = $refused{standing} of $n{standing}\n";
+print "first = ", us($first_ns), "\n";
+print "first.allocated = ", bytes($first_bytes), "\n";
+print "repeat.allocated = ", bytes($repeat_bytes), "\n";
+print "repeat.law_ticks = $repeat_ticks\n";
+'
+exit 0
+
+# >>> reading
+recorded = 2026-11-30
+n = 60 commands per series
+median.standing = 19.30 µs
+median.moving = 18.55 µs
+median.repeat = 4.90 µs
+p90.standing = 25.20 µs
+p90.moving = 23.60 µs
+gap.standing = 0.286 order
+gap.moving = 0.268 order
+gap.repeat = 0.690 order
+refused = 0 of 60
+first = 370.50 µs
+first.allocated = 11,603 B
+repeat.allocated = 0 B
+repeat.law_ticks = 0
+# <<< reading

@@ -1,0 +1,32 @@
+# The docs the instrument cannot vouch for yet, one line per fact: `file<TAB>count` and
+# `file<TAB>block`.
+#
+#   count   how many lines of this doc print a number no command here produces and no author has
+#           claimed. The way down is one line at a time: quote the number in a meter span
+#           (`<!-- meter:source:key -->text<!-- /meter -->`, recorded by a command in
+#           scripts/meters/), or, when no command here produces it, say so with `<!-- proposal -->`
+#           on the line. Lower the count in the same commit, and drop the line when it reaches zero:
+#           from then on the doc must quote every number it prints.
+#   block   this doc quotes an older line in its `<!-- yardstick -->` block. Paste the line the
+#           instrument prints and drop this record in the same commit.
+#
+# Both records may only fall. A rise fails the commit — a number nobody produces arrived — and a fall
+# fails until the record falls with it, so the file never lags behind the tree. A doc absent from
+# this file must print no unquoted number and quote the line exactly: that is where README.md stands,
+# and where map/goal.md and map/detail/representation.md stand once the integrator folds this lane's
+# text in.
+map/architecture.md	2
+map/detail/benchmarks.md	9
+map/detail/engine.md	9
+map/detail/footprints.md	3
+map/detail/ladder.md	1
+map/detail/learning.md	1
+map/detail/plan.md	3
+map/detail/representation.md	15
+map/detail/scales.md	7
+map/detail/server.md	18
+map/detail/vocabulary.md	4
+map/goal.md	6
+map/now.md	7
+map/now.md	block
+map/work.md	1

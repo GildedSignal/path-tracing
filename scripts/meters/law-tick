@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# The law's own tick: `engine/law/src/bin/bench.rs` runs 20,000 plain ticks seven times on each of
+# four roads (walking, sprint-jumping, under a two-block ceiling, bumpy ground) and prints ns/tick.
+# This is the command `map/detail/engine.md` names for the number it quotes.
+#
+# This file IS the command; the block below is what it printed when it was last recorded:
+#   bash scripts/meters/law-tick                  the numbers, as they are on this machine now
+#   bash scripts/yardstick.sh --record law-tick   runs this and records what it printed
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} cargo run --manifest-path engine/Cargo.toml \
+  --release --offline -q -p law --bin bench 2>&1 | perl -e '
+my (@case, %median);
+while (<STDIN>) {
+    next unless my ($name, $rest) = /^([a-z-]+): n=\d+, ns\/tick min=[0-9.]+ median=([0-9.]+) max=/;
+    push @case, $name;
+    $median{$name} = $rest;
+}
+die "bench printed no ns/tick line: did it fail?\n" unless @case == 4;
+sub us { my $ns = shift; sprintf "%.2f µs", $ns / 1000 }
+print "recorded = ", do { my @t = gmtime; sprintf "%04d-%02d-%02d", $t[5] + 1900, $t[4] + 1, $t[3] }, "\n";
+print "n = 7 runs of 20,000 ticks per case\n";
+printf "median.%s = %s\n", $_, us($median{$_}) for @case;
+my @sorted = sort { $a <=> $b } values %median;
+(my $low = us($sorted[0])) =~ s{ µs$}{};
+printf "range = %s–%s\n", $low, us($sorted[-1]);
+'
+exit 0
+
+# >>> reading
+recorded = 2026-11-30
+n = 7 runs of 20,000 ticks per case
+median.walk = 0.71 µs
+median.sprint-jump = 0.51 µs
+median.ceiling = 0.65 µs
+median.bumpy = 0.70 µs
+range = 0.51–0.71 µs
+# <<< reading
