@@ -575,157 +575,155 @@ impl Default for HookContext {
     }
 }
 
-/// Evaluates `entityInside` for the 7 `entityInside` classes (`CropBlock`, `PitcherCropBlock`,
-/// `EyeblossomBlock`, `LilyPadBlock`, `FrogspawnBlock`, `HopperBlock`, `DetectorRailBlock`).
+/// What a row reads: the block's own state, the entity, and the context's flags.
+struct Ask<'a> {
+    block: &'a NonPlayerHookBlock,
+    entity: HookEntityKind,
+    ctx: &'a HookContext,
+}
+
+/// One hook row: the guard over what it reads, and the action the guard's answer selects.
+/// `None` is `NoOp`, so a row that does not own the block answers nothing.
+type Fire = fn(&Ask<'_>) -> Option<WorldHookAction>;
+
+/// The `entityInside` hooks, one row per block class. No two rows read the same class, so the
+/// order carries nothing: a new hook is a line here, not a branch in the evaluator.
+const INSIDE: &[Fire] = &[
+    crop_inside,
+    eyeblossom_inside,
+    lily_pad_inside,
+    frogspawn_inside,
+    hopper_inside,
+    detector_rail_inside,
+];
+
+/// The `stepOn` hooks, one row per block class. The stage is which table a row is in.
+const STEP_ON: &[Fire] = &[
+    sculk_sensor_step,
+    sculk_shrieker_step,
+    redstone_ore_step,
+    turtle_egg_step,
+];
+
+/// The one evaluator: the first row whose guard holds answers, and no row is `NoOp`.
 /// `player_mutated` is unconditionally `false`.
-pub fn evaluate_entity_inside(
+fn evaluate(
+    rows: &[Fire],
     block: NonPlayerHookBlock,
     entity: HookEntityKind,
     ctx: HookContext,
 ) -> HookEvaluation {
-    let action = if ctx.is_client_side {
-        WorldHookAction::NoOp
-    } else {
-        match block {
-            NonPlayerHookBlock::Crop { .. } | NonPlayerHookBlock::PitcherCrop { .. } => {
-                if ctx.is_server_level && entity == HookEntityKind::Ravager && ctx.mob_griefing {
-                    WorldHookAction::DestroyBlock { drop: true }
-                } else {
-                    WorldHookAction::NoOp
-                }
-            }
-            NonPlayerHookBlock::Eyeblossom { attracts_bees, .. } => {
-                if !ctx.peaceful_difficulty
-                    && attracts_bees
-                    && matches!(entity, HookEntityKind::Bee { has_poison: false })
-                {
-                    WorldHookAction::PoisonBee
-                } else {
-                    WorldHookAction::NoOp
-                }
-            }
-            NonPlayerHookBlock::LilyPad { .. } => {
-                if ctx.is_server_level && entity == HookEntityKind::Boat {
-                    WorldHookAction::DestroyBlock { drop: true }
-                } else {
-                    WorldHookAction::NoOp
-                }
-            }
-            NonPlayerHookBlock::Frogspawn { .. } => {
-                if entity == HookEntityKind::FallingBlock {
-                    WorldHookAction::DestroyBlock { drop: false }
-                } else {
-                    WorldHookAction::NoOp
-                }
-            }
-            NonPlayerHookBlock::Hopper {
-                has_block_entity, ..
-            } => {
-                if has_block_entity
-                    && matches!(entity, HookEntityKind::Item { non_empty: true })
-                    && ctx.entity_intersects_suck_aabb
-                {
-                    WorldHookAction::HopperTryMoveItems
-                } else {
-                    WorldHookAction::NoOp
-                }
-            }
-            NonPlayerHookBlock::DetectorRail {
-                powered,
-                can_survive,
-                ..
-            } => match detector_rail_entity_inside(powered, can_survive, ctx.detector_has_minecart)
-            {
-                Some(res) => WorldHookAction::DetectorRailCheck(res),
-                None => WorldHookAction::NoOp,
-            },
-            _ => WorldHookAction::NoOp,
-        }
-    };
+    let ask = Ask { block: &block, entity, ctx: &ctx };
+    let action = rows
+        .iter()
+        .find_map(|fire| fire(&ask))
+        .unwrap_or(WorldHookAction::NoOp);
     HookEvaluation {
         player_mutated: false,
         action,
     }
 }
 
+/// Evaluates `entityInside` for the 7 `entityInside` classes (`CropBlock`, `PitcherCropBlock`,
+/// `EyeblossomBlock`, `LilyPadBlock`, `FrogspawnBlock`, `HopperBlock`, `DetectorRailBlock`).
+/// The jar calls the hook on both sides and all seven read server state, so the client side is
+/// the stage's answer and not a fact of a row.
+pub fn evaluate_entity_inside(
+    block: NonPlayerHookBlock,
+    entity: HookEntityKind,
+    ctx: HookContext,
+) -> HookEvaluation {
+    if ctx.is_client_side {
+        return HookEvaluation {
+            player_mutated: false,
+            action: WorldHookAction::NoOp,
+        };
+    }
+    evaluate(INSIDE, block, entity, ctx)
+}
+
 /// Evaluates `stepOn` for `SculkSensorBlock` / `CalibratedSculkSensorBlock`, `SculkShriekerBlock`,
-/// `RedStoneOreBlock`, and `TurtleEggBlock`. `player_mutated` is unconditionally `false`.
+/// `RedStoneOreBlock`, and `TurtleEggBlock`. These four disagree about the client side, so each
+/// row carries its own check.
 pub fn evaluate_step_on(
     block: NonPlayerHookBlock,
     entity: HookEntityKind,
     ctx: HookContext,
 ) -> HookEvaluation {
-    let action = match block {
-        NonPlayerHookBlock::SculkSensor {
-            phase_inactive,
-            has_block_entity,
-            can_receive_step,
-            ..
-        } => {
-            if !ctx.is_client_side
-                && ctx.is_server_level
-                && phase_inactive
-                && entity != HookEntityKind::Warden
-                && has_block_entity
-                && can_receive_step
-            {
-                WorldHookAction::SculkScheduleVibration
-            } else {
-                WorldHookAction::NoOp
-            }
-        }
-        NonPlayerHookBlock::SculkShrieker {
-            shrieking,
-            can_respond,
-            has_block_entity,
-            ..
-        } => {
-            if ctx.is_server_level
-                && !ctx.is_client_side
-                && has_block_entity
-                && !shrieking
-                && (entity == HookEntityKind::Player || ctx.shrieker_has_player_source)
-            {
-                WorldHookAction::SculkShriek {
-                    schedule_delay: SCULK_SHRIEKER_DELAY,
-                    try_warn: can_respond,
-                }
-            } else {
-                WorldHookAction::NoOp
-            }
-        }
-        NonPlayerHookBlock::RedStoneOre { lit, .. } => {
-            if !ctx.stepping_carefully && !lit {
-                WorldHookAction::SetRedstoneOreLit {
-                    flags: update_flags::ALL,
-                }
-            } else {
-                WorldHookAction::NoOp
-            }
-        }
-        NonPlayerHookBlock::TurtleEgg { eggs, .. } => {
-            if !ctx.stepping_carefully
-                && ctx.is_server_level
-                && turtle_egg_can_destroy(entity, ctx.mob_griefing)
-                && ctx.random_hit_chance
-            {
-                if eggs <= 1 {
-                    WorldHookAction::DestroyBlock { drop: false }
-                } else {
-                    WorldHookAction::TurtleEggDecrease {
-                        remaining_eggs: eggs - 1,
-                        flags: update_flags::CLIENTS,
-                    }
-                }
-            } else {
-                WorldHookAction::NoOp
-            }
-        }
-        _ => WorldHookAction::NoOp,
-    };
-    HookEvaluation {
-        player_mutated: false,
-        action,
+    evaluate(STEP_ON, block, entity, ctx)
+}
+
+/// `CropBlock` / `PitcherCropBlock.entityInside`: a ravager eating, server side, griefing on.
+fn crop_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
+    let owns = matches!(a.block, NonPlayerHookBlock::Crop { .. } | NonPlayerHookBlock::PitcherCrop { .. });
+    let eats = a.ctx.is_server_level && a.entity == HookEntityKind::Ravager && a.ctx.mob_griefing;
+    (owns && eats).then_some(WorldHookAction::DestroyBlock { drop: true })
+}
+
+/// `EyeblossomBlock.entityInside`: an unpollinated bee on a bee-attracting blossom, off peaceful.
+fn eyeblossom_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
+    let NonPlayerHookBlock::Eyeblossom { attracts_bees, .. } = a.block else { return None };
+    let bee = matches!(a.entity, HookEntityKind::Bee { has_poison: false });
+    (!a.ctx.peaceful_difficulty && *attracts_bees && bee).then_some(WorldHookAction::PoisonBee)
+}
+
+/// `LilyPadBlock.entityInside`: a boat breaks the pad, on the server.
+fn lily_pad_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
+    let owns = matches!(a.block, NonPlayerHookBlock::LilyPad { .. });
+    let boat = a.ctx.is_server_level && a.entity == HookEntityKind::Boat;
+    (owns && boat).then_some(WorldHookAction::DestroyBlock { drop: true })
+}
+
+/// `FrogspawnBlock.entityInside`: a falling block takes the spawn, and drops nothing.
+fn frogspawn_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
+    let owns = matches!(a.block, NonPlayerHookBlock::Frogspawn { .. });
+    (owns && a.entity == HookEntityKind::FallingBlock).then_some(WorldHookAction::DestroyBlock { drop: false })
+}
+
+/// `HopperBlock.entityInside`: a non-empty item in the suck box of a hopper with a block entity.
+fn hopper_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
+    let NonPlayerHookBlock::Hopper { has_block_entity, .. } = a.block else { return None };
+    let item = matches!(a.entity, HookEntityKind::Item { non_empty: true });
+    (*has_block_entity && item && a.ctx.entity_intersects_suck_aabb).then_some(WorldHookAction::HopperTryMoveItems)
+}
+
+/// `DetectorRailBlock.entityInside`: the press check, which itself decides whether anything moves.
+fn detector_rail_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
+    let NonPlayerHookBlock::DetectorRail { powered, can_survive, .. } = a.block else { return None };
+    detector_rail_entity_inside(*powered, *can_survive, a.ctx.detector_has_minecart).map(WorldHookAction::DetectorRailCheck)
+}
+
+/// `SculkSensorBlock.stepOn`: an inactive sensor with a block entity, and never the warden.
+fn sculk_sensor_step(a: &Ask<'_>) -> Option<WorldHookAction> {
+    let NonPlayerHookBlock::SculkSensor { phase_inactive, has_block_entity, can_receive_step, .. } = a.block else { return None };
+    let steps = !a.ctx.is_client_side && a.ctx.is_server_level && *phase_inactive && a.entity != HookEntityKind::Warden;
+    (steps && *has_block_entity && *can_receive_step).then_some(WorldHookAction::SculkScheduleVibration)
+}
+
+/// `SculkShriekerBlock.stepOn`: a player (or a player source) on a silent shrieker with a block
+/// entity; `can_respond` is the warning it may raise.
+fn sculk_shrieker_step(a: &Ask<'_>) -> Option<WorldHookAction> {
+    let NonPlayerHookBlock::SculkShrieker { shrieking, can_respond, has_block_entity, .. } = a.block else { return None };
+    let player = a.entity == HookEntityKind::Player || a.ctx.shrieker_has_player_source;
+    let silent = a.ctx.is_server_level && !a.ctx.is_client_side && *has_block_entity && !*shrieking && player;
+    silent.then_some(WorldHookAction::SculkShriek { schedule_delay: SCULK_SHRIEKER_DELAY, try_warn: *can_respond })
+}
+
+/// `RedStoneOreBlock.stepOn`: an unlit ore lights, unless the stepper is careful.
+fn redstone_ore_step(a: &Ask<'_>) -> Option<WorldHookAction> {
+    let NonPlayerHookBlock::RedStoneOre { lit, .. } = a.block else { return None };
+    (!a.ctx.stepping_carefully && !*lit).then_some(WorldHookAction::SetRedstoneOreLit { flags: update_flags::ALL })
+}
+
+/// `TurtleEggBlock.stepOn`: a permitted body takes one egg, or the block on the last.
+fn turtle_egg_step(a: &Ask<'_>) -> Option<WorldHookAction> {
+    let NonPlayerHookBlock::TurtleEgg { eggs, .. } = a.block else { return None };
+    let fires = !a.ctx.stepping_carefully && a.ctx.is_server_level && a.ctx.random_hit_chance
+        && turtle_egg_can_destroy(a.entity, a.ctx.mob_griefing);
+    if *eggs > 1 {
+        fires.then_some(WorldHookAction::TurtleEggDecrease { remaining_eggs: *eggs - 1, flags: update_flags::CLIENTS })
+    } else {
+        fires.then_some(WorldHookAction::DestroyBlock { drop: false })
     }
 }
 
