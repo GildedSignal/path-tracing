@@ -2,14 +2,14 @@
 
 "make minecraft's best path tracing algo in the world, which means we'll have to go first principle, it should be extremely fast to run and get to the point in the shortest amount of time T" (S6). "this is meant to be world class, garbage in, garbage out." (X1)
 
-Path tracing here means pathfinding: a bot reaches the point Julien clicks with the stick in the least time T. Then many bots — up to one billion (`10⁹`) resident on ES generators and scars, with live players in the observer's light cone sharing work on his server (S18, S35, S45): "we're building a cathedral here."
+The bot reaches Julien’s stick click in the least T. Then a billion (`10⁹`) bots share ES generators and scars, becoming live players in the observer’s light cone (S18, S35, S45): "we're building a cathedral here."
 
 ## T, the one currency
 
 - T is server ticks from the click's server tick to arrival with everything restored. Thinking, lag and transport count (S124). A mission's T ends when its cleanup ends (S46).
 - Health, food and the inventory are resources spent in T (S6). An irreversible loss is a barrier, never a price.
 - T is judged against a bracket: a proven lower bound (the kit's light cone) and the best T found. It is reported as a distribution, never an average alone.
-- His best time on a track is the minimum bar; beating him is the aim (S25). Only his time is used, never his path.
+- Beat the best human time on Parkour Spiral and for killing the Ender Dragon from a fresh world. Julien’s time sets the bar on his tracks (S25). Human paths are diagnostic only.
 
 ## The two extremes, held by one mechanism (S131, S161, S166)
 
@@ -43,4 +43,4 @@ Each row is shown beside its Fermi floor, with the gap in orders of magnitude. W
 
 ## Where the work is
 
-The order of work and its state: [now.md](now.md). The goal of every step: a flight in his game that he can use (S239: "always test in game that's the only kind of test that matters").
+[Now](now.md) orders the work. Every step ends in a flight Julien can use (S239).

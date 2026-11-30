@@ -13,6 +13,7 @@ pub const C: f64 = 19.902886 / 20.0;
 /// The axis (0 x, 1 y, 2 z) of each face in 3D-data order; an even face is the cell's low
 /// plane on it, an odd face its high plane.
 const AXIS: [usize; 6] = [1, 1, 2, 2, 0, 0];
+const SETTLED_SPEED_SQ: f64 = 0.01;
 
 /// The face named as in block states and track definitions (`"west"`).
 pub fn face_named(name: &str) -> Result<Face, String> {
@@ -33,12 +34,15 @@ impl Goal {
     pub fn reached(&self, before: &impl crate::state_view::StateSource, after: &impl crate::state_view::StateSource) -> bool {
         if !self.settle { return self.touched(before, after); }
         let a = after.view();
-        a.phase.on_ground && a.phase.velocity.horizontal_sqr() <= 0.01 && self.touched(after, after)
+        a.phase.on_ground && a.phase.velocity.horizontal_sqr() <= SETTLED_SPEED_SQ && self.touched(after, after)
     }
     pub fn reached_boxes(&self, before: Aabb, after: &law::PlayerState) -> bool {
         if !self.settle { return self.touched_boxes(before, after.bounding_box()); }
         let b = after.bounding_box();
-        after.on_ground && after.velocity.horizontal_sqr() <= 0.01 && self.touched_boxes(b, b)
+        Self::settled(after) && self.touched_boxes(b, b)
+    }
+    pub(crate) fn settled(state: &law::PlayerState) -> bool {
+        state.on_ground && state.velocity.horizontal_sqr() <= SETTLED_SPEED_SQ
     }
     /// The region to reach: B's cell, or the selected face's square.
     pub fn zone(&self) -> Aabb {

@@ -910,14 +910,18 @@ impl WordStore {
         self.work.compounds_total = self.words.iter().filter(|w| matches!(w.body, WordBody::Compound(_))).count() as u64;
     }
 
-    /// The compound of `parts` in order, flattened to atomics; its regime runs from the first
-    /// part's entry to the last part's exit.
+    /// Keep the child words. Intern by the atomic sequence so equivalent parenthesizations
+    /// still share the same word and its observed entry and exit.
     fn intern(&mut self, parts: &[WordId]) -> WordId {
         let mut flat = Vec::new();
+        let mut stack = Vec::new();
         for &id in parts {
-            match &self.words[id.0].body {
-                WordBody::Compound(atoms) => flat.extend_from_slice(atoms),
-                WordBody::Atomic { .. } => flat.push(id),
+            stack.push(id);
+            while let Some(child) = stack.pop() {
+                match &self.words[child.0].body {
+                    WordBody::Compound(parts) => stack.extend(parts.iter().rev().copied()),
+                    WordBody::Atomic { .. } => flat.push(child),
+                }
             }
         }
         if let Some(&cid) = self.by_compound.get(&flat) {
@@ -940,7 +944,7 @@ impl WordStore {
             exit: last.exit,
             defect_fine: first.defect_fine,
             defect_coarse: first.defect_coarse,
-            body: WordBody::Compound(flat.clone()),
+            body: WordBody::Compound(parts.to_vec()),
             delta_along,
             delta_y,
             ticks_min,

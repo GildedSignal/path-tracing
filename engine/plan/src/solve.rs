@@ -21,6 +21,7 @@ pub enum Stage {
     ClosedCheck,
     Extend,
     Cut,
+    Joint { witness_ticks: Option<u64>, law_ticks: u64 },
     Defect { proposals: u32, learn_ticks: u64, certify_ticks: u64, nanos: u128 },
     Compose,
     Allocate,

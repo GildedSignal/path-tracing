@@ -16,7 +16,7 @@ use words::{
     program::{HeldPredicate::{Always, Never, OnGround}, tiny_program_id},
 };
 use crate::{
-    Goal, cut,
+    Goal, cut, joint,
     inline::List,
     kit::{FieldEdit, HandStep, KitCounts, KitOp, KitView, ObligationLedger, cell_box, digest_edits},
     solve::{Stage, ThinkingCosts, WordEvents, WordStep, extend_corridor},
@@ -1716,6 +1716,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
     let mut proposals_tried = 0u64;
     let mut proposal_hits = 0u64;
     let mut raw_learn_ticks = 0u64;
+    let mut joint_ticks = 0u64;
 
     // Phase A: propose from the WordStore only, no learning: raw try_tick on the observed world;
     // with a kit, on its delta, each click instantiated from its frame-relative template.
@@ -1901,6 +1902,29 @@ pub(super) fn solve_defect<S: CorridorSource>(
         let mut ws = store.words.borrow_mut();
         for (wid, ok, spent) in outcomes {
             ws.record_outcome(wid, ok, spent);
+        }
+    }
+
+    // The built-in takeoff family is also a word producer. It can join the exact run-up
+    // entries with the goal's desired arrival without opening the cell field.
+    if best.is_none() && kit.is_none_or(|kv| kv.spec.verb_mask() & !crate::kit::VERB_INTERACT == 0) {
+        if let Ok(gait) = store.gait(label, source, from, SPRINT_JUMP) {
+            let proof = CorridorProof { label, min: win.first, max: win.first, version: provenance };
+            for seed in &seeds {
+                if let Some(join) = joint::jump(&grid, &seed.state, goal, gait.phases.len(), &proof, &mut joint_ticks) {
+                    let ticks = seed.arrival + join.ticks;
+                    if best.as_ref().is_none_or(|b| ticks < b.0) {
+                        let mut steps = seed.edge_steps.clone();
+                        let prefix_len = steps.len();
+                        steps.extend(join.steps);
+                        best = Some((ticks, prefix_len, steps, join.observations));
+                    }
+                }
+            }
+            prop_ticks += joint_ticks;
+            if joint_ticks > 0 {
+                stages.push(Stage::Joint { witness_ticks: best.as_ref().map(|candidate| candidate.0), law_ticks: joint_ticks });
+            }
         }
     }
 
@@ -2093,7 +2117,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
     stages.push(Stage::Defect { proposals: proposals_tried as u32, learn_ticks: raw_learn_ticks, certify_ticks: 0, nanos });
 
     let Some((_, prefix_len, steps, mut obs)) = best else {
-        return Err((win.exceptions, format!("defect uncrossed at {:?}: proposals={}, learn_ticks={}", win.first, proposals_tried, raw_learn_ticks)));
+        return Err((win.exceptions, format!("defect uncrossed at {:?}: proposals={}, joint_ticks={}, learn_ticks={}", win.first, proposals_tried, joint_ticks, raw_learn_ticks)));
     };
 
     for (i, ob) in obs.iter_mut().enumerate() {
