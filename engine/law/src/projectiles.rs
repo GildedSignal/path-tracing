@@ -4,6 +4,7 @@
 
 use crate::{math, Vec3};
 use crate::basis::body::{facing, shoot, spread, Launch};
+use crate::items::linear;
 
 /// `Entity.calculateViewVector @0-67` in `f32`:
 /// `(Mth.sin(-rot_b * r) * Mth.cos(rot_a * r), -Mth.sin(rot_a * r), Mth.cos(-rot_b * r) * Mth.cos(rot_a * r))`,
@@ -93,17 +94,14 @@ pub const CROSSBOW_ARROW_POWER: f32 = 3.15;
 /// `CrossbowItem.FIREWORK_POWER`.
 pub const CROSSBOW_FIREWORK_POWER: f32 = 1.6;
 
-/// `EnchantmentHelper.modifyCrossbowChargingTime @0-28` with `quick_charge.json`:
-/// `max(0.0f, 1.25f + (-0.25f * level))` when `level > 0`, else `1.25f`.
+/// `EnchantmentHelper.modifyCrossbowChargingTime @0-28` with `quick_charge.json`: unenchanted is
+/// the bare base, otherwise `max(0.0f, 1.25f + <the level row>)` — `-0.25` at level 1, `-0.5` at
+/// level 2, the same `linear` row every enchantment in this file is read through.
 #[inline]
 pub fn crossbow_charging_time_seconds(quick_charge_level: u8) -> f32 {
-    if quick_charge_level == 0 {
-        CROSSBOW_BASE_CHARGE_SECONDS
-    } else {
-        let delta = CROSSBOW_QUICK_CHARGE_PER_LEVEL
-            + CROSSBOW_QUICK_CHARGE_PER_LEVEL * ((quick_charge_level - 1) as f32);
-        (CROSSBOW_BASE_CHARGE_SECONDS + delta).max(0.0f32)
-    }
+    if quick_charge_level == 0 { return CROSSBOW_BASE_CHARGE_SECONDS; }
+    let per = CROSSBOW_QUICK_CHARGE_PER_LEVEL;
+    (CROSSBOW_BASE_CHARGE_SECONDS + linear(per, per, quick_charge_level as i32)).max(0.0f32)
 }
 
 /// `CrossbowItem.getChargeDuration @0-17`: `Mth.floor(modifyCrossbowChargingTime * 20.0f)`.
@@ -141,11 +139,7 @@ pub fn projectile_fan_angle(index: usize, count: usize, spread_degrees: f32) -> 
 /// Multishot fan angles `[0.0, -spread_degrees, +spread_degrees]` in spawn order (`[0.0, -10.0, 10.0]` for Multishot I).
 #[inline]
 pub fn crossbow_multishot_angles(spread_degrees: f32) -> [f32; 3] {
-    [
-        projectile_fan_angle(0, 3, spread_degrees),
-        projectile_fan_angle(1, 3, spread_degrees),
-        projectile_fan_angle(2, 3, spread_degrees),
-    ]
+    std::array::from_fn(|index| projectile_fan_angle(index, 3, spread_degrees))
 }
 
 /// `org.joml.Quaternionf.setAngleAxis(DDDD) @0-54` with `org.joml.Math.cosFromSinInternal(DD)`.
@@ -314,15 +308,10 @@ pub fn arrow_hit_block(arrow: &mut ArrowState) {
 }
 
 /// `AbstractArrow.onHitEntity @89-96` with `power.json` (`add`, `linear { base: 1.0, per_level_above_first: 0.5 }`):
-/// widens/narrows `(float) base_damage`, adds enchantment bonus in `f32`, widens back to `f64`.
+/// widens/narrows `(float) base_damage`, adds the level row in `f32`, widens back to `f64`.
 #[inline]
 pub fn arrow_power_base_damage(base_damage: f64, power_level: u8) -> f64 {
-    if power_level == 0 {
-        base_damage
-    } else {
-        let bonus = 1.0f32 + 0.5f32 * ((power_level - 1) as f32);
-        ((base_damage as f32) + bonus) as f64
-    }
+    if power_level == 0 { base_damage } else { ((base_damage as f32) + linear(1.0, 0.5, power_level as i32)) as f64 }
 }
 
 /// `AbstractArrow.onHitEntity @98-113`:
@@ -356,11 +345,7 @@ pub fn arrow_crit_damage(damage: i32, crit_roll: i32) -> i32 {
 /// `AbstractArrow.doKnockback @28-44` with `punch.json` (`add`, `linear { base: 1.0, per_level_above_first: 1.0 }`).
 #[inline]
 pub fn arrow_punch_knockback(punch_level: u8) -> f32 {
-    if punch_level == 0 {
-        0.0f32
-    } else {
-        1.0f32 + 1.0f32 * ((punch_level - 1) as f32)
-    }
+    if punch_level == 0 { 0.0f32 } else { linear(1.0, 1.0, punch_level as i32) }
 }
 
 /// `AbstractArrow.doKnockback @46-120`:

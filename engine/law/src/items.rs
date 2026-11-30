@@ -79,7 +79,7 @@ pub const GOLDEN_CARROT: Consumable = Consumable {
     consume_ticks: 32,
     has_food: true,
     nutrition: 6,
-    saturation: f32::from_bits(0x4166_6667), // saturation_by_modifier(6, 1.2f)
+    saturation: saturation_by_modifier(6, 1.2),
     can_always_eat: false,
     use_on_release: false,
 };
@@ -87,7 +87,7 @@ pub const COOKED_BEEF: Consumable = Consumable {
     consume_ticks: 32,
     has_food: true,
     nutrition: 8,
-    saturation: f32::from_bits(0x414c_cccd), // saturation_by_modifier(8, 0.8f)
+    saturation: saturation_by_modifier(8, 0.8),
     can_always_eat: false,
     use_on_release: false,
 };
@@ -95,7 +95,7 @@ pub const GOLDEN_APPLE: Consumable = Consumable {
     consume_ticks: 32,
     has_food: true,
     nutrition: 4,
-    saturation: f32::from_bits(0x4119_999a), // saturation_by_modifier(4, 1.2f)
+    saturation: saturation_by_modifier(4, 1.2),
     can_always_eat: true,
     use_on_release: false,
 };
@@ -103,7 +103,7 @@ pub const ENCHANTED_GOLDEN_APPLE: Consumable = Consumable {
     consume_ticks: 32,
     has_food: true,
     nutrition: 4,
-    saturation: f32::from_bits(0x4119_999a),
+    saturation: saturation_by_modifier(4, 1.2),
     can_always_eat: true,
     use_on_release: false,
 };
@@ -111,7 +111,7 @@ pub const DRIED_KELP: Consumable = Consumable {
     consume_ticks: 16,
     has_food: true,
     nutrition: 1,
-    saturation: f32::from_bits(0x3f19_999a), // saturation_by_modifier(1, 0.3f)
+    saturation: saturation_by_modifier(1, 0.3),
     can_always_eat: false,
     use_on_release: false,
 };
@@ -119,7 +119,7 @@ pub const HONEY_BOTTLE: Consumable = Consumable {
     consume_ticks: 40,
     has_food: true,
     nutrition: 6,
-    saturation: f32::from_bits(0x3f99_999a), // saturation_by_modifier(6, 0.1f)
+    saturation: saturation_by_modifier(6, 0.1),
     can_always_eat: true,
     use_on_release: false,
 };
@@ -279,18 +279,10 @@ pub fn push(velocity: Vec3, impulse: Vec3) -> Vec3 {
 /// `old_box` to post-travel `new_box`.
 #[inline]
 pub fn spin_attack_hull(old_box: Aabb, new_box: Aabb) -> Aabb {
-    Aabb {
-        min: Vec3::new(
-            old_box.min.x.min(new_box.min.x),
-            old_box.min.y.min(new_box.min.y),
-            old_box.min.z.min(new_box.min.z),
-        ),
-        max: Vec3::new(
-            old_box.max.x.max(new_box.max.x),
-            old_box.max.y.max(new_box.max.y),
-            old_box.max.z.max(new_box.max.z),
-        ),
-    }
+    Aabb::new(
+        old_box.min.x.min(new_box.min.x), old_box.min.y.min(new_box.min.y), old_box.min.z.min(new_box.min.z),
+        old_box.max.x.max(new_box.max.x), old_box.max.y.max(new_box.max.y), old_box.max.z.max(new_box.max.z),
+    )
 }
 
 /// Entity list outcome passed to `LivingEntity.checkAutoSpinAttack`.
@@ -392,12 +384,49 @@ pub const REST_MOVE_MODULUS: i32 = 4; // tick 251: (tickCount + id) % 4
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Fluid { #[default] None, Water, Lava }
 
-/// The first tick at or after `now` in the arithmetic progression `base, base + period, ...`.
-/// This is where the schedule is DERIVED — once, when the item comes to rest — instead of being
-/// discovered by decrementing a counter every tick.
-fn on_or_after(base: i32, period: i32, now: i32) -> i32 {
-    debug_assert!(period > 0);
-    now + (base - now).rem_euclid(period)
+/// The first tick at or after `now` in the arithmetic progression `origin, origin + every, ...`.
+/// `basis::clock::next_wake` is this same arithmetic with its origin at 0, so the periodic rows of
+/// both this file and `effects` derive their schedule here instead of decrementing a counter.
+fn on_or_after(origin: i32, every: i32, now: i32) -> i32 {
+    debug_assert!(every > 0);
+    now + (origin - now).rem_euclid(every)
+}
+
+/// A periodic row of the clock: the first tick it lands on, the spacing after that, and the tick it
+/// stops at (exclusive; [`NEVER`] for a row that does not stop). `clock::next_wake` is the
+/// arithmetic under [`at`](Period::at); the item's move gait, the item's merge cadence and an
+/// effect's fire are the same row with different numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Period { pub first: i32, pub every: i32, pub ends: i32 }
+
+/// The end of a row that never stops: no tick is past it.
+pub const NEVER: i32 = i32::MAX;
+
+impl Period {
+    pub const fn new(first: i32, every: i32) -> Self { Self { first, every, ends: NEVER } }
+
+    /// The first landing at or after `now`.
+    pub fn at(&self, now: i32) -> i32 { on_or_after(self.first, self.every, now) }
+
+    /// It lands on `now`, before the row ends.
+    pub fn fires(&self, now: i32) -> bool { now < self.ends && self.at(now) == now }
+
+    /// Re-time the row: its next landing is the first one at or after `now` on the new spacing.
+    pub fn retime(&mut self, every: i32, now: i32) {
+        self.first = on_or_after(self.first, every, now);
+        self.every = every;
+    }
+
+    /// Every landing, for a witness to read.
+    pub fn offsets(&self) -> impl Iterator<Item = i32> + '_ {
+        let (mut next, every, ends) = (self.first, self.every, self.ends);
+        std::iter::from_fn(move || {
+            if next >= ends { return None; }
+            let at = next;
+            next += every;
+            Some(at)
+        })
+    }
 }
 
 /// The four times an item at rest can have something happen: the schedule it carries from the
@@ -408,28 +437,20 @@ fn on_or_after(base: i32, period: i32, now: i32) -> i32 {
 /// merge cadence), a pickup, a merge, or an edit to the cell under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rest {
-    /// The tick the item came to rest with its `tickCount` at this value.
-    pub entered_at: i32,
     /// The tick `pickup_delay` reaches 0. `None`: `setNeverPickUp`, so never.
     pub pickup_at: Option<i32>,
-    /// The next tick the gait runs the move; then every `REST_MOVE_MODULUS`.
-    pub gait_at: i32,
-    /// The next merge attempt; then every `merge_every`.
-    pub merge_at: i32,
-    /// `MERGE_INTERVAL_RESTING`, or `MERGE_INTERVAL_MOVING` while a boundary is being crossed.
-    pub merge_every: i32,
+    /// The gait: the move runs on its landings, every `REST_MOVE_MODULUS`.
+    pub gait: Period,
+    /// The merge cadence: `MERGE_INTERVAL_RESTING`, or `MERGE_INTERVAL_MOVING` while a boundary
+    /// is being crossed.
+    pub merge: Period,
     /// The tick `age` reaches `LIFETIME`. `None`: `setUnlimitedLifetime`, so never.
     pub despawn_at: Option<i32>,
-    /// `age` when it came to rest, so `age` is read from the schedule instead of counted.
-    pub age_at_rest: i32,
 }
 
 impl Default for Rest {
     fn default() -> Self {
-        Self {
-            entered_at: 0, pickup_at: None, gait_at: 0, merge_at: 0,
-            merge_every: MERGE_INTERVAL_RESTING, despawn_at: None, age_at_rest: 0,
-        }
+        Self { pickup_at: None, gait: Period::new(0, REST_MOVE_MODULUS), merge: Period::new(0, MERGE_INTERVAL_RESTING), despawn_at: None }
     }
 }
 
@@ -441,50 +462,25 @@ impl Rest {
             .then_some(now + pickup_delay);
         let despawn_at = (age != INFINITE_LIFETIME_AGE).then(|| now + (LIFETIME - age).max(0));
         Self {
-            entered_at: now,
             pickup_at,
-            gait_at: on_or_after(-id, REST_MOVE_MODULUS, now + 1),
-            merge_at: on_or_after(0, MERGE_INTERVAL_RESTING, now + 1),
-            merge_every: MERGE_INTERVAL_RESTING,
+            gait: Period::new(on_or_after(-id, REST_MOVE_MODULUS, now + 1), REST_MOVE_MODULUS),
+            merge: Period::new(on_or_after(0, MERGE_INTERVAL_RESTING, now + 1), MERGE_INTERVAL_RESTING),
             despawn_at,
-            age_at_rest: age,
         }
     }
 
     /// The gait runs the move on this tick.
-    pub fn is_gait(&self, now: i32) -> bool {
-        on_or_after(self.gait_at, REST_MOVE_MODULUS, now) == now
-    }
+    pub fn is_gait(&self, now: i32) -> bool { self.gait.fires(now) }
 
     /// A merge is attempted on this tick.
-    pub fn is_merge(&self, now: i32) -> bool {
-        on_or_after(self.merge_at, self.merge_every, now) == now
-    }
+    pub fn is_merge(&self, now: i32) -> bool { self.merge.fires(now) }
 
     /// The pickup gate opens on this tick.
-    pub fn is_pickup(&self, now: i32) -> bool {
-        self.pickup_at == Some(now)
-    }
+    pub fn is_pickup(&self, now: i32) -> bool { self.pickup_at == Some(now) }
 
     /// The age reaches the lifetime on this tick. Today the per-tick law re-reported this on
     /// every later tick as well, because a dead item was still being ticked; an event is once.
-    pub fn is_despawn(&self, now: i32) -> bool {
-        self.despawn_at == Some(now)
-    }
-
-    /// `pickup_delay`: the schedule's remaining wait, clamped at 0.
-    pub fn pickup_delay(&self, now: i32) -> i32 {
-        self.pickup_at.map_or(INFINITE_PICKUP_DELAY, |at| (at - now).max(0))
-    }
-
-    /// `age`: read from the schedule, never counted up.
-    pub fn age(&self, now: i32) -> i32 {
-        if self.despawn_at.is_none() && self.age_at_rest == INFINITE_LIFETIME_AGE {
-            INFINITE_LIFETIME_AGE
-        } else {
-            self.age_at_rest + (now - self.entered_at)
-        }
-    }
+    pub fn is_despawn(&self, now: i32) -> bool { self.despawn_at == Some(now) }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -572,9 +568,8 @@ pub fn tick(body: &mut ItemBody, now: i32, fluid: Fluid, ground: Option<f64>, fr
         || old.z.floor() != body.position.z.floor();
     // A boundary crossing re-times the merge cadence; that is the schedule being re-derived,
     // which is the only thing that changes a certificate.
-    if crossed && body.rest.merge_every != MERGE_INTERVAL_MOVING {
-        body.rest.merge_every = MERGE_INTERVAL_MOVING;
-        body.rest.merge_at = on_or_after(body.rest.merge_at, MERGE_INTERVAL_MOVING, now + 1);
+    if crossed && body.rest.merge.every != MERGE_INTERVAL_MOVING {
+        body.rest.merge.retime(MERGE_INTERVAL_MOVING, now + 1);
         try_merge = body.rest.is_merge(now);
     }
     TickEvents { crossed_block_boundary: crossed, try_merge, despawn, moved: move_runs, pickup_opened }
@@ -779,8 +774,8 @@ pub const DEFAULT_PICKUP_DELAY: i32 = 10;
 /// `Player.drop` throw delay: 40 ticks before anyone can pick up the tossed stack.
 pub const PLAYER_THROW_PICKUP_DELAY: i32 = 40;
 /// `EntityType.ITEM` dimensions (`0.25 x 0.25 x 0.25`).
-pub const ITEM_BOX_WIDTH: f64 = 0.25;
-pub const ITEM_BOX_HEIGHT: f64 = 0.25;
+pub const ITEM_BOX_WIDTH: f32 = 0.25;
+pub const ITEM_BOX_HEIGHT: f32 = 0.25;
 /// `Player.aiStep @138-143`: standing/unmounted pickup box inflates `player.getBoundingBox()` by `(1.0, 0.5, 1.0)`.
 pub const PICKUP_INFLATE_XZ: f64 = 1.0;
 pub const PICKUP_INFLATE_Y: f64 = 0.5;
@@ -790,7 +785,7 @@ pub const PICKUP_INFLATE_Y: f64 = 0.5;
 pub fn block_drop_center(pos: BlockPos) -> Vec3 {
     Vec3::new(
         f64::from(pos[0]) + 0.5,
-        f64::from(pos[1]) + 0.5 - ITEM_BOX_HEIGHT * 0.5,
+        f64::from(pos[1]) + 0.5 - ITEM_BOX_HEIGHT as f64 * 0.5,
         f64::from(pos[2]) + 0.5,
     )
 }
@@ -800,23 +795,15 @@ pub fn block_drop_center(pos: BlockPos) -> Vec3 {
 pub fn pop_resource_origin(pos: BlockPos, rx: f64, ry: f64, rz: f64) -> Vec3 {
     Vec3::new(
         f64::from(pos[0]) + 0.5 + rx,
-        f64::from(pos[1]) + 0.5 + ry - ITEM_BOX_HEIGHT * 0.5,
+        f64::from(pos[1]) + 0.5 + ry - ITEM_BOX_HEIGHT as f64 * 0.5,
         f64::from(pos[2]) + 0.5 + rz,
     )
 }
 
-/// `EntityType.ITEM` axis-aligned bounding box centered horizontally at `pos` with bottom at `pos.y`.
+/// `EntityType.ITEM` box: `EntityDimensions.makeBoundingBox` for `0.25 x 0.25`, bottom at `pos.y`.
 #[inline]
 pub fn item_aabb(pos: Vec3) -> Aabb {
-    let half = ITEM_BOX_WIDTH * 0.5;
-    Aabb::new(
-        pos.x - half,
-        pos.y,
-        pos.z - half,
-        pos.x + half,
-        pos.y + ITEM_BOX_HEIGHT,
-        pos.z + half,
-    )
+    Aabb::from_bottom(pos, ITEM_BOX_WIDTH, ITEM_BOX_HEIGHT)
 }
 
 /// `Player.aiStep @115-146`: pickup search box around `player_aabb` (or `minmax(vehicle_aabb)` when mounted).
@@ -906,6 +893,26 @@ fn rest_seat(class: Class, id: i64, row: u16) -> Seat {
     }
 }
 
+/// One wheel entry of a periodic row: `first + k*every`, owed nothing past `horizon`. The gait's
+/// form is written once here because an item's cadence and an effect's period produce the same
+/// entry, and a `Crossings` entry would drain the single materialised cause and then owe nothing.
+pub fn gait_entry<C: Copy, F>(
+    seat: Seat, deps: Deps, horizon: u64, derive: fn(&F) -> Certificate<C, F>, row: Period, cause: C,
+) -> Certificate<C, F> {
+    Certificate::gait(seat, deps, horizon, derive, row.first.max(0) as u64, row.every.max(1) as u64, cause)
+}
+
+/// One wheel entry of a one-shot row: a crossing list of one, or — for a kind that cannot cross —
+/// no entry at all, whose emptiness is the certificate.
+fn once_entry<C: Copy, F>(
+    seat: Seat, at: Option<i32>, deps: Deps, horizon: u64, derive: fn(&F) -> Certificate<C, F>, cause: C,
+) -> Certificate<C, F> {
+    match at {
+        Some(at) => Certificate::new(seat, Box::new([Crossing { at: at.max(0) as u64, cause }]), deps, horizon, derive),
+        None => Certificate::nothing(seat, deps, horizon, derive),
+    }
+}
+
 /// One entry, rebuilt from its facts: the deriver the wheel calls when an edit breaks it.
 fn rest_entry(facts: &RestFacts, cause: RestCause) -> Certificate<RestCause, RestFacts> {
     let rest = Rest::at_rest(facts.now, facts.id, facts.pickup_delay, facts.age);
@@ -917,33 +924,10 @@ fn rest_entry(facts: &RestFacts, cause: RestCause) -> Certificate<RestCause, Res
         RestCause::Despawn => |f| rest_entry(f, RestCause::Despawn),
     };
     match cause {
-        // The two periodic kinds ARE gaits: `first + k*period`. As a `Crossings` entry the wheel
-        // would drain the single materialised cause and then owe nothing, silently losing every
-        // later gait, so the form is not a preference here — it is the only correct one.
-        RestCause::Gait => Certificate::gait(
-            rest_seat(Class::Gait, 0, facts.row), deps, facts.horizon, derive,
-            rest.gait_at.max(0) as u64, REST_MOVE_MODULUS as u64, cause,
-        ),
-        RestCause::Merge => Certificate::gait(
-            rest_seat(Class::Gait, 1, facts.row), deps, facts.horizon, derive,
-            rest.merge_at.max(0) as u64, rest.merge_every as u64, cause,
-        ),
-        // The two one-shot kinds are crossing lists of one, and a kind that cannot cross has no
-        // entry at all: the emptiness is the certificate.
-        RestCause::Pickup => match rest.pickup_at {
-            Some(at) => Certificate::new(
-                rest_seat(Class::Sensor, 2, facts.row), Box::new([Crossing { at: at.max(0) as u64, cause }]),
-                deps, facts.horizon, derive,
-            ),
-            None => Certificate::nothing(rest_seat(Class::Sensor, 2, facts.row), deps, facts.horizon, derive),
-        },
-        RestCause::Despawn => match rest.despawn_at {
-            Some(at) => Certificate::new(
-                rest_seat(Class::Sensor, 3, facts.row), Box::new([Crossing { at: at.max(0) as u64, cause }]),
-                deps, facts.horizon, derive,
-            ),
-            None => Certificate::nothing(rest_seat(Class::Sensor, 3, facts.row), deps, facts.horizon, derive),
-        },
+        RestCause::Gait => gait_entry(rest_seat(Class::Gait, 0, facts.row), deps, facts.horizon, derive, rest.gait, cause),
+        RestCause::Merge => gait_entry(rest_seat(Class::Gait, 1, facts.row), deps, facts.horizon, derive, rest.merge, cause),
+        RestCause::Pickup => once_entry(rest_seat(Class::Sensor, 2, facts.row), rest.pickup_at, deps, facts.horizon, derive, cause),
+        RestCause::Despawn => once_entry(rest_seat(Class::Sensor, 3, facts.row), rest.despawn_at, deps, facts.horizon, derive, cause),
     }
 }
 
