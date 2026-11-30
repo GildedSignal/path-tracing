@@ -1,6 +1,7 @@
 {
   "26.2": {
     "dataVersion": 4903,
+    "portCensusSha256": "b6d8739e031a22e985beacf01e3ea943e9abcde9c33f565d0d950cd2e287d1ba",
     "clientJar": "minecraft-26.2-client.jar",
     "serverJar": "minecraft-26.2-server.jar",
     "clientSha256": "40896ee9f1e2bec3c934daac7e93d41e9e3d9c2f8ae0ca366d52ffbfd1afa290",

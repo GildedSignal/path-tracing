@@ -1,0 +1,397 @@
+# port.map.tsv — one line per census row the law claims: name<TAB>rung<TAB>evidence<TAB>note.
+#
+# The rungs are the ladder jobs/port-meter/spec.md froze: absent 0, silo a quarter (it must say
+# why it is not a row and when it folds), row of a generator 1, kernel 1 (it must say when it folds,
+# and it costs the yarn), reduced 1 (it was another mechanism and its code was deleted; it must name
+# what absorbed it). A census row with no line here is absent, so the number falls by default rather
+# than by omission.
+#
+# The evidences are `module:engine/law/src/<file>.rs::<symbol>` (the symbol must be declared there)
+# and `table:<name>.tsv#<test binary>` (the binary must read the table and pass), or `-` for absent.
+# A `# unplaced:` line names a module or a table the map cannot place against a census row, and why:
+# those are the gaps, and naming them is the point of the exercise.
+
+scheduled-tick	silo	module:engine/law/src/block_hooks.rs::scheduled	why-not-a-row: a scheduled turn is a deadline a cell owes, not a row of a block; the five devices are rows of the certificate. folds when clock carries a per-cell deadline and the cell generator asks it for the next turn
+fluid	silo	module:engine/law/src/fluid_flow.rs::settle	why-not-a-row: a fluid is a relaxation of a height field over a cell neighbourhood, and no row of one cell can answer it. folds when the cell generator carries a height and four flow directions, so a fluid is a value and not a module
+fire	silo	module:engine/law/src/fire.rs::spread_cells	why-not-a-row: fire's odds and delays are rows (fire.tsv), but its spread is a walk over a face set. folds when ray takes a face set and an ignition row
+random-tick	silo	module:engine/law/src/growth.rs::age_cycle	why-not-a-row: a random tick is the world's cadence, and growth is its first law; the cadence is not a row of a block. folds when clock carries the section's three choices a tick and growth becomes a row of it
+spawn-cycle	row	module:engine/law/src/mob.rs::spawn	a spawn is a row of the mob generator, drawn from the jar's own weights and packs
+weather	silo	module:engine/law/src/weather.rs::temperature_at	why-not-a-row: rain is a world-wide clock with a biome temperature, not a property of a cell. folds when clock carries a global period and the biome temperature becomes a row
+lightning	row	module:engine/law/src/weather.rs::lightning_strikes	a strike is a row of the weather generator: a draw, a fire, a spread
+allay	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+armadillo	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+axolotl	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+bat	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+bee	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+blaze	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+bogged	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+breeze	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+camel	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+camel_husk	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+cat	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+cave_spider	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+chicken	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+cod	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+cow	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+creaking	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+creeper	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+dolphin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+donkey	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+drowned	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+elder_guardian	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+ender_dragon	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+enderman	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+endermite	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+evoker	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+fox	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+frog	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+ghast	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+giant	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+glow_squid	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+goat	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+guardian	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+happy_ghast	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+hoglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+horse	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+husk	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+illusioner	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+llama	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+magma_cube	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+mooshroom	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+mule	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+nautilus	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+ocelot	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+panda	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+parched	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+parrot	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+phantom	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+pig	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+piglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+piglin_brute	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+pillager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+polar_bear	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+pufferfish	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+rabbit	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+ravager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+salmon	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+sheep	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+shulker	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+silverfish	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+skeleton	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+skeleton_horse	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+slime	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+sniffer	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+spider	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+squid	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+stray	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+strider	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+sulfur_cube	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+tadpole	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+trader_llama	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+tropical_fish	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+turtle	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+vex	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+vindicator	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+wandering_trader	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+warden	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+witch	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+entity:wither	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+wither_skeleton	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+wolf	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+zoglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+zombie	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+zombie_horse	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+zombie_nautilus	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+zombie_villager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+zombified_piglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+item	silo	module:engine/law/src/items.rs::tick	why-not-a-row: an item's clock (pickup delay, despawn, merge, a stack's count) is its own module. folds when body takes a resting body with a lifetime and a count
+experience_orb	row	table:experience.tsv#experience_witness	a value row of the experience generator
+ender_pearl	silo	module:engine/law/src/pearl.rs::pearl_tick	why-not-a-row: a pearl is a body with drag, a raytrace and a random spread. folds when body takes a thrown body and the spread is a draw row
+falling_block	row	table:falling_kind.tsv#falling_witness	a kind row: the delay and the damage are rows (falling.tsv, falling_kind.tsv)
+tnt	silo	table:tnt.tsv#tnt_witness	why-not-a-row: a primed fuse and a blast are its own rule. folds when clock carries a fuse and the blast becomes a row of explosion
+fishing_bobber	silo	table:fishing.tsv#fishing_witness	why-not-a-row: a bobber is a body with a lure clock and a draw. folds when body takes a floating body and the lure is a clock
+item_frame	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
+glow_item_frame	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
+painting	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
+armor_stand	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
+arrow	silo	module:engine/law/src/projectiles.rs::arrow_free_tick	why-not-a-row: an arrow's drag, crit and punch are one rule with its own aiming. folds when body takes a thrown body
+small_fireball	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
+fireball	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
+dragon_fireball	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
+wind_charge	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table: a burst radius and a push
+breeze_wind_charge	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
+acacia_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface a body rides that ignores falls, with seats and a paddle. folds when body takes a carried surface and the paddle becomes a row
+acacia_chest_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: as the boat, with one more seat slot. folds when body takes a carried surface and the paddles become rows
+oak_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface a body rides that ignores falls, with seats and a paddle. folds when body takes a carried surface and the paddle becomes a row
+oak_chest_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: as the boat, with one more seat slot. folds when body takes a carried surface and the paddles become rows
+birch_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface a body rides that ignores falls, with seats and a paddle. folds when body takes a carried surface and the paddle becomes a row
+birch_chest_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: as the boat, with one more seat slot. folds when body takes a carried surface and the paddles become rows
+cherry_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface a body rides that ignores falls, with seats and a paddle. folds when body takes a carried surface and the paddle becomes a row
+cherry_chest_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: as the boat, with one more seat slot. folds when body takes a carried surface and the paddles become rows
+dark_oak_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface a body rides that ignores falls, with seats and a paddle. folds when body takes a carried surface and the paddle becomes a row
+dark_oak_chest_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: as the boat, with one more seat slot. folds when body takes a carried surface and the paddles become rows
+jungle_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface a body rides that ignores falls, with seats and a paddle. folds when body takes a carried surface and the paddle becomes a row
+jungle_chest_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: as the boat, with one more seat slot. folds when body takes a carried surface and the paddles become rows
+mangrove_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface a body rides that ignores falls, with seats and a paddle. folds when body takes a carried surface and the paddle becomes a row
+mangrove_chest_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: as the boat, with one more seat slot. folds when body takes a carried surface and the paddles become rows
+pale_oak_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface a body rides that ignores falls, with seats and a paddle. folds when body takes a carried surface and the paddle becomes a row
+pale_oak_chest_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: as the boat, with one more seat slot. folds when body takes a carried surface and the paddles become rows
+spruce_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface a body rides that ignores falls, with seats and a paddle. folds when body takes a carried surface and the paddle becomes a row
+spruce_chest_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: as the boat, with one more seat slot. folds when body takes a carried surface and the paddles become rows
+bamboo_raft	silo	table:boat.tsv#boat_witness	why-not-a-row: a raft is the boat generator under another material row. folds when body takes a carried surface and the material becomes a row
+bamboo_chest_raft	silo	table:boat.tsv#boat_witness	why-not-a-row: as the raft, with a chest seat. folds when body takes a carried surface and the seat becomes a row
+minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: a cart on a rail is a body on a curve with a velocity handoff. folds when rail_wire becomes a row of body and the curve is a row of its own
+chest_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
+furnace_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
+hopper_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
+tnt_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
+spawner_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
+command_block_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
+FireBlock	silo	table:fire.tsv#fire_witness	why-not-a-row: fire's odds and delays are rows, but its spread is a walk over a face set. folds when ray takes a face set and an ignition row
+SoulFireBlock	row	table:fire.tsv#fire_witness	the same row as fire, one block name apart
+LiquidBlock	silo	table:fluid_flow.tsv#fluid_flow_witness	why-not-a-row: a fluid relaxes a height field over a neighbourhood. folds when cell carries a height and four flow directions
+BubbleColumnBlock	row	module:engine/law/src/block_hooks.rs::evaluate_entity_inside	a row of the inside-hook table
+PistonBaseBlock	kernel	table:piston.tsv#piston_witness	folds-when: the push graph is a candidate set resolved from a cell's neighbours; folds when cell carries a push graph and the resolver is a row of it
+PistonHeadBlock	kernel	table:piston.tsv#piston_witness	folds-when: as the piston base, with the head's box; folds with it
+MovingPistonBlock	kernel	table:piston.tsv#piston_witness	folds-when: as the piston base; the moving block is its progress row
+NetherPortalBlock	silo	table:vehicles_wormholes.tsv#portal_wire_witness	why-not-a-row: a portal is an edge between two sheets, not a property of a cell. folds when the medium carries a wormhole edge
+EndPortalBlock	silo	table:vehicles_wormholes.tsv#portal_wire_witness	why-not-a-row: as the nether portal, with its own exit. folds when the medium carries a wormhole edge
+EndGatewayBlock	silo	table:vehicles_wormholes.tsv#portal_wire_witness	why-not-a-row: a gateway teleports and builds its exit. folds when the medium carries a wormhole edge
+EndPortalFrameBlock	row	table:vehicles_wormholes.tsv#portal_wire_witness	a row of the wormhole table: an eye, a count, an opening
+RedstoneTorchBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+WallTorchBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+RepeaterBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+ComparatorBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+ObserverBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+CrafterBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+RedstoneLampBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+LeverBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+ButtonBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+DaylightDetectorBlock	row	table:daylight.tsv#judge	a row of the daylight table
+SculkSensorBlock	row	table:sensors.tsv#row_walk	a row of the sensor table
+CalibratedSculkSensorBlock	row	table:sensors.tsv#row_walk	the sensor row with a filter slot
+TargetBlock	row	table:sensors.tsv#row_walk	a row of the sensor table: a hit position and a signal
+TripWireBlock	row	table:world_hooks.tsv#row_walk	a row of the inside-hook table
+TripWireHookBlock	row	table:world_hooks.tsv#row_walk	a row of the inside-hook table
+DispenserBlock	row	table:containers.tsv#containers_witness	a row of the container table
+HopperBlock	row	table:containers.tsv#containers_witness	a row of the container table
+ChestBlock	row	table:containers.tsv#containers_witness	a row of the container table
+EnderChestBlock	row	table:containers.tsv#containers_witness	a row of the container table
+TrappedChestBlock	row	table:containers.tsv#containers_witness	a row of the container table
+FurnaceBlock	row	table:cooking.tsv#cooking_witness	a row of the cooking table
+BlastFurnaceBlock	row	table:cooking.tsv#cooking_witness	a row of the cooking table
+SmokerBlock	row	table:cooking.tsv#cooking_witness	a row of the cooking table
+CauldronBlock	row	table:cauldron_redstone.tsv#sensors_witness	a row of the cauldron table
+LayeredCauldronBlock	row	table:cauldron_redstone.tsv#sensors_witness	a row of the cauldron table: a level and a probe
+LavaCauldronBlock	row	table:cauldron_redstone.tsv#sensors_witness	a row of the cauldron table
+ShulkerBoxBlock	row	module:engine/law/src/block_hooks.rs::shulker_shape	a shape row the law reads from the inside hook
+BigDripleafBlock	row	module:engine/law/src/block_hooks.rs::big_dripleaf_entity_inside	a row of the inside-hook table
+BigDripleafStemBlock	row	module:engine/law/src/block_hooks.rs::big_dripleaf_entity_inside	the same row, one block name apart
+BambooStalkBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+BambooSaplingBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+CropBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+StemBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+AttachedStemBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+SugarCaneBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+CactusBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+KelpBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+NetherWartBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+SweetBerryBushBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+TorchflowerCropBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+PitcherCropBlock	row	table:growth.tsv#growth_witness	a row of the growth table
+CaveVinesBlock	row	table:growth.tsv#growth_witness	a row of the growth table: an age and a berry draw
+CaveVinesPlantBlock	row	table:growth.tsv#growth_witness	the same row, one block name apart
+LadderBlock	row	table:climb.tsv#climb_witness	a row of the climb table
+VineBlock	row	table:climb.tsv#climb_witness	a row of the climb table
+ScaffoldingBlock	row	table:climb.tsv#climb_witness	a row of the climb table
+SandBlock	row	table:falling.tsv#jar	a row of the falling table
+PointedDripstoneBlock	row	table:falling.tsv#jar	a row of the falling table: a tip and a damage
+AnvilBlock	row	table:falling.tsv#jar	a row of the falling table, with a degrade
+PowderSnowBlock	row	table:frost.tsv#judge	a row of the frost table
+SnowLayerBlock	row	table:weather.tsv#weather_witness	a row of the weather table
+IceBlock	row	table:weather.tsv#weather_witness	a row of the weather table: a melt
+FrostedIceBlock	row	table:weather.tsv#weather_witness	a row of the weather table
+BucketItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+SolidBucketItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+BlockItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+PlaceOnWaterBlockItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+BoatItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+MinecartItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+FireChargeItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+FlintAndSteelItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+SpawnEggItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+ArmorStandItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+HangingEntityItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+BoneMealItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+ShearsItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
+AxeItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
+ShovelItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
+HoeItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
+EnderpearlItem	silo	module:engine/law/src/pearl.rs::use_ender_pearl	why-not-a-row: the pearl's use throws a body with its own drag and spread. folds when body takes a thrown body and the spread is a draw row
+TridentItem	silo	module:engine/law/src/items.rs::trident_spin_attack_strength	why-not-a-row: a trident's throw and its riptide push are one rule with two verbs. folds when body takes a thrown body and the push is a row
+MaceItem	row	table:combat_explosion.tsv#jar	a row of the combat table: a smash and a density bonus
+speed	row	table:attributes.tsv#row_walk	a row of the attribute table
+slowness	row	table:attributes.tsv#row_walk	a row of the attribute table
+jump_boost	row	table:attributes.tsv#row_walk	a row of the attribute table
+levitation	row	table:attributes.tsv#row_walk	a row of the attribute table
+slow_falling	row	table:attributes.tsv#row_walk	a row of the attribute table
+dolphins_grace	row	table:attributes.tsv#row_walk	a row of the attribute table
+strength	row	table:attributes.tsv#row_walk	a row of the attribute table
+weakness	row	table:attributes.tsv#row_walk	a row of the attribute table
+resistance	row	table:attributes.tsv#row_walk	a row of the attribute table
+absorption	row	table:attributes.tsv#row_walk	a row of the attribute table
+health_boost	row	table:attributes.tsv#row_walk	a row of the attribute table
+haste	row	table:attributes.tsv#row_walk	a row of the attribute table
+mining_fatigue	row	table:attributes.tsv#row_walk	a row of the attribute table
+regeneration	row	table:regen.tsv#judge	a row of the regeneration table
+poison	silo	module:engine/law/src/effects.rs::period_certificate	why-not-a-row: a periodic effect is a period and a damage, and the book is its own. folds when clock carries a period and a per-tick damage as rows
+effect:wither	silo	module:engine/law/src/effects.rs::period_certificate	why-not-a-row: as poison, at another damage and a kill. folds with poison
+hunger	row	table:movement_wired.tsv#env_damage_witness	a row of the movement table: an exhaustion adder
+fire_resistance	silo	module:engine/law/src/core.rs::apply_server_resource_event	why-not-a-row: the effect book holds flags the tick reads, and the flag table is not yet a row. folds when the body's guards become rows of one table
+water_breathing	silo	module:engine/law/src/breath.rs::effects_refill_air_supply	why-not-a-row: the air clock asks the effect book directly. folds when the effect book is a row the clock reads
+FurnaceBlockEntity	row	table:cooking.tsv#cooking_witness	a row of the cooking table
+BlastFurnaceBlockEntity	row	table:cooking.tsv#cooking_witness	a row of the cooking table
+SmokerBlockEntity	row	table:cooking.tsv#cooking_witness	a row of the cooking table
+CampfireBlockEntity	row	table:cooking.tsv#cooking_witness	a row of the cooking table: four slots and a cook time
+HopperBlockEntity	row	table:containers.tsv#containers_witness	a row of the container table
+CrafterBlockEntity	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a row of the wormhole table
+
+# --- the gaps: what the map cannot place against a census row -----------------------------------
+#
+# Two shapes of gap, and both are named rather than dropped. A module or a table whose mechanism has
+# no census row at all (a menu, a body mode, a rule of two bodies) is not in nature's inventory: the
+# bot does it, nature does not register it. A module whose mechanism is placed by its table is here
+# because the map cites the rows and not the code path. Neither shape may be deleted to raise the
+# number: a gap is a to-do a reader can see.
+# unplaced: engine/law/src/anvil.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/attributes.rs — its mechanism is placed by table:attributes.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/basis/body.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/basis/cell.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/basis/clock.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/basis/mod.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/basis/ray.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/basis/scale.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/basis/sweep.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/bin/bench.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/blast.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/boat.rs — its mechanism is placed by table:boat.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/certificate.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/charge.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/climb.rs — its mechanism is placed by table:climb.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/codec.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/codec_planes.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/codec_proof.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/codec_state.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/combat.rs — its mechanism is placed by table:combat_explosion.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/containers.rs — its mechanism is placed by table:containers.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/cooking.rs — its mechanism is placed by table:cooking.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/decoration.rs — its mechanism is placed by table:decoration.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/dismount.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/elytra.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/entity_contact.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/env_damage.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/experience.rs — its mechanism is placed by table:experience.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/explosion.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/face.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/falling.rs — its mechanism is placed by table:falling.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/fireball.rs — its mechanism is placed by table:fireball.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/fishing.rs — its mechanism is placed by table:fishing.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/fluid.rs — its mechanism is placed by table:fluid_flow.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/footprint.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/interact.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/items_law.rs — its mechanism is placed by table:items_law.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/lib.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/light.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/math.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/minecart.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/mining.rs — its mechanism is placed by table:mining_tool_rules.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/mounts.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/neighbor.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/pattern.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/piston.rs — its mechanism is placed by table:piston.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/place.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/player.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/population.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/portal.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/portal_wire.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/rail_wire.rs — its mechanism is placed by table:rail_wire.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/redstone.rs — its mechanism is placed by table:redstone_parts.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/sensors.rs — its mechanism is placed by table:sensors.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/shapes.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/sim.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/solve_meter.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/state.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/state_reads.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/ticks.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/tnt.rs — its mechanism is placed by table:tnt.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/trading.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/world.rs — its mechanism is placed by table:world_hooks.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/world_hooks.rs — its mechanism is placed by table:world_hooks.tsv; the module is the code path, not a census row
+# unplaced: engine/law/tests/data/anvil.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/blast.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/boat_dismount.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/boat_ground_friction.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/boat_mount.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/boat_physics.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/boat_rider.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/boat_seats.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/boat_trace.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/boat_trig.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/certificate.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/charge.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/core_flying_speed.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/core_food_seeds.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/core_food_ticks.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/core_knockback.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/core_sprint_states.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/core_sprint_steps.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/crowd.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/env_damage.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/epsilons.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/intersections.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/items_rest.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/judge.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/landings.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/light.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/mining_action_restricted.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/mining_can_destroy.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/mining_destroy_block.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/mining_destroy_speed.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/mining_durability.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/mining_exhaustion.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/mining_reach.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/mining_remove_block.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/mounts_breath_void.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/pearl_momentum.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/piston_area.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/piston_base_fix.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/piston_entity.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/piston_extended.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/piston_movement.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/piston_progress.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/piston_resolve.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/piston_stick.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/piston_stuck.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/piston_trigger.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_door_hinge.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_door_signal_set.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_door_state.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_ladder.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_one_click.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_scaffold_context.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_scaffold_shape.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_scaffold_state.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_slab_replace.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_slab_state.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_stairs.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/place_trapdoor.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/player_elytra_damage.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/population.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/projectiles_redstone.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/rays.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/shapes.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/sprint.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/trading.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/world_items_vehicles.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/world_sim.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet

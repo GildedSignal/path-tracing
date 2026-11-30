@@ -54,6 +54,7 @@ for my $doc (@docs) {
     my @lines = <$fh>;
     close $fh;
     my $in_block = 0;
+    my $port_block = 0;
     for my $i (0 .. $#lines) {
         my $n = $i + 1;
         my $line = $lines[$i];
@@ -62,6 +63,11 @@ for my $doc (@docs) {
         if ($line =~ /<!--\s*yardstick\s*-->/) { $in_block = 1; next }
         if ($line =~ /<!--\s*\/yardstick\s*-->/) { $in_block = 0; next }
         next if $in_block;
+        # The port's own two lines: scripts/yardstick.sh compares them with scripts/port.sh, so the
+        # meter and the instrument cannot disagree about a number either doc prints.
+        if ($line =~ /<!--\s*port\s*-->/) { $port_block = 1; next }
+        if ($line =~ /<!--\s*\/port\s*-->/) { $port_block = 0; next }
+        next if $port_block;
 
         # 1. Every span must quote its command exactly, and name a reading that exists.
         my $masked = $line;

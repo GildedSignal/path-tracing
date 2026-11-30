@@ -34,6 +34,7 @@ A clear goal, in one line under the prompt's title, the conditions, the gate (a 
 | a launch succeeds | a watcher wakes the integrator when the job ends | `PostToolUse` hook (async, wakes the model) |
 | a commit touches `map/` | 40 KB cap, no history wording, links resolve | `.git/hooks/pre-commit` (`scripts/install-hooks.sh`) |
 | a commit touches `engine/` | it touches `map/` or carries `Map: unchanged, because …` | `.git/hooks/commit-msg` |
+| a commit touches `engine/law` | the port's two lines print, and a rung that falls with no note, or a module deleted with no `reduced` row naming what absorbed it, refuses the commit | `.git/hooks/commit-msg`, `scripts/port.sh --staged` |
 | a push | refused if it carries his private email or an Antigravity log | `.git/hooks/pre-push` |
 | a meter passes 80% | it is reported | `scripts/meters.ps1 -WatchAt 80` |
 | a number is reported as progress | it comes from the scoreboard, beside its floor; a doc number is quoted by the yardstick or a proposal; two instruments that count the same thing agree | `scripts/scoreboard.ps1`, `scripts/yardstick.sh` |
