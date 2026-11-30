@@ -392,6 +392,15 @@ pub enum PeriodCause {
     Fire,
 }
 
+/// An effect produces one kind of event, so its kind is a constant: the key's last slot exists to
+/// separate two *different* events that share a tick, and a fire is a fire.
+impl crate::certificate::Kind for PeriodCause {
+    #[inline]
+    fn kind(&self) -> i64 {
+        0
+    }
+}
+
 /// What re-derives an effect's period entry. An effect's phase is its own state, not a cell fact,
 /// so the dependency set is empty: nothing a player edits can break it. What ends it is the owner
 /// re-deriving — a stronger dose landing in `MobEffectInstance::update`, or the countdown spending.

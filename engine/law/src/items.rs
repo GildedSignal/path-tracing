@@ -862,6 +862,22 @@ pub enum RestCause {
     Despawn,
 }
 
+/// The four crossings' [`Kind`](crate::certificate::Kind), in the order the rest tick reads them:
+/// the pickup gate, the move, the merge, the age. The four entries of one item are already told
+/// apart by their ids (`0` gait, `1` merge, `2` pickup, `3` despawn), so this slot only decides the
+/// order of two crossings a placer gives one id — and then it is the order the law ran them in.
+impl crate::certificate::Kind for RestCause {
+    #[inline]
+    fn kind(&self) -> i64 {
+        match self {
+            RestCause::Pickup => 0,
+            RestCause::Gait => 1,
+            RestCause::Merge => 2,
+            RestCause::Despawn => 3,
+        }
+    }
+}
+
 /// What re-derives an item's rest entries: the state it came to rest in, the cell beneath it, and
 /// the row that judged it. The support cell is the whole dependency — a block edit there is the
 /// only outside act that can end this schedule.

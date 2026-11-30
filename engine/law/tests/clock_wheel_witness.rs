@@ -51,6 +51,24 @@ enum Site {
     Items,
 }
 
+/// The key's last slot: which of the eight recurrences fired. Two of them can land on one tick
+/// (`id` already separates them, but a kind is what the key orders by when two events share a tick,
+/// a priority and an id), so the order here is the order the law calls them in.
+impl law::certificate::Kind for Site {
+    fn kind(&self) -> i64 {
+        match self {
+            Site::Fire => 0,
+            Site::Regen20 => 1,
+            Site::Regen10 => 2,
+            Site::Frost => 3,
+            Site::Effect => 4,
+            Site::Glide => 5,
+            Site::Wear => 6,
+            Site::Items => 7,
+        }
+    }
+}
+
 /// One site's recurrence as a fact: its identity (`id`, in the law's call order), the root tick at
 /// which its own counter reads zero (`off`), whether that counter counts up with the world (`dir`
 /// +1: a `tickCount`) or down (a body's remaining ticks), the period, and the window the claim runs
