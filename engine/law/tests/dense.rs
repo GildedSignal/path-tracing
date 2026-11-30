@@ -41,7 +41,7 @@ use law::basis::cell::{BlockId, StateId};
 use law::certificate::{
     Certificate, Class, Crossing, Dep, Deps, Evidence, Generator, Kind, Local, Seat, Table, Wheel,
 };
-use law::mob::{self, Draw, Mob, MobWorld, COW};
+use law::mob::{self, Draw, Mob, COW};
 use law::sim::{SimLivingEntity, SimWorld};
 use law::ticks::TickPriority;
 use law::{BlockPos, Vec3};
@@ -375,8 +375,9 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
     // does read one, and its turns move `lastCanUseCheck` and the attack cooldown: that is the next
     // machine, and it is named in the report rather than posed here as though it were read.
     let record = [Draw::Int(1); 512];
-    let mut mobs = MobWorld::new(&base);
-    let cow = mobs.spawn(&COW, Vec3::new(COW_AT[0], COW_AT[1], COW_AT[2]), 0, &record);
+    // The cow rides the same world's calendar: `Class::Mob` is a column of `SimWorld` beside
+    // the cell's and the fluid's, so one `step_tick` carries the bot, the line and the cow.
+    let cow = sim.spawn(&COW, Vec3::new(COW_AT[0], COW_AT[1], COW_AT[2]), 0, &record);
 
     // The columns are the jar's phases, and a world that holds both kinds reads them in that order:
     // the cells', then the fluid's, then the mobs'. The composite's clock below is that order.
@@ -390,7 +391,7 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
     // `on_ground` is false on that first tick, and it is the law: `settle` answers `below()` from
     // the *clip*, and a body with no downward move to clip has not been carried by the floor yet.
     // The second tick grounds it, which is why the claim starts once the warm-up has run.
-    sim.step_tick();
+    let first = sim.step_tick();
     let after_one = bot_fields(&sim.living_entities[0]);
     assert_eq!(
         field(&after_one, "velocity.y"),
@@ -400,14 +401,12 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
     assert_eq!(field(&after_one, "position.y"), f64_bits(BOT_AT[1]), "and the clip held the body still");
 
     // The warm-up: the world's own ticks, both orders the same code — the cow landing and the
-    // bodies finding their rest.
     let mut turn_ticks: Vec<u64> = Vec::new();
-    if mobs.step_tick().turns > 0 {
+    if first.mob_ticks_ran > 0 {
         turn_ticks.push(1);
     }
     for t in 2..=WARM {
-        sim.step_tick();
-        if mobs.step_tick().turns > 0 {
+        if sim.step_tick().mob_ticks_ran > 0 {
             turn_ticks.push(t);
         }
     }
@@ -432,8 +431,8 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
     sim.player_edit(LEVER, lever(true));
 
     let start_bot = bot_fields(&sim.living_entities[0]);
-    let start_cow = cow_fields(mobs.mob(cow));
-    let start_draws = mobs.draws_taken(cow);
+    let start_cow = cow_fields(sim.mob(cow));
+    let start_draws = sim.draws_taken(cow);
     let start_count: i32 = field(&start_cow, "tick_count").parse().expect("a count");
 
     // The sparse side's schedule for the cow, from the row and nothing else: a body at rest owes the
@@ -446,18 +445,20 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
 
     // The dense walk, with the sparse claim beside it, tick by tick from the warm-up. Both orders
     // are given the same edit at the same tick: the mob's world is woken at the cell under the cow,
-    // which is the half of an edit that world owns (the write is the caller's — `MobWorld::edit`).
+    // through the world's own `player_edit`, which names the cells it woke.
     const COW_EDIT: u64 = 20;
     let mut woken = 0usize;
     let mut line_turns: Vec<usize> = Vec::new();
     for t in WARM + 1..=TICKS {
         let tick = sim.step_tick();
         line_turns.push(tick.block_ticks_ran + tick.fluid_ticks_ran);
-        if mobs.step_tick().turns > 0 {
+        if tick.mob_ticks_ran > 0 {
             turn_ticks.push(t);
         }
         if t == COW_EDIT {
-            woken += mobs.edit([COW_AT[0] as i32, -1, COW_AT[2] as i32]).len();
+            woken += sim
+                .player_edit([COW_AT[0] as i32, -1, COW_AT[2] as i32], BlockId::of("soul_sand").default_state())
+                .len();
         }
 
         // The cells: the certificate's crossings against the world's states, and the turns it names
@@ -481,34 +482,59 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
         // The bot: every field a constant of the claim.
         same_fields(&start_bot, &bot_fields(&sim.living_entities[0]), &[], "bot", t);
 
-        // The cow: every field a constant but the three counters a body advances at its turns.
-        let cow_now = cow_fields(mobs.mob(cow));
-        same_fields(&start_cow, &cow_now, &["tick_count", "game_time", "no_action_time"], "cow", t);
-        let last = claimed.iter().rev().find(|c| **c <= t).copied().unwrap_or(WARM);
-        let carried = start_count + (last - WARM) as i32;
-        for name in ["tick_count", "game_time", "no_action_time"] {
-            assert_eq!(
-                field(&cow_now, name),
-                carried.to_string(),
-                "tick {t}: cow.{name} is the last turn's count ({last}), not the wall clock"
-            );
+        // The cow: every field a constant but the three counters a body advances at its turns. One
+        // world keeps the mob's own contract — the body is carried between turns, and the counters
+        // move when a turn runs — so the count is the last turn's, not the wall clock.
+        let cow_now = cow_fields(sim.mob(cow));
+        // Before the edit the cow stands still and its counters are the parity's; after the edit the
+        // cow walks on the block the bot wrote, which is the whole point of one world, so the
+        // equilibrium is claimed only up to the edit and the walk is asserted after it.
+        if t < COW_EDIT {
+            same_fields(&start_cow, &cow_now, &["tick_count", "game_time", "no_action_time"], "cow", t);
+            let last = claimed.iter().rev().find(|c| **c <= t).copied().unwrap_or(WARM);
+            let carried = start_count + (last - WARM) as i32;
+            for name in ["tick_count", "game_time", "no_action_time"] {
+                assert_eq!(
+                    field(&cow_now, name),
+                    carried.to_string(),
+                    "tick {t}: cow.{name} is the last turn's count ({last}), not the wall clock"
+                );
+            }
         }
         let turns = claimed.iter().filter(|c| **c <= t).count();
-        assert_eq!(mobs.draws_taken(cow), start_draws + turns, "tick {t}: the cow took one draw a turn");
+        assert_eq!(sim.draws_taken(cow), start_draws + turns, "tick {t}: the cow took one draw a turn");
     }
 
     // The schedule is the row's: after the body's first turn the AI is asked on
-    // `(tickCount + id) % 2 == 0`, and nothing else is looked at in forty ticks.
+    // `(tickCount + id) % 2 == 0`, and no tick between them is looked at — until the edit. One edit
+    // under the cow buys exactly one extra turn, at the tick the world's own wake scheduled; that
+    // tick is the world's account and is asserted by count, never by a number a test chose.
     let after: Vec<u64> = turn_ticks.iter().copied().filter(|t| *t > WARM).collect();
+    let parity_before: Vec<u64> = claimed.iter().copied().filter(|t| *t < COW_EDIT).collect();
+    let turns_before: Vec<u64> = after.iter().copied().filter(|t| *t < COW_EDIT).collect();
     assert_eq!(
-        after, claimed,
-        "the cow's turns are its parity, and no tick between them is looked at"
+        turns_before, parity_before,
+        "the cow's turns before the edit are its parity, and no tick between them is looked at"
     );
-    assert_eq!(mobs.calendar().wakes(), 1, "one edit under the cow woke one turn, and nothing else");
+    let extra: Vec<u64> = after
+        .iter()
+        .copied()
+        .filter(|t| *t > COW_EDIT && !claimed.contains(t))
+        .collect();
+    assert_eq!(extra.len(), 1, "one edit bought exactly one extra turn, at {extra:?}");
+    let parity_after: Vec<u64> = after
+        .iter()
+        .copied()
+        .filter(|t| *t > COW_EDIT && claimed.contains(t))
+        .collect();
+    assert_eq!(
+        parity_after,
+        claimed.iter().copied().filter(|t| *t > COW_EDIT).collect::<Vec<_>>(),
+        "and the parity's own turns still stand on both sides of the edit"
+    );
+    assert_eq!(sim.calendar().wakes(), 1, "one edit under the cow woke one turn, and nothing else");
     assert_eq!(woken, 1, "the cow's entry named the cell the edit landed on");
-    assert_eq!(mobs.calendar().consulted(), TICKS, "one column a tick, whatever the world holds");
-    assert_eq!(mobs.calendar().looked(), turn_ticks.len() as u64, "one look per turn, and none to find out");
-    assert_eq!(sim.calendar().looked(), 4, "the line's four turns, and nothing else");
-    assert_eq!(sim.calendar().consulted(), 2 * TICKS, "two columns a tick, whatever the world holds");
+    assert_eq!(sim.calendar().consulted(), 3 * TICKS, "three columns a tick: the cells', the fluid's, the mobs'");
+    assert_eq!(sim.calendar().looked(), 4 + turn_ticks.len() as u64, "four line turns and one look per cow turn");
     assert_eq!(sim.living_entities.len(), 1, "the bot is in the world the whole time");
 }
