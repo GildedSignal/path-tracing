@@ -15,7 +15,7 @@ scheduled-tick	silo	module:engine/law/src/block_hooks.rs::scheduled	why-not-a-ro
 fluid	silo	module:engine/law/src/fluid_flow.rs::settle	why-not-a-row: a fluid is a relaxation of a height field over a cell neighbourhood, and no row of one cell can answer it. folds when the cell generator carries a height and four flow directions, so a fluid is a value and not a module
 fire	silo	module:engine/law/src/fire.rs::spread_cells	why-not-a-row: fire's odds and delays are rows (fire.tsv), but its spread is a walk over a face set. folds when ray takes a face set and an ignition row
 random-tick	silo	module:engine/law/src/growth.rs::age_cycle	why-not-a-row: a random tick is the world's cadence, and growth is its first law; the cadence is not a row of a block. folds when clock carries the section's three choices a tick and growth becomes a row of it
-spawn-cycle	row	module:engine/law/src/mob.rs::spawn	a spawn is a row of the mob generator, drawn from the jar's own weights and packs
+spawn-cycle	row	module:engine/law/src/sim.rs::spawn	a spawn is a row of the mob generator, drawn from the jar's own weights and packs
 weather	silo	module:engine/law/src/weather.rs::temperature_at	why-not-a-row: rain is a world-wide clock with a biome temperature, not a property of a cell. folds when clock carries a global period and the biome temperature becomes a row
 lightning	row	module:engine/law/src/weather.rs::lightning_strikes	a strike is a row of the weather generator: a draw, a fire, a spread
 allay	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
@@ -395,3 +395,5 @@ TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a 
 # unplaced: engine/law/tests/data/trading.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/world_items_vehicles.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/world_sim.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/src/mob.rs — the 86 kinds are rows of table:mob.tsv, and the world that ticks them is sim.rs since the one-world fold; the module is the code path, not a census row
+fold	internal-mob-world	absorbed-by:engine/law/src/sim.rs::spawn	deleted:138

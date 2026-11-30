@@ -31,6 +31,13 @@
 #   reduced   it was another mechanism's special case and its code was      1, needs `absorbed-by:`
 #             deleted; the row names what absorbed it
 #
+# The map carries a second population, the fold record: `fold<TAB><silo><TAB>absorbed-by:<path>::<fn><TAB>deleted:<lines>`.
+# A fold says a silo of ours was absorbed by another mechanism and the code deleted with it. The silo
+# is a census row (`boat`, `fire`, a mob kind) or an `internal-` name for a silo of our own modules
+# that has no census row — the ladder counts nature, and a fold of our own code would otherwise have
+# nowhere to be counted. The yarn line prints both counts: `N generators + K kernels, S silos named,
+# F folded, L lines deleted`.
+#
 # `--check` enforces, in order:
 #   1. the census: its sha256 is the one `scripts/versions.json` records beside the jar version;
 #   2. the map's shape: every name is a census row, no row is claimed twice, the rung is on the
@@ -42,9 +49,15 @@
 #   4. the notes a knot costs: a `silo` with no `why-not-a-row:`, a `kernel` with no `folds-when:`,
 #      or a `reduced` with no `absorbed-by:` naming a census row fails, with the file and the line;
 #   5. nothing is unaccounted for: every module in `engine/law/src` and every table in
-#      `engine/law/tests/data` is cited by a line or named in an `# unplaced:` comment — a mechanism
-#      the law carries but the map cannot place is a gap, and a gap is named, never silent;
-#   6. no line cites a deleted path.
+#      `engine/law/tests/data` is cited by a line (a fold's absorbed-by counts) or named in an
+#      `# unplaced:` comment — a mechanism the law carries but the map cannot place is a gap, and a
+#      gap is named, never silent;
+#   6. no line cites a deleted path;
+#   7. a fold: its absorbed-by function must exist in the tree, its `deleted:` must be a count, and
+#      its silo must be a census row or an `internal-` name;
+#   8. a silo that disappears from the map without a fold line fails — folding is the only way code
+#      may fall without the port falling with it, so a disappearance that names nothing is refused.
+#      The baseline is the map in HEAD; a tree that is not a checkout has no baseline to compare.
 #
 # What it cannot do, said plainly: it cannot tell whether a row is really a row (that is a reading of
 # the law, judged by a diff like any table), and it cannot see a mechanism the law carries with no
@@ -83,6 +96,13 @@ recorded=$(perl -0777 -ne '
 # 2-5. One pass: the shape, the evidence, the knots, the gaps. It prints one `NOTE` line per finding
 # and one `TESTS` line per witness binary, and the two numbers.
 
+# The baseline for the rule that a silo may not vanish: the silos the map in HEAD claimed. A tree
+# that is not a git checkout has no baseline, and then nothing can have disappeared.
+: > "$tmp/silos.head"
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  git show "HEAD:$MAP" 2>/dev/null | grep -v '^[[:space:]]*#' | awk -F'\t' '$2=="silo"{print $1}' > "$tmp/silos.head" || true
+fi
+
 perl - "$CENSUS" "$MAP" "$tmp" > "$tmp/report" 2>&1 <<'PERL' || true
 use strict; use warnings;
 my ($census_path, $map_path, $tmp) = @ARGV;
@@ -107,6 +127,7 @@ if (open my $fh, '<', $census_path) {
 my @lines = split /\n/, (slurp($map_path) // '');
 my (%claimed, %where, $line_no);
 my @tests;
+my @fold;
 my $fail = 0;
 sub note { my ($where, $msg) = @_; print "NOTE\t$where\t$msg\n"; $fail = 1 }
 
@@ -123,6 +144,8 @@ for my $i (0 .. $#lines) {
     my ($raw, $rung, $evidence, $note) = split /\t/, $line, 4;
     $line_no = $i + 1;
     my $where = "$map_path:$line_no";
+    # The second population: a fold of our own code, `fold<TAB><silo><TAB>absorbed-by:<path>::<fn><TAB>deleted:<lines>`.
+    if ($raw eq 'fold') { push @fold, [ $rung, $evidence, $note, $line_no ]; next }
     if (!defined $evidence) { note($where, "a line needs name, rung, evidence and note"); next }
 
     # Resolve the name to a census row.
@@ -190,6 +213,58 @@ for my $i (0 .. $#lines) {
     }
 }
 
+# The folds: the second population. A silo of ours that another mechanism absorbed, and the code
+# deleted with it. The silo is a census row (`boat`, `fire`, a mob kind) or an `internal-` name for a
+# silo of our own modules that has no census row; the absorbed-by function must exist in the tree, and
+# the count must be a count. A fold is the only way code may fall without the port falling with it.
+my %folded;
+my %absorbing;
+my $deleted_lines = 0;
+for my $f (@fold) {
+    my ($silo, $absorbed, $deleted, $n) = @$f;
+    my $where = "$map_path:$n";
+    if (!defined $silo || $silo eq '') { note($where, "a fold line needs the silo it folded, in its second field"); next }
+    $silo =~ s/\s+$//;
+    $folded{$silo} = 1;
+    if (!$key_of{$silo} && $silo !~ /^internal-/) {
+        note($where, "'$silo' is neither a census row nor an 'internal-' silo: a fold names the silo it removed");
+    }
+    if (!defined $absorbed || $absorbed !~ /^absorbed-by:(\S+?)::(\S+)$/) {
+        note($where, "a fold line needs 'absorbed-by:<path>::<fn>', the mechanism that absorbed it");
+    } else {
+        my ($path, $sym) = ($1, $2);
+        my $src = slurp($path);
+        if (!defined $src) {
+            note($where, "absorbed-by cites $path, which does not exist");
+        } else {
+            my $decl = qr/^[[:space:]]*(?:pub(?:\([a-z]+\))?[[:space:]]+)?(?:const[[:space:]]+|async[[:space:]]+|unsafe[[:space:]]+|extern[[:space:]]+"[^"]+"[[:space:]]+)*(?:fn|mod|struct|enum|const|static|type|trait)[[:space:]]+\Q$sym\E\b/m;
+            note($where, "absorbed-by names $path::$sym, and $path declares no '$sym'") unless $src =~ $decl;
+            $absorbing{$path} = 1;
+        }
+    }
+    if (!defined $deleted || $deleted !~ /^deleted:(\d+)$/) {
+        note($where, "a fold line needs 'deleted:<lines>', and it takes a count");
+    } else {
+        $deleted_lines += $1;
+    }
+}
+
+# A silo that disappears from the map without a fold line: the one way a mechanism may stop being
+# claimed is by being folded, so a disappearance that names nothing is refused. The baseline is the
+# map in HEAD, so a checkout with nothing changed has nothing to compare and passes.
+if (open my $sh, '<', "$tmp/silos.head") {
+    while (my $s = <$sh>) {
+        chomp $s; next unless length $s;
+        # The silo may be written `kind:name` when the census holds the name twice, as claims are.
+        my $key = ($s =~ /^[a-z_]+:.+$/ && $kind{$s}) ? $s : ($key_of{$s} // '');
+        my $now = $key ? ($claimed{$key} // 'absent') : 'absent';
+        next if $now eq 'silo';
+        next if $folded{$s};
+        note("$map_path:1", "'$s' was a silo and is gone without a fold line; say what absorbed it, with the lines it deleted");
+    }
+    close $sh;
+}
+
 # 5. Nothing unaccounted for: every module, every table.
 my %unplaced = map { $_ => 1 } @unplaced;
 my @cited_tables = map { /^table:([A-Za-z_0-9.]+)#/ ? $1 : () }
@@ -200,6 +275,8 @@ for my $i (0 .. $#lines) {
     my $e = (split /\t/, $lines[$i], 4)[2] // '';
     $cited_module{$1} = 1 if $e =~ /^module:(.+?)::/;
 }
+# A fold's absorbed-by module carries the mechanism now, so it is placed too.
+$cited_module{$_} = 1 for keys %absorbing;
 for my $path (sort (glob('engine/law/src/*.rs'), glob('engine/law/src/*/*.rs'))) {
     next if $cited_module{$path} || $unplaced{$path};
     note("$path:1", "neither cited by the map nor named in an '# unplaced:' line: a mechanism the law carries with no census row is a gap, and the map names its gaps");
@@ -257,9 +334,9 @@ for my $i (0 .. $#lines) {
 }
 my $pct = sub { $total ? sprintf("%.1f", 100 * $_[0] / $total) : "0.0" };
 my $wpct = sub { $wtotal ? sprintf("%.1f", 100 * $_[0] / $wtotal) : "0.0" };
-printf "NUMS\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\n",
+printf "NUMS\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
     $pct->($sum), $pct->($rows), $pct->(0.25 * $sil), $pct->($judged_n), $wpct->($wsum),
-    $claimed_n, $total, $sil, scalar(keys %gen), $ker, $red;
+    $claimed_n, $total, $sil, scalar(keys %gen), $ker, $red, scalar(@fold), $deleted_lines;
 printf "FAIL\t%d\n", $fail;
 open my $tf, '>', "$tmp/tests" or die; print $tf "$_\n" for sort keys %{{ map { $_ => 1 } @tests }}; close $tf;
 PERL
@@ -307,9 +384,9 @@ elif [ -s "$tmp/tests.uniq" ]; then
   done < "$tmp/tests.uniq"
 fi
 
-read -r _ p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 < <(grep -m1 '^NUMS' "$tmp/report" | tr '\t' ' ')
+read -r _ p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 < <(grep -m1 '^NUMS' "$tmp/report" | tr '\t' ' ')
 port_line="port ${p1} % (${p6} of ${p7}) — rows ${p2} %, silos ${p3} % (${p8} named), judged ${p4} %; weighted ${p5} % of what a bot meets first"
-yarn_line="yarn ${p9} generators + ${p10} kernels, ${p8} silos named, ${p11} reduced"
+yarn_line="yarn ${p9} generators + ${p10} kernels, ${p8} silos named, ${p12} folded, ${p13} lines deleted"
 
 # --------------------------------------------------------------------------------------------------
 # --staged: what a commit is judged on.

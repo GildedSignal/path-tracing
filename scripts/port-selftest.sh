@@ -31,10 +31,16 @@ bad()  { printf 'selftest: FAIL %s\n' "$*"; fail=1; }
 
 work=$(mktemp -d)
 planted_test="engine/law/tests/zz_port_selftest_fail.rs"
+# The two files the planted cases touch are copied before anything runs, and restored from those
+# copies on the way out. Never `git checkout`: a lane's uncommitted map is work, and a harness that
+# can erase it is a harness that loses a day.
+cp scripts/port.map.tsv "$work/map.before" 2>/dev/null || true
+cp scripts/port.census "$work/census.before" 2>/dev/null || true
 cleanup() {
-  rm -rf "$work"
   rm -f "$real/$planted_test"
-  git -C "$real" checkout -- scripts/port.map.tsv scripts/port.census 2>/dev/null || true
+  [ -f "$work/map.before" ] && cp "$work/map.before" "$real/scripts/port.map.tsv"
+  [ -f "$work/census.before" ] && cp "$work/census.before" "$real/scripts/port.census"
+  rm -rf "$work"
 }
 trap cleanup EXIT
 
@@ -66,6 +72,11 @@ hf=$(census_hash "$fx/scripts/port.census")
 perl -0pi -e "s/\"26.2\": \{/\"26.2\": {\n    \"portCensusSha256\": \"$hf\",/" "$fx/scripts/versions.json"
 
 run() { PORT_ROOT="$fx" PORT_NO_TESTS=1 bash "$fx/scripts/port.sh" "$@" 2>&1; }
+
+# The fixture is a checkout, so the rule that a silo may not vanish has a baseline to compare with.
+git -C "$fx" init -q 2>/dev/null
+git -C "$fx" add -A 2>/dev/null
+git -C "$fx" -c user.email=selftest@local -c user.name=selftest commit -qm "the fixture" 2>/dev/null
 
 case_() { # case_ <name> <expected fragment>
   local name=$1 want=$2 out
@@ -128,11 +139,41 @@ restore_fixture
 sed -i 's|^beta\tsilo\tmodule:engine/law/src/thing.rs::tick\twhy-not-a-row: .*|beta\treduced\tmodule:engine/law/src/thing.rs::tick\tabsorbed-by: epsilon, which is not a row|' "$fx/scripts/port.map.tsv"
 case_ "7b. a reduced row naming a mechanism that is not a census row" "which is not a census row"
 
+# 10. a fold line whose absorbed-by function does not exist: a fold must name where the mechanism went.
+restore_fixture
+printf 'fold\tbeta\tabsorbed-by:engine/law/src/thing.rs::vanished\tdeleted:12\n' >> "$fx/scripts/port.map.tsv"
+case_ "10. a fold line whose absorbed-by function does not exist" "declares no 'vanished'"
+
+# 11. a fold line whose deleted count is not a count.
+restore_fixture
+printf 'fold\tbeta\tabsorbed-by:engine/law/src/thing.rs::tick\tdeleted:many\n' >> "$fx/scripts/port.map.tsv"
+case_ "11. a fold line whose deleted: is not a count" "it takes a count"
+
+# 12. a silo that disappears from the map without a fold line.
+restore_fixture
+grep -v '^beta' "$fx/scripts/port.map.tsv" > "$fx/scripts/port.map.tsv.tmp" && mv "$fx/scripts/port.map.tsv.tmp" "$fx/scripts/port.map.tsv"
+case_ "12. a silo that disappears without a fold line" "is gone without a fold line"
+
+# 12b. the same disappearance, with the fold line that explains it, passes.
+restore_fixture
+printf 'fold\tbeta\tabsorbed-by:engine/law/src/thing.rs::tick\tdeleted:12\n' >> "$fx/scripts/port.map.tsv"
+grep -v '^beta' "$fx/scripts/port.map.tsv" | grep -v '^fold' > "$fx/scripts/port.map.tsv.tmp" && mv "$fx/scripts/port.map.tsv.tmp" "$fx/scripts/port.map.tsv"
+printf 'fold\tbeta\tabsorbed-by:engine/law/src/thing.rs::tick\tdeleted:12\n' >> "$fx/scripts/port.map.tsv"
+out=$(run --check)
+if printf '%s' "$out" | grep -q '^yarn .*1 folded, 12 lines deleted'; then
+  ok "12b. a disappearance explained by a fold prints on the yarn line"
+else
+  bad "12b. the fold did not reach the yarn line: $(printf '%s' "$out" | grep '^yarn')"
+fi
+
 restore_fixture
 
 # 2. a covered line whose test fails. This one runs in the real tree, because a failing witness is
 # the one thing a fixture cannot fake without building a crate; the trap removes the planted file.
-if command -v cargo >/dev/null 2>&1; then
+# PORT_SELFTEST_NO_CRATE=1 skips it and says the rule is unproven, for a lane's inner loop only.
+if [ "${PORT_SELFTEST_NO_CRATE:-0}" = 1 ]; then
+  bad "2. a covered line whose test fails: PORT_SELFTEST_NO_CRATE=1, so this rule was not proven"
+elif command -v cargo >/dev/null 2>&1; then
   cat > "$real/$planted_test" <<'RS'
 // A witness planted by scripts/port-selftest.sh. It reads the table its claim names, so the claim
 // is structurally sound and only the verdict can turn the gate red; then it fails on purpose.

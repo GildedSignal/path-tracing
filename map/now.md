@@ -25,10 +25,10 @@ The port is finished when the law reproduces every mechanism of the game the bot
 
 <!-- port -->
 port 43.0 % (245 of 486) — rows 39.9 %, silos 2.5 % (48 named), judged 49.6 %; weighted 33.6 % of what a bot meets first
-yarn 28 generators + 3 kernels, 48 silos named, 0 reduced
+yarn 28 generators + 3 kernels, 48 silos named, 1 folded, 138 lines deleted
 <!-- /port -->
 
-The yarn is the finding his amendment asked for: the law is built from 28 code paths, and the *basis* — `body`, `sweep`, `ray`, `clock`, `cell` — carries none of the rows the map claims, so every row lives in a module that has not folded yet. The silos are named in the map line by line, each with what it would fold into; the next waves read that list. The kinds and their counts are in `scripts/port.census`, and `scripts/port.sh --gaps <kind>` prints what is absent.
+The yarn is the finding his amendment asked for: the law is built from 28 code paths, and the *basis* — `body`, `sweep`, `ray`, `clock`, `cell` — carries none of the rows the map claims, so every row lives in a module that has not folded yet. The silos are named line by line with what each would fold into, and the first fold has a line of its own. The kinds are in `scripts/port.census`; `--gaps <kind>` prints what is absent.
 Three facts the meter cannot show, kept here so they are not lost with the list it replaced:
 
 - **The dense order is half proven.** Three machines give identical bits in both orders at every tick: an item at rest, a lever with four repeaters (8 certificates against the 8 turns the world ran, `wakes() == 0`), and a bot and a cow whose "dense" column is the world's own `step_tick`. That last one is the wheel's claim, not the order's: a blind visit-every-cell walk is impossible while a repeater's rule is not cell-local, so visit-order against event-order is still open.

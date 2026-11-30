@@ -1,22 +1,72 @@
 # portmeter: the port, as two lines a command prints
 
 Tag `w14/portmeter`, branch `w14/portmeter`, worktree `D:/path-tracing-wt/portmeter`, based on
-`bc8a9f1e` (the amended spec: "when i speak of the port i speak of folding and finding the generators
-too, so what we've been doing since the start").
+`907d471a` — the base's tip, which carries `bc8a9f1e` (the amended spec: "when i speak of the port i
+speak of folding and finding the generators too, so what we've been doing since the start") and the
+one-world merge `a056c3fc`, whose fold this report records.
 
 ## The first printed line
 
 ```
 port 43.0 % (245 of 486) — rows 39.9 %, silos 2.5 % (48 named), judged 49.6 %; weighted 33.6 % of what a bot meets first
-yarn 28 generators + 3 kernels, 48 silos named, 0 reduced
+yarn 28 generators + 3 kernels, 48 silos named, 1 folded, 138 lines deleted
 ```
 
 That is the first line the meter ever printed on this tree, weights included, untuned. 43 % is high
 enough to be suspicious, and the reason is in the second line: **194 of the 245 claims are `row`**, and
 86 of those are the mob kinds, which are `const Row`s of one generator with no host that reaches them
-yet. The number the folding is judged by is the yarn: **28 code paths carry the whole law**, the basis
-carries none of them, and one mechanism has been deleted in the port's whole history (nothing is
-`reduced`).
+yet. The number the folding is judged by is the yarn: **28 code paths carry the whole law**, and the
+basis carries none of them.
+
+The yarn line now carries the fold record too: **1 folded, 138 lines deleted**. The ladder's `reduced`
+rung is still empty, and it cannot fill: it counts a *census* mechanism that another explained, and the
+first fold of ours — `MobWorld` into the world's calendar — has no census row to be counted on. So the
+map grew a second population, described below.
+
+## The fold record: a second population in the map
+
+`scripts/port.map.tsv` carries two populations. The first is a line per claimed mechanism,
+`name<TAB>rung<TAB>evidence<TAB>note`. The second is a line per fold:
+
+```
+fold<TAB><silo><TAB>absorbed-by:<module>::<fn><TAB>deleted:<lines>
+```
+
+A fold says a silo of ours was absorbed by another mechanism and the code deleted with it. The silo is
+a name the census carries (`boat`, `pearl`, `arrow`, `fishing_bobber`, `tnt`, `item`, `weather`,
+`random-tick`, `fluid`, `fire`, `scheduled-tick`, a mob kind), or an `internal-` name for a silo of our
+own modules that has no census row — the ladder counts nature, and a fold of our own code would
+otherwise have nowhere to be counted. `--check` refuses a fold whose `absorbed-by:` function the tree
+does not declare, a `deleted:` that is not a count, a silo that is neither a census row nor
+`internal-`, and **a silo that disappears from the map without a fold line** (the baseline is the map
+in HEAD). Folding is the only way code may fall without the port falling with it, so a disappearance
+that names nothing is refused.
+
+The first fold is in, and it is measured rather than recalled:
+
+```
+fold	internal-mob-world	absorbed-by:engine/law/src/sim.rs::spawn	deleted:138
+```
+
+`a056c3fc` (merge `w13/oneworld`) deleted `MobWorld`, `MobTick` and their own `Wheel`: a cow's turns
+are entries of `SimWorld`'s calendar now, drained as `Class::Mob` beside the cell's and the fluid's. I
+counted the fold's own span in the pre-merge file: from `MobTick`'s doc comment to the end of
+`engine/law/src/mob.rs` at `8cac0ecc` is **138 counted lines** (non-blank, non-comment, the law's own
+counting rule) out of 201 deleted lines — the merge added `SimWorld::spawn` and moved the wheel into
+`sim.rs`, and its net across `engine/law/src` is +142 lines. The 138 is the deletion, not the net,
+which is what the field means.
+
+Two consequences worth naming. **The base moved under this lane:** my branch stood on `bc8a9f1e`, the
+merge is `a056c3fc`, so the fold could not be recorded honestly until the branch sat on a tree that has
+it. It now stands on `907d471a`, the base's tip, where `MobWorld` is gone, `sim.rs::spawn` exists at
+line 1030, and `mob.rs` no longer declares the spawn it used to. **And the merge moved a mechanism the
+map had already claimed:** `spawn-cycle` cited `mob.rs::spawn`, which the merge deleted, so the gate
+refused the map until the line cited `sim.rs::spawn`. A stale claim is exactly what the meter is for.
+
+The selftest plants the fold failures beside the others: an absorbed-by function that does not exist, a
+`deleted:` that is not a count, and a silo that disappears with no fold line — plus the same
+disappearance explained by a fold, which must print `1 folded, 12 lines deleted` on the fixture's yarn
+line. That is case 12b, and it is the one that proves the record is not decoration.
 
 ## The denominator: 486 rows, read from the jar, then frozen
 
@@ -86,8 +136,10 @@ and 131 `# unplaced:` lines for the modules and tables the map cannot place.
   blocks, the end gateway, the pearl and trident items, poison and wither, fire resistance, water
   breathing. Each carries `why-not-a-row:` and the condition under which it folds.
 - **`kernel`**: the three piston blocks, each with `folds-when:` naming the push graph.
-- **`reduced`**: none. The port has deleted no mechanism because another explained it. That zero is
-  the finding Julien's amendment was made for: the yarn has only ever been added to.
+- **`reduced`**: none, and it cannot fill: it counts a *census* mechanism another explained, and
+  nothing of nature has been deleted for being another's special case. The deletion the port did make
+  is ours, not nature's — `MobWorld` — and it is the fold record below, which is why the map needed a
+  second population.
 
 ## The two things he asked for
 
