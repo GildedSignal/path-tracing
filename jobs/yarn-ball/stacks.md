@@ -124,3 +124,137 @@ only semantic difference is that `selected == 40` is now a valid request instead
    The names outside callers do use are unchanged: `can_pickup`, `block_drop_center`,
    `DEFAULT_PICKUP_DELAY` (`plan/src/kit.rs`, `native/src/resident.rs`) and the jar's food/trident
    list.
+
+---
+
+# containers: a place, a direction, a rate, and the one item it hands over
+
+Owned: `engine/law/src/containers.rs` (**68 code lines / 138 raw**, `perl scripts/law-lines.pl`),
+`engine/law/tests/containers_witness.rs`, `engine/law/tests/data/containers.tsv` (**49 rows**), one
+`mod containers;` in `lib.rs`; plus `math.rs` +19 raw / ~10 code by the wave-6 item-1 instruction.
+
+## The behaviour, in one sentence
+
+A place holds items in bands and hands **one** over on a clock, in a direction, at a rate: take one
+item from the first donor that fits, put it in the first seat that admits it, and rest `period` ticks
+if it moved, else try again on the very next tick.
+
+## `Stock` was already the cell, measured and not assumed
+
+Chest, barrel, hopper, dropper and dispenser are **five `Place` rows of four numbers**, not five
+types: `Place { slots, pivot, rate, to_world }` and `CHEST/BARREL/HOPPER/DROPPER/DISPENSER`. The item
+half needed no new type at all: `SlotStack`/`Stock::new(1, 0, from[at].stock.hi)` already carries the
+amount and its band, and `items::add_resource` already is the merge. What the file adds is only what
+the inventory had no name for:
+
+| symbol | lines | what it is |
+|---|---|---|
+| `hand_over(from, donors, to, admits)` | 20 | one item, one seat, one move; returns the slot that gave |
+| `donors(place, picked)` | 4 | the face read in order (a hopper asks the random source for nothing) |
+| `uniform_pivot(slots, draw)` | 8 | the reservoir over filled seats; `-1` when empty |
+| `fires(left, rate, attempt)` | 5 | the countdown form: step down, fire once, set `rate` only on a move |
+| `due(tick, moved, period)` | 3 | the same rule as an absolute tick: `tick + (moved ? period : 1)` |
+| `receiver_rate(was_empty, left, own, giver)` | 4 | the receiver's clock: `8`, or `7` when it ticked at or after its giver |
+
+68 code lines for the whole family, and none of it is a container.
+
+## Rows run (49) and where each comes from
+
+`PLACE` 5 · `DONORS` 4 · `RATE` 5 · `CHAIN` 6 · `HAND` 10 · `DRAW` 5 · `MIXED` 1 · `RELEASE` 3 ·
+`PIVOT` 10, of which **47 `jar:` and 2 `derived:`**. Every `jar:` states `Class.method@offset` from
+`javap -p -c -constants` on the `server-26.2.jar` under `lab/results/`; the two `derived:` rows name
+the crate line they were reconstructed from (`containers.rs:fires` for a `RATE` row,
+`items.rs:add_resource@0-9` for a `HAND` row). The `PIVOT` group is 5 scripted draws **and** 5 rows
+replayed from a real seed (`rng:3`, `rng:6` twice, `rng:7`, `rng:610`), so the pivot is
+pinned to the jar's own stream, not to a stub.
+
+## Item 1: the bounded draw
+
+`BitRandomSource.nextInt(int)` @0-63 is now `math::JavaRandom::next_int(bound)`: a power of two is
+`(bound as i64 * next(31) as i64) >> 31`, otherwise one `next(31)` and Java's wrapped-sign rejection
+(`wrapping_sub().wrapping_add()`), because `r - m + (bound - 1) < 0` only means anything in 32-bit
+wrap. **Bit-identical**: five `DRAW` rows replay whole sequences (seed 610/bound 3 gives `0,2,2,0,0`;
+610/16; 3344/5; 7/1000, five rejections deep; 7/2), and one `MIXED` row pins `nextInt(3)`,
+`nextFloat().to_bits() = 3f5d6e55`, `nextInt(9)`, `nextDouble().to_bits() = 3fb1d5558f35bcb0` and
+`nextInt(64)` from one seed, so an unbounded draw between two bounded ones cannot shift them. The
+stream-dependent `--lib` rows (`stone_motion_replays_jar`, `drop_velocity_replays_jar`,
+`unbreaking_matches_jar`; seeds 0x262, 0xD10, 990001+lvl, 770001+lvl, 550001) are unmoved: 101 passed.
+## Item 2: the gait verdict
+
+A moving hopper **is** a gait: `first = last_move + period`, `period = 8` (`7` when the receiver
+ticked at or after it and was empty, which is `receiver_rate`), `phase = (t - first) % period`, and
+the cause is the pair of cells it touches. **Entry key** = the root tick `game_time + cooldownTime`,
+which is exactly what `certificate::Certificate::key()` already builds as `[root, priority, id]`, and
+that tick is exact across a reload because `HopperBlockEntity` saves `"TransferCooldown"`
+(saveAdditional @22-28), so the phase survives a save exactly.
+
+**The container's own clock cannot be the entry.** It is the phase's complement (`left = due - t`),
+and its blocked value is `0`, a state a fixed period cannot express: a blocked hopper is due *next
+tick*, not in eight. So the moving case is `Form::Gait { first, period, cause }` and the blocked case
+is `Form::Settled`, with `Dep::Cell` on the two cells it touches and `Dep::Prediction` on the
+receiver's own write, never a per-tick poll. `due()` is what decides which of the two a caller gets,
+in one line.
+
+## Item 3: the hand-off hunk, written and not applied (`sim.rs` is another lane's)
+
+What exists today: `SimWorld` has `moving_pistons`, `block_ticks`, `fluid_ticks` and **zero
+`SlotStack` references**, `basis::cell` has **no `Hopper` variant**, and
+`block_hooks::evaluate_entity_inside` (the only producer of `WorldHookAction::HopperTryMoveItems`,
+block_hooks.rs:575) has **no caller anywhere in the workspace**: the whole 12-hook layer is inert.
+So the hunk is four pieces.
+
+```rust
+// 1. sim.rs:238: the kind whose tick is a release
+pub enum BlockTickKind { .., Hopper }
+
+// 2. sim.rs:480: a place's memory, what it holds and when it may hand one over again
+pub struct Held { pub slots: Vec<SlotStack>, pub due: i64 }  // absolute; the jar's saved
+                                                             // TransferCooldown is `due - game_time`
+pub struct SimWorld<'a, W: World> { .., containers: HashMap<BlockPos, Held> }
+
+// 3. sim.rs:2012: the arm, the whole rule in three calls
+BlockTickKind::Hopper => {
+    let Some(mut held) = self.containers.remove(&pos) else { return };
+    if self.game_time < held.due { return; }          // the phase says when; this is not a poll
+    let to = cell.facing().relative_by(pos, 1);        // HopperBlock getStateForPlacement
+    let mut recv = match self.containers.remove(&to) {
+        Some(h) => h.slots,
+        None => return,                                // no container facing: a hopper keeps its item
+    };
+    let moved = containers::hand_over(
+        &mut held.slots, containers::donors(HOPPER, -1), &mut recv,
+        |seat, one| one.item == recv[seat].item,       // the face's own gate, then canPlaceItem
+    ).is_some();
+    held.due = containers::due(self.game_time, moved, containers::MOVE_ITEM_SPEED);
+    if let Some(rate) = containers::receiver_rate(recv.was_empty, 0, recv.tick, self.game_time) {
+        ..                                             // the receiver's own due shortens to 7
+    }
+    let wait = (held.due - self.game_time) as u32;
+    self.containers.insert(to, Held { slots: recv, due: recv_due });
+    self.containers.insert(pos, held);
+    self.schedule_block_tick(pos, BlockTickKind::Hopper, wait);
+}
+```
+
+Blockers the hunk still needs, each in a file that is not mine: **`basis/cell.rs`** a
+`CellState::Hopper { facing, enabled }` (the enum ends at `Falling` today); **`sim.rs`** the store
+above plus one item entity carrying a `SlotStack` (there is none, so the suck half of the rule has no
+carrier); **`world.rs`** one defaulted `fn holds_items(&self, _: BlockPos) -> bool { false }` so the
+law can ask "is the face a container" without knowing the store; and **`redstone.rs`**,
+`dispenser_neighbor_changed` already owns the dropper's `+4` arm, so the dispense itself should call
+`hand_over` + `uniform_pivot` there rather than grow a second copy.
+
+## The generator behind it, and which existing generators are compound
+
+`Place` is not a new generator: it is `(Stock, Direction, Option<period>, predicate)`, that is
+capacity, direction, rate and filter, read as one row. Two suspects:
+
+1. **`fires` is compound.** It is `due` written as a countdown: `COOLDOWN.cool`, `*left > 0`, then
+   `*left = rate`. A caller that keeps an absolute `due` (the certificate's gait does) collapses
+   `fires` into `due`, and it survives only because `RATE` rows walk a string of ticks.
+2. **`receiver_rate` is a conjunction, not a generator**: "the receiver was empty" and "the receiver
+   ticked at or after its giver" are two facts a cell already has, and the answer is `8` or `7`.
+
+`uniform_pivot` decomposes into `math::JavaRandom::next_int` plus a **sweep** over the filled seats;
+`hand_over` decomposes into a sweep over donors and an `add_resource` (the merge that already
+existed). Nothing here wants a container type.
