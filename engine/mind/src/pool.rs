@@ -2226,9 +2226,9 @@ fn materialize_lazy_state(bot: &mut BotSlot, world: &WorldMirror, programs: &[wo
                     break;
                 };
                 let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    law::try_tick(&mut s, world, &input)
+                    law::server_tick(&mut s, world, &input)
                 }));
-                if !matches!(ok, Ok(Ok(()))) {
+                if !matches!(ok, Ok(Ok(_))) {
                     break;
                 }
             }
@@ -2344,9 +2344,9 @@ fn sample_flat_step_curve(
             return None;
         };
         let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            law::try_tick(&mut s, world, &input)
+            law::server_tick(&mut s, world, &input)
         }));
-        if !matches!(ok, Ok(Ok(()))) {
+        if !matches!(ok, Ok(Ok(_))) {
             return None;
         }
         poses.push(StepPose {
@@ -2797,10 +2797,10 @@ fn step_bot_physics(
 
             let prev_sprinting = bot.state.sprinting;
             let tick_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                law::try_tick(&mut bot.state, world, &input)
+                law::server_tick(&mut bot.state, world, &input)
             }));
             match tick_res {
-                Ok(Ok(())) => {}
+                Ok(Ok(_)) => {}
                 Ok(Err(e)) => {
                     if emit_statuses {
                         out.plan_statuses.push(PlanStatusOut {
@@ -2902,10 +2902,10 @@ fn step_bot_physics(
                 ..Default::default()
             };
             let tick_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                law::try_tick(&mut bot.state, world, &coast)
+                law::server_tick(&mut bot.state, world, &coast)
             }));
             match tick_res {
-                Ok(Ok(())) => {}
+                Ok(Ok(_)) => {}
                 _ => {
                     if emit_statuses {
                         out.plan_statuses.push(PlanStatusOut {

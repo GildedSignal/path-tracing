@@ -123,7 +123,7 @@ fn one_row_is_one_observation() {
             assert_eq!(f[8], "invulnerable", "row {line}: {row}");
             state.profile = Profile { invulnerable: true, ..Profile::default() }.into();
         }
-        let exposure = Exposure { sources, wall: wall(f[3]), tick: f[2].parse().unwrap() };
+        let exposure = Exposure { sources, contact: None, wall: wall(f[3]), tick: f[2].parse().unwrap() };
 
         let actual = ask(&mut state, exposure);
 
@@ -154,7 +154,7 @@ fn the_window_makes_a_per_tick_source_a_rate() {
     let mut s = PlayerState::default();
     let mut accepted = Vec::new();
     for tick in 0..32 {
-        if ask(&mut s, Exposure { sources: Source::HotFloor.bit(), wall: None, tick }).1 != 0 {
+        if ask(&mut s, Exposure { sources: Source::HotFloor.bit(), contact: None, wall: None, tick }).1 != 0 {
             accepted.push(tick);
         }
         law::basis::clock::COOLDOWN.cool(&mut s.hurt_cooldown.remaining_ticks);
