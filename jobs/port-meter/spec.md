@@ -10,14 +10,49 @@ is prose in a lane report and every wave re-derives it. This is the meter.
 ## The one line it prints
 
 ```
-port 41.2 % covered (612 of 1486), 18.7 % covered and judged; weighted 63.4 % of what a bot meets first
+port 41.2 % (612 of 1486) — rows 22.4 %, silos 18.8 % (9 named), judged 18.7 %; weighted 63.4 % of what a bot meets first
+yarn 6 generators + 2 kernels, 9 silos named, 14 reduced
 ```
 
-- **covered** — census rows whose evidence a command finds in the tree.
-- **covered and judged** — of those, the ones a *test* names at the boundary (the same judgement the yardstick's
-  judged fraction uses, so the two numbers cannot disagree).
-- **weighted** — the same coverage, weighted by what a bot on his server meets in its first thousand ticks. A port
-  that adds twenty flowfavours must not move the number that matters.
+- **the percentage** — census rows weighted by rung (`absent` 0, `silo` ¼, `row` and `kernel` and `reduced` 1), so a
+  mechanism spoken for by its own code moves it a quarter of the way, and only a row moves it fully.
+- **rows / silos** — the same sum split by rung: how much of nature is a parameter row of a generator, and how much is
+  still its own mechanism, named.
+- **judged** — of the claimed rows, the ones a *test* names at the boundary (the yardstick's own judgement, so the two
+  instruments cannot disagree).
+- **weighted** — the same coverage, weighted by what a bot on his server meets in its first thousand ticks. A port that
+  adds twenty flowers must not move the number that matters.
+- **yarn** — how many generators carry the whole law, how many kernels stay whole with a written folding condition, how
+  many silos are named as knots, and how many mechanisms were *deleted* because another explained them.
+
+## The port means the folding too
+
+Julien, same turn: "when i speak of the port i speak of folding and finding the generators too… just to be clear." A
+mechanism that has a module and a witness is **spoken for**, not **finished**: a silo is the yarn still knotted. So
+every census row carries a **rung**, and only the top two rungs count as the port:
+
+| rung | what it means | counts |
+|---|---|---|
+| `absent` | no law at all | 0 |
+| `silo` | ported as its own mechanism, not a row of a generator — must name `why-not-a-row` and its folding condition | 0.25 |
+| `row` | a parameterised row of an existing generator (`body`, `sweep`, `ray`, `clock`, `cell`, `contact`) | 1 |
+| `reduced` | it turned out to be another mechanism's special case and its code was **deleted**; the row names what absorbed it | 1, and it raises `yarn` |
+| a `kernel` | a true non-affine mechanism kept whole, with a written folding condition (`elytra`'s `‖v_xz‖`, the piston's candidate set) | 1, and it costs `yarn` |
+
+Evidence, per claimed row: `module:<path>::<fn>`, `table:<name>.tsv#<test file>`, or `-`. `--check` enforces:
+
+1. every `row`/`silo`/`kernel` line's module and function exist, and the named test names it and passes;
+2. a `silo` with no `why-not-a-row` note fails the commit — an un-named knot is the defect this meter exists for;
+3. a `kernel` with no folding condition fails, and the count of kernels prints: the target is the map's ~5 generators,
+   so a sixth kernel is a question, not a number;
+4. a `reduced` row must name the mechanism that absorbed it, and that mechanism must be in the census;
+5. every census row is in the map or reported as a gap — a row with no line is `absent`, so the number falls by default
+   rather than by omission;
+6. no line cites a deleted path.
+
+**The yarn number**, printed beside the percentages: `yarn 6 generators + 2 kernels, 9 silos named`. Fewer generators
+is better, a named silo is a to-do, and a `reduced` row is the only way the count of code can fall without the port
+falling with it — which is his whole thesis, as a number.
 
 ## The denominator is nature's inventory, frozen
 
@@ -43,22 +78,23 @@ jar version in `scripts/versions.json`.
 
 ## The numerator is evidence, never a claim
 
-`scripts/port.map.tsv`, one line per census row we claim: `name<TAB>state<TAB>evidence<TAB>note`, where
+`scripts/port.map.tsv`, one line per census row we claim: `name<TAB>rung<TAB>evidence<TAB>note`, where
 
-- `state` is `covered`, `partial` (it counts half) or `absent`;
+- `rung` is `row`, `silo`, `kernel`, `reduced` or `absent` (the ladder above);
 - `evidence` is `module:<path>::<fn>`, `table:<name>.tsv#<test file>`, or `-` for absent;
-- `note` names what is missing, in his vocabulary, when it is not plain.
+- `note` is `why-not-a-row:` for a silo, `folds-when:` for a kernel, `absorbed-by:` for a reduced row, and plain prose
+  otherwise — in his vocabulary, never ours.
 
 `scripts/port.sh --check` enforces:
 
-1. every `covered` line's module and function exist, and its test file names it;
-2. every `covered` table line's witness binary exists and passes (`cargo test -p law --test <name>`), so a covered
-   claim is a verdict and not a comment;
-3. every census row is either in the map or reported as a gap — a row with no line is **absent**, and the number falls
-   by default rather than by omission;
+1. every claimed line's module and function exist, and the named test names it and passes;
+2. a `silo` with no `why-not-a-row`, a `kernel` with no `folds-when`, or a `reduced` with no `absorbed-by` fails the
+   commit, with the file and the line;
+3. every census row is in the map or reported as a gap — a row with no line is `absent`, so the number falls by default
+   rather than by omission;
 4. `absent` lines may carry a `named-in:` note pointing at the module that refuses them (`Refusal`, `Unsupported`,
    `NeedsJoints`), because a refusal with a witness is worth more than a silence;
-5. no line may cite a deleted path, and a `partial` must say which half is missing.
+5. no line may cite a deleted path.
 
 ## Why it cannot be gamed, and why it is not a reward
 
@@ -75,7 +111,7 @@ jar version in `scripts/versions.json`.
 - `scripts/port.map.tsv` — the map, one line per claimed mechanism, reviewed in a diff like any table.
 - `scripts/port.sh` — prints the line; `--check` is the commit gate; `--gaps KIND` lists what is absent.
 - `.git/hooks/commit-msg` gains the edge: **a commit touching `engine/law` prints the line**, and `--check` fails a
-  commit that lowers a `covered` row without a note saying which mechanism moved.
+  commit that lowers a rung without a note saying which mechanism moved, and one that deletes a module without a `reduced` row pointing at what absorbed it.
 - `map/now.md` carries the line beside the yardstick block, in `<!-- port -->` markers, and `map/work.md`'s if-then
   graph gains the row.
 
