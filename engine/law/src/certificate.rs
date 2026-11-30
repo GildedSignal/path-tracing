@@ -72,7 +72,14 @@
 //!
 //! [`Wheel::renew`] is the other verb: an entry re-derived in place, under the same handle. It is
 //! how a machine that re-schedules itself keeps **one** slot instead of a slot per turn, and how an
-//! edit's wake is answered without moving the handle the claim was placed under.
+//! edit's wake is answered without moving the handle the claim was placed under. It is
+//! [`Wheel::replace`] applied to a re-derivation: the same install, for a claim that is *stated*
+//! rather than re-derived, which is what a timer's moved `until` is — a second trigger replaces the
+//! pending end instead of being refused a slot, and a cancelled end leaves nothing to fire.
+//!
+//! [`Wheel::release`] is the third: the slot of a machine whose block is gone returns to the free
+//! list and the next `place` fills it, so the slot table is the live set and not the history of
+//! every machine that ever was.
 //!
 //! The crossing computation is bounded by the *value's* range, not by the horizon: the daylight
 //! sensor has at most 16 steps per monotone branch, so a horizon of 100,000 ticks costs what one
@@ -729,6 +736,10 @@ impl SpaceTimeIndex {
 pub struct Wheel<C, F> {
     /// One slot per placed entry, never removed: the handle is the slot.
     slots: Vec<Option<Certificate<C, F>>>,
+    /// The slots no entry holds. A released handle lands here and the next [`Wheel::place`] fills
+    /// it, so a spent slot comes back instead of the table growing with every machine that ever
+    /// was: the slot table is the *live* set, not the set of everything that has ever been placed.
+    free: Vec<u32>,
     /// Handles in class order, each column sorted by the entry's canonical key.
     columns: [Vec<u32>; Class::COLUMNS],
     /// Gaits whose first cause has fired: zero wake-ups until an edit reaches them.
@@ -750,6 +761,7 @@ impl<C, F> Wheel<C, F> {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
+            free: Vec::new(),
             columns: std::array::from_fn(|_| Vec::new()),
             resting: Vec::new(),
             index: SpaceTimeIndex::default(),
@@ -762,18 +774,77 @@ impl<C, F> Wheel<C, F> {
 
     /// Place an entry: a slot, a place in its class's column, and its deps in the index. The
     /// returned handle is the way an edit names it.
+    ///
+    /// A released slot is filled before a fresh one is appended ([`Wheel::release`]), so the handle
+    /// table holds the live entries and not the history of them; a wheel that has only ever placed
+    /// still hands out `0, 1, 2 …`, which is why a handle is a position and never an identity.
     pub fn place(&mut self, entry: Certificate<C, F>) -> u32
     where
         C: Kind,
     {
-        let handle = self.slots.len() as u32;
         let column = entry.class().column();
-        self.index.insert(handle, entry.deps());
         let key = entry.key();
-        self.slots.push(Some(entry));
+        let handle = match self.free.pop() {
+            Some(handle) => {
+                self.slots[handle as usize] = Some(entry);
+                handle
+            }
+            None => {
+                self.slots.push(Some(entry));
+                (self.slots.len() - 1) as u32
+            }
+        };
+        self.index.insert(handle, self.slots[handle as usize].as_ref().expect("a filled slot").deps());
         let at = self.insert_at(column, key);
         self.columns[column].insert(at, handle);
         handle
+    }
+
+    /// Put a claim in a slot that already exists, under its own handle: the key, the column, the
+    /// kind and the dependencies all move to the new claim, and the handle does not.
+    ///
+    /// This is the wheel's install verb, and [`Wheel::renew`] is it applied to a re-derivation. It
+    /// exists because a *timer* is one entry whose end moves: a second trigger replaces the pending
+    /// end rather than being refused a slot (`schedule_turn`'s first-wins rule is the jar's block
+    /// tick queue, not a row's `until`), and a cancelled end must leave nothing behind to fire.
+    pub fn replace(&mut self, handle: u32, entry: Certificate<C, F>) -> bool
+    where
+        C: Kind,
+    {
+        let Some(old) = self.slots.get(handle as usize).and_then(Option::as_ref) else {
+            return false;
+        };
+        let (from, to) = (old.class().column(), entry.class().column());
+        let key = entry.key();
+        self.columns[from].retain(|h| *h != handle);
+        if to != from {
+            self.columns[to].retain(|h| *h != handle);
+        }
+        self.resting.retain(|h| *h != handle);
+        self.index.insert(handle, entry.deps());
+        self.slots[handle as usize] = Some(entry);
+        let at = self.insert_at(to, key);
+        self.columns[to].insert(at, handle);
+        true
+    }
+
+    /// Take an entry off the wheel: its column, its resting list, and its slot. The handle returns
+    /// to the free list, so the slot of a machine whose block is gone is the next machine's.
+    ///
+    /// The index is not walked: a stale subcell bit names a handle the entry's own [`Deps`] then
+    /// reject ([`Wheel::wake`] drops a handle whose slot is empty), so a release costs its column
+    /// membership and nothing per section — the same reason [`Wheel::renew`] only ever widens it.
+    pub fn release(&mut self, handle: u32) -> bool {
+        let Some(slot) = self.slots.get_mut(handle as usize) else {
+            return false;
+        };
+        let Some(entry) = slot.take() else {
+            return false;
+        };
+        self.columns[entry.class().column()].retain(|h| *h != handle);
+        self.resting.retain(|h| *h != handle);
+        self.free.push(handle);
+        true
     }
 
     fn key_of(&self, handle: u32) -> CertKey
@@ -980,22 +1051,11 @@ impl<C, F> Wheel<C, F> {
     where
         C: Kind,
     {
-        let Some(slot) = self.slots.get(handle as usize).and_then(Option::as_ref) else {
+        let Some(fresh) = self.slots.get(handle as usize).and_then(Option::as_ref).map(|e| e.re_derive(facts))
+        else {
             return false;
         };
-        let fresh = slot.re_derive(facts);
-        let (old, new) = (slot.class().column(), fresh.class().column());
-        let key = fresh.key();
-        self.columns[old].retain(|h| *h != handle);
-        if new != old {
-            self.columns[new].retain(|h| *h != handle);
-        }
-        self.resting.retain(|h| *h != handle);
-        self.index.insert(handle, fresh.deps());
-        self.slots[handle as usize] = Some(fresh);
-        let at = self.insert_at(new, key);
-        self.columns[new].insert(at, handle);
-        true
+        self.replace(handle, fresh)
     }
 }
 

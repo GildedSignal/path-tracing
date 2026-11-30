@@ -47,6 +47,7 @@ use crate::certificate::{
 };
 use crate::ticks::{MAX_TICKS_PER_TICK, SubTickCounter, TickPriority};
 use crate::world::block_pos;
+use crate::block_hooks::scheduled;
 use crate::world_hooks::{
     self, BucketContent, BucketSound, BucketStack, BucketUseResult, CellEvent,
     ButtonUseResult, SensorInput, TriggerEntity,
@@ -250,6 +251,46 @@ pub enum BlockTickKind {
     TripwireWire,
     TripwireHook,
     Scaffolding,
+    /// `DiodeBlock`: a repeater or a comparator. The two are one machine because they are one rule
+    /// (`redstone::diode_tick`); the state says which delay and whether the field is analog.
+    Repeater,
+    Comparator,
+    Observer,
+    /// `DispenserBlock`: the quasi-connectivity edge at `DISPENSER`, and the turn that clears it.
+    Dispenser,
+    /// `RedstoneTorchBlock` and its wall form.
+    Torch,
+}
+
+/// The blocks that owe a **scheduled turn**, and which machine each one owes: the jar's
+/// `Block` ↔ `ScheduledTick` pairing, written once.
+///
+/// This is the one table that reads a block's identity (`BlockId`), and it is the registry decode —
+/// what `BlockState.is(Blocks.X)` is in the jar — not a rule: every rule above and below reads a
+/// decoded fact. Three matches were copies of it (the `CellEvent::ScheduleTick` decode, the
+/// `has_scheduled_tick` query and the shape site) and a fourth case had no entry at all, which is
+/// how five devices came to exist with a `k = 1` face and no crossing.
+impl BlockTickKind {
+    pub fn of(block: BlockId) -> Option<Self> {
+        let name = block.name();
+        Some(match name {
+            "repeater" => Self::Repeater,
+            "comparator" => Self::Comparator,
+            "observer" => Self::Observer,
+            "dispenser" | "dropper" => Self::Dispenser,
+            "redstone_torch" | "redstone_wall_torch" => Self::Torch,
+            "tripwire_hook" => Self::TripwireHook,
+            "tripwire" => Self::TripwireWire,
+            "scaffolding" => Self::Scaffolding,
+            _ if name.ends_with("_button") => Self::Button,
+            _ if name.ends_with("_pressure_plate") => Self::PressurePlate,
+            _ if name.ends_with("_concrete_powder") => Self::FallingBlock,
+            "sand" | "red_sand" | "gravel" | "anvil" | "chipped_anvil" | "damaged_anvil" => {
+                Self::FallingBlock
+            }
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -304,6 +345,11 @@ impl Machine {
             Machine::Block(BlockTickKind::TripwireWire) => 3,
             Machine::Block(BlockTickKind::TripwireHook) => 4,
             Machine::Block(BlockTickKind::Scaffolding) => 5,
+            Machine::Block(BlockTickKind::Repeater) => 6,
+            Machine::Block(BlockTickKind::Comparator) => 7,
+            Machine::Block(BlockTickKind::Observer) => 8,
+            Machine::Block(BlockTickKind::Dispenser) => 9,
+            Machine::Block(BlockTickKind::Torch) => 10,
             Machine::Fluid(FluidTickKind::Water) => 8,
             Machine::Fluid(FluidTickKind::Lava) => 9,
         }
@@ -634,6 +680,9 @@ pub struct SimWorld<'a, W: World> {
     pub tripwire_positions: BTreeSet<BlockPos>,
     crowd_index: SpatialCrowdIndex,
     piston_push_scratch: Vec<Push>,
+    /// `RedstoneTorchBlock`'s static `toggles`: one list of turn-offs per torch cell, which is the
+    /// jar's own per-cell state (`redstone::torch::Toggles`) and not a field of the block.
+    torch_toggles: HashMap<BlockPos, crate::redstone::torch::Toggles>,
     rng_state: u64,
 }
 
@@ -667,6 +716,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             tripwire_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
+            torch_toggles: HashMap::new(),
             rng_state: 0x517c_c1b7_2722_0a95,
         }
     }
@@ -1001,6 +1051,35 @@ impl<'a, W: World> SimWorld<'a, W> {
         old_cell: &StateId,
         _moved_by_piston: bool,
     ) {
+        // A cell that owes a scheduled turn places its **first** one here, from its own row or its
+        // own crossing rule — never from a scan: the jar's `onPlace` is the last moment a cell's
+        // schedule can be computed for free, and after it the calendar carries the claim.
+        //
+        // A **device** settles at placement and nowhere else. A field write also fires `onPlace`
+        // (the jar's `setBlock(…, 2)` does not carry `SKIP_ON_PLACE`), but re-running the edge rule
+        // there would let a device arm itself from its own write: a dispenser that clears
+        // `TRIGGERED` would immediately hear itself and arm again. The crossing's rule is the one
+        // that just ran, so the placement rule is for a *new* block and nothing else.
+        //
+        // A **sensor**'s tick is idempotent — the row names one tick per field — so its arm runs on
+        // any write, which is what a press is.
+        let cell = *new_cell;
+        if let Some((row, pressed)) = sensor_owed(cell) {
+            self.schedule_sensor(pos, row, pressed);
+        } else if old_cell.block() != cell.block() {
+            if let Some(kind) = BlockTickKind::of(cell.block()) {
+                if matches!(
+                    kind,
+                    BlockTickKind::Repeater
+                        | BlockTickKind::Comparator
+                        | BlockTickKind::Observer
+                        | BlockTickKind::Dispenser
+                        | BlockTickKind::Torch
+                ) {
+                    self.device_neighbor(queue.as_deref_mut(), pos, cell);
+                }
+            }
+        }
         match new_cell.kind() {
             CellState::Fluid { kind, cell } => {
                 self.handle_liquid_block_place_or_neighbor(queue, pos, kind, cell);
@@ -1100,7 +1179,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                     CellState::Fluid { kind, cell: fcell } => {
                         self.handle_liquid_block_place_or_neighbor(Some(queue), pos, kind, fcell);
                     }
-                    _ => {}
+                    _ => {
+                        // Every device owns its own `neighborChanged`; a cell that owes no
+                        // scheduled turn answers nothing here and costs one table lookup.
+                        self.device_neighbor(Some(queue), pos, cell);
+                    }
                 }
             }
             UpdateEvent::Shape {
@@ -1115,6 +1198,26 @@ impl<'a, W: World> SimWorld<'a, W> {
                     return;
                 }
                 let cell = self.cell(pos);
+                // An observer arms on a change at the cell its `FACING` names and on nothing else:
+                // its `updateShape` is `redstone::observer_arms`, one rule with the world's reads.
+                if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Observer)
+                    && direction == cell.direction("facing")
+                {
+                    if let Some((ticks, priority)) = crate::redstone::observer_arms(
+                        true,
+                        cell.get("powered") == Some("true"),
+                        self.has_scheduled_tick(pos, cell.block()),
+                        false,
+                    ) {
+                        self.schedule_block_tick_prio(
+                            pos,
+                            BlockTickKind::Observer,
+                            ticks.max(0) as u32,
+                            priority,
+                        );
+                    }
+                    return;
+                }
                 match cell.kind() {
                     CellState::Door(door) => {
                         let other_dir = match door.half {
@@ -1269,6 +1372,9 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn get_signal(&self, pos: BlockPos, dir: Direction, wire_should_signal: bool) -> u8 {
         let cell = self.cell(pos);
+        if let Some(level) = self.device_signal(pos, cell, dir) {
+            return level;
+        }
         let own = match cell.kind() {
             CellState::RedstoneWire { power } => {
                 if !wire_should_signal || dir == Direction::Down {
@@ -1302,6 +1408,9 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn get_direct_signal(&self, pos: BlockPos, dir: Direction, wire_should_signal: bool) -> u8 {
         let cell = self.cell(pos);
+        if let Some(level) = self.device_signal(pos, cell, dir) {
+            return level;
+        }
         match cell.kind() {
             CellState::RedstoneWire { .. } => {
                 if wire_should_signal {
@@ -1353,6 +1462,48 @@ impl<'a, W: World> SimWorld<'a, W> {
         Self::neighbor_signal(pos, Some(facing), 1, signal) != 0
             || signal(pos, Direction::Down) != 0
             || Self::neighbor_signal(Direction::Up.relative(pos), Some(Direction::Down), 1, signal) != 0
+    }
+
+    /// The five devices' `getSignal` / `getDirectSignal`, which are one answer each: a repeater and
+    /// a comparator emit only through the cell in front of them (`DiodeBlock`; `15`, or the
+    /// comparator's own analog level), an observer only into its output face, a torch on every face
+    /// but its blanked one, and a dispenser nowhere. `None` for a cell that is not one of the five,
+    /// so the wire, the lever and the sensors below are untouched.
+    ///
+    /// `dir` is the jar's own parameter: the direction **from the asking cell to this one**, which
+    /// is why a device answers on its `FACING` — that is the face the cell in front of it sees.
+    fn device_signal(&self, pos: BlockPos, cell: StateId, dir: Direction) -> Option<u8> {
+        let kind = BlockTickKind::of(cell.block())?;
+        let on = |property: &str| cell.get(property) == Some("true");
+        Some(match kind {
+            BlockTickKind::Repeater | BlockTickKind::Comparator => {
+                if !on("powered") || dir != cell.direction("facing") {
+                    return Some(0);
+                }
+                match kind {
+                    BlockTickKind::Comparator => crate::redstone::comparator::calculate_output_signal(
+                        self.diode_input(pos, cell),
+                        self.comparator_side(pos, cell),
+                        self.comparator_mode(cell),
+                    )
+                    .clamp(0, 15) as u8,
+                    _ => 15,
+                }
+            }
+            BlockTickKind::Observer => u8::from(on("powered") && dir == cell.direction("facing")) * 15,
+            BlockTickKind::Torch => {
+                let facing = match cell.get("facing") {
+                    Some(_) => cell.direction("facing"),
+                    None => Direction::Up,
+                };
+                crate::redstone::torch::wall_get_signal(on("lit"), facing, dir) as u8
+            }
+            // A dispenser emits nothing: it is a machine, not a source.
+            BlockTickKind::Dispenser => 0,
+            // A cell that owes some *other* turn — a plate, a button, a wire, sand — answers below,
+            // in `get_signal`'s own arms.
+            _ => return None,
+        })
     }
 
     fn update_redstone_wire(
@@ -2139,6 +2290,14 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn run_block_tick(&mut self, pos: BlockPos, kind: BlockTickKind) {
         let cell = self.cell(pos);
         match kind {
+            // The five devices: one crossing each, computed by `redstone`'s row for the device and
+            // applied here. A device whose field agrees owes nothing, and that emptiness is why a
+            // redstone line costs the calendar no entry at all while nothing feeds it.
+            BlockTickKind::Repeater
+            | BlockTickKind::Comparator
+            | BlockTickKind::Observer
+            | BlockTickKind::Dispenser
+            | BlockTickKind::Torch => self.run_device_tick(pos, kind, cell),
             BlockTickKind::FallingBlock => {
                 if !matches!(cell.kind(), CellState::Falling(_)) {
                     return;
@@ -2185,6 +2344,256 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         }
     }
+    // ------------------------------------------------------------------------
+    // The five scheduled devices: what a turn makes of a crossing
+    // ------------------------------------------------------------------------
+
+    /// A scheduled device's turn. `redstone`'s row for the device computes the crossing
+    /// (`block_hooks::scheduled`); the world does three things with it — write the field, place the
+    /// tick owed next, and let the cell that reads the field re-read itself — and nothing else.
+    ///
+    /// The guard is the machine's own block: a turn whose cell has become something else has
+    /// nothing to run, and the entry that named it is released when the block went (see
+    /// [`SimWorld::release_machine`]).
+    fn run_device_tick(&mut self, pos: BlockPos, kind: BlockTickKind, cell: StateId) {
+        if BlockTickKind::of(cell.block()) != Some(kind) {
+            return;
+        }
+        let turn = match kind {
+            BlockTickKind::Repeater | BlockTickKind::Comparator => {
+                scheduled::diode(cell, self.diode_locked(pos, cell), self.diode_reads_on(pos, cell))
+            }
+            BlockTickKind::Observer => scheduled::observer(cell),
+            BlockTickKind::Dispenser => scheduled::dispenser(cell),
+            BlockTickKind::Torch => {
+                let real = self.game_time;
+                let signal = self.has_neighbor_signal(pos);
+                let toggles = self.torch_toggles.entry(pos).or_default();
+                scheduled::torch(cell, signal, toggles, real)
+            }
+            _ => return,
+        };
+        self.apply_turn(pos, kind, cell.block(), turn);
+    }
+
+    /// Apply one device turn: the tick it owes, then the field, then the cells that read it.
+    ///
+    /// The tick goes **first**, and that is the one thing here that is not the jar's literal order
+    /// (`setBlock`, then `scheduleTick`): a field write fires `onPlace`, and `onPlace` is where a
+    /// *placed* device settles itself against what feeds it. The queue refuses a second request for
+    /// a machine already owed, so writing first would let the placement rule claim the tick the
+    /// crossing owes — and a burnt-out torch's restart at `TORCH_RESTART` would be the request that
+    /// lost. The crossing's own rule is the one that just ran; it gets the slot.
+    ///
+    /// The write carries `CLIENTS` (`flags = 2`), which is *not* a neighbour update: the
+    /// announcement is the turn's own, and `updateNeighborsInFront` is a different set of cells
+    /// than `setBlock`'s six.
+    fn apply_turn(&mut self, pos: BlockPos, kind: BlockTickKind, block: BlockId, turn: scheduled::Turn) {
+        if let Some((delay, priority)) = turn.next {
+            self.schedule_block_tick_prio(pos, kind, delay, priority);
+        }
+        if let Some(next) = turn.write {
+            self.set_cell_with_flags(pos, next, update_flags::CLIENTS);
+        }
+        match turn.announce {
+            scheduled::Announce::Nothing => {}
+            scheduled::Announce::Front(dir) => {
+                let front = dir.relative(pos);
+                self.with_neighbor_queue(|_, queue| {
+                    queue.neighbor_changed(front, block, false);
+                    queue.update_neighbors_except(front, block, Some(dir.opposite()));
+                });
+            }
+            scheduled::Announce::Around => {
+                self.enqueue_update_neighbors(None, pos, block, None)
+            }
+        }
+    }
+
+    /// `DiodeBlock.getInputSignal`: the level at the cell the state's `FACING` names — its input
+    /// side — which `get_signal` already folds the wire's own clause into.
+    fn diode_input(&self, pos: BlockPos, cell: StateId) -> i32 {
+        let facing = cell.direction("facing");
+        i32::from(self.get_signal(facing.relative(pos), facing, true))
+    }
+
+    /// `DiodeBlock.shouldTurnOn`: a repeater turns on at any input above zero; a comparator at the
+    /// signal its own arithmetic computes, which is the same row read as a bit.
+    fn diode_reads_on(&self, pos: BlockPos, cell: StateId) -> bool {
+        let input = self.diode_input(pos, cell);
+        if BlockTickKind::of(cell.block()) != Some(BlockTickKind::Comparator) {
+            return input > 0;
+        }
+        scheduled::comparator_turns_on(input, self.comparator_side(pos, cell), self.comparator_mode(cell))
+    }
+
+    /// `ComparatorBlock`'s `MODE` property, as the rule's own enum: one decode, so the comparator's
+    /// turn and its emitted level cannot disagree about which row it is on.
+    fn comparator_mode(&self, cell: StateId) -> crate::redstone::comparator::Mode {
+        if cell.get("mode") == Some("subtract") {
+            crate::redstone::comparator::Mode::Subtract
+        } else {
+            crate::redstone::comparator::Mode::Compare
+        }
+    }
+
+    /// `DiodeBlock.getAlternateSignal`'s two sides, as the level they carry: the jar takes the
+    /// larger of the two cells beside the diode's `FACING` axis.
+    ///
+    /// A **repeater** is held still by a powered diode on either side, which is what [`Self::diode_locked`]
+    /// reads; the jar's other input here is a solid neighbour's direct signal, which needs the
+    /// conductor's read-through and is not carried yet.
+    fn comparator_side(&self, pos: BlockPos, cell: StateId) -> i32 {
+        let facing = cell.direction("facing");
+        Direction::HORIZONTAL
+            .into_iter()
+            .filter(|side| *side != facing && *side != facing.opposite())
+            .map(|side| i32::from(self.get_signal(side.relative(pos), side, true)))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// `DiodeBlock.isLocked`: a powered diode on either side of the `FACING` axis holds the field
+    /// still — the repeater's own read. A comparator's `sideInputDiodesOnly` is `false`, so its
+    /// lock also counts a solid neighbour's direct signal; that half is the same missing
+    /// read-through as [`Self::comparator_side`]'s.
+    fn diode_locked(&self, pos: BlockPos, cell: StateId) -> bool {
+        let facing = cell.direction("facing");
+        let is_diode = |p: BlockPos| {
+            matches!(
+                BlockTickKind::of(self.cell(p).block()),
+                Some(BlockTickKind::Repeater | BlockTickKind::Comparator)
+            )
+        };
+        Direction::HORIZONTAL
+            .into_iter()
+            .filter(|side| *side != facing && *side != facing.opposite())
+            .any(|side| {
+                let at = side.relative(pos);
+                is_diode(at) && self.cell(at).get("powered") == Some("true")
+            })
+    }
+
+    /// A device's `neighborChanged` (and, for a torch, its `onPlace`): the schedule a neighbour's
+    /// change buys. Every arm is the device's own rule with the world's reads filled in, so a
+    /// device adds no predicate of its own, and a cell that owes no scheduled turn costs one table
+    /// lookup and no arm.
+    fn device_neighbor(&mut self, mut queue: Option<&mut NeighborQueue<BlockId>>, pos: BlockPos, cell: StateId) {
+        let Some(kind) = BlockTickKind::of(cell.block()) else {
+            return;
+        };
+        let due = match kind {
+            BlockTickKind::Repeater | BlockTickKind::Comparator => {
+                let facing = cell.direction("facing");
+                let output = facing.opposite();
+                let front = output.relative(pos);
+                let front_cell = self.cell(front);
+                let front_is_diode = matches!(
+                    BlockTickKind::of(front_cell.block()),
+                    Some(BlockTickKind::Repeater | BlockTickKind::Comparator)
+                );
+                let prioritize = crate::redstone::feeds_into_diode(
+                    front_is_diode,
+                    front_is_diode && front_cell.direction("facing") != output,
+                );
+                let setting = cell.get("delay").and_then(|d| d.parse().ok()).unwrap_or(1);
+                crate::redstone::diode_neighbor_schedule(
+                    crate::redstone::repeater_game_delay(setting),
+                    self.diode_locked(pos, cell),
+                    cell.get("powered") == Some("true"),
+                    self.diode_reads_on(pos, cell),
+                    self.has_scheduled_tick(pos, cell.block()),
+                    prioritize,
+                )
+                .map(|(ticks, row)| {
+                    // One guard (`diode_neighbor_schedule`), and the priority is each device's own
+                    // row: `DIODE_PRIORITY` for a repeater, `COMPARATOR` for a comparator.
+                    let priority = if kind == BlockTickKind::Comparator {
+                        crate::redstone::comparator::priority(prioritize)
+                    } else {
+                        row
+                    };
+                    (ticks.max(0) as u32, priority)
+                })
+            }
+            BlockTickKind::Dispenser => {
+                let above = Direction::Up.relative(pos);
+                match crate::redstone::dispenser_neighbor_changed(
+                    cell.get("triggered") == Some("true"),
+                    self.has_neighbor_signal(pos),
+                    self.has_neighbor_signal(above),
+                ) {
+                    crate::redstone::DispenserEdge::Arm { dispense_after } => {
+                        // The edge writes `TRIGGERED` in the tick it arms the turn
+                        // (`DispenserBlock.neighborChanged @75`), so the turn has a field to clear.
+                        let on = cell.with_bool("triggered", true);
+                        self.apply_set_cell(queue.as_deref_mut(), pos, on, update_flags::CLIENTS, update_flags::DEFAULT_LIMIT);
+                        Some((dispense_after.max(0) as u32, crate::redstone::DISPENSER.1))
+                    }
+                    crate::redstone::DispenserEdge::Disarm => {
+                        let off = cell.with_bool("triggered", false);
+                        self.apply_set_cell(queue.as_deref_mut(), pos, off, update_flags::CLIENTS, update_flags::DEFAULT_LIMIT);
+                        None
+                    }
+                    crate::redstone::DispenserEdge::NoChange => None,
+                }
+            }
+            // A torch owes a tick exactly when its field and its inverted input disagree
+            // (`redstone::owes(lit, !signal)`), which is one comparison and no state.
+            BlockTickKind::Torch
+                if crate::redstone::owes(
+                    cell.get("lit") == Some("true"),
+                    !self.has_neighbor_signal(pos),
+                ) =>
+            {
+                Some((crate::redstone::TORCH.0 as u32, crate::redstone::TORCH.1))
+            }
+            _ => None,
+        };
+        if let Some((delay, priority)) = due {
+            self.schedule_block_tick_prio(pos, kind, delay, priority);
+        }
+    }
+
+    /// A machine's entry, released once the machine is gone: a block that no longer holds the
+    /// machine it owed a turn to has nothing left to say, and its slot is the next machine's.
+    ///
+    /// The release is here — **after the turn ran** — and never at the write. `LevelChunkTicks` is
+    /// not touched by `setBlock`, so a turn an edit lands on still runs and runs first; what the
+    /// edit changes is only what the turn finds when it gets there. Releasing at the write would
+    /// delete the turn the jar runs, which is what `world_calendar`'s edit witness measures.
+    fn finish_turn(&mut self, cause: CellCause) {
+        let Machine::Block(kind) = cause.machine else {
+            return;
+        };
+        if BlockTickKind::of(self.cell(cause.pos).block()) == Some(kind) {
+            return;
+        }
+        if let Some(handle) = self.machines.remove(&(cause.machine, cause.pos)) {
+            self.calendar.release(handle);
+        }
+        self.torch_toggles.remove(&cause.pos);
+    }
+
+    /// A sensor cell's first change, scheduled **once** at the moment the cell is written: the row
+    /// states the tick it owes — `press` while its field stands, `release` when it has fallen, and
+    /// the kind of entry that tick is — and `sensors::deadline` is where that becomes a crossing.
+    /// A cell that owes nothing places nothing: `None` is a result, not a miss.
+    ///
+    /// This is the world's only placer of a sensor's tick, so a row change reaches every sensor at
+    /// once and no call site restates the number.
+    fn schedule_sensor(&mut self, pos: BlockPos, row: crate::sensors::Sensor, pressed: bool) -> bool {
+        let now = self.game_time.max(0) as u64;
+        let Some(crossing) = row.next_change(pos, pressed, now, i64::MAX as u64) else {
+            return false;
+        };
+        let Some(kind) = BlockTickKind::of(self.cell(pos).block()) else {
+            return false;
+        };
+        let delay = crossing.at.saturating_sub(now).min(u32::MAX as u64) as u32;
+        self.schedule_block_tick(pos, kind, delay)
+    }
+
     fn tick_falling_blocks(&mut self) -> usize {
         let mut ticked = 0usize;
         let len = self.falling_blocks.len();
@@ -2580,14 +2989,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                     self.enqueue_update_neighbors(queue.as_deref_mut(), pos, source_id, None);
                 }
                 CellEvent::ScheduleTick { pos, block_id, delay } => {
-                    let kind = match block_id.name() {
-                        "tripwire_hook" => BlockTickKind::TripwireHook,
-                        "tripwire" => BlockTickKind::TripwireWire,
-                        name if name.ends_with("_button") => BlockTickKind::Button,
-                        name if name.ends_with("_pressure_plate") => BlockTickKind::PressurePlate,
-                        other => unreachable!("unsupported scheduled cell event: {other}"),
-                    };
-                    self.schedule_block_tick(pos, kind, delay);
+                    // The emitter names the block and the tick; the block names the machine
+                    // (`BlockTickKind::of`), which is the jar's own `scheduleTick(pos, this, delay)`.
+                    if let Some(kind) = BlockTickKind::of(block_id) {
+                        self.schedule_block_tick(pos, kind, delay);
+                    }
                 }
                 CellEvent::ScheduleFluidTick { pos, fluid, delay } => {
                     let kind = if fluid == BucketContent::Lava { FluidTickKind::Lava } else { FluidTickKind::Water };
@@ -2636,23 +3042,37 @@ impl<'a, W: World> SimWorld<'a, W> {
             .map(SimLivingEntity::as_trigger_entity).collect()
     }
 
+    /// The entity phase's one sensor question: which cells does a body's own box reach. A plate or
+    /// a wire is never asked anything until a body is in it, and a cell with no body in it is not
+    /// looked at at all — `contact`, not a poll: the cell's schedule comes from its row
+    /// ([`Self::schedule_sensor`]), and this is only the trigger set arriving.
+    ///
+    /// A body leaving is not this path's either: the plate owes its `press` from the tick it stood,
+    /// so the fall is the deadline's and not a per-tick re-read's.
     fn check_world_hooks(&mut self) {
         let triggers = self.trigger_entities();
-        if !triggers.is_empty() {
-            let plates: Vec<BlockPos> = self.pressure_plate_positions.iter().copied().collect();
-            for p in plates {
-                self.sensor_input(p, SensorInput::Contact { bodies: &triggers, arrows: &[], client: false });
-            }
-
-            let wires: Vec<BlockPos> = self.tripwire_positions.iter().copied().collect();
-            for w in wires {
-                if let CellState::TripwireWire(wire_st) = self.cell(w).kind() {
-                    let box_w = wire_st.shape().moved(Vec3::block_corner(w));
-                    for &tr in &triggers {
-                        if tr.bbox.intersects(box_w) {
-                            self.rule(None, |sim, evs| world_hooks::tripwire_entity_inside(&mut Pending::new(sim), w, false, tr, evs));
-                        }
-                    }
+        if triggers.is_empty() {
+            return;
+        }
+        let reached = |cells: &BTreeSet<BlockPos>| -> Vec<BlockPos> {
+            cells
+                .iter()
+                .copied()
+                .filter(|pos| triggers.iter().any(|t| t.bbox.intersects(cell_box(*pos))))
+                .collect()
+        };
+        let plates = reached(&self.pressure_plate_positions);
+        let wires = reached(&self.tripwire_positions);
+        for pos in plates {
+            self.sensor_input(pos, SensorInput::Contact { bodies: &triggers, arrows: &[], client: false });
+        }
+        for pos in wires {
+            if let CellState::TripwireWire(wire_st) = self.cell(pos).kind() {
+                let box_w = wire_st.shape().moved(Vec3::block_corner(pos));
+                for trigger in triggers.iter().filter(|t| t.bbox.intersects(box_w)) {
+                    self.rule(None, |sim, evs| {
+                        world_hooks::tripwire_entity_inside(&mut Pending::new(sim), pos, false, *trigger, evs)
+                    });
                 }
             }
         }
@@ -2733,6 +3153,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             Machine::Block(kind) => self.run_block_tick(cause.pos, kind),
             Machine::Fluid(kind) => self.run_fluid_tick(cause.pos, kind),
         }
+        self.finish_turn(cause);
     }
 }
 
@@ -2759,13 +3180,10 @@ impl<W: World> WorldMut for SimWorld<'_, W> {
     }
 
     fn has_scheduled_tick(&self, pos: BlockPos, block: BlockId) -> bool {
-        let kind = match block.name() {
-            "tripwire_hook" => BlockTickKind::TripwireHook,
-            "tripwire" => BlockTickKind::TripwireWire,
-            _ => return false,
-        };
         // The entry is the queue: a machine that still owes a turn is a machine that is scheduled.
-        self.machine_handle(pos, Machine::Block(kind)).is_some_and(|h| self.owed(h))
+        // Every block that owes one is in the table, so no machine is left out of the answer.
+        BlockTickKind::of(block)
+            .is_some_and(|kind| self.machine_handle(pos, Machine::Block(kind)).is_some_and(|h| self.owed(h)))
     }
 }
 
@@ -2804,6 +3222,28 @@ impl<W: World> WorldMut for Pending<'_, '_, W> {
     fn has_scheduled_tick(&self, pos: BlockPos, block: BlockId) -> bool {
         self.sim.has_scheduled_tick(pos, block)
     }
+}
+
+/// One cell as the box a body must reach to be in it: the unit cube at `pos`. The plate's own
+/// `TOUCH_AABB` is the row's, read where the count is made; this is only "is the body near enough
+/// that the cell is worth asking".
+fn cell_box([x, y, z]: BlockPos) -> Aabb {
+    Aabb::new(x as f64, y as f64, z as f64, x as f64 + 1.0, y as f64 + 1.0, z as f64 + 1.0)
+}
+
+/// The sensor row a cell answers, and the field it holds now: the one decode from a cell to
+/// `sensors::SENSORS`, so no call site names a row and a row change reaches every caller.
+///
+/// `None` for a cell the sensor table does not hold — which is *not* the same as a cell that owes
+/// nothing: a held row whose field is down owes nothing arithmetically, and `next_change` says so.
+fn sensor_owed(cell: StateId) -> Option<(crate::sensors::Sensor, bool)> {
+    Some(match cell.kind() {
+        CellState::Button(button) => (button.sensor(), button.powered),
+        CellState::PressurePlate(plate) => (plate.kind.row(), plate.signal > 0),
+        CellState::TripwireWire(wire) => (wire.sensor(), wire.powered),
+        CellState::TripwireHook(hook) => (hook.sensor(), hook.powered),
+        _ => return None,
+    })
 }
 
 fn piston_head_boxes(facing: Direction) -> [Aabb; 2] {

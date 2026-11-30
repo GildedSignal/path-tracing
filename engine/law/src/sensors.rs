@@ -25,6 +25,7 @@
 //! `support: None`.
 
 use crate::interact::{direct, Direction, Power};
+use crate::BlockPos;
 
 /// What a sensor cell counts — which generator reads its trigger set. The geometry is the caller's,
 /// so the row states only which kind it reads.
@@ -129,6 +130,30 @@ pub enum Until {
     Timer,
 }
 
+impl Until {
+    /// The entry this column makes, as the event it carries: a row whose certificate ends at an
+    /// edit owes **no** entry (that emptiness is the proof), a `Deadline` row owes a re-check and a
+    /// `Timer` row owes an end. This is the column read as the entry, so a row that says `Timer` is
+    /// the only thing that has to say so — a caller that passed the cause itself would be the
+    /// second copy of the same fact (`certificate::Cause` ↔ `Until`, one per row).
+    pub const fn cause(self) -> Option<crate::sensors::deadline::Cause> {
+        match self {
+            Self::Edit => None,
+            Self::Deadline => Some(crate::sensors::deadline::Cause::Recheck),
+            Self::Timer => Some(crate::sensors::deadline::Cause::End),
+        }
+    }
+
+    /// Is a row's field a timed phase, whose pending end a second trigger **replaces** instead of
+    /// being refused a second request? One column read. The wheel's verb for it is
+    /// [`crate::certificate::Wheel::replace`]; the rows that state it (`detector_rail`, the two
+    /// targets, `sculk_sensor`) have no world caller yet — their blocks' tick arms and their
+    /// trigger paths are `block_hooks`' and `projectiles`', not this lane's.
+    pub const fn is_timer(self) -> bool {
+        matches!(self, Self::Timer)
+    }
+}
+
 /// One sensor row: the seven columns the six behaviours differ in.
 ///
 /// `press` is the tick a sense owes and a rising field re-reads itself on; `release` is the tick a
@@ -179,6 +204,61 @@ impl Sensor {
     /// The tick a falling field owes.
     pub const fn fall_tick(self, changed: bool) -> Option<u32> {
         if changed { self.owed(false) } else { None }
+    }
+
+    /// The row's index in [`SENSORS`], 1-based: the evidence a claim derived from it is judged by,
+    /// so an entry says which table line it stands on instead of `Table::Unwitnessed`.
+    pub fn evidence_row(self) -> u16 {
+        SENSORS
+            .iter()
+            .position(|(_, row)| *row == self)
+            .map_or(0, |i| i as u16 + 1)
+    }
+
+    /// The facts this row's deadline is derived from, with the row stating **both** numbers a
+    /// caller would otherwise have to know: the tick it owes (`press` while the field stands,
+    /// `release` when it has fallen — [`Sensor::owed`]) and the kind of entry that tick is (the
+    /// `until` column). A caller supplies the cell, the field it holds and the moment; nothing else.
+    ///
+    /// The seat is the sensor column, `NORMAL` (every `SCHED(…)` the jar rows carry is a plain
+    /// block tick), the cell's own hash as the id — two cells at one tick sort by cell, not by the
+    /// order they were placed in — the sensor table as the owner and `sensors.tsv` as the evidence.
+    pub fn deadline(self, pos: BlockPos, pressed: bool, pressed_at: u64, horizon: u64) -> deadline::Facts {
+        deadline::Facts {
+            seat: crate::certificate::Seat {
+                class: crate::certificate::Class::Sensor,
+                priority: crate::ticks::TickPriority::Normal,
+                id: (pos[0] as i64) << 40 | (pos[1] as i64) << 20 | pos[2] as i64,
+                owner: crate::certificate::Generator::Sensor,
+                evidence: crate::certificate::Evidence {
+                    table: crate::certificate::Table::Sensors,
+                    row: self.evidence_row(),
+                },
+                local: crate::certificate::Local::ROOT,
+            },
+            pos,
+            pressed_at,
+            owes: self.owed(pressed).unwrap_or(0),
+            horizon,
+            cause: self.until.cause().unwrap_or(deadline::Cause::Recheck),
+        }
+    }
+
+    /// The tick this row's cell next changes at, and what that change is: the row's certificate,
+    /// computed by [`deadline::derive`] and read for its one crossing.
+    ///
+    /// `pressed` is the field the cell holds now, and it is the row's own column that says what the
+    /// cell owes next — `press` while the field stands, `release` when it has fallen, nothing where
+    /// the row states neither. This is the world's question, answered by the row and never re-asked
+    /// per tick; `None` is a result (a cell that owes nothing schedules nothing).
+    pub fn next_change(
+        self,
+        pos: BlockPos,
+        pressed: bool,
+        pressed_at: u64,
+        horizon: u64,
+    ) -> Option<deadline::Deadline> {
+        deadline::derive(&self.deadline(pos, pressed, pressed_at, horizon)).next_at_or_after(pressed_at)
     }
 
     /// `getSignal`/`getDirectSignal` as the `Power` row: the field, and the face it leaves by.
@@ -357,6 +437,9 @@ pub mod deadline {
     use crate::certificate::{Certificate, Crossing, Dep, Deps, Seat};
     use crate::BlockPos;
 
+    /// The crossing a row's deadline names: the tick it moves at, and what the move is.
+    pub type Deadline = Crossing<Cause>;
+
     /// What the deadline does when it comes due.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Cause {
@@ -412,16 +495,24 @@ pub mod deadline {
         [pos[0], pos[1] - 1, pos[2]]
     }
 
+    /// The one tick a row's deadline names, or `None` when it names none inside the horizon: the
+    /// tick the field was set plus the row's `press`, refused when the row owes nothing (a
+    /// `press` of `None`) or when the tick lies past what the caller trusts. One arithmetic, read
+    /// by [`derive`] and — through [`super::Sensor::next_change`] — by the world.
+    pub fn at(facts: &Facts) -> Option<u64> {
+        let at = facts.pressed_at.saturating_add(facts.owes as u64);
+        (facts.owes > 0 && at <= facts.horizon).then_some(at)
+    }
+
     /// The entry: one crossing at `pressed_at + owes`, ascending by construction, or silence when
     /// the row owes no tick at all.
     pub fn derive(facts: &Facts) -> Certificate<Cause, Facts> {
         let deps = deps(facts);
-        let at = facts.pressed_at.saturating_add(facts.owes as u64);
-        if facts.owes == 0 || at > facts.horizon {
+        let Some(at) = at(facts) else {
             // The row owes nothing, or the tick lies past what the caller trusts: either way the
             // answer inside the horizon is silence, and the emptiness is the certificate.
             return Certificate::nothing(facts.seat, deps, facts.horizon, derive);
-        }
+        };
         let crossings = [Crossing { at, cause: facts.cause }];
         Certificate::new(facts.seat, Box::new(crossings), deps, facts.horizon, derive)
     }
