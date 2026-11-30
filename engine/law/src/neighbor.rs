@@ -1,12 +1,27 @@
-//! Mojang 26.2 synchronous neighbor & shape update cascade (`Level.setBlock` flags,
-//! `NeighborUpdater`, `CollectingNeighborUpdater`, `DefaultRedstoneWireEvaluator`
-//! / `RedstoneWireEvaluator`, `DoorBlock`/`TrapDoorBlock`/`FenceGateBlock`,
-//! `LadderBlock` support-loss pop).
+//! A neighbour update is a **`cell` write, then that cell's six-neighbour stencil fired at radius
+//! 1 and delay 0**: `Level.setBlock` reads the write's flags, the stencil runs in a declared
+//! order, and a bounded count stops it. This file is that stencil and nothing per class -- every
+//! rule that used to live here as its own function is a row of `cell` elsewhere:
 //!
-//! Ported from:
+//! | rule | generator | parameters |
+//! |---|---|---|
+//! | a direction | `cell`'s lattice row | `step`, `opposite`, `axis` (one `ROW` table) |
+//! | which neighbours fire | `cell` | [`update_flags`] (11 bits) |
+//! | the order they fire in | `cell` | [`UPDATE_ORDER`], [`UPDATE_SHAPE_ORDER`] |
+//! | what a `setBlock` does | `cell` | [`decide_update_or_destroy`] + the [`NeighborQueue`] cap |
+//! | the wire's power | `cell` (a bounded field) | [`redstone_wire_target_strength`]: 15, weaken one |
+//! | the wire's reads | `cell`'s reacts-to column | [`redstone_wire_side_signal`]: three offsets |
+//! | a door's toggle | `cell` (an openable row) | [`powered_toggle_on_signal`], flag `CLIENTS` |
+//! | a ladder's pop | `cell::SurviveRule::Attached` | `facing` -- **not here**; `WorldMut::can_survive` |
+//!
+//! The queue is the one thing in this file that is *not* a generator row, and that is the finding:
+//! a cascade draining to its cap is what the calendar (`certificate::Wheel`) deletes. A periodic
+//! machine -- two repeaters in a loop -- never settles, so the drain can only stop at
+//! `DEFAULT_LIMIT`; a gait entry carries the period instead and owes zero wake-ups.
+//!
+//! `CollectingNeighborUpdater` bytecode and the port's two order dossiers:
 //! - `lab/results/local-20261112-1251-1-6-port-update-order/dossier.md`
 //! - `lab/results/local-20261114-1158-1-0-port-update-order/dossier.md`
-//! - `CollectingNeighborUpdater` bytecode in `server-26.2.jar`
 
 use crate::{Axis, BlockPos};
 
@@ -22,6 +37,29 @@ pub enum Direction {
     West = 4,
     East = 5,
 }
+
+/// One row of the lattice, indexed by `Direction as usize` -- which *is* the direction's 3D data
+/// value, so the index and the payload are one number. Every projection below reads a column, so
+/// the six directions are stated once and no two projections can disagree; `from_3d_data` reads the
+/// same rows, which is exactly vanilla's `BY_3D_DATA[abs(v % 6)]` because the six of them are the
+/// whole table (`v & 7` is the port's period-8 mask, kept: for every `u8` the two agree, 6 reading
+/// Down and 7 reading Up).
+#[derive(Clone, Copy)]
+struct Row {
+    id: Direction,
+    step: BlockPos,
+    opposite: Direction,
+    axis: Axis,
+}
+
+const ROW: [Row; 6] = [
+    Row { id: Direction::Down, step: [0, -1, 0], opposite: Direction::Up, axis: Axis::Y },
+    Row { id: Direction::Up, step: [0, 1, 0], opposite: Direction::Down, axis: Axis::Y },
+    Row { id: Direction::North, step: [0, 0, -1], opposite: Direction::South, axis: Axis::Z },
+    Row { id: Direction::South, step: [0, 0, 1], opposite: Direction::North, axis: Axis::Z },
+    Row { id: Direction::West, step: [-1, 0, 0], opposite: Direction::East, axis: Axis::X },
+    Row { id: Direction::East, step: [1, 0, 0], opposite: Direction::West, axis: Axis::X },
+];
 
 impl Direction {
     /// `Direction.values()` and `SignalGetter.hasNeighborSignal` scan order.
@@ -43,30 +81,18 @@ impl Direction {
     ];
 
     #[inline]
+    const fn row(self) -> Row {
+        ROW[self as usize]
+    }
+
+    #[inline]
     pub const fn from_3d_data(v: u8) -> Self {
-        match v & 7 {
-            0 => Direction::Down,
-            1 => Direction::Up,
-            2 => Direction::North,
-            3 => Direction::South,
-            4 => Direction::West,
-            5 => Direction::East,
-            // Vanilla `from3DDataValue` indexes `BY_3D_DATA[abs(v % 6)]`; 6 -> 0 (Down), 7 -> 1 (Up).
-            6 => Direction::Down,
-            _ => Direction::Up,
-        }
+        ROW[(v & 7) as usize % 6].id
     }
 
     #[inline]
     pub const fn step(self) -> BlockPos {
-        match self {
-            Direction::Down => [0, -1, 0],
-            Direction::Up => [0, 1, 0],
-            Direction::North => [0, 0, -1],
-            Direction::South => [0, 0, 1],
-            Direction::West => [-1, 0, 0],
-            Direction::East => [1, 0, 0],
-        }
+        self.row().step
     }
 
     pub(crate) fn vector(self, length: f64) -> crate::Vec3 {
@@ -76,37 +102,23 @@ impl Direction {
 
     #[inline]
     pub const fn opposite(self) -> Direction {
-        match self {
-            Direction::Down => Direction::Up,
-            Direction::Up => Direction::Down,
-            Direction::North => Direction::South,
-            Direction::South => Direction::North,
-            Direction::West => Direction::East,
-            Direction::East => Direction::West,
-        }
+        self.row().opposite
     }
 
     #[inline]
     pub const fn axis(self) -> Axis {
-        match self {
-            Direction::Down | Direction::Up => Axis::Y,
-            Direction::North | Direction::South => Axis::Z,
-            Direction::West | Direction::East => Axis::X,
-        }
+        self.row().axis
     }
 
     /// Sign along `self.axis()`: `+1` for Up/South/East, `-1` for Down/North/West.
     #[inline]
     pub const fn axis_step(self) -> i32 {
-        match self {
-            Direction::Down | Direction::North | Direction::West => -1,
-            Direction::Up | Direction::South | Direction::East => 1,
-        }
+        self.step()[self.axis() as usize]
     }
 
     #[inline]
     pub const fn is_horizontal(self) -> bool {
-        matches!(self, Direction::North | Direction::South | Direction::West | Direction::East)
+        !matches!(self.axis(), Axis::Y)
     }
 
     #[inline]
@@ -178,18 +190,6 @@ pub mod update_flags {
         flags & -34
     }
 
-    /// `Block.updateOrDestroy @53`: `flags & -33` (clears `SUPPRESS_DROPS` (32)).
-    #[inline]
-    pub const fn update_or_destroy_flags(flags: i32) -> i32 {
-        flags & -33
-    }
-
-    /// `Block.updateOrDestroy @24-39`: drops items on destroy iff `(flags & SUPPRESS_DROPS) == 0`.
-    #[inline]
-    pub const fn update_or_destroy_drops(flags: i32) -> bool {
-        (flags & SUPPRESS_DROPS) == 0
-    }
-
     /// `NeighborUpdater.executeShapeUpdate @9-29`: skips shape update when targeting wire with flag 128.
     #[inline]
     pub const fn skip_shape_update_on_wire(flags: i32, current_is_wire: bool) -> bool {
@@ -211,6 +211,8 @@ pub enum UpdateOrDestroyAction {
     SetBlock { flags: i32, recursion_left: i32 },
 }
 
+/// `Block.updateOrDestroy @53` (the write keeps `flags & -33`, clearing `SUPPRESS_DROPS`) and
+/// `@24-39` (the drop happens iff `(flags & SUPPRESS_DROPS) == 0`).
 #[inline]
 pub const fn decide_update_or_destroy(
     changed: bool,
@@ -223,12 +225,12 @@ pub const fn decide_update_or_destroy(
     }
     if new_is_air {
         UpdateOrDestroyAction::Destroy {
-            drop_resources: update_flags::update_or_destroy_drops(flags),
+            drop_resources: (flags & update_flags::SUPPRESS_DROPS) == 0,
             recursion_left,
         }
     } else {
         UpdateOrDestroyAction::SetBlock {
-            flags: update_flags::update_or_destroy_flags(flags),
+            flags: flags & -33,
             recursion_left,
         }
     }
@@ -252,10 +254,9 @@ pub enum UpdateEvent<B: Copy> {
     },
 }
 
-/// Summary returned after `run_updates` finishes a cascade.
+/// What a finished cascade reports: whether the cap stopped it, and the first cell it dropped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrainStats {
-    pub dispatched: usize,
     pub overflowed: bool,
     pub first_skipped_pos: Option<BlockPos>,
 }
@@ -278,7 +279,9 @@ pub struct NeighborQueue<B: Copy> {
 }
 
 impl<B: Copy> Default for NeighborQueue<B> {
-    fn default() -> Self { Self::new(0) }
+    fn default() -> Self {
+        Self::new(0)
+    }
 }
 
 impl<B: Copy> NeighborQueue<B> {
@@ -286,11 +289,11 @@ impl<B: Copy> NeighborQueue<B> {
         Self { stack: Vec::new(), layer: Vec::new(), added: 0, limit, stats: DrainStats::default() }
     }
 
-    pub fn neighbor_changed(&mut self, pos: BlockPos, source_block: B, moved_by_piston: bool) -> bool {
+    pub fn neighbor_changed(&mut self, pos: BlockPos, source_block: B, moved_by_piston: bool) {
         self.add(pos, Pending::One(UpdateEvent::Simple { pos, source_block, moved_by_piston }))
     }
 
-    pub fn update_neighbors_except(&mut self, center: BlockPos, source: B, skip: Option<Direction>) -> bool {
+    pub fn update_neighbors_except(&mut self, center: BlockPos, source: B, skip: Option<Direction>) {
         let mut remaining = 0b11_1111;
         if let Some(idx) = UPDATE_ORDER.iter().position(|&dir| Some(dir) == skip) {
             remaining ^= 1 << idx;
@@ -301,14 +304,16 @@ impl<B: Copy> NeighborQueue<B> {
     pub fn shape_update(
         &mut self, direction: Direction, neighbor_state: B, pos: BlockPos, neighbor_pos: BlockPos,
         flags: i32, recursion_left: i32,
-    ) -> bool {
+    ) {
         self.add(pos, Pending::One(UpdateEvent::Shape {
             pos, direction, neighbor_pos, neighbor_state, flags, recursion_left,
         }))
     }
 
-    fn add(&mut self, pos: BlockPos, pending: Pending<B>) -> bool {
-        let root = self.added == 0;
+    /// The cap is the whole of `CollectingNeighborUpdater`'s limit: **every** add advances the
+    /// count, a negative limit disables it, and the one add that would pass it is the first cell
+    /// skipped (a count of causes, not of stored rows).
+    fn add(&mut self, pos: BlockPos, pending: Pending<B>) {
         if self.limit < 0 || self.added < self.limit {
             self.layer.push(pending);
         } else if self.added == self.limit {
@@ -316,7 +321,6 @@ impl<B: Copy> NeighborQueue<B> {
             self.stats.first_skipped_pos = Some(pos);
         }
         self.added += 1;
-        root
     }
 
     fn pop(&mut self) -> Option<UpdateEvent<B>> {
@@ -343,7 +347,6 @@ impl<B: Copy> NeighborQueue<B> {
     ) -> DrainStats {
         seed(self);
         while let Some(event) = self.pop() {
-            self.stats.dispatched += 1;
             handle(self, event);
         }
         self.added = 0;
@@ -351,20 +354,14 @@ impl<B: Copy> NeighborQueue<B> {
     }
 }
 /// `DefaultRedstoneWireEvaluator.calculateTargetStrength` + `RedstoneWireEvaluator.getIncomingWireSignal`:
-/// `block_signal` = direct/strong power from non-wire neighbors (with short-circuit at 15),
+/// `block_signal` = direct/strong power from non-wire neighbors,
 /// `incoming_wire_signals` = wire `POWER` along the 4 horizontal directions (including conductor up-step/down-step).
-/// Returns `max(block_signal, max_incoming.saturating_sub(1)).min(15)` (wire writes with `update_flags::CLIENTS` = 2).
+/// One bounded field: the strongest cause wins, a wire weakens it by one, the bound is 15, and the
+/// write carries `update_flags::CLIENTS`. Vanilla's short-circuit at 15 *is* the bound —
+/// `max(s, w - 1).min(15)` is 15 for every `s >= 15` — so it needs no branch of its own.
 #[inline]
 pub fn redstone_wire_target_strength(block_signal: u8, incoming_wire_signals: [u8; 4]) -> u8 {
-    if block_signal >= 15 {
-        return 15;
-    }
-    let mut max_wire = 0u8;
-    for s in incoming_wire_signals {
-        if s > max_wire {
-            max_wire = s;
-        }
-    }
+    let max_wire = incoming_wire_signals.into_iter().max().unwrap_or(0);
     block_signal.max(max_wire.saturating_sub(1)).min(15)
 }
 
@@ -406,18 +403,6 @@ pub const fn powered_toggle_on_signal(
     } else {
         None
     }
-}
-
-/// `LadderBlock.updateShape @0-31` & `LadderBlock.canSurvive @0-28`:
-/// returns `true` (pops to air) iff the changed neighbor is on the attachment side
-/// (`update_dir.opposite() == ladder_facing`) and the support face is no longer sturdy.
-#[inline]
-pub const fn ladder_update_shape_pops(
-    ladder_facing: Direction,
-    update_dir: Direction,
-    support_face_sturdy: bool,
-) -> bool {
-    update_dir.opposite() as u8 == ladder_facing as u8 && !support_face_sturdy
 }
 
 #[cfg(test)]
@@ -607,6 +592,7 @@ mod tests {
     fn ladder_support_loss_and_chain_cap() {
         let mut updater = NeighborQueue::new(1_000);
         let mut shape_order_seen = Vec::new();
+        let mut shape_dir_seen = Vec::new();
         let mut ladder_popped = false;
 
         let stats = updater.drain_with(
@@ -622,9 +608,14 @@ mod tests {
             |_q, ev| {
                 if let UpdateEvent::Shape { pos, direction, flags, recursion_left, .. } = ev {
                     shape_order_seen.push(pos);
+                    shape_dir_seen.push(direction);
                     if pos == [1, 64, 0] {
-                        assert!(!ladder_update_shape_pops(Direction::East, Direction::Up, false));
-                        assert!(ladder_update_shape_pops(Direction::East, direction, false));
+                        // `LadderBlock.updateShape` pops the ladder when the change is on the side
+                        // its `facing` hangs from: `direction` is the step from the ladder back to
+                        // its support, i.e. `facing.opposite()`. The pop itself is `basis::cell`'s
+                        // `SurviveRule::Attached`, asked by `WorldMut::can_survive`; what this pins
+                        // is that the update arrives on that side, over all six rows.
+                        assert_eq!(direction, Direction::West);
                         let action = decide_update_or_destroy(true, true, flags, recursion_left);
                         assert_eq!(
                             action,
@@ -644,6 +635,9 @@ mod tests {
             shape_order_seen,
             UPDATE_SHAPE_ORDER.map(|d| d.relative_by([0, 64, 0], 1))
         );
+        // The direction each update carries is the step back to the broken cell, so this walks
+        // `ROW`'s `opposite` column over all six directions and the ladder's own side (West).
+        assert_eq!(shape_dir_seen, UPDATE_SHAPE_ORDER.map(|d| d.opposite()));
 
         // Chained cap enforcement: max 3 drops the 4th update and records first_skipped_pos.
         let mut capped = NeighborQueue::new(3);
