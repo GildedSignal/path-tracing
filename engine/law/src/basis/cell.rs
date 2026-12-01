@@ -694,8 +694,40 @@ impl StateId {
         Some(same_fence || gate || (!except && side_sturdy))
     }
 
-    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {
-        match self.kind() {
+    /// `WallBlock.connectsTo` through `WallBlock.sideUpdate`: a wall's side is state, and a horizontal
+    /// change rewrites the one side it names. The side connects to
+    ///
+    /// - another wall (`BlockTags.WALLS`, which the name reads);
+    /// - an `IronBarsBlock` (iron bars and the panes);
+    /// - a `FenceGateBlock` that sits **across** the change, by the same axis rule a fence reads;
+    /// - any other neighbour the jar does not except from connection
+    ///   (`Block.cannotAttach`: leaves, a barrier, a pumpkin, a melon, a jack o'lantern), when its
+    ///   face toward the wall is solid — `neighbour.isFaceSturdy(level, pos, side.getOpposite())`.
+    ///
+    /// The value is `low`: nature answered `low` for a wall and for a full block beside one
+    /// (`scenarios/connect/wall_beside_wall` and `wall_beside_stone`). `makeWallState`'s `tall`
+    /// (`isCovered(TEST_SHAPES_WALL[side], neighbour.getCollisionShape(...).getFaceShape(DOWN))`)
+    /// is a gap: no scenario has answered `tall` yet, so a kind that earns it would part here.
+    ///
+    /// `None` when nothing about the side moves, which leaves the state alone.
+    pub fn wall_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
+        if !self.is_wall() || !direction.is_horizontal() {
+            return None;
+        }
+        let other = neighbour.block().name();
+        let gate = match neighbour.kind() {
+            CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
+            _ => false,
+        };
+        let bars = other == "iron_bars" || other.ends_with("_pane");
+        let except = other.ends_with("_leaves")
+            || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
+        let connects = neighbour.is_wall() || bars || gate || (!except && side_sturdy);
+        let now = matches!(self.get(DIRECTION[direction as usize]), Some("low") | Some("tall"));
+        (connects != now).then_some(connects)
+    }
+
+    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {        match self.kind() {
             CellState::Fluid { kind, cell } => {
                 let kind = if matches!(kind, FlowKind::Lava { .. }) { FlowKind::Lava { fast: fast_lava } } else { kind };
                 Some((kind, cell))
