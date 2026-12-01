@@ -809,20 +809,8 @@ impl SimPlayer {
     /// it names. `snapTo` writes the rotation, so the input carries it too (the tick's first cause
     /// is the input's rotation).
     pub fn at(position: Vec3, yaw: f32, pitch: f32) -> Self {
-        let mut input = crate::Input::default();
-        input.yaw = yaw;
-        input.pitch = pitch;
+        let input = crate::Input { yaw, pitch, ..Default::default() };
         Self { state: crate::PlayerState { position, yaw, pitch, ..Default::default() }, input, ..Self::default() }
-    }
-
-    /// The stack in a slot (`Inventory.getItem(slot)`).
-    pub fn stack(&self, slot: usize) -> Option<Stack> {
-        self.slots.get(&slot).copied()
-    }
-
-    /// The held stack: `Inventory.getItem(selected)`.
-    pub fn held(&self) -> Option<Stack> {
-        self.stack(self.selected)
     }
 
     /// The slots the inventory holds, in the order `Inventory.save` writes them (slot index),
