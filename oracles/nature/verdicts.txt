@@ -184,6 +184,7 @@ door_signal_moved_by_piston.txt PASS
 door_stops_water.txt PASS
 dot_stays.txt PASS
 fence_gate_by_placed_signal.txt PASS
+fence_gate_in_wall-min.txt FAIL
 fence_gate_in_wall.txt FAIL
 floor_hopper_stays.txt PASS
 follows_lever.txt PASS
