@@ -9,8 +9,11 @@ Read `AGENTS.md`, `map/now.md` and `oracles/nature/README.md`; nothing else is r
 1. **Your worktree.** `git worktree add D:/path-tracing-wt/<lane> <base branch>`. The judge builds the law
    into `D:/path-tracing-target/<lane>` and works in `D:/path-tracing-target/judge-<lane>`; nature's cache
    (`D:/path-tracing-target/nature-cache`) is shared by every lane, so a scenario runs on the server once, ever.
-2. **Your family.** The integrator names it (one census kind, e.g. `scripts/port.sh --gaps blocks`), or it is a
-   family of `oracles/nature/corpus.pl` that fails today.
+2. **Your task.** `bash oracles/nature/queue.sh claim <lane>` moves one task to you and prints its file: a signature
+   (one defect) and the failing scenarios that show it. Judge them by name (`bash oracles/nature/judge.sh <name>`).
+   When it passes, `bash oracles/nature/queue.sh done <task file> <lane>` and claim the next. A task you cannot close
+   (the law lacks a whole entity, item or dimension: a build, not a fix) goes back with one line saying what is missing:
+   `mv` it to the queue's `open/` with that line appended, and claim another.
 3. **Scenarios first.** Write what the mechanism does as scenarios in `oracles/nature/scenarios/<family>/`
    (format: `oracles/nature/README.md`): the plain case, its extremes, and at least one where it meets another
    mechanism. A scenario is a claim about the game; nature decides it. Names are unique across the corpus.
@@ -35,4 +38,4 @@ Read `AGENTS.md`, `map/now.md` and `oracles/nature/README.md`; nothing else is r
 
 ## The report: one line in `jobs/port-lane/<lane>.md`
 
-`<family>: +N scenarios; PASS a -> b of c; ratchet ok; law +x -y lines; open: <first parting left, or none>`
+`<lane>: tasks closed <n> of claimed <m>; PASS a -> b; ratchet ok; law +x -y lines; returned: <task: what is missing>`

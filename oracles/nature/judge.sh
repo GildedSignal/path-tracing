@@ -32,7 +32,23 @@ done < <(find "$work/corpus" -name '*.txt' | sort)
 [ ${#picked[@]} -gt 0 ] || { echo "judge: no scenario matches ${filters[*]}" >&2; exit 2; }
 bash "$here/nature.sh" "${picked[@]}" > "$work/list.txt"
 export PATH="/d/rust/cargo/bin:$PATH" RUSTUP_HOME="${RUSTUP_HOME:-D:/rust/rustup}" CARGO_HOME="${CARGO_HOME:-D:/rust/cargo}"
-CARGO_TARGET_DIR="$target" cargo build -q --release --manifest-path "$root/engine/law/Cargo.toml" --bin judge >&2
+# The machine is the shared resource: at most BUILD_SLOTS law builds at once across every lane
+# (a slot is a directory on D:, taken by mkdir, which is atomic), each with 3 jobs.
+slots="${BUILD_SLOTS:-3}"; lockroot="D:/path-tracing-target/build-slots"; mkdir -p "$lockroot"; slot=""
+while [ -z "$slot" ]; do
+  for i in $(seq 1 "$slots"); do
+    if mkdir "$lockroot/$i" 2>/dev/null; then slot="$lockroot/$i"; echo "$lane $$" > "$slot/owner"; break; fi
+    # a slot whose owner died is freed after ten minutes
+    if [ -n "$(find "$lockroot/$i" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -rf "${lockroot:?}/$i"; fi
+  done
+  [ -n "$slot" ] || sleep 2
+done
+trap 'rm -rf "$slot"' EXIT
+# JUDGE_FEATURES builds a mutant of the law (e.g. mutant-fluid-wall-above) in its own target dir:
+# the bridge's control, a planted defect the system must find. Never with --accept.
+[ -n "${JUDGE_FEATURES:-}" ] && { target="$target-${JUDGE_FEATURES//,/-}"; [ $accept = 0 ] || { echo "judge: no --accept on a mutant" >&2; exit 2; }; }
+CARGO_BUILD_JOBS=3 CARGO_TARGET_DIR="$target" cargo build -q --release --manifest-path "$root/engine/law/Cargo.toml" --bin judge ${JUDGE_FEATURES:+--features "$JUDGE_FEATURES"} >&2
+rm -rf "$slot"; trap - EXIT
 "$target/release/judge.exe" --batch "$work/list.txt" > "$work/verdicts.txt" || true
 # The ratchet: the baseline's PASS rows must stay PASS.
 base="$here/verdicts.txt"; touch "$base"
