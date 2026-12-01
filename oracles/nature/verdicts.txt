@@ -216,7 +216,7 @@ red_sand_h16.txt PASS
 red_sand_h2.txt PASS
 red_sand_h40.txt PASS
 red_sand_h5.txt PASS
-repeater_delay_1-min.txt FAIL
+repeater_delay_1-min.txt PASS
 repeater_delay_1.txt FAIL
 repeater_delay_2.txt FAIL
 repeater_delay_3.txt FAIL
@@ -253,6 +253,7 @@ torch_clock-min.txt FAIL
 torch_clock.txt FAIL
 up_under_sand.txt FAIL
 water_against_doors.txt FAIL
+water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt FAIL
 water_channel.txt PASS
 water_corner.txt PASS
@@ -260,13 +261,13 @@ water_falling_column.txt PASS
 water_into_hole.txt PASS
 water_meets_lava_flowing.txt PASS
 water_off_ledge.txt PASS
-water_on_slabs-min.txt FAIL
-water_on_slabs.txt FAIL
+water_on_slabs-min.txt PASS
+water_on_slabs.txt PASS
 water_onto_lava_source.txt PASS
 water_removed.txt PASS
 water_source_flat.txt PASS
 water_staircase.txt PASS
-waterlogged_stairs.txt FAIL
+waterlogged_stairs.txt PASS
 white_concrete_powder_h1.txt PASS
 white_concrete_powder_h16.txt PASS
 white_concrete_powder_h2.txt PASS
