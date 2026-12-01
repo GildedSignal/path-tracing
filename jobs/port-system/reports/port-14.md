@@ -1,0 +1,1 @@
+port-14: tasks closed 1 of claimed 1; PASS 286 -> 288; ratchet ok; law +22 -5 lines; returned: pearl_throw.txt (the pearl leaves nature's entity-ticking chunks at x>30768 and freezes there, on_ground 0 and vy -0.78, while the law's world has no chunk loading and keeps ticking it: the trace has no row for the ticking region, so a long flight is a harness change, not a port)
