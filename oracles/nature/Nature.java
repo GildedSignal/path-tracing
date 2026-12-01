@@ -10,16 +10,26 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestServer;
+import net.minecraft.nbt.ByteArrayTag;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntArrayTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.LongArrayTag;
+import net.minecraft.nbt.NumericTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelStorageSource;
+import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -206,6 +216,7 @@ public class Nature {
               + " " + hex(v.x) + " " + hex(v.y) + " " + hex(v.z)
               + " " + hexf(e.getYRot()) + " " + (e.onGround() ? 1 : 0) + " " + (e.isRemoved() ? 1 : 0)
               + " " + randomState(e.getRandom()));
+          for (String[] c : stateOf(e, n)) out.println("N " + t + " " + n + " " + c[0] + " " + c[1]);
         }
         out.println("L " + t + " " + randomState(level.getRandom())); // the level's own random
       }
@@ -222,6 +233,55 @@ public class Nature {
       e.getRandom().setSeed(s);
       out.println("R " + t + " " + n + " " + Long.toHexString(s));
       return n;
+    }
+
+    // The entity's state is the game's own serialization of it, flattened to `path value`: one
+    // mechanism for every field (Health, Fire, Air, active_effects[0].id, ...) and every kind, so a
+    // mechanism ported into the law needs no harness change to be judged. Only the pairs that changed
+    // since this entity's last tick print, and all of them at first sight; a path that went away
+    // prints `-`. Pos, Motion, Rotation and OnGround are the `E` row's, and UUID is identity, not state.
+    static final Set<String> IN_E = Set.of("Pos", "Motion", "Rotation", "OnGround", "UUID");
+    final Map<Integer, Map<String, String>> states = new HashMap<>();
+
+    List<String[]> stateOf(Entity e, int n) {
+      Map<String, String> now = new TreeMap<>();
+      TagValueOutput tag = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
+      e.saveWithoutId(tag); // what the server would write to disk, read back as text
+      flatten("", tag.buildResult(), now);
+      Map<String, String> was = states.getOrDefault(n, Map.of());
+      TreeSet<String> keys = new TreeSet<>(now.keySet());
+      keys.addAll(was.keySet());
+      List<String[]> changed = new ArrayList<>();
+      for (String k : keys) {
+        String a = was.get(k), b = now.get(k);
+        if (Objects.equals(a, b)) continue;
+        changed.add(new String[] {k, b == null ? "-" : b});
+      }
+      states.put(n, now);
+      return changed;
+    }
+
+    static void flatten(String path, Tag tag, Map<String, String> into) {
+      if (tag instanceof CompoundTag c) {
+        for (String k : c.keySet()) {
+          if (path.isEmpty() && IN_E.contains(k)) continue; // the `E` row carries it, or it is identity
+          flatten(path.isEmpty() ? k : path + "." + k, c.get(k), into);
+        }
+      } else if (tag instanceof ListTag l) {
+        for (int i = 0; i < l.size(); i++) flatten(path + "[" + i + "]", l.get(i), into);
+      } else if (tag != null && !path.isEmpty()) {
+        into.put(path, text(tag));
+      }
+    }
+
+    /** A leaf as text: numbers as the server writes them, strings raw, arrays comma-joined. */
+    static String text(Tag t) {
+      if (t instanceof StringTag s) return s.value().replace("\r", "\\r").replace("\n", "\\n"); // one line per pair
+      if (t instanceof NumericTag n) return n.asNumber().map(Number::toString).orElse("?");
+      if (t instanceof IntArrayTag a) { StringBuilder b = new StringBuilder("["); for (int v : a.getAsIntArray()) b.append(b.length() > 1 ? "," : "").append(v); return b.append(']').toString(); }
+      if (t instanceof ByteArrayTag a) { StringBuilder b = new StringBuilder("["); for (byte v : a.getAsByteArray()) b.append(b.length() > 1 ? "," : "").append(v); return b.append(']').toString(); }
+      if (t instanceof LongArrayTag a) { StringBuilder b = new StringBuilder("["); for (long v : a.getAsLongArray()) b.append(b.length() > 1 ? "," : "").append(v); return b.append(']').toString(); }
+      return "?"; // a leaf kind the game does not write today
     }
 
     void op(String[] w, int flags) throws Exception {
