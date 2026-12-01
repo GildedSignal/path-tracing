@@ -1,6 +1,6 @@
-port-7: tasks closed 3 of claimed 6; PASS 286 -> 289; ratchet ok; law +70 -0 lines; family 4 (the End's crystal) claimed, its body is judged; returned: 797a9f844680 and 9e16a04d7aa9 (family b1's item body — port-2 and port-8 hold it), 26cdf34d919e (the judge lists a body the world discarded; `judge.rs`'s `adopt`/`entity_line` is the integrator's file).
+port-7: tasks closed 3 of claimed 6; PASS 286 -> 291; ratchet ok; law +179 -4 lines; two mechanisms ported: the End's crystal as a body, and a wall's sides and post as rows of the shape update; returned: 797a9f844680 and 9e16a04d7aa9 (family b1's item body — port-2 and port-8 hold it), 26cdf34d919e (the judge lists a body the world discarded; `judge.rs`'s `adopt`/`entity_line` is the integrator's file).
 
-# This run: the End's crystal is a body, judged
+# This run: the End's crystal, then a wall's sides — two mechanisms nature judged
 
 The queue had nothing this lane could take. Every open group was family b1's (the item body: port-2, and port-8's
 claim arrived mid-run), b2's (the mob tick, port-4) or b3's (TNT and minecart, port-5); family 0 (judge what is
@@ -46,6 +46,35 @@ a body which ran `Entity`'s motion would be off the box long before.
 
 All three `PASS`; `crystal_pair` also pins the two bodies' numbering (each `R` seed decides a body's random) so the
 box and the eye reach the right body. Ratchet: 286 -> 289, nothing fell.
+
+## The second mechanism: a wall's sides and its post
+
+It fell out of auditing the verdicts for defects no family owns: `door/fence_gate_in_wall` was `FAIL` and its
+group sat in `done`, so no lane would ever be handed it. The claim is small and the jar's row is not: a gate built
+alone, then a wall arriving on its side at tick 5 — nature writes **two** cells in that tick, the wall
+(`west=low, up=true`) and the gate (`in_wall=true`), and the law wrote the wall as the scenario spelled it
+(all sides `none`) because nothing asked it to shape itself.
+
+`WallBlock.updateShape` is `FenceBlock.updateShape`'s *shape* with its own row, so it folds onto the same cell:
+`connectsTo` (@148-68) connects to a `WALLS` block, to a side-solid neighbour the jar does not except from
+connection (leaves, barrier, pumpkin, melon, jack o'lantern), to iron bars, and to a fence gate turned across the
+change (`FenceGateBlock.connectsToDirection`: the gate's `facing` shares its axis with the change's quarter turn).
+`makeWallState` makes that side `low`, or `tall` where the cell above covers the side's stub. `shouldRaisePost` is
+the post: four `none` sides leave it up (a wall's default state is `up=true`), a disagreeing pair leaves it up, and
+only a straight run whose two same-axis sides are both `tall` holds it down.
+
+Both rules are rows on the cell (`wall_side_after`, `wall_up_after`), and `SimWorld`'s shape update asks them where
+it already asked the fence's and the gate's. `fence_gate_in_wall` and its shrunk world pass; nothing fell
+(289 -> 291, `FAIL` 91 -> 89).
+
+**Not ported, and named instead of guessed:** the two rows that read the cell *above* — `tall` where
+`isCovered(aboveFace, TEST_SHAPES_WALL[side])`, and the post's `isCovered(aboveFace, TEST_SHAPE_POST)` with
+`BlockTags.WALL_POST_OVERRIDE`. Both are passed `false` today, which is a wall standing under air. A wall capped by
+a block is the next row, and the shapes are in `WallBlock`'s static init: `TEST_SHAPE_POST = Block.column(2.0, 0,
+16.0)`, `TEST_SHAPES_WALL = Shapes.rotateHorizontal(Block.boxZ(2.0, 16.0, 0.0, 9.0))` — the second one's argument
+order is not settled from the bytecode, and a lane that ports it should measure the box with a wall under a slab
+rather than trust a reading.
+
 
 ## Returned, with the measurements
 
