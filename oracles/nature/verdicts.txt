@@ -267,7 +267,7 @@ smoke.txt FAIL
 source_beside_wire.txt PASS
 step_up.txt PASS
 sticky_pull.txt PASS
-sticky_zero_tick.txt FAIL
+sticky_zero_tick.txt PASS
 suspicious_sand_h1-min.txt PASS
 suspicious_sand_h1.txt PASS
 suspicious_sand_h16.txt PASS
@@ -281,7 +281,7 @@ torch_and_lamp-min.txt PASS
 torch_and_lamp.txt PASS
 torch_clock-min.txt PASS
 torch_clock.txt PASS
-up_under_sand.txt FAIL
+up_under_sand.txt PASS
 water_against_doors.txt FAIL
 water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt FAIL
