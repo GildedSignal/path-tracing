@@ -586,7 +586,10 @@ pub struct SimItem {
     pub body: crate::items::ItemBody,
     pub yaw: f32,
     pub removed: bool,
-    pub born: i64,
+    /// The tick the body's own entity pass first walks it: the tick it was born on, unless it was
+    /// born inside a pass (`entity_pass_began`). Its `tickCount` is the world tick minus this one plus
+    /// one, and the rest schedule (`Rest::at_rest`) is in those units too.
+    pub first_tick: i64,
     /// `Entity.wasInWater`: the splash is paid on the tick a body first finds itself in water.
     pub wet: bool,
     /// The body's own random (`Entity.random`), seeded from `RandomSupport` at construction.
@@ -780,6 +783,12 @@ pub struct SimWorld<'a, W: World> {
     pub max_entity_cramming: i32,
     pub water_evaporates: bool,
     handling_tick: bool,
+    /// A tick is running, and its entity pass has begun. The pair is what a body born now reads:
+    /// inside a tick but before the pass (a cell's or a fluid's turn, a block event) it is walked by
+    /// this tick's pass; during or after it — and outside any tick, as a scenario's build is — the
+    /// next tick walks it first (`ServerLevel.tick`'s `entityTickList.forEach`).
+    ticking: bool,
+    entity_pass_began: bool,
     sub_tick_counter: SubTickCounter,
     /// The world's calendar: one entry per turn the world owes, in the jar's columns — the cells'
     /// turns, the fluid's, and the mobs'. One wheel and one cause type ([`Turn`]), so a bot's world
@@ -847,6 +856,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             max_entity_cramming: crate::entity_contact::CRAMMING_DEFAULT_MAX,
             water_evaporates: false,
             handling_tick: false,
+            ticking: false,
+            entity_pass_began: false,
             sub_tick_counter: SubTickCounter::default(),
             calendar: Wheel::new(),
             machines: HashMap::new(),
@@ -1333,10 +1344,16 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    pub fn destroy_block(&mut self, pos: BlockPos, _drop_resources: bool) -> bool {
+    /// `Level.destroyBlock(BlockPos, boolean dropBlock)`: the drop first (`Block.dropResources`,
+    /// one body per stack of the cell's loot row), then the cell takes the fluid it holds — a
+    /// water cell flows back into its own hole — or air.
+    pub fn destroy_block(&mut self, pos: BlockPos, drop_resources: bool) -> bool {
         let old = self.cell(pos);
         if old.is_air() {
             return false;
+        }
+        if drop_resources {
+            self.drop_loot(pos, old);
         }
         let replacement = match old.fluid_info(self.fast_lava) {
             Some((FlowKind::Water, _)) => {
@@ -1346,6 +1363,15 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         self.set_cell_with_flags(pos, replacement, update_flags::ALL);
         true
+    }
+
+    /// `Block.dropResources`: the cell's loot row, one item body per stack, where the cell stands.
+    /// Every destroy site asks this one row, so no site can drop a different set.
+    fn drop_loot(&mut self, pos: BlockPos, cell: StateId) {
+        if std::env::var_os("DROP_DEBUG").is_some() { eprintln!("DROP t={} {pos:?} {:?} airtight={} handling={}", self.game_time, cell.block().name(), self.ticking, self.handling_tick); }
+        for stack in crate::items::loot(cell) {
+            self.pop_item(pos, stack);
+        }
     }
 
     fn on_remove(
@@ -1518,7 +1544,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         if !self.can_survive(pos, cell) {
                             // `RedStoneWireBlock.neighborChanged` 44-56: the wire drops its loot
                             // table where it stands and is removed. Both, in that order.
-                            self.pop_item(pos, crate::items::WIRE_DROP);
+                            self.drop_loot(pos, cell);
                             let air = StateId::AIR;
                             self.apply_set_cell(
                                 Some(queue),
@@ -1749,7 +1775,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         }
                     }
                     _ => {
-                        if cell.survive_rule() != SurviveRule::Always && !self.can_survive(pos, cell)
+                        if cell.reasks_survival_on(direction) && !self.can_survive(pos, cell)
                         {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         } else if matches!(
@@ -1787,9 +1813,14 @@ impl<'a, W: World> SimWorld<'a, W> {
         match action {
             UpdateOrDestroyAction::NoOp => {}
             UpdateOrDestroyAction::Destroy {
-                drop_resources: _,
+                drop_resources,
                 recursion_left,
             } => {
+                // `Block.updateOrDestroy` hands the drop question to `Level.destroyBlock`, which
+                // drops the cell's loot where it stands before the cell goes.
+                if drop_resources {
+                    self.drop_loot(pos, self.cell(pos));
+                }
                 let air = StateId::AIR;
                 self.apply_set_cell(queue, pos, air, update_flags::ALL, recursion_left);
             }
@@ -2307,6 +2338,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
             SpreadWrite::ReplaceFluid { .. } => {
+                // `FlowingFluid.spreadTo`: a cell that is not air is destroyed before the write,
+                // and the two fluids answer `beforeDestroyingBlock` differently — water drops the
+                // cell's loot (`WaterFluid.beforeDestroyingBlock` is `Block.dropResources`), lava
+                // only fizzes (`LavaFluid.beforeDestroyingBlock`), so it leaves nothing.
+                if !target_cell.is_air() && matches!(kind, FlowKind::Water) {
+                    self.drop_loot(pos, target_cell);
+                }
                 let next = self.fluid_cell_from_kind(kind, new_fluid);
                 self.set_cell_with_flags(pos, next, update_flags::ALL);
             }
@@ -2627,9 +2665,11 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         let mut notifications = Vec::with_capacity(to_push.len() + to_destroy.len());
 
-        // Destroy frontier blocks first (reverse order)
+        // Destroy frontier blocks first (reverse order). `PistonBaseBlock`'s loop drops each one's
+        // resources where it stands (`Block.dropResources`, before the air write with flags 18).
         for &dpos in to_destroy.iter().rev() {
             let old = self.cell(dpos);
+            self.drop_loot(dpos, old);
             let air = StateId::AIR;
             self.set_cell_with_flags(dpos, air, set_block_flags::DESTROYED_TO_AIR);
             notifications.push((dpos, old.block()));
@@ -3500,7 +3540,15 @@ impl<'a, W: World> SimWorld<'a, W> {
             on_ground: false,
             rest: crate::items::Rest::at_rest(0, id, 0, 0),
         };
-        self.items.push(SimItem { stack, body, yaw, removed: false, born: self.game_time, wet: false, random: rng });
+        self.items.push(SimItem {
+            stack,
+            body,
+            yaw,
+            removed: false,
+            first_tick: self.game_time + i64::from(self.entity_pass_began || !self.ticking),
+            wet: false,
+            random: rng,
+        });
         self.items.len() - 1
     }
 
@@ -3510,9 +3558,9 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn tick_items(&mut self) -> usize {
         let mut ticked = 0usize;
         for i in 0..self.items.len() {
-            if self.items[i].removed || self.items[i].born == self.game_time {
-                // A body born during this tick's entity phase is in the level's list but not in the
-                // pass that is already walking it: its first tick is the next one.
+            if self.items[i].removed || self.game_time < self.items[i].first_tick {
+                // A body born inside this tick's entity pass is in the level's list but not in the
+                // walk already running it: its first tick is the next one.
                 continue;
             }
             ticked += 1;
@@ -3533,9 +3581,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 (Some(below[1] as f64 + floor_top), floor_friction)
             };
             // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
-            // `tickCount` grows: on the tick after it was born the body reads 1, so its clock is
-            // the world's tick minus the tick it was born on.
-            let now = (self.game_time - it.born) as i32;
+            // `tickCount` grows: the body's first walk reads 1, so its clock is one past
+            // `first_tick` however long it waited to be walked.
+            let now = (self.game_time - it.first_tick + 1) as i32;
             let events = crate::items::tick(&mut it.body, now, fluid, ground, friction, 0.0);
             if events.despawn {
                 it.removed = true;
@@ -3923,6 +3971,8 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.mob_log.clear();
 
         self.handling_tick = true;
+        self.ticking = true;
+        self.entity_pass_began = false;
         let mut scratch = std::mem::take(&mut self.turn_scratch);
 
         // Phase 1: the cells' own turns (the jar's `blockTicks` column).
@@ -3961,6 +4011,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         self.turn_scratch = scratch;
 
+        self.entity_pass_began = true;
         let falling_blocks_ticked = self.tick_falling_blocks();
         let boats_ticked = self.tick_boats();
         let pearls_ticked = self.tick_pearls();
@@ -3970,6 +4021,7 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         // Phase 5: BlockEntities (moving pistons)
         let block_entities_ticked = self.tick_block_entities();
+        self.ticking = false;
 
         WorldTick {
             game_time: gt,

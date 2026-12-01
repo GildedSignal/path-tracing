@@ -1,0 +1,9 @@
+# The same pair the other way round: the torch is laid first, the wire second. A wire that cannot
+# stand drops what it carries and goes at its own placement; whether that removal is heard by the
+# cell next to it is what the pair decides (drop_wire_then_torch is the control).
+box -3 -2 -3 18 8 18
+ticks 20
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+set 7 3 8 minecraft:torch
+set 8 3 8 minecraft:redstone_wire

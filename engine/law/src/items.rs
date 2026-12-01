@@ -643,10 +643,36 @@ pub fn carried_drop_position(at: Vec3) -> Vec3 {
 pub const WIDTH: f32 = 0.25;
 pub const HEIGHT: f32 = 0.25;
 
-/// The redstone wire's loot table (`data/minecraft/loot_table/blocks/redstone_wire.json`): one
-/// `minecraft:redstone`, no draw, no fortune. `RedStoneWireBlock.neighborChanged` 44-56 drops it
-/// where the wire stood and removes the wire.
-pub const WIRE_DROP: &str = "minecraft:redstone";
+/// `Block.dropResources(BlockState, LevelAccessor, BlockPos, BlockEntity)`: what a cell leaves
+/// behind when something destroys it. The row is the block's loot table
+/// (`data/minecraft/loot_table/blocks/<block>.json`, 26.2) read the way this call reads it: no
+/// tool, no luck, no explosion — so `survives_explosion` is true, a silk-touch branch is not taken,
+/// and a pool's one item is dropped once. Every row here is one of those tables, verbatim:
+/// `torch` → torch, `dandelion` → dandelion, `ladder` → ladder, `oak_sign` → oak_sign,
+/// `oak_fence`/`oak_planks`/`slime_block`/`sand`/`red_sand`/`white_concrete_powder` → themselves,
+/// `stone` → cobblestone, `redstone_wire` → redstone.
+///
+/// No row means the law does not model that table yet and the cell leaves nothing: a table that
+/// draws (gravel's 0.1 flint), one that asks for a tool (glass, ice: silk touch only), or one the
+/// corpus has never destroyed. Widening this row is the drop-side surface (`mining`): the jar's
+/// 1389 block tables are data, and the generator that would read them is not written.
+pub fn loot(state: crate::basis::cell::StateId) -> &'static [&'static str] {
+    match state.block().name() {
+        "torch" => &["minecraft:torch"],
+        "dandelion" => &["minecraft:dandelion"],
+        "ladder" => &["minecraft:ladder"],
+        "oak_sign" => &["minecraft:oak_sign"],
+        "oak_fence" => &["minecraft:oak_fence"],
+        "oak_planks" => &["minecraft:oak_planks"],
+        "slime_block" => &["minecraft:slime_block"],
+        "sand" => &["minecraft:sand"],
+        "red_sand" => &["minecraft:red_sand"],
+        "white_concrete_powder" => &["minecraft:white_concrete_powder"],
+        "stone" => &["minecraft:cobblestone"],
+        "redstone_wire" => &["minecraft:redstone"],
+        _ => &[],
+    }
+}
 
 /// `RandomSupport.SEED_UNIQUIFIER.updateAndGet(x -> x * 1181783497276652981L)`: the multiplicand the
 /// game's unseeded sources advance by, one step per source.

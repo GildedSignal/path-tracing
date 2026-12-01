@@ -1,0 +1,9 @@
+# The same meeting with lava: `LavaFluid.beforeDestroyingBlock` only fizzes, so the flower is gone
+# and nothing is left behind. The pair with drop_water_wash is the whole row: the fluid's drop is
+# water's answer, not the fluid's.
+box -3 -2 -3 18 8 18
+ticks 200
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:dandelion
+at 0 set 7 1 8 minecraft:lava

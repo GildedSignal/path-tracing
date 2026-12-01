@@ -89,9 +89,30 @@ pub enum SurviveRule {
     Always,
     /// Requires a sturdy UP face below.
     FloorSturdy,
+    /// Requires the block below to be one of these: `VegetationBlock.mayPlaceOn` asks the floor's
+    /// **identity** (`BlockTags.SUPPORTS_VEGETATION`, `data/minecraft/tags/block/supports_vegetation.json`
+    /// over `substrate_overworld` and `farmland`), not its sturdiness — a flower stands on dirt and
+    /// pops off stone, though both hold a face.
+    FloorIn(&'static [&'static str]),
     /// Requires a sturdy face on the attachment side.
     Attached,
 }
+
+/// `BlockTags.SUPPORTS_VEGETATION` in 26.2: `substrate_overworld` (`#dirt`, `#mud`, `#moss_blocks`,
+/// `#grass_blocks`) and farmland, which is eleven blocks.
+pub const SUPPORTS_VEGETATION: &[&str] = &[
+    "dirt",
+    "coarse_dirt",
+    "rooted_dirt",
+    "mud",
+    "muddy_mangrove_roots",
+    "moss_block",
+    "pale_moss_block",
+    "grass_block",
+    "podzol",
+    "mycelium",
+    "farmland",
+];
 
 pub fn models() -> &'static Models {
     static MODELS: OnceLock<Models> = OnceLock::new();
@@ -456,16 +477,11 @@ pub trait WorldMut {
     fn within_border(&self, _pos: BlockPos) -> bool { true }
     fn sturdy(&self, pos: BlockPos, face: Direction) -> bool { self.cell(pos).is_sturdy(face) }
     fn can_survive(&self, pos: BlockPos, state: StateId) -> bool {
-        let support = match state.survive_rule() {
-            SurviveRule::Always => return true,
-            SurviveRule::FloorSturdy => Direction::Down,
-            SurviveRule::Attached => match state.kind() {
-                CellState::Lever(lever) => lever.connected_direction().opposite(),
-                CellState::Button(button) => button.connected_direction().opposite(),
-                CellState::TripwireHook(hook) => hook.facing.opposite(),
-                _ => state.direction("facing").opposite(),
-            },
-        };
+        let Some(support) = state.support_direction() else { return true };
+        // A floor set is not sturdiness: `VegetationBlock.mayPlaceOn` asks the block's identity.
+        if let SurviveRule::FloorIn(admissible) = state.survive_rule() {
+            return admissible.contains(&self.cell(support.relative(pos)).block().name());
+        }
         let under = support.relative(pos);
         let sturdy = self.sturdy(under, support.opposite());
         // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
@@ -638,8 +654,44 @@ impl StateId {
     pub fn survive_rule(self) -> SurviveRule {
         match self.block().name() {
             "torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
+            // `FlowerBlock` declares neither `mayPlaceOn` nor `canSurvive`: the whole family is
+            // `VegetationBlock`'s tag question. The rest of `VegetationBlock`'s subclasses (grass,
+            // ferns, saplings, berry bushes) override one or the other and are not named yet.
+            "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip"
+            | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower"
+            | "lily_of_the_valley" | "torchflower" | "wither_rose" => {
+                SurviveRule::FloorIn(SUPPORTS_VEGETATION)
+            }
             "lever" | "stone_button" | "oak_button" | "tripwire_hook" | "ladder" => SurviveRule::Attached,
             _ => SurviveRule::Always,
+        }
+    }
+
+    /// The side this cell stands on, when it has one. `Always` never asks; a floor cell stands on
+    /// the cell below it, a wall cell on the side its facing is opposite to.
+    pub fn support_direction(self) -> Option<Direction> {
+        match self.survive_rule() {
+            SurviveRule::Always => None,
+            SurviveRule::FloorSturdy | SurviveRule::FloorIn(_) => Some(Direction::Down),
+            SurviveRule::Attached => Some(match self.kind() {
+                CellState::Lever(lever) => lever.connected_direction().opposite(),
+                CellState::Button(button) => button.connected_direction().opposite(),
+                CellState::TripwireHook(hook) => hook.facing.opposite(),
+                _ => self.direction("facing").opposite(),
+            }),
+        }
+    }
+
+    /// Whether a neighbour change on `changed`'s side re-asks this cell's survival. The jar's
+    /// `updateShape` tests the side it stands on and ignores every other one — a floor torch hears
+    /// only the cell below it, a ladder only its wall — so a cell does not pop because something
+    /// happened beside it. `VegetationBlock.updateShape` is the exception: it re-asks wherever the
+    /// change comes from.
+    pub fn reasks_survival_on(self, changed: Direction) -> bool {
+        match self.survive_rule() {
+            SurviveRule::Always => false,
+            SurviveRule::FloorIn(_) => true,
+            _ => self.support_direction() == Some(changed),
         }
     }
 
