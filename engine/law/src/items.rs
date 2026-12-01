@@ -648,6 +648,25 @@ pub const HEIGHT: f32 = 0.25;
 /// where the wire stood and removes the wire.
 pub const WIRE_DROP: &str = "minecraft:redstone";
 
+/// A block's loot table where it is one of itself: one stack, no draw, no fortune. This is the row
+/// `Block.updateOrDestroy`'s air branch pays -- `Level.destroyBlock(pos, true, null, recusion)` ->
+/// `Block.dropResources` -> `Block.popResource` -- for every cell a shape event pops. A wall form
+/// and a floor form share the item the jar's own tables name (`wall_torch` -> `torch`).
+pub fn cell_loot(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "torch" | "wall_torch" => "minecraft:torch",
+        "redstone_torch" | "redstone_wall_torch" => "minecraft:redstone_torch",
+        "lever" => "minecraft:lever",
+        "stone_button" => "minecraft:stone_button",
+        "oak_button" => "minecraft:oak_button",
+        "ladder" => "minecraft:ladder",
+        "stone_pressure_plate" => "minecraft:stone_pressure_plate",
+        "tripwire_hook" => "minecraft:tripwire_hook",
+        "redstone_wire" => WIRE_DROP,
+        _ => return None,
+    })
+}
+
 /// `RandomSupport.SEED_UNIQUIFIER.updateAndGet(x -> x * 1181783497276652981L)`: the multiplicand the
 /// game's unseeded sources advance by, one step per source.
 pub const SEED_MULTIPLIER: u64 = 1181783497276652981;

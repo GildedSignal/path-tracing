@@ -456,16 +456,7 @@ pub trait WorldMut {
     fn within_border(&self, _pos: BlockPos) -> bool { true }
     fn sturdy(&self, pos: BlockPos, face: Direction) -> bool { self.cell(pos).is_sturdy(face) }
     fn can_survive(&self, pos: BlockPos, state: StateId) -> bool {
-        let support = match state.survive_rule() {
-            SurviveRule::Always => return true,
-            SurviveRule::FloorSturdy => Direction::Down,
-            SurviveRule::Attached => match state.kind() {
-                CellState::Lever(lever) => lever.connected_direction().opposite(),
-                CellState::Button(button) => button.connected_direction().opposite(),
-                CellState::TripwireHook(hook) => hook.facing.opposite(),
-                _ => state.direction("facing").opposite(),
-            },
-        };
+        let Some(support) = state.survive_support() else { return true };
         let under = support.relative(pos);
         let sturdy = self.sturdy(under, support.opposite());
         // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
@@ -643,10 +634,64 @@ impl StateId {
 
     pub fn survive_rule(self) -> SurviveRule {
         match self.block().name() {
-            "torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
-            "lever" | "stone_button" | "oak_button" | "tripwire_hook" | "ladder" => SurviveRule::Attached,
+            "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
+            "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
+            | "tripwire_hook" | "ladder" => SurviveRule::Attached,
             _ => SurviveRule::Always,
         }
+    }
+
+    /// The one face a cell's `updateShape` reads. `Block.updateShape` asks a block whether it can
+    /// still stand on the face that holds it, and only when that face is the change:
+    /// `TorchBlock.updateShape` reads DOWN, `LadderBlock` the wall behind it (`facing.opposite()`),
+    /// `LeverBlock` `getConnectedDirection(state).getOpposite()` -- a floor lever's floor, a wall
+    /// lever's wall. `None` for a block with no shape rule, which no change is ever asked about.
+    pub fn survive_support(self) -> Option<Direction> {
+        match self.survive_rule() {
+            SurviveRule::Always => None,
+            SurviveRule::FloorSturdy => Some(Direction::Down),
+            SurviveRule::Attached => Some(match self.kind() {
+                CellState::Lever(lever) => lever.connected_direction().opposite(),
+                CellState::Button(button) => button.connected_direction().opposite(),
+                CellState::TripwireHook(hook) => hook.facing.opposite(),
+                _ => self.direction("facing").opposite(),
+            }),
+        }
+    }
+
+    /// `BlockTags.FENCES`, read off the name: every fence the jar has is a `FenceBlock`
+    /// (`nether_brick_fence` included), and `FenceGateBlock` is not one.
+    pub fn is_fence(self) -> bool { self.block().name().ends_with("_fence") }
+
+    /// `FenceBlock.updateShape`: a fence's four sides are state, and a **horizontal** change writes
+    /// the one it names -- `connectsTo(neighbourState, isSideSolid, direction)`:
+    ///
+    /// - `isSameFence`: another fence of the same family (`BlockTags.WOODEN_FENCES`, which
+    ///   `nether_brick_fence` is not in) -- a fence carries no side-solid face, so nothing else
+    ///   holds two fences together;
+    /// - a `FenceGateBlock` that sits **across** the change: a gate's `facing` is the way through
+    ///   it, so the fences beside a gate share no axis with that facing. Nature writes the side
+    ///   true for a gate turned across the change and leaves it alone for one turned along it
+    ///   (`scenarios/connect/fence_beside_gate_across` and `fence_beside_fence_gate`);
+    /// - a side-solid neighbour the jar does not except from connection (`Block.cannotAttach`:
+    ///   leaves, a barrier, a pumpkin, a melon, a jack o'lantern).
+    ///
+    /// `None` when this cell is no fence or the change is not horizontal, which leaves the state
+    /// alone.
+    pub fn fence_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
+        if !self.is_fence() || !direction.is_horizontal() {
+            return None;
+        }
+        let other = neighbour.block().name();
+        let same_fence = neighbour.is_fence()
+            && (other == "nether_brick_fence") == (self.block().name() == "nether_brick_fence");
+        let gate = match neighbour.kind() {
+            CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
+            _ => false,
+        };
+        let except = other.ends_with("_leaves")
+            || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
+        Some(same_fence || gate || (!except && side_sturdy))
     }
 
     pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {

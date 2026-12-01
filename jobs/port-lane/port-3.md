@@ -1,0 +1,1 @@
+port-3: tasks closed 0 of claimed 1; PASS 241 -> 255; ratchet ok; law +141 -19 lines; returned: 72b93d52792a (the cow's random draws: no AI tick in SimWorld and no entity id on the trace, so Mob.serverAiStep's (tickCount + id) % 2 parity cannot be played; the fix is the judge's I t n id line plus a live mob random, a build)

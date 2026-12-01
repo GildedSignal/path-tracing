@@ -1,0 +1,9 @@
+# A wooden fence beside a nether brick fence: `isSameFence` compares the wooden-fence tag, so the two
+# are not the same fence, and the nether brick fence is no side-solid block either -- the wooden
+# fence's east side stays false.
+box -3 -2 -3 18 10 18
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_fence[east=false,north=false,south=false,west=false]
+at 1 set 9 1 8 minecraft:nether_brick_fence[east=false,north=false,south=false,west=false]

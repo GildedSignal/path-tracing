@@ -1,0 +1,10 @@
+# The ladder asked on the face that holds it: the stone behind it (its east) is removed at tick 1,
+# so the change is EAST and the ladder goes. The floor under it is untouched and does not decide it.
+box -3 -2 -3 18 10 18
+ticks 8
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 9 2 8 minecraft:stone
+set 9 3 8 minecraft:stone
+set 8 2 8 minecraft:ladder[facing=west]
+at 1 set 9 2 8 minecraft:air

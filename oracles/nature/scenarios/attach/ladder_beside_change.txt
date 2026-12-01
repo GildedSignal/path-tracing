@@ -1,0 +1,10 @@
+# A ladder written with air behind it (no wall at its east), then a change beside it: a sand falls
+# away to its west. `LadderBlock.updateShape` is `canSurvive` asked on the change's face only, and
+# `canSurvive` reads the wall behind -- EAST here -- so the ladder stands.
+box -3 -2 -3 18 10 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 2 8 minecraft:ladder[facing=west]
+set 7 1 8 minecraft:air
+set 7 2 8 minecraft:sand

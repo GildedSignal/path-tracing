@@ -591,6 +591,9 @@ pub struct SimItem {
     pub yaw: f32,
     pub removed: bool,
     pub born: i64,
+    /// Born during this tick's entity phase: the pass was already walking the list, so this body's
+    /// first tick is the next one. A body born in the cells' or the fluids' phase does not wait.
+    pub waits: bool,
     /// `Entity.wasInWater`: the splash is paid on the tick a body first finds itself in water.
     pub wet: bool,
     /// The body's own random (`Entity.random`), seeded from `RandomSupport` at construction.
@@ -834,6 +837,11 @@ pub struct SimWorld<'a, W: World> {
     /// `RedstoneTorchBlock`'s static `toggles`: one list of turn-offs per torch cell, which is the
     /// jar's own per-cell state (`redstone::torch::Toggles`) and not a field of the block.
     torch_toggles: HashMap<BlockPos, crate::redstone::torch::Toggles>,
+    /// The world's own `entityTickList.forEach`: true only while the entity passes run. A body
+    /// born before them is in the list the pass walks and takes its first tick in its birth tick;
+    /// one born during them (a falling block's landing drop) is added to a list already walking,
+    /// so its first tick is the next one.
+    entity_phase: bool,
     /// The level's own random (`Level.random`), the jar's 48-bit generator. A body has its own.
     random: crate::math::JavaRandom,
 }
@@ -880,6 +888,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
             torch_toggles: HashMap::new(),
+            entity_phase: false,
             random: crate::math::JavaRandom::new(0),
         }
     }
@@ -1337,10 +1346,17 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    pub fn destroy_block(&mut self, pos: BlockPos, _drop_resources: bool) -> bool {
+    pub fn destroy_block(&mut self, pos: BlockPos, drop_resources: bool) -> bool {
         let old = self.cell(pos);
         if old.is_air() {
             return false;
+        }
+        // `Level.destroyBlock(pos, dropResources, entity, recursionLeft)` pays the block's loot
+        // table where it stood, before the fluid's legacy state takes the cell.
+        if drop_resources {
+            if let Some(loot) = crate::items::cell_loot(old.block().name()) {
+                self.pop_item(pos, loot);
+            }
         }
         let replacement = match old.fluid_info(self.fast_lava) {
             Some((FlowKind::Water, _)) => {
@@ -1771,9 +1787,35 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         }
                     }
+                    _ if cell.is_fence() => {
+                        // `FenceBlock.updateShape`: a horizontal change rewrites the one side it
+                        // names, and the side is the block's own `connectsTo` row (`cell`).
+                        let neighbour = self.cell(neighbor_pos);
+                        if let Some(side) = cell.fence_side_after(
+                            neighbour,
+                            direction,
+                            neighbour.is_sturdy(direction.opposite()),
+                        ) {
+                            let next = cell.with_bool(DIRECTION[direction as usize], side);
+                            let changed = next != cell;
+                            let action = neighbor::decide_update_or_destroy(
+                                changed,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                    }
                     _ => {
-                        if cell.survive_rule() != SurviveRule::Always && !self.can_survive(pos, cell)
-                        {
+                        // `Block.updateShape` is the block's own read, and a block reads the one
+                        // face that holds it up: a change anywhere else is not its business
+                        // (a torch stands until its floor goes, a wall lever until its wall does).
+                        let destroyed = cell
+                            .survive_support()
+                            .is_some_and(|support| direction == support)
+                            && !self.can_survive(pos, cell);
+                        if destroyed {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         } else if matches!(
                             cell.fluid_info(self.fast_lava),
@@ -1810,9 +1852,17 @@ impl<'a, W: World> SimWorld<'a, W> {
         match action {
             UpdateOrDestroyAction::NoOp => {}
             UpdateOrDestroyAction::Destroy {
-                drop_resources: _,
+                drop_resources,
                 recursion_left,
             } => {
+                // `Level.destroyBlock(pos, dropResources)`: the block's loot table is paid where
+                // the cell stood (`Block.popResource`, the level's three jitter doubles, then the
+                // body), and only then does the fluid's legacy state take its place.
+                if drop_resources {
+                    if let Some(loot) = crate::items::cell_loot(self.cell(pos).block().name()) {
+                        self.pop_item(pos, loot);
+                    }
+                }
                 let air = StateId::AIR;
                 self.apply_set_cell(queue, pos, air, update_flags::ALL, recursion_left);
             }
@@ -3563,7 +3613,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             on_ground: false,
             rest: crate::items::Rest::at_rest(0, id, 0, 0),
         };
-        self.items.push(SimItem { stack, body, yaw, removed: false, born: self.game_time, wet: false, random: rng });
+        self.items.push(SimItem { stack, body, yaw, removed: false, born: self.game_time, waits: self.entity_phase, wet: false, random: rng });
         self.items.len() - 1
     }
 
@@ -3573,9 +3623,13 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn tick_items(&mut self) -> usize {
         let mut ticked = 0usize;
         for i in 0..self.items.len() {
-            if self.items[i].removed || self.items[i].born == self.game_time {
+            if self.items[i].removed
+                || (self.items[i].waits && self.items[i].born == self.game_time)
+            {
                 // A body born during this tick's entity phase is in the level's list but not in the
-                // pass that is already walking it: its first tick is the next one.
+                // pass that is already walking it: its first tick is the next one. One born in the
+                // cells' or the fluids' phase (a shape event's loot) is in the list the pass walks,
+                // and takes its first tick in its birth tick.
                 continue;
             }
             ticked += 1;
@@ -4024,12 +4078,16 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         self.turn_scratch = scratch;
 
+        // The entity passes are one list in the jar, walked from a snapshot: what is born in the
+        // phase but after its own pass waits for the next tick (see `entity_phase`).
+        self.entity_phase = true;
         let falling_blocks_ticked = self.tick_falling_blocks();
         let boats_ticked = self.tick_boats();
         let pearls_ticked = self.tick_pearls();
         let items_ticked = self.tick_items();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
         self.check_world_hooks();
+        self.entity_phase = false;
 
         // Phase 5: BlockEntities (moving pistons)
         let block_entities_ticked = self.tick_block_entities();
