@@ -84,12 +84,18 @@ fn flat(world: &mut SimWorld<'_, BoxWorld>, lo: BlockPos, hi: BlockPos) -> Resul
 enum Held {
     Falling(usize),
     Living(usize),
+    Boat(usize),
+    Pearl(usize),
 }
 
 struct Law<'a> {
     world: SimWorld<'a, BoxWorld>,
     entities: Vec<(&'static str, Held)>,
     falling_seen: usize,
+    /// Nature's origin for this scenario: the law plays at the same absolute coordinates, because
+    /// the float grid a body moves on depends on where it is.
+    ox: i32,
+    oz: i32,
 }
 
 impl<'a> Law<'a> {
@@ -99,20 +105,34 @@ impl<'a> Law<'a> {
         match w[0].as_str() {
             "set" => {
                 let id = state(&w[4])?;
-                self.put([n(1)?, n(2)?, n(3)?], id, flags);
+                self.put([n(1)? + self.ox, n(2)?, n(3)? + self.oz], id, flags);
             }
             "fill" => {
                 let id = state(&w[7])?;
                 for x in n(1)?..=n(4)? {
                     for y in n(2)?..=n(5)? {
                         for z in n(3)?..=n(6)? {
-                            self.put([x, y, z], id, flags);
+                            self.put([x + self.ox, y, z + self.oz], id, flags);
                         }
                     }
                 }
             }
             "summon" => {
                 let kind = w[1].trim_start_matches("minecraft:");
+                let at = Vec3::new(f(2)? + self.ox as f64, f(3)?, f(4)? + self.oz as f64);
+                let motion = Vec3::new(f(5)?, f(6)?, f(7)?);
+                let yaw = if w.len() > 8 { w[8].parse::<f32>().map_err(|e| e.to_string())? } else { 0.0 };
+                if kind.ends_with("_boat") || kind.ends_with("_raft") {
+                    let i = self.world.spawn_boat(at, yaw);
+                    self.world.boats[i].body.boat.velocity = motion;
+                    self.entities.push((leak(kind), Held::Boat(i)));
+                    return Ok(());
+                }
+                if kind == "ender_pearl" {
+                    self.world.pearls.push(law::sim::SimPearl { state: law::pearl::PearlState::new(at, motion), owner_idx: None, removed: false });
+                    self.entities.push((leak(kind), Held::Pearl(self.world.pearls.len() - 1)));
+                    return Ok(());
+                }
                 let (width, height, eye) = match kind {
                     "cow" => (0.9f32, 1.4f32, 1.3f32),
                     "zombie" => (0.6, 1.95, 1.74),
@@ -120,13 +140,13 @@ impl<'a> Law<'a> {
                     other => return Err(format!("summon {other}: no law row in the judge yet")),
                 };
                 let mut e = law::sim::SimLivingEntity::default();
-                e.position = Vec3::new(f(2)?, f(3)?, f(4)?);
-                e.velocity = Vec3::new(f(5)?, f(6)?, f(7)?);
+                e.position = at;
+                e.velocity = motion;
                 e.width = width;
                 e.height = height;
                 e.eye_height = eye;
                 e.on_ground = false; // a summoned body has not touched anything yet (Entity.onGround starts false)
-                e.yaw = if w.len() > 8 { w[8].parse::<f32>().map_err(|e| e.to_string())? } else { 0.0 };
+                e.yaw = yaw;
                 let idx = self.world.spawn_living(e);
                 self.entities.push((leak(kind), Held::Living(idx)));
             }
@@ -161,6 +181,14 @@ impl<'a> Law<'a> {
                 let e = &self.world.living_entities[i];
                 (e.position, e.velocity, e.yaw, e.on_ground, !e.alive)
             }
+            Held::Boat(i) => {
+                let b = &self.world.boats[i];
+                (b.body.boat.position, b.body.boat.velocity, b.body.boat.yaw, b.body.on_ground, b.removed)
+            }
+            Held::Pearl(i) => {
+                let p = &self.world.pearls[i];
+                (p.state.pos, p.state.vel, 0f32, false, p.removed)
+            }
         };
         format!(
             "E {t} {n} {kind} {} {} {} {} {} {} {:08x} {} {}",
@@ -174,11 +202,11 @@ fn leak(s: &str) -> &'static str {
 }
 
 /// Plays the scenario on the law; the trace in nature's format, or the refusal.
-fn play(s: &Scenario, start_time: i64) -> Result<Vec<String>, String> {
+fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32) -> Result<Vec<String>, String> {
     let base = BoxWorld::default();
-    let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0 };
+    let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0, ox, oz };
     law.world.game_time = start_time;
-    flat(&mut law.world, s.box_lo, s.box_hi)?;
+    flat(&mut law.world, [s.box_lo[0] + ox, 0, s.box_lo[2] + oz], [s.box_hi[0] + ox, 0, s.box_hi[2] + oz])?;
     for w in &s.build {
         law.op(w, 2 | 16 | 32)?;
     }
@@ -187,7 +215,7 @@ fn play(s: &Scenario, start_time: i64) -> Result<Vec<String>, String> {
     for x in s.box_lo[0]..=s.box_hi[0] {
         for y in s.box_lo[1]..=s.box_hi[1] {
             for z in s.box_lo[2]..=s.box_hi[2] {
-                seen.insert([x, y, z], law.world.cell([x, y, z]));
+                seen.insert([x + ox, y, z + oz], law.world.cell([x + ox, y, z + oz]));
             }
         }
     }
@@ -206,7 +234,7 @@ fn play(s: &Scenario, start_time: i64) -> Result<Vec<String>, String> {
         for p in &cells {
             let now = law.world.cell(*p);
             if seen[p] != now {
-                out.push(format!("B {t} {} {} {} {}", p[0], p[1], p[2], now.describe()));
+                out.push(format!("B {t} {} {} {} {}", p[0] - ox, p[1], p[2] - oz, now.describe()));
                 seen.insert(*p, now);
             }
         }
@@ -219,12 +247,14 @@ fn play(s: &Scenario, start_time: i64) -> Result<Vec<String>, String> {
 }
 
 /// One scenario's lines from a trace that may hold many.
-fn nature_lines(trace: &str, name: &str) -> Option<(i64, Vec<String>)> {
+fn nature_lines(trace: &str, name: &str) -> Option<(i64, i32, i32, Vec<String>)> {
     let mut lines = trace.lines();
     let head = lines.find(|l| l.starts_with("S ") && l.split_whitespace().nth(1) == Some(name))?;
-    let start: i64 = head.split_whitespace().nth(2)?.parse().ok()?;
+    let h: Vec<&str> = head.split_whitespace().collect();
+    let start: i64 = h.get(2)?.parse().ok()?;
+    let (ox, oz) = (h.get(3).and_then(|v| v.parse().ok()).unwrap_or(0), h.get(4).and_then(|v| v.parse().ok()).unwrap_or(0));
     let body = lines.take_while(|l| !l.starts_with("Z ")).map(str::to_owned).collect();
-    Some((start, body))
+    Some((start, ox, oz, body))
 }
 
 /// Cells as `(tick, x, y, z) → state`; entities as `(type, birth) → [(tick, fields)]`, where the
@@ -328,11 +358,11 @@ fn main() -> ExitCode {
     }
     let s = parse_scenario(&args[1]);
     let trace = std::fs::read_to_string(&args[2]).expect("nature trace");
-    let Some((start, nature)) = nature_lines(&trace, &s.name) else {
+    let Some((start, ox, oz, nature)) = nature_lines(&trace, &s.name) else {
         println!("{} NO-NATURE (the trace holds no run of it)", s.name);
         return ExitCode::from(1);
     };
-    match play(&s, start) {
+    match play(&s, start, ox, oz) {
         Err(reason) => {
             println!("{} REFUSED {reason}", s.name);
             ExitCode::from(3)

@@ -1,20 +1,23 @@
 # What nature says about the law: the first corpus
 
 `bash oracles/nature/judge-all.sh` (154 scenarios in six families; nature plays them in about a
-minute, 0.17 ms per server tick). First run, 2026-12-01, on `port/judge`:
+minute or two). Nature is deterministic: an unsigned copy of the jar runs with `RandomSupport` seeding
+from a per-scenario counter instead of the clock, every entity is seeded when first seen (`R` lines),
+and two full runs give identical traces. Positions are absolute, so the law plays at nature's origin
+(the float grid depends on where a body is). Run of 2026-12-01 on `port/judge`:
 
 | Family | PASS | FAIL | REFUSED | INERT |
 |---|---|---|---|---|
-| fluid | 18 | 6 | 0 | 2 |
-| gravity | 32 | 13 | 0 | 0 |
+| fluid | 20 | 6 | 0 | 0 |
+| gravity | 34 | 11 | 0 | 0 |
 | piston | 4 | 9 | 0 | 0 |
 | redstone | 2 | 7 | 1 | 0 |
-| body | 4 | 10 | 6 | 0 |
+| body | 5 | 12 | 3 | 0 |
 | chaos | 0 | 40 | 0 | 0 |
 
-INERT means nature changed nothing after tick 0 (the scenario proves nothing; `water_corner` and
-`lava_corner` are suspects for the harness, not the law). A REFUSED scenario names what the judge
-cannot play on the law yet (boats, pearls, minecarts, primed TNT, items, `cmd`).
+INERT means nature changed nothing after tick 0 (the scenario proves nothing); the traced box has a
+rim of three cells around the floor, so a flow or a body leaving the floor is still seen. A REFUSED
+scenario names what `SimWorld` does not hold (minecarts, primed TNT, items) or the judge cannot play (`cmd`).
 
 ## The partings, by cause (each a port gap the game named)
 
@@ -32,8 +35,10 @@ cannot play on the law yet (boats, pearls, minecarts, primed TNT, items, `cmd`).
    writes `white_concrete`).
 7. **A living body is not bounced by slime** (`cow_onto_slime`: nature `vy` +1.1016 at tick 19),
    and **has no water physics** (`cow_into_water` parts at tick 10).
-8. **Friction on ice parts in the last bits** (`cow_on_ice`, tick 3: `x` ends `…a800` in nature,
-   `…a512` in the law): an operation order, since the law aims at bit-exact.
+8. **A living body ignores the block under it**: `cow_on_ice` parts at tick 3 on `vx` (nature
+   0.3692, law 0.2261): `SimWorld` applies the default friction 0.6, not the ice's 0.98.
+   Boats agree (a boat dropped, a boat on water); **a pearl agrees except its yaw**, which the law's
+   pearl does not carry.
 9. **Suspicious sand does not fall** in the law.
 10. **An anvil's chipping roll is not nature's** (`anvil_h16`): the law's random stream is not the
     server's `RandomSource`; random mechanics need the jar's generators and its seeding.

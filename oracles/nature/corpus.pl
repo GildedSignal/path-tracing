@@ -14,15 +14,19 @@ sub emit {
   open my $f, '>', "$out/$family/$name.txt" or die;
   print $f $text; close $f; $n{$family}++;
 }
-# A floor of stone at y=0 over the box, and the box itself.
+# A floor of stone at y=0, and a traced box with a rim of three cells around the floor and two
+# below it, so what leaves the floor (a flow off the edge, a body thrown out) is still seen.
 sub head { my ($ticks, $seed, $h) = @_; $h //= 15;
-  "box 0 0 0 15 $h 15\nticks $ticks\nseed $seed\nfill 0 0 0 15 0 15 minecraft:stone\n" }
+  "box -3 -2 -3 18 $h 18\nticks $ticks\nseed $seed\nfill 0 0 0 15 0 15 minecraft:stone\n" }
+# A ring of stone one cell outside the floor: the corner cases meet walls, not a drop.
+sub walls { "fill -1 0 -1 16 2 -1 minecraft:stone\nfill -1 0 16 16 2 16 minecraft:stone\n"
+  . "fill -1 0 -1 -1 2 16 minecraft:stone\nfill 16 0 -1 16 2 16 minecraft:stone\n" }
 
 # ---- fluids --------------------------------------------------------------------------------------
 for my $f (['water', 60], ['lava', 200]) {
   my ($k, $t) = @$f;
   emit('fluid', "${k}_source_flat", head($t, 1) . "at 0 set 8 1 8 minecraft:$k\n");
-  emit('fluid', "${k}_corner", head($t, 1) . "at 0 set 0 1 0 minecraft:$k\n");
+  emit('fluid', "${k}_corner", head($t, 1) . walls() . "at 0 set 0 1 0 minecraft:$k\n");
   emit('fluid', "${k}_off_ledge", head($t, 1) . "fill 0 1 0 15 4 15 minecraft:stone\nfill 6 1 6 15 4 15 minecraft:air\nat 0 set 3 5 3 minecraft:$k\n");
   emit('fluid', "${k}_into_hole", head($t, 1) . "set 9 0 8 minecraft:air\nset 9 -1 8 minecraft:stone\nat 0 set 8 1 8 minecraft:$k\n");
   emit('fluid', "${k}_channel", head($t, 1) . "fill 0 1 0 15 1 15 minecraft:stone\nfill 1 1 7 15 1 7 minecraft:air\nat 0 set 1 1 7 minecraft:$k\n");

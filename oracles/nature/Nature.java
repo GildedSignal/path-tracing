@@ -122,6 +122,9 @@ public class Nature {
     int ticks; long seed;
     final List<String[]> build = new ArrayList<>();
     final TreeMap<Integer, List<String[]>> at = new TreeMap<>();
+    // nature's entity id -> its order of appearance in this scenario; an entity's random is seeded
+    // from it (seed ^ 31(n+1)) the moment it is first seen, so the run repeats and the law can mirror it
+    final Map<Integer, Integer> order = new HashMap<>();
 
     Scenario(Path file, int slot) throws IOException {
       this.file = file; this.slot = slot;
@@ -147,25 +150,23 @@ public class Nature {
     void run(PrintStream out) throws Throwable {
       int cx0 = (ox + x0 - 16) >> 4, cx1 = (ox + x1 + 16) >> 4, cz0 = (oz + z0 - 16) >> 4, cz1 = (oz + z1 + 16) >> 4;
       for (int cx = cx0; cx <= cx1; cx++) for (int cz = cz0; cz <= cz1; cz++) { level.setChunkForced(cx, cz, true); level.getChunkSource().addTicketWithRadius(net.minecraft.server.level.TicketType.PLAYER_SIMULATION, new net.minecraft.world.level.ChunkPos(cx, cz), 2); }
-      int settle = 0; // tickets settle: every traced chunk ticks blocks and entities
+      // Tickets settle: every traced chunk ticks blocks and entities. Chunks are generated on worker
+      // threads, so how many steps that takes depends on the machine; the budget is wall time.
+      long deadline = System.nanoTime() + 60_000_000_000L;
       while (!ticking(cx0, cx1, cz0, cz1)) {
-        long c = net.minecraft.world.level.ChunkPos.pack(cx0 + 1, cz0 + 1);
-        System.err.println("SETTLE " + settle + " step_ms=" + (steps == 0 ? 0 : stepNanos / 1e6 / steps)
-            + " gt=" + level.getGameTime() + " blocks=" + level.shouldTickBlocksAt(c)
-            + " entities=" + level.isPositionEntityTicking(new BlockPos((cx0 + 1) << 4, 0, (cz0 + 1) << 4))
-            + " posTicking=" + level.getChunkSource().isPositionTicking(c));
-        if (++settle > 600) throw new IllegalStateException("chunks never ticked");
+        if (System.nanoTime() > deadline) throw new IllegalStateException("chunks never ticked in 60 s");
         step();
+        Thread.sleep(1);
       }
+      net.minecraft.world.level.levelgen.RandomSupport.judgeReset(seed); // every unseeded source the scenario creates repeats
       level.getRandom().setSeed(seed);
       for (String[] w : build) op(w, 2 | 16 | 32); // no neighbour or shape updates, no drops
-      out.println("S " + file.getFileName() + " " + level.getGameTime());
+      out.println("S " + file.getFileName() + " " + level.getGameTime() + " " + ox + " " + oz); // cells are local, entities absolute
       Map<BlockPos, BlockState> seen = new HashMap<>();
       for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) {
         BlockPos p = new BlockPos(ox + x, y, oz + z);
         seen.put(p, level.getBlockState(p));
       }
-      Map<Integer, Integer> order = new HashMap<>(); // nature's entity id -> appearance order
       for (int t = 0; t <= ticks; t++) {
         for (String[] w : at.getOrDefault(t, List.of())) op(w, 3);
         if (t > 0) step();
@@ -182,10 +183,11 @@ public class Nature {
         for (Entity e : level.getAllEntities()) if (e != null) es.add(e);
         es.sort(Comparator.comparingInt(Entity::getId));
         for (Entity e : es) {
-          int n = order.computeIfAbsent(e.getId(), k -> order.size());
+          Integer known = order.get(e.getId());
+          int n = known != null ? known : adopt(e, t, out);
           Vec3 p = e.position(), v = e.getDeltaMovement();
           out.println("E " + t + " " + n + " " + BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath()
-              + " " + hex(p.x - ox) + " " + hex(p.y) + " " + hex(p.z - oz)
+              + " " + hex(p.x) + " " + hex(p.y) + " " + hex(p.z) // absolute: subtracting the origin would drop bits
               + " " + hex(v.x) + " " + hex(v.y) + " " + hex(v.z)
               + " " + hexf(e.getYRot()) + " " + (e.onGround() ? 1 : 0) + " " + (e.isRemoved() ? 1 : 0));
         }
@@ -194,6 +196,15 @@ public class Nature {
       clear();
       for (int cx = cx0; cx <= cx1; cx++) for (int cz = cz0; cz <= cz1; cz++) { level.setChunkForced(cx, cz, false); level.getChunkSource().removeTicketWithRadius(net.minecraft.server.level.TicketType.PLAYER_SIMULATION, new net.minecraft.world.level.ChunkPos(cx, cz), 2); }
       out.println("Z " + file.getFileName());
+    }
+
+    int adopt(Entity e, int t, PrintStream out) {
+      int n = order.size();
+      order.put(e.getId(), n);
+      long s = seed ^ (31L * (n + 1));
+      e.getRandom().setSeed(s);
+      out.println("R " + t + " " + n + " " + Long.toHexString(s));
+      return n;
     }
 
     void op(String[] w, int flags) throws Exception {
@@ -211,8 +222,7 @@ public class Nature {
           float yaw = w.length > 8 ? Float.parseFloat(w[8]) : 0f;
           e.snapTo(ox + d(w[2]), d(w[3]), oz + d(w[4]), yaw, 0f);
           e.setDeltaMovement(d(w[5]), d(w[6]), d(w[7]));
-          e.getRandom().setSeed(seed ^ (31L * e.getId()));
-          level.addFreshEntity(e);
+          level.addFreshEntity(e); // seeded when the trace first lists it (adopt)
         }
         case "cmd" -> command(String.join(" ", Arrays.copyOfRange(w, 1, w.length))
             .replace("~x", Integer.toString(ox)).replace("~z", Integer.toString(oz)));
