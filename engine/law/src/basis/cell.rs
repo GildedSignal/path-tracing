@@ -688,18 +688,35 @@ impl StateId {
         Some(same_fence || gate_across(neighbour, direction) || (!cannot_attach(other) && side_sturdy))
     }
 
+    /// `IronBarsBlock`, read off the name: `iron_bars`, the copper bars, and every `*_pane`
+    /// (`StainedGlassPaneBlock` is an `IronBarsBlock` too).
+    pub fn is_bars(self) -> bool {
+        let name = self.block().name();
+        name.ends_with("bars") || name.ends_with("_pane")
+    }
+
     /// `WallBlock.connectsTo(neighbour, faceFullSquare, direction)`: another wall of **any**
     /// family (`BlockState.is(BlockTags.WALLS)`, which also carries the fence beside it), a full
     /// face the jar does not except, `IronBarsBlock` (the bars and every pane), and the fence
     /// gate rule above. The wall reads `direction.getOpposite()` where the fence reads
     /// `direction`; both compare axes, so the gate arm is the fence's own (`gate_across`).
     pub fn wall_connects(neighbour: Self, direction: Direction, full_face: bool) -> bool {
-        let other = neighbour.block().name();
         neighbour.is_wall()
-            || (!cannot_attach(other) && full_face)
-            || other.ends_with("bars")
-            || other.ends_with("_pane")
+            || (!cannot_attach(neighbour.block().name()) && full_face)
+            || neighbour.is_bars()
             || gate_across(neighbour, direction)
+    }
+
+    /// `IronBarsBlock.updateShape`: a pane's four sides are state as a fence's are, and a
+    /// horizontal change writes the one it names -- `attachsTo(neighbourState,
+    /// neighbourState.isFaceSturdy(level, neighbourPos, direction.getOpposite()))`: a full face
+    /// the jar does not except, any other bars or pane, and a wall. A fence gate is not one of
+    /// them, so the pane's row is the wall's without the gate.
+    pub fn bars_side_after(self, neighbour: Self, direction: Direction, full_face: bool) -> Option<bool> {
+        if !self.is_bars() || !direction.is_horizontal() {
+            return None;
+        }
+        Some((!cannot_attach(neighbour.block().name()) && full_face) || neighbour.is_bars() || neighbour.is_wall())
     }
 
     /// `WallBlock.updateShape`: `DOWN` is the base's, and a wall stands on nothing (`@34-60`);

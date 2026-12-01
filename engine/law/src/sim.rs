@@ -1832,6 +1832,29 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
                         }
                     }
+                    _ if cell.is_bars() => {
+                        // `IronBarsBlock.updateShape`: a horizontal change writes the one side it
+                        // names (`attachsTo`), any other change is the base's; waterlogged, the
+                        // fluid's tick is paid whatever the change (`@0-34`).
+                        let neighbour = self.cell(neighbor_pos);
+                        if let Some(side) = cell.bars_side_after(
+                            neighbour,
+                            direction,
+                            neighbour.face_full(direction.opposite()),
+                        ) {
+                            let next = cell.with_bool(DIRECTION[direction as usize], side);
+                            let action = neighbor::decide_update_or_destroy(
+                                next != cell,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                        if cell.get("waterlogged") == Some("true") {
+                            self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
+                        }
+                    }
                     _ => {
                         // `Block.updateShape` is the block's own read, and a block reads the one
                         // face that holds it up: a change anywhere else is not its business

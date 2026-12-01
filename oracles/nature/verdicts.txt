@@ -101,6 +101,9 @@ anvil_roll_h9_s6.txt PASS
 anvil_roll_h9_s7.txt PASS
 anvil_roll_h9_s8.txt PASS
 anvil_roll_h9_s9.txt PASS
+bars_beside_bars.txt PASS
+bars_beside_gate.txt PASS
+bars_beside_stone.txt PASS
 beside_lava.txt PASS
 beside_water.txt PASS
 boat_drop.txt PASS
@@ -353,7 +356,7 @@ up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
 wall_arm_under_stone.txt PASS
-wall_beside_bars.txt FAIL
+wall_beside_bars.txt PASS
 wall_beside_gate.txt PASS
 wall_beside_gate_along.txt PASS
 wall_beside_leaves.txt PASS
