@@ -1607,6 +1607,32 @@ impl<'a, W: World> SimWorld<'a, W> {
                             );
                         }
                     }
+                    CellState::Falling(FallingKind::ConcretePowder) => {
+                        // `ConcretePowderBlock.updateShape @0-34`: water that touches a powder
+                        // already in the world turns it into the concrete its row names, and only
+                        // otherwise is the fall scheduled two ticks out like any falling block's.
+                        let mut neighbour = [false; 6];
+                        for (di, d) in Direction::ALL.into_iter().enumerate() {
+                            let nc = self.cell(d.relative_by(pos, 1));
+                            let has_w = nc
+                                .fluid_info(self.fast_lava)
+                                .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
+                            neighbour[di] = has_w && !nc.is_sturdy(d.opposite());
+                        }
+                        if falling::touches_liquid(false, neighbour) {
+                            let concrete =
+                                BlockId::of(falling::concrete_of(cell.block().name())).default_state();
+                            let action = neighbor::decide_update_or_destroy(
+                                concrete != cell,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(concrete));
+                        } else {
+                            self.schedule_block_tick(pos, BlockTickKind::FallingBlock, 2);
+                        }
+                    }
                     CellState::Falling(_) => {
                         self.schedule_block_tick(pos, BlockTickKind::FallingBlock, 2);
                     }

@@ -155,6 +155,7 @@ chipped_anvil_h40.txt PASS
 chipped_anvil_h5.txt PASS
 comparator_subtract-min.txt PASS
 comparator_subtract.txt PASS
+concrete_powder_beside_flowing_water.txt PASS
 concrete_powder_from_height_into_water.txt PASS
 concrete_powder_into_still_pool.txt PASS
 concrete_powder_into_water-min.txt PASS
