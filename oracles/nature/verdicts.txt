@@ -295,6 +295,7 @@ player_eat_bread-min.txt PASS
 player_eat_bread.txt REFUSED
 player_fall.txt FAIL
 player_hold.txt PASS
+player_hunger.txt FAIL
 player_look.txt PASS
 player_pearl_throw.txt REFUSED
 player_shield_arrow-min.txt PASS
