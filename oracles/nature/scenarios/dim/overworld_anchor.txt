@@ -1,0 +1,14 @@
+# A respawn anchor charged with glowstone, in the overworld: `charges` climbs one per glowstone.
+#
+# The charge is what `use_on` with a glowstone makes the block do (`respawn_anchor_charge`); until that op
+# lands, the scenario makes the same block change with `set` at the tick a player would have. The anchor
+# stands on the flat preset's grass at y = -61, so the box is the cells above it.
+dim overworld
+box -6 -60 -6 6 -53 6
+ticks 12
+seed 1
+set 0 -60 0 minecraft:respawn_anchor[charges=0]
+at 1 set 0 -60 0 minecraft:respawn_anchor[charges=1]
+at 2 set 0 -60 0 minecraft:respawn_anchor[charges=2]
+at 3 set 0 -60 0 minecraft:respawn_anchor[charges=3]
+at 4 set 0 -60 0 minecraft:respawn_anchor[charges=4]

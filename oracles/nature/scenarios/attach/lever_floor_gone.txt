@@ -1,0 +1,10 @@
+# The floor lever asked on its own face: it stands on a sand over a hole, and the sand falls away at
+# tick 2, so the change is DOWN and the lever goes with it.
+box -3 -2 -3 18 10 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 0 8 minecraft:air
+set 8 -1 8 minecraft:stone
+set 8 1 8 minecraft:sand
+set 8 2 8 minecraft:lever[face=floor,facing=north]

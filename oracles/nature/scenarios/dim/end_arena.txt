@@ -1,0 +1,11 @@
+# The End's own fight, at the real main island: the dragon spawned as a fresh world spawns it, the ten
+# crystals on their spikes, and the exit portal the fight makes when it finds none.
+#
+# A fresh world's fight needs the arena's 17 chunks around the origin ticked (nature settles them before
+# tick 0) and a player within 192 blocks of the origin (the fight's `validPlayer`), which `arena` stands on
+# the island the way the game-test framework makes its mock players. One arena scenario per server.
+dim the_end
+arena
+box -8 40 -8 8 100 8
+ticks 200
+seed 1

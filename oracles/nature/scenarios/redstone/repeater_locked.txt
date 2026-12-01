@@ -1,0 +1,12 @@
+# The repeater's lock: a powered repeater beside it holds its output, so the cell keeps `powered`
+# and `locked` while its own input goes — `DiodeBlock.isLocked` reading the powered diode next door.
+box -3 -2 -3 18 12 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 5 1 8 minecraft:repeater[facing=east,delay=2,locked=false,powered=false]
+set 5 1 9 minecraft:repeater[facing=east,delay=1,locked=false,powered=false]
+set 4 1 8 minecraft:redstone_block
+set 4 1 9 minecraft:redstone_block
+at 10 set 4 1 8 minecraft:air
+at 25 set 4 1 9 minecraft:air

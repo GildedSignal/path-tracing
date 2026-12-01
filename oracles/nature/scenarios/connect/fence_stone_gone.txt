@@ -1,0 +1,9 @@
+# The same side read the other way: the stone that held it goes at tick 1, so the fence's east side
+# goes back to false. The fence is written with the side it will lose.
+box -3 -2 -3 18 10 18
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_fence[east=true,north=false,south=false,west=false]
+set 9 1 8 minecraft:stone
+at 1 set 9 1 8 minecraft:air

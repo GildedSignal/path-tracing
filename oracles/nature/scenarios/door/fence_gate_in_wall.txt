@@ -1,0 +1,10 @@
+# fence_gate_in_wall: the gate's shape is the world's. A gate built alone has no wall beside it;
+# a wall arriving on its side at 5 is the shape update that rewrites `in_wall`, so the gate's own
+# cell changes character without its open state moving at all. A law that made `in_wall` a
+# placement-time property would pass every scenario above and part here.
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_fence_gate[facing=north,open=false]
+at 5 set 9 1 8 minecraft:cobblestone_wall

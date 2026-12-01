@@ -1,0 +1,9 @@
+# a lethal damage with a totem in the offhand: the totem is spent, the player stays alive at 1
+box -2 -2 -2 17 12 17
+ticks 40
+seed 9007199254740993
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 0 hold 40 minecraft:totem_of_undying 1
+at 10 cmd damage @p 40 minecraft:generic
+at 20 cmd damage @p 40 minecraft:generic

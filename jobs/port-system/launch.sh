@@ -52,9 +52,9 @@ $goal
 You are lane \`$id\` of the port system (\`jobs/port-system/plan.md\`). Your worktree is \`$wt\` on branch
 \`lane/$id\`, already made: work only inside it. Read \`AGENTS.md\`, then \`$file\`, and follow it to its gate.
 Your lane name, wherever a command asks for one, is \`$id\`. Commit on \`lane/$id\` only, in small commits as each
-piece works. Never push, never merge, never edit files your lane file does not name, never touch another worktree.
-Before your time runs out, or when your gate passes, write your one-line report to
-\`jobs/port-system/reports/$id.md\` in your worktree and commit it.
+piece works. Never push, never merge another lane's branch (merging port/judge into yours is allowed), never edit files your lane file does not name, never touch another worktree.
+Work until your time runs out: a closed task or a passed gate is a commit, then the next task (a bridge lane: the next thing its control shows). Keep your one-line report current in
+\`jobs/port-system/reports/$id.md\` in your worktree, committed each time it changes.
 EOF
   echo "launch: $id ($file) in $wt"
   run_lane "$id" "$wt" "$out" &

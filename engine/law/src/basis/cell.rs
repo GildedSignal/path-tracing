@@ -477,7 +477,7 @@ pub trait WorldMut {
     fn within_border(&self, _pos: BlockPos) -> bool { true }
     fn sturdy(&self, pos: BlockPos, face: Direction) -> bool { self.cell(pos).is_sturdy(face) }
     fn can_survive(&self, pos: BlockPos, state: StateId) -> bool {
-        let Some(support) = state.support_direction() else { return true };
+        let Some(support) = state.survive_support() else { return true };
         // A floor set is not sturdiness: `VegetationBlock.mayPlaceOn` asks the block's identity.
         if let SurviveRule::FloorIn(admissible) = state.survive_rule() {
             return admissible.contains(&self.cell(support.relative(pos)).block().name());
@@ -647,13 +647,19 @@ impl StateId {
         self.rules().redstone_conductor.expect("redstone conductor needs a world context")
     }
 
+    /// `BlockState.is(BlockTags.WALLS)`: every wall the jar registers is named `*_wall` and the
+    /// tag holds nothing else, so the name is the row (as `survive_rule` reads its classes).
+    pub fn is_wall(self) -> bool {
+        self.block().name().ends_with("_wall")
+    }
+
     pub fn is_sturdy(self, face: Direction) -> bool {
         self.rules().sturdy_faces.expect("sturdy face needs a world context") & (1 << face as u8) != 0
     }
 
     pub fn survive_rule(self) -> SurviveRule {
         match self.block().name() {
-            "torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
+            "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
             // `FlowerBlock` declares neither `mayPlaceOn` nor `canSurvive`: the whole family is
             // `VegetationBlock`'s tag question. The rest of `VegetationBlock`'s subclasses (grass,
             // ferns, saplings, berry bushes) override one or the other and are not named yet.
@@ -662,14 +668,18 @@ impl StateId {
             | "lily_of_the_valley" | "torchflower" | "wither_rose" => {
                 SurviveRule::FloorIn(SUPPORTS_VEGETATION)
             }
-            "lever" | "stone_button" | "oak_button" | "tripwire_hook" | "ladder" => SurviveRule::Attached,
+            "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
+            | "tripwire_hook" | "ladder" => SurviveRule::Attached,
             _ => SurviveRule::Always,
         }
     }
 
-    /// The side this cell stands on, when it has one. `Always` never asks; a floor cell stands on
-    /// the cell below it, a wall cell on the side its facing is opposite to.
-    pub fn support_direction(self) -> Option<Direction> {
+    /// The one face a cell's `updateShape` reads. `Block.updateShape` asks a block whether it can
+    /// still stand on the face that holds it, and only when that face is the change:
+    /// `TorchBlock.updateShape` reads DOWN, `LadderBlock` the wall behind it (`facing.opposite()`),
+    /// `LeverBlock` `getConnectedDirection(state).getOpposite()` -- a floor lever's floor, a wall
+    /// lever's wall. `None` for a block with no shape rule, which no change is ever asked about.
+    pub fn survive_support(self) -> Option<Direction> {
         match self.survive_rule() {
             SurviveRule::Always => None,
             SurviveRule::FloorSturdy | SurviveRule::FloorIn(_) => Some(Direction::Down),
@@ -691,8 +701,43 @@ impl StateId {
         match self.survive_rule() {
             SurviveRule::Always => false,
             SurviveRule::FloorIn(_) => true,
-            _ => self.support_direction() == Some(changed),
+            _ => self.survive_support() == Some(changed),
         }
+    }
+
+    /// `BlockTags.FENCES`, read off the name: every fence the jar has is a `FenceBlock`
+    /// (`nether_brick_fence` included), and `FenceGateBlock` is not one.
+    pub fn is_fence(self) -> bool { self.block().name().ends_with("_fence") }
+
+    /// `FenceBlock.updateShape`: a fence's four sides are state, and a **horizontal** change writes
+    /// the one it names -- `connectsTo(neighbourState, isSideSolid, direction)`:
+    ///
+    /// - `isSameFence`: another fence of the same family (`BlockTags.WOODEN_FENCES`, which
+    ///   `nether_brick_fence` is not in) -- a fence carries no side-solid face, so nothing else
+    ///   holds two fences together;
+    /// - a `FenceGateBlock` that sits **across** the change: a gate's `facing` is the way through
+    ///   it, so the fences beside a gate share no axis with that facing. Nature writes the side
+    ///   true for a gate turned across the change and leaves it alone for one turned along it
+    ///   (`scenarios/connect/fence_beside_gate_across` and `fence_beside_fence_gate`);
+    /// - a side-solid neighbour the jar does not except from connection (`Block.cannotAttach`:
+    ///   leaves, a barrier, a pumpkin, a melon, a jack o'lantern).
+    ///
+    /// `None` when this cell is no fence or the change is not horizontal, which leaves the state
+    /// alone.
+    pub fn fence_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
+        if !self.is_fence() || !direction.is_horizontal() {
+            return None;
+        }
+        let other = neighbour.block().name();
+        let same_fence = neighbour.is_fence()
+            && (other == "nether_brick_fence") == (self.block().name() == "nether_brick_fence");
+        let gate = match neighbour.kind() {
+            CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
+            _ => false,
+        };
+        let except = other.ends_with("_leaves")
+            || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
+        Some(same_fence || gate || (!except && side_sturdy))
     }
 
     pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {

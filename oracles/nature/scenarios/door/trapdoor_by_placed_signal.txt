@@ -1,0 +1,9 @@
+# trapdoor_by_placed_signal: the same row on a block with no pair. A trapdoor standing on the
+# floor takes the signal beside it and opens alone; nothing else in the box moves.
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_trapdoor[half=bottom,facing=north,open=false]
+at 5 set 9 1 8 minecraft:redstone_block
+at 15 set 9 1 8 minecraft:air

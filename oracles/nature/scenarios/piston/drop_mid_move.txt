@@ -1,0 +1,11 @@
+# The extreme: the piston is told to let go while it is still on its way out (`DROP`). Its head's
+# cell is final-ticked empty (`PistonMovingBlockEntity.finalTick`: a source piston leaves nothing),
+# the sand that stood on the head loses its support, and the stone the head carried is left in the
+# air with nothing under it.
+box -3 -2 -3 18 15 18
+ticks 12
+set 8 1 8 minecraft:piston[facing=up,extended=false]
+set 8 2 8 minecraft:stone
+set 8 3 8 minecraft:sand
+at 1 set 7 1 8 minecraft:redstone_block
+at 2 set 7 1 8 minecraft:air

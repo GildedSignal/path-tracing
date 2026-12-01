@@ -39,16 +39,62 @@ A scenario is text, one op per line (`#` comments):
 |---|---|
 | `box x0 y0 z0 x1 y1 z1` | the traced cells (local coordinates) |
 | `ticks N`, `seed S` | ticks run after tick 0; the level's and each summoned entity's random seed |
+| `dim the_nether\|the_end` | the level every op, trace line and settle uses (default the overworld) |
+| `arena` | the End's own fight at the real main island (`dim the_end`), one scenario per server |
 | `set x y z state`, `fill x0 y0 z0 x1 y1 z1 state` | the build, written with flags `2\|16\|32`: no neighbour or shape updates |
 | `at T set …`, `at T fill …` | an edit at tick `T`, flags `3`: what a placement does |
 | `at T summon kind x y z vx vy vz [yaw]` | an entity, before tick `T`'s step |
+| `player x y z [yaw pitch]` | the scenario's one server player: survival, no socket (the game-test's own mock path); a second `player` moves it |
+| `hold slot item [count]` | the stack a client puts in a slot: 0-8 the hotbar, 9-35 storage, 36-39 armour, 40 the offhand |
+| `select slot` | the held hotbar slot |
+| `use [main\|off]`, `use_on x y z face [main\|off]` | right click, on air or on a block (the hit is the middle of that face) |
+| `release` | stop using |
+| `attack n` | hit the `n`th body the trace lists |
+| `look yaw pitch` | turn |
+| `move fwd strafe jump sneak sprint` | the player's input, held until changed: `fwd` and `strafe` -1, 0 or 1, the rest 0 or 1 |
+| `at T cmd …` | a server command at tick `T`; `~x` and `~z` stand for the origin |
+
+## The End's arena
+
+`arena` runs the scenario at the real main island, origin `0 0`, with the level's `EnderDragonFight` made
+fresh the way the jar makes a fresh world's: `EnderDragonFight.createDefault()`, then `init(level, seed, 0 0)`
+— the gateways shuffled from the scenario's `seed`, the boss bar's id drawn from the level's random, which
+the scenario seeds just before. The fight ticks only while a player stands within 192 blocks of its origin,
+so `arena` stands a player on the island by the same `login` the `player` op uses (a `ServerPlayer` over an
+`EmbeddedChannel`, placed by `PlayerList.placeNewPlayer`), then stood on the heightmap. Nature settles the
+arena's own 17 chunks before tick 0, so the island and the spikes' crystals exist when the trace starts; the
+fight then finds no exit portal, makes one, and spawns its dragon.
+
+No jar path resets a fight or an island: the fight is the level's saved data, and the crystals are worldgen.
+So an arena scenario runs in a server of its own, from a world of its own, one scenario per process: given a
+batch, `Nature` starts one for each arena scenario and plays the rest in its own.
+
+The End's slots start one 2048 cell out — `0 0` is the main island, about a thousand blocks across — so an
+End scenario that is not `arena` never lands on the island's terrain or its crystals, and builds its box as
+every other scenario does.
+
+A crystal heals the dragon only while the dragon's health is under its max and it passes within 32 blocks:
+that is health in the trace, which `N` lines carry. Until then an arena trace carries the dragon's flight,
+the crystals' places and the exit portal's making.
+
+A region of the overworld ticks from boot and is restored after its scenario (the pool); a scenario in
+another level, or the arena, loads and settles its own chunks and takes them back at its end.
+
+`at T` runs before tick `T`'s step, so the op's effect is that tick's. The verbs call what each packet's
+handler in `ServerGamePacketListenerImpl` reaches (`ServerPlayerGameMode.useItem` and `.useItemOn`,
+`Player.attack`, `releaseUsingItem`, `setLastClientInput`, `setShiftKeyDown`, `setSprinting`,
+`absSnapRotationTo`), never a shortcut. A player has no client: its game tick is the one its connection
+makes (`ServerGamePacketListenerImpl.tick` → `ServerPlayer.doTick`), so nature ticks it after each step,
+and the server holds its position where the scenario puts it.
 
 The trace: `S name gametime ox oz`, then per tick `B t x y z state` for each traced cell that changed and
 `E t n type x y z vx vy vz yaw on_ground removed random` per entity (doubles and floats as raw bits; positions
 absolute, because the float grid depends on where a body is: the header `S name gametime ox oz` gives the origin
 the law must play at; `random` is the body's 48-bit LCG state, `-` for another kind), `N t n path value` for the
 entity's own state, `L t state` for the level's random, `R t n seed` when an entity is first seen and its random
-seeded, then `Z`.
+seeded, then `Z`. Nature is deterministic: the crystals on the End's spikes are worldgen, so `arena` makes each
+spike's chunk on its own thread, in the spikes' order, before the trace — a body's id, and so the order of the
+`E` lines, is the same in two runs.
 
 ## The entity's state (`N`)
 
@@ -57,10 +103,53 @@ flattened to `path value` pairs) is compared with the same entity's last tick: o
 pair that changed, all of them at first sight, and `path -` when a path goes away. Paths, not fields: `Health`,
 `Fire`, `Air`, `HurtTime`, `active_effects[0].id`, `Brain.*`, so a mechanism ported into the law is judged the
 day it lands, for every kind, with no harness change per field. `Pos`, `Motion`, `Rotation` and `OnGround` are
-left out (the `E` row carries them, as raw bits), and so is `UUID`: identity, not state.
+left out (the `E` row carries them, as raw bits), and so is `UUID`: identity, not state. A scenario's player is
+a body like any other here: its `Health`, `foodLevel`, `SaturationLevel`, `absorption_amount` and `Inventory`
+change print as `N` lines, which is how eating, a shield and a totem are judged.
 
 The judge holds the law to a path only where the law reports it: a function beside where it builds the law's `E`
 row says which paths the law models and their values. A modeled path that differs is a `FAIL` naming the entity,
 the tick, the path and both values; a path the law does not model is counted, per path, and the verdict line
 prints the counts (`unjudged: Health 40, Fire 12`) - never a silent pass. That list is the frontier's
 (`jobs/port-system/frontier.md`).
+
+=======
+## Worlds by sampling (`worldgen.sh`)
+
+`judge.sh` judges what someone thought to write. `worldgen.sh <seed> <n>` writes `n` worlds from the
+seed alone and judges those: the generator is `worldgen.pl`, every world a pure function of
+`(seed, i)`, so the worlds are never kept in git (the seed regenerates them byte for byte). What
+survives shrinking is kept, one file per signature, in `scenarios/found/` - the only path this tool
+adds to the corpus.
+
+What is drawn is the game's own registry through the tables the law already holds: blocks from
+`engine/world/data/defaults.txt` and `states.tsv` (every state drawn is a state the table declares,
+a third of them "wild" - each property from its own value list), weighted by `rules.tsv`'s columns (a
+fluid, a signal source, a block entity, a push reaction) and by the registry names' own words
+(gravity, plants, shapes); entities are the kinds `judge.rs` plays - the living kinds it has rows
+for, the boats and rafts its item table names, the pearl. A world is one scene: a stone floor, a
+subject block, and the relations that make two mechanisms meet - a block above it (a falling block
+lands on it), a fluid beside it, a slippery floor with a body sliding across it, a redstone gadget (a
+piston whose column is exactly the twelve it may move, a repeater with a delay and a lever that
+switches mid-run, two sources reaching one wire line, an observer watching a piston, a piston whose
+head has a body where it goes), a summoned body (sometimes a pair), an edit at tick `T`. 2 to 12 ops,
+20 to 200 ticks, a wide seed.
+
+The worlds are judged from a root of the run's own on D:, `<out>/root`: copies of the harness scripts
+with an empty ratchet and a `corpus.pl` that writes nothing, and an `engine` junction to the
+worktree's. `judge.sh` and `recall.sh` therefore run unmodified over the generated worlds, and the
+copies are byte-identical, so nature's cache key is unchanged: a world's trace is the trace the
+worktree's judge would have paid for. `--recall` runs the mutants lane's control over these worlds
+instead of the hand corpus - the generator's own judge.
+
+`worldgen.sh` prints `worlds <n>; fail <f>; signatures <k> (new <j> not in the queue)` - a signature
+is `queue.sh signature`'s answer, called eight at a time and never copied - then the pass, inert,
+refused and no-nature counts, the digest of every world's text and the run's wall time. The new
+signatures are shrunk by `shrink.sh` (most-hit first) and seeded into the queue by `queue.sh seed`.
+
+- `WORLDGEN_DIR` moves the run's root (default `D:/path-tracing-target/worldgen`).
+- `WORLDGEN_SHRINK_MAX` caps the new signatures shrunk and kept in one run (default 8: a shrink is
+  about three minutes here).
+- `WORLDGEN_NATURE_JOBS` is how many nature JVMs trace at once (default 4; one JVM is one thread).
+- `WORLDGEN_SEED=0` seeds nothing, `WORLDGEN_KEEP=0` shrinks nothing: a measurement, not a
+  contribution.

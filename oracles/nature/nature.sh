@@ -29,8 +29,8 @@ while read -r sum file; do
   [ -s "$cache/${key_of["$file"]}.trace" ] || misses+=("$file")
 done < <(sha256sum "$@")
 if [ ${#misses[@]} -gt 0 ]; then
-  work="${NATURE_WORK_ROOT:-D:/path-tracing-target/nature-work}/$$"
-  mkdir -p "$work"
+  root="${NATURE_WORK_ROOT:-D:/path-tracing-target/nature-work}"; mkdir -p "$root"
+  work=$(mktemp -d "$root/w.XXXXXX")   # unique per run: two batches never share a directory
   echo "nature: ${#misses[@]} of $# scenarios not cached; running them on $version" >&2
   # run.sh is told the jar this key was built from, so a wrong trace can never wear this key
   NATURE_VERSION="$version" NATURE_JAR="$jar" NATURE_WORK="$work" bash "$here/run.sh" "${misses[@]}" > "$work/all.trace" 2>/dev/null
@@ -38,8 +38,8 @@ if [ ${#misses[@]} -gt 0 ]; then
   for s in "${misses[@]}"; do
     name=$(basename "$s"); k=${key_of["$s"]}
     awk -v n="$name" '($1=="S" && $2==n){on=1} on{print} ($1=="Z" && $2==n){exit} ($1=="X" && $2==n){print; exit}' \
-      "$work/all.trace" > "$cache/$k.trace.$$"
-    mv -f "$cache/$k.trace.$$" "$cache/$k.trace"
+      "$work/all.trace" > "$cache/$k.trace.${work##*.}"
+    mv -f "$cache/$k.trace.${work##*.}" "$cache/$k.trace"
   done
   rm -rf "$work"
 fi

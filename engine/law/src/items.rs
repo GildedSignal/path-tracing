@@ -671,9 +671,17 @@ pub fn aabb(position: Vec3) -> crate::Aabb {
 /// 1389 block tables are data, and the generator that would read them is not written.
 pub fn loot(state: crate::basis::cell::StateId) -> &'static [&'static str] {
     match state.block().name() {
-        "torch" => &["minecraft:torch"],
+        // A wall form and a floor form share the item the jar's own tables name
+        // (`wall_torch` -> `torch`), so the shape event's air branch pays the same row.
+        "torch" | "wall_torch" => &["minecraft:torch"],
+        "redstone_torch" | "redstone_wall_torch" => &["minecraft:redstone_torch"],
         "dandelion" => &["minecraft:dandelion"],
         "ladder" => &["minecraft:ladder"],
+        "lever" => &["minecraft:lever"],
+        "stone_button" => &["minecraft:stone_button"],
+        "oak_button" => &["minecraft:oak_button"],
+        "stone_pressure_plate" => &["minecraft:stone_pressure_plate"],
+        "tripwire_hook" => &["minecraft:tripwire_hook"],
         "oak_sign" => &["minecraft:oak_sign"],
         "oak_fence" => &["minecraft:oak_fence"],
         "oak_planks" => &["minecraft:oak_planks"],

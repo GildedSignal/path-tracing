@@ -11,9 +11,12 @@ Read `AGENTS.md`, `map/now.md` and `oracles/nature/README.md`; nothing else is r
    (`D:/path-tracing-target/nature-cache`) is shared by every lane, so a scenario runs on the server once, ever.
 2. **Your task.** First `git merge port/judge` (the integrator lands judged work there; what another lane already ported is then yours to see, not to redo). `bash oracles/nature/queue.sh claim <lane>` moves one task to you and prints its file: a signature
    (one defect) and the failing scenarios that show it. Judge them by name (`bash oracles/nature/judge.sh <name>`).
-   When it passes, `bash oracles/nature/queue.sh done <task file> <lane>` and claim the next. A task you cannot close
-   (the law lacks a whole entity, item or dimension: a build, not a fix) goes back with one line saying what is missing:
-   `mv` it to the queue's `open/` with that line appended, and claim another. When nothing is open, take the first family
+   When it passes, `bash oracles/nature/queue.sh done <task file> <lane>` and claim the next. A task that needs a
+   build (the law lacks a whole entity, its tick, an item or a dimension) is a build named on the frontier
+   (`jobs/port-system/frontier.md`, rows `b…`): if no lane holds that build (`mkdir D:/path-tracing-target/queue/family-b<n>`
+   claims it; it fails if taken; then write your lane name into it, `echo <lane> > .../family-b<n>/lane`), the build is your work, in small judged steps, each its own commit; if a lane holds
+   it, release the task with one line (`queue.sh release <task> "<what is missing>"`) and claim another. A build the
+   frontier does not name goes back the same way, and its line names it. When nothing is open, take the first family
    in `jobs/port-system/frontier.md` whose surface nature observes and no lane holds (`mkdir
    D:/path-tracing-target/queue/family-<n>` claims it; it fails if taken), write its scenarios (step 3), judge them,
    and port what fails.
@@ -30,7 +33,9 @@ Read `AGENTS.md`, `map/now.md` and `oracles/nature/README.md`; nothing else is r
    if the law lacks the entity or op, porting it is the work.
 6. **Gate.** `bash oracles/nature/judge.sh` over everything exits 0 (the ratchet: no `PASS` in
    `oracles/nature/verdicts.txt` fell), and `cargo test --release --manifest-path engine/law/Cargo.toml` passes.
-   Then `bash oracles/nature/judge.sh --accept` records the new passes. Commit on your branch.
+   Then `bash oracles/nature/judge.sh --accept` records the new passes. Commit on your branch. Before your report,
+   `git merge port/judge` once more and pass the gate again on the merge: every lane edits `sim.rs`, so the integrator
+   can land only a branch that already holds what landed while you worked.
 
 ## Never
 

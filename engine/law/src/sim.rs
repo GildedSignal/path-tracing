@@ -274,6 +274,8 @@ pub enum BlockTickKind {
     Torch,
     /// `RedstoneLampBlock`: a lamp follows `hasNeighborSignal`, and its darkening is a turn.
     Lamp,
+    /// `FireBlock`: a burning cell names its own next turn, `30 + nextInt(10)` on.
+    Fire,
 }
 
 /// The blocks that owe a **scheduled turn**, and which machine each one owes: the jar's
@@ -296,6 +298,7 @@ impl BlockTickKind {
             "redstone_lamp" => Self::Lamp,
             "tripwire_hook" => Self::TripwireHook,
             "tripwire" => Self::TripwireWire,
+            "fire" => Self::Fire,
             "scaffolding" => Self::Scaffolding,
             _ if name.ends_with("_button") => Self::Button,
             _ if name.ends_with("_pressure_plate") => Self::PressurePlate,
@@ -365,6 +368,7 @@ impl Machine {
             Machine::Block(BlockTickKind::Dispenser) => 9,
             Machine::Block(BlockTickKind::Torch) => 10,
             Machine::Block(BlockTickKind::Lamp) => 11,
+            Machine::Block(BlockTickKind::Fire) => 12,
             Machine::Fluid(FluidTickKind::Water) => 8,
             Machine::Fluid(FluidTickKind::Lava) => 9,
         }
@@ -587,8 +591,9 @@ pub struct SimItem {
     pub yaw: f32,
     pub removed: bool,
     /// The tick the body's own entity pass first walks it: the tick it was born on, unless it was
-    /// born inside a pass (`entity_pass_began`). Its `tickCount` is the world tick minus this one plus
-    /// one, and the rest schedule (`Rest::at_rest`) is in those units too.
+    /// born inside a pass (`entity_phase`) or outside any tick, when it is the next one. Its
+    /// `tickCount` is the world tick minus this one plus one, and the rest schedule
+    /// (`Rest::at_rest`) is in those units too.
     pub first_tick: i64,
     /// `Entity.wasInWater`: the splash is paid on the tick a body first finds itself in water.
     pub wet: bool,
@@ -788,7 +793,6 @@ pub struct SimWorld<'a, W: World> {
     /// this tick's pass; during or after it — and outside any tick, as a scenario's build is — the
     /// next tick walks it first (`ServerLevel.tick`'s `entityTickList.forEach`).
     ticking: bool,
-    entity_pass_began: bool,
     sub_tick_counter: SubTickCounter,
     /// The world's calendar: one entry per turn the world owes, in the jar's columns — the cells'
     /// turns, the fluid's, and the mobs'. One wheel and one cause type ([`Turn`]), so a bot's world
@@ -839,6 +843,11 @@ pub struct SimWorld<'a, W: World> {
     /// `RedstoneTorchBlock`'s static `toggles`: one list of turn-offs per torch cell, which is the
     /// jar's own per-cell state (`redstone::torch::Toggles`) and not a field of the block.
     torch_toggles: HashMap<BlockPos, crate::redstone::torch::Toggles>,
+    /// The world's own `entityTickList.forEach`: true only while the entity passes run. A body
+    /// born before them is in the list the pass walks and takes its first tick in its birth tick;
+    /// one born during them (a falling block's landing drop) is added to a list already walking,
+    /// so its first tick is the next one.
+    entity_phase: bool,
     /// The level's own random (`Level.random`), the jar's 48-bit generator. A body has its own.
     random: crate::math::JavaRandom,
 }
@@ -857,7 +866,6 @@ impl<'a, W: World> SimWorld<'a, W> {
             water_evaporates: false,
             handling_tick: false,
             ticking: false,
-            entity_pass_began: false,
             sub_tick_counter: SubTickCounter::default(),
             calendar: Wheel::new(),
             machines: HashMap::new(),
@@ -887,6 +895,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
             torch_toggles: HashMap::new(),
+            entity_phase: false,
             random: crate::math::JavaRandom::new(0),
         }
     }
@@ -1452,11 +1461,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         }
         // `FireBlock.onPlace`: `BaseFireBlock` asks `PortalShape` for an inside to fill, and then the
-        // fire owes its own tick whatever came of it — the delay costs one draw of the level's
+        // fire owes its own turn whatever came of it — the delay costs one draw of the level's
         // random (`30 + nextInt(10)`) even where the fire made a portal and its own cell is gone.
-        // The fire's turn itself (burn out, spread, `age`) is not played yet: the draw is, because
-        // the trace reads the level's random, and the fire's delay outruns every scenario that
-        // judges this row.
+        // `FireBlock.tick` names the next turn the same way; the rest of its `tick` waits behind
+        // `ServerLevel.canSpreadFireAround`, which no player stands within in this world.
         if cell.block() == BlockId::of("fire") && old_cell.block() != cell.block() {
             if let Some(shape) = crate::portal_wire::find_empty_portal_shape(self, pos, crate::portal::PortalAxis::X) {
                 let portal = crate::portal_wire::shape_state(&shape);
@@ -1464,7 +1472,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                     self.apply_set_cell(queue.as_deref_mut(), at, portal, 18, update_flags::DEFAULT_LIMIT);
                 }
             }
-            let _fire_tick_delay = 30 + self.random.next_int(10);
+            let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
+            self.schedule_block_tick(pos, BlockTickKind::Fire, delay.max(0) as u32);
         }
         match new_cell.kind() {
             CellState::Fluid { kind, cell } => {
@@ -1702,6 +1711,25 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         }
                     }
+                    CellState::FenceGate { facing, .. } => {
+                        // `FenceGateBlock.updateShape @0-82`: only a change along the gate's own
+                        // quarter-turn (`FACING.getClockWise().getAxis()`, the two cells its fence
+                        // line runs through) rewrites `IN_WALL`, and it reads both of them --
+                        // `isWall(neighbour) || isWall(pos.relative(direction.getOpposite()))`.
+                        // Any other direction is `HorizontalDirectionalBlock`'s: the state stands.
+                        if direction.axis() == facing.clockwise().axis() {
+                            let far = direction.opposite().relative_by(pos, 1);
+                            let in_wall = self.cell(neighbor_pos).is_wall() || self.cell(far).is_wall();
+                            let next = cell.with_bool("in_wall", in_wall);
+                            let action = neighbor::decide_update_or_destroy(
+                                next != cell,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                    }
                     CellState::Fluid { kind, cell: fcell } => {
                         let nf_source = self
                             .cell(neighbor_pos)
@@ -1771,6 +1799,26 @@ impl<'a, W: World> SimWorld<'a, W> {
                             && !crate::portal_wire::survives(self, pos, axis)
                         {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
+                        }
+                    }
+                    _ if cell.is_fence() => {
+                        // `FenceBlock.updateShape`: a horizontal change rewrites the one side it
+                        // names, and the side is the block's own `connectsTo` row (`cell`).
+                        let neighbour = self.cell(neighbor_pos);
+                        if let Some(side) = cell.fence_side_after(
+                            neighbour,
+                            direction,
+                            neighbour.is_sturdy(direction.opposite()),
+                        ) {
+                            let next = cell.with_bool(DIRECTION[direction as usize], side);
+                            let changed = next != cell;
+                            let action = neighbor::decide_update_or_destroy(
+                                changed,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
                         }
                     }
                     _ => {
@@ -2588,7 +2636,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                                 self.set_cell_with_flags(
                                     head_pos,
                                     air,
-                                    set_block_flags::RETRACT_HEAD_TO_AIR,
+                                    set_block_flags::REMOVED_BLOCK,
                                 );
                             }
                             TriggerAction::FinalTick { position } => {
@@ -2714,12 +2762,36 @@ impl<'a, W: World> SimWorld<'a, W> {
         true
     }
 
+    /// `Block.updateFromNeighbourShapes`: the carried state as it lands, shaped by what now stands
+    /// beside it. Only the piston head answers its cell (`PistonHeadBlock.canSurvive`: the cell
+    /// behind it must be an extended piston of the head's own facing, so a head whose piston has
+    /// begun to retract is destroyed); every other carried state lands as it is.
+    fn landed_carried(&self, pos: BlockPos, carried: StateId) -> StateId {
+        if let CellState::PistonHead { facing, .. } = carried.kind() {
+            let fitted = matches!(
+                self.cell(facing.opposite().relative(pos)).kind(),
+                CellState::Piston { facing: f, extended: true, .. } if f == facing
+            );
+            if !fitted {
+                return StateId::AIR;
+            }
+        }
+        carried
+    }
+
     fn final_tick_moving_piston(&mut self, pos: BlockPos) {
         let Some(entry) = self.moving_pistons.remove(&pos) else {
             return;
         };
         if matches!(self.cell(pos).kind(), CellState::MovingPiston { .. }) {
-            let restored = entry.carried;
+            // `PistonMovingBlockEntity.finalTick`: a source piston's cell is left empty (the head
+            // it was carrying goes with the extension it no longer has); any other cell takes its
+            // state back through its neighbours' shapes.
+            let restored = if entry.moving.is_source_piston {
+                StateId::AIR
+            } else {
+                self.landed_carried(pos, entry.carried)
+            };
             self.set_cell_with_flags(pos, restored, set_block_flags::FINAL_RESTORE);
         }
     }
@@ -2742,7 +2814,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             let finished = entry.moving.advance(false);
             if finished {
                 if matches!(self.cell(pos).kind(), CellState::MovingPiston { .. }) {
-                    let mut restored = entry.carried;
+                    // `PistonMovingBlockEntity.tick` at progress 1: the carried state lands
+                    // through its neighbours' shapes, so one that cannot stand is destroyed.
+                    let mut restored = self.landed_carried(pos, entry.carried);
                     if restored.is_waterlogged_container() {
                         restored = restored.with_bool("waterlogged", false);
                     }
@@ -2970,6 +3044,20 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                 }
             }
+            // `FireBlock.tick` opens by naming its own next turn, `30 + nextInt(10)` from the level's
+            // random; then `ServerLevel.canSpreadFireAround` decides whether the fire burns at all.
+            // A world holds no player, so the gate is shut and the turn is all this world owes: the
+            // age, the burn-out and the 53-cell scan wait for a world that has one in range.
+            BlockTickKind::Fire
+                if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Fire) =>
+            {
+                let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
+                self.schedule_block_tick(pos, BlockTickKind::Fire, delay.max(0) as u32);
+                if !crate::fire::can_spread_fire_around(crate::fire::NEAR_PLAYER_RADIUS, false) {
+                    return;
+                }
+            }
+            BlockTickKind::Fire => {}
         }
     }
     // ------------------------------------------------------------------------
@@ -3549,7 +3637,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             body,
             yaw,
             removed: false,
-            first_tick: self.game_time + i64::from(self.entity_pass_began || !self.ticking),
+            first_tick: self.game_time + i64::from(self.entity_phase || !self.ticking),
             wet: false,
             random: rng,
         });
@@ -3565,7 +3653,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         for i in 0..self.items.len() {
             if self.items[i].removed || self.game_time < self.items[i].first_tick {
                 // A body born inside this tick's entity pass is in the level's list but not in the
-                // walk already running it: its first tick is the next one.
+                // walk already running it: its first tick is the next one. One born in the cells'
+                // or the fluids' phase (a shape event's loot) is in the list the pass walks, and
+                // takes its first tick in its birth tick.
                 continue;
             }
             ticked += 1;
@@ -3581,7 +3671,6 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `tickCount` grows: the body's first walk reads 1, so its clock is one past
             // `first_tick` however long it waited to be walked.
             let now = (self.game_time - it.first_tick + 1) as i32;
-            let at = it.body.position;
             let events = crate::items::tick(&mut it.body, now, fluid, friction, |at, wanted| {
                 // `AbstractBoat.maxUpStep() == 0.0f`'s cousin: a non-living body never steps up, so
                 // the move is the sweep alone (`Entity.collide` with no candidate heights).
@@ -3974,7 +4063,6 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         self.handling_tick = true;
         self.ticking = true;
-        self.entity_pass_began = false;
         let mut scratch = std::mem::take(&mut self.turn_scratch);
 
         // Phase 1: the cells' own turns (the jar's `blockTicks` column).
@@ -4013,13 +4101,17 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         self.turn_scratch = scratch;
 
-        self.entity_pass_began = true;
+        // The entity passes are one list in the jar, walked from a snapshot: what is born in the
+        // phase but after its own pass waits for the next tick (see `entity_phase`). A body born
+        // in the cells' or the fluids' phase does not wait: the pass has not begun.
+        self.entity_phase = true;
         let falling_blocks_ticked = self.tick_falling_blocks();
         let boats_ticked = self.tick_boats();
         let pearls_ticked = self.tick_pearls();
         let items_ticked = self.tick_items();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
         self.check_world_hooks();
+        self.entity_phase = false;
 
         // Phase 5: BlockEntities (moving pistons)
         let block_entities_ticked = self.tick_block_entities();
