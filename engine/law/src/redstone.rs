@@ -66,6 +66,11 @@ pub enum Control {
     Block,
 }
 
+/// `Blocks.REDSTONE_BLOCK.getSignal 0-9`: fifteen on every face, whatever feeds it, and the level its
+/// control query answers. One number, because the signal query and the control query are the same
+/// block's rule.
+pub const REDSTONE_BLOCK_SIGNAL: u8 = 15;
+
 /// `SignalGetter.getControlInputSignal` @0-92. `diodes_only` is the caller's
 /// `sideInputDiodesOnly` (`@0-3`): the repeater's lock reads diodes and nothing else, the
 /// comparator's side input reads every source — which is why a redstone block beside a repeater
@@ -75,7 +80,7 @@ pub const fn control_input(cell: Control, diodes_only: bool) -> i32 {
     match cell {
         Control::Diode(direct) => direct,
         _ if diodes_only => 0,
-        Control::RedstoneBlock => 15,
+        Control::RedstoneBlock => REDSTONE_BLOCK_SIGNAL as i32,
         Control::Wire(power) => power,
         Control::Source(direct) => direct,
         Control::Block => 0,

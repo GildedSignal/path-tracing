@@ -1650,6 +1650,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             CellState::Button(b) => b.own_signal(),
             CellState::PressurePlate(p) => p.own_signal(),
             CellState::TripwireHook(h) => h.own_signal(),
+            // `Blocks.REDSTONE_BLOCK.getSignal 0-9`: fifteen on every face, whatever feeds it. The
+            // one plain cell that answers a signal query, and it answers the same level the control
+            // query's row carries.
+            _ if cell.block() == BlockId::of("redstone_block") => crate::redstone::REDSTONE_BLOCK_SIGNAL,
             _ => 0,
         };
         if cell.is_redstone_conductor() {
@@ -1983,18 +1987,24 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    fn spread_fluid_to(&mut self, pos: BlockPos, dir: Direction, kind: FlowKind, new_fluid: FluidCell) {
-        let target_cell = self.cell(pos);
-        let existing_fluid = target_cell.fluid_info(self.fast_lava);
-        let target_block = if target_cell.is_air() {
+    /// `FlowingFluid.spreadTo`'s first question, asked of a cell: which class of target it is. The
+    /// gate and the write both read this one answer, so a cell cannot take a write it would refuse.
+    fn target_block_of(cell: &StateId, kind: FlowKind) -> TargetBlock {
+        if cell.is_air() {
             TargetBlock::Air
-        } else if target_cell.is_waterlogged_container() {
+        } else if cell.is_waterlogged_container() {
             TargetBlock::Container
-        } else if target_cell.rules().replaces_with(kind) {
+        } else if cell.rules().replaces_with(kind) {
             TargetBlock::Destroyable
         } else {
             TargetBlock::Solid
-        };
+        }
+    }
+
+    fn spread_fluid_to(&mut self, pos: BlockPos, dir: Direction, kind: FlowKind, new_fluid: FluidCell) {
+        let target_cell = self.cell(pos);
+        let existing_fluid = target_cell.fluid_info(self.fast_lava);
+        let target_block = Self::target_block_of(&target_cell, kind);
         let tcell = TargetCell {
             block: target_block,
             fluid_is_water: existing_fluid.is_some_and(|(k, _)| matches!(k, FlowKind::Water)),
@@ -2009,7 +2019,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             SpreadWrite::FizzOnly => {}
             SpreadWrite::PlaceLiquid => {
-                if fluid::can_waterlog_container(matches!(kind, FlowKind::Water) && new_fluid.source) {
+                // The same row the gate asked (`write_lands`): a container takes a water source and
+                // nothing else, so the write never lands where the gate said it would not.
+                if fluid::waterlogs(kind, new_fluid) {
                     self.set_cell_with_flags(pos, target_cell.with_bool("waterlogged", true), update_flags::ALL);
                     self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
                 }
@@ -2066,15 +2078,20 @@ impl<'a, W: World> SimWorld<'a, W> {
             let below_new = self.compute_new_liquid(below_pos, kind);
             if Self::fluid_can_be_replaced_with(below_fluid, kind, Direction::Down)
                 && Self::can_hold_specific_fluid(&below_cell, kind)
+                && fluid::write_lands(Self::target_block_of(&below_cell, kind), kind, below_new)
             {
                 self.spread_fluid_to(below_pos, Direction::Down, kind, below_new);
                 down_spread = true;
             }
         }
 
+        // `isWaterHole`: the wall is passable and the cell below holds this fluid, or holds the
+        // liquid the cell *would* give it — `getFlowing()`, never a source, which is why a dry
+        // waterloggable cell below is not a hole.
         let down_is_hole = self.can_pass_through_wall(Direction::Down, pos, below_pos)
             && (below_fluid.is_some_and(|(bk, _)| Self::same_fluid_kind(kind, bk))
-                || Self::can_hold_specific_fluid(&below_cell, kind));
+                || (Self::can_hold_specific_fluid(&below_cell, kind)
+                    && fluid::write_lands(Self::target_block_of(&below_cell, kind), kind, fluid::FLOWING)));
         let src_neighbors = self.source_neighbor_count(pos, kind);
 
         if fluid::spreads_to_sides(fcell.source, down_spread, down_is_hole, src_neighbors) {
@@ -2094,7 +2111,10 @@ impl<'a, W: World> SimWorld<'a, W> {
                     && self.can_pass_through_wall(dir, pos, np);
                 if maybe {
                     let cand = self.compute_new_liquid(np, kind);
-                    if cand.amount > 0 && Self::can_hold_specific_fluid(&nc, kind) {
+                    if cand.amount > 0
+                        && Self::can_hold_specific_fluid(&nc, kind)
+                        && fluid::write_lands(Self::target_block_of(&nc, kind), kind, cand)
+                    {
                         side_eligible[i] = true;
                         side_targets[i] = cand;
                         side_replaceable[i] = Self::fluid_can_be_replaced_with(nf, kind, dir);
@@ -2114,6 +2134,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let f = c.fluid_info(self.fast_lava);
                     !f.is_some_and(|(fk, fl)| Self::same_fluid_kind(kind, fk) && fl.source)
                         && Self::can_hold_specific_fluid(&c, kind)
+                        && fluid::write_lands(Self::target_block_of(&c, kind), kind, fluid::FLOWING)
                 },
                 |x, z| {
                     let here = [x, y, z];
@@ -2122,7 +2143,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let bf = bc.fluid_info(self.fast_lava);
                     self.can_pass_through_wall(Direction::Down, here, below)
                         && (bf.is_some_and(|(fk, _)| Self::same_fluid_kind(kind, fk))
-                            || Self::can_hold_specific_fluid(&bc, kind))
+                            || (Self::can_hold_specific_fluid(&bc, kind)
+                                && fluid::write_lands(Self::target_block_of(&bc, kind), kind, fluid::FLOWING)))
                 },
                 |dir| {
                     let idx = match dir {
