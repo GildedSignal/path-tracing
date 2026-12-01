@@ -563,6 +563,24 @@ pub struct SimPearl {
     pub removed: bool,
 }
 
+/// One `ItemEntity` in this world: the row's body (`items::ItemBody`, which carries the position,
+/// the velocity, the id its cadence reads and the `Rest` the four crossings come from) plus what
+/// the trace prints and the row cannot derive — its yaw, its own random, and the tick it was born
+/// on (its `tickCount` counts from there).
+#[derive(Clone, Debug)]
+pub struct SimItem {
+    /// The stack it carries, as the drop it came from names it: today only a cell's loot.
+    pub stack: &'static str,
+    pub body: crate::items::ItemBody,
+    pub yaw: f32,
+    pub removed: bool,
+    pub born: i64,
+    /// `Entity.wasInWater`: the splash is paid on the tick a body first finds itself in water.
+    pub wet: bool,
+    /// The body's own random (`Entity.random`), seeded from `RandomSupport` at construction.
+    pub random: crate::math::JavaRandom,
+}
+
 #[derive(Clone, Debug)]
 pub struct SimLivingEntity {
     pub position: Vec3,
@@ -702,6 +720,8 @@ pub struct WorldTick {
     pub falling_blocks_ticked: usize,
     pub boats_ticked: usize,
     pub pearls_ticked: usize,
+    /// The item bodies `ItemEntity.tick` ran for this tick: one row per body the world holds.
+    pub items_ticked: usize,
     pub crowd_cram_damage_events: usize,
     pub neighbor_stats: DrainStats,
 }
@@ -781,6 +801,15 @@ pub struct SimWorld<'a, W: World> {
     pub falling_blocks: Vec<FallingEntity>,
     pub boats: Vec<SimBoat>,
     pub pearls: Vec<SimPearl>,
+    /// The world's items, in the order they were dropped: what a broken cell leaves behind.
+    pub items: Vec<SimItem>,
+    /// `ServerLevel.ENTITY_COUNTER`: one id for every body in the level, from 1.
+    next_entity_id: i32,
+    /// `RandomSupport`'s clock: the uniquifier the n-th unseeded source advances, and n itself.
+    uniquifier: u64,
+    unseeded: i64,
+    /// The scenario's seed, which the seed clock counts from (`CLOCK` starts there).
+    seed: i64,
     pub living_entities: Vec<SimLivingEntity>,
     pub pressure_plate_positions: BTreeSet<BlockPos>,
     pub tripwire_positions: BTreeSet<BlockPos>,
@@ -824,6 +853,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             falling_blocks: Vec::new(),
             boats: Vec::new(),
             pearls: Vec::new(),
+            items: Vec::new(),
+            next_entity_id: 0,
+            uniquifier: crate::items::SEED_UNIQUIFIER_START,
+            unseeded: 0,
+            seed: 0,
             living_entities: Vec::new(),
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
@@ -843,6 +877,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// `Level.random.setSeed`: the level's random from a known seed. In the game the jar seeds it
     /// from a clock, so the seed is an input; nature's judge prints it.
     pub fn set_seed(&mut self, seed: i64) {
+        self.seed = seed;
         self.random.set_seed(seed);
     }
 
@@ -1454,6 +1489,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 match cell.kind() {
                     CellState::RedstoneWire { .. } => {
                         if !self.can_survive(pos, cell) {
+                            // `RedStoneWireBlock.neighborChanged` 44-56: the wire drops its loot
+                            // table where it stands and is removed. Both, in that order.
+                            self.pop_item(pos, crate::items::WIRE_DROP);
                             let air = StateId::AIR;
                             self.apply_set_cell(
                                 Some(queue),
@@ -3246,6 +3284,97 @@ impl<'a, W: World> SimWorld<'a, W> {
         idx
     }
 
+    /// The next id nature's counter would hand out (`ServerLevel.getNextEntityId`): one counter for
+    /// the whole level, every body in it, from 1. Nature resets it per scenario, so the law's first
+    /// body is its first too, and `ItemEntity`'s rest cadence `(tickCount + id) % 4` reads it.
+    pub fn take_entity_id(&mut self) -> i32 {
+        self.next_entity_id += 1;
+        self.next_entity_id
+    }
+
+    /// The seed `RandomSupport.generateUniqueSeed` gives the n-th unseeded source of this scenario:
+    /// the uniquifier advances on every call and is xored with `seed + n` (the judge's clock). A
+    /// body's own random is one such source, created with the body; nature re-seeds it at first
+    /// sight (`R` line), which is *after* the construction draws, so the law draws them here.
+    pub fn unseeded_seed(&mut self) -> i64 {
+        self.uniquifier = self.uniquifier.wrapping_mul(crate::items::SEED_MULTIPLIER);
+        let seed = (self.uniquifier as i64) ^ self.seed.wrapping_add(self.unseeded);
+        self.unseeded += 1;
+        seed
+    }
+
+    /// `Block.popResource` for one stack: the level's three jitter doubles, then the body's own
+    /// constructor — its uuid, its yaw and its random motion, from the seed the unseeded-source
+    /// clock would give it. Returns the body's index, as every spawn does.
+    pub fn pop_item(&mut self, pos: BlockPos, stack: &'static str) -> usize {
+        let at = crate::items::pop_resource_position(&mut self.random, pos);
+        let mut rng = crate::math::JavaRandom::new(self.unseeded_seed());
+        crate::items::body_identity_draws(&mut rng);
+        let yaw = crate::items::constructor_yaw(&mut rng);
+        let velocity = crate::items::spawn_velocity(&mut rng);
+        let id = self.take_entity_id();
+        let body = crate::items::ItemBody {
+            position: at,
+            velocity,
+            id,
+            on_ground: false,
+            rest: crate::items::Rest::at_rest(0, id, 0, 0),
+        };
+        self.items.push(SimItem { stack, body, yaw, removed: false, born: self.game_time, wet: false, random: rng });
+        self.items.len() - 1
+    }
+
+    /// `ItemEntity.tick` for every body the world holds. `items::tick` is the row (its schedule, its
+    /// fluid float, its move, its drag, its bounce, its age); the world here reads what the row
+    /// cannot: the fluid the body stands in, the floor it stands on and that floor's friction.
+    fn tick_items(&mut self) -> usize {
+        let mut ticked = 0usize;
+        for i in 0..self.items.len() {
+            if self.items[i].removed {
+                continue;
+            }
+            ticked += 1;
+            let mut it = self.items[i].clone();
+            let here = block_pos(it.body.position);
+            let fluid = match self.cell(here).fluid_info(self.fast_lava) {
+                Some((FlowKind::Water, _)) => crate::items::Fluid::Water,
+                Some((FlowKind::Lava { .. }, _)) => crate::items::Fluid::Lava,
+                _ => crate::items::Fluid::None,
+            };
+            let below = [here[0], here[1] - 1, here[2]];
+            let floor_friction = self.world().block(below).friction;
+            let floor_top = self.world().block(below).shape.view().max_y();
+            let floor_empty = self.world().block(below).shape.is_empty();
+            let (ground, friction) = if floor_empty {
+                (None, 0.6f32)
+            } else {
+                (Some(below[1] as f64 + floor_top), floor_friction)
+            };
+            // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
+            // `tickCount` grows: on the tick after it was born the body reads 1, so its clock is
+            // the world's tick minus the tick it was born on.
+            let now = (self.game_time - it.born) as i32;
+            let events = crate::items::tick(&mut it.body, now, fluid, ground, friction, 0.0);
+            if events.despawn {
+                it.removed = true;
+            }
+            // `Entity.updateFluidInteraction` runs at the end of the body's tick, on where the body
+            // ended up: the tick it first reports water is the tick before the splash, which is paid
+            // from the body's own random.
+            let after = block_pos(it.body.position);
+            let wet = matches!(
+                self.cell(after).fluid_info(self.fast_lava),
+                Some((FlowKind::Water, _))
+            );
+            if wet && !it.wet {
+                crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
+            }
+            it.wet = wet;
+            self.items[i] = it;
+        }
+        ticked
+    }
+
     fn tick_boats(&mut self) -> usize {
         let mut ticked = 0usize;
         let query = &self.world;
@@ -3628,6 +3757,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let falling_blocks_ticked = self.tick_falling_blocks();
         let boats_ticked = self.tick_boats();
         let pearls_ticked = self.tick_pearls();
+        let items_ticked = self.tick_items();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
         self.check_world_hooks();
 
@@ -3644,6 +3774,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             falling_blocks_ticked,
             boats_ticked,
             pearls_ticked,
+            items_ticked,
             crowd_cram_damage_events,
             neighbor_stats: DrainStats::default(),
         }

@@ -87,12 +87,14 @@ enum Held {
     Living(usize),
     Boat(usize),
     Pearl(usize),
+    Item(usize),
 }
 
 struct Law<'a> {
     world: SimWorld<'a, BoxWorld>,
     entities: Vec<(&'static str, Held)>,
     falling_seen: usize,
+    items_seen: usize,
     /// Nature's origin for this scenario: the law plays at the same absolute coordinates, because
     /// the float grid a body moves on depends on where it is.
     ox: i32,
@@ -169,6 +171,10 @@ impl<'a> Law<'a> {
             self.entities.push(("falling_block", Held::Falling(self.falling_seen)));
             self.falling_seen += 1;
         }
+        while self.items_seen < self.world.items.len() {
+            self.entities.push(("item", Held::Item(self.items_seen)));
+            self.items_seen += 1;
+        }
     }
 
     fn entity_line(&self, t: i64, n: usize) -> String {
@@ -190,6 +196,10 @@ impl<'a> Law<'a> {
                 let p = &self.world.pearls[i];
                 (p.state.pos, p.state.vel, 0f32, false, p.removed, "-".to_owned())
             }
+            Held::Item(i) => {
+                let e = &self.world.items[i];
+                (e.body.position, e.body.velocity, e.yaw, e.body.on_ground, e.removed, format!("{:x}", e.random.state()))
+            }
         };
         format!(
             "E {t} {n} {kind} {} {} {} {} {} {} {:08x} {} {} {random}",
@@ -205,7 +215,7 @@ fn leak(s: &str) -> &'static str {
 /// Plays the scenario on the law; the trace in nature's format, or the refusal.
 fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String, String), i64>) -> Result<Vec<String>, String> {
     let base = BoxWorld::default();
-    let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0, ox, oz };
+    let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0, items_seen: 0, ox, oz };
     law.world.game_time = start_time;
     // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
     law.world.set_seed(s.seed);
@@ -245,6 +255,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
                 match held {
                     Held::Falling(i) => law.world.falling_blocks[i].random.set_seed(seed),
                     Held::Living(i) => law.world.living_entities[i].random.set_seed(seed),
+                    Held::Item(i) => law.world.items[i].random.set_seed(seed),
                     Held::Boat(_) | Held::Pearl(_) => {}
                 }
             }
