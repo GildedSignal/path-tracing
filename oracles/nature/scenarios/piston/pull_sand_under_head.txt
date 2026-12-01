@@ -1,0 +1,9 @@
+# The piston meets the falling block: a sticky piston extends under sand, then retracts. The sand it
+# pulls back lands as sand in the head's cell (`updateFromNeighbourShapes`), it does not fall, and
+# the head it gave up is gone: the cell behind it is a moving piston, not an extended one.
+box -3 -2 -3 18 15 18
+ticks 16
+set 8 1 8 minecraft:sticky_piston[facing=up,extended=false]
+set 8 2 8 minecraft:sand
+at 1 set 7 1 8 minecraft:redstone_block
+at 6 set 7 1 8 minecraft:air
