@@ -1,0 +1,8 @@
+# A sticky piston pushes a column of three: every cell it carries is `moving_piston[type=normal]`
+# (`PistonBaseBlock.moveBlocks` writes FACING alone, so TYPE keeps its default), and only the head's
+# own cell is `type=sticky`. One piston, two kinds of cell, four ticks of the same move.
+box -3 -2 -3 18 15 18
+ticks 10
+set 8 1 8 minecraft:sticky_piston[facing=up,extended=false]
+fill 8 2 8 8 4 8 minecraft:stone
+at 1 set 7 1 8 minecraft:redstone_block

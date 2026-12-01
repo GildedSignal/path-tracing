@@ -274,6 +274,8 @@ pub enum BlockTickKind {
     Torch,
     /// `RedstoneLampBlock`: a lamp follows `hasNeighborSignal`, and its darkening is a turn.
     Lamp,
+    /// `FireBlock`: a burning cell names its own next turn, `30 + nextInt(10)` on.
+    Fire,
 }
 
 /// The blocks that owe a **scheduled turn**, and which machine each one owes: the jar's
@@ -296,6 +298,7 @@ impl BlockTickKind {
             "redstone_lamp" => Self::Lamp,
             "tripwire_hook" => Self::TripwireHook,
             "tripwire" => Self::TripwireWire,
+            "fire" => Self::Fire,
             "scaffolding" => Self::Scaffolding,
             _ if name.ends_with("_button") => Self::Button,
             _ if name.ends_with("_pressure_plate") => Self::PressurePlate,
@@ -365,6 +368,7 @@ impl Machine {
             Machine::Block(BlockTickKind::Dispenser) => 9,
             Machine::Block(BlockTickKind::Torch) => 10,
             Machine::Block(BlockTickKind::Lamp) => 11,
+            Machine::Block(BlockTickKind::Fire) => 12,
             Machine::Fluid(FluidTickKind::Water) => 8,
             Machine::Fluid(FluidTickKind::Lava) => 9,
         }
@@ -1427,11 +1431,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         }
         // `FireBlock.onPlace`: `BaseFireBlock` asks `PortalShape` for an inside to fill, and then the
-        // fire owes its own tick whatever came of it — the delay costs one draw of the level's
+        // fire owes its own turn whatever came of it — the delay costs one draw of the level's
         // random (`30 + nextInt(10)`) even where the fire made a portal and its own cell is gone.
-        // The fire's turn itself (burn out, spread, `age`) is not played yet: the draw is, because
-        // the trace reads the level's random, and the fire's delay outruns every scenario that
-        // judges this row.
+        // `FireBlock.tick` names the next turn the same way; the rest of its `tick` waits behind
+        // `ServerLevel.canSpreadFireAround`, which no player stands within in this world.
         if cell.block() == BlockId::of("fire") && old_cell.block() != cell.block() {
             if let Some(shape) = crate::portal_wire::find_empty_portal_shape(self, pos, crate::portal::PortalAxis::X) {
                 let portal = crate::portal_wire::shape_state(&shape);
@@ -1439,7 +1442,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                     self.apply_set_cell(queue.as_deref_mut(), at, portal, 18, update_flags::DEFAULT_LIMIT);
                 }
             }
-            let _fire_tick_delay = 30 + self.random.next_int(10);
+            let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
+            self.schedule_block_tick(pos, BlockTickKind::Fire, delay.max(0) as u32);
         }
         match new_cell.kind() {
             CellState::Fluid { kind, cell } => {
@@ -2551,7 +2555,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                                 self.set_cell_with_flags(
                                     head_pos,
                                     air,
-                                    set_block_flags::RETRACT_HEAD_TO_AIR,
+                                    set_block_flags::REMOVED_BLOCK,
                                 );
                             }
                             TriggerAction::FinalTick { position } => {
@@ -2675,12 +2679,36 @@ impl<'a, W: World> SimWorld<'a, W> {
         true
     }
 
+    /// `Block.updateFromNeighbourShapes`: the carried state as it lands, shaped by what now stands
+    /// beside it. Only the piston head answers its cell (`PistonHeadBlock.canSurvive`: the cell
+    /// behind it must be an extended piston of the head's own facing, so a head whose piston has
+    /// begun to retract is destroyed); every other carried state lands as it is.
+    fn landed_carried(&self, pos: BlockPos, carried: StateId) -> StateId {
+        if let CellState::PistonHead { facing, .. } = carried.kind() {
+            let fitted = matches!(
+                self.cell(facing.opposite().relative(pos)).kind(),
+                CellState::Piston { facing: f, extended: true, .. } if f == facing
+            );
+            if !fitted {
+                return StateId::AIR;
+            }
+        }
+        carried
+    }
+
     fn final_tick_moving_piston(&mut self, pos: BlockPos) {
         let Some(entry) = self.moving_pistons.remove(&pos) else {
             return;
         };
         if matches!(self.cell(pos).kind(), CellState::MovingPiston { .. }) {
-            let restored = entry.carried;
+            // `PistonMovingBlockEntity.finalTick`: a source piston's cell is left empty (the head
+            // it was carrying goes with the extension it no longer has); any other cell takes its
+            // state back through its neighbours' shapes.
+            let restored = if entry.moving.is_source_piston {
+                StateId::AIR
+            } else {
+                self.landed_carried(pos, entry.carried)
+            };
             self.set_cell_with_flags(pos, restored, set_block_flags::FINAL_RESTORE);
         }
     }
@@ -2703,7 +2731,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             let finished = entry.moving.advance(false);
             if finished {
                 if matches!(self.cell(pos).kind(), CellState::MovingPiston { .. }) {
-                    let mut restored = entry.carried;
+                    // `PistonMovingBlockEntity.tick` at progress 1: the carried state lands
+                    // through its neighbours' shapes, so one that cannot stand is destroyed.
+                    let mut restored = self.landed_carried(pos, entry.carried);
                     if restored.is_waterlogged_container() {
                         restored = restored.with_bool("waterlogged", false);
                     }
@@ -2930,6 +2960,20 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                 }
             }
+            // `FireBlock.tick` opens by naming its own next turn, `30 + nextInt(10)` from the level's
+            // random; then `ServerLevel.canSpreadFireAround` decides whether the fire burns at all.
+            // A world holds no player, so the gate is shut and the turn is all this world owes: the
+            // age, the burn-out and the 53-cell scan wait for a world that has one in range.
+            BlockTickKind::Fire
+                if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Fire) =>
+            {
+                let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
+                self.schedule_block_tick(pos, BlockTickKind::Fire, delay.max(0) as u32);
+                if !crate::fire::can_spread_fire_around(crate::fire::NEAR_PLAYER_RADIUS, false) {
+                    return;
+                }
+            }
+            BlockTickKind::Fire => {}
         }
     }
     // ------------------------------------------------------------------------
