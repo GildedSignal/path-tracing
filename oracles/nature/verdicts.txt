@@ -100,6 +100,7 @@ anvil_roll_h9_s6.txt PASS
 anvil_roll_h9_s7.txt PASS
 anvil_roll_h9_s8.txt PASS
 anvil_roll_h9_s9.txt PASS
+beside_water.txt PASS
 boat_drop.txt PASS
 boat_on_water.txt PASS
 box_01-min.txt FAIL
