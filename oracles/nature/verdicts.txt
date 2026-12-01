@@ -180,6 +180,7 @@ lava_removed.txt PASS
 lava_source_flat.txt PASS
 lava_staircase.txt PASS
 lever_wire_15.txt PASS
+lock_lifts.txt PASS
 minecart_on_rail.txt REFUSED
 observer_clock.txt PASS
 obsidian_blocks.txt PASS

@@ -1474,6 +1474,24 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                     return;
                 }
+                // `RepeaterBlock.updateShape @27-96`: a **lateral** shape update rewrites `LOCKED`
+                // (`redstone::diode::lock_write`) — the side diode's `15`, or its loss, is what
+                // moves the bit — while a shape update along the diode's own axis leaves it alone,
+                // which is why the two repeaters of a clock never lock each other. The write is the
+                // diode's own state with one bit moved, and it carries the shape's flags.
+                if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Repeater) {
+                    if let Some(locked) = crate::redstone::diode::lock_write(
+                        direction.axis() != cell.direction("facing").axis(),
+                        false,
+                        self.diode_locked(pos, cell),
+                    ) {
+                        let next = cell.with_bool("locked", locked);
+                        if next != cell {
+                            self.apply_set_cell(Some(queue), pos, next, flags, recursion_left - 1);
+                        }
+                        return;
+                    }
+                }
                 match cell.kind() {
                     CellState::Door(door) => {
                         let other_dir = match door.half {
@@ -2719,33 +2737,35 @@ impl<'a, W: World> SimWorld<'a, W> {
             .unwrap_or(0)
     }
 
-    /// `DiodeBlock.isLocked`: a powered diode on either side of the `FACING` axis holds the field
-    /// still — the repeater's own read, made of the rule the law already carries for it:
-    /// `SignalGetter.getControlInputSignal(…, diodesOnly)` on each side cell, which is `isDiode`,
-    /// then `DiodeBlock.getDirectSignal` = `getSignal` — the diode's `15` on **its own `FACING`**
-    /// face, and `0` on every other, which is why a powered diode lying *parallel* beside a repeater
+    /// `RepeaterBlock.isLocked` (`redstone::diode::locked`): the larger of the two
+    /// `getControlInputSignal(…, diodesOnly = true)` reads beside the `FACING` axis, each of which
+    /// is `isDiode`, then `DiodeBlock.getDirectSignal` — the diode's `15` on **its own `FACING`**
+    /// face and `0` on every other, which is why a powered diode lying *parallel* beside a repeater
     /// does not lock it. A comparator's `sideInputDiodesOnly` is `false`, so its lock also counts a
     /// solid neighbour's direct signal; that half is the same missing read-through as
     /// [`Self::comparator_side`]'s.
     fn diode_locked(&self, pos: BlockPos, cell: StateId) -> bool {
-        let facing = cell.direction("facing");
-        Direction::HORIZONTAL
-            .into_iter()
-            .filter(|side| *side != facing && *side != facing.opposite())
-            .any(|side| {
-                let at = side.relative(pos);
-                let side_cell = self.cell(at);
-                match BlockTickKind::of(side_cell.block()) {
-                    Some(BlockTickKind::Repeater | BlockTickKind::Comparator) => {
-                        let direct = self.device_signal(at, side_cell, side).unwrap_or(0);
-                        crate::redstone::control_input(
-                            crate::redstone::Control::Diode(i32::from(direct)),
-                            true,
-                        ) > 0
-                    }
-                    _ => false,
+        let Some((clock_wise, counter_clock_wise)) = crate::redstone::diode::sides(cell.direction("facing")) else {
+            return false;
+        };
+        let read = |side: Direction| -> i32 {
+            let at = side.relative(pos);
+            let side_cell = self.cell(at);
+            match BlockTickKind::of(side_cell.block()) {
+                Some(BlockTickKind::Repeater | BlockTickKind::Comparator) => {
+                    crate::redstone::diode::get_direct_signal(
+                        side_cell.direction("facing"),
+                        side,
+                        i32::from(self.device_signal(at, side_cell, side).unwrap_or(0)),
+                    )
                 }
-            })
+                _ => 0,
+            }
+        };
+        crate::redstone::diode::locked(crate::redstone::diode::alternate(
+            read(clock_wise),
+            read(counter_clock_wise),
+        ))
     }
 
     /// A device's `neighborChanged` (and, for a torch, its `onPlace`): the schedule a neighbour's
