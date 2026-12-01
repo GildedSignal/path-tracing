@@ -167,6 +167,7 @@ cow_on_soul_sand-min.txt FAIL
 cow_on_soul_sand.txt FAIL
 cow_onto_hay.txt FAIL
 cow_onto_slime.txt FAIL
+cow_under_anvil.txt FAIL
 cows_crammed.txt FAIL
 door_by_button.txt REFUSED
 dot_stays.txt PASS
@@ -253,6 +254,7 @@ sand_onto_torch.txt FAIL
 sand_tower_10.txt PASS
 short_pulse.txt PASS
 signal_returns.txt PASS
+skeleton_in_daylight.txt REFUSED
 slime_honey_split.txt PASS
 slime_structure.txt PASS
 smoke.txt FAIL
@@ -298,4 +300,5 @@ white_concrete_powder_h5.txt PASS
 zombie_drop_3-min.txt FAIL
 zombie_drop_3.txt FAIL
 zombie_fling.txt FAIL
+zombie_in_lava.txt FAIL
 zombie_into_water.txt FAIL
