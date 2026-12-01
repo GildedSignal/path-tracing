@@ -2754,6 +2754,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         // Destroy frontier blocks first (reverse order)
         for &dpos in to_destroy.iter().rev() {
             let old = self.cell(dpos);
+            // `PistonBaseBlock.moveBlocks`: a block the piston destroys pays its loot table where
+            // it stood (`Level.destroyBlock(pos, true)`), so a torch in the way leaves a torch.
+            if let Some(loot) = crate::items::cell_loot(old.block().name()) {
+                self.pop_item(dpos, loot);
+            }
             let air = StateId::AIR;
             self.set_cell_with_flags(dpos, air, set_block_flags::DESTROYED_TO_AIR);
             notifications.push((dpos, old.block()));
