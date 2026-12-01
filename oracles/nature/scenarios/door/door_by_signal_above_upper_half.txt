@@ -1,0 +1,13 @@
+# door_by_signal_above_upper_half: the extreme of the pair rule. The signal touches only the
+# upper half -- the block above it -- so the half that fires is the one the signal reaches, and
+# what the other half does is the mechanism: a door is one body in two cells, so the trace says
+# whether nature opens both or leaves the lower half shut (and the door then is two cells that
+# disagree).
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_door[half=lower,facing=north]
+set 8 2 8 minecraft:oak_door[half=upper,facing=north]
+at 5 set 8 3 8 minecraft:redstone_block
+at 15 set 8 3 8 minecraft:air

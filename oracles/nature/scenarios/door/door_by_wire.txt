@@ -1,0 +1,13 @@
+# door_by_wire: the openable meets the wire. A wire laid beside a closed door is a dot -- a door
+# is no conductor and no signal source, so the wire connects to nothing -- and the torch that
+# arrives behind it lifts the wire to 15, which the door reads as its neighbour signal. The claim
+# in the box: the wire's power and the door's two halves move together, and nothing crosses the
+# door to the other side.
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_door[half=lower,facing=north]
+set 8 2 8 minecraft:oak_door[half=upper,facing=north]
+set 7 1 8 minecraft:redstone_wire
+at 5 set 7 1 9 minecraft:redstone_torch
