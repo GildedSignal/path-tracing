@@ -264,6 +264,26 @@ mod tests {
             }),
             LandingOutcome::Placed { flags: 3, waterlogged: false }
         );
+        // Water alone lands nothing: a block dropped into a lake keeps its flight.
+        assert_eq!(
+            resolve_landing(LandingContext { on_ground: false, in_water: true, ..eligible }),
+            LandingOutcome::Airborne
+        );
+        // A brushable is destroyed where it lands and drops nothing: the gate refuses it and
+        // `disableDrop` leaves the refuse without a drop.
+        assert_eq!(
+            resolve_landing(LandingContext {
+                carried_can_survive: false,
+                drop_item: false,
+                ..eligible
+            }),
+            LandingOutcome::PreconditionRefuse { spawn_drop: false }
+        );
+        // A powder solidifies into its own colour, not a stand-in.
+        assert_eq!(concrete_of("white_concrete_powder"), "white_concrete");
+        assert_eq!(concrete_of("red_concrete_powder"), "red_concrete");
+        assert!(breaks_on_landing(FallingKind::Brushable));
+        assert!(!breaks_on_landing(FallingKind::Sand));
         // Moving piston survival + setBlock rejection retry vs discard
         assert_eq!(
             resolve_landing(LandingContext { landing_is_moving_piston: true, ..eligible }),
