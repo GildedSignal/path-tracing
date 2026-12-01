@@ -151,6 +151,11 @@ impl<'a> Law<'a> {
                 let idx = self.world.spawn_living(e);
                 self.entities.push((leak(kind), Held::Living(idx)));
             }
+            // A scenario's player and the verbs a client's packets reach: nature places one and plays
+            // them; the law has no server player to place, so it is refused, never guessed at.
+            "player" | "hold" | "select" | "use" | "use_on" | "release" | "attack" | "look" | "move" => {
+                return Err(format!("op {}: the law has no server player to place or drive yet", w[0]));
+            }
             other => return Err(format!("op {other}: the judge cannot play it on the law yet")),
         }
         Ok(())
