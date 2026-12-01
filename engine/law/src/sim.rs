@@ -690,7 +690,24 @@ impl SimLivingEntity {
     /// box and the eye the kind's [`crate::mob::Row`] holds, `Entity.onGround` false (nothing has
     /// touched it), the body alive at its default health, and the kind carried. `None` is a kind the
     /// law has no row for.
+    ///
+    /// A kind [`crate::crystal`] holds a row for is a body with no tick of its own: the box its
+    /// `sized(w, h)` gives, and nothing that moves it — its `tick` never runs `move`, so it has no
+    /// gravity and its velocity is a field the trace keeps unchanged, and `pushEntities` passes
+    /// through it.
     pub fn of_kind(kind: &str) -> Option<Self> {
+        if let Some(row) = crate::crystal::row(kind) {
+            return Some(Self {
+                kind: row.name,
+                width: row.width,
+                height: row.height,
+                eye_height: row.eye,
+                on_ground: false,
+                apply_gravity: false,
+                pushable: false,
+                ..Self::default()
+            });
+        }
         let (name, row) = crate::mob::row(kind)?;
         Some(Self {
             kind: name,
