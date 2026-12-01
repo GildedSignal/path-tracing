@@ -77,6 +77,18 @@ fn zyx(p: BlockPos) -> (i32, i32, i32) {
     (p[2], p[1], p[0])
 }
 
+/// `Blocks.REDSTONE_BLOCK`: the one source that is not a device. It answers 15 into every side and
+/// strongly powers nothing (its `getDirectSignal` is the block default), so a wire beside it reads 15
+/// and a conductor it touches is not powered through it.
+fn redstone_block() -> BlockId {
+    static ID: std::sync::OnceLock<BlockId> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        crate::basis::cell::lookup("minecraft:redstone_block", |_| None)
+            .expect("the redstone block is in the jar's table")
+            .block()
+    })
+}
+
 impl<'a, W: World> WorldDelta<'a, W> {
     pub fn new(base: &'a W) -> Self {
         Self { base, cells: BTreeMap::new(), journal: Vec::new(), bounds: None, hooks: [0; 3] }
@@ -1624,6 +1636,9 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn get_signal(&self, pos: BlockPos, dir: Direction, wire_should_signal: bool) -> u8 {
         let cell = self.cell(pos);
+        if cell.block() == redstone_block() {
+            return 15;
+        }
         if let Some(level) = self.device_signal(pos, cell, dir) {
             return level;
         }
@@ -2217,6 +2232,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                                     ok = false;
                                     break;
                                 }
+                                // `triggerEvent`'s extend sound: its pitch is `level.random.nextFloat()`
+                                // and it is played only when `moveBlocks` returns true.
+                                if extending {
+                                    self.random.next_float();
+                                }
                             }
                             TriggerAction::SetBlock { flags } => {
                                 let new_extended = ev.event_id == piston_trigger::EXTEND;
@@ -2244,6 +2264,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                                 self.final_tick_moving_piston(position);
                             }
                         }
+                    }
+                    // The retract sound's pitch, `level.random.nextFloat() * 0.15 + 0.6`, is drawn on
+                    // every retract: its call sits past the branch that pulls or removes the head.
+                    if ev.event_id != piston_trigger::EXTEND {
+                        self.random.next_float();
                     }
                     if ok {
                         ran += 1;
@@ -2321,8 +2346,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             let old_state = orig_push_cells[idx].clone();
             let dst_pos = push_dir.relative_by(src_pos, 1);
             map.remove(&dst_pos);
+            // The moving cell's `type` is the carried block's piston type: a pushed sticky piston
+            // reads sticky, a pushed plank normal, whatever the pusher is.
+            let carried_sticky = matches!(old_state.kind(), CellState::Piston { sticky: true, .. });
             self.install_moving_piston(dst_pos, MovingPiston::new(facing, extending, false),
-                old_state, sticky, set_block_flags::PUSHED_TO_MOVING);
+                old_state, carried_sticky, set_block_flags::PUSHED_TO_MOVING);
             notifications.push((dst_pos, old_state.block()));
         }
 

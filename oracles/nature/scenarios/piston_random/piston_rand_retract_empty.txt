@@ -1,0 +1,7 @@
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 2 1 8 minecraft:piston[facing=east,extended=false]
+at 1 set 1 1 8 minecraft:redstone_block
+at 6 set 1 1 8 minecraft:air
