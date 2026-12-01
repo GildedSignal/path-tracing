@@ -1,0 +1,13 @@
+# wall_beside_melon: `WallBlock.connectsTo` joins a wall to a sturdy face only where the jar does
+# not except the neighbour, and `Block.cannotAttach` names the melon: a wall beside a melon keeps
+# its side `none` where the same wall beside stone takes `low`.
+box -3 -2 -3 18 15 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+set 9 1 8 minecraft:melon
+set 8 1 10 minecraft:cobblestone_wall
+set 9 1 10 minecraft:stone
+at 2 set 7 1 8 minecraft:cobblestone_wall
+at 4 set 7 1 10 minecraft:cobblestone_wall

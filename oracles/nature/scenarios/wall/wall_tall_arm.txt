@@ -1,0 +1,14 @@
+# wall_tall_arm: `makeWallState` reads the cell above: an arm is `tall` where the cell above
+# covers that arm's rectangle with its bottom face, and `low` otherwise. Two walls stacked, each
+# with a neighbour to its east, make the lower one's east arm tall while the upper one is low --
+# and the upper carries no post of its own, so it cannot be the post that raised anything.
+box -3 -2 -3 18 15 18
+ticks 14
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+set 9 1 8 minecraft:cobblestone_wall
+set 8 2 8 minecraft:cobblestone_wall
+set 9 2 8 minecraft:cobblestone_wall
+at 2 set 10 1 8 minecraft:cobblestone_wall
+at 4 set 10 2 8 minecraft:cobblestone_wall

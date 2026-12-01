@@ -354,6 +354,34 @@ impl VoxelShape {
     pub fn intersects(&self, bounds: Aabb) -> bool {
         self.view().intersects(bounds)
     }
+
+    /// `Shapes.joinIsNotEmpty(rect, this.getFaceShape(DOWN), ONLY_FIRST)` read as coverage: does
+    /// this cell's **bottom face** cover the rectangle `x x z` (0..1 in the cell's own units)? The
+    /// shape is a grid, so the answer is: every sub-cell of the lowest layer that meets the
+    /// rectangle is full. `WallBlock` asks it five times a change (four arms and the post).
+    pub fn bottom_covers(&self, x: [f64; 2], z: [f64; 2]) -> bool {
+        if self.empty {
+            return false;
+        }
+        let [nx, ny, nz] = self.sizes();
+        if ny == 0 {
+            return false;
+        }
+        for ix in 0..nx {
+            if self.coords[0][ix + 1] <= x[0] || self.coords[0][ix] >= x[1] {
+                continue;
+            }
+            for iz in 0..nz {
+                if self.coords[2][iz + 1] <= z[0] || self.coords[2][iz] >= z[1] {
+                    continue;
+                }
+                if !self.is_full([ix, 0, iz]) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
 
 /// A borrowed shape with lazy world coordinates. Add the offset to each plane,

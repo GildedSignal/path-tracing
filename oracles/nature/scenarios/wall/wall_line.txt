@@ -1,0 +1,14 @@
+# wall_line: a wall's four sides and its post are its neighbours' answers, and a change anywhere
+# asks the cell again. A line of walls placed one at a time is asked once per placement: each wall
+# joins the one beside it (low), a wall with an arm on each side carries no post, the end of the
+# line stands one, and a wall that gains a second arm on another axis raises its post.
+box -3 -2 -3 18 15 18
+ticks 14
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 7 1 8 minecraft:cobblestone_wall
+set 8 1 8 minecraft:cobblestone_wall
+set 9 1 8 minecraft:cobblestone_wall
+at 2 set 6 1 8 minecraft:cobblestone_wall
+at 4 set 10 1 8 minecraft:cobblestone_wall
+at 6 set 7 1 9 minecraft:cobblestone_wall

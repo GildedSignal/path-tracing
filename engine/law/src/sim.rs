@@ -1838,6 +1838,24 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
                         }
                     }
+                    _ if cell.is_wall() => {
+                        // `WallBlock.updateShape`: DOWN is the base's read (nothing), UP re-reads
+                        // the sides against the new cell above, a horizontal change asks
+                        // `connectsTo` of the one side it names -- and all three re-read the post.
+                        if cell.get("waterlogged") == Some("true") {
+                            self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
+                        }
+                        if let Some(next) = self.wall_shape_after(pos, cell, direction) {
+                            let changed = next != cell;
+                            let action = neighbor::decide_update_or_destroy(
+                                changed,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                    }
                     _ => {
                         // `Block.updateShape` is the block's own read, and a block reads the one
                         // face that holds it up: a change anywhere else is not its business
@@ -1861,8 +1879,52 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    /// The shape site's commonest row, spelled three times in it: the cell that a changed
-    /// neighbour no longer holds goes.
+    /// `WallBlock.updateShape`'s two computing arms: a horizontal change asks
+    /// `connectsTo` of the side it names and keeps the other three, a change above re-reads all
+    /// four against the new cell above, and either one re-reads the post. `None` for the DOWN
+    /// change, which the base's shape rule answers with the state it was given.
+    fn wall_shape_after(&self, pos: BlockPos, cell: StateId, direction: Direction) -> Option<StateId> {
+        if direction == Direction::Down {
+            return None;
+        }
+        let current = cell.wall_sides();
+        let connected: [bool; 4] = std::array::from_fn(|i| {
+            let dir = Direction::HORIZONTAL[i];
+            if dir == direction {
+                self.wall_connects(pos, dir)
+            } else {
+                current[i] != crate::basis::cell::WallSide::None
+            }
+        });
+        let above = self.cell(Direction::Up.relative_by(pos, 1)).above_cover();
+        let (sides, up) = crate::basis::cell::wall_after(connected, above);
+        let mut next = cell;
+        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
+            next = next.with(DIRECTION[dir as usize], sides[i].name());
+        }
+        Some(next.with_bool("up", up))
+    }
+
+    /// `WallBlock.connectsTo(neighbourState, neighbourState.isFaceSturdy(level, neighbourPos,
+    /// face), face)`: the face is the one towards the wall (`sideUpdate`'s `direction.getOpposite()`).
+    fn wall_connects(&self, pos: BlockPos, dir: Direction) -> bool {
+        let np = dir.relative_by(pos, 1);
+        let neighbour = self.cell(np);
+        let name = neighbour.block().name();
+        let gate_across = matches!(
+            neighbour.kind(),
+            CellState::FenceGate { facing, .. } if facing.axis() == dir.clockwise().axis()
+        );
+        crate::basis::cell::wall_connects_to(crate::basis::cell::WallNeighbour {
+            is_wall: neighbour.is_wall(),
+            is_bars: name.ends_with("_bars"),
+            gate_across,
+            cannot_attach: crate::basis::cell::cannot_attach(name),
+            face_sturdy: neighbour.has_sturdy_face(dir.opposite()),
+        })
+    }
+
+
     fn destroy_on_shape(
         &mut self,
         queue: Option<&mut NeighborQueue<BlockId>>,

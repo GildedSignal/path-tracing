@@ -217,8 +217,8 @@ fence_beside_leaves.txt PASS
 fence_beside_nether_brick_fence.txt PASS
 fence_beside_stone.txt PASS
 fence_gate_by_placed_signal.txt PASS
-fence_gate_in_wall-min.txt FAIL
-fence_gate_in_wall.txt FAIL
+fence_gate_in_wall-min.txt PASS
+fence_gate_in_wall.txt PASS
 fence_meets_fence.txt PASS
 fence_stone_gone.txt PASS
 fire_outside.txt PASS
@@ -373,6 +373,9 @@ up_under_sand.txt PASS
 upper_half_lever.txt PASS
 w7-10-min-min.txt FAIL
 w7-10-min.txt FAIL
+wall_beside_melon.txt PASS
+wall_line.txt PASS
+wall_tall_arm.txt PASS
 water_against_doors.txt FAIL
 water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt FAIL

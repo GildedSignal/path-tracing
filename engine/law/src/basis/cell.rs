@@ -127,6 +127,119 @@ pub fn is_vegetation(name: &str) -> bool {
     ) || name.ends_with("_sapling")
 }
 
+/// `BlockTags.FENCES`, read off the name: every fence the jar has is a `FenceBlock`
+/// (`nether_brick_fence` included), and `FenceGateBlock` is not one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallSide {
+    None,
+    Low,
+    Tall,
+}
+
+impl WallSide {
+    pub const fn name(self) -> &'static str {
+        match self {
+            WallSide::None => "none",
+            WallSide::Low => "low",
+            WallSide::Tall => "tall",
+        }
+    }
+
+    pub fn of(name: &str) -> Self {
+        match name {
+            "low" => WallSide::Low,
+            "tall" => WallSide::Tall,
+            _ => WallSide::None,
+        }
+    }
+}
+
+/// `WallBlock.TEST_SHAPES_WALL`'s four arms (in `Direction::HORIZONTAL` order: north, east, south,
+/// west): the cell above a wall makes that arm **tall** where its DOWN face covers the arm's own
+/// rectangle.
+pub const WALL_ARM_RECTS: [([f64; 2], [f64; 2]); 4] = [
+    ([7.0 / 16.0, 9.0 / 16.0], [0.0, 9.0 / 16.0]),
+    ([7.0 / 16.0, 1.0], [7.0 / 16.0, 9.0 / 16.0]),
+    ([7.0 / 16.0, 9.0 / 16.0], [7.0 / 16.0, 1.0]),
+    ([0.0, 9.0 / 16.0], [7.0 / 16.0, 9.0 / 16.0]),
+];
+
+/// `WallBlock.TEST_SHAPE_POST`: the 2×2 column a post is raised through.
+pub const WALL_POST_RECT: ([f64; 2], [f64; 2]) = ([7.0 / 16.0, 9.0 / 16.0], [7.0 / 16.0, 9.0 / 16.0]);
+
+/// `Block.cannotAttach`: the neighbours a fence and a wall refuse to join even where the face is
+/// sturdy. One list, read by the fence's row and the wall's.
+pub fn cannot_attach(name: &str) -> bool {
+    name.ends_with("_leaves")
+        || matches!(name, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin")
+}
+
+/// `BlockTags.WALL_POST_OVERRIDE`: what raises a wall's post whatever its shape (`#signs`,
+/// `#banners`, `#pressure_plates`, the four torches, a tripwire, a cactus flower).
+pub fn wall_post_override(name: &str) -> bool {
+    name.ends_with("_sign")
+        || name.ends_with("_banner")
+        || name.ends_with("_pressure_plate")
+        || name.ends_with("_torch")
+        || matches!(name, "tripwire" | "cactus_flower")
+}
+
+/// The cell above a wall, as `updateSides`/`shouldRaisePost` read its DOWN face.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct AboveCover {
+    /// Covers each `WALL_ARM_RECTS` rectangle, `Direction::HORIZONTAL` order.
+    pub side: [bool; 4],
+    /// Covers `WALL_POST_RECT`, or is in `WALL_POST_OVERRIDE`.
+    pub post: bool,
+    /// `aboveState.getBlock() instanceof WallBlock && aboveState.getValue(UP)`.
+    pub wall_up: bool,
+}
+
+/// A wall's neighbour, as `WallBlock.connectsTo` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WallNeighbour {
+    pub is_wall: bool,
+    pub is_bars: bool,
+    /// `FenceGateBlock.connectsToDirection`: the gate is turned across the change.
+    pub gate_across: bool,
+    pub cannot_attach: bool,
+    pub face_sturdy: bool,
+}
+
+/// `WallBlock.connectsTo(state, isSideSolid, direction)`: another wall, iron bars, a fence gate
+/// turned across the change, or any sturdy face the jar does not except from connection.
+pub const fn wall_connects_to(neighbour: WallNeighbour) -> bool {
+    neighbour.is_wall
+        || (!neighbour.cannot_attach && neighbour.face_sturdy)
+        || neighbour.is_bars
+        || neighbour.gate_across
+}
+
+/// `WallBlock.updateSides` (`makeWallState`) and `shouldRaisePost`: the four sides and the post,
+/// from the four `connectsTo` answers and the cell above's DOWN face. `connected[i]` is
+/// `WallBlock.connectsTo` for the side the change names and the cell's own `side[i] != none` for the
+/// rest, which is what `sideUpdate` and `topUpdate` hand in. `makeWallState` is `none` where the
+/// side does not connect and `tall` where the cell above covers the arm -- a wall beside a wall
+/// above is tall, one beside a gate is low.
+pub fn wall_after(connected: [bool; 4], above: AboveCover) -> ([WallSide; 4], bool) {
+    let side: [WallSide; 4] = std::array::from_fn(|i| match (connected[i], above.side[i]) {
+        (false, _) => WallSide::None,
+        (true, true) => WallSide::Tall,
+        (true, false) => WallSide::Low,
+    });
+    let none: [bool; 4] = std::array::from_fn(|i| side[i] == WallSide::None);
+    let [north_is_none, east_is_none, south_is_none, west_is_none] = none;
+    // `shouldRaisePost`'s first flag: a lone wall, or one that lost its grip on both sides of
+    // either axis, stands a post; a wall carrying an arm on each side of both axes does not.
+    let raised = (north_is_none && east_is_none && south_is_none && west_is_none)
+        || north_is_none != south_is_none
+        || west_is_none != east_is_none;
+    // A wall whose two tall pairs face each other carries the post down, not up.
+    let carried = (side[0] == WallSide::Tall && side[2] == WallSide::Tall)
+        || (side[1] == WallSide::Tall && side[3] == WallSide::Tall);
+    (side, above.wall_up || raised || (!carried && above.post))
+}
+
 pub fn models() -> &'static Models {
     static MODELS: OnceLock<Models> = OnceLock::new();
     MODELS.get_or_init(|| {
@@ -738,13 +851,48 @@ impl StateId {
             CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
             _ => false,
         };
-        let except = other.ends_with("_leaves")
-            || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
+        let except = cannot_attach(other);
         Some(same_fence || gate || (!except && side_sturdy))
     }
 
-    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {
-        match self.kind() {
+    /// The wall's own sides in `Direction::HORIZONTAL` order (north, east, south, west).
+    pub fn wall_sides(self) -> [WallSide; 4] {
+        std::array::from_fn(|i| WallSide::of(self.get(DIRECTION[Direction::HORIZONTAL[i] as usize]).unwrap_or("none")))
+    }
+
+    /// The cell above a wall, as `WallBlock.updateSides`/`shouldRaisePost` read its DOWN face: the
+    /// four `TEST_SHAPES_WALL` arms and the `TEST_SHAPE_POST` column. A wall above covers an arm
+    /// with the arm of its own; anything else covers what its collision shape's bottom face does
+    /// (a full block, a slab, a torch's post); a block in `BlockTags.WALL_POST_OVERRIDE` raises
+    /// the post whatever its shape.
+    pub fn above_cover(self) -> AboveCover {
+        if self.is_wall() {
+            let sides = self.wall_sides();
+            let up = self.get("up") == Some("true");
+            return AboveCover { side: std::array::from_fn(|i| sides[i] != WallSide::None), post: up, wall_up: up };
+        }
+        if self.is_air() {
+            return AboveCover::default();
+        }
+        let shape = &self.model_block().shape;
+        AboveCover {
+            side: std::array::from_fn(|i| {
+                let (x, z) = WALL_ARM_RECTS[i];
+                shape.bottom_covers(x, z)
+            }),
+            post: wall_post_override(self.block().name())
+                || shape.bottom_covers(WALL_POST_RECT.0, WALL_POST_RECT.1),
+            wall_up: false,
+        }
+    }
+
+    /// A cell's sturdy face, without the table's assertion: a face whose getter needs a world has
+    /// no measured row, and the law answers "not sturdy" rather than stopping the batch.
+    pub fn has_sturdy_face(self, face: Direction) -> bool {
+        self.rules().sturdy_faces.is_some_and(|mask| mask & (1 << face as u8) != 0)
+    }
+
+    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {        match self.kind() {
             CellState::Fluid { kind, cell } => {
                 let kind = if matches!(kind, FlowKind::Lava { .. }) { FlowKind::Lava { fast: fast_lava } } else { kind };
                 Some((kind, cell))
