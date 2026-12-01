@@ -1855,9 +1855,32 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
                         }
                     }
+                    _ if cell.is_wall() => {
+                        // `WallBlock.updateShape`: a horizontal change rewrites the one side it
+                        // names, and every change rewrites the post. The side is `connectsTo`'s row
+                        // and the post is `shouldRaisePost`'s, both on the cell (`cell`).
+                        let neighbour = self.cell(neighbor_pos);
+                        let mut next = cell;
+                        if let Some(side) = cell.wall_side_after(
+                            neighbour,
+                            direction,
+                            neighbour.is_sturdy(direction.opposite()),
+                            false,
+                        ) {
+                            next = next.with(DIRECTION[direction as usize], side);
+                        }
+                        if let Some(up) = next.wall_up_after(false, false, false) {
+                            next = next.with_bool("up", up);
+                        }
+                        let action = neighbor::decide_update_or_destroy(
+                            next != cell,
+                            false,
+                            flags,
+                            recursion_left,
+                        );
+                        self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                    }
                     _ => {
-                        // `Block.updateShape` is the block's own read, and a block reads the one
-                        // face that holds it up: a change anywhere else is not its business
                         // (a torch stands until its floor goes, a wall lever until its wall does).
                         let destroyed = cell
                             .survive_support()

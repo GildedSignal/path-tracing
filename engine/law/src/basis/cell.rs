@@ -694,8 +694,90 @@ impl StateId {
         Some(same_fence || gate || (!except && side_sturdy))
     }
 
-    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {
-        match self.kind() {
+    /// `WallBlock.updateShape`'s side read (`sideUpdate @0-193`, `connectsTo @148-68`): a wall's
+    /// four sides are state, and a **horizontal** change writes the one it names. The row is
+    /// `connectsTo(neighbour, isSideSolid, direction)`:
+    ///
+    /// - the `BlockTags.WALLS` tag — every `WallBlock`, which is every `*_wall` name;
+    /// - a side-solid neighbour the jar does not except from connection (`Block.cannotAttach`:
+    ///   leaves, a barrier, a pumpkin, a melon, a jack o'lantern);
+    /// - `IronBarsBlock`, whatever its face;
+    /// - a `FenceGateBlock` turned across the change (`FenceGateBlock.connectsToDirection`: the
+    ///   gate's `facing` shares its axis with the change's quarter turn) — the same clause a fence's
+    ///   row reads, and the one a wall beside a gate stands on.
+    ///
+    /// The value is `low`, or `tall` where the cell above covers the side's stub
+    /// (`makeWallState @0-23`; `isCovered(aboveFace, TEST_SHAPES_WALL[side])`, `covered_above`).
+    /// `None` when this cell is no wall or the change is not horizontal, which leaves the state be.
+    pub fn wall_side_after(
+        self,
+        neighbour: Self,
+        direction: Direction,
+        side_sturdy: bool,
+        covered_above: bool,
+    ) -> Option<&'static str> {
+        if !self.is_wall() || !direction.is_horizontal() {
+            return None;
+        }
+        let other = neighbour.block().name();
+        let gate = match neighbour.kind() {
+            CellState::FenceGate { facing, .. } => facing.axis() == direction.clockwise().axis(),
+            _ => false,
+        };
+        let except = other.ends_with("_leaves")
+            || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
+        let connects = neighbour.is_wall() || (!except && side_sturdy) || other == "iron_bars" || gate;
+        Some(if !connects {
+            "none"
+        } else if covered_above {
+            "tall"
+        } else {
+            "low"
+        })
+    }
+
+    /// `WallBlock.shouldRaisePost @0-267`: the post stands up unless the four sides are one
+    /// straight line and nothing above raises it. The clause that decides most walls is
+    /// `@148-179`, read off the sides as *none* flags: `up` is true whenever
+    /// `north_none != south_none || west_none == east_none`. What is left is a straight run along
+    /// one axis, where two same-axis `tall` sides keep the post down (`@196-241`), and otherwise the
+    /// cell above decides — a wall above whose own post is up, or a block the jar's
+    /// `BlockTags.WALL_POST_OVERRIDE` names, or a full face over the post (`@242-267`,
+    /// `isCovered(aboveFace, TEST_SHAPE_POST)`).
+    ///
+    /// The three "above" facts are the caller's: `above_is_wall_up` is the above cell's own `up`,
+    /// `above_post_override` the tag, `post_covered` the face test. Passing all three false reads a
+    /// wall that stands under air, which is what the corpus's walls stand under today; the covered
+    /// cases are the next row, not a silence.
+    pub fn wall_up_after(
+        self,
+        above_is_wall_up: bool,
+        above_post_override: bool,
+        post_covered: bool,
+    ) -> Option<bool> {
+        if !self.is_wall() {
+            return None;
+        }
+        if above_is_wall_up {
+            return Some(true);
+        }
+        let side = |name: &str| self.get(name).unwrap_or("none");
+        let none = |name: &str| side(name) == "none";
+        let tall = |name: &str| side(name) == "tall";
+        let (n, s) = (none("north"), none("south"));
+        let (e, w) = (none("east"), none("west"));
+        // `@148-165`: four `none` sides leave the post up (a wall's default state is `up=true`);
+        // `@168-182`: so does a pair that disagrees — the sides are not one straight line.
+        if (n && s && e && w) || n != s || w != e {
+            return Some(true);
+        }
+        if (tall("north") && tall("south")) || (tall("east") && tall("west")) {
+            return Some(false);
+        }
+        Some(above_post_override || post_covered)
+    }
+
+    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {        match self.kind() {
             CellState::Fluid { kind, cell } => {
                 let kind = if matches!(kind, FlowKind::Lava { .. }) { FlowKind::Lava { fast: fast_lava } } else { kind };
                 Some((kind, cell))

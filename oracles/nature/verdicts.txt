@@ -220,8 +220,8 @@ fence_beside_leaves.txt PASS
 fence_beside_nether_brick_fence.txt PASS
 fence_beside_stone.txt PASS
 fence_gate_by_placed_signal.txt PASS
-fence_gate_in_wall-min.txt FAIL
-fence_gate_in_wall.txt FAIL
+fence_gate_in_wall-min.txt PASS
+fence_gate_in_wall.txt PASS
 fence_meets_fence.txt PASS
 fence_stone_gone.txt PASS
 fire_outside.txt PASS
