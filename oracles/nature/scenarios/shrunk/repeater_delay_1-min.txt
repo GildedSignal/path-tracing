@@ -1,0 +1,8 @@
+# repeater_delay_1-min: the smallest world that still parts where repeater_delay_1.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:repeater[delay=#,facing=west,locked=false,powered=true] law=unchanged
+# source: 8 lines, 260 cells; here: 5 lines, 3 cells
+box -3 -2 -3 18 15 18
+ticks 2
+fill 4 0 8 4 0 8 minecraft:stone
+set 4 1 8 minecraft:repeater[delay=1,facing=west,locked=false,powered=false]
+at 1 set 3 1 8 minecraft:redstone_block

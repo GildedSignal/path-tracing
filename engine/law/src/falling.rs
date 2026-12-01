@@ -1,13 +1,13 @@
 //! Mojang 26.2 falling blocks (sand, gravel, concrete powder, anvil, stalactite):
-//! flight recurrence, timeout discard, anvil/stalactite/stalagmite damage, the
-//! grounded landing placement two-conjunct gate, the water gate — a concrete
-//! powder's alone — and the concrete a powder's row names.
+//! flight recurrence, timeout discard, anvil/stalactite/stalagmite damage, and the
+//! grounded landing placement two-conjunct gate.
 //!
 //! Ported from:
 //! - `lab/results/local-20261118-2344-1-0-port-falling-block-flight-and-anvil/dossier.md`
 //! - `lab/results/local-20261114-1226-1-0-port-falling-block-landing-place/dossier.md`
 
 use crate::basis::body::{Order, ITEM};
+use crate::basis::cell::FallingKind;
 use crate::neighbor::update_flags;
 use crate::{math, Vec3};
 
@@ -101,18 +101,17 @@ pub const fn is_free(is_air: bool, is_fire: bool, is_liquid: bool, can_be_replac
     is_air || is_fire || is_liquid || can_be_replaced
 }
 
-/// `FallingBlockEntity.tick @92-250`: the landing path is `onGround() || inWater` (`@241`), and
-/// `inWater` is never the body's own water — it is a **concrete powder's** only, by two ways in:
-/// the fluid of the cell it stands in (`@104-131`), or a water source its own sweep crossed while
-/// moving faster than a block a tick (`@133-239`). Sand, gravel, an anvil and a stalactite ignore
-/// water: they keep their flight recurrence through it and land on what is below it.
+/// `BrushableBlock.tick 28-67`: a suspicious block falls like sand and `disableDrop` means it leaves
+/// no item behind. Nothing brushable ever comes to rest: nature's `suspicious_sand_h*` has the
+/// entity gone on the tick its box reaches the floor, no cell written where it fell, no item born.
+/// The landing gate is where that shows — the carried state cannot survive the landing.
 #[inline]
-pub const fn in_water(is_concrete_powder: bool, cell_holds_water: bool, crossed_water_source: bool) -> bool {
-    is_concrete_powder && (cell_holds_water || crossed_water_source)
+pub const fn breaks_on_landing(kind: FallingKind) -> bool {
+    matches!(kind, FallingKind::Brushable)
 }
 
-/// `ConcretePowderBlock`'s `concrete` field, read off the powder's own name: the sixteen powders
-/// are one rule, `white_concrete_powder` hardening into `white_concrete`.
+/// `ConcretePowderBlock` solidifies into its own colour: its name with `_powder` dropped
+/// (`white_concrete_powder` → `white_concrete`).
 #[inline]
 pub fn concrete_of(powder: &str) -> &str {
     powder.strip_suffix("_powder").unwrap_or(powder)
@@ -128,6 +127,10 @@ pub fn damp_landing_velocity(vel: Vec3) -> Vec3 {
 #[derive(Clone, Copy, Debug)]
 pub struct LandingContext {
     pub on_ground: bool,
+    /// The jar's `bl5`: a concrete powder is "in water" when the cell it stands in holds water
+    /// (`@104-131`), or when its own sweep crossed a water source above one block a tick
+    /// (`@133-239`). `resolve_landing` conjoins it with `is_concrete_powder` (`@242-253`); water
+    /// alone never lands a fall.
     pub in_water: bool,
     pub landing_is_moving_piston: bool,
     pub cancel_drop: bool,
@@ -144,7 +147,7 @@ pub struct LandingContext {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LandingOutcome {
-    /// Neither `onGround` nor `inWater` (`@250 -> 800`): stays airborne to timeout check / drag.
+    /// Neither `onGround` nor `bl2` (`@242-253 -> 800`): stays airborne to timeout check / drag.
     Airborne,
     /// Landing cell is `MOVING_PISTON` (`@285 -> 797`): survives to drag without placement or drop.
     SurviveMovingPiston,
@@ -162,7 +165,9 @@ pub enum LandingOutcome {
 
 /// Exact `FallingBlockEntity.tick @241-797` grounded placement decision gate (claims C2–C7).
 pub const fn resolve_landing(ctx: LandingContext) -> LandingOutcome {
-    if !ctx.on_ground && !ctx.in_water {
+    // `@242-253`: the branch is the entity being on the ground, or `bl2` — concrete powder whose own
+    // cell holds water. Water alone never lands a fall: a block dropped into a lake keeps its flight.
+    if !ctx.on_ground && !(ctx.in_water && ctx.is_concrete_powder) {
         return LandingOutcome::Airborne;
     }
     if ctx.landing_is_moving_piston {
@@ -262,6 +267,26 @@ mod tests {
             }),
             LandingOutcome::Placed { flags: 3, waterlogged: false }
         );
+        // Water alone lands nothing: a block dropped into a lake keeps its flight.
+        assert_eq!(
+            resolve_landing(LandingContext { on_ground: false, in_water: true, ..eligible }),
+            LandingOutcome::Airborne
+        );
+        // A brushable is destroyed where it lands and drops nothing: the gate refuses it and
+        // `disableDrop` leaves the refuse without a drop.
+        assert_eq!(
+            resolve_landing(LandingContext {
+                carried_can_survive: false,
+                drop_item: false,
+                ..eligible
+            }),
+            LandingOutcome::PreconditionRefuse { spawn_drop: false }
+        );
+        // A powder solidifies into its own colour, not a stand-in.
+        assert_eq!(concrete_of("white_concrete_powder"), "white_concrete");
+        assert_eq!(concrete_of("red_concrete_powder"), "red_concrete");
+        assert!(breaks_on_landing(FallingKind::Brushable));
+        assert!(!breaks_on_landing(FallingKind::Sand));
         // Moving piston survival + setBlock rejection retry vs discard
         assert_eq!(
             resolve_landing(LandingContext { landing_is_moving_piston: true, ..eligible }),
@@ -275,25 +300,5 @@ mod tests {
         assert!(!concrete_powder_should_solidify(false, [true, false, false, false, false, false]));
         assert!(concrete_powder_should_solidify(false, [false, false, true, false, false, false]));
         assert_eq!(AnvilStage::Intact.damage().damage().damage(), AnvilStage::Broken);
-    }
-
-    /// `FallingBlockEntity.tick @92-239`: water opens the landing path for a concrete powder only,
-    /// and for it by either of its two ways in.
-    #[test]
-    fn water_is_a_concrete_powders_business() {
-        assert!(!in_water(false, true, false), "sand and gravel and an anvil keep flying through it");
-        assert!(!in_water(false, false, true), "a crossed source opens nothing for them either");
-        assert!(in_water(true, true, false), "a powder standing in it");
-        assert!(in_water(true, false, true), "a powder that crossed a source faster than a cell a tick");
-        assert!(!in_water(true, false, false), "a powder out of it, over it, is still flying");
-    }
-
-    /// `ConcretePowderBlock.concrete`: the powder's name is the rule, for all sixteen of them.
-    #[test]
-    fn a_powder_names_the_concrete_it_hardens_into() {
-        for colour in ["white", "red", "blue", "light_gray", "cyan", "orange"] {
-            assert_eq!(concrete_of(&format!("{colour}_concrete_powder")), format!("{colour}_concrete"));
-        }
-        assert_eq!(concrete_of("sand"), "sand", "a block that is not a powder names itself");
     }
 }

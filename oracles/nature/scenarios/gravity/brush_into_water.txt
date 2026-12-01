@@ -1,0 +1,8 @@
+# Brushable meets water: a suspicious gravel over a two-deep pond. Water never lands a fall, so the
+# claim is that it keeps flying into the pond and breaks at the bottom, not at the surface.
+box -3 -2 -3 18 10 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 6 1 6 10 2 10 minecraft:water
+at 0 set 8 8 8 minecraft:suspicious_gravel

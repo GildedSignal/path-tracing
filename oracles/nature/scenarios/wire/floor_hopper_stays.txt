@@ -1,0 +1,10 @@
+# `canSurviveOn`'s other arm: a hopper's top face is not sturdy, and the jar names it anyway, so a
+# wire standing on one does not pop when the stone under it becomes a hopper.
+box -3 -2 -3 18 15 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:stone
+set 8 2 8 minecraft:redstone_wire
+set 6 1 8 minecraft:redstone_wire
+at 1 set 8 1 8 minecraft:hopper[facing=down]

@@ -1,0 +1,8 @@
+# A signal source placed beside a wire: the wire's shape takes the side it points at, and the
+# straight-line fill gives it the one behind (a wire with a single connection is never an L).
+box -3 -2 -3 18 15 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:redstone_wire
+at 1 set 9 1 8 minecraft:lever[face=floor,facing=east,powered=true]

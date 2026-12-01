@@ -66,7 +66,7 @@ impl FlowKind {
     #[inline]
     pub const fn drop_off(self) -> u8 {
         match self {
-            Self::Water => 1,
+            Self::Water => if cfg!(feature = "mutant-fluid-drop-off") { 2 } else { 1 },
             Self::Lava { fast } => if fast { 1 } else { 2 },
         }
     }
@@ -75,7 +75,7 @@ impl FlowKind {
     #[inline]
     pub const fn tick_delay(self) -> u8 {
         match self {
-            Self::Water => 5,
+            Self::Water => if cfg!(feature = "mutant-fluid-tick-delay") { 6 } else { 5 },
             Self::Lava { fast } => if fast { 10 } else { 30 },
         }
     }
@@ -143,7 +143,8 @@ pub enum LavaContact {
 /// goes.
 pub use crate::fluid_flow::{
     can_waterlog_container, compute_spread_directions, get_new_liquid, should_spread_liquid,
-    side_amount, spread_write, spreads_to_sides, water_replaced_by, water_replaces_lava, NO_HOLE,
+    side_amount, spread_write, spreads_to_sides, water_replaced_by, water_replaces_lava, waterlogs,
+    write_lands, FLOWING, NO_HOLE,
 };
 
 #[cfg(test)]

@@ -106,29 +106,46 @@ fn a_repeater_line_wakes_nothing_and_fires_on_its_own_ticks_after_one_edit() {
     assert_eq!(sim.calendar().consulted(), 2 * 20, "twenty ticks, two columns each");
 }
 
-/// A torch's field is its `LIT` bit and its input is the neighbour signal **inverted**; a wire beside
-/// it reads that field and gives it back, so the torch owes a tick for ever — until the jar's own
-/// window burns it out, and then its restart is a *scheduled* cause too. Not one tick of this is a
-/// poll: the world is asked for two columns a tick and the wheel materialises four crossings per
-/// oscillation.
+/// A torch's field is its `LIT` bit and its input is the **one cell it hangs from**
+/// (`RedstoneTorchBlock.hasNeighborSignal @0-11` reads `pos.below(), DOWN`; the wall form reads the
+/// block it hangs on), so the geometry that feeds a torch is the one a wire reaches through that
+/// cell's strong power — a wire on top of the torch's support, as in `torch_clock`. Then the wire
+/// reads the torch's field and gives it back through the support, and the torch owes a tick for
+/// ever — until the jar's own window burns it out, and then its restart is a *scheduled* cause too.
+/// Not one tick of this is a poll: the world is asked for two columns a tick and the wheel
+/// materialises four crossings per oscillation.
 #[test]
 fn a_repeating_torch_wakes_nothing_and_fires_on_its_own_ticks_after_one_edit() {
     let base = law::BoxWorld::default();
     let mut sim = SimWorld::new(&base);
-    let torch_pos: BlockPos = [8, Y, 0];
-    let wire_pos: BlockPos = [9, Y, 0];
+    let support_pos: BlockPos = [8, Y, 0];
+    let torch_pos: BlockPos = [9, Y, 0];
+    let on_support: BlockPos = [8, Y + 1, 0];
+    let beside_torch: BlockPos = [9, Y, 1];
+    let beside_support: BlockPos = [8, Y, 1];
     floor(&mut sim, 8..=9, 0);
-    // The torch stands lit with no input, written raw: it owes nothing and has no entry.
-    sim.set_cell_raw(torch_pos, StateId::of(BlockId::of("redstone_torch"), &[("lit", "true")]));
+    floor(&mut sim, 8..=9, 1);
+    // The geometry `torch_clock` plays, written raw: a wall torch on a stone, a wire on top of that
+    // stone, a wire beside the torch. The torch owes nothing while its support carries no power.
+    sim.set_cell_raw(support_pos, BlockId::of("stone").default_state());
+    sim.set_cell_raw(on_support, BlockId::of("redstone_wire").default_state());
+    sim.set_cell_raw(beside_torch, BlockId::of("redstone_wire").default_state());
+    sim.set_cell_raw(
+        torch_pos,
+        StateId::of(
+            BlockId::of("redstone_wall_torch"),
+            &[("facing", "east"), ("lit", "true")],
+        ),
+    );
     for _ in 0..4 {
         sim.step_tick();
     }
     assert_eq!(sim.calendar().len(), 0, "a torch with no input owes no turn");
     assert_eq!(sim.calendar().looked(), 0);
 
-    // One edit: the wire goes beside it, and from here the loop is the law's.
+    // One edit: the wire that closes the loop beside the support, and from here it is the law's.
     assert!(
-        sim.player_edit(wire_pos, BlockId::of("redstone_wire").default_state()).is_empty(),
+        sim.player_edit(beside_support, BlockId::of("redstone_wire").default_state()).is_empty(),
         "the wire is placed after the wake, so it names nothing"
     );
 

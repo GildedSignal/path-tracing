@@ -466,7 +466,14 @@ pub trait WorldMut {
                 _ => state.direction("facing").opposite(),
             },
         };
-        self.sturdy(support.relative(pos), support.opposite())
+        let under = support.relative(pos);
+        let sturdy = self.sturdy(under, support.opposite());
+        // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
+        // sturdy face, and a wire stood on one does not pop.
+        if matches!(state.kind(), CellState::RedstoneWire { .. }) {
+            return crate::neighbor::wire_can_survive_on(sturdy, self.cell(under).block().name() == "hopper");
+        }
+        sturdy
     }
     /// `LevelTicks.hasScheduledTick`: a tick of `block` is pending at `pos`.
     fn has_scheduled_tick(&self, _pos: BlockPos, _block: BlockId) -> bool {
@@ -504,6 +511,9 @@ pub enum FallingKind {
     Sand,
     Anvil { facing_x_axis: bool, stage: AnvilStage },
     ConcretePowder,
+    /// `BrushableBlock` (suspicious sand and gravel): it falls like sand and is destroyed where it
+    /// lands, dropping nothing (see `falling::breaks_on_landing`).
+    Brushable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -576,6 +586,7 @@ impl StateId {
                 stage: [AnvilStage::Intact, AnvilStage::Chipped, AnvilStage::Damaged][ANVILS.iter().position(|a| *a == name).expect("an anvil")],
             }),
             _ if name.ends_with("_concrete_powder") => CellState::Falling(FallingKind::ConcretePowder),
+            "suspicious_sand" | "suspicious_gravel" => CellState::Falling(FallingKind::Brushable),
             _ if name.ends_with("_trapdoor") => CellState::TrapDoor {
                 facing: dir("facing"), half: if get("half") == "top" { Half::Top } else { Half::Bottom }, open: on("open"), powered: on("powered"), waterlogged: on("waterlogged"),
             },

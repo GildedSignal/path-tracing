@@ -1,0 +1,6 @@
+# pig_drop_3-min: the smallest world that still parts where pig_drop_3.txt does (oracles/nature/shrink.sh)
+# signature: FAIL pig: its random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 5 lines, 256 cells; here: 3 lines, 0 cells
+box -3 -2 -3 18 15 18
+ticks 1
+at 0 summon minecraft:pig 8.5 4 8.5 0 0 0 0

@@ -13,7 +13,10 @@ Read `AGENTS.md`, `map/now.md` and `oracles/nature/README.md`; nothing else is r
    (one defect) and the failing scenarios that show it. Judge them by name (`bash oracles/nature/judge.sh <name>`).
    When it passes, `bash oracles/nature/queue.sh done <task file> <lane>` and claim the next. A task you cannot close
    (the law lacks a whole entity, item or dimension: a build, not a fix) goes back with one line saying what is missing:
-   `mv` it to the queue's `open/` with that line appended, and claim another.
+   `mv` it to the queue's `open/` with that line appended, and claim another. When nothing is open, take the first family
+   in `jobs/port-system/frontier.md` whose surface nature observes and no lane holds (`mkdir
+   D:/path-tracing-target/queue/family-<n>` claims it; it fails if taken), write its scenarios (step 3), judge them,
+   and port what fails.
 3. **Scenarios first.** Write what the mechanism does as scenarios in `oracles/nature/scenarios/<family>/`
    (format: `oracles/nature/README.md`): the plain case, its extremes, and at least one where it meets another
    mechanism. A scenario is a claim about the game; nature decides it. Names are unique across the corpus.

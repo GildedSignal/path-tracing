@@ -1,0 +1,8 @@
+# gravel_through_water_column-min: the smallest world that still parts where gravel_through_water_column.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:gravel law=unchanged
+# source: 6 lines, 269 cells; here: 5 lines, 3 cells
+box -3 -2 -3 18 20 18
+ticks 30
+fill 8 0 8 8 0 8 minecraft:stone
+fill 8 2 8 8 2 8 minecraft:water
+at 0 set 8 15 8 minecraft:gravel

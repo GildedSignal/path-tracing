@@ -1,0 +1,7 @@
+# concrete_powder_into_water-min: the smallest world that still parts where concrete_powder_into_water.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:white_concrete law=minecraft:stone
+# source: 7 lines, 1100 cells; here: 4 lines, 2 cells
+box -3 -2 -3 18 15 18
+ticks 22
+fill 7 1 8 7 1 8 minecraft:water
+at 0 set 8 10 8 minecraft:white_concrete_powder

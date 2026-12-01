@@ -1,0 +1,7 @@
+# box_01-min: the smallest world that still parts where box_01.txt does (oracles/nature/shrink.sh)
+# signature: FAIL the level's random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 290 lines, 542 cells; here: 4 lines, 2 cells
+box -3 -2 -3 18 10 18
+ticks 2
+set 2 3 6 minecraft:sand
+set 2 4 6 minecraft:torch

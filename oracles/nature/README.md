@@ -4,7 +4,7 @@
 against `verdicts.txt`); `nature.sh` caches traces by content; `run.sh <scenario>... > trace` plays scenarios on the real 26.2 server (`GameTestServer`, flat world,
 seed 0), driven in lockstep on one thread: `MinecraftServer.tickServer` is called directly, then the
 task queue and the chunk source are pumped, so nothing runs between two reads. Many scenarios run in
-one JVM, each in its own region. `judge <scenario> <trace>` (`engine/law/src/bin/judge.rs`) plays the
+one JVM in a pool of sixteen regions (`hash(file name) % 16`), each flat again after a scenario (`pool-check.sh` is the control). `judge <scenario> <trace>` (`engine/law/src/bin/judge.rs`) plays the
 same scenario on `law::sim::SimWorld` and names the first tick and field each stream parts at.
 
 A scenario is text, one op per line (`#` comments):

@@ -4071,10 +4071,9 @@ fn jar_world_sim() {
             CellState::Empty => "air".to_owned(),
             CellState::Plain => match cell.block().name() {
                 name @ ("stone" | "cobblestone" | "obsidian" | "torch") => name.to_owned(),
+                name if name.ends_with("_concrete") => name.to_owned(),
                 "slime_block" => "slime".to_owned(),
                 "honey_block" => "honey".to_owned(),
-                // The D rows name the concrete a powder hardened into, so the reader reads it.
-                name if name.ends_with("_concrete") => name.to_owned(),
                 _ => "solid".to_owned(),
             },
             CellState::Fluid { kind, cell: fc } => {
@@ -4474,8 +4473,7 @@ fn jar_world_sim() {
                 assert_eq!(anvil_tag, row[9], "D t={t} anvil block");
             }
             assert_eq!(sim_block_tag(&sim, d3_torch), row[10], "D t={t} torch");
-            // The powder hardens into the concrete its own row names (`ConcretePowderBlock.concrete`),
-            // so the jar's `white_concrete` is what the law writes, not a stand-in.
+            // The row is the jar's: a powder solidifies into its own colour in the water cell.
             assert_eq!(sim_block_tag(&sim, d4_water), row[11], "D t={t} concrete water");
         }
     }

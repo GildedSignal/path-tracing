@@ -260,6 +260,8 @@ pub enum BlockTickKind {
     Dispenser,
     /// `RedstoneTorchBlock` and its wall form.
     Torch,
+    /// `RedstoneLampBlock`: a lamp follows `hasNeighborSignal`, and its darkening is a turn.
+    Lamp,
 }
 
 /// The blocks that owe a **scheduled turn**, and which machine each one owes: the jar's
@@ -279,15 +281,15 @@ impl BlockTickKind {
             "observer" => Self::Observer,
             "dispenser" | "dropper" => Self::Dispenser,
             "redstone_torch" | "redstone_wall_torch" => Self::Torch,
+            "redstone_lamp" => Self::Lamp,
             "tripwire_hook" => Self::TripwireHook,
             "tripwire" => Self::TripwireWire,
             "scaffolding" => Self::Scaffolding,
             _ if name.ends_with("_button") => Self::Button,
             _ if name.ends_with("_pressure_plate") => Self::PressurePlate,
             _ if name.ends_with("_concrete_powder") => Self::FallingBlock,
-            "sand" | "red_sand" | "gravel" | "anvil" | "chipped_anvil" | "damaged_anvil" => {
-                Self::FallingBlock
-            }
+            "sand" | "red_sand" | "gravel" | "suspicious_sand" | "suspicious_gravel" | "anvil"
+            | "chipped_anvil" | "damaged_anvil" => Self::FallingBlock,
             _ => return None,
         })
     }
@@ -350,6 +352,7 @@ impl Machine {
             Machine::Block(BlockTickKind::Observer) => 8,
             Machine::Block(BlockTickKind::Dispenser) => 9,
             Machine::Block(BlockTickKind::Torch) => 10,
+            Machine::Block(BlockTickKind::Lamp) => 11,
             Machine::Fluid(FluidTickKind::Water) => 8,
             Machine::Fluid(FluidTickKind::Lava) => 9,
         }
@@ -928,6 +931,8 @@ impl<'a, W: World> SimWorld<'a, W> {
         priority: TickPriority,
     ) -> bool {
         let order = self.sub_tick_counter.next();
+        // `mutant-scheduled-delay`: every scheduled tick lands one tick later than it is asked for.
+        let delay = if cfg!(feature = "mutant-scheduled-delay") { delay + 1 } else { delay };
         // The jar's `triggerTick` is `gameTime + delay` in a signed clock; a calendar root tick is
         // unsigned, so the sum is taken in the jar's own type and clamped once, where a sign can
         // exist at all.
@@ -1214,7 +1219,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         if update_flags::triggers_shape_updates(flags, recursion_limit) {
             let prop_flags = update_flags::propagated_shape_flags(flags);
-            if let Some(q) = queue {
+            // `Level.setBlock`'s shape phase, in its own order: the old state's indirect shapes,
+            // then the new state's six neighbours, then the new state's indirect shapes.
+            self.wire_indirect_shapes(queue.as_deref_mut(), pos, old_cell, prop_flags, recursion_limit - 1);
+            if let Some(q) = queue.as_deref_mut() {
                 for dir in UPDATE_SHAPE_ORDER {
                     let neighbor_pos = dir.relative_by(pos, 1);
                     let neighbor = self.cell(neighbor_pos);
@@ -1235,8 +1243,47 @@ impl<'a, W: World> SimWorld<'a, W> {
                     enqueued = true;
                 }
             }
+            self.wire_indirect_shapes(queue.as_deref_mut(), pos, new_cell, prop_flags, recursion_limit - 1);
         }
         enqueued
+    }
+
+    /// `RedStoneWireBlock.updateIndirectNeighbourShapes`: every connected side names a wire under
+    /// the step or over it, and that wire's shape is fired from the cell between the two. It is
+    /// what carries a shape around a corner — the wire that changed is never a neighbour of the
+    /// wire that hears it.
+    fn wire_indirect_shapes(
+        &mut self,
+        mut queue: Option<&mut NeighborQueue<BlockId>>,
+        pos: BlockPos,
+        state: StateId,
+        flags: i32,
+        recursion_left: i32,
+    ) {
+        if !self.is_wire(state) {
+            return;
+        }
+        let shape = self.wire_shape(state);
+        for (index, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
+            if !shape[index].is_connected() {
+                continue;
+            }
+            let side = dir.relative_by(pos, 1);
+            if self.is_wire(self.cell(side)) {
+                continue;
+            }
+            for (diagonal, from) in [
+                (Direction::Down.relative_by(side, 1), Direction::Down.relative_by(pos, 1)),
+                (Direction::Up.relative_by(side, 1), Direction::Up.relative_by(pos, 1)),
+            ] {
+                if !self.is_wire(self.cell(diagonal)) {
+                    continue;
+                }
+                if let Some(q) = queue.as_deref_mut() {
+                    q.shape_update(dir.opposite(), state.block(), diagonal, from, flags, recursion_left);
+                }
+            }
+        }
     }
 
     pub fn destroy_block(&mut self, pos: BlockPos, _drop_resources: bool) -> bool {
@@ -1471,6 +1518,48 @@ impl<'a, W: World> SimWorld<'a, W> {
                     return;
                 }
                 match cell.kind() {
+                    CellState::RedstoneWire { .. } => {
+                        // `RedStoneWireBlock.updateShape`: what the wire stands on is survival,
+                        // what sits above it rebuilds all four sides, and a horizontal change
+                        // rewrites its own side — or, when the connectedness moved or the wire is
+                        // already a cross, rebuilds all four from the cross.
+                        let next = match direction {
+                            Direction::Down => (!self.wire_can_survive_on(self.cell(neighbor_pos)))
+                                .then_some(StateId::AIR),
+                            other => {
+                                let (reads, above_is_not_conductor) = self.wire_reads(pos);
+                                let current = self.wire_shape(cell);
+                                let shape = if other == Direction::Up {
+                                    neighbor::wire_connection_state(
+                                        reads,
+                                        above_is_not_conductor,
+                                        neighbor::wire_is_dot(current),
+                                    )
+                                } else {
+                                    let side = neighbor::wire_connecting_side(
+                                        reads[neighbor::horizontal_index(other)],
+                                        above_is_not_conductor,
+                                    );
+                                    neighbor::wire_after_side_change(
+                                        current,
+                                        other,
+                                        side,
+                                        neighbor::wire_connection_state(reads, above_is_not_conductor, false),
+                                    )
+                                };
+                                Some(self.wire_state(cell, shape))
+                            }
+                        };
+                        if let Some(next) = next {
+                            let action = neighbor::decide_update_or_destroy(
+                                next != cell,
+                                next.is_air(),
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                    }
                     CellState::Door(door) => {
                         let other_dir = match door.half {
                             DoorHalf::Lower => Direction::Up,
@@ -1602,24 +1691,59 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     fn wire_has_connections(&self, pos: BlockPos) -> [bool; 4] {
-        let above_conductor = self
+        let (reads, above_is_not_conductor) = self.wire_reads(pos);
+        let was_dot = neighbor::wire_is_dot(self.wire_shape(self.cell(pos)));
+        neighbor::wire_connection_state(reads, above_is_not_conductor, was_dot)
+            .map(neighbor::RedstoneSide::is_connected)
+    }
+
+    /// The wire's four sides as the state carries them (`RedStoneWireBlock.PROPERTY_BY_DIRECTION`).
+    fn wire_shape(&self, state: StateId) -> neighbor::WireShape {
+        Direction::HORIZONTAL.map(|dir| match state.get(DIRECTION[dir as usize]) {
+            Some("side") => neighbor::RedstoneSide::Side,
+            Some("up") => neighbor::RedstoneSide::Up,
+            _ => neighbor::RedstoneSide::None,
+        })
+    }
+
+    /// The same wire with its four sides written as `shape`; nothing else moves.
+    fn wire_state(&self, wire: StateId, shape: neighbor::WireShape) -> StateId {
+        Direction::HORIZONTAL
+            .into_iter()
+            .zip(shape)
+            .fold(wire, |state, (dir, side)| state.with(DIRECTION[dir as usize], side.property()))
+    }
+
+    /// What `RedStoneWireBlock.getConnectingSide` reads of the four horizontal directions, and
+    /// whether the cell above the wire lets it step up at all.
+    fn wire_reads(&self, pos: BlockPos) -> ([neighbor::WireSide; 4], bool) {
+        let above_is_not_conductor = !self
             .cell(Direction::Up.relative_by(pos, 1))
             .is_redstone_conductor();
-        let wire = |c: StateId| matches!(c.kind(), CellState::RedstoneWire { .. });
-        let conn = self.wire_sides(pos).map(|(side, up, down)| {
-            if wire(side) || side.rules().is_signal_source {
-                true
-            } else if side.is_redstone_conductor() {
-                !above_conductor && wire(up)
-            } else {
-                wire(down)
+        let reads = Direction::HORIZONTAL.map(|dir| {
+            let side_pos = dir.relative_by(pos, 1);
+            let side = self.cell(side_pos);
+            let name = side.block().name();
+            let facing = matches!(name, "repeater" | "observer").then(|| side.direction("facing"));
+            neighbor::WireSide {
+                connects: neighbor::wire_should_connect_to(name, facing, side.rules().is_signal_source, Some(dir)),
+                conductor: side.is_redstone_conductor(),
+                wire_above: self.is_wire(self.cell(Direction::Up.relative_by(side_pos, 1))),
+                can_stand: matches!(side.kind(), CellState::TrapDoor { .. }) || self.wire_can_survive_on(side),
+                face_sturdy: side.is_sturdy(dir.opposite()),
+                wire_below: self.is_wire(self.cell(Direction::Down.relative_by(side_pos, 1))),
             }
         });
-        // Straight-line and cross connection rules (`RedStoneWireBlock.getConnectionState`):
-        let [n, e, s, w] = conn;
-        let ns_empty = !n && !s;
-        let ew_empty = !e && !w;
-        [n || ew_empty, e || ns_empty, s || ew_empty, w || ns_empty]
+        (reads, above_is_not_conductor)
+    }
+
+    fn is_wire(&self, state: StateId) -> bool {
+        matches!(state.kind(), CellState::RedstoneWire { .. })
+    }
+
+    /// `RedStoneWireBlock.canSurviveOn`.
+    fn wire_can_survive_on(&self, state: StateId) -> bool {
+        neighbor::wire_can_survive_on(state.is_sturdy(Direction::Up), state.block().name() == "hopper")
     }
 
     pub fn get_signal(&self, pos: BlockPos, dir: Direction, wire_should_signal: bool) -> u8 {
@@ -1649,6 +1773,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             CellState::Button(b) => b.own_signal(),
             CellState::PressurePlate(p) => p.own_signal(),
             CellState::TripwireHook(h) => h.own_signal(),
+            // `Blocks.REDSTONE_BLOCK.getSignal 0-9`: fifteen on every face, whatever feeds it. The
+            // one plain cell that answers a signal query, and it answers the same level the control
+            // query's row carries.
+            _ if cell.block() == BlockId::of("redstone_block") => crate::redstone::REDSTONE_BLOCK_SIGNAL,
             _ => 0,
         };
         if cell.is_redstone_conductor() {
@@ -1660,6 +1788,14 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn get_direct_signal(&self, pos: BlockPos, dir: Direction, wire_should_signal: bool) -> u8 {
         let cell = self.cell(pos);
+        // `RedstoneTorchBlock.getDirectSignal @0-18` / `RedstoneWallTorchBlock`'s inherited one: a
+        // torch's *strong* power is its `DOWN` face and nothing else, which is the one face a
+        // conductor under it folds into `getSignal` — and the reason a torch is not powered by the
+        // block it stands on.
+        if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Torch) {
+            let (lit, wall_facing) = self.torch_fields(cell);
+            return crate::redstone::torch::get_direct_signal(lit, wall_facing, dir) as u8;
+        }
         if let Some(level) = self.device_signal(pos, cell, dir) {
             return level;
         }
@@ -1756,6 +1892,21 @@ impl<'a, W: World> SimWorld<'a, W> {
             // in `get_signal`'s own arms.
             _ => return None,
         })
+    }
+
+    /// The torch's two fields: `lit`, and the wall form's `facing` (`None` standing).
+    fn torch_fields(&self, cell: StateId) -> (bool, Option<Direction>) {
+        let wall = cell.get("facing").is_some();
+        (cell.get("lit") == Some("true"), wall.then(|| cell.direction("facing")))
+    }
+
+    /// `RedstoneTorchBlock.hasNeighborSignal @0-11` and `RedstoneWallTorchBlock`'s override: a torch
+    /// reads **one** cell on **one** face — what it stands on, downward, or the wall it hangs from —
+    /// and never its six neighbours. That is what keeps a torch lit on the wire it feeds.
+    fn torch_has_neighbor_signal(&self, pos: BlockPos, cell: StateId) -> bool {
+        let (_, wall_facing) = self.torch_fields(cell);
+        let support = wall_facing.map_or(Direction::Down, Direction::opposite);
+        self.get_signal(support.relative_by(pos, 1), support, true) != 0
     }
 
     fn update_redstone_wire(
@@ -1982,18 +2133,24 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    fn spread_fluid_to(&mut self, pos: BlockPos, dir: Direction, kind: FlowKind, new_fluid: FluidCell) {
-        let target_cell = self.cell(pos);
-        let existing_fluid = target_cell.fluid_info(self.fast_lava);
-        let target_block = if target_cell.is_air() {
+    /// `FlowingFluid.spreadTo`'s first question, asked of a cell: which class of target it is. The
+    /// gate and the write both read this one answer, so a cell cannot take a write it would refuse.
+    fn target_block_of(cell: &StateId, kind: FlowKind) -> TargetBlock {
+        if cell.is_air() {
             TargetBlock::Air
-        } else if target_cell.is_waterlogged_container() {
+        } else if cell.is_waterlogged_container() {
             TargetBlock::Container
-        } else if target_cell.rules().replaces_with(kind) {
+        } else if cell.rules().replaces_with(kind) {
             TargetBlock::Destroyable
         } else {
             TargetBlock::Solid
-        };
+        }
+    }
+
+    fn spread_fluid_to(&mut self, pos: BlockPos, dir: Direction, kind: FlowKind, new_fluid: FluidCell) {
+        let target_cell = self.cell(pos);
+        let existing_fluid = target_cell.fluid_info(self.fast_lava);
+        let target_block = Self::target_block_of(&target_cell, kind);
         let tcell = TargetCell {
             block: target_block,
             fluid_is_water: existing_fluid.is_some_and(|(k, _)| matches!(k, FlowKind::Water)),
@@ -2008,7 +2165,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             SpreadWrite::FizzOnly => {}
             SpreadWrite::PlaceLiquid => {
-                if fluid::can_waterlog_container(matches!(kind, FlowKind::Water) && new_fluid.source) {
+                // The same row the gate asked (`write_lands`): a container takes a water source and
+                // nothing else, so the write never lands where the gate said it would not.
+                if fluid::waterlogs(kind, new_fluid) {
                     self.set_cell_with_flags(pos, target_cell.with_bool("waterlogged", true), update_flags::ALL);
                     self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
                 }
@@ -2033,6 +2192,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `LavaFluid.getSpreadDelay` draws `level.random.nextInt(4)` only when its other
             // conditions hold; water never draws.
             let random = &mut self.random;
+            // `mutant-water-draw`: water draws where the jar draws only for lava.
+            if cfg!(feature = "mutant-water-draw") && kind == FlowKind::Water { let _ = random.next_int(4); }
             let delay = kind.spread_delay(fcell, new_liquid, || random.next_int(4)) as u32;
             if new_liquid.amount == 0 {
                 fcell = FluidCell::EMPTY;
@@ -2063,15 +2224,20 @@ impl<'a, W: World> SimWorld<'a, W> {
             let below_new = self.compute_new_liquid(below_pos, kind);
             if Self::fluid_can_be_replaced_with(below_fluid, kind, Direction::Down)
                 && Self::can_hold_specific_fluid(&below_cell, kind)
+                && fluid::write_lands(Self::target_block_of(&below_cell, kind), kind, below_new)
             {
                 self.spread_fluid_to(below_pos, Direction::Down, kind, below_new);
                 down_spread = true;
             }
         }
 
+        // `isWaterHole`: the wall is passable and the cell below holds this fluid, or holds the
+        // liquid the cell *would* give it — `getFlowing()`, never a source, which is why a dry
+        // waterloggable cell below is not a hole.
         let down_is_hole = self.can_pass_through_wall(Direction::Down, pos, below_pos)
             && (below_fluid.is_some_and(|(bk, _)| Self::same_fluid_kind(kind, bk))
-                || Self::can_hold_specific_fluid(&below_cell, kind));
+                || (Self::can_hold_specific_fluid(&below_cell, kind)
+                    && fluid::write_lands(Self::target_block_of(&below_cell, kind), kind, fluid::FLOWING)));
         let src_neighbors = self.source_neighbor_count(pos, kind);
 
         if fluid::spreads_to_sides(fcell.source, down_spread, down_is_hole, src_neighbors) {
@@ -2091,7 +2257,10 @@ impl<'a, W: World> SimWorld<'a, W> {
                     && self.can_pass_through_wall(dir, pos, np);
                 if maybe {
                     let cand = self.compute_new_liquid(np, kind);
-                    if cand.amount > 0 && Self::can_hold_specific_fluid(&nc, kind) {
+                    if cand.amount > 0
+                        && Self::can_hold_specific_fluid(&nc, kind)
+                        && fluid::write_lands(Self::target_block_of(&nc, kind), kind, cand)
+                    {
                         side_eligible[i] = true;
                         side_targets[i] = cand;
                         side_replaceable[i] = Self::fluid_can_be_replaced_with(nf, kind, dir);
@@ -2111,6 +2280,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let f = c.fluid_info(self.fast_lava);
                     !f.is_some_and(|(fk, fl)| Self::same_fluid_kind(kind, fk) && fl.source)
                         && Self::can_hold_specific_fluid(&c, kind)
+                        && fluid::write_lands(Self::target_block_of(&c, kind), kind, fluid::FLOWING)
                 },
                 |x, z| {
                     let here = [x, y, z];
@@ -2119,7 +2289,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let bf = bc.fluid_info(self.fast_lava);
                     self.can_pass_through_wall(Direction::Down, here, below)
                         && (bf.is_some_and(|(fk, _)| Self::same_fluid_kind(kind, fk))
-                            || Self::can_hold_specific_fluid(&bc, kind))
+                            || (Self::can_hold_specific_fluid(&bc, kind)
+                                && fluid::write_lands(Self::target_block_of(&bc, kind), kind, fluid::FLOWING)))
                 },
                 |dir| {
                     let idx = match dir {
@@ -2163,11 +2334,15 @@ impl<'a, W: World> SimWorld<'a, W> {
             let front2 = facing.relative_by(pos, 2);
             let mut event = piston_trigger::CONTRACT;
             if let Some(entry) = self.moving_pistons.get(&front2) {
+                // `mutant-piston-contact-le`: the front's half-way contact counts as reached.
+                let early = if cfg!(feature = "mutant-piston-contact-le") {
+                    entry.moving.progress <= 0.5
+                } else {
+                    entry.moving.progress < 0.5
+                };
                 if entry.moving.direction == facing
                     && entry.moving.extending
-                    && (entry.moving.progress < 0.5
-                        || self.game_time == entry.last_ticked
-                        || self.handling_tick)
+                    && (early || self.game_time == entry.last_ticked || self.handling_tick)
                 {
                     event = piston_trigger::DROP;
                 }
@@ -2515,13 +2690,19 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn spawn_falling_block(&mut self, pos: BlockPos, cell: StateId) -> usize {
         let (x, y, z) = falling::spawn(pos[0], pos[1], pos[2]);
-        let (hurt, per_dist, max_dmg) = match cell.kind() {
+        let kind = cell.kind();
+        let (hurt, per_dist, max_dmg) = match kind {
             CellState::Falling(FallingKind::Anvil { .. }) => (
                 true,
                 falling::ANVIL_PER_DISTANCE,
                 falling::ANVIL_MAX_DAMAGE,
             ),
             _ => (false, 0.0, 0),
+        };
+        // `BrushableBlock.tick` calls `disableDrop` (`@62-64`): a suspicious block leaves no item.
+        let breaks = match kind {
+            CellState::Falling(k) => falling::breaks_on_landing(k),
+            _ => false,
         };
         let idx = self.falling_blocks.len();
         self.falling_blocks.push(FallingEntity {
@@ -2531,7 +2712,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             fall_distance: 0.0,
             on_ground: false,
             cell,
-            drop_item: true,
+            drop_item: !breaks,
             cancel_drop: false,
             hurt_entities: hurt,
             fall_damage_per_distance: per_dist,
@@ -2597,6 +2778,17 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                 }
             }
+            // `RedstoneLampBlock.tick`: the turn is only the darkening half of `lamp_edge` — a lamp
+            // whose signal came back while the turn was owed stays lit.
+            BlockTickKind::Lamp => {
+                let lit = cell.get("lit") == Some("true");
+                if crate::redstone::lamp_edge(lit, self.has_neighbor_signal(pos))
+                    == crate::redstone::LampEdge::Darken
+                {
+                    let off = cell.with_bool("lit", false);
+                    self.set_cell_with_flags(pos, off, update_flags::CLIENTS);
+                }
+            }
         }
     }
     // ------------------------------------------------------------------------
@@ -2622,7 +2814,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             BlockTickKind::Dispenser => scheduled::dispenser(cell),
             BlockTickKind::Torch => {
                 let real = self.game_time;
-                let signal = self.has_neighbor_signal(pos);
+                let signal = self.torch_has_neighbor_signal(pos, cell);
                 let toggles = self.torch_toggles.entry(pos).or_default();
                 scheduled::torch(cell, signal, toggles, real)
             }
@@ -2798,10 +2990,32 @@ impl<'a, W: World> SimWorld<'a, W> {
             BlockTickKind::Torch
                 if crate::redstone::owes(
                     cell.get("lit") == Some("true"),
-                    !self.has_neighbor_signal(pos),
+                    !self.torch_has_neighbor_signal(pos, cell),
                 ) =>
             {
                 Some((crate::redstone::TORCH.0 as u32, crate::redstone::TORCH.1))
+            }
+            // A lamp follows its signal: it lights in the tick that hears it, and owes a turn when
+            // it goes dark (`redstone::lamp_edge`, the row the tick reads again).
+            BlockTickKind::Lamp => {
+                let lit = cell.get("lit") == Some("true");
+                match crate::redstone::lamp_edge(lit, self.has_neighbor_signal(pos)) {
+                    crate::redstone::LampEdge::Light => {
+                        let on = cell.with_bool("lit", true);
+                        self.apply_set_cell(
+                            queue.as_deref_mut(),
+                            pos,
+                            on,
+                            update_flags::CLIENTS,
+                            update_flags::DEFAULT_LIMIT,
+                        );
+                        None
+                    }
+                    crate::redstone::LampEdge::Darken => {
+                        Some((crate::redstone::LAMP.0 as u32, crate::redstone::LAMP.1))
+                    }
+                    crate::redstone::LampEdge::NoChange => None,
+                }
             }
             _ => None,
         };
@@ -2874,28 +3088,34 @@ impl<'a, W: World> SimWorld<'a, W> {
             fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
 
             let bpos_at = block_pos(fb.pos);
+            let breaks_on_landing = match fb.cell.kind() {
+                CellState::Falling(k) => falling::breaks_on_landing(k),
+                _ => false,
+            };
             let is_concrete_powder =
                 matches!(fb.cell.kind(), CellState::Falling(FallingKind::ConcretePowder));
+            // `@104-131`: the cell the powder stands in holds water.
             let cell_holds_water = self
                 .cell(bpos_at)
                 .fluid_info(self.fast_lava)
                 .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
-            // `@133-239`: the clip is taken only by a powder already above one block a tick, and
-            // `@232-239` a source it crossed becomes the cell the landing is decided at.
+            // `@133-239`: the other way in — a water source the powder's own sweep crossed above
+            // one block a tick; `@232-239` makes that source the cell its landing is decided at.
             let crossed_water_source = if is_concrete_powder && fb.vel.length_sqr() > 1.0 {
                 self.sweep_crossed_water_source(from, fb.pos)
             } else {
                 None
             };
-            let in_water = falling::in_water(
-                is_concrete_powder,
-                cell_holds_water,
-                crossed_water_source.is_some(),
-            );
+            // The jar's `bl5`: `isConcretePowder && (cell holds water || crossed a source)`.
+            let in_water = cell_holds_water || crossed_water_source.is_some();
+            let powder_in_water = in_water && is_concrete_powder;
             let bpos = crossed_water_source.unwrap_or(bpos_at);
 
-            // Entity.checkFallDamage (`(float) moved.y` cast before subtraction!)
-            if !in_water && moved.y < 0.0 {
+            // `Entity.checkFallDamage @0-25`: `isInWater() ? … : fallDistance -= (double)(float) y`
+            // (`(float)` before the subtraction!). A falling block's own `tick` never runs
+            // `baseTick`, so its `isInWater()` is false however deep it is: the distance it falls
+            // through water counts, and an anvil that drops into a lake is hurt by the whole fall.
+            if moved.y < 0.0 {
                 fb.fall_distance -= (moved.y as f32) as f64;
             }
             if fb.on_ground {
@@ -2918,7 +3138,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                         }) = fb.cell.kind()
                         {
                             // `FallingBlockEntity.causeFallDamage`: the body's own random.
-                            let r = fb.random.next_float();
+                            // `mutant-anvil-roll-skip`: the roll is read as zero without drawing.
+                            let r = if cfg!(feature = "mutant-anvil-roll-skip") { 0.0 } else { fb.random.next_float() };
                             if falling::anvil_degrades(cells, r) {
                                 let next_stage = stage.damage();
                                 if next_stage == AnvilStage::Broken {
@@ -2939,9 +3160,6 @@ impl<'a, W: World> SimWorld<'a, W> {
                 fb.fall_distance = 0.0;
             }
 
-            // `ConcretePowderBlock.onLand` → `shouldSolidify(level, pos, oldState)`: the state the
-            // landing replaces is water itself, or a water cell touches the landing one and is not
-            // sturdy towards it.
             let solidify_powder = if is_concrete_powder {
                 let mut neigh_water = [false; 6];
                 for (di, d) in Direction::ALL.into_iter().enumerate() {
@@ -2951,7 +3169,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
                     neigh_water[di] = has_w && !nc.is_sturdy(d.opposite());
                 }
-                falling::concrete_powder_should_solidify(cell_holds_water, neigh_water)
+                falling::concrete_powder_should_solidify(in_water, neigh_water)
             } else {
                 false
             };
@@ -2973,7 +3191,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 ),
                 cancel_drop: fb.cancel_drop,
                 landing_can_be_replaced: landing_cell.is_air() || landing_cell.rules().can_be_replaced,
-                carried_can_survive: self.can_survive(bpos, fb.cell),
+                carried_can_survive: self.can_survive(bpos, fb.cell) && !breaks_on_landing,
                 below_is_free,
                 is_concrete_powder,
                 carried_has_waterlogged: fb.cell.is_waterlogged_container(),
@@ -2984,7 +3202,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 entity_drops_gamerule: self.entity_drops,
                 set_block_succeeded: self.in_world_bounds(bpos),
             };
-            if fb.on_ground || in_water {
+            if fb.on_ground || powder_in_water {
                 fb.vel = falling::damp_landing_velocity(fb.vel);
             }
             match falling::resolve_landing(ctx) {
@@ -3011,7 +3229,10 @@ impl<'a, W: World> SimWorld<'a, W> {
                     if falling::discards(fb.time, bpos[1], self.min_y, self.max_y) {
                         fb.removed = true;
                     } else {
-                        fb.vel = crate::basis::body::ITEM.friction_drag(fb.vel, fb.vel.y, 1.0);
+                        // `mutant-falling-drag`: the falling body's vertical drag is 0.97, not 0.98.
+                        let drag_y = if cfg!(feature = "mutant-falling-drag") { 0.97 } else { 0.98 };
+                        let row = crate::basis::body::AffineBody { drag_y, ..crate::basis::body::ITEM };
+                        fb.vel = row.friction_drag(fb.vel, fb.vel.y, 1.0);
                     }
                 }
             }

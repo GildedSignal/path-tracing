@@ -24,6 +24,8 @@
 #   DAMP       <vx> <vy> <vz> <vx out bits> <vy out bits> <vz out bits>
 #   STAGE      <stage> <stage after damage>
 #   SOLIDIFY   <cell is water> <water neighbour mask bits> <solidifies>
+#   GATE       <on ground> <concrete> <in water> <lands>   (the landing branch's entry)
+#   COLOR      <powder> <concrete>                          (the block a powder solidifies into)
 DELAY 2 jar:FallingBlock.getDelayAfterPlace:0-3
 HURT sand 0 0 jar:FallingBlockEntity.hurtEntities:0-1
 HURT gravel 0 0 jar:FallingBlockEntity.hurtEntities:0-1
@@ -60,3 +62,9 @@ STAGE broken broken jar:AnvilBlock.damage:20-30
 SOLIDIFY 1 000000 1 jar:ConcretePowderBlock.touchesLiquid:0-30
 SOLIDIFY 0 100000 0 jar:ConcretePowderBlock.touchesLiquid:20-113
 SOLIDIFY 0 001000 1 jar:ConcretePowderBlock.touchesLiquid:20-113
+GATE 1 0 0 1 jar:FallingBlockEntity.tick:242-253
+GATE 0 0 1 0 jar:FallingBlockEntity.tick:242-253
+GATE 0 1 1 1 jar:FallingBlockEntity.tick:242-253
+GATE 0 1 0 0 jar:FallingBlockEntity.tick:242-253
+COLOR white_concrete_powder white_concrete jar:ConcretePowderBlock.onLand:0-24
+COLOR red_concrete_powder red_concrete jar:ConcretePowderBlock.onLand:0-24

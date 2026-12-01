@@ -12,6 +12,29 @@ vibe="${LANE_VIBE:-D:/path-tracing-deps/vibe/bin/vibe.exe}"
 model="${LANE_MODEL:-deepseek-v4-1-flash-1017}"
 minutes="${LANE_MINUTES:-180}"
 base="${LANE_BASE:-port/judge}"
+# One lane's run. A provider fault (a 502, a Cloudflare page) ends a Vibe run as infrastructure_failure; the
+# lane is not done, so it continues its own session (--continue, same folder) after a pause, until its deadline.
+run_lane() {
+  local id=$1 wt=$2 out=$3 end=$(( $(date +%s) + minutes * 60 )) n=0 prompt="$3/prompt.md" cont=()
+  printf 'The model provider failed in the middle of your run; nothing is lost. Check `git log` on your branch and\nyour claimed queue task, then carry on with your lane file to its gate. Your report is still due before time runs out.\n' > "$out/continue.md"
+  # LANE_CONTINUE=1 relaunches a lane that died: it picks up its own last session instead of starting over.
+  [ -n "${LANE_NOTE:-}" ] && printf "
+%s
+" "$LANE_NOTE" >> "$out/continue.md"
+  [ -n "${LANE_CONTINUE:-}" ] && { cont=(--continue); prompt="$out/continue.md"; }
+  while :; do
+    local left=$(( end - $(date +%s) )); [ "$left" -gt 120 ] || break
+    # A continued session keeps its own model and thinking; Vibe refuses them on --continue.
+    local fresh=(--model "$model" --thinking max); [ ${#cont[@]} -gt 0 ] && fresh=()
+    "$vibe" --workdir "$(cygpath -w "$wt")" --prompt-file "$(cygpath -w "$prompt")" "${cont[@]}" "${fresh[@]}" \
+      --approval-policy auto-approve --trust \
+      --time-limit "$left" --output-dir "$(cygpath -w "$out")" >> "$out/log.txt" 2>&1
+    grep -q '"outcome": *"infrastructure_failure"' "$out/export.json" 2>/dev/null || break
+    n=$((n + 1)); echo "$(date +%T) provider fault $n; continuing" >> "$out/restarts.txt"
+    [ "$n" -le 20 ] || break
+    sleep 60; cont=(--continue); prompt="$out/continue.md"
+  done
+}
 for id in "$@"; do
   case "$id" in
     port-*) file="jobs/port-lane/recipe.md" ;;
@@ -34,9 +57,7 @@ Before your time runs out, or when your gate passes, write your one-line report 
 \`jobs/port-system/reports/$id.md\` in your worktree and commit it.
 EOF
   echo "launch: $id ($file) in $wt"
-  "$vibe" --workdir "$(cygpath -w "$wt")" --prompt-file "$(cygpath -w "$out/prompt.md")" \
-    --model "$model" --thinking max --approval-policy auto-approve --trust \
-    --time-limit "$((minutes * 60))" --output-dir "$(cygpath -w "$out")" > "$out/log.txt" 2>&1 &
+  run_lane "$id" "$wt" "$out" &
   echo $! > "$out/pid"
 done
 wait

@@ -1,0 +1,11 @@
+# water_beside_dry_slab: a water source's neighbour is a dry bottom slab, at the water's own height.
+# Only a water *source* waterlogs a container (`SimpleWaterloggedBlock.canPlaceLiquid 0-13`), so the
+# flowing level-1 write meets the slab and is refused: the slab stays dry, the other three sides
+# spread, and the slab is no hole to flow down into.
+box -3 -2 -3 18 15 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 0 1 0 15 1 15 minecraft:stone
+at 0 set 8 2 8 minecraft:water
+at 0 set 9 2 8 minecraft:stone_slab[type=bottom]
