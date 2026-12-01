@@ -2605,7 +2605,12 @@ impl<'a, W: World> SimWorld<'a, W> {
             return;
         };
         if matches!(self.cell(pos).kind(), CellState::MovingPiston { .. }) {
-            let restored = entry.carried;
+            // `PistonMovingBlockEntity.finalTick`, the cut-short path a retraction takes on a move
+            // still in flight: a carrier of the piston's own part leaves **air** — the head is the
+            // body's to place, and a body cut short is a body to be placed again — while a pushed
+            // block is put back where it was going. The natural finish (`tick_block_entities`)
+            // restores the carried state instead: `progress >= 1.0` is the carrier's own end.
+            let restored = if entry.moving.is_source_piston { StateId::AIR } else { entry.carried };
             self.set_cell_with_flags(pos, restored, set_block_flags::FINAL_RESTORE);
         }
     }
