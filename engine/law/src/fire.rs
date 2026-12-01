@@ -246,3 +246,14 @@ pub fn odds(block: BlockId) -> (i32, i32) {
         _ => (0, 0),
     }
 }
+
+/// `ServerLevel.canSpreadFireAround`: a burning cell only burns where a player is near — the
+/// `fire_spread_radius_around_player` rule, 128 by default and `-1` for the whole world
+/// (`GameRules.registerInteger`: 128, min -1). A world with no player in it therefore owes a fire
+/// only its turn: `tick` names the next one and returns, so the age, the burn-out and the 53-cell
+/// scan are all behind this gate.
+pub const NEAR_PLAYER_RADIUS: i32 = 128;
+
+pub fn can_spread_fire_around(radius: i32, player_within_radius: bool) -> bool {
+    radius < 0 || player_within_radius
+}

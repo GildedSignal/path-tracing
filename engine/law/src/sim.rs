@@ -262,6 +262,8 @@ pub enum BlockTickKind {
     Torch,
     /// `RedstoneLampBlock`: a lamp follows `hasNeighborSignal`, and its darkening is a turn.
     Lamp,
+    /// `FireBlock`: a burning cell names its own next turn, `30 + nextInt(10)` on.
+    Fire,
 }
 
 /// The blocks that owe a **scheduled turn**, and which machine each one owes: the jar's
@@ -284,6 +286,7 @@ impl BlockTickKind {
             "redstone_lamp" => Self::Lamp,
             "tripwire_hook" => Self::TripwireHook,
             "tripwire" => Self::TripwireWire,
+            "fire" => Self::Fire,
             "scaffolding" => Self::Scaffolding,
             _ if name.ends_with("_button") => Self::Button,
             _ if name.ends_with("_pressure_plate") => Self::PressurePlate,
@@ -353,6 +356,7 @@ impl Machine {
             Machine::Block(BlockTickKind::Dispenser) => 9,
             Machine::Block(BlockTickKind::Torch) => 10,
             Machine::Block(BlockTickKind::Lamp) => 11,
+            Machine::Block(BlockTickKind::Fire) => 12,
             Machine::Fluid(FluidTickKind::Water) => 8,
             Machine::Fluid(FluidTickKind::Lava) => 9,
         }
@@ -1378,6 +1382,12 @@ impl<'a, W: World> SimWorld<'a, W> {
                     self.device_neighbor(queue.as_deref_mut(), pos, cell);
                 }
             }
+        }
+        // `FireBlock.onPlace`: a fire names its first turn here, `30 + nextInt(10)` from the level's
+        // random — the draw belongs to the placement, and the turn that runs names the next one.
+        if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Fire) {
+            let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
+            self.schedule_block_tick(pos, BlockTickKind::Fire, delay.max(0) as u32);
         }
         match new_cell.kind() {
             CellState::Fluid { kind, cell } => {
@@ -2822,6 +2832,20 @@ impl<'a, W: World> SimWorld<'a, W> {
                     self.set_cell_with_flags(pos, off, update_flags::CLIENTS);
                 }
             }
+            // `FireBlock.tick` opens by naming its own next turn, `30 + nextInt(10)` from the level's
+            // random; then `ServerLevel.canSpreadFireAround` decides whether the fire burns at all.
+            // A world holds no player, so the gate is shut and the turn is all this world owes: the
+            // age, the burn-out and the 53-cell scan wait for a world that has one in range.
+            BlockTickKind::Fire
+                if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Fire) =>
+            {
+                let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
+                self.schedule_block_tick(pos, BlockTickKind::Fire, delay.max(0) as u32);
+                if !crate::fire::can_spread_fire_around(crate::fire::NEAR_PLAYER_RADIUS, false) {
+                    return;
+                }
+            }
+            BlockTickKind::Fire => {}
         }
     }
     // ------------------------------------------------------------------------

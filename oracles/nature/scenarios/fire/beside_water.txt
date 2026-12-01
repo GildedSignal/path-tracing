@@ -1,0 +1,9 @@
+# The fire meets the water: a burning cell on netherrack with a source beside it. The water flows over
+# the fire's own cell and replaces it (`WaterFluid` takes what it can replace), and the netherrack
+# under it is no longer alight: two mechanisms, one cell.
+box -3 -2 -3 18 12 18
+ticks 120
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:netherrack
+at 0 set 8 1 8 minecraft:fire
+at 0 set 7 1 8 minecraft:water
