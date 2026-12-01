@@ -1,0 +1,9 @@
+# cmd summon of a mob: the command runs `Mob.finalizeSpawn` after the body is made — the baby roll and
+# the kind's spawn equipment, drawn from the level's random — and the law has no row for that, so the
+# verdict names the level's random at the body's first tick. The scenario op's summon skips
+# `finalizeSpawn` on both sides, which is why the other bodies are summoned with the op.
+box -3 -2 -3 18 8 18
+ticks 12
+seed 474747474747474747
+fill 0 0 0 15 0 15 minecraft:stone
+at 1 cmd summon minecraft:cow ~x 1 ~z

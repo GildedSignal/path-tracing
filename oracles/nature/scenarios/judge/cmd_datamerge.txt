@@ -1,0 +1,8 @@
+# cmd data merge entity: `Motion` is the one tag the law's body holds, and the game's merge writes
+# it into a body already at rest, so the body slides from where it stands.
+box -3 -2 -3 18 8 18
+ticks 16
+seed 6112233445566778899
+fill 0 0 0 15 0 15 minecraft:stone
+at 2 cmd summon minecraft:item ~x 2 ~z {Item:{id:"minecraft:stone",count:1}}
+at 10 cmd data merge entity @e[type=minecraft:item,limit=1] {Motion:[0.5d,0.1d,0.0d]}
