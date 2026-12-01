@@ -576,7 +576,7 @@ public class Nature {
       Map<String, String> now = new TreeMap<>();
       TagValueOutput tag = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
       e.saveWithoutId(tag); // what the server would write to disk, read back as text
-      flatten("", tag.buildResult(), now);
+      flatten("", named(tag.buildResult()), now);
       Map<String, String> was = states.getOrDefault(n, Map.of());
       TreeSet<String> keys = new TreeSet<>(now.keySet());
       keys.addAll(was.keySet());
@@ -588,6 +588,29 @@ public class Nature {
       }
       states.put(n, now);
       return changed;
+    }
+
+    // The game holds some state in a map — attributes, active effects — and NBT keeps the map's own
+    // order, which is the JVM's hash order and no two runs share it. Such an entry names itself by
+    // `id`, so a list of them is a set: it is written sorted by that name and its indices mean something.
+    static Tag named(Tag tag) {
+      if (tag instanceof CompoundTag c) {
+        CompoundTag out = new CompoundTag();
+        for (String k : c.keySet()) out.put(k, named(c.get(k)));
+        return out;
+      }
+      if (!(tag instanceof ListTag l) || l.isEmpty()) return tag;
+      List<Tag> items = new ArrayList<>();
+      boolean isSet = true;
+      for (Tag t : l) {
+        Tag s = named(t);
+        items.add(s);
+        isSet &= s instanceof CompoundTag c && c.get("id") instanceof StringTag;
+      }
+      if (isSet) items.sort(Comparator.comparing(t -> ((StringTag) ((CompoundTag) t).get("id")).value()));
+      ListTag out = new ListTag();
+      out.addAll(items);
+      return out;
     }
 
     static void flatten(String path, Tag tag, Map<String, String> into) {
