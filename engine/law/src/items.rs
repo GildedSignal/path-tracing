@@ -651,7 +651,9 @@ pub const WIRE_DROP: &str = "minecraft:redstone";
 /// A block's loot table where it is one of itself: one stack, no draw, no fortune. This is the row
 /// `Block.updateOrDestroy`'s air branch pays -- `Level.destroyBlock(pos, true, null, recusion)` ->
 /// `Block.dropResources` -> `Block.popResource` -- for every cell a shape event pops. A wall form
-/// and a floor form share the item the jar's own tables name (`wall_torch` -> `torch`).
+/// and a floor form share the item the jar's own tables name (`wall_torch` -> `torch`). A flower's
+/// table is one of itself, and so is a sapling's; `short_grass`, `fern` and a berry bush's are not
+/// (they pay seeds or nothing, which is a row of their own).
 pub fn cell_loot(name: &str) -> Option<&'static str> {
     Some(match name {
         "torch" | "wall_torch" => "minecraft:torch",
@@ -663,6 +665,31 @@ pub fn cell_loot(name: &str) -> Option<&'static str> {
         "stone_pressure_plate" => "minecraft:stone_pressure_plate",
         "tripwire_hook" => "minecraft:tripwire_hook",
         "redstone_wire" => WIRE_DROP,
+        "dandelion" => "minecraft:dandelion",
+        "golden_dandelion" => "minecraft:golden_dandelion",
+        "poppy" => "minecraft:poppy",
+        "blue_orchid" => "minecraft:blue_orchid",
+        "allium" => "minecraft:allium",
+        "azure_bluet" => "minecraft:azure_bluet",
+        "red_tulip" => "minecraft:red_tulip",
+        "orange_tulip" => "minecraft:orange_tulip",
+        "white_tulip" => "minecraft:white_tulip",
+        "pink_tulip" => "minecraft:pink_tulip",
+        "oxeye_daisy" => "minecraft:oxeye_daisy",
+        "cornflower" => "minecraft:cornflower",
+        "lily_of_the_valley" => "minecraft:lily_of_the_valley",
+        "torchflower" => "minecraft:torchflower",
+        "wither_rose" => "minecraft:wither_rose",
+        "closed_eyeblossom" => "minecraft:closed_eyeblossom",
+        "open_eyeblossom" => "minecraft:open_eyeblossom",
+        "oak_sapling" => "minecraft:oak_sapling",
+        "birch_sapling" => "minecraft:birch_sapling",
+        "spruce_sapling" => "minecraft:spruce_sapling",
+        "jungle_sapling" => "minecraft:jungle_sapling",
+        "acacia_sapling" => "minecraft:acacia_sapling",
+        "dark_oak_sapling" => "minecraft:dark_oak_sapling",
+        "cherry_sapling" => "minecraft:cherry_sapling",
+        "pale_oak_sapling" => "minecraft:pale_oak_sapling",
         _ => return None,
     })
 }

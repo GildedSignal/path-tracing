@@ -91,6 +91,40 @@ pub enum SurviveRule {
     FloorSturdy,
     /// Requires a sturdy face on the attachment side.
     Attached,
+    /// `VegetationBlock.canSurvive`: the cell below is in `BlockTags.SUPPORTS_VEGETATION`.
+    FloorVegetation,
+}
+
+/// `BlockTags.SUPPORTS_VEGETATION` (26.2's `data/minecraft/tags/block/supports_vegetation.json`):
+/// `#dirt` (dirt, coarse_dirt, rooted_dirt), `#mud` (mud, muddy_mangrove_roots), `#moss_blocks`
+/// (moss_block, pale_moss_block), `#grass_blocks` (grass_block, podzol, mycelium), and farmland.
+/// `VegetationBlock.mayPlaceOn` is this one tag and nothing else, so the names are the row, as
+/// `is_wall` reads its own.
+pub fn supports_vegetation(name: &str) -> bool {
+    matches!(
+        name,
+        "dirt" | "coarse_dirt" | "rooted_dirt" | "mud" | "muddy_mangrove_roots" | "moss_block"
+            | "pale_moss_block" | "grass_block" | "podzol" | "mycelium" | "farmland"
+    )
+}
+
+/// The `VegetationBlock`s whose whole shape rule is the jar's own: `FlowerBlock`,
+/// `SaplingBlock`, `TallGrassBlock`, `BushBlock`, `FireflyBushBlock`, `SweetBerryBushBlock` and
+/// `FlowerBedBlock` neither override `mayPlaceOn` (so `canSurvive` is the tag below them) nor
+/// `canSurvive`. The row is the name because the class is not in a cell: `DoublePlantBlock` and
+/// `LeafLitterBlock` override `canSurvive`, `DryVegetationBlock` overrides `mayPlaceOn`, and
+/// `MushroomBlock`, `CropBlock`, `NetherRootsBlock`, `NetherWartBlock`, `LilyPadBlock`,
+/// `SeagrassBlock`, `SeaPickleBlock`, `AttachedStemBlock`, `StemBlock`, `AzaleaBlock` and
+/// `CactusFlowerBlock` each read a floor of their own — none of them is this rule.
+pub fn is_vegetation(name: &str) -> bool {
+    matches!(
+        name,
+        "dandelion" | "golden_dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet"
+            | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy"
+            | "cornflower" | "lily_of_the_valley" | "torchflower" | "wither_rose"
+            | "closed_eyeblossom" | "open_eyeblossom" | "short_grass" | "fern" | "bush"
+            | "firefly_bush" | "sweet_berry_bush" | "pink_petals"
+    ) || name.ends_with("_sapling")
 }
 
 pub fn models() -> &'static Models {
@@ -458,6 +492,11 @@ pub trait WorldMut {
     fn can_survive(&self, pos: BlockPos, state: StateId) -> bool {
         let Some(support) = state.survive_support() else { return true };
         let under = support.relative(pos);
+        // `VegetationBlock.canSurvive` is `mayPlaceOn` on the cell below, and that is the tag, not
+        // a sturdy face: a flower stands on farmland, which no face of it is sturdy.
+        if matches!(state.survive_rule(), SurviveRule::FloorVegetation) {
+            return supports_vegetation(self.cell(under).block().name());
+        }
         let sturdy = self.sturdy(under, support.opposite());
         // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
         // sturdy face, and a wire stood on one does not pop.
@@ -633,10 +672,12 @@ impl StateId {
     }
 
     pub fn survive_rule(self) -> SurviveRule {
-        match self.block().name() {
+        let name = self.block().name();
+        match name {
             "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
             "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
             | "tripwire_hook" | "ladder" => SurviveRule::Attached,
+            _ if is_vegetation(name) => SurviveRule::FloorVegetation,
             _ => SurviveRule::Always,
         }
     }
@@ -649,7 +690,7 @@ impl StateId {
     pub fn survive_support(self) -> Option<Direction> {
         match self.survive_rule() {
             SurviveRule::Always => None,
-            SurviveRule::FloorSturdy => Some(Direction::Down),
+            SurviveRule::FloorSturdy | SurviveRule::FloorVegetation => Some(Direction::Down),
             SurviveRule::Attached => Some(match self.kind() {
                 CellState::Lever(lever) => lever.connected_direction().opposite(),
                 CellState::Button(button) => button.connected_direction().opposite(),
@@ -657,6 +698,14 @@ impl StateId {
                 _ => self.direction("facing").opposite(),
             }),
         }
+    }
+
+    /// Which changes a cell's `updateShape` is asked about. `VegetationBlock.updateShape` reads no
+    /// face at all: it asks `canSurvive` whatever neighbour changed, which is why a field of
+    /// flowers whose floor is stone falls to the first neighbour that changes — every break asks
+    /// its own neighbours, so the field comes down in one tick. A torch is asked about DOWN only.
+    pub fn survive_asks_any_face(self) -> bool {
+        matches!(self.survive_rule(), SurviveRule::FloorVegetation)
     }
 
     /// `BlockTags.FENCES`, read off the name: every fence the jar has is a `FenceBlock`

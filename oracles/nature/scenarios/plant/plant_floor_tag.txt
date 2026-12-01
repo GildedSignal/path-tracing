@@ -1,0 +1,14 @@
+# plant_floor_tag: `VegetationBlock.canSurvive` is `BlockTags.SUPPORTS_VEGETATION` under the
+# flower, not a sturdy face: farmland holds a dandelion and stone does not, and one neighbour
+# change asks each of them. The farmland flower stands through it; the stone flower comes down
+# and pays its loot table. A law that asked for a sturdy face would pop both; one that asked for
+# nothing would keep both.
+box -3 -2 -3 18 15 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 0 8 minecraft:farmland[moisture=0]
+set 8 1 8 minecraft:dandelion
+set 9 1 9 minecraft:dandelion
+at 2 set 7 1 8 minecraft:torch
+at 4 set 9 1 10 minecraft:torch
