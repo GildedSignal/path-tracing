@@ -147,6 +147,7 @@ brush_high.txt PASS
 brush_into_water.txt PASS
 brush_onto_slab.txt PASS
 brush_plain.txt PASS
+chain_of_three.txt PASS
 chipped_anvil_h1.txt PASS
 chipped_anvil_h16.txt PASS
 chipped_anvil_h2.txt PASS
@@ -182,6 +183,7 @@ gravel_pond.txt PASS
 gravel_through_water_column-min.txt PASS
 gravel_through_water_column.txt PASS
 infinite_source.txt PASS
+into_wire.txt PASS
 item_on_ice-min.txt REFUSED
 item_on_ice.txt REFUSED
 lava_against_doors.txt FAIL
@@ -197,10 +199,12 @@ lava_source_flat.txt PASS
 lava_staircase.txt PASS
 lever_wire_15.txt PASS
 line_16.txt PASS
+lock_lifts.txt PASS
 minecart_on_rail-min.txt REFUSED
 minecart_on_rail.txt REFUSED
 observer_clock.txt PASS
 obsidian_blocks.txt PASS
+parallel_diode.txt PASS
 pearl_throw-min.txt FAIL
 pearl_throw.txt FAIL
 pig_drop_3-min.txt FAIL
@@ -247,6 +251,7 @@ sand_onto_rail.txt FAIL
 sand_onto_slab.txt FAIL
 sand_onto_torch.txt FAIL
 sand_tower_10.txt PASS
+short_pulse.txt PASS
 signal_returns.txt PASS
 slime_honey_split.txt PASS
 slime_structure.txt PASS
