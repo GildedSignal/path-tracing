@@ -1,0 +1,9 @@
+# up_under_sand-min: the smallest world that still parts where up_under_sand.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:air law=unchanged
+# source: 9 lines, 261 cells; here: 6 lines, 4 cells
+box -3 -2 -3 18 15 18
+ticks 12
+set 8 1 8 minecraft:piston[facing=up,extended=false]
+set 8 3 8 minecraft:sand
+at 1 set 7 1 8 minecraft:redstone_block
+at 10 set 7 1 8 minecraft:air

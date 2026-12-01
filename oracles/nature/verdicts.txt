@@ -260,6 +260,7 @@ sand_onto_torch.txt FAIL
 sand_tower_10.txt PASS
 short_pulse.txt PASS
 signal_returns.txt PASS
+skeleton_in_daylight-min.txt REFUSED
 skeleton_in_daylight.txt REFUSED
 slime_honey_split.txt PASS
 slime_structure.txt PASS
@@ -267,6 +268,7 @@ smoke.txt FAIL
 source_beside_wire.txt PASS
 step_up.txt PASS
 sticky_pull.txt PASS
+sticky_zero_tick-min.txt FAIL
 sticky_zero_tick.txt FAIL
 suspicious_sand_h1-min.txt PASS
 suspicious_sand_h1.txt PASS
@@ -281,6 +283,7 @@ torch_and_lamp-min.txt PASS
 torch_and_lamp.txt PASS
 torch_clock-min.txt PASS
 torch_clock.txt PASS
+up_under_sand-min.txt FAIL
 up_under_sand.txt FAIL
 water_against_doors.txt FAIL
 water_beside_dry_slab.txt PASS
@@ -306,5 +309,6 @@ white_concrete_powder_h5.txt PASS
 zombie_drop_3-min.txt FAIL
 zombie_drop_3.txt FAIL
 zombie_fling.txt FAIL
+zombie_in_lava-min.txt FAIL
 zombie_in_lava.txt FAIL
 zombie_into_water.txt FAIL
