@@ -77,6 +77,30 @@ that would have to choose among several matches, names what the law does not hav
 `~x` and `~z` are substituted as whole words, so a command can only name the box's origin column; a command that needs
 another column has no spelling until the harness takes an offset.
 
+## What the judge plays of a player
+
+The scenario's player is the law's own body (`SimWorld::player`: `PlayerState`, the bit-exact state the bot flies
+with, driven by the input its connection delivers), and it ticks where the bot's does — after the level's entities,
+which is where nature runs `player.connection.tick()`. `player` places it (a second one is `snapTo`), `move` and
+`look` write the input for the tick, `hold` and `select` fill its slots and its selection, and the `E` row and the
+`N` paths are the law's: `Health`, `Air`, the food bar (`foodLevel`, `foodSaturationLevel`, `foodExhaustionLevel`,
+`foodTickTimer`), `fall_distance`, `SelectedItemSlot` and `Inventory[i].{Slot,count,id}`. A command's `@p` and `@a`
+name it now that the law holds a player; `@e` names it too, as the jar's does.
+
+`use`, `use_on`, `release` and `attack` call the law's entry for what the packet reaches; a verb with no entry is
+`REFUSED <verb>: no law entry`, naming the entry it waits for. Eating, blocking, throwing and melee are port lanes' —
+the item's and the block's own use and `Player.attack`'s hurt chain are not in the law — so a scenario that uses an
+item refuses instead of guessing at it.
+
+A server player's position is its client's: the movement tick runs (gravity, the ground, the food bar, the hurt
+window) but the connection holds the body where the client last put it, so a scenario's player never walks, jumps or
+falls by its own physics. `move` sets the input and moves nothing, and the one thing that moves a player is a
+teleport (the pearl's landing is one). The law's body is the client's, so where the law walks, the trace does not:
+`player_walk` parts on `z` at the first tick and `player_fall` on `y` (`player_fall` then parts on `Health` too — the
+law falls seven blocks and takes four, the game's player falls nowhere). Those two partings are the harness's, and
+they pass the day it plays the client's own position packet; the law's locomotion is judged by the recorder, bit for
+bit, in the meantime. A player standing still, a rotation, and the slots a client fills are judged exactly today.
+
 ## The End's arena
 
 `arena` runs the scenario at the real main island, origin `0 0`, with the level's `EnderDragonFight` made
