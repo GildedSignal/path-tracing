@@ -1,5 +1,5 @@
 [workspace]
-members = ["law", "world", "words", "plan", "native", "build", "mind", "gpu"]
+members = ["law", "world", "words", "plan", "native", "build", "mind", "gpu", "hyper"]
 resolver = "2"
 
 [profile.release]

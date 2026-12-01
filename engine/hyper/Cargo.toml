@@ -1,0 +1,11 @@
+[package]
+name = "hyper"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+mutant-double-spend = []
+mutant-ignore-slots = []
+mutant-mean-only = []
+mutant-drop-brewing-component = []
+mutant-ignore-tool-tier = []

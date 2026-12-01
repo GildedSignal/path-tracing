@@ -1,0 +1,15 @@
+mc_version=26.2
+data_version=4903
+items=1574
+base_items=1537
+tags=228
+fuels=280
+recipes_total=1585
+recipes_found=1536
+recipes_refused=49
+loot_total=1355
+loot_found=1355
+loot_refused=0
+trades_total=388
+trades_found=388
+trades_refused=0

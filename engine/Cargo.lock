@@ -17,6 +17,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyper"
+version = "0.1.0"
+
+[[package]]
 name = "law"
 version = "0.1.0"
 dependencies = [
