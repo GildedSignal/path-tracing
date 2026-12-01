@@ -648,23 +648,36 @@ pub const HEIGHT: f32 = 0.25;
 /// where the wire stood and removes the wire.
 pub const WIRE_DROP: &str = "minecraft:redstone";
 
-/// A block's loot table where it is one of itself: one stack, no draw, no fortune. This is the row
-/// `Block.updateOrDestroy`'s air branch pays -- `Level.destroyBlock(pos, true, null, recusion)` ->
-/// `Block.dropResources` -> `Block.popResource` -- for every cell a shape event pops. A wall form
-/// and a floor form share the item the jar's own tables name (`wall_torch` -> `torch`).
-pub fn cell_loot(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "torch" | "wall_torch" => "minecraft:torch",
-        "redstone_torch" | "redstone_wall_torch" => "minecraft:redstone_torch",
-        "lever" => "minecraft:lever",
-        "stone_button" => "minecraft:stone_button",
-        "oak_button" => "minecraft:oak_button",
-        "ladder" => "minecraft:ladder",
-        "stone_pressure_plate" => "minecraft:stone_pressure_plate",
-        "tripwire_hook" => "minecraft:tripwire_hook",
-        "redstone_wire" => WIRE_DROP,
-        _ => return None,
-    })
+/// The jar's block loot tables, as `engine/world/tools/loot.pl` writes them: one row per block,
+/// `<block> <stacks> <items>`.
+pub const LOOT_TABLES: &str = include_str!(concat!(env!("PATHTRACING_DATA_DIR"), "/loot.tsv"));
+
+/// One block's row: `Block.dropResources` with no tool and no explosion pays `stacks` stacks, and
+/// each of them draws the level's three jitter doubles (`pop_resource_position`) before it is
+/// spawned -- an empty stack draws too. `items` names the candidates, `|`-joined: which one is drawn
+/// by the table's own stream (`RandomSequences`), never by the level's, so it is `Item.id`, unjudged,
+/// and the drop takes the first.
+///
+/// A block with no row is a block no table pays: the jar has no `loot_table/blocks` file for it
+/// (`air`, `water`, `lava`) or its table is one of the `# ?` rows the generator names as unmodelled.
+/// A row of `0` is a claim that nothing drops -- glass and ice for a bare hand.
+pub fn cell_loot(name: &str) -> Option<(u8, &'static str)> {
+    let name = name.trim_start_matches("minecraft:");
+    for line in LOOT_TABLES.lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let (Some(block), Some(stacks), Some(items)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if block.trim_start_matches("minecraft:") != name {
+            continue;
+        }
+        let stacks: u8 = stacks.parse().expect("a loot row's stack count");
+        return (stacks > 0).then_some((stacks, items));
+    }
+    None
 }
 
 /// `RandomSupport.SEED_UNIQUIFIER.updateAndGet(x -> x * 1181783497276652981L)`: the multiplicand the

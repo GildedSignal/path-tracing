@@ -42,6 +42,7 @@ The pathfinding algorithm is being rethought in parallel; the law serves any pla
 | The random (`math::JavaRandom`, the jar's `LegacyRandomSource`) | `Flying` offline | every draw the jar offers, bit for bit against the jar's own rows, `consumeCount` as an O(log k) jump; `SimWorld` holds the level's random and each body's, drawn only where the jar draws; seeds are inputs (nature prints them); the mob's draws are still records |
 | `calendar::Wheel` and `SimWorld` (cells, fluid, mobs in one wheel) | `Flying` offline | zero wake-ups over 100,000 undisturbed ticks |
 | The world's laws (fluids, fire, growth, containers, redstone, sensors, portals, rails, boats, mounts, items, pearls, weather, light, mining, placing, explosions) | `Sketch` to `Flying` per file | jar rows per table; nature judges them next |
+| The block loot tables (`engine/world/tools/loot.pl` → `loot.tsv`, `items::cell_loot`) | `Sketch` | a destroy pays one `popResource` per stack, six LCG steps each from the level's random; the table's own draws are its `random_sequence`, not the level's, so the item is `Item.id` (unjudged); the rows whose stack count moves with a draw are named, not guessed |
 | Server-owned outcomes (health, food, breaking, freeze, breath) | `Sketch` | `core::server_tick` holds the chain |
 | Mobs, spawners | `Sketch` | 86 kind rows; no AI in `SimWorld`'s living body |
 | `engine/mind`, `server-mod/`, `engine/gpu`, `engine/build` | `Flying` offline | server flight pending |
