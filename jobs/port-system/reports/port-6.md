@@ -1,4 +1,4 @@
-port-6: tasks closed 1 of claimed 2; PASS 158 -> 161; ratchet ok; law +51 -14 lines; returned: 2679b992d062 (cow): SimWorld has no mob tick (the AI, its draws and the walk are a build, not a fix) and no trace line prints an entity id, so the AI's parity cannot be played at all.
+port-6: tasks closed 1 of claimed 3; PASS 158 -> 161; ratchet ok; law +52 -14 lines; returned: 2679b992d062 (cow): SimWorld has no mob tick (the AI, its draws and the walk are a build, not a fix) and no trace line prints an entity id, so the AI's parity cannot be played at all; cc90aebaed35 (comparator): its redstone-block input now reads 15, but the lamp's `neighborChanged`/`tick` and the wire's `updateShape` are not carried (a build).
 
 # The cow task, returned: a mob's turn is not judgeable through this trace
 
@@ -60,3 +60,15 @@ no longer land where its gate said it would not.
 Three scenarios judge it: `water_on_slabs` and `waterlogged_stairs` (a flowing write meets a dry slab
 and a dry stair from above), and the new `oracles/nature/scenarios/fluid/water_beside_dry_slab.txt` (a
 flowing write meets a dry slab *beside* the source: the slab stays dry, the other three sides spread).
+
+# The second task returned: a diode announces, the lamp and the wire do not answer
+
+`comparator_subtract` parted on three silent cells; the comparator had read zero from the redstone
+block feeding it because `get_signal` had no arm for a plain `redstone_block` (fifteen on every face,
+`Blocks.REDSTONE_BLOCK.getSignal 0-9`). That level is now the one row both queries read
+(`REDSTONE_BLOCK_SIGNAL`), and the comparator turns on at tick 2 exactly where nature does. What is
+left is not that row: nature's lamp lights in the same tick and the wire beside the comparator
+re-reads its shape, so `RedstoneLampBlock.neighborChanged`/`tick` (light at once, then the four-tick
+sound tick) and `RedStoneWireBlock.updateShape` must exist before a diode's announcement is worth
+anything. Corpus after this step: PASS 161, fell 0 — the step is kept because it is the jar's row and
+because the repeater group has the same input.
