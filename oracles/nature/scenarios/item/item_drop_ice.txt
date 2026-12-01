@@ -1,0 +1,7 @@
+# The extreme of the plain case: the floor is ice, so the item lands on it and slides. The friction
+# of the block under a body is the row the item's drag reads (ItemEntity.tick 271-319).
+box 0 -2 0 16 10 16
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:ice
+set 8 6 8 minecraft:redstone_wire
