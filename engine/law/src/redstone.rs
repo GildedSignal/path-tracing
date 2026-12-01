@@ -110,6 +110,29 @@ pub const TORCH: Delay = (2, TickPriority::Normal);
 pub const TORCH_RESTART: Delay = (160, TickPriority::Normal);
 /// `CrafterBlock.neighborChanged` @39-46: `scheduleTick(pos, this, 4)` — no priority, so `NORMAL`.
 pub const CRAFTER: Delay = (4, TickPriority::Normal);
+/// `RedstoneLampBlock.neighborChanged @38-45`: a lit lamp that lost its signal is darkened by a
+/// turn 4 game ticks later, never by a write in the tick that hears it.
+pub const LAMP: Delay = (4, TickPriority::Normal);
+
+/// What a **redstone lamp** owes on hearing a neighbour (`RedstoneLampBlock.neighborChanged @8-64`):
+/// it follows `hasNeighborSignal` the only way a two-field row can — a dark lamp with a signal
+/// lights in the same tick, a lit lamp that lost it owes [`LAMP`]'s turn, and agreement owes
+/// nothing. `tick` is the same row read once more (`@0-40`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LampEdge {
+    Light,
+    Darken,
+    NoChange,
+}
+
+#[inline]
+pub const fn lamp_edge(lit: bool, signal: bool) -> LampEdge {
+    match (lit, signal) {
+        (false, true) => LampEdge::Light,
+        (true, false) => LampEdge::Darken,
+        _ => LampEdge::NoChange,
+    }
+}
 
 /// `RepeaterBlock.getDelay` (`@0-15`): `DELAY * 2` game ticks (setting `1..=4` → `2..=8`).
 #[inline]

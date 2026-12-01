@@ -260,6 +260,8 @@ pub enum BlockTickKind {
     Dispenser,
     /// `RedstoneTorchBlock` and its wall form.
     Torch,
+    /// `RedstoneLampBlock`: a lamp follows `hasNeighborSignal`, and its darkening is a turn.
+    Lamp,
 }
 
 /// The blocks that owe a **scheduled turn**, and which machine each one owes: the jar's
@@ -279,6 +281,7 @@ impl BlockTickKind {
             "observer" => Self::Observer,
             "dispenser" | "dropper" => Self::Dispenser,
             "redstone_torch" | "redstone_wall_torch" => Self::Torch,
+            "redstone_lamp" => Self::Lamp,
             "tripwire_hook" => Self::TripwireHook,
             "tripwire" => Self::TripwireWire,
             "scaffolding" => Self::Scaffolding,
@@ -350,6 +353,7 @@ impl Machine {
             Machine::Block(BlockTickKind::Observer) => 8,
             Machine::Block(BlockTickKind::Dispenser) => 9,
             Machine::Block(BlockTickKind::Torch) => 10,
+            Machine::Block(BlockTickKind::Lamp) => 11,
             Machine::Fluid(FluidTickKind::Water) => 8,
             Machine::Fluid(FluidTickKind::Lava) => 9,
         }
@@ -1779,6 +1783,14 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn get_direct_signal(&self, pos: BlockPos, dir: Direction, wire_should_signal: bool) -> u8 {
         let cell = self.cell(pos);
+        // `RedstoneTorchBlock.getDirectSignal @0-18` / `RedstoneWallTorchBlock`'s inherited one: a
+        // torch's *strong* power is its `DOWN` face and nothing else, which is the one face a
+        // conductor under it folds into `getSignal` — and the reason a torch is not powered by the
+        // block it stands on.
+        if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Torch) {
+            let (lit, wall_facing) = self.torch_fields(cell);
+            return crate::redstone::torch::get_direct_signal(lit, wall_facing, dir) as u8;
+        }
         if let Some(level) = self.device_signal(pos, cell, dir) {
             return level;
         }
@@ -1875,6 +1887,21 @@ impl<'a, W: World> SimWorld<'a, W> {
             // in `get_signal`'s own arms.
             _ => return None,
         })
+    }
+
+    /// The torch's two fields: `lit`, and the wall form's `facing` (`None` standing).
+    fn torch_fields(&self, cell: StateId) -> (bool, Option<Direction>) {
+        let wall = cell.get("facing").is_some();
+        (cell.get("lit") == Some("true"), wall.then(|| cell.direction("facing")))
+    }
+
+    /// `RedstoneTorchBlock.hasNeighborSignal @0-11` and `RedstoneWallTorchBlock`'s override: a torch
+    /// reads **one** cell on **one** face — what it stands on, downward, or the wall it hangs from —
+    /// and never its six neighbours. That is what keeps a torch lit on the wire it feeds.
+    fn torch_has_neighbor_signal(&self, pos: BlockPos, cell: StateId) -> bool {
+        let (_, wall_facing) = self.torch_fields(cell);
+        let support = wall_facing.map_or(Direction::Down, Direction::opposite);
+        self.get_signal(support.relative_by(pos, 1), support, true) != 0
     }
 
     fn update_redstone_wire(
@@ -2716,6 +2743,17 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                 }
             }
+            // `RedstoneLampBlock.tick`: the turn is only the darkening half of `lamp_edge` — a lamp
+            // whose signal came back while the turn was owed stays lit.
+            BlockTickKind::Lamp => {
+                let lit = cell.get("lit") == Some("true");
+                if crate::redstone::lamp_edge(lit, self.has_neighbor_signal(pos))
+                    == crate::redstone::LampEdge::Darken
+                {
+                    let off = cell.with_bool("lit", false);
+                    self.set_cell_with_flags(pos, off, update_flags::CLIENTS);
+                }
+            }
         }
     }
     // ------------------------------------------------------------------------
@@ -2741,7 +2779,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             BlockTickKind::Dispenser => scheduled::dispenser(cell),
             BlockTickKind::Torch => {
                 let real = self.game_time;
-                let signal = self.has_neighbor_signal(pos);
+                let signal = self.torch_has_neighbor_signal(pos, cell);
                 let toggles = self.torch_toggles.entry(pos).or_default();
                 scheduled::torch(cell, signal, toggles, real)
             }
@@ -2917,10 +2955,32 @@ impl<'a, W: World> SimWorld<'a, W> {
             BlockTickKind::Torch
                 if crate::redstone::owes(
                     cell.get("lit") == Some("true"),
-                    !self.has_neighbor_signal(pos),
+                    !self.torch_has_neighbor_signal(pos, cell),
                 ) =>
             {
                 Some((crate::redstone::TORCH.0 as u32, crate::redstone::TORCH.1))
+            }
+            // A lamp follows its signal: it lights in the tick that hears it, and owes a turn when
+            // it goes dark (`redstone::lamp_edge`, the row the tick reads again).
+            BlockTickKind::Lamp => {
+                let lit = cell.get("lit") == Some("true");
+                match crate::redstone::lamp_edge(lit, self.has_neighbor_signal(pos)) {
+                    crate::redstone::LampEdge::Light => {
+                        let on = cell.with_bool("lit", true);
+                        self.apply_set_cell(
+                            queue.as_deref_mut(),
+                            pos,
+                            on,
+                            update_flags::CLIENTS,
+                            update_flags::DEFAULT_LIMIT,
+                        );
+                        None
+                    }
+                    crate::redstone::LampEdge::Darken => {
+                        Some((crate::redstone::LAMP.0 as u32, crate::redstone::LAMP.1))
+                    }
+                    crate::redstone::LampEdge::NoChange => None,
+                }
             }
             _ => None,
         };
