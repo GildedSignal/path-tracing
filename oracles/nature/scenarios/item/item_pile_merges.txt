@@ -1,0 +1,22 @@
+# Eight drops in one row: the level's jitter, eight bodies' fall, their rest on one floor, and the
+# `(tickCount + id)` gait that decides whose move runs on which tick -- one world, many bodies, which
+# is what the item's own body reads that a lone drop cannot show.
+#
+# What this does NOT judge, and the judge cannot yet: `ItemEntity.mergeWithNeighbours` (tick 366-461)
+# fires in the game on this very world (`N 4 6 Item.count 2`: body 6 absorbs 5, then 4; `N 40 1
+# Item.count 2`), and a merged body leaves the trace with no `removed` row. The judge walks nature's
+# ticks, not the law's, so a body the law keeps ticking past its merge is not a parting: `Item.count`
+# is counted unjudged and the extra rows are ignored. The gap is the judge's (a judge lane's), and this
+# comment names it instead of claiming the merge is judged.
+box 0 -2 0 16 10 16
+ticks 40
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+set 2 6 8 minecraft:redstone_wire
+set 3 6 8 minecraft:redstone_wire
+set 4 6 8 minecraft:redstone_wire
+set 5 6 8 minecraft:redstone_wire
+set 6 6 8 minecraft:redstone_wire
+set 7 6 8 minecraft:redstone_wire
+set 8 6 8 minecraft:redstone_wire
+set 9 6 8 minecraft:redstone_wire

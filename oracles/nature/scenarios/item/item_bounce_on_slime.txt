@@ -1,0 +1,12 @@
+# No block in 26.2 answers a restitution (`Block.getBounceRestitution` is 0 and only `Block` carries
+# the method), so an item's landing always takes the zero branch of
+# `Entity.restituteMovementAfterCollisions`: `b = 0`, then `b = max(b, block)` only for a landing on a
+# block that does not suppress bouncing with `-v.y >= gravity` -- and `0.8 * block` for a body that is
+# not living. The drop falls five blocks onto a slime block and stops dead at its top: the extreme the
+# bounce branch does not cross today, pinned so a block that does bounce cannot arrive unnoticed.
+box 0 -2 0 16 10 16
+ticks 40
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 0 8 minecraft:slime_block
+set 8 5 8 minecraft:redstone_wire
