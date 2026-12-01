@@ -63,7 +63,7 @@ jar's command performs:
 | verb | what the law plays |
 |---|---|
 | `setblock`, `fill` | the cell write with `UPDATE_ALL`: the jar sets `UPDATE_CLIENTS\|UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS` and then calls `Level.updateNeighboursOnBlockSet`, which the law has no single entry for |
-| `summon` | the body by kind — a mob is its `mob::Row`'s box and eye, an `Item` tag names the stack, a `Motion` tag the velocity — at `Vec3Argument`'s center-corrected position, with the tags' `Rotation` or the zero the game's load leaves |
+| `summon` | the body by kind — a mob is its `mob::Row`'s box and eye, an `Item` tag names the stack, a `Motion` tag the velocity — at `Vec3Argument`'s center-corrected position, with the tags' `Rotation` or the zero the game's load leaves. The `Mob.finalizeSpawn` a command runs (the baby roll, the kind's spawn equipment, drawn from the level's random) has no row: the parting names it |
 | `kill` | a living body dies (its health spent), a plain entity is removed |
 | `damage` | the amount comes off the body's health; the jar's hurt chain — armour, effects, `invulnerableTime` — is not in the law's body yet |
 | `data merge entity` | `Motion`, `Pos` and `Health`: the tags the law's bodies have a field for |

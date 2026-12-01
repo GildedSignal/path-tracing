@@ -253,7 +253,7 @@ impl<'a> Law<'a> {
             // The stack is the `Item` tag's, which is what the law names a body by: a command that
             // summons an item without one has nothing for the law to carry.
             let stack = nbt.and_then(|n| nbt_stack(n)).ok_or_else(|| {
-                format!("summon {kind}: the command names no item stack for the law's body")
+                format!("summon {kind}: no Item tag to name the law's body by")
             })?;
             let i = self.world.spawn_item_loaded(at, stack, Some(motion), Some(yaw));
             let held = self.push(kind, Held::Item(i));
@@ -318,6 +318,10 @@ impl<'a> Law<'a> {
             // `snapTo` the command's position — `Vec3Argument`'s center-corrected one, so a whole
             // number lands in the middle of its block in x and z and at the height it names — with
             // the rotation the tags carry, or the zero the game's load leaves when they carry none.
+            // `Mob.finalizeSpawn`, which the command runs and the scenario's `summon` op does not (the
+            // baby roll and the kind's spawn equipment, drawn from the level's random), is a mechanism
+            // the law has no row for: the parting names it, at the level's random, on the body's first
+            // tick.
             "summon" => {
                 let kind = arg(1).trim_start_matches("minecraft:");
                 let at = Vec3::new(d(2)?.floor() + 0.5, d(3)?, d(4)?.floor() + 0.5);
