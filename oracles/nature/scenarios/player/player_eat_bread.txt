@@ -1,0 +1,12 @@
+# a player eats bread from food 10: a use held past the 32 ticks bread takes
+box -2 -2 -2 17 12 17
+ticks 120
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+# the food bar is drained by hunger, a command being the only way to reach it: 20 to 10 by tick 66
+at 0 cmd effect give @p minecraft:hunger 5 199 true
+at 64 hold 0 minecraft:bread 1
+at 65 look 90 0
+at 66 use main
+at 110 release

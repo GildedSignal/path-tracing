@@ -1,0 +1,12 @@
+# a player uses an item on a block: a torch on the floor beside it, then the held input
+box -2 -2 -2 17 12 17
+ticks 60
+seed 2026
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 0 hold 0 minecraft:torch 1
+at 1 look 90 30
+at 2 use_on 9 0 9 up main
+# the input for this tick and every tick after: forward, no strafe, no jump, sneaking
+at 5 move 1 0 0 1 0
+at 40 release

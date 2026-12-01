@@ -1,0 +1,10 @@
+# a player throws an ender pearl: the pearl flies west, lands and carries the player with it
+box -25 -2 -8 25 12 24
+ticks 100
+seed 7
+fill -25 0 0 25 0 24 minecraft:stone
+at 0 player 4.5 1 8.5 0 0
+at 0 hold 0 minecraft:ender_pearl 1
+at 0 select 0
+at 1 look 90 0
+at 2 use main
