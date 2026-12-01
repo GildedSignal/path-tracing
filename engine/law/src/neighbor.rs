@@ -846,27 +846,31 @@ mod tests {
         assert_eq!(wire_connecting_side(wire, true), Side);
         assert_eq!(wire_connecting_side(nothing, true), No);
 
-        // One connection east: the straight fill names the side behind it, so a wire is never an L.
+        // One connection east and an empty north-south: the fill gives the wire the side opposite
+        // it, so a wire with a single connection is a line and never an L.
         let mut east = [nothing; 4];
         east[1] = wire;
-        assert_eq!(wire_connection_state(east, true, false), [Side, Side, No, No]);
+        assert_eq!(wire_connection_state(east, true, false), [No, Side, No, Side]);
         // A corner keeps its corner: both perpendicular pairs are non-empty, so nothing is filled in.
         let mut corner = [nothing; 4];
         corner[1] = wire;
         corner[2] = wire;
         assert_eq!(wire_connection_state(corner, true, false), [No, Side, Side, No]);
-        // A cross and an empty neighbourhood have no empty perpendicular pair either.
+        // A cross stays a cross: every perpendicular pair has something on it.
         let mut cross = [nothing; 4];
         cross[0] = wire;
         cross[1] = wire;
         cross[2] = wire;
         cross[3] = wire;
         assert_eq!(wire_connection_state(cross, true, false), [Side; 4]);
-        assert_eq!(wire_connection_state([nothing; 4], true, false), [No; 4]);
-        // A wire that was a dot stays a dot: the fill does not invent a line from nothing.
+        // An empty neighbourhood with no dot to hold it is a cross, not nothing: that is what
+        // `updateShape` builds from `crossState` when a side goes, and why the wire does not
+        // collapse to a dot one side at a time.
+        assert_eq!(wire_connection_state([nothing; 4], true, false), [Side; 4]);
+        // A wire that was a dot stays a dot: the fill does not invent a cross from nothing.
         assert_eq!(wire_connection_state([nothing; 4], true, true), [No; 4]);
         // …but a dot with one connection does take the fill (it is no longer a dot).
-        assert_eq!(wire_connection_state(east, true, true), [Side, Side, No, No]);
+        assert_eq!(wire_connection_state(east, true, true), [No, Side, No, Side]);
         assert!(wire_is_dot([No; 4]));
         assert!(wire_is_cross([Side; 4]));
         assert!(!wire_is_cross([Side, Side, Side, No]));
