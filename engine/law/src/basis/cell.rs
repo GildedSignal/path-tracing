@@ -455,6 +455,8 @@ pub trait WorldMut {
     /// `WorldBorder.isWithinBounds`.
     fn within_border(&self, _pos: BlockPos) -> bool { true }
     fn sturdy(&self, pos: BlockPos, face: Direction) -> bool { self.cell(pos).is_sturdy(face) }
+    /// `Block.canSupportCenter`: the middle of the face, not all of it (`CellState::center_sturdy`).
+    fn center_sturdy(&self, pos: BlockPos, face: Direction) -> bool { self.cell(pos).center_sturdy(face) }
     fn can_survive(&self, pos: BlockPos, state: StateId) -> bool {
         let Some(support) = state.survive_support() else { return true };
         let under = support.relative(pos);
@@ -463,6 +465,11 @@ pub trait WorldMut {
         // sturdy face, and a wire stood on one does not pop.
         if matches!(state.kind(), CellState::RedstoneWire { .. }) {
             return crate::neighbor::wire_can_survive_on(sturdy, self.cell(under).block().name() == "hopper");
+        }
+        // A cell that stands on the floor below asks `canSupportCenter` on that floor's top; the
+        // face a lever, a button, a hook or a ladder leans on is asked whole.
+        if state.survive_rule() == SurviveRule::FloorSturdy {
+            return self.center_sturdy(under, support.opposite());
         }
         sturdy
     }
@@ -630,6 +637,30 @@ impl StateId {
 
     pub fn is_sturdy(self, face: Direction) -> bool {
         self.rules().sturdy_faces.expect("sturdy face needs a world context") & (1 << face as u8) != 0
+    }
+
+    /// `SupportType.CENTER` on one face: `Block.canSupportCenter`, which a cell that stands on the
+    /// floor below asks -- `BaseTorchBlock.canSurvive` is `canSupportCenter(level, pos.below(), UP)`
+    /// -- where a wall torch, a ladder or a lever asks `isFaceSturdy` and so the full face above.
+    ///
+    /// A full face covers the middle column, so the generated mask answers first and answers for
+    /// every block whose `getBlockSupportShape` is a full cube (soul sand, mud: their collision is
+    /// not). What is left is the shape: `face_covers` asks the jar's `getFaceShape` for the middle
+    /// two sixteenths, which a fence's post, a wall's post, a pane, bars and a hopper's hat all
+    /// cover and a slab, a stair, a path, a trapdoor and a snow layer do not
+    /// (`scenarios/support/`). A shape that covers the whole face while the mask refuses it is a
+    /// block whose support shape is not its collision shape -- leaves answer no face at all
+    /// (`LeavesBlock.getBlockSupportShape` is `Shapes.empty()`) -- and there the mask is the
+    /// answer, since no shape of such a block can be read.
+    pub fn center_sturdy(self, face: Direction) -> bool {
+        if self.is_sturdy(face) {
+            return true;
+        }
+        let shape = &self.model_block().shape;
+        match shape.face_covers(face, 7.0 / 16.0, 9.0 / 16.0) {
+            Some(true) => shape.face_covers(face, 0.0, 1.0) != Some(true),
+            _ => false,
+        }
     }
 
     pub fn survive_rule(self) -> SurviveRule {

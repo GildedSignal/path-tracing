@@ -1,0 +1,9 @@
+# The plain case: a floor torch with a full block written under it at tick 1. `BaseTorchBlock`'s
+# `canSurvive` is `Block.canSupportCenter(level, below, UP)`, and stone answers yes on either test.
+box -3 -2 -3 18 10 18
+ticks 8
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:air
+set 8 2 8 minecraft:torch
+at 1 set 8 1 8 minecraft:stone

@@ -1,0 +1,8 @@
+# Iron bars: the pane's shape, another block.
+box -3 -2 -3 18 10 18
+ticks 8
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:air
+set 8 2 8 minecraft:torch
+at 1 set 8 1 8 minecraft:iron_bars

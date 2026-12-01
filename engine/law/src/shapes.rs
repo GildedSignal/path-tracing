@@ -348,6 +348,50 @@ impl VoxelShape {
         self.block
     }
 
+    /// `SupportType.CENTER`'s question on one face: `getFaceShape(face)` is the shape's last
+    /// sixteenth along the face's axis (`VoxelShape.calculateFace`), and the jar asks whether it
+    /// covers the square `lo..hi` of that face (`CENTER_SUPPORT_SHAPE` is `Block.column(2, 0, 10)`,
+    /// the two sixteenths at the middle). `None` when the shape does not reach the face's plane at
+    /// all -- a slab's top is not at the cell's top, so its face is empty and the square is not
+    /// covered by anything.
+    pub fn face_covers(&self, face: crate::neighbor::Direction, lo: f64, hi: f64) -> Option<bool> {
+        let view = self.view();
+        let a = face.axis() as usize;
+        let sizes = view.sizes();
+        if sizes[a] == 0 {
+            return None;
+        }
+        let up = face.axis_step() > 0;
+        let plane = if up { view.coord(a, sizes[a]) } else { view.coord(a, 0) };
+        if if up { plane < 1.0 - 1.0e-9 } else { plane > 1.0e-9 } {
+            return None;
+        }
+        let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+        if [u, v].into_iter().any(|ax| view.coord(ax, 0) > lo + 1.0e-9 || view.coord(ax, sizes[ax]) < hi - 1.0e-9) {
+            return Some(false);
+        }
+        let mut p = [0usize; 3];
+        p[a] = if up { sizes[a] - 1 } else { 0 };
+        for i in 0..sizes[u] {
+            let (u0, u1) = (view.coord(u, i), view.coord(u, i + 1));
+            if u1 <= lo + 1.0e-9 || u0 >= hi - 1.0e-9 {
+                continue;
+            }
+            for j in 0..sizes[v] {
+                let (v0, v1) = (view.coord(v, j), view.coord(v, j + 1));
+                if v1 <= lo + 1.0e-9 || v0 >= hi - 1.0e-9 {
+                    continue;
+                }
+                p[u] = i;
+                p[v] = j;
+                if !view.is_full(p) {
+                    return Some(false);
+                }
+            }
+        }
+        Some(true)
+    }
+
     pub(crate) fn within_cell(&self)->bool { self.within_cell }
 
     // Shapes.joinIsNotEmpty; BooleanOp.AND

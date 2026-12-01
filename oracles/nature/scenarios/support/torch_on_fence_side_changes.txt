@@ -1,0 +1,11 @@
+# The same rule meeting the fence's own: the torch stands on a fence written at tick 1, and at tick 3
+# a second fence goes beside it, so the first one's side state changes (`FenceBlock.updateShape`) and
+# the torch is asked again from a shape event that is not its floor's placement.
+box -3 -2 -3 18 10 18
+ticks 8
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:air
+set 8 2 8 minecraft:torch
+at 1 set 8 1 8 minecraft:oak_fence
+at 3 set 9 1 8 minecraft:oak_fence

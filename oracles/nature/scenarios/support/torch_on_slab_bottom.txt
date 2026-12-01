@@ -1,0 +1,10 @@
+# A bottom slab: its shape stops half way up, so its top layer is empty. A floor torch above it is
+# asked (the slab written at tick 1 is the change, DOWN is the face the torch reads); whether it
+# stands separates `canSupportCenter`'s center column from a full face.
+box -3 -2 -3 18 10 18
+ticks 8
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:air
+set 8 2 8 minecraft:torch
+at 1 set 8 1 8 minecraft:stone_slab[type=bottom]
