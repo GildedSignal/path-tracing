@@ -3341,12 +3341,30 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let was_on_ground = e.on_ground;
                     let bounds = e.aabb();
                     let wanted = e.velocity;
+                    let below = crate::basis::body::below_cell(e.position);
+                    // `LivingEntity.travelInAir` reads the friction of the block under the body
+                    // before the move, from the ground it stood on at the tick's start.
+                    let under = self.cell(below).model_block();
+                    let friction = if was_on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
                     let moved = self.swept_move(bounds, wanted, e.fall_distance);
-                    let em = &mut self.living_entities[i];
-                    em.on_ground = crate::basis::body::settle(&mut em.position, &mut em.velocity, moved).below();
-                    // The default block friction 0.6 under it.
+                    let mut position = e.position;
+                    let mut velocity = e.velocity;
+                    let on_ground = crate::basis::body::settle(&mut position, &mut velocity, moved).below();
+                    // getBlockSpeedFactor, read after the move: the cell the body moved into, or
+                    // the one under it when that one is neutral, then the drag and gravity.
+                    let factor = crate::basis::body::speed_factor(
+                        self.cell(crate::world::block_pos(position)).model_block(),
+                        self.cell(crate::basis::body::below_cell(position)).model_block(),
+                    );
                     let row = crate::basis::body::LIVING;
-                    em.velocity = row.after_move(em.velocity, if was_on_ground { 0.6 } else { 1.0 }, |v| v.y -= row.gravity);
+                    if factor != 1.0 {
+                        velocity = velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64));
+                    }
+                    let velocity = row.after_move(velocity, friction, |v| v.y -= row.gravity);
+                    let em = &mut self.living_entities[i];
+                    em.position = position;
+                    em.velocity = velocity;
+                    em.on_ground = on_ground;
                 }
             }
 
