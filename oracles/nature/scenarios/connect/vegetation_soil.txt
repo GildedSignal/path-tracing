@@ -1,0 +1,29 @@
+# connect: which cells are `VegetationBlock`s, and what they leave. Each stands at y=1 on stone --
+# ground no vegetation accepts -- and tick 1 puts a block in the row beside it, so each takes one
+# shape change from +z. A `VegetationBlock` re-reads its soil on *any* change
+# (`VegetationBlock.updateShape`), so it pops and its loot table pays its one stack; a torch, a lever,
+# a wire and a pressure plate stand only on their own face and stay: that row is the control that
+# says the direction decides, not the change. The plants whose drop is *not* themselves, and the
+# sand-dwellers, stand in `vegetation_loot.txt`.
+box -3 -2 -3 30 15 8
+ticks 4
+seed 3953665521670261466
+fill 0 0 0 27 0 8 minecraft:stone
+set 0 1 8 minecraft:dandelion
+set 1 1 8 minecraft:poppy
+set 2 1 8 minecraft:cornflower
+set 3 1 8 minecraft:azure_bluet
+set 4 1 8 minecraft:lily_of_the_valley
+set 5 1 8 minecraft:firefly_bush
+set 6 1 8 minecraft:closed_eyeblossom
+set 7 1 8 minecraft:open_eyeblossom
+set 8 1 8 minecraft:wildflowers
+set 9 1 8 minecraft:torchflower
+set 10 1 8 minecraft:pitcher_plant
+set 11 1 8 minecraft:wither_rose
+set 12 1 8 minecraft:orange_tulip
+set 13 1 8 minecraft:torch
+set 14 1 8 minecraft:lever[face=floor,facing=north,powered=false]
+set 15 1 8 minecraft:redstone_wire
+set 16 1 8 minecraft:stone_pressure_plate
+at 1 fill 0 1 7 16 1 7 minecraft:cobblestone

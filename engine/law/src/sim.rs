@@ -1839,12 +1839,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                         }
                     }
                     _ => {
-                        // `Block.updateShape` is the block's own read, and a block reads the one
-                        // face that holds it up: a change anywhere else is not its business
-                        // (a torch stands until its floor goes, a wall lever until its wall does).
+                        // `Block.updateShape` is the block's own read. A torch asks the one face
+                        // that holds it up (a change anywhere else is not its business); a
+                        // `VegetationBlock` asks its soil whatever moved (`VegetationBlock.updateShape`
+                        // runs `canSurvive` on every direction's change).
                         let destroyed = cell
                             .survive_support()
-                            .is_some_and(|support| direction == support)
+                            .is_some_and(|support| direction == support || cell.asks_on_any_change())
                             && !self.can_survive(pos, cell);
                         if destroyed {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);

@@ -91,6 +91,39 @@ pub enum SurviveRule {
     FloorSturdy,
     /// Requires a sturdy face on the attachment side.
     Attached,
+    /// `VegetationBlock`: stands on a cell in `BlockTags.SUPPORTS_VEGETATION`, and re-reads that
+    /// soil on **any** shape change — `VegetationBlock.updateShape` asks `canSurvive` whatever
+    /// direction the change came from, where a torch reads only its floor.
+    Soil,
+}
+
+/// `BlockTags.SUPPORTS_VEGETATION` (26.2), read from the jar's own tag files
+/// (`data/minecraft/tags/block/supports_vegetation.json`): `#substrate_overworld` and farmland.
+pub fn supports_vegetation(name: &str) -> bool {
+    matches!(
+        name,
+        "dirt" | "coarse_dirt" | "rooted_dirt" | "mud" | "muddy_mangrove_roots" | "moss_block"
+            | "pale_moss_block" | "grass_block" | "podzol" | "mycelium" | "farmland"
+    )
+}
+
+/// The `VegetationBlock` family by name: `FlowerBlock`, `BushBlock` (`ShortGrassBlock`,
+/// `DeadBushBlock`, `FireflyBushBlock`, `SweetBerryBushBlock`, `SmallDripleafBlock`), the
+/// eyeblossoms, wildflowers, the dry grasses, the double plants and `PitcherCropBlock`. Nature
+/// decides the list: `scenarios/connect/vegetation_soil.txt` stands every candidate on stone and
+/// reads which cells pop. A crop's soil is farmland alone (`CropBlock.mayPlaceOn`) where this row
+/// accepts the whole vegetation tag, so a wheat cell on plain dirt is a scar this does not take.
+pub fn vegetation(name: &str) -> bool {
+    matches!(
+        name,
+        "allium" | "azure_bluet" | "blue_orchid" | "closed_eyeblossom" | "open_eyeblossom"
+            | "cornflower" | "dandelion" | "golden_dandelion" | "lily_of_the_valley"
+            | "orange_tulip" | "oxeye_daisy" | "pink_tulip" | "poppy" | "red_tulip"
+            | "torchflower" | "white_tulip" | "wither_rose" | "short_grass" | "fern"
+            | "dead_bush" | "bush" | "firefly_bush" | "sweet_berry_bush" | "wildflowers"
+            | "short_dry_grass" | "tall_dry_grass" | "small_dripleaf" | "tall_grass"
+            | "large_fern" | "sunflower" | "lilac" | "rose_bush" | "peony" | "pitcher_plant"
+    )
 }
 
 pub fn models() -> &'static Models {
@@ -464,6 +497,11 @@ pub trait WorldMut {
         if matches!(state.kind(), CellState::RedstoneWire { .. }) {
             return crate::neighbor::wire_can_survive_on(sturdy, self.cell(under).block().name() == "hopper");
         }
+        // `VegetationBlock.canSurvive`: the soil is a tag, not a face — dirt and its kin hold a
+        // flower up where a stone face never does.
+        if state.survive_rule() == SurviveRule::Soil {
+            return supports_vegetation(self.cell(under).block().name());
+        }
         sturdy
     }
     /// `LevelTicks.hasScheduledTick`: a tick of `block` is pending at `pos`.
@@ -637,8 +675,16 @@ impl StateId {
             "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
             "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
             | "tripwire_hook" | "ladder" => SurviveRule::Attached,
+            name if vegetation(name) => SurviveRule::Soil,
             _ => SurviveRule::Always,
         }
+    }
+
+    /// Does this cell re-read its survival on **every** shape change, not only the one on the face
+    /// that holds it up? `VegetationBlock.updateShape` does: the jar's shape order hands it every
+    /// direction's change and it asks `canSurvive` at each. A torch asks only when its floor moved.
+    pub fn asks_on_any_change(self) -> bool {
+        self.survive_rule() == SurviveRule::Soil
     }
 
     /// The one face a cell's `updateShape` reads. `Block.updateShape` asks a block whether it can
@@ -649,7 +695,7 @@ impl StateId {
     pub fn survive_support(self) -> Option<Direction> {
         match self.survive_rule() {
             SurviveRule::Always => None,
-            SurviveRule::FloorSturdy => Some(Direction::Down),
+            SurviveRule::FloorSturdy | SurviveRule::Soil => Some(Direction::Down),
             SurviveRule::Attached => Some(match self.kind() {
                 CellState::Lever(lever) => lever.connected_direction().opposite(),
                 CellState::Button(button) => button.connected_direction().opposite(),

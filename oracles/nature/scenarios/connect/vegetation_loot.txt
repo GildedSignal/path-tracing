@@ -1,0 +1,25 @@
+# connect: the plants whose drop is not themselves, and the ones that stand on sand. The same world
+# as `vegetation_soil`: stone under everything, one shape change from +z at tick 1. Nature decides
+# both halves of each row -- whether the cell pops (its soil) and which stack it leaves (its loot
+# table: wheat seeds for `short_grass` and `fern`, sticks for `dead_bush`, and a `set_count` draw for
+# any of them). A `VegetationBlock` is not the only class that re-reads survival on any change:
+# `SugarCaneBlock`, `CactusBlock` and `BambooStalkBlock` do too.
+box -3 -2 -3 30 15 8
+ticks 4
+seed 3953665521670261466
+fill 0 0 0 27 0 8 minecraft:stone
+set 0 1 8 minecraft:short_grass
+set 1 1 8 minecraft:fern
+set 2 1 8 minecraft:dead_bush
+set 3 1 8 minecraft:bush
+set 4 1 8 minecraft:sweet_berry_bush
+set 5 1 8 minecraft:short_dry_grass
+set 6 1 8 minecraft:tall_dry_grass
+set 7 1 8 minecraft:small_dripleaf
+set 8 1 8 minecraft:cactus_flower
+set 9 1 8 minecraft:leaf_litter
+set 10 1 8 minecraft:spore_blossom
+set 11 1 8 minecraft:sugar_cane
+set 12 1 8 minecraft:bamboo
+set 13 1 8 minecraft:cactus
+at 1 fill 0 1 7 13 1 7 minecraft:cobblestone

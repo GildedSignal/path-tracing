@@ -1,0 +1,10 @@
+# connect: a `VegetationBlock` that leaves nothing. A sweet berry bush on stone takes one shape change
+# from +z at tick 1 and pops: its soil is `BlockTags.SUPPORTS_VEGETATION`, and stone is not in it. Its
+# loot table leaves a stack only when the bush is ripe, so this is the shape cascade alone -- no item
+# body, nothing for the body's sweep to move.
+box -3 -2 -3 12 10 8
+ticks 3
+seed 3953665521670261466
+fill 0 0 0 9 0 8 minecraft:stone
+set 4 1 8 minecraft:sweet_berry_bush
+at 1 set 4 1 7 minecraft:cobblestone

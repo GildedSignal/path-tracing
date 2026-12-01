@@ -652,7 +652,43 @@ pub const WIRE_DROP: &str = "minecraft:redstone";
 /// `Block.updateOrDestroy`'s air branch pays -- `Level.destroyBlock(pos, true, null, recusion)` ->
 /// `Block.dropResources` -> `Block.popResource` -- for every cell a shape event pops. A wall form
 /// and a floor form share the item the jar's own tables name (`wall_torch` -> `torch`).
+///
+/// A flower's table is one pool, one entry, one count (`data/minecraft/loot_table/blocks/
+/// dandelion.json`), so the draw is the loot pool's own and it costs nothing: nature's
+/// `scenarios/connect/vegetation_soil.txt` reads the six LCG steps of `Block.popResource` and no
+/// more. The plants that leave something else (`short_grass` and `fern` drop wheat seeds, `dead_bush`
+/// sticks) are not rows here: their own tables are the next task.
+const SELF_DROPPING: &[(&str, &str)] = &[
+    ("allium", "minecraft:allium"),
+    ("azure_bluet", "minecraft:azure_bluet"),
+    ("blue_orchid", "minecraft:blue_orchid"),
+    ("closed_eyeblossom", "minecraft:closed_eyeblossom"),
+    ("cornflower", "minecraft:cornflower"),
+    ("dandelion", "minecraft:dandelion"),
+    ("firefly_bush", "minecraft:firefly_bush"),
+    ("golden_dandelion", "minecraft:golden_dandelion"),
+    ("lilac", "minecraft:lilac"),
+    ("lily_of_the_valley", "minecraft:lily_of_the_valley"),
+    ("open_eyeblossom", "minecraft:open_eyeblossom"),
+    ("orange_tulip", "minecraft:orange_tulip"),
+    ("oxeye_daisy", "minecraft:oxeye_daisy"),
+    ("peony", "minecraft:peony"),
+    ("pink_tulip", "minecraft:pink_tulip"),
+    ("pitcher_plant", "minecraft:pitcher_plant"),
+    ("poppy", "minecraft:poppy"),
+    ("red_tulip", "minecraft:red_tulip"),
+    ("rose_bush", "minecraft:rose_bush"),
+    ("sunflower", "minecraft:sunflower"),
+    ("torchflower", "minecraft:torchflower"),
+    ("white_tulip", "minecraft:white_tulip"),
+    ("wildflowers", "minecraft:wildflowers"),
+    ("wither_rose", "minecraft:wither_rose"),
+];
+
 pub fn cell_loot(name: &str) -> Option<&'static str> {
+    if let Some(&(_, item)) = SELF_DROPPING.iter().find(|(block, _)| *block == name) {
+        return Some(item);
+    }
     Some(match name {
         "torch" | "wall_torch" => "minecraft:torch",
         "redstone_torch" | "redstone_wall_torch" => "minecraft:redstone_torch",

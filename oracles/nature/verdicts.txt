@@ -300,6 +300,7 @@ player_totem_lethal.txt REFUSED
 player_use_on_torch.txt REFUSED
 player_zombie_two_hits-min.txt REFUSED
 player_zombie_two_hits.txt REFUSED
+pops_without_drop.txt PASS
 powder_red_source.txt PASS
 powder_white_pool.txt PASS
 pull_sand_under_head.txt PASS
@@ -371,6 +372,8 @@ trapdoor_gate_lever.txt PASS
 up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
+vegetation_loot.txt FAIL
+vegetation_soil.txt FAIL
 w7-10-min-min.txt FAIL
 w7-10-min.txt FAIL
 water_against_doors.txt FAIL
