@@ -1,4 +1,4 @@
-port-9: tasks closed 0 of claimed 3; PASS 286 -> 289; ratchet ok; law +55 -3 lines; returned: 425305e25df9 (the item body and the mob tick, b1/port-2 and b2/port-4), 2ab9cbbb66f2 (the drop missing at tick 10, b1), 26cdf34d919e (a body the judge adopts after the world removed it, judge.rs's own row, port-7 returned it once before me).
+port-9: tasks closed 0 of claimed 3; PASS 286 -> 289; ratchet ok; law +70 -52 lines; returned: 425305e25df9 (the item body and the mob tick, b1/port-2 and b2/port-4), 2ab9cbbb66f2 (the drop missing at tick 10, b1), 26cdf34d919e (a body the judge adopts after the world removed it, judge.rs's own row, port-7 returned it once before me).
 
 # This run: a torch asks the centre column, not a full face
 
@@ -40,6 +40,26 @@ never turns its own side when a stone is placed beside it (`cobblestone_wall[eas
 box_01's first parting moved from the torch (tick 5, six draws more) to the next mechanism (tick
 10, six draws **fewer**: a drop nature makes and the law does not — the loot table and the item
 body, b1). That is the group returned, not closed.
+
+## The second row: a sensor is armed by its press, never by a write
+
+The queue had nothing else a law row could close, so I read the smallest failing world nobody had
+claimed and did not need a body: `w7-10-min`, three lines, one `set` of
+`polished_blackstone_pressure_plate[powered=true]` over air. Nature writes no cell in it for twenty
+ticks; the law wrote `powered=false` at tick 20 — the plate's row's `press`, so the law had armed a
+sensor's turn from the *write*. The jar arms nothing there: `BasePressurePlateBlock` and
+`ButtonBlock` carry no `onPlace` (`BlockBehaviour.onPlace` is one empty method, read out of the 26.2
+jar), and `checkPressed`, reached from `entityInside` or the button's `use`, is what schedules
+`getPressedTime()`. `on_place`'s sensor arm and its two helpers (`schedule_sensor`, `sensor_owed`)
+go; the four press paths already schedule their own turn, and the corpus says so: nothing fell.
+
+`scheduler.rs`'s sensor test said a write owes a tick; it now says what the jar says (a write arms
+nothing, the block's own use owes the row's tick), and passes.
+
+**For the shrinker's lane:** both w7-10 scenarios are now `INERT`, and they always were — nature
+changes no cell in that world, so the shrinker kept a smallest witness that proves nothing. A
+shrunk world whose *nature* trace carries no `B` line is not a witness; refusing one would have
+sent this defect to the plate's real world instead.
 
 ## What I could not take, and why
 
