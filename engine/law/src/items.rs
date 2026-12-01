@@ -492,6 +492,14 @@ pub struct ItemBody {
     pub rest: Rest,
 }
 
+impl ItemBody {
+    /// `ItemEntity.getDefaultDimensions` through `Entity.makeBoundingBox`: the position is the box's
+    /// bottom centre, `EntityType.ITEM`'s 0.25 × 0.25.
+    pub fn aabb(&self) -> crate::Aabb {
+        crate::Aabb::from_bottom(self.position, WIDTH, HEIGHT)
+    }
+}
+
 /// Events the tick produced (ItemEntity.tick 0-558). The last two report a poll rather than a
 /// position: they exist so a witness can pin the gait and the pickup gate, which have no output
 /// of their own. Both go when the polls become a schedule.
@@ -506,8 +514,10 @@ pub struct TickEvents {
     pub pickup_opened: bool,
 }
 
-/// One ItemEntity.tick on open ground; `ground` is the y of the support plane
-/// (`None` = free fall), `friction` the support block's `Block.getFriction()`.
+/// One ItemEntity.tick; `friction` is the `Block.getFriction()` of the block the body's feet sit
+/// over (`Entity.getBlockPosBelowThatAffectsMyMovement`), and `move_body` is the world's
+/// `Entity.move`: the sweep of that delta over the collision shapes, the body's own box being
+/// [`ItemBody::aabb`].
 ///
 /// Order (tick offsets): pickup delay 19-43, fluid float or gravity 75-135, move + collide 221-264
 /// (rest skip 221-253: on ground, horizontal speed^2 <= 1e-5 and (tickCount+id)%4 != 0 skips BOTH
@@ -515,11 +525,19 @@ pub struct TickEvents {
 /// y always by 0.98), bounce 322-356 (y *= -0.5 when y < 0 survived the move), merge cadence 366-461,
 /// age increment 464-481, despawn 534-555.
 ///
-/// Collision response follows `Entity.move` -> `restituteMovementAfterCollisions`: for a non-living
-/// body on a block with `getBounceRestitution() == 0` (stone, ice, dirt) the collided axis is zeroed,
-/// so the bounce branch is dead on plain ground; bouncy blocks multiply the axis by
+/// The move is `Entity.move` like every other body's (`basis::body::Moved`): what it wanted and what
+/// the sweep gave, the position rule, then `restituteMovementAfterCollisions` — for a non-living body
+/// on a block with `getBounceRestitution() == 0` (stone, ice, dirt) the collided axis is zeroed, so
+/// the bounce branch is dead on plain ground; bouncy blocks multiply the axis by
 /// `max(0, restitution * 0.8)` instead of zeroing it.
-pub fn tick(body: &mut ItemBody, now: i32, fluid: Fluid, ground: Option<f64>, friction: f32, bounce_restitution: f32) -> TickEvents {
+pub fn tick(
+    body: &mut ItemBody,
+    now: i32,
+    fluid: Fluid,
+    friction: f32,
+    bounce_restitution: f32,
+    move_body: impl FnOnce(Vec3) -> Vec3,
+) -> TickEvents {
     // The four crossings are read from the schedule the item carries, not counted down here:
     // no `tickCount += 1`, no `pickup_delay -= 1`, no `age += 1`, and the gait and merge come
     // from the arithmetic progression rather than a modulo of a counter maintained per tick.
@@ -545,19 +563,14 @@ pub fn tick(body: &mut ItemBody, now: i32, fluid: Fluid, ground: Option<f64>, fr
         || h2 > REST_HORIZ_SPEED_SQR
         || gait;
     if move_runs {
-        body.position = body.position.plus(body.velocity);
-        if let Some(g) = ground {
-            if body.position.y <= g && body.velocity.y <= 0.0 {
-                body.position.y = g;
-                let bounciness = if bounce_restitution <= 0.0 { 0.0 } else { (bounce_restitution * 0.8) as f64 };
-                body.velocity.y = -body.velocity.y * bounciness; // restituteMovementAfterCollisions
-                body.on_ground = true;
-            } else if body.position.y > g {
-                body.on_ground = false;
-            }
-        } else {
-            body.on_ground = false;
+        let moved = move_body(body.velocity);
+        let m = crate::basis::body::Moved::new(body.velocity, moved);
+        if m.applies() {
+            body.position = body.position.plus(moved);
         }
+        body.on_ground = m.below();
+        let bounciness = if bounce_restitution <= 0.0 { 0.0 } else { (bounce_restitution * 0.8) as f64 };
+        m.restitute(&mut body.velocity, bounciness, bounciness, || (0.0, 1.0));
         body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, if body.on_ground { friction } else { 1.0 });
         if body.on_ground && body.velocity.y < 0.0 {
             body.velocity.y *= -0.5;
@@ -1039,6 +1052,12 @@ mod item_entity_tests {
     fn bits_f(x: f32) -> u32 { x.to_bits() }
     fn bits_d(x: f64) -> u64 { x.to_bits() }
 
+    /// The harness's one collision plane, as the world hands a move back: the delta stops at `y`
+    /// where it would cross it going down, and runs unchanged where it would not.
+    fn plane(at: Vec3, y: f64) -> impl FnOnce(Vec3) -> Vec3 {
+        move |wanted| if at.y + wanted.y <= y && wanted.y <= 0.0 { Vec3::new(wanted.x, y - at.y, wanted.z) } else { wanted }
+    }
+
     // Harness run local-20261122-145224-30192-1-0: harness-output.txt.
     #[test]
     fn constants_match_jar() {
@@ -1068,12 +1087,14 @@ mod item_entity_tests {
             (0x3FA006DE1ECE7435, 0xBFA7D96498C40D11, 0x3FB5F8CC417D9185),
         ];
         for (t, e) in expect.iter().enumerate() {
-            tick(&mut body, t as i32 + 1, Fluid::None, Some(64.0), 0.6, 0.0);
+            let at = body.position;
+            tick(&mut body, t as i32 + 1, Fluid::None, 0.6, 0.0, plane(at, 64.0));
             assert_eq!((bits_d(body.velocity.x), bits_d(body.velocity.y), bits_d(body.velocity.z)), *e, "tick {}", t + 1);
         }
         // run to t24: the item has landed and rests at y = 64 exactly (restitution clamps to ground)
         for at in 7..=24 {
-            tick(&mut body, at, Fluid::None, Some(64.0), 0.6, 0.0);
+            let here = body.position;
+            tick(&mut body, at, Fluid::None, 0.6, 0.0, plane(here, 64.0));
         }
         assert_eq!(bits_d(body.position.y), 0x4050000000000000);
     }
@@ -1087,7 +1108,7 @@ mod item_entity_tests {
             (0x3FA8D64D8B2E9CCDu64, 0xBFBDFAEBCDB95AAF, 0xBFA8D64D8B2E9CCD),
             (0x3FA818D35E513B87, 0xBFBD414F689B74C6, 0xBFA818D35E513B87),
         ].into_iter().enumerate() {
-            tick(&mut b, at as i32 + 1, Fluid::Water, None, 0.6, 0.0);
+            tick(&mut b, at as i32 + 1, Fluid::Water, 0.6, 0.0, |w| w);
             assert_eq!((bits_d(b.velocity.x), bits_d(b.velocity.y), bits_d(b.velocity.z)), (ex, ey, ez));
         }
     }

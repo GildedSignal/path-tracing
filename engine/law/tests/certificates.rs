@@ -14,6 +14,12 @@ use law::items::{self, Fluid, ItemBody, Rest};
 use law::Vec3;
 use std::fs;
 
+/// The world's one collision shape, as `Entity.move` hands a move back: the delta stops at the plane
+/// where it would cross it going down, and runs unchanged where it would not.
+fn plane(at: Vec3, y: f64) -> impl FnOnce(Vec3) -> Vec3 {
+    move |wanted| if at.y + wanted.y <= y && wanted.y <= 0.0 { Vec3::new(wanted.x, y - at.y, wanted.z) } else { wanted }
+}
+
 struct Row {
     section: String,
     fields: Vec<String>,
@@ -58,7 +64,8 @@ fn observe_rest(kind: &str, id: i32, now: i32, pickup_delay: i32, age: i32, wind
     };
     let mut seen = Vec::new();
     for step in 1..=window {
-        let events = items::tick(&mut body, now + step, Fluid::None, Some(64.0), 0.6, 0.0);
+        let at = body.position;
+        let events = items::tick(&mut body, now + step, Fluid::None, 0.6, 0.0, plane(at, 64.0));
         let hit = match kind {
             "gait" => events.moved,
             "merge" => events.try_merge,

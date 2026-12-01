@@ -2982,6 +2982,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             _ => false,
         };
         let idx = self.falling_blocks.len();
+        // `Entity`'s constructor numbers every body from `ServerLevel`'s one counter
+        // (`getNextEntityId`), which is what an item's rest gait reads: a falling block takes its id
+        // even though nothing of its own reads it, or the item it leaves has the one before.
+        let _id = self.take_entity_id();
         // The body's own random is one unseeded source, created with it (`Entity`'s constructor),
         // so it takes this scenario's next seed even though nothing here draws from it yet: the
         // seed clock is the level's, every body advances it once.
@@ -3693,20 +3697,16 @@ impl<'a, W: World> SimWorld<'a, W> {
                 Some((FlowKind::Lava { .. }, _)) => crate::items::Fluid::Lava,
                 _ => crate::items::Fluid::None,
             };
-            let below = [here[0], here[1] - 1, here[2]];
-            let floor_friction = self.world().block(below).friction;
-            let floor_top = self.world().block(below).shape.view().max_y();
-            let floor_empty = self.world().block(below).shape.is_empty();
-            let (ground, friction) = if floor_empty {
-                (None, 0.6f32)
-            } else {
-                (Some(below[1] as f64 + floor_top), floor_friction)
-            };
+            let below = crate::basis::body::below_cell(it.body.position);
+            let friction = self.world().block(below).friction;
             // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
             // `tickCount` grows: on the tick after it was born the body reads 1, so its clock is
             // the world's tick minus the tick it was born on.
             let now = (self.game_time - it.born) as i32;
-            let events = crate::items::tick(&mut it.body, now, fluid, ground, friction, 0.0);
+            let bounds = it.body.aabb();
+            let events = crate::items::tick(&mut it.body, now, fluid, friction, 0.0, |wanted| {
+                self.swept_move(bounds, wanted, 0.0)
+            });
             if events.despawn {
                 it.removed = true;
             }
