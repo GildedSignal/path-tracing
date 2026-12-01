@@ -1,0 +1,9 @@
+# A fence beside a fence gate turned along the change: a gate's `facing` is the way through it, so
+# this one (facing east) sits in a north-south wall and the fence to its east is *not* one of the
+# fences the gate joins. The fence's east side is left alone.
+box -3 -2 -3 18 10 18
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_fence[east=false,north=false,south=false,west=false]
+at 1 set 9 1 8 minecraft:oak_fence_gate[facing=east,open=false,powered=false]

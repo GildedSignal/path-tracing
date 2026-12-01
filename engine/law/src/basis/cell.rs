@@ -653,6 +653,41 @@ impl StateId {
         }
     }
 
+    /// `BlockTags.FENCES`, read off the name: every fence the jar has is a `FenceBlock`
+    /// (`nether_brick_fence` included), and `FenceGateBlock` is not one.
+    pub fn is_fence(self) -> bool { self.block().name().ends_with("_fence") }
+
+    /// `FenceBlock.updateShape`: a fence's four sides are state, and a **horizontal** change writes
+    /// the one it names -- `connectsTo(neighbourState, isSideSolid, direction)`:
+    ///
+    /// - `isSameFence`: another fence of the same family (`BlockTags.WOODEN_FENCES`, which
+    ///   `nether_brick_fence` is not in) -- a fence carries no side-solid face, so nothing else
+    ///   holds two fences together;
+    /// - a `FenceGateBlock` that sits **across** the change: a gate's `facing` is the way through
+    ///   it, so the fences beside a gate share no axis with that facing. Nature writes the side
+    ///   true for a gate turned across the change and leaves it alone for one turned along it
+    ///   (`scenarios/connect/fence_beside_gate_across` and `fence_beside_fence_gate`);
+    /// - a side-solid neighbour the jar does not except from connection (`Block.cannotAttach`:
+    ///   leaves, a barrier, a pumpkin, a melon, a jack o'lantern).
+    ///
+    /// `None` when this cell is no fence or the change is not horizontal, which leaves the state
+    /// alone.
+    pub fn fence_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
+        if !self.is_fence() || !direction.is_horizontal() {
+            return None;
+        }
+        let other = neighbour.block().name();
+        let same_fence = neighbour.is_fence()
+            && (other == "nether_brick_fence") == (self.block().name() == "nether_brick_fence");
+        let gate = match neighbour.kind() {
+            CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
+            _ => false,
+        };
+        let except = other.ends_with("_leaves")
+            || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
+        Some(same_fence || gate || (!except && side_sturdy))
+    }
+
     pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {
         match self.kind() {
             CellState::Fluid { kind, cell } => {

@@ -1,0 +1,9 @@
+# A fence's six sides are state, and `FenceBlock.updateShape` writes one of them: a stone placed
+# beside it at tick 1 is a side-solid neighbour that is no exception to connection, so its east
+# side turns true. The law never rewrites a fence's sides at all.
+box -3 -2 -3 18 10 18
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_fence[east=false,north=false,south=false,west=false]
+at 1 set 9 1 8 minecraft:stone

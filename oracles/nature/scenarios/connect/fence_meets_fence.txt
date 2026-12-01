@@ -1,0 +1,9 @@
+# A fence placed beside a fence: `isSameFence` is not the side-solid arm, so the neighbour's east
+# side turns true from a block that is no full cube at all.
+box -3 -2 -3 18 10 18
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_fence[east=false,north=false,south=false,west=false]
+set 10 1 8 minecraft:stone
+at 1 set 9 1 8 minecraft:oak_fence[east=false,north=false,south=false,west=false]

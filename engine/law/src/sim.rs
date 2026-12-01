@@ -1342,10 +1342,17 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    pub fn destroy_block(&mut self, pos: BlockPos, _drop_resources: bool) -> bool {
+    pub fn destroy_block(&mut self, pos: BlockPos, drop_resources: bool) -> bool {
         let old = self.cell(pos);
         if old.is_air() {
             return false;
+        }
+        // `Level.destroyBlock(pos, dropResources, entity, recursionLeft)` pays the block's loot
+        // table where it stood, before the fluid's legacy state takes the cell.
+        if drop_resources {
+            if let Some(loot) = crate::items::cell_loot(old.block().name()) {
+                self.pop_item(pos, loot);
+            }
         }
         let replacement = match old.fluid_info(self.fast_lava) {
             Some((FlowKind::Water, _)) => {
@@ -1755,6 +1762,26 @@ impl<'a, W: World> SimWorld<'a, W> {
                             && !crate::portal_wire::survives(self, pos, axis)
                         {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
+                        }
+                    }
+                    _ if cell.is_fence() => {
+                        // `FenceBlock.updateShape`: a horizontal change rewrites the one side it
+                        // names, and the side is the block's own `connectsTo` row (`cell`).
+                        let neighbour = self.cell(neighbor_pos);
+                        if let Some(side) = cell.fence_side_after(
+                            neighbour,
+                            direction,
+                            neighbour.is_sturdy(direction.opposite()),
+                        ) {
+                            let next = cell.with_bool(DIRECTION[direction as usize], side);
+                            let changed = next != cell;
+                            let action = neighbor::decide_update_or_destroy(
+                                changed,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
                         }
                     }
                     _ => {
