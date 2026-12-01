@@ -1,0 +1,6 @@
+# w7-10-min-min: the smallest world that still parts where w7-10-min.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=unchanged law=minecraft:polished_blackstone_pressure_plate[powered=false]
+# source: 3 lines, 1 cells; here: 3 lines, 1 cells
+box -3 -2 -3 7 9 7
+ticks 20
+set 2 3 0 minecraft:polished_blackstone_pressure_plate[powered=true]

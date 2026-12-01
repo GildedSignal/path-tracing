@@ -1,0 +1,10 @@
+# cmd item replace entity: the stack the command puts in a hand is the game's `equipment.mainhand`
+# path, which the law has no field for yet: played, and counted where the game prints it. The body
+# comes from the scenario op, so the two sides make it the same way; the mob's own tick (frontier
+# b2) is where this verdict parts.
+box -3 -2 -3 18 8 18
+ticks 20
+seed -1618033988749894848
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:cow 8.5 1 8.5 0 0 0 0
+at 1 cmd item replace entity @e[type=minecraft:cow,limit=1] weapon.mainhand with minecraft:diamond_sword

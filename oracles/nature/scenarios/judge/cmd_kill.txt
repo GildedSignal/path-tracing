@@ -1,0 +1,11 @@
+# cmd kill: a plain entity is discarded where it stands, and a falling block the command names stops
+# falling: the game's own removal, not a health it spent.
+box -3 -2 -3 18 12 18
+ticks 24
+seed -8081122334455667788
+fill 0 0 0 15 0 15 minecraft:stone
+at 1 cmd summon minecraft:item ~x 3 ~z {Item:{id:"minecraft:stone",count:1}}
+at 6 cmd kill @e[type=minecraft:item,limit=1]
+# a sand falls from the command's own cell, and is killed in the air
+at 8 cmd setblock ~x 10 ~z minecraft:sand
+at 11 cmd kill @e[type=minecraft:falling_block,limit=1]
