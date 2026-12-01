@@ -374,7 +374,13 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
     // the wander, and `Sensing` is never asked — so this world's mob reads no body. A zombie's hunt
     // does read one, and its turns move `lastCanUseCheck` and the attack cooldown: that is the next
     // machine, and it is named in the report rather than posed here as though it were read.
-    let record = [Draw::Int(1); 512];
+    // Its AI's draws, one turn at a time: the wander's failing interval and the two look gates, on
+    // the parity turns the selector is asked. `Mob.baseTick`'s ambience is the body's own tick and is
+    // not in a record.
+    let mut record = Vec::new();
+    for tick in 1..=TICKS as i32 + 4 {
+        if mob::ai_turn(tick, 0) { record.extend([Draw::Int(1), Draw::Float(0.5), Draw::Float(0.5)]); }
+    }
     // The cow rides the same world's calendar: `Class::Mob` is a column of `SimWorld` beside
     // the cell's and the fluid's, so one `step_tick` carries the bot, the line and the cow.
     let cow = sim.spawn(&COW, Vec3::new(COW_AT[0], COW_AT[1], COW_AT[2]), 0, &record);
@@ -502,7 +508,7 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
             }
         }
         let turns = claimed.iter().filter(|c| **c <= t).count();
-        assert_eq!(sim.draws_taken(cow), start_draws + turns, "tick {t}: the cow took one draw a turn");
+        assert_eq!(sim.draws_taken(cow), start_draws + 3 * turns, "tick {t}: the cow took its three draws a turn");
     }
 
     // The schedule is the row's: after the body's first turn the AI is asked on

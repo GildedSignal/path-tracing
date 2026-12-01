@@ -166,7 +166,7 @@ concrete_powder_into_water-min.txt PASS
 concrete_powder_into_water.txt PASS
 concrete_powder_onto_slab_in_water.txt PASS
 corner.txt PASS
-cow_drop_3-min.txt FAIL
+cow_drop_3-min.txt PASS
 cow_drop_3.txt FAIL
 cow_fling.txt FAIL
 cow_into_water.txt FAIL

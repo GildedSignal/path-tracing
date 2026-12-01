@@ -284,3 +284,7 @@ ranged seen 5 jar:RangedAttackGoal.tick
 # `RangedAttackGoal`'s clock and reach; `shot <kind> <index> <power f32> <inaccuracy f32>` is what
 # the kind's `performRangedAttack` hands `Projectile.shoot`; and `leap <name> <f64|int>` and
 # `ranged <name> <int>` are the two goals' own rule numbers, beside `wander`'s.
+goal cow 1 look 3ca3d70a - - - jar:AbstractCow.registerGoals
+goal cow 2 look_around 3ca3d70a - - - jar:AbstractCow.registerGoals
+goal pig 1 look 3ca3d70a - - - jar:Pig.registerGoals
+goal pig 2 look_around 3ca3d70a - - - jar:Pig.registerGoals

@@ -117,7 +117,7 @@ pub fn calculate_view_vector(yaw: f32, pitch: f32) -> crate::Vec3 {
 /// `RandomSource.create(long)` = `LegacyRandomSource` / `SingleThreadedRandomSource`: the 48-bit
 /// java.util.Random LCG, `seed = (s ^ 0x5DEECE66D) & (2^48 - 1)`, `next(bits) = seed' >>> (48 - bits)`,
 /// with `MarsagliaPolarGaussian` for gaussians.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct JavaRandom {
     seed: u64,
     next_gaussian: f64,

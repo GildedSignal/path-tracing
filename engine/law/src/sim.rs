@@ -801,8 +801,13 @@ pub struct SimWorld<'a, W: World> {
     turn_scratch: Vec<Crossing<Turn>>,
     /// The world's mobs, in the order they were spawned: the column's own state, beside the cells'.
     mobs: Vec<crate::mob::Mob>,
-    /// The draws each mob will take, in the order its AI asks. A record that runs out is a refusal.
+    /// The draws each mob will take, in the order its AI asks. A record that runs out is a refusal
+    /// — and the record of a mob that draws live is empty, its source its own random
+    /// ([`SimWorld::spawn_live`]).
     mob_draws: Vec<crate::mob::Draws<'a>>,
+    /// The mobs whose draws come from their own random rather than from a record: `Entity.random`,
+    /// the one source `Mob.baseTick` and the goal selector both read.
+    mob_live: Vec<bool>,
     /// The bodies a mob can perceive: `Sensing`'s entries, in the caller's order.
     mob_posed: Vec<crate::mob::Body>,
     /// One handle per mob: its turn's slot on the one calendar, for the whole of its life.
@@ -865,6 +870,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             turn_scratch: Vec::new(),
             mobs: Vec::new(),
             mob_draws: Vec::new(),
+            mob_live: Vec::new(),
             mob_posed: Vec::new(),
             mob_handles: Vec::new(),
             mob_last: Vec::new(),
@@ -1099,11 +1105,28 @@ impl<'a, W: World> SimWorld<'a, W> {
         let slot = self.mobs.len() as u32;
         self.mobs.push(crate::mob::Mob::new(row, position, id));
         self.mob_draws.push(crate::mob::Draws::new(draws));
+        self.mob_live.push(false);
         self.mob_last.push(self.game_time.max(0) as u64);
         let facts = self.mob_facts(slot);
         let handle = self.calendar.place(turn_entry(&TurnFacts::Mob(facts)));
         self.mob_handles.push(handle);
         slot
+    }
+
+    /// A mob that draws from **its own** random, as the jar's does: the seed is the body's
+    /// (`Entity.random`, which nature prints on its `R` line) and every draw afterwards is the
+    /// jar's — `Mob.baseTick`'s one a tick, the goal selector's on its parity.
+    pub fn spawn_live(&mut self, row: &'static crate::mob::Row, position: Vec3, id: i32, seed: i64) -> u32 {
+        let slot = self.spawn(row, position, id, &[]);
+        self.mobs[slot as usize].random.set_seed(seed);
+        self.mob_live[slot as usize] = true;
+        slot
+    }
+
+    /// A live mob's own state, which the caller sets at spawn (a summon's velocity) and reads back
+    /// as the tick leaves it.
+    pub fn mob_mut(&mut self, slot: u32) -> &mut crate::mob::Mob {
+        &mut self.mobs[slot as usize]
     }
 
     /// A body the world's mobs can perceive. The nearest within `FOLLOW_RANGE` whose sight line is
@@ -1179,13 +1202,17 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn run_mob_turn(&mut self, cause: crate::mob::MobCause, now: u64) {
         let i = cause.mob as usize;
         let gap = now.saturating_sub(self.mob_last[i]);
+        let live = self.mob_live[i];
         {
             let Self { world, mobs, mob_draws, mob_posed, mob_log, .. } = self;
             mob_log.causes.push(cause);
-            if gap > 1 {
-                mobs[i].idle(&*world, (gap - 1) as i32);
-            }
-            let step = mobs[i].tick(&*world, mob_posed, &mut mob_draws[i]);
+            let step = if live {
+                if gap > 1 { mobs[i].idle_live(&*world, (gap - 1) as i32); }
+                mobs[i].tick_live(&*world, mob_posed)
+            } else {
+                if gap > 1 { mobs[i].idle(&*world, (gap - 1) as i32); }
+                mobs[i].tick(&*world, mob_posed, &mut mob_draws[i])
+            };
             if let Some((body, hit)) = step.hit {
                 mob_log.hits.push((i, body, hit));
             }

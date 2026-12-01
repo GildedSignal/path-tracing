@@ -41,6 +41,15 @@ fn row_of(kind: &str) -> &'static Row {
     KINDS.iter().find(|(name, _)| *name == format!("minecraft:{kind}")).unwrap_or_else(|| panic!("no kind {kind}")).1
 }
 
+/// A cow's idle turn, `turns` of them: the wander's failing interval and the two look gates, in the
+/// order `GoalSelector` asks them. `Mob.baseTick`'s ambience is the body's own tick, so a record of
+/// the AI's draws does not hold it.
+fn cow_turns(turns: usize) -> Vec<Draw> {
+    let mut values = Vec::new();
+    for _ in 0..turns { values.extend([Draw::Int(1), Draw::Float(0.5), Draw::Float(0.5)]); }
+    values
+}
+
 /// One mob's state, field by field: the boundary a witness compares, with every field naming itself
 /// in a failure. A whole-struct `PartialEq` would also compare the row pointer and hide which field
 /// moved.
@@ -81,7 +90,7 @@ fn a_cow_standing_in_a_world_wakes_nothing_until_its_wander_is_due() {
     let mut world = SimWorld::new(&base);
     // Every interval draw is a miss, so the cow stands for the whole window: the state the claim is
     // about, and the wander is never anything but due.
-    let draws = [Draw::Int(1); 128];
+    let draws = cow_turns(128);
     let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &draws);
 
     // Before its first turn: one entry, nothing asked, nothing looked at, nothing woken.
@@ -122,7 +131,7 @@ fn a_cow_standing_in_a_world_wakes_nothing_until_its_wander_is_due() {
     // Tick 1 is the body's (it has ground to find), then the AI's parity: every even tick of 64.
     assert_eq!(turns, 1 + 32, "the body's first turn, then the parity's");
     // The cadence's own price: one interval draw an AI turn, taken from the record.
-    assert_eq!(world.draws_taken(cow), turns as usize, "one draw an AI turn");
+    assert_eq!(world.draws_taken(cow), 3 * turns as usize, "the wander's interval and the two look gates an AI turn");
 
     // The entry now: the AI's, judged by the bound the gate will draw against.
     let entry = world.calendar().entry(handle).expect("a placed entry");
@@ -208,7 +217,8 @@ fn a_world_that_turns_a_mob_is_the_mob_ticked_every_tick() {
     // The cow's first AI turn starts a walk to a point two blocks along +x; every later draw is a
     // miss, so the walk is the whole of the window.
     let mut record: Vec<Draw> = vec![Draw::Int(0), Draw::Float(0.5), Draw::Int(12), Draw::Int(7), Draw::Int(10)];
-    record.extend((0..256).map(|_| Draw::Int(1)));
+    // Once the walk is over the gates are asked again: the wander's interval and the two look gates.
+    for _ in 0..256 { record.extend([Draw::Int(1), Draw::Float(0.5), Draw::Float(0.5)]); }
 
     let base = ground();
     let mut hand = Mob::new(&COW, Vec3::new(0.5, 0.0, 0.5), 0);
@@ -261,7 +271,7 @@ fn a_carried_tick_is_the_tick() {
                 carried.on_ground = true;
                 carried.velocity = Vec3::new(velocity, rest, -velocity);
                 let mut ticked = carried.clone();
-                let mut draws = mob::Draws::new(&[Draw::Int(1); 64]);
+                let values = cow_turns(64); let mut draws = mob::Draws::new(&values);
                 carried.idle(&base, ticks);
                 for _ in 0..ticks {
                     ticked.tick(&base, &[], &mut draws);
@@ -295,7 +305,7 @@ fn a_body_with_somewhere_to_be_owes_the_next_tick() {
     assert!(!m.moving());
 
     let mut world = SimWorld::new(&base);
-    let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &[Draw::Int(1); 64]);
+    let values = cow_turns(64); let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &values);
     // The caller steers it: the entry moves to the next tick, and the cause says whose turn it is.
     world.steer(cow, vec![[8.5, 0.0, 0.5]]);
     let entry = world.calendar().entry(world.mob_handle(cow)).expect("a placed entry");
@@ -321,7 +331,7 @@ fn a_record_that_runs_out_is_a_refusal() {
     let base = ground();
     let mut world = SimWorld::new(&base);
     // One interval draw for ten ticks: the second AI turn asks for a draw the record does not hold.
-    world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &[Draw::Int(1)]);
+    let values = cow_turns(1); world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &values);
     for _ in 0..10 {
         world.step_tick();
     }
@@ -333,7 +343,7 @@ fn a_record_that_runs_out_is_a_refusal() {
 fn one_edit_under_a_mob_wakes_exactly_its_turn() {
     let base = ground();
     let mut world = SimWorld::new(&base);
-    let draws = [Draw::Int(1); 64];
+    let draws = cow_turns(64);
     let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &draws);
     let zombie = world.spawn(&ZOMBIE, Vec3::new(40.5, 0.0, 40.5), 1, &draws);
     let handle = world.mob_handle(cow);

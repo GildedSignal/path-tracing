@@ -30,7 +30,24 @@ use law::sim::{SimWorld, WorldTick};
 use law::{server_tick, BoxWorld, Input, PlayerState, Vec3, World};
 
 /// The draw record a cow needs: every interval draw is a miss, so it stands for the whole window.
-const STANDING: [Draw; 256] = [Draw::Int(1); 256];
+/// A cow's idle turns, tick by tick: `AbstractCow.registerGoals`' three goals in `GoalSelector`'s
+/// order — the wander's missed interval, then the two look gates' floats — on the ticks the selector
+/// is asked (`ai_turn(tick, 0)`), and only the two look gates past `noActionTime`'s hundred.
+/// `Mob.baseTick`'s ambience is the body's own tick and is not in a record of the AI's draws.
+const STANDING: [Draw; 3 * 160] = {
+    let mut values = [Draw::Int(1); 3 * 160];
+    let mut at = 0;
+    let mut tick = 1;
+    while tick <= 160 {
+        if tick <= 1 || tick % 2 == 0 {
+            if tick < 100 { values[at] = Draw::Int(1); at += 1; }
+            values[at] = Draw::Float(0.5); at += 1;
+            values[at] = Draw::Float(0.5); at += 1;
+        }
+        tick += 1;
+    }
+    values
+};
 
 /// Flat stone: a floor at y = -1 and air above, out past every follow range and every fall.
 fn ground() -> BoxWorld {
@@ -273,7 +290,9 @@ fn the_mob_column_is_read_when_it_holds_a_turn_and_not_before() {
 fn a_cow_reads_the_ground_a_bot_wrote() {
     // The cow's first AI turn starts a walk: an interval hit, the 1-in-1000 check, the drawn point.
     let record: Vec<Draw> = vec![Draw::Int(0), Draw::Float(0.5), Draw::Int(12), Draw::Int(7), Draw::Int(10)];
-    let record = [record, vec![Draw::Int(1); 64]].concat();
+    let mut tail = Vec::new();
+    for _ in 0..64 { tail.extend([Draw::Int(1), Draw::Float(0.5), Draw::Float(0.5)]); }
+    let record = [record, tail].concat();
     let base = ground();
 
     /// The same cow in a fresh world: the goal's point steered at, the cell under it optionally

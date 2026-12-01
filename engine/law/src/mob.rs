@@ -133,6 +133,16 @@ pub enum Goal {
     /// computed and then dropped by a kind whose shot takes its power from itself, which is why the
     /// row carries them here rather than in `Row`.
     Ranged { speed_modifier: f64, interval: i32, radius: f32, power: f32, inaccuracy: f32 },
+    /// `LookAtPlayerGoal`: one `nextFloat` a turn against `probability`, and — a player within
+    /// `lookDistance` and in sight — a look of `40 + nextInt(40)` ticks. Alone on a plain there is
+    /// nobody to look at, so the gate's own draw is the whole of what the goal spends; it still
+    /// holds `LOOK`, which is why a goal below it in the list waits its turn.
+    Look { probability: f32 },
+    /// `RandomLookAroundGoal`: one `nextFloat` a turn against `probability`; a start draws the
+    /// direction (`6.283185307179586 * nextDouble`) and the time (`20 + nextInt(20)`), and over
+    /// `lookTime >= 0` it holds `MOVE` and `LOOK` — so while it looks about, the wander below it is
+    /// not even asked, and draws nothing.
+    LookAround { probability: f32 },
 }
 
 /// `LeapAtTargetGoal.canUse`'s distance band on the squared distance to the target: at least four
@@ -151,6 +161,10 @@ pub const RANGED_SEEN: i32 = 5;
 /// `Mth.clamp(distanceFactor, 0.1f, 1.0f)`, the power a goal hands `performRangedAttack`.
 pub const RANGED_LOW: f32 = 0.1;
 pub const RANGED_HIGH: f32 = 1.0;
+/// `Mob.getAmbientSoundInterval`, the clock `Mob.baseTick`'s one draw a tick is compared against:
+/// `ambientSoundTime` starts at minus it, so a body whose random draws small numbers still spends
+/// its first eighty ticks in silence.
+pub const AMBIENT_INTERVAL: i32 = 80;
 
 /// `mob_attack`'s row (`data/minecraft/damage_type/mob_attack.json`): armour applies, exhaustion
 /// 0.1, scaled when a living non-player caused it. The amount is the attacker's.
@@ -171,7 +185,13 @@ pub const COW: Row = Row {
     eye: 1.3,
     hit: None,
     attack_interval: 0,
-    goals: &[Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }],
+    goals: &[
+        Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 },
+        // `AbstractCow.registerGoals`, after the wander: `LookAtPlayerGoal(this, Player.class, 6.0f)`
+        // at 6 and `RandomLookAroundGoal(this)` at 7, both at the goal's own `0.02f`.
+        Goal::Look { probability: 0.02 },
+        Goal::LookAround { probability: 0.02 },
+    ],
 };
 
 /// `Zombie.createAttributes` over `Monster.createMonsterAttributes` and `Mob.createMobAttributes`
@@ -634,13 +654,17 @@ pub const PHANTOM: Row = Row {
     goals: &[],
 };
 
-/// `Pig` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.PIG`'s 0.9 x 0.9 box and 0.765000001 eye, and `Pig.registerGoals`'s row: `Wander` at 6.
-/// No other goal its selectors hold has a row yet: FloatGoal(0) PanicGoal(1) BreedGoal(3) TemptGoal(4) TemptGoal(4) FollowParentGoal(5) LookAtPlayerGoal(7) RandomLookAroundGoal(8).
+/// `Pig` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.PIG`'s 0.9 x 0.9 box and 0.765000001 eye, and `Pig.registerGoals`'s row: `Wander` at 6, then the two look goals — `LookAtPlayerGoal` at 7 and `RandomLookAroundGoal` at 8, both `0.02f`.
+/// No other goal its selectors hold has a row yet: FloatGoal(0) PanicGoal(1) BreedGoal(3) TemptGoal(4) TemptGoal(4) FollowParentGoal(5).
 pub const PIG: Row = Row {
     speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
     width: 0.9, height: 0.9, eye: 0.765000001,
     hit: None, attack_interval: 0,
-    goals: &[Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }],
+    goals: &[
+        Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 },
+        Goal::Look { probability: 0.02 },
+        Goal::LookAround { probability: 0.02 },
+    ],
 };
 
 /// `Piglin` (MOVEMENT_SPEED 0.3499999940395355, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 5.0), `EntityTypes.PIGLIN`'s 0.6 x 1.95 box and 1.79 eye.
@@ -1162,6 +1186,17 @@ pub struct Mob {
     pub see_time: i32,
     /// `PathNavigation.speedModifier`, set by whichever goal started the walk.
     pub speed_modifier: f64,
+    /// `Mob.ambientSoundTime`: starts at `-getAmbientSoundInterval()` (`80`), rises by one a tick and
+    /// is set back there when a draw comes under it.
+    pub ambient_sound_time: i32,
+    /// The clock of a look goal — `LookAtPlayerGoal.lookTime`, `RandomLookAroundGoal.lookTime` — which
+    /// runs while it is `>= 0`. One field for the two because a goal selector runs one of them.
+    pub look_time: i32,
+    /// `Entity.isRemoved`.
+    pub removed: bool,
+    /// `Entity.random`: the body's own source, which `Mob.baseTick` and the goal selector both draw
+    /// from. The one random a mob has; a witness may hand the AI a record instead ([`Draws`]).
+    pub random: crate::math::JavaRandom,
 }
 
 impl Mob {
@@ -1171,6 +1206,8 @@ impl Mob {
             speed: 0.0, forward: 0.0, sideways: 0.0, jumping: false, no_jump_delay: 0, tick_count: 0, game_time: 0, id,
             no_action_time: 0, route: Vec::new(), running: None, wanted: None, target: None,
             ticks_until_next_attack: 0, last_can_use_check: 0, attack_time: -1, see_time: 0, speed_modifier: 0.0,
+            ambient_sound_time: -AMBIENT_INTERVAL, look_time: -1, removed: false,
+            random: crate::math::JavaRandom::new(0),
         }
     }
 
@@ -1238,8 +1275,48 @@ impl Mob {
         }
     }
 
+    /// `Mob.baseTick`'s ambience: the one draw **every** tick owes, on the AI's turns and on the ticks
+    /// between them alike. `random.nextInt(1000) < ambientSoundTime++`; a sound that comes under the
+    /// rising clock puts it back to `-getAmbientSoundInterval()` and spends no further draw
+    /// (`playAmbientSound` is a sound, not a roll).
+    ///
+    /// It is `baseTick`, not `serverAiStep`: a witness whose record is the AI's draws leaves it out,
+    /// and a body ticking from its own random ([`Mob::tick_live`]) spends it first, as the jar does.
+    pub fn base_tick(&mut self, draws: &mut impl Source) {
+        let roll = draws.next_int(1000);
+        let due = roll < self.ambient_sound_time;
+        self.ambient_sound_time += 1;
+        if due { self.ambient_sound_time = -AMBIENT_INTERVAL; }
+    }
+
+    /// One tick with the body's **own** random: `Entity.random`, which `Mob.baseTick` and the goal
+    /// selector both draw from in the jar. [`Mob::tick`] takes a witness's record instead; the two are
+    /// the same tick, and the copy in and out is how one source is lent to both.
+    pub fn tick_live(&mut self, world: &impl World, foes: &[Body]) -> Step {
+        let mut random = self.random;
+        let step = {
+            let mut live = Live::new(&mut random);
+            self.base_tick(&mut live);
+            self.tick(world, foes, &mut live)
+        };
+        self.random = random;
+        step
+    }
+
+    /// [`Mob::idle`] with the body's own random: the carried ticks owe their one draw each, in the
+    /// order the ticks come, before the tick that follows them.
+    pub fn idle_live(&mut self, world: &impl World, ticks: i32) {
+        let mut random = self.random;
+        {
+            let mut live = Live::new(&mut random);
+            for _ in 0..ticks { self.base_tick(&mut live); }
+        }
+        self.random = random;
+        self.idle(world, ticks);
+    }
+
     /// One tick, in `Mob.serverAiStep`'s order.
-    pub fn tick(&mut self, world: &impl World, foes: &[Body], draws: &mut Draws) -> Step {
+    pub fn tick(&mut self, world: &impl World, foes: &[Body], draws: &mut impl Source) -> Step {
         self.tick_count += 1;                                        // ServerLevel.tickNonPassenger
         self.game_time += 1;                                         // Level.tick
         self.no_action_time += 1;                                    // Mob.serverAiStep
@@ -1251,19 +1328,27 @@ impl Mob {
             if let Some(i) = self.running.filter(|i| !continues(self, *i, foes)) { stop(self, i); }
             if self.running.is_none() {
                 for (i, goal) in self.row.goals.iter().enumerate() {
-                    if can_use(world, self, *goal, foes, draws, &mut out) { start(self, i, *goal, foes); break; }
+                    if can_use(world, self, *goal, foes, draws, &mut out) { start(self, i, *goal, foes, draws); break; }
                 }
+            }
+            // `GoalSelector.tickRunningGoals(true)`: a running `LookAtPlayerGoal` spends a tick of its
+            // look (`RandomLookAroundGoal` asks for an update every tick, and is spent below).
+            if matches!(self.running.and_then(|i| self.row.goals.get(i)), Some(Goal::Look { .. })) {
+                self.look_time -= 1;
             }
         }
         out.goal = self.running;
         // GoalSelector.tickRunningGoals: off the AI's tick only a goal that requires an update every
-        // tick runs — `MeleeAttackGoal` and `RangedAttackGoal` say true, while `RandomStrollGoal` and
-        // `LeapAtTargetGoal` have no tick at all.
+        // tick runs — `MeleeAttackGoal`, `RangedAttackGoal` and `RandomLookAroundGoal` say true, while
+        // `RandomStrollGoal`, `LookAtPlayerGoal` and `LeapAtTargetGoal` say nothing.
         match self.running.and_then(|i| self.row.goals.get(i)).copied() {
             Some(Goal::Melee { .. }) => melee(world, self, foes, &mut out),
             Some(Goal::Ranged { speed_modifier, interval, radius, power, inaccuracy }) => {
                 ranged(world, self, foes, draws, &mut out, speed_modifier, interval, radius, power, inaccuracy);
             }
+            // `RandomLookAroundGoal.tick`: the clock falls by one — and it is the only thing the goal
+            // moves that the trace carries, because the look itself is `LookControl`'s.
+            Some(Goal::LookAround { .. }) => self.look_time -= 1,
             _ => {}
         }
         // PathNavigation.tick: drop the waypoints the body stands on, then steer at the next.
@@ -1341,6 +1426,35 @@ impl<'a> Draws<'a> {
     }
 }
 
+/// Where a tick's draws come from: the body's own random ([`Live`]) or a witness's record
+/// ([`Draws`]). One trait, because the jar has one source and the law must not know which it has
+/// while it runs a goal — the order of the draws is the same either way.
+pub trait Source {
+    fn next_int(&mut self, bound: i32) -> i32;
+    fn next_float(&mut self) -> f32;
+    fn next_double(&mut self) -> f64;
+}
+
+impl Source for Draws<'_> {
+    fn next_int(&mut self, bound: i32) -> i32 { Draws::next_int(self, bound) }
+    fn next_float(&mut self) -> f32 { Draws::next_float(self) }
+    fn next_double(&mut self) -> f64 { Draws::next_double(self) }
+}
+
+/// `Entity.random` drawn live: the world's mobs tick from their own source, so a cow's draws are the
+/// cow's, in the jar's order, and no record has to be written.
+pub struct Live<'a> { random: &'a mut crate::math::JavaRandom }
+
+impl<'a> Live<'a> {
+    pub fn new(random: &'a mut crate::math::JavaRandom) -> Self { Self { random } }
+}
+
+impl Source for Live<'_> {
+    fn next_int(&mut self, bound: i32) -> i32 { self.random.next_int(bound) }
+    fn next_float(&mut self) -> f32 { self.random.next_float() }
+    fn next_double(&mut self) -> f64 { self.random.next_double() }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The goals: `RandomStrollGoal` and `MeleeAttackGoal`, as the jar runs them.
 
@@ -1350,7 +1464,7 @@ impl<'a> Draws<'a> {
 /// wide) walked `xz` blocks out from the body, lifted out of solid ground and refused where it is
 /// water. The score is `PathfinderMob.getWalkTargetValue`, which neither kind overrides, so it is
 /// `0.0` everywhere and the **first** candidate wins.
-pub fn wander_target(world: &impl World, at: Vec3, xz: i32, y: i32, draws: &mut Draws) -> Option<Vec3> {
+pub fn wander_target(world: &impl World, at: Vec3, xz: i32, y: i32, draws: &mut impl Source) -> Option<Vec3> {
     // The one draw in a thousand that takes `RandomStrollGoal.getPosition` instead: `LandRandomPos`
     // only seeks dry ground, so the fallback skips the lift and the water test.
     let land = draws.next_float() >= 0.001f32;
@@ -1375,7 +1489,7 @@ fn solid(world: &impl World, cell: BlockPos) -> bool {
     !world.block(cell).air && !world.collision_shape(cell, CollisionContext::empty(cell[1] as f64)).is_empty()
 }
 
-fn can_use(world: &impl World, m: &mut Mob, goal: Goal, foes: &[Body], draws: &mut Draws, out: &mut Step) -> bool {
+fn can_use(world: &impl World, m: &mut Mob, goal: Goal, foes: &[Body], draws: &mut impl Source, out: &mut Step) -> bool {
     match goal {
         // RandomStrollGoal.canUse: no action for a hundred ticks, one draw in `reduced(interval)`, a
         // drawn point.
@@ -1414,10 +1528,18 @@ fn can_use(world: &impl World, m: &mut Mob, goal: Goal, foes: &[Body], draws: &m
             Some(i) => { m.target = Some(i); true }
             None => false,
         },
+        // LookAtPlayerGoal.canUse: the draw comes first, whatever is around; then
+        // `getNearestPlayer(TargetingConditions, mob, x, eyeY, z)` within `lookDistance`. The law's
+        // foe slice holds bodies, not hands, and a scenario's player is placed by an op the judge
+        // refuses, so there is nobody to look at and the goal cannot start: the draw is the whole of
+        // what it spends here, and the look it would have taken is `LookControl`'s.
+        Goal::Look { probability } => { let _ = draws.next_float() < probability; false }
+        // RandomLookAroundGoal.canUse: one draw against its probability, and nothing else at all.
+        Goal::LookAround { probability } => draws.next_float() < probability,
     }
 }
 
-fn start(m: &mut Mob, index: usize, goal: Goal, foes: &[Body]) {
+fn start(m: &mut Mob, index: usize, goal: Goal, foes: &[Body], draws: &mut impl Source) {
     m.running = Some(index);
     match goal {
         // RandomStrollGoal.start: navigation.moveTo(x, y, z, speedModifier) replaces the path.
@@ -1436,6 +1558,15 @@ fn start(m: &mut Mob, index: usize, goal: Goal, foes: &[Body]) {
         Goal::Leap { yd } => leap(m, foes, yd),
         // RangedAttackGoal has no `start`: its clock begins at -1 in the constructor.
         Goal::Ranged { .. } => {}
+        // RandomLookAroundGoal.start: the direction it will look in (`6.283185307179586 * nextDouble`
+        // around the circle) and the clock it holds `MOVE` and `LOOK` for (`20 + nextInt(20)`). The
+        // direction is `LookControl`'s input and moves nothing the trace carries.
+        Goal::LookAround { .. } => {
+            let _direction = draws.next_double() * 6.283185307179586;
+            m.look_time = 20 + draws.next_int(20);
+        }
+        // LookAtPlayerGoal.start: `lookTime = 40 + nextInt(40)`, then the look itself.
+        Goal::Look { .. } => m.look_time = 40 + draws.next_int(40),
     }
 }
 
@@ -1464,7 +1595,7 @@ fn leap(m: &mut Mob, foes: &[Body], yd: f32) {
 /// which with the two bounds equal to forty is forty whatever the distance. So the row's `power` and
 /// `inaccuracy` are what leaves, and the interval is the row's one number. A kind that passes two
 /// different bounds, or that reads the clamped factor, is a field away.
-fn ranged(world: &impl World, m: &mut Mob, foes: &[Body], draws: &mut Draws, out: &mut Step,
+fn ranged(world: &impl World, m: &mut Mob, foes: &[Body], draws: &mut impl Source, out: &mut Step,
           speed_modifier: f64, interval: i32, radius: f32, power: f32, inaccuracy: f32) {
     let Some(i) = m.target.filter(|i| *i < foes.len()) else { return };
     let target = foes[i];
@@ -1495,7 +1626,7 @@ fn ranged(world: &impl World, m: &mut Mob, foes: &[Body], draws: &mut Draws, out
 /// `Llama.spit` over `Projectile.shoot`: the direction to the target's third height from the mouth
 /// the spit leaves, its vertical lifted by a fifth of the horizontal distance, then `body`'s spread,
 /// shot and facing. The six draws are `RandomSource.triangle`'s two an axis.
-fn spit(m: &Mob, target: Body, draws: &mut Draws, power: f32, inaccuracy: f32) -> body::Launch {
+fn spit(m: &Mob, target: Body, draws: &mut impl Source, power: f32, inaccuracy: f32) -> body::Launch {
     let dx = target.position.x - m.position.x;
     let mouth = m.position.y + m.row.eye as f64 - 0.10000000149011612;      // getEyeY() - 0.1
     let dy = (target.position.y + target.height as f64 * (1.0 / 3.0)) - mouth;
@@ -1518,6 +1649,8 @@ fn stop(m: &mut Mob, index: usize) {
     match m.row.goals.get(index) {
         Some(Goal::Leap { .. }) => {}
         Some(Goal::Ranged { .. }) => { m.target = None; m.see_time = 0; m.attack_time = -1; }
+        // Neither look goal overrides `stop`: no navigation, no target, no clock to clear.
+        Some(Goal::Look { .. }) | Some(Goal::LookAround { .. }) => {}
         _ => {
             m.route.clear();
             m.wanted = None;
@@ -1538,6 +1671,11 @@ fn continues(m: &Mob, index: usize, foes: &[Body]) -> bool {
         Some(Goal::Leap { .. }) => !m.on_ground,
         // RangedAttackGoal.canContinueToUse: `canUse() || (target.isAlive() && !navigation.isDone())`.
         Some(Goal::Ranged { .. }) => m.target.is_some_and(|i| i < foes.len()) || !m.route.is_empty(),
+        // LookAtPlayerGoal.canContinueToUse: a live body in reach, and `lookTime > 0`. The law's foe
+        // slice holds no hand, so the clock is the whole of the test it can state.
+        Some(Goal::Look { .. }) => m.look_time > 0,
+        // RandomLookAroundGoal.canContinueToUse: `lookTime >= 0`.
+        Some(Goal::LookAround { .. }) => m.look_time >= 0,
         None => false,
     }
 }
@@ -1752,6 +1890,9 @@ impl Row {
                 }
                 Goal::Leap { .. } => out.leap = clock::reduced(LEAP_INTERVAL),
                 Goal::Ranged { interval, .. } => out.shot = interval,
+                // A look goal owns no cadence: its gate is one draw a turn, and its clock is the
+                // `requiresUpdateEveryTick` that makes a body at rest owe a turn every tick.
+                Goal::Look { .. } | Goal::LookAround { .. } => {}
             }
         }
         out

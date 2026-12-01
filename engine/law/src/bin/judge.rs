@@ -106,6 +106,9 @@ enum Held {
     Boat(usize),
     Pearl(usize),
     Item(usize),
+    /// A mob on the world's mob column: the body the goal selector drives, drawing from its own
+    /// random (`mob::Mob`), not a plain living body.
+    Mob(u32),
 }
 
 struct Law<'a> {
@@ -154,10 +157,21 @@ impl<'a> Law<'a> {
                     self.entities.push((leak(kind), Held::Pearl(self.world.pearls.len() - 1)));
                     return Ok(());
                 }
+                if kind == "cow" {
+                    // `ServerLevel` numbers every body from one counter, and nature resets it per
+                    // scenario: the first body a scenario makes has id 1, so a body's id is the order
+                    // it appeared in (`Mob.serverAiStep`'s parity is `(tickCount + id) % 2`).
+                    let id = self.entities.len() as i32 + 1;
+                    let slot = self.world.spawn_live(&law::mob::COW, at, id, 0);
+                    let m = self.world.mob_mut(slot);
+                    m.velocity = motion;
+                    m.y_rot = yaw;
+                    self.entities.push((leak(kind), Held::Mob(slot)));
+                    return Ok(());
+                }
                 let (width, height, eye) = match kind {
-                    "cow" => (0.9f32, 1.4f32, 1.3f32),
-                    "zombie" => (0.6, 1.95, 1.74),
-                    "pig" => (0.9, 0.9, 0.765),
+                    "zombie" => (0.6f32, 1.95f32, 1.74f32),
+                    "pig" => (0.9f32, 0.9f32, 0.765f32),
                     other => return Err(format!("summon {other}: no law row in the judge yet")),
                 };
                 let mut e = law::sim::SimLivingEntity::default();
@@ -222,6 +236,10 @@ impl<'a> Law<'a> {
             Held::Item(i) => {
                 let e = &self.world.items[i];
                 (e.body.position, e.body.velocity, e.yaw, e.body.on_ground, e.removed, format!("{:x}", e.random.state()))
+            }
+            Held::Mob(i) => {
+                let m = self.world.mob(i as u32);
+                (m.position, m.velocity, m.y_rot, m.on_ground, m.removed, format!("{:x}", m.random.state()))
             }
         };
         format!(
@@ -315,6 +333,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
                     Held::Falling(i) => law.world.falling_blocks[i].random.set_seed(seed),
                     Held::Living(i) => law.world.living_entities[i].random.set_seed(seed),
                     Held::Item(i) => law.world.items[i].random.set_seed(seed),
+                    Held::Mob(i) => law.world.mob_mut(i).random.set_seed(seed),
                     Held::Boat(_) | Held::Pearl(_) => {}
                 }
             }
