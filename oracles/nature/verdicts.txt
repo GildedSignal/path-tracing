@@ -231,6 +231,7 @@ repeater_delay_1.txt PASS
 repeater_delay_2.txt PASS
 repeater_delay_3.txt PASS
 repeater_delay_4.txt PASS
+repeater_locked.txt PASS
 sand_grid_25.txt PASS
 sand_h1.txt PASS
 sand_h16.txt PASS
