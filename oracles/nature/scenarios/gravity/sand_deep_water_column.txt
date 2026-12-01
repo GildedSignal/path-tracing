@@ -1,0 +1,9 @@
+# Sand is not a powder: `FallingBlockEntity.tick @92-131` never sets its `inWater`, so it keeps the
+# flight recurrence through the whole column — no damping, no discard — and lands on the floor
+# under the water.
+box -3 -2 -3 18 22 18
+ticks 60
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 8 1 8 8 12 8 minecraft:water
+at 0 set 8 20 8 minecraft:sand

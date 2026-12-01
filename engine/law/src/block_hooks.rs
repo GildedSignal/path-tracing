@@ -1038,6 +1038,16 @@ pub mod scheduled {
         }
     }
 
+    /// `RedstoneLampBlock.tick` @0-41: the turn is only the **darkening** half of `lamp_edge` — a
+    /// lit lamp whose signal came back while its turn was owed stays lit — and the write carries
+    /// `CLIENTS` alone (@36-37: `setBlock(…, 2)`), so nothing hears it: a lamp is the end of a wire.
+    pub fn lamp(state: StateId, signal: bool) -> Turn {
+        match crate::redstone::lamp_edge(on(state, "lit"), signal) {
+            crate::redstone::LampEdge::Darken => Turn::wrote(state.with_bool("lit", false)),
+            _ => Turn::QUIET,
+        }
+    }
+
     /// The strips a comparator's turn needs that are *not* the diode's: its output is analog, so
     /// "should it turn on" is `calculate_output_signal` read as a bit — one rule, `redstone`'s.
     pub const fn comparator_turns_on(input: i32, side: i32, mode: comparator::Mode) -> bool {

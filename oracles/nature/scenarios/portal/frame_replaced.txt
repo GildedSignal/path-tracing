@@ -1,0 +1,14 @@
+# portal_frame_replaced: the portal lit in the plain frame, then the frame's closing block is
+# written over with stone at tick 4. The portal block's `updateShape` reads the ring and answers
+# air, so the six blocks vanish in that tick and nothing drops: the write puts a block where a
+# block was.
+box -3 -2 -3 18 15 18
+ticks 8
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 2 1 8 5 1 8 minecraft:obsidian
+fill 2 5 8 5 5 8 minecraft:obsidian
+fill 2 2 8 2 4 8 minecraft:obsidian
+fill 5 2 8 5 4 8 minecraft:obsidian
+at 1 set 3 2 8 minecraft:fire
+at 4 set 5 3 8 minecraft:stone

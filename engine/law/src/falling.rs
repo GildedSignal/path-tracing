@@ -127,7 +127,10 @@ pub fn damp_landing_velocity(vel: Vec3) -> Vec3 {
 #[derive(Clone, Copy, Debug)]
 pub struct LandingContext {
     pub on_ground: bool,
-    /// The entity's own cell holds water: one half of the jar's `bl2`, `in_water && concrete`.
+    /// The jar's `bl5`: a concrete powder is "in water" when the cell it stands in holds water
+    /// (`@104-131`), or when its own sweep crossed a water source above one block a tick
+    /// (`@133-239`). `resolve_landing` conjoins it with `is_concrete_powder` (`@242-253`); water
+    /// alone never lands a fall.
     pub in_water: bool,
     pub landing_is_moving_piston: bool,
     pub cancel_drop: bool,
@@ -195,16 +198,14 @@ pub const fn resolve_landing(ctx: LandingContext) -> LandingOutcome {
     }
 }
 
-/// `ConcretePowderBlock.touchesLiquid @20-113` + `shouldSolidify @0-20`:
-/// `neighbor_water_and_non_sturdy` is indexed by `Direction::ALL` `[D, U, N, S, W, E]`.
-/// `Down` (index 0) only counts when the cell itself is water (`cell_is_water`).
+/// `ConcretePowderBlock.touchesLiquid @20-113`: water beside the cell, and a face that does not
+/// hold it. `neighbor_water_and_non_sturdy` is indexed by `Direction::ALL` `[D, U, N, S, W, E]`,
+/// and `Down` (index 0) only counts when the cell itself is water — a powder standing in the lake
+/// hardens on the water below it, one merely near the lake on the water beside it.
 #[inline]
-pub const fn concrete_powder_should_solidify(
-    cell_is_water: bool,
-    neighbor_water_and_non_sturdy: [bool; 6],
-) -> bool {
+pub const fn touches_liquid(cell_is_water: bool, neighbor_water_and_non_sturdy: [bool; 6]) -> bool {
     if cell_is_water {
-        return true;
+        return neighbor_water_and_non_sturdy[0];
     }
     let mut i = 1usize; // skip Down (index 0) when cell itself is not water
     while i < 6 {
@@ -214,6 +215,17 @@ pub const fn concrete_powder_should_solidify(
         i += 1;
     }
     false
+}
+
+/// `ConcretePowderBlock.shouldSolidify @0-20`: `canSolidify(oldState) || touchesLiquid(...)` — the
+/// state a landing replaces is water itself, or water touches the cell. `updateShape` asks
+/// [`touches_liquid`] alone; the landing asks both.
+#[inline]
+pub const fn concrete_powder_should_solidify(
+    cell_is_water: bool,
+    neighbor_water_and_non_sturdy: [bool; 6],
+) -> bool {
+    cell_is_water || touches_liquid(cell_is_water, neighbor_water_and_non_sturdy)
 }
 
 #[cfg(test)]
@@ -297,5 +309,15 @@ mod tests {
         assert!(!concrete_powder_should_solidify(false, [true, false, false, false, false, false]));
         assert!(concrete_powder_should_solidify(false, [false, false, true, false, false, false]));
         assert_eq!(AnvilStage::Intact.damage().damage().damage(), AnvilStage::Broken);
+    }
+
+    /// `ConcretePowderBlock.touchesLiquid`: the shape update's only question. Water in the cell
+    /// counts through the face below it, water beside the cell through any face but that one.
+    #[test]
+    fn a_powder_touches_the_water_that_reaches_it() {
+        assert!(touches_liquid(false, [false, false, true, false, false, false]), "water north of it");
+        assert!(!touches_liquid(false, [true, false, false, false, false, false]), "water under a dry powder is a hole it falls in");
+        assert!(touches_liquid(true, [true, false, false, false, false, false]), "water under a powder standing in it");
+        assert!(!touches_liquid(true, [false, false, false, false, false, false]), "waterlogged and nothing below");
     }
 }

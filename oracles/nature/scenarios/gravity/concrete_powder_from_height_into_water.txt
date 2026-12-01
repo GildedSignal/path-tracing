@@ -1,0 +1,10 @@
+# The extreme that only a powder reaches: dropped from thirty-five cells it is already faster than
+# a block a tick when it meets the column, so `FallingBlockEntity.tick @133-239` takes its clip and
+# the water source the sweep crossed is the cell the landing is decided at — not the cell the box
+# stopped in. Every other kind keeps its recurrence here (see sand_deep_water_column).
+box -3 -2 -3 18 38 18
+ticks 60
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 8 1 8 8 12 8 minecraft:water
+at 0 set 8 35 8 minecraft:white_concrete_powder

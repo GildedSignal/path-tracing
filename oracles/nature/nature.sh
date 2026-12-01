@@ -2,16 +2,23 @@
 # Nature, cached: a scenario's trace is a pure function of its text, the harness and the jar
 # (nature is deterministic), so it is computed once, ever, and shared by every lane and worktree.
 #
-# usage: oracles/nature/nature.sh <scenario>...    prints "<scenario> <trace>" per scenario (Windows paths)
+# usage: [NATURE_VERSION=26.3] oracles/nature/nature.sh <scenario>...
+#        prints "<scenario> <trace>" per scenario (Windows paths)
 #
 # The key is <harness>-<scenario>: sha256 of Nature.java + RandomSupport.java + the jar's name, and
 # sha256 of the scenario's text. Misses run together in one server, in their own work directory, so
 # lanes can miss at the same time; a trace lands in the cache by rename, never half-written.
-# NATURE_CACHE moves the cache (default on D:).
+# NATURE_VERSION picks the game (run.sh's table); its jar's name is in the key, so 26.2 and 26.3 never
+# share a trace. NATURE_CACHE moves the cache (default on D:).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cache="${NATURE_CACHE:-D:/path-tracing-target/nature-cache}"
-jar="${NATURE_JAR:-D:/path-tracing-lab/server/versions/26.2/server-26.2.jar}"
+version="${NATURE_VERSION:-26.2}"
+case "$version" in
+  26.2) jar="${NATURE_JAR:-D:/path-tracing-lab/server/versions/26.2/server-26.2.jar}" ;;
+  26.3) jar="${NATURE_JAR:-D:/path-tracing-deps/minecraft-26.3-server.jar}" ;;
+  *) echo "nature.sh: NATURE_VERSION is 26.2 or 26.3, not $version" >&2; exit 2 ;;
+esac
 mkdir -p "$cache"
 harness=$( { cat "$here/Nature.java" "$here/RandomSupport.java"; basename "$jar"; } | sha256sum | cut -c1-16)
 declare -A key_of
@@ -24,8 +31,9 @@ done < <(sha256sum "$@")
 if [ ${#misses[@]} -gt 0 ]; then
   work="${NATURE_WORK_ROOT:-D:/path-tracing-target/nature-work}/$$"
   mkdir -p "$work"
-  echo "nature: ${#misses[@]} of $# scenarios not cached; running them" >&2
-  NATURE_WORK="$work" bash "$here/run.sh" "${misses[@]}" > "$work/all.trace" 2>/dev/null
+  echo "nature: ${#misses[@]} of $# scenarios not cached; running them on $version" >&2
+  # run.sh is told the jar this key was built from, so a wrong trace can never wear this key
+  NATURE_VERSION="$version" NATURE_JAR="$jar" NATURE_WORK="$work" bash "$here/run.sh" "${misses[@]}" > "$work/all.trace" 2>/dev/null
   # One trace per scenario: S <name> ... Z <name>, or its X line.
   for s in "${misses[@]}"; do
     name=$(basename "$s"); k=${key_of["$s"]}

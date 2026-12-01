@@ -1,0 +1,1 @@
+port-2: tasks closed 0 of claimed 1 (6 of its 53 scenarios PASS now); PASS 158 -> 170; ratchet ok; law +29 -1 lines; returned: afb57cf0a70e: a dropped block's `ItemEntity` is missing from the law, and the item entity's construction is where the level's random goes (6 LCG steps each) — a build, not a fix; `up_under_sand` also lacks the falling block a retracting head lets go of

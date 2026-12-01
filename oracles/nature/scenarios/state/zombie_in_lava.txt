@@ -1,0 +1,10 @@
+# state: a zombie standing in lava. Lava damages it and sets it alight, tick by tick, so the `N`
+# lines carry Health and Fire: the fields a damage mechanism must model. The seed is wide because a
+# mob's own draws decide when it steps out of the pool.
+box -3 -2 -3 18 8 18
+ticks 60
+seed 5186529117
+fill 0 0 0 15 0 15 minecraft:stone
+fill 6 1 6 9 1 9 minecraft:lava
+fill 6 2 6 9 2 9 minecraft:lava
+at 0 summon minecraft:zombie 8.5 1 8.5 0 0 0 0

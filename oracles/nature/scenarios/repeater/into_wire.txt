@@ -1,0 +1,14 @@
+# repeater/into_wire: a claim the repeater family makes, judged by nature.
+# A repeater feeding a wire: the repeater's 15 is the wire's source, and the wire's level falls
+# with distance from it.
+box -3 -2 -3 18 15 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 4 1 8 minecraft:repeater[delay=2,facing=west,locked=false,powered=false]
+set 5 1 8 minecraft:redstone_wire[east=side,west=side,north=none,south=none,power=0]
+set 6 1 8 minecraft:redstone_wire[east=side,west=side,north=none,south=none,power=0]
+set 7 1 8 minecraft:redstone_wire[east=side,west=side,north=none,south=none,power=0]
+set 8 1 8 minecraft:redstone_lamp[lit=false]
+at 1 set 3 1 8 minecraft:redstone_block
+at 20 set 3 1 8 minecraft:air

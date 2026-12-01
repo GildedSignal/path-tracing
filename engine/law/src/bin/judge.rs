@@ -87,12 +87,14 @@ enum Held {
     Living(usize),
     Boat(usize),
     Pearl(usize),
+    Item(usize),
 }
 
 struct Law<'a> {
     world: SimWorld<'a, BoxWorld>,
     entities: Vec<(&'static str, Held)>,
     falling_seen: usize,
+    items_seen: usize,
     /// Nature's origin for this scenario: the law plays at the same absolute coordinates, because
     /// the float grid a body moves on depends on where it is.
     ox: i32,
@@ -169,6 +171,10 @@ impl<'a> Law<'a> {
             self.entities.push(("falling_block", Held::Falling(self.falling_seen)));
             self.falling_seen += 1;
         }
+        while self.items_seen < self.world.items.len() {
+            self.entities.push(("item", Held::Item(self.items_seen)));
+            self.items_seen += 1;
+        }
     }
 
     fn entity_line(&self, t: i64, n: usize) -> String {
@@ -190,22 +196,49 @@ impl<'a> Law<'a> {
                 let p = &self.world.pearls[i];
                 (p.state.pos, p.state.vel, 0f32, false, p.removed, "-".to_owned())
             }
+            Held::Item(i) => {
+                let e = &self.world.items[i];
+                (e.body.position, e.body.velocity, e.yaw, e.body.on_ground, e.removed, format!("{:x}", e.random.state()))
+            }
         };
         format!(
             "E {t} {n} {kind} {} {} {} {} {} {} {:08x} {} {} {random}",
             hex(p.x), hex(p.y), hex(p.z), hex(v.x), hex(v.y), hex(v.z), yaw.to_bits(), ground as u8, removed as u8
         )
     }
+
+    /// The body's state, beside the `E` row above: the paths the law models and their values, in the
+    /// game's spelling, so nature's `N` line of the same path can be held to it. Empty today: no
+    /// mechanism in `SimWorld` writes a body's state (its `health` field is a default nothing moves),
+    /// so every path the game prints is counted as unjudged and the frontier carries it. A lane that
+    /// ports a mechanism adds its path here - never a harness change per field.
+    ///
+    /// `JUDGE_MODEL=health` is the negative control, as `JUDGE_NO_SEEDS` is for the seeds: the judge
+    /// claims the body's health while the law applies no damage, so the scenarios where the game
+    /// damages a body must FAIL naming `Health`. A comparison that can never fail is not a comparison.
+    fn state_of(&self, n: usize) -> Vec<(&'static str, String)> {
+        match (std::env::var("JUDGE_MODEL").ok().as_deref(), self.entities[n].1) {
+            (Some("health"), Held::Living(i)) => vec![("Health", float_text(self.world.living_entities[i].health))],
+            _ => vec![],
+        }
+    }
+}
+
+/// Java's `Float.toString` spelling, which is what the game writes into the trace: `20.0`, not `20`.
+fn float_text(f: f32) -> String {
+    let s = format!("{f:?}");
+    if s.contains('.') || s.contains('e') { s } else { format!("{s}.0") }
 }
 
 fn leak(s: &str) -> &'static str {
     Box::leak(s.to_owned().into_boxed_str())
 }
 
-/// Plays the scenario on the law; the trace in nature's format, or the refusal.
-fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String, String), i64>) -> Result<Vec<String>, String> {
+/// Plays the scenario on the law; the trace in nature's format, the paths the law models for each
+/// body and tick, or the refusal.
+fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String, String), i64>) -> Result<(Vec<String>, States), String> {
     let base = BoxWorld::default();
-    let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0, ox, oz };
+    let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0, items_seen: 0, ox, oz };
     law.world.game_time = start_time;
     // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
     law.world.set_seed(s.seed);
@@ -215,6 +248,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
         law.op(w, 2 | 16 | 32)?;
     }
     let mut out = vec![format!("S {} {start_time}", s.name)];
+    let mut states = States::new();
     let mut seen: HashMap<BlockPos, StateId> = HashMap::new();
     for x in s.box_lo[0]..=s.box_hi[0] {
         for y in s.box_lo[1]..=s.box_hi[1] {
@@ -245,6 +279,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
                 match held {
                     Held::Falling(i) => law.world.falling_blocks[i].random.set_seed(seed),
                     Held::Living(i) => law.world.living_entities[i].random.set_seed(seed),
+                    Held::Item(i) => law.world.items[i].random.set_seed(seed),
                     Held::Boat(_) | Held::Pearl(_) => {}
                 }
             }
@@ -259,11 +294,15 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
         }
         for n in 0..law.entities.len() {
             out.push(law.entity_line(t, n));
+            let state = law.state_of(n);
+            if !state.is_empty() {
+                states.insert((t, n), state.into_iter().map(|(p, v)| (p.to_owned(), v)).collect());
+            }
         }
         out.push(format!("L {t} {:x}", law.world.random_state()));
     }
     out.push(format!("Z {}", s.name));
-    Ok(out)
+    Ok((out, states))
 }
 
 /// One scenario's lines from a trace that may hold many.
@@ -282,8 +321,11 @@ fn nature_lines(trace: &str, name: &str) -> Option<(i64, i32, i32, Vec<String>)>
 /// when and where it came, never the order a loop happened to list it in.
 type Cells = BTreeMap<(i64, i32, i32, i32), String>;
 type Bodies = BTreeMap<(String, String), Vec<(i64, Vec<String>)>>;
+/// A body's state as the game serializes it: `(tick, trace index) → [(path, value)]`, the pairs that
+/// changed at that tick. The law reports the paths it models in the same shape.
+type States = BTreeMap<(i64, usize), Vec<(String, String)>>;
 
-fn split(lines: &[String]) -> (Cells, Bodies) {
+fn split(lines: &[String]) -> (Cells, Bodies, HashMap<String, (String, String)>) {
     let mut cells = Cells::new();
     let mut bodies = Bodies::new();
     let mut order: HashMap<String, (String, String)> = HashMap::new(); // trace index -> (type, birth)
@@ -307,7 +349,7 @@ fn split(lines: &[String]) -> (Cells, Bodies) {
             _ => {}
         }
     }
-    (cells, bodies)
+    (cells, bodies, order)
 }
 
 const FIELDS: [&str; 10] = ["x", "y", "z", "vx", "vy", "vz", "yaw", "on_ground", "removed", "random"];
@@ -316,10 +358,11 @@ fn f64_of(h: &str) -> f64 {
     f64::from_bits(u64::from_str_radix(h, 16).unwrap_or(0))
 }
 
-/// The verdict lines; empty means the law and nature agree on every line.
-fn compare(nature: &[String], law: &[String]) -> Vec<String> {
-    let (nc, nb) = split(nature);
-    let (lc, lb) = split(law);
+/// The verdict lines; empty means the law and nature agree on every line. Beside them, the paths
+/// nature changed that the law does not model, counted per path, most-changed first.
+fn compare(nature: &[String], law: &[String], law_state: &States) -> (Vec<String>, Vec<(String, usize)>) {
+    let (nc, nb, names) = split(nature);
+    let (lc, lb, _) = split(law);
     let mut out = vec![];
     out.extend(level_random(nature, law));
     // Cells: the first tick where the two sets of changes differ.
@@ -372,24 +415,108 @@ fn compare(nature: &[String], law: &[String]) -> Vec<String> {
             (None, None) => {}
         }
     }
-    out
+    let (state, unjudged) = compare_state(nature, law_state, &names);
+    out.extend(state);
+    let mut counts: Vec<(String, usize)> = unjudged.into_iter().collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    (out, counts)
 }
 
-/// One verdict: the word (`PASS`, `FAIL`, `REFUSED`, `INERT`, `NO-NATURE`), its one-line reason, and
-/// the partings under it.
+/// The state partings: for each body and tick, the paths the law models against the game's own
+/// serialization of it, accumulated from the `N` lines. A modeled path that differs is a parting
+/// naming the entity, the tick, the path and both values; the first parting per body and path, so a
+/// field that stays wrong for forty ticks is named once, at the tick it parted.
+///
+/// A path the law does not model is not a failure - nobody models it yet - but it is counted, per
+/// path, and the verdict line prints the counts: that is the frontier's list (`jobs/port-system/
+/// frontier.md`), and an untraced output would otherwise count as judged.
+fn compare_state(nature: &[String], law_state: &States, names: &HashMap<String, (String, String)>) -> (Vec<String>, BTreeMap<String, usize>) {
+    let changes = nature_state(nature);
+    let mut now: BTreeMap<usize, BTreeMap<String, String>> = BTreeMap::new();
+    let mut said: std::collections::BTreeSet<(usize, String)> = std::collections::BTreeSet::new();
+    let mut out = vec![];
+    let mut ticks: std::collections::BTreeSet<i64> = changes.keys().map(|(t, _)| *t).collect();
+    ticks.extend(law_state.keys().map(|(t, _)| *t));
+    for t in ticks {
+        for ((_, n), pairs) in changes.range((t, 0)..=(t, usize::MAX)) {
+            let cur = now.entry(*n).or_default();
+            for (path, value) in pairs {
+                if value == "-" {
+                    cur.remove(path); // the path went away (an effect that expired, a field dropped)
+                } else {
+                    cur.insert(path.clone(), value.clone());
+                }
+            }
+        }
+        for ((_, n), pairs) in law_state.range((t, 0)..=(t, usize::MAX)) {
+            for (path, value) in pairs {
+                let seen = now.get(n).and_then(|c| c.get(path));
+                let Some(seen) = seen else { continue }; // the game printed no such path: nothing to hold the law to
+                if seen == value || !said.insert((*n, path.to_string())) {
+                    continue;
+                }
+                let name = names.get(&n.to_string()).map_or_else(|| format!("body {n}"), |(kind, birth)| format!("{kind}#{birth}"));
+                out.push(format!("{name}: parts at tick {t} on {path}: nature {seen} law {value}"));
+            }
+        }
+    }
+    let modeled: std::collections::BTreeSet<&str> = law_state.values().flatten().map(|(p, _)| p.as_str()).collect();
+    let mut unjudged: BTreeMap<String, usize> = BTreeMap::new();
+    for pairs in changes.values() {
+        for (path, _) in pairs {
+            if !modeled.contains(path.as_str()) {
+                *unjudged.entry(path.clone()).or_default() += 1;
+            }
+        }
+    }
+    (out, unjudged)
+}
+
+/// Nature's `N` lines: `N t n path value`, the pairs that changed at tick `t` for trace entity `n`.
+fn nature_state(lines: &[String]) -> States {
+    let mut states = States::new();
+    for l in lines {
+        let mut w = l.trim_end().splitn(5, ' ');
+        if w.next() != Some("N") {
+            continue;
+        }
+        let (Some(t), Some(n), Some(path), Some(value)) = (w.next(), w.next(), w.next(), w.next()) else { continue };
+        let (Ok(t), Ok(n)) = (t.parse::<i64>(), n.parse::<usize>()) else { continue };
+        states.entry((t, n)).or_default().push((path.to_owned(), value.to_owned()));
+    }
+    states
+}
+
+/// One verdict: the word (`PASS`, `FAIL`, `REFUSED`, `INERT`, `NO-NATURE`), its one-line reason, the
+/// partings under it, and the paths nature changed that the law does not model (counted, most-changed
+/// first): a path nobody models yet never fails a scenario, it is the frontier's list.
 struct Verdict {
     word: &'static str,
     reason: String,
     partings: Vec<String>,
+    unjudged: Vec<(String, usize)>,
+}
+
+impl Verdict {
+    /// `unjudged: Health 40, Fire 12`: what the law must model next, on the verdict line itself.
+    fn reason(&self) -> String {
+        if self.unjudged.is_empty() {
+            return self.reason.clone();
+        }
+        let shown: Vec<String> = self.unjudged.iter().take(12).map(|(p, n)| format!("{p} {n}")).collect();
+        let more = self.unjudged.len().saturating_sub(shown.len());
+        let tail = if more > 0 { format!(" (+{more} more paths)") } else { String::new() };
+        format!("{}; unjudged: {}{}", self.reason, shown.join(", "), tail)
+    }
 }
 
 fn judge_one(scenario: &str, trace: &str, print: bool) -> (String, Verdict) {
     let s = parse_scenario(scenario);
-    let verdict = |word, reason: String, partings| Verdict { word, reason, partings };
+    let verdict = |word, reason: String, partings| Verdict { word, reason, partings, unjudged: vec![] };
     let Some((start, ox, oz, nature)) = nature_lines(trace, &s.name) else {
         return (s.name, verdict("NO-NATURE", "the trace holds no run of it".into(), vec![]));
     };
-    let law = match play(&s, start, ox, oz, &nature_seeds(&nature)) {
+    let (law, law_state) = match play(&s, start, ox, oz, &nature_seeds(&nature)) {
         Err(reason) => return (s.name, verdict("REFUSED", reason, vec![])),
         Ok(law) => law,
     };
@@ -398,15 +525,17 @@ fn judge_one(scenario: &str, trace: &str, print: bool) -> (String, Verdict) {
             eprintln!("{l}");
         }
     }
-    let partings = compare(&nature, &law[1..law.len() - 1]);
+    let (partings, unjudged) = compare(&nature, &law[1..law.len() - 1], &law_state);
     // A scenario where nature changes nothing after tick 0 proves nothing: it is inert. A cell
-    // changing after tick 0, or a body that is born later or moves, is a change.
+    // changing after tick 0, a body that is born later or moves, or a body whose state changes, is a
+    // change.
     let mut first: HashMap<&str, &[&str]> = HashMap::new();
     let words: Vec<Vec<&str>> = nature.iter().map(|l| l.split_whitespace().collect()).collect();
     let mut moved = false;
     for w in &words {
         match w.first() {
             Some(&"B") if w[1] != "0" => moved = true,
+            Some(&"N") if w[1] != "0" => moved = true,
             Some(&"E") => match first.get(w[2]) {
                 None => {
                     moved |= w[1] != "0";
@@ -423,7 +552,7 @@ fn judge_one(scenario: &str, trace: &str, print: bool) -> (String, Verdict) {
         (true, true) => verdict("PASS", format!("{lines} lines"), vec![]),
         (false, _) => verdict("FAIL", partings[0].clone(), partings),
     };
-    (s.name, v)
+    (s.name, Verdict { unjudged, ..v })
 }
 
 /// `judge --batch <list> [--jobs N]`: every line of the list is `<scenario> <trace>`; one process
@@ -450,20 +579,31 @@ fn batch(list: &str, jobs: usize) -> ExitCode {
                 let one = std::panic::catch_unwind(|| judge_one(scenario, &trace, false)).unwrap_or_else(|p| {
                     let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
                     let name = std::path::Path::new(scenario).file_name().unwrap().to_string_lossy().into_owned();
-                    (name, Verdict { word: "PANIC", reason: why.unwrap_or_default().replace('\n', " "), partings: vec![] })
+                    (name, Verdict { word: "PANIC", reason: why.unwrap_or_default().replace('\n', " "), partings: vec![], unjudged: vec![] })
                 });
                 *results[i].lock().unwrap() = Some(one);
             });
         }
     });
     let mut failed = false;
+    let mut unjudged: BTreeMap<String, usize> = BTreeMap::new();
     for r in results {
         let (name, v) = r.into_inner().unwrap().expect("every scenario judged");
         failed |= v.word != "PASS";
-        println!("{name} {} {}", v.word, v.reason);
+        for (path, n) in &v.unjudged {
+            *unjudged.entry(path.clone()).or_default() += n;
+        }
+        println!("{name} {} {}", v.word, v.reason());
         for p in v.partings.iter().skip(1).take(4) {
             println!("  {p}");
         }
+    }
+    // The corpus's frontier, on stderr so the verdicts on stdout stay the ratchet's input.
+    if !unjudged.is_empty() {
+        let mut all: Vec<(String, usize)> = unjudged.into_iter().collect();
+        all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let shown: Vec<String> = all.iter().take(20).map(|(p, n)| format!("{p} {n}")).collect();
+        eprintln!("unjudged over the corpus: {} (+{} more paths)", shown.join(", "), all.len().saturating_sub(shown.len()));
     }
     if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
 }
@@ -481,7 +621,7 @@ fn main() -> ExitCode {
     }
     let trace = std::fs::read_to_string(&args[2]).expect("nature trace");
     let (name, v) = judge_one(&args[1], &trace, args.iter().any(|a| a == "--print"));
-    println!("{name} {} {}", v.word, v.reason);
+    println!("{name} {} {}", v.word, v.reason());
     for p in v.partings.iter().skip(1) {
         println!("  {p}");
     }

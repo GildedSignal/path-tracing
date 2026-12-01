@@ -1,0 +1,8 @@
+# An anvil through the same column: it hurts what it lands on, and water is not what it lands on —
+# the fall distance it carries through the water is what its damage is read from.
+box -3 -2 -3 18 22 18
+ticks 60
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 8 1 8 8 12 8 minecraft:water
+at 0 set 8 20 8 minecraft:anvil[facing=north]

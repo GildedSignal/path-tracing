@@ -1,0 +1,9 @@
+# state: an anvil falls fifteen blocks onto a cow. The anvil's landing damage is a scheduled event
+# of its own, so the cow's Health, HurtTime and DeathTime move in the `N` lines while its motion is
+# the `E` row's. Wide seed: the cow's own draws decide where it stands when the anvil lands.
+box -3 -2 -3 18 20 18
+ticks 60
+seed 7382011937
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:cow 8.5 1 8.5 0 0 0 0
+at 5 set 8 15 8 minecraft:anvil

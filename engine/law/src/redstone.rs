@@ -13,6 +13,7 @@
 //! | `observer_arms`, `observer_tick` | `clock` | a pulse: arm at `OBSERVER`, off at `OBSERVER` |
 //! | `dispenser_neighbor_changed` | `clock` + `cell` | `DISPENSER`; the quasi-connectivity read |
 //! | `torch` | `clock` + `cell` | toggle `2`, window `8 in 60`, restart `160`; the blanked face |
+//! | `lamp_edge` | `cell` + `clock` | the darkening owes `4`; the lighting is the same tick, no turn |
 //! | `comparator` | `cell` + `clock` | the analog read; `COMPARATOR`'s priority |
 //! | `comparator::output_signal` | `cell` | a *level* carried where a repeater carries a bit |
 //! | `comparator::neighbor_schedule` | `clock` | a queue entry keyed on the level, `COMPARATOR`'s row |

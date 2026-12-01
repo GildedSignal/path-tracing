@@ -34,5 +34,7 @@ $bought" > /dev/null 2>&1; then
   git add oracles/nature/verdicts.txt; git commit -q -m "verdicts: after $b" -m "$mapline" 2>/dev/null || true
   echo "   OK: $(grep -E '^judged' /tmp/integrate-judge.txt)"
 done
+# The queue learns the merged law's failures from the judge's own verdicts (with partings; verdicts.txt has none).
+bash oracles/nature/queue.sh seed D:/path-tracing-target/judge-integrate/verdicts.txt 2>/dev/null | tail -1
 echo "integrate: $(git rev-list --count port/judge..integrate) commits ahead of port/judge; land with:"
 echo "   git -C \"$root\" merge --no-edit integrate"

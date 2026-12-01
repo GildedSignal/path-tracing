@@ -77,6 +77,18 @@ fn zyx(p: BlockPos) -> (i32, i32, i32) {
     (p[2], p[1], p[0])
 }
 
+/// `Blocks.REDSTONE_BLOCK`: the one source that is not a device. It answers 15 into every side and
+/// strongly powers nothing (its `getDirectSignal` is the block default), so a wire beside it reads 15
+/// and a conductor it touches is not powered through it.
+fn redstone_block() -> BlockId {
+    static ID: std::sync::OnceLock<BlockId> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        crate::basis::cell::lookup("minecraft:redstone_block", |_| None)
+            .expect("the redstone block is in the jar's table")
+            .block()
+    })
+}
+
 impl<'a, W: World> WorldDelta<'a, W> {
     pub fn new(base: &'a W) -> Self {
         Self { base, cells: BTreeMap::new(), journal: Vec::new(), bounds: None, hooks: [0; 3] }
@@ -567,6 +579,24 @@ pub struct SimPearl {
     pub removed: bool,
 }
 
+/// One `ItemEntity` in this world: the row's body (`items::ItemBody`, which carries the position,
+/// the velocity, the id its cadence reads and the `Rest` the four crossings come from) plus what
+/// the trace prints and the row cannot derive — its yaw, its own random, and the tick it was born
+/// on (its `tickCount` counts from there).
+#[derive(Clone, Debug)]
+pub struct SimItem {
+    /// The stack it carries, as the drop it came from names it: today only a cell's loot.
+    pub stack: &'static str,
+    pub body: crate::items::ItemBody,
+    pub yaw: f32,
+    pub removed: bool,
+    pub born: i64,
+    /// `Entity.wasInWater`: the splash is paid on the tick a body first finds itself in water.
+    pub wet: bool,
+    /// The body's own random (`Entity.random`), seeded from `RandomSupport` at construction.
+    pub random: crate::math::JavaRandom,
+}
+
 #[derive(Clone, Debug)]
 pub struct SimLivingEntity {
     pub position: Vec3,
@@ -706,6 +736,8 @@ pub struct WorldTick {
     pub falling_blocks_ticked: usize,
     pub boats_ticked: usize,
     pub pearls_ticked: usize,
+    /// The item bodies `ItemEntity.tick` ran for this tick: one row per body the world holds.
+    pub items_ticked: usize,
     pub crowd_cram_damage_events: usize,
     pub neighbor_stats: DrainStats,
 }
@@ -785,6 +817,15 @@ pub struct SimWorld<'a, W: World> {
     pub falling_blocks: Vec<FallingEntity>,
     pub boats: Vec<SimBoat>,
     pub pearls: Vec<SimPearl>,
+    /// The world's items, in the order they were dropped: what a broken cell leaves behind.
+    pub items: Vec<SimItem>,
+    /// `ServerLevel.ENTITY_COUNTER`: one id for every body in the level, from 1.
+    next_entity_id: i32,
+    /// `RandomSupport`'s clock: the uniquifier the n-th unseeded source advances, and n itself.
+    uniquifier: u64,
+    unseeded: i64,
+    /// The scenario's seed, which the seed clock counts from (`CLOCK` starts there).
+    seed: i64,
     pub living_entities: Vec<SimLivingEntity>,
     pub pressure_plate_positions: BTreeSet<BlockPos>,
     pub tripwire_positions: BTreeSet<BlockPos>,
@@ -828,6 +869,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             falling_blocks: Vec::new(),
             boats: Vec::new(),
             pearls: Vec::new(),
+            items: Vec::new(),
+            next_entity_id: 0,
+            uniquifier: crate::items::SEED_UNIQUIFIER_START,
+            unseeded: 0,
+            seed: 0,
             living_entities: Vec::new(),
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
@@ -847,6 +893,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// `Level.random.setSeed`: the level's random from a known seed. In the game the jar seeds it
     /// from a clock, so the seed is an input; nature's judge prints it.
     pub fn set_seed(&mut self, seed: i64) {
+        self.seed = seed;
         self.random.set_seed(seed);
     }
 
@@ -1383,9 +1430,18 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
-        // `FireBlock.onPlace`: a fire names its first turn here, `30 + nextInt(10)` from the level's
-        // random — the draw belongs to the placement, and the turn that runs names the next one.
-        if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Fire) {
+        // `FireBlock.onPlace`: `BaseFireBlock` asks `PortalShape` for an inside to fill, and then the
+        // fire owes its own turn whatever came of it — the delay costs one draw of the level's
+        // random (`30 + nextInt(10)`) even where the fire made a portal and its own cell is gone.
+        // `FireBlock.tick` names the next turn the same way; the rest of its `tick` waits behind
+        // `ServerLevel.canSpreadFireAround`, which no player stands within in this world.
+        if cell.block() == BlockId::of("fire") && old_cell.block() != cell.block() {
+            if let Some(shape) = crate::portal_wire::find_empty_portal_shape(self, pos, crate::portal::PortalAxis::X) {
+                let portal = crate::portal_wire::shape_state(&shape);
+                for at in crate::portal_wire::shape_cells(&shape) {
+                    self.apply_set_cell(queue.as_deref_mut(), at, portal, 18, update_flags::DEFAULT_LIMIT);
+                }
+            }
             let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
             self.schedule_block_tick(pos, BlockTickKind::Fire, delay.max(0) as u32);
         }
@@ -1464,6 +1520,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 match cell.kind() {
                     CellState::RedstoneWire { .. } => {
                         if !self.can_survive(pos, cell) {
+                            // `RedStoneWireBlock.neighborChanged` 44-56: the wire drops its loot
+                            // table where it stands and is removed. Both, in that order.
+                            self.pop_item(pos, crate::items::WIRE_DROP);
                             let air = StateId::AIR;
                             self.apply_set_cell(
                                 Some(queue),
@@ -1526,6 +1585,24 @@ impl<'a, W: World> SimWorld<'a, W> {
                         );
                     }
                     return;
+                }
+                // `RepeaterBlock.updateShape @27-96`: a **lateral** shape update rewrites `LOCKED`
+                // (`redstone::diode::lock_write`) — the side diode's `15`, or its loss, is what
+                // moves the bit — while a shape update along the diode's own axis leaves it alone,
+                // which is why the two repeaters of a clock never lock each other. The write is the
+                // diode's own state with one bit moved, and it carries the shape's flags.
+                if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Repeater) {
+                    if let Some(locked) = crate::redstone::diode::lock_write(
+                        direction.axis() != cell.direction("facing").axis(),
+                        false,
+                        self.diode_locked(pos, cell),
+                    ) {
+                        let next = cell.with_bool("locked", locked);
+                        if next != cell {
+                            self.apply_set_cell(Some(queue), pos, next, flags, recursion_left - 1);
+                        }
+                        return;
+                    }
                 }
                 match cell.kind() {
                     CellState::RedstoneWire { .. } => {
@@ -1617,6 +1694,32 @@ impl<'a, W: World> SimWorld<'a, W> {
                             );
                         }
                     }
+                    CellState::Falling(FallingKind::ConcretePowder) => {
+                        // `ConcretePowderBlock.updateShape @0-34`: water that touches a powder
+                        // already in the world turns it into the concrete its row names, and only
+                        // otherwise is the fall scheduled two ticks out like any falling block's.
+                        let mut neighbour = [false; 6];
+                        for (di, d) in Direction::ALL.into_iter().enumerate() {
+                            let nc = self.cell(d.relative_by(pos, 1));
+                            let has_w = nc
+                                .fluid_info(self.fast_lava)
+                                .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
+                            neighbour[di] = has_w && !nc.is_sturdy(d.opposite());
+                        }
+                        if falling::touches_liquid(false, neighbour) {
+                            let concrete =
+                                BlockId::of(falling::concrete_of(cell.block().name())).default_state();
+                            let action = neighbor::decide_update_or_destroy(
+                                concrete != cell,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(concrete));
+                        } else {
+                            self.schedule_block_tick(pos, BlockTickKind::FallingBlock, 2);
+                        }
+                    }
                     CellState::Falling(_) => {
                         self.schedule_block_tick(pos, BlockTickKind::FallingBlock, 2);
                     }
@@ -1626,6 +1729,28 @@ impl<'a, W: World> SimWorld<'a, W> {
                             BlockTickKind::Scaffolding,
                             place::SCAFFOLDING_TICK_DELAY,
                         );
+                    }
+                    _ if cell.block() == BlockId::of("nether_portal") => {
+                        // `NetherPortalBlock.updateShape`: a change along the inside's own axis, from
+                        // a cell that is not a portal, asks the frame to read back whole; where it
+                        // does not, the cell is air and its own neighbours then read theirs.
+                        let axis = match cell.get("axis") {
+                            Some("x") => crate::portal::PortalAxis::X,
+                            _ => crate::portal::PortalAxis::Z,
+                        };
+                        let along_inside = direction.axis()
+                            == match axis {
+                                crate::portal::PortalAxis::X => crate::Axis::X,
+                                crate::portal::PortalAxis::Z => crate::Axis::Z,
+                            };
+                        let neighbor_is_portal =
+                            self.cell(neighbor_pos).block() == BlockId::of("nether_portal");
+                        if (along_inside || !direction.is_horizontal())
+                            && !neighbor_is_portal
+                            && !crate::portal_wire::survives(self, pos, axis)
+                        {
+                            self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
+                        }
                     }
                     _ => {
                         if cell.survive_rule() != SurviveRule::Always && !self.can_survive(pos, cell)
@@ -1758,6 +1883,9 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn get_signal(&self, pos: BlockPos, dir: Direction, wire_should_signal: bool) -> u8 {
         let cell = self.cell(pos);
+        if cell.block() == redstone_block() {
+            return 15;
+        }
         if let Some(level) = self.device_signal(pos, cell, dir) {
             return level;
         }
@@ -2402,6 +2530,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                                     ok = false;
                                     break;
                                 }
+                                // `triggerEvent`'s extend sound: its pitch is `level.random.nextFloat()`
+                                // and it is played only when `moveBlocks` returns true.
+                                if extending {
+                                    self.random.next_float();
+                                }
                             }
                             TriggerAction::SetBlock { flags } => {
                                 let new_extended = ev.event_id == piston_trigger::EXTEND;
@@ -2430,11 +2563,12 @@ impl<'a, W: World> SimWorld<'a, W> {
                             }
                         }
                     }
+                    // The retract sound's pitch, `level.random.nextFloat() * 0.15 + 0.6`, is drawn on
+                    // every retract: its call sits past the branch that pulls or removes the head.
+                    if ev.event_id != piston_trigger::EXTEND {
+                        self.random.next_float();
+                    }
                     if ok {
-                        // `PistonBaseBlock.triggerEvent` ends with `playSound(..., level.random
-                        // .nextFloat() * 0.25f + 0.6f)` for an extend that moved and
-                        // `* 0.15f + 0.6f` for a contract: one draw from the level's random.
-                        let _ = self.random.next_float();
                         ran += 1;
                     }
                 }
@@ -2510,11 +2644,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             let old_state = orig_push_cells[idx].clone();
             let dst_pos = push_dir.relative_by(src_pos, 1);
             map.remove(&dst_pos);
-            // `PistonBaseBlock.moveBlocks` writes a carried block's `moving_piston` with FACING
-            // alone, so its `type` keeps the property's default (`normal`) even on a sticky
-            // piston: only the head's cell (below) carries the piston's own type.
+            // The moving cell's `type` is the carried block's piston type: a pushed sticky piston
+            // reads sticky, a pushed plank normal, whatever the pusher is.
+            let carried_sticky = matches!(old_state.kind(), CellState::Piston { sticky: true, .. });
             self.install_moving_piston(dst_pos, MovingPiston::new(facing, extending, false),
-                old_state, false, set_block_flags::PUSHED_TO_MOVING);
+                old_state, carried_sticky, set_block_flags::PUSHED_TO_MOVING);
             notifications.push((dst_pos, old_state.block()));
         }
 
@@ -2748,6 +2882,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             _ => false,
         };
         let idx = self.falling_blocks.len();
+        // The body's own random is one unseeded source, created with it (`Entity`'s constructor),
+        // so it takes this scenario's next seed even though nothing here draws from it yet: the
+        // seed clock is the level's, every body advances it once.
+        let random = crate::math::JavaRandom::new(self.unseeded_seed());
         self.falling_blocks.push(FallingEntity {
             pos: Vec3::new(x, y, z),
             vel: Vec3::default(),
@@ -2761,7 +2899,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             fall_damage_per_distance: per_dist,
             fall_damage_max: max_dmg,
             removed: false,
-            random: crate::math::JavaRandom::new(0),
+            random,
         });
         idx
     }
@@ -2776,7 +2914,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             | BlockTickKind::Comparator
             | BlockTickKind::Observer
             | BlockTickKind::Dispenser
-            | BlockTickKind::Torch => self.run_device_tick(pos, kind, cell),
+            | BlockTickKind::Torch
+            | BlockTickKind::Lamp => self.run_device_tick(pos, kind, cell),
             BlockTickKind::FallingBlock => {
                 if !matches!(cell.kind(), CellState::Falling(_)) {
                     return;
@@ -2821,17 +2960,6 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                 }
             }
-            // `RedstoneLampBlock.tick`: the turn is only the darkening half of `lamp_edge` — a lamp
-            // whose signal came back while the turn was owed stays lit.
-            BlockTickKind::Lamp => {
-                let lit = cell.get("lit") == Some("true");
-                if crate::redstone::lamp_edge(lit, self.has_neighbor_signal(pos))
-                    == crate::redstone::LampEdge::Darken
-                {
-                    let off = cell.with_bool("lit", false);
-                    self.set_cell_with_flags(pos, off, update_flags::CLIENTS);
-                }
-            }
             // `FireBlock.tick` opens by naming its own next turn, `30 + nextInt(10)` from the level's
             // random; then `ServerLevel.canSpreadFireAround` decides whether the fire burns at all.
             // A world holds no player, so the gate is shut and the turn is all this world owes: the
@@ -2869,6 +2997,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             BlockTickKind::Observer => scheduled::observer(cell),
             BlockTickKind::Dispenser => scheduled::dispenser(cell),
+            BlockTickKind::Lamp => scheduled::lamp(cell, self.has_neighbor_signal(pos)),
             BlockTickKind::Torch => {
                 let real = self.game_time;
                 let signal = self.torch_has_neighbor_signal(pos, cell);
@@ -2957,25 +3086,35 @@ impl<'a, W: World> SimWorld<'a, W> {
             .unwrap_or(0)
     }
 
-    /// `DiodeBlock.isLocked`: a powered diode on either side of the `FACING` axis holds the field
-    /// still — the repeater's own read. A comparator's `sideInputDiodesOnly` is `false`, so its
-    /// lock also counts a solid neighbour's direct signal; that half is the same missing
-    /// read-through as [`Self::comparator_side`]'s.
+    /// `RepeaterBlock.isLocked` (`redstone::diode::locked`): the larger of the two
+    /// `getControlInputSignal(…, diodesOnly = true)` reads beside the `FACING` axis, each of which
+    /// is `isDiode`, then `DiodeBlock.getDirectSignal` — the diode's `15` on **its own `FACING`**
+    /// face and `0` on every other, which is why a powered diode lying *parallel* beside a repeater
+    /// does not lock it. A comparator's `sideInputDiodesOnly` is `false`, so its lock also counts a
+    /// solid neighbour's direct signal; that half is the same missing read-through as
+    /// [`Self::comparator_side`]'s.
     fn diode_locked(&self, pos: BlockPos, cell: StateId) -> bool {
-        let facing = cell.direction("facing");
-        let is_diode = |p: BlockPos| {
-            matches!(
-                BlockTickKind::of(self.cell(p).block()),
-                Some(BlockTickKind::Repeater | BlockTickKind::Comparator)
-            )
+        let Some((clock_wise, counter_clock_wise)) = crate::redstone::diode::sides(cell.direction("facing")) else {
+            return false;
         };
-        Direction::HORIZONTAL
-            .into_iter()
-            .filter(|side| *side != facing && *side != facing.opposite())
-            .any(|side| {
-                let at = side.relative(pos);
-                is_diode(at) && self.cell(at).get("powered") == Some("true")
-            })
+        let read = |side: Direction| -> i32 {
+            let at = side.relative(pos);
+            let side_cell = self.cell(at);
+            match BlockTickKind::of(side_cell.block()) {
+                Some(BlockTickKind::Repeater | BlockTickKind::Comparator) => {
+                    crate::redstone::diode::get_direct_signal(
+                        side_cell.direction("facing"),
+                        side,
+                        i32::from(self.device_signal(at, side_cell, side).unwrap_or(0)),
+                    )
+                }
+                _ => 0,
+            }
+        };
+        crate::redstone::diode::locked(crate::redstone::diode::alternate(
+            read(clock_wise),
+            read(counter_clock_wise),
+        ))
     }
 
     /// A device's `neighborChanged` (and, for a torch, its `onPlace`): the schedule a neighbour's
@@ -3137,28 +3276,42 @@ impl<'a, W: World> SimWorld<'a, W> {
             fb.time += 1;
             crate::basis::body::ITEM.gravity(&mut fb.vel, false);
 
+            // `xo, yo, zo`: where the tick began, the near end of the clip `@154-195` takes.
+            let from = fb.pos;
             let bounds = fb.aabb();
             let wanted = fb.vel;
             let moved = self.swept_move(bounds, wanted, fb.fall_distance);
             fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
 
-            let bpos = block_pos(fb.pos);
+            let bpos_at = block_pos(fb.pos);
             let breaks_on_landing = match fb.cell.kind() {
                 CellState::Falling(k) => falling::breaks_on_landing(k),
                 _ => false,
             };
             let is_concrete_powder =
                 matches!(fb.cell.kind(), CellState::Falling(FallingKind::ConcretePowder));
-            let in_water = self
-                .cell(bpos)
+            // `@104-131`: the cell the powder stands in holds water.
+            let cell_holds_water = self
+                .cell(bpos_at)
                 .fluid_info(self.fast_lava)
                 .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
-            // The jar's `bl2`: `isConcretePowder && the cell holds water`. Only that, or the ground,
-            // enters the landing branch (`tick @242-253`).
+            // `@133-239`: the other way in — a water source the powder's own sweep crossed above
+            // one block a tick; `@232-239` makes that source the cell its landing is decided at.
+            let crossed_water_source = if is_concrete_powder && fb.vel.length_sqr() > 1.0 {
+                self.sweep_crossed_water_source(from, fb.pos)
+            } else {
+                None
+            };
+            // The jar's `bl5`: `isConcretePowder && (cell holds water || crossed a source)`.
+            let in_water = cell_holds_water || crossed_water_source.is_some();
             let powder_in_water = in_water && is_concrete_powder;
+            let bpos = crossed_water_source.unwrap_or(bpos_at);
 
-            // Entity.checkFallDamage (`(float) moved.y` cast before subtraction!)
-            if !in_water && moved.y < 0.0 {
+            // `Entity.checkFallDamage @0-25`: `isInWater() ? … : fallDistance -= (double)(float) y`
+            // (`(float)` before the subtraction!). A falling block's own `tick` never runs
+            // `baseTick`, so its `isInWater()` is false however deep it is: the distance it falls
+            // through water counts, and an anvil that drops into a lake is hurt by the whole fall.
+            if moved.y < 0.0 {
                 fb.fall_distance -= (moved.y as f32) as f64;
             }
             if fb.on_ground {
@@ -3261,9 +3414,17 @@ impl<'a, W: World> SimWorld<'a, W> {
                     self.set_cell_with_flags(bpos, placed, flags);
                     fb.removed = true;
                 }
-                LandingOutcome::DiscardCancelledNoDrop
-                | LandingOutcome::PreconditionRefuse { .. }
-                | LandingOutcome::SetBlockRejectedDiscard { .. } => {
+                LandingOutcome::DiscardCancelledNoDrop => {
+                    fb.removed = true;
+                }
+                LandingOutcome::PreconditionRefuse { spawn_drop }
+                | LandingOutcome::SetBlockRejectedDiscard { spawn_drop } => {
+                    // `FallingBlockEntity.tick` 741/784: the carried block is left where the body
+                    // stands when the landing refuses it and the world drops items.
+                    if spawn_drop {
+                        let stack = fb.cell.block().name();
+                        self.drop_item_at(fb.pos, stack);
+                    }
                     fb.removed = true;
                 }
                 LandingOutcome::Airborne
@@ -3284,6 +3445,36 @@ impl<'a, W: World> SimWorld<'a, W> {
         ticked
     }
 
+    /// `FallingBlockEntity.tick @154-239`: `level.clip(xo,yo,zo → position(), COLLIDER,
+    /// SOURCE_ONLY)`, and the cell it hit when that cell holds water. Only a concrete powder asks,
+    /// and only above one block a tick (`@133-151`); the cell it names is the one its landing is
+    /// decided at (`@232-239`), not the one the body's box happens to be in.
+    fn sweep_crossed_water_source(&self, from: Vec3, to: Vec3) -> Option<BlockPos> {
+        let ctx = CollisionContext::empty(from.y);
+        let hit = crate::basis::ray::clip(
+            from,
+            to,
+            crate::basis::ray::ClipFluidMode::SourceOnly,
+            |pos| {
+                let fluid = self.cell(pos).fluid_info(self.fast_lava);
+                (
+                    self.world.collision_shape(pos, ctx),
+                    None,
+                    fluid.map_or(0.0, |(_, c)| c.own_height()),
+                    fluid.is_some_and(|(_, c)| c.source),
+                )
+            },
+        );
+        let pos = match hit {
+            crate::basis::ray::BlockHitResult::Hit { pos, .. } => pos,
+            crate::basis::ray::BlockHitResult::Miss { .. } => return None,
+        };
+        self.cell(pos)
+            .fluid_info(self.fast_lava)
+            .is_some_and(|(k, _)| matches!(k, FlowKind::Water))
+            .then_some(pos)
+    }
+
     // ------------------------------------------------------------------------
     // Boats, Pearls, Living Entities, Crowd Push, Explosion, Combat, Player
     // ------------------------------------------------------------------------
@@ -3301,6 +3492,113 @@ impl<'a, W: World> SimWorld<'a, W> {
         let idx = self.living_entities.len();
         self.living_entities.push(entity);
         idx
+    }
+
+    /// The next id nature's counter would hand out (`ServerLevel.getNextEntityId`): one counter for
+    /// the whole level, every body in it, from 1. Nature resets it per scenario, so the law's first
+    /// body is its first too, and `ItemEntity`'s rest cadence `(tickCount + id) % 4` reads it.
+    pub fn take_entity_id(&mut self) -> i32 {
+        self.next_entity_id += 1;
+        self.next_entity_id
+    }
+
+    /// The seed `RandomSupport.generateUniqueSeed` gives the n-th unseeded source of this scenario:
+    /// the uniquifier advances on every call and is xored with `seed + n` (the judge's clock). A
+    /// body's own random is one such source, created with the body; nature re-seeds it at first
+    /// sight (`R` line), which is *after* the construction draws, so the law draws them here.
+    pub fn unseeded_seed(&mut self) -> i64 {
+        self.uniquifier = self.uniquifier.wrapping_mul(crate::items::SEED_MULTIPLIER);
+        let seed = (self.uniquifier as i64) ^ self.seed.wrapping_add(self.unseeded);
+        self.unseeded += 1;
+        seed
+    }
+
+    /// `Block.popResource` for one stack: the level's three jitter doubles, then the body's own
+    /// constructor — its uuid, its yaw and its random motion, from the seed the unseeded-source
+    /// clock would give it. Returns the body's index, as every spawn does.
+    pub fn pop_item(&mut self, pos: BlockPos, stack: &'static str) -> usize {
+        let at = crate::items::pop_resource_position(&mut self.random, pos);
+        self.spawn_item(at, stack)
+    }
+
+    /// `Entity.spawnAtLocation(ItemStack)` for one stack: the body appears where the body that
+    /// dropped it stands, and the level's random is not asked (`FallingBlockEntity` leaving its
+    /// carried block when the landing refuses it).
+    pub fn drop_item_at(&mut self, at: Vec3, stack: &'static str) -> usize {
+        let at = crate::items::carried_drop_position(at);
+        self.spawn_item(at, stack)
+    }
+
+    /// The one body a spawn makes: `Entity`'s own random (the n-th unseeded source), its uuid's two
+    /// `nextLong`, then `ItemEntity`'s yaw and motion — wherever the position came from.
+    fn spawn_item(&mut self, at: Vec3, stack: &'static str) -> usize {
+        let mut rng = crate::math::JavaRandom::new(self.unseeded_seed());
+        crate::items::body_identity_draws(&mut rng);
+        let yaw = crate::items::constructor_yaw(&mut rng);
+        let velocity = crate::items::spawn_velocity(&mut rng);
+        let id = self.take_entity_id();
+        let body = crate::items::ItemBody {
+            position: at,
+            velocity,
+            id,
+            on_ground: false,
+            rest: crate::items::Rest::at_rest(0, id, 0, 0),
+        };
+        self.items.push(SimItem { stack, body, yaw, removed: false, born: self.game_time, wet: false, random: rng });
+        self.items.len() - 1
+    }
+
+    /// `ItemEntity.tick` for every body the world holds. `items::tick` is the row (its schedule, its
+    /// fluid float, its move, its drag, its bounce, its age); the world here reads what the row
+    /// cannot: the fluid the body stands in, the floor it stands on and that floor's friction.
+    fn tick_items(&mut self) -> usize {
+        let mut ticked = 0usize;
+        for i in 0..self.items.len() {
+            if self.items[i].removed || self.items[i].born == self.game_time {
+                // A body born during this tick's entity phase is in the level's list but not in the
+                // pass that is already walking it: its first tick is the next one.
+                continue;
+            }
+            ticked += 1;
+            let mut it = self.items[i].clone();
+            let here = block_pos(it.body.position);
+            let fluid = match self.cell(here).fluid_info(self.fast_lava) {
+                Some((FlowKind::Water, _)) => crate::items::Fluid::Water,
+                Some((FlowKind::Lava { .. }, _)) => crate::items::Fluid::Lava,
+                _ => crate::items::Fluid::None,
+            };
+            let below = [here[0], here[1] - 1, here[2]];
+            let floor_friction = self.world().block(below).friction;
+            let floor_top = self.world().block(below).shape.view().max_y();
+            let floor_empty = self.world().block(below).shape.is_empty();
+            let (ground, friction) = if floor_empty {
+                (None, 0.6f32)
+            } else {
+                (Some(below[1] as f64 + floor_top), floor_friction)
+            };
+            // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
+            // `tickCount` grows: on the tick after it was born the body reads 1, so its clock is
+            // the world's tick minus the tick it was born on.
+            let now = (self.game_time - it.born) as i32;
+            let events = crate::items::tick(&mut it.body, now, fluid, ground, friction, 0.0);
+            if events.despawn {
+                it.removed = true;
+            }
+            // `Entity.updateFluidInteraction` runs at the end of the body's tick, on where the body
+            // ended up: the tick it first reports water is the tick before the splash, which is paid
+            // from the body's own random.
+            let after = block_pos(it.body.position);
+            let wet = matches!(
+                self.cell(after).fluid_info(self.fast_lava),
+                Some((FlowKind::Water, _))
+            );
+            if wet && !it.wet {
+                crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
+            }
+            it.wet = wet;
+            self.items[i] = it;
+        }
+        ticked
     }
 
     fn tick_boats(&mut self) -> usize {
@@ -3398,12 +3696,30 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let was_on_ground = e.on_ground;
                     let bounds = e.aabb();
                     let wanted = e.velocity;
+                    let below = crate::basis::body::below_cell(e.position);
+                    // `LivingEntity.travelInAir` reads the friction of the block under the body
+                    // before the move, from the ground it stood on at the tick's start.
+                    let under = self.cell(below).model_block();
+                    let friction = if was_on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
                     let moved = self.swept_move(bounds, wanted, e.fall_distance);
-                    let em = &mut self.living_entities[i];
-                    em.on_ground = crate::basis::body::settle(&mut em.position, &mut em.velocity, moved).below();
-                    // The default block friction 0.6 under it.
+                    let mut position = e.position;
+                    let mut velocity = e.velocity;
+                    let on_ground = crate::basis::body::settle(&mut position, &mut velocity, moved).below();
+                    // getBlockSpeedFactor, read after the move: the cell the body moved into, or
+                    // the one under it when that one is neutral, then the drag and gravity.
+                    let factor = crate::basis::body::speed_factor(
+                        self.cell(crate::world::block_pos(position)).model_block(),
+                        self.cell(crate::basis::body::below_cell(position)).model_block(),
+                    );
                     let row = crate::basis::body::LIVING;
-                    em.velocity = row.after_move(em.velocity, if was_on_ground { 0.6 } else { 1.0 }, |v| v.y -= row.gravity);
+                    if factor != 1.0 {
+                        velocity = velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64));
+                    }
+                    let velocity = row.after_move(velocity, friction, |v| v.y -= row.gravity);
+                    let em = &mut self.living_entities[i];
+                    em.position = position;
+                    em.velocity = velocity;
+                    em.on_ground = on_ground;
                 }
             }
 
@@ -3486,7 +3802,14 @@ impl<'a, W: World> SimWorld<'a, W> {
             RedstoneEvent::ScheduleWaterTick { pos, delay } => {
                 self.schedule_fluid_tick(pos, FluidTickKind::Water, delay);
             }
-            _ => {}
+            RedstoneEvent::Sound { class, .. } => {
+                // A door, trapdoor or gate pays one `nextFloat` for its sound's pitch, taken even
+                // though nothing hears it: the trace reads the level's random, so the draw is the
+                // observable part of the sound.
+                if interact::sound_draws(class) {
+                    self.random.next_float();
+                }
+            }
         }
     }
     pub fn sensor_input(
@@ -3685,6 +4008,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let falling_blocks_ticked = self.tick_falling_blocks();
         let boats_ticked = self.tick_boats();
         let pearls_ticked = self.tick_pearls();
+        let items_ticked = self.tick_items();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
         self.check_world_hooks();
 
@@ -3701,6 +4025,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             falling_blocks_ticked,
             boats_ticked,
             pearls_ticked,
+            items_ticked,
             crowd_cram_damage_events,
             neighbor_stats: DrainStats::default(),
         }
