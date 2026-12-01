@@ -10,6 +10,8 @@ A settled goal uses the law's horizontal snap to zero and tests stationary conta
 
 A settled click on a pressure plate asks for a body state that raises its signal. Its accepted set uses the law's pressure-plate volume and entity predicate. Its support still supplies the approach. The planner checks that the plate exists before reusing a sentence. Spiral acknowledges a checkpoint by changing the player's respawn point.
 
+For an edit-free certified sentence, each word joins its witnessed incoming body to its witnessed outgoing body. The kit and goal effect qualify the sentence. On repair, an exact joint match preserves velocity, phase, health and resource counters and rechecks the remaining world answers. Each answer records its last reader, so an edit behind the observed arrival can leave the suffix available. Matching coordinates alone can propose that suffix for certification from the observed body. Restoration obligations keep sentences that write to the world intact. The resident reports superseded planning separately from a missing continuation, so a change while thinking reopens the command just as an edit during playback does. [Flight and replay evidence](../../jobs/folded-planner/report.md).
+
 **One mechanism** (S161: "we can't have two paths like that "easy" or "hard" it should be the same mechanism"). No kind of terrain has its own code path. A spec, a design or a judge's prompt is checked against this section before it is accepted.
 
 **The two extremes, held at once** (S131), are the test ([goal.md](../goal.md)):

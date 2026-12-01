@@ -14,6 +14,7 @@ pub const KIT_PLAN: u64 = 4;
 /// Layout: `[opcode, version, tick_offset, input_count, inputs (count*3)..., (if 6: k, k*10 actions...), hx0, hz0, hx1, hz1]`.
 pub const PLAN_APPEND: u64 = 5;
 pub const KIT_PLAN_APPEND: u64 = 6;
+const SUPERSEDED_PLAN: u64 = 7;
 pub fn refusal(version: u64, reason: impl AsRef<str>) -> Vec<u64> {
     let at = crate::qpc().0 as u64;
     let mut out = vec![REFUSAL, version, at, at];
@@ -397,8 +398,9 @@ fn resident() -> &'static Resident {
                         Work::Goal(request) => {
                             let req_version = request.version;
                             active_cont = None;
-                            let latest = v.clone();
-                            let stale = move || latest.load(Ordering::Acquire) != req_version;
+                            let law_rev = source.law_revision;
+                            let (latest, current_law) = (v.clone(), r.clone());
+                            let stale = move || latest.load(Ordering::Acquire) != req_version || current_law.load(Ordering::Acquire) != law_rev;
                             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan::supersede::while_current(stale, || plan_step_with_prov(&source, &store, &mut codec, request, &v, &r)))) {
                                 Ok((answer, cont, prov)) => {
                                     let _ = done.send(answer);
@@ -792,6 +794,8 @@ fn plan_step(source: &Source, store: &plan::store::GeneratorStore, codec: &mut l
 
 fn plan_step_with_prov(source: &Source, store: &plan::store::GeneratorStore, codec: &mut law::codec::Interner, request: Request, version: &AtomicU64, revision: &AtomicU64) -> (Vec<u64>, Option<ActiveContinuation>, Option<[u8; 32]>) {
     let Request { state, meta, goal: target, issue, version: requested } = request;
+    let superseded = || version.load(Ordering::Acquire) != requested || revision.load(Ordering::Acquire) != source.law_revision;
+    if superseded() { return (vec![SUPERSEDED_PLAN, requested], None, None); }
     let target = if target.settle && source.state_id(target.cell).is_some_and(|id| matches!(id.kind(), law::basis::cell::CellState::PressurePlate(_))) {
         Goal::activate_plate(target.cell)
     } else {
@@ -814,9 +818,7 @@ fn plan_step_with_prov(source: &Source, store: &plan::store::GeneratorStore, cod
     let corridor = match ResidentCorridor::new(source, a, (lo, hi)) { Ok(c) => c, Err(why) => return (refusal(requested, why), None, None) };
     let prov = corridor.provenance_hash;
     let result = plan::solve_step(&state, target, carried.kit, &corridor, store, codec, u64::MAX);
-    if version.load(Ordering::Acquire) != requested || revision.load(Ordering::Acquire) != source.law_revision {
-        return (refusal(requested,"cancelled or source changed while thinking"), None, Some(prov));
-    }
+    if superseded() { return (vec![SUPERSEDED_PLAN, requested], None, Some(prov)); }
     let (found, eval_goal, cont) = match result.outcome {
         plan::PlanOutcome::Ready(plan) => (plan, target, None),
         plan::PlanOutcome::Prefix(pref) => {
@@ -836,7 +838,9 @@ fn plan_step_with_prov(source: &Source, store: &plan::store::GeneratorStore, cod
         other => return (refusal(requested, format!("{:?} {}", other, result.explanation.unwrap_or_default())), None, Some(prov)),
     };
     let programs = words::tiny_programs();
-    match inputs(source, &programs, &state, &found.words, eval_goal, found.ticks, &carried) {
+    let playback = inputs(source, &programs, &state, &found.words, eval_goal, found.ticks, &carried);
+    if superseded() { return (vec![SUPERSEDED_PLAN, requested], None, Some(prov)); }
+    match playback {
         Ok((inputs, actions)) => {
             let edits = !actions.is_empty();
             let mut out = vec![if edits { KIT_PLAN } else { WORD_PLAN },requested,issue,entered,crate::qpc().0 as u64,source.revision,state.t,inputs.len() as u64 / 3];
@@ -976,10 +980,14 @@ mod tests {
         } } }
         let state = PlayerState { t:77,position:law::Vec3::new(8.5,1.0,8.5),on_ground:true,main_supporting_block:Some([8,0,8]),food_level:11,saturation:2.5,exhaustion:1.25,..PlayerState::default() };
         let bits = state.bits();
-        let request = Request { state,meta:vec![7,1,0,0,0,1,2,123,125],goal:Goal::of([8,0,12]),issue:123,version:3 };
-        let answer = plan(&source,&plan::store::GeneratorStore::default(),&mut law::codec::Interner::default(),request,&AtomicU64::new(3),&AtomicU64::new(1));
+        let request = || Request { state: state.clone(),meta:vec![7,1,0,0,0,1,2,123,125],goal:Goal::of([8,0,12]),issue:123,version:3 };
+        let store = plan::store::GeneratorStore::default();
+        let mut codec = law::codec::Interner::default();
+        let answer = plan(&source,&store,&mut codec,request(),&AtomicU64::new(3),&AtomicU64::new(1));
         assert_eq!(answer[0],WORD_PLAN,"{answer:?}"); assert_eq!(answer[2],123);
         let n = answer[8] as usize; assert_eq!(answer[9..9+n],bits); assert!(answer[7]>0); assert_eq!(answer.len(),9+n+answer[7] as usize*3+4);
+        assert_eq!(plan(&source,&store,&mut codec,request(),&AtomicU64::new(3),&AtomicU64::new(2)), vec![SUPERSEDED_PLAN, 3]);
+        assert_eq!(plan(&source,&store,&mut codec,request(),&AtomicU64::new(4),&AtomicU64::new(1)), vec![SUPERSEDED_PLAN, 3]);
     }
     /// A stone floor (top at y = 1) over nine 16³ sections, and a 2-high stone wall at z = `wall`
     /// across every received x when given.

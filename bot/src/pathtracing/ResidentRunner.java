@@ -9,6 +9,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** A-only legacy_sentence_adapter consumer; F owns the eventual word runner. */
 final class ResidentRunner {
+    private static final long SUPERSEDED_PLAN = 7;
     private static final long[] EMPTY = new long[0];
     private static final List<String> FACES = List.of("down","up","north","south","west","east");
     private static long version, issue, activeIssue, requestedRevision, requestedLawRevision;
@@ -42,7 +43,7 @@ final class ResidentRunner {
     }
     // The plan's corridor in x and z, as the planner reads it: a block edit inside it can change the plan; new chunks cannot.
     private static int[] corridor = new int[4];
-    // The plan's own edits: their echoes from the server are expected, every other edit stops the flight.
+    // The plan's own edits echo from the server. Other edits in the corridor reopen the goal.
     private static final List<KitAction> actions = new ArrayList<>();
     private static int stalls;
     private static int predictedT = -1;
@@ -59,8 +60,14 @@ final class ResidentRunner {
     static void sourceChanged(long[] data) {
         if (!executing || data[0] != 2 || data[3] < corridor[0] || data[3] > corridor[2] || data[5] < corridor[1] || data[5] > corridor[3]) return;
         if (KitAction.ours(actions, Recorder.planTick() - 1, (int) data[3], (int) data[4], (int) data[5])) return;
-        var mc=Minecraft.getInstance(); cancel(mc); TickInput.release(mc);
-        Bot.reply(mc,"Stopped: the block at " + data[3] + " " + data[4] + " " + data[5] + " changed inside the plan's corridor.");
+        var mc = Minecraft.getInstance();
+        String cause = "block at " + data[3] + " " + data[4] + " " + data[5];
+        if (retryInterrupted(mc, cause, PlayerSnapshot.observed(mc))) {
+            Bot.reply(mc, "Replanning: " + cause + " changed inside the plan's corridor.");
+        } else {
+            cancel(mc);
+            Bot.reply(mc, "Stopped: repeated " + cause + " change at the same observed state.");
+        }
     }
     /** The kit actions due at plan tick `t`; false holds the tick (a break still mining). */
     static boolean act(Minecraft mc, int t) {
@@ -244,6 +251,10 @@ final class ResidentRunner {
         if (answer[1] != version && answer[1] != 0) return;
         waiting = false;
         HopCapture.hop("rust-result-mod",version,issue,NativeChannel.clock()[0],answer);
+        if (answer[0] == SUPERSEDED_PLAN && retryActive(mc)) {
+            Bot.reply(mc, "Replanning after a world change while thinking.");
+            return;
+        }
         // 1 = WORD_PLAN; 4 = KIT_PLAN, the same with [a, a × 10 action words] between the inputs and the hull.
         if (answer[0] != 1 && answer[0] != 4) { activeGoal = null; refuse(mc,answer); return; }
         if (answer.length < 9 || answer[5] != requestedRevision || ResidentSource.lawRevision != requestedLawRevision) {

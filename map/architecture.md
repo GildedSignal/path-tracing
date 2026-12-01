@@ -31,7 +31,8 @@ Four folds remove the raw problem's dimensions:
 ```
 solve(from, to, kit, deadline):
   1. bracket   LB from the kit's light cone; UB from what is known.
-  2. closed?   Exact cached route match (NoRegen guard) or straight gait closes at once.
+  2. closed?   Match a witnessed entry or suffix joint against the observed state and reads.
+               A changed arrival at a witnessed joint can ask the same generators for a new witness.
   3. extend    The biggest word the kit holds; one presence query over its
                worldtube gives its count and the first exception.
   4. cut       Bisects the straight extend to the last clear prefix before the defect.

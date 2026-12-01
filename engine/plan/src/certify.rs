@@ -47,7 +47,7 @@ pub(crate) fn certify_route<W: World>(
     let mut certified_steps: List<WordStep, 12> = List::new();
     let mut touch = (!has_edits && goal.reached_in(&obs, from.bounding_box(), from) && obs.check().is_ok()).then_some(0);
     obs.reset_missing();
-    let mut reads_map: BTreeMap<(BlockPos, u8), u128> = BTreeMap::new();
+    let mut reads_map: BTreeMap<(BlockPos, u8), (u128, usize)> = BTreeMap::new();
     let mut lo = [i32::MAX; 3];
     let mut hi = [i32::MIN; 3];
     let mut total_damage_no_regen = 0.0f64;
@@ -168,9 +168,15 @@ pub(crate) fn certify_route<W: World>(
             step_hi = p;
         }
         for (&p, &mask) in &fp.reads {
-            let b = world.known_block(p).map_err(|_| (Refusal::Coverage, "known-read"))?;
-            let cell = codec::cell(b, world.loaded(p), mask).map_err(|e| (Refusal::Law(e), "codec-read"))?;
-            reads_map.entry((p, mask)).or_insert_with(|| codec::digest(cell.bytes()));
+            use std::collections::btree_map::Entry;
+            match reads_map.entry((p, mask)) {
+                Entry::Occupied(mut entry) => { entry.get_mut().1 = idx; }
+                Entry::Vacant(entry) => {
+                    let b = world.known_block(p).map_err(|_| (Refusal::Coverage, "known-read"))?;
+                    let cell = codec::cell(b, world.loaded(p), mask).map_err(|e| (Refusal::Law(e), "codec-read"))?;
+                    entry.insert((codec::digest(cell.bytes()), idx));
+                }
+            }
         }
 
         // Measure unmitigated damage when any tick altered health (zero cost on non-damaging words).
@@ -291,7 +297,7 @@ pub(crate) fn certify_route<W: World>(
         ticks: predicted,
         end: StateAt::point(state),
     };
-    let reads = reads_map.into_iter().map(|((p, m), d)| (p, m, d)).collect();
+    let reads = reads_map.into_iter().map(|((p, m), (d, last_word))| (p, m, d, last_word)).collect();
     let cached = CachedRoute {
         kit_key,
         motion_key: motion_key(from),
@@ -301,6 +307,8 @@ pub(crate) fn certify_route<W: World>(
         lo,
         hi,
         reads,
+        valid_from: 0,
+        has_edits,
         env: (world.difficulty(), world.natural_regeneration(), world.min_y(), world.fast_lava()),
     };
     Ok((route, cached))

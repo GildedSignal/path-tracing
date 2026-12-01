@@ -21,6 +21,7 @@ pub enum Stage {
     ClosedCheck,
     Extend,
     Cut,
+    Rejoin { skipped_words: usize, retained_words: usize, certify_ticks: u64 },
     Joint { witness_ticks: Option<u64>, law_ticks: u64 },
     Defect { proposals: u32, learn_ticks: u64, certify_ticks: u64, nanos: u128 },
     Compose,
@@ -434,16 +435,38 @@ pub fn solve_step<S: CorridorSource>(
         } else {
             to.reached(from, from)
         };
-        let known = if at_goal { None } else { store.words.borrow().route_for_kit_in_world(from, to, kit_key, source) };
-        let label = match known.as_ref().and_then(|route| route.words.first()) {
+        let mut known = if at_goal { None } else { store.words.borrow().witnessed_route(from, to, kit_key, source) };
+        let label = match known.as_ref().and_then(|(route, _)| route.words.first()) {
             Some(word) => word.certificate.label,
             None => source.entry_label(codec, from).map_err(|e| format!("entry label: {e:?}"))?,
         };
         let mut thinking = ThinkingCosts::default();
         let mut horizon_target: Option<(Goal, u64)> = None;
+        if !at_goal && known.is_none() {
+            let proposal = store.words.borrow().suffix_proposal(from, to, kit_key);
+            if let Some((proposal, first)) = proposal {
+                let mut ticks = 0;
+                let programs = words::tiny_programs();
+                let repaired = certify::certify_route(
+                    from, to, label, source.provenance(), source, &programs, &proposal.words,
+                    kit_key, restore_required, &mut ticks,
+                );
+                let mut words = store.words.borrow_mut();
+                words.work.certify_ticks += ticks;
+                words.work.law_ticks += ticks;
+                if let Ok((route, cached)) = repaired {
+                    words.file_route_for_kit(from, to, kit_key, cached);
+                    stages.push(Stage::Rejoin { skipped_words: first, retained_words: 0, certify_ticks: ticks });
+                    known = Some((route, 0));
+                }
+            }
+        }
         let route = if at_goal {
             crate::word_store::Route { words: List::new(), ticks: 0, end: StateAt::point(from.clone()) }
-        } else if let Some(r) = known {
+        } else if let Some((r, first)) = known {
+            if first > 0 {
+                stages.push(Stage::Rejoin { skipped_words: first, retained_words: r.words.len(), certify_ticks: 0 });
+            }
             stages.extend([Stage::Extend, Stage::Cut, Stage::Compose]);
             r
         } else {
