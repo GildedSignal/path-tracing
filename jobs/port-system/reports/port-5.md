@@ -1,4 +1,4 @@
-port-5: tasks closed 1 of claimed 1 (4f7e6e11a737, the wall beside a gate); PASS 276 -> 289 on the lane and 276 -> 289 on the merge, rose 13, fell 0; ratchet ok; law +159 -7 lines; `cargo test --release` green on the merge; returned: 797a9f844680 (the item body's lateral motion, a family this lane is not porting); b3 still held: `summon tnt` and `summon end_crystal` have no row in the judge's `op`, so `tnt_primed`, `minecart_on_rail`, `nether_bed` and the two crystal rows stay REFUSED until the integrator lands a `Held::Tnt`, a `Held::Minecart` and a `Held::EndCrystal`.
+port-5: tasks closed 2 of claimed 2 (4f7e6e11a737, the wall beside a gate; 052b6e2e0e96, the plate a `set` pressed); PASS 276 -> 289 on the merge, rose 13, fell 0, and two rows FAIL -> INERT (the plate written pressed: nature never moves it now that the law does not either); ratchet ok; law +175 -13 lines; `cargo test --release` green on the merge; returned: 797a9f844680 (the item body's lateral motion, a family this lane is not porting); b3 still held: `summon tnt` and `summon end_crystal` have no row in the judge's `op`, so `tnt_primed`, `minecart_on_rail`, `nether_bed` and the two crystal rows stay REFUSED until the integrator lands a `Held::Tnt`, a `Held::Minecart` and a `Held::EndCrystal`.
 
 ## This session in the order it happened
 
@@ -26,7 +26,23 @@ port-5: tasks closed 1 of claimed 1 (4f7e6e11a737, the wall beside a gate); PASS
    `fence_gate_in_wall` and `fence_gate_in_wall-min` rose from FAIL (the queue's task, closed), and
    `wall_beside_bars` named the panes' row, which is the second commit.
 
+5. **The queue's next shape row: a sensor is not armed by a write** (`052b6e2e0e96`,
+   `w7-10-min`). A `polished_blackstone_pressure_plate[powered=true]` set in the air stayed
+   unchanged in nature forever and fell in the law at tick 20: `on_place` armed the row's crossing
+   on any write, so a scenario's `set` looked like a press. `PressurePlateBlock`, `ButtonBlock`,
+   `TripwireBlock` and `TripwireHookBlock` have no `onPlace` -- their tick is `checkPressed`'s, at
+   `scheduleTick(pos, this, getPressedTime())` -- so the arm moved to `sensor_input`, where the
+   rule that presses writes the field, and `on_place` no longer arms a sensor. Judged by the two
+   `w7-10` worlds: both go FAIL -> INERT (nature moves nothing, and now the law does not either).
+   My own `sensor_set_pressed` (a plate, a button and a tripwire hook written pressed, 40 ticks)
+   reached INERT in the same run and was dropped rather than kept as a row that proves nothing.
+
 ## Leads, found and not taken
+
+- **A press that is not a write.** The release a body's press owes is unjudged: the only scenario
+  that puts a body on a plate (`pig` in the plate's cell) parts first on the pig's own random
+  (`0ccc5ec619cd`, b2's mob tick), so `sensor_input`'s arm is exercised by no row yet. A body with
+  no AI in the cell -- an item or an arrow on a wooden plate -- is the scenario to write.
 
 - **A partial cover over an arm.** `makeWallState` asks `isCovered(above's DOWN face,
   TEST_SHAPES_WALL[side])`, whose test strip is 2 wide and runs to 9/16 -- so a wall standing on a
