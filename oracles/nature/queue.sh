@@ -209,14 +209,18 @@ shrink_tool() {
   return 1
 }
 shrink_rep() {  # <task file> <member>: a shrunk scenario for a new group, when the shrinker is here
-  local f="$1" name="$2" sh marker found tmo=""
+  local f="$1" name="$2" sh marker found="" pre out tmo="" f2
   sh=$(shrink_tool) || return 1
   scenario_path "$name"
   [ -n "$sp" ] || return 1
+  # a shrunk world the shrinker already wrote is this group's representative, without shrinking again
+  pre="$here/scenarios/shrunk/$(basename "$sp" .txt)-min.txt"
+  [ -f "$pre" ] && { set_rep "$f" "$(basename "$pre")" "shrunk from $name"; return 0; }
   command -v timeout >/dev/null && tmo="timeout 900"
   marker=$(mktemp)
-  $tmo bash "$sh" "$sp" >/dev/null 2>&1 || true
-  found=$(find "$here/scenarios/shrunk" "$(dirname "$sp")" -name '*-min.txt' -newer "$marker" 2>/dev/null | head -1)
+  out=$($tmo bash "$sh" "$sp" 2>/dev/null || true)
+  for f2 in $out; do [ -f "$f2" ] && { found=$f2; break; }; done
+  [ -n "$found" ] || found=$(find "$here/scenarios/shrunk" "$(dirname "$sp")" -name '*-min.txt' -newer "$marker" 2>/dev/null | head -1)
   rm -f "$marker"
   [ -n "$found" ] || return 1
   set_rep "$f" "$(basename "$found")" "shrunk from $name"
