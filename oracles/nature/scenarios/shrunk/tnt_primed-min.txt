@@ -1,0 +1,6 @@
+# tnt_primed-min: the smallest world that still parts where tnt_primed.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED summon tnt: no law row in the judge yet
+# source: 6 lines, 499 cells; here: 3 lines, 0 cells
+box -3 -2 -3 18 15 18
+ticks 1
+at 0 summon minecraft:tnt 8.5 4 8.5 0 0 0 0

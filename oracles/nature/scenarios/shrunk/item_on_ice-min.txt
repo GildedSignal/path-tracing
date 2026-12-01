@@ -1,0 +1,6 @@
+# item_on_ice-min: the smallest world that still parts where item_on_ice.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED op cmd: the judge cannot play it on the law yet
+# source: 6 lines, 512 cells; here: 3 lines, 0 cells
+box -3 -2 -3 18 15 18
+ticks 1
+at 0 cmd summon minecraft:item ~x 1 ~z {Item:{id:"minecraft:stone",count:1},Motion:[0.3d,0.2d,0.1d]}

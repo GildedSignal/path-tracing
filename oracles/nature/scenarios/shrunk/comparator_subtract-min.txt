@@ -1,0 +1,9 @@
+# comparator_subtract-min: the smallest world that still parts where comparator_subtract.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:redstone_wire[east=none,north=side,power=#,south=side,west=none] law=unchanged
+# source: 9 lines, 261 cells; here: 6 lines, 67 cells
+box -3 -2 -3 18 15 18
+ticks 2
+fill 4 0 0 7 0 15 minecraft:stone
+set 4 1 8 minecraft:comparator[facing=west,mode=subtract,powered=false]
+set 4 1 7 minecraft:redstone_wire
+at 1 set 3 1 8 minecraft:redstone_block
