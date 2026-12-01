@@ -1,0 +1,11 @@
+# cmd damage: the amount the command names comes off a body the trace lists. The body is summoned
+# by the scenario op, so the two sides make it the same way; what parts is the mob's own tick
+# (frontier b2) drawing 4 LCG steps a tick the law does not, and the health behind the amount is
+# the state surface's.
+box -3 -2 -3 18 8 18
+ticks 20
+seed -3141592653589793239
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:cow 8.5 1 8.5 0 0 0 0
+at 1 cmd damage @e[type=minecraft:cow,limit=1] 3 minecraft:generic
+at 12 cmd damage @e[type=minecraft:cow,limit=1] 3 minecraft:generic
