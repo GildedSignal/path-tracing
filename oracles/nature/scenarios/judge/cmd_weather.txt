@@ -1,0 +1,10 @@
+# cmd weather: the command sets the level's sky — rain, then clear. Its numbers reach a cell only
+# through the rules that read the sky (a farmland's moisture, a fire in the open), and none of them
+# is in the law or in this box: the scenario is played by both sides and nature is asked whether
+# anything moved. An INERT verdict here names the surface that is missing, never a pass.
+box -3 -2 -3 18 8 18
+ticks 30
+seed -454545454545454545
+fill 0 0 0 15 0 15 minecraft:stone
+at 2 cmd weather rain
+at 20 cmd weather clear

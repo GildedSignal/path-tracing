@@ -1,0 +1,7 @@
+# cmd fill: a column of sand the command makes in the air, four cells at once, each scheduling its
+# own fall: the order the command writes them is the order the game ticks them.
+box -3 -2 -3 18 12 18
+ticks 30
+seed 3141592653589793238
+fill 0 0 0 15 0 15 minecraft:stone
+at 2 cmd fill ~x 6 ~z ~x 9 ~z minecraft:sand
