@@ -1331,13 +1331,24 @@ impl Mob {
         let ai = ai_turn(self.tick_count, self.id);
         let mut out = Step::default();
         if ai {
-            // GoalSelector.tick: stop a running goal that cannot continue, then start the first goal
-            // of the row that can. The first to start holds its flags, so the rest wait.
+            // GoalSelector.tick: stop a running goal that cannot continue, then walk the row in
+            // order. A goal whose flags another goal holds is not even asked; one that starts locks
+            // its flags and the walk goes on — the jar does not break at the first start, which is
+            // why a stroll (MOVE) that starts still leaves `LookAtPlayerGoal` (LOOK) its one draw a
+            // turn, and a look that starts still leaves nothing below it.
             if let Some(i) = self.running.filter(|i| !continues(self, *i, foes)) { stop(self, i); }
-            if self.running.is_none() {
-                for (i, goal) in self.row.goals.iter().enumerate() {
-                    if can_use(world, self, *goal, foes, draws, &mut out) { start(self, i, *goal, foes, draws); break; }
+            let mut held = self.running.map_or(0, |i| flags(self.row.goals[i]));
+            for (i, goal) in self.row.goals.iter().enumerate() {
+                if self.running == Some(i) || flags(*goal) & held != 0 { continue; }
+                if !can_use(world, self, *goal, foes, draws, &mut out) { continue; }
+                if self.running.is_none() {
+                    start(self, i, *goal, foes, draws);
+                    held |= flags(*goal);
                 }
+                // A goal whose own flags are still free would start *beside* the running one in the
+                // jar — `LookAtPlayerGoal` is the only goal in these rows whose LOOK outlives a
+                // stroll's MOVE, and it needs a player within six blocks, which a scenario's op
+                // cannot place — so the one slot keeps the first and this goal spends only its draw.
             }
             // `GoalSelector.tickRunningGoals(true)`: a running `LookAtPlayerGoal` spends a tick of its
             // look (`RandomLookAroundGoal` asks for an update every tick, and is spent below).
@@ -1468,17 +1479,31 @@ impl Source for Live<'_> {
 
 /// `WaterAvoidingRandomStrollGoal.getPosition` through `LandRandomPos.getPos(mob, xz, y)`: one
 /// `nextFloat` (the `>= 0.001f` that skips the water detour), then `RandomPos.generateRandomPos`'s
-/// ten attempts, each a `generateRandomDirection` draw (three `nextInt`s, `2*xz+1` and `2*y+1`
-/// wide) walked `xz` blocks out from the body, lifted out of solid ground and refused where it is
-/// water. The score is `PathfinderMob.getWalkTargetValue`, which neither kind overrides, so it is
-/// `0.0` everywhere and the **first** candidate wins.
+/// **ten** attempts — every one of them drawn, whatever the cells hold, because the score picks the
+/// winner and never cuts the loop short.
+///
+/// One attempt is `LandRandomPos.generateRandomPosTowardDirection`'s supplier: a
+/// `generateRandomDirection` draw (three `nextInt`s, `2*xz+1` and `2*y+1` wide) walked out from the
+/// body, refused when it has no ground under it (`PathNavigation.isStableDestination`) — a cow has
+/// no home, so `isRestricted` is never the refusal — and then, on the `LandRandomPos` path only,
+/// lifted out of solid ground (`moveUpOutOfSolid`) and refused where it is water
+/// (`GoalUtils.isWater`). `RandomStrollGoal.getPosition`'s `DefaultRandomPos` fallback takes the
+/// same direction draws and the same ground test, and skips the lift and the water test.
+///
+/// The score is `PathfinderMob.getWalkTargetValue`, which neither kind overrides, so it is `0.0`
+/// everywhere: `-Infinity` is the running best, the comparison is `>`, and the **first** accepted
+/// attempt is the one that holds.
+///
+/// Not here yet: `isOutsideLimits`' upper bound (`World` carries `min_y` and no `max_y`), and
+/// `getPosition`'s first branch — a body in water draws no float and seeks `xz = 15`.
 pub fn wander_target(world: &impl World, at: Vec3, xz: i32, y: i32, draws: &mut impl Source) -> Option<Vec3> {
-    // The one draw in a thousand that takes `RandomStrollGoal.getPosition` instead: `LandRandomPos`
-    // only seeks dry ground, so the fallback skips the lift and the water test.
     let land = draws.next_float() >= 0.001f32;
+    let mut best = None;
+    let mut best_score = f64::NEG_INFINITY;
     for _ in 0..10 {
         let (dx, dy, dz) = (draws.next_int(2 * xz + 1) - xz, draws.next_int(2 * y + 1) - y, draws.next_int(2 * xz + 1) - xz);
         let mut cell = [math::floor(at.x) + dx, math::floor(at.y) + dy, math::floor(at.z) + dz];
+        if !stable_destination(world, cell) { continue; }
         if land {
             // RandomPos.moveUpOutOfSolid: the first cell above the column that is not solid.
             while solid(world, cell) { cell[1] += 1; }
@@ -1486,15 +1511,50 @@ pub fn wander_target(world: &impl World, at: Vec3, xz: i32, y: i32, draws: &mut 
             let block = world.block(cell);
             if block.fluid.kind == crate::FluidKind::Water || block.water_block { continue; }
         }
-        return Some(Vec3::new(cell[0] as f64 + 0.5, cell[1] as f64, cell[2] as f64 + 0.5));  // Vec3.atBottomCenterOf
+        let score = 0.0;                                          // PathfinderMob.getWalkTargetValue
+        if score > best_score {
+            best_score = score;
+            best = Some(Vec3::new(cell[0] as f64 + 0.5, cell[1] as f64, cell[2] as f64 + 0.5));  // Vec3.atBottomCenterOf
+        }
     }
-    None
+    best
 }
 
 /// A cell a body cannot be inside: `BlockState.isSolid`'s `legacySolid`, read as the collision shape
 /// the law carries (a cell with no collision shape is never solid).
 fn solid(world: &impl World, cell: BlockPos) -> bool {
     !world.block(cell).air && !world.collision_shape(cell, CollisionContext::empty(cell[1] as f64)).is_empty()
+}
+
+/// `PathNavigation.isStableDestination(pos)`: `level.getBlockState(pos.below()).isSolidRender()`,
+/// which the jar caches as `canOcclude && isShapeFullBlock(getOcclusionShape(state))`. The law's
+/// `Block` carries the collision shape and no occlusion flag, so a full collision cube under the
+/// cell is the test here; ice and slime — `noOcclusion`, full collision — read as ground where the
+/// jar refuses them, which is the parting `cow_on_ice` keeps.
+fn stable_destination(world: &impl World, cell: BlockPos) -> bool {
+    let below = [cell[0], cell[1] - 1, cell[2]];
+    !world.block(below).air && world.collision_shape(below, CollisionContext::empty(below[1] as f64)).is_block()
+}
+
+
+/// `Goal.Flag.MOVE`, `LOOK`, `JUMP`: what a goal holds while it runs. The selector skips a goal
+/// whose flags another running goal holds (`lockedFlags`), which is the whole of what the flags
+/// decide in these rows.
+const MOVE: u8 = 1;
+const LOOK: u8 = 2;
+const JUMP: u8 = 4;
+
+/// `Goal.setFlags` per kind, as the jar registers them: `RandomStrollGoal` and `PanicGoal` MOVE,
+/// `FollowParentGoal` MOVE, `LookAtPlayerGoal` LOOK, `RandomLookAroundGoal`, `BreedGoal`,
+/// `TemptGoal`, `MeleeAttackGoal` and `RangedAttackGoal` MOVE|LOOK, `FloatGoal` and
+/// `LeapAtTargetGoal` JUMP.
+fn flags(goal: Goal) -> u8 {
+    match goal {
+        Goal::Wander { .. } => MOVE,
+        Goal::Look { .. } => LOOK,
+        Goal::LookAround { .. } | Goal::Melee { .. } | Goal::Ranged { .. } => MOVE | LOOK,
+        Goal::Leap { .. } => JUMP,
+    }
 }
 
 fn can_use(world: &impl World, m: &mut Mob, goal: Goal, foes: &[Body], draws: &mut impl Source, out: &mut Step) -> bool {
