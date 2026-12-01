@@ -1,0 +1,10 @@
+# An end crystal hit by an arrow, in the End, on a wide seed: the same hit as `end_crystal_arrow.txt`
+# with the crystal's and the arrow's randoms from a seed's.
+dim the_end
+box -12 58 -12 12 74 12
+ticks 14
+seed 595943044634046186
+fill -12 58 -12 12 58 12 minecraft:end_stone
+fill -12 59 -12 12 73 12 minecraft:air
+summon minecraft:end_crystal 0.5 59 0.5 0 0 0
+at 2 summon minecraft:arrow 4.5 60.5 0.5 -1 0 0

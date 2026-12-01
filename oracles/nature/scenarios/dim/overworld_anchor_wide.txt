@@ -1,0 +1,11 @@
+# A respawn anchor charged with glowstone, in the overworld, on a wide seed: the same four charges as
+# `overworld_anchor.txt`, and the level's random is a seed's.
+dim overworld
+box -6 -60 -6 6 -53 6
+ticks 12
+seed 595943044634046186
+set 0 -60 0 minecraft:respawn_anchor[charges=0]
+at 1 set 0 -60 0 minecraft:respawn_anchor[charges=1]
+at 2 set 0 -60 0 minecraft:respawn_anchor[charges=2]
+at 3 set 0 -60 0 minecraft:respawn_anchor[charges=3]
+at 4 set 0 -60 0 minecraft:respawn_anchor[charges=4]
