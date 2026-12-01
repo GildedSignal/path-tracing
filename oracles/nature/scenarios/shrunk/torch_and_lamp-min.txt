@@ -1,0 +1,7 @@
+# torch_and_lamp-min: the smallest world that still parts where torch_and_lamp.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:redstone_lamp[lit=true] law=unchanged
+# source: 6 lines, 258 cells; here: 4 lines, 2 cells
+box -3 -2 -3 18 15 18
+ticks 1
+set 8 1 8 minecraft:redstone_lamp[lit=false]
+at 1 set 9 1 8 minecraft:redstone_torch[lit=true]
