@@ -22,6 +22,10 @@ struct Scenario {
     box_hi: BlockPos,
     ticks: i64,
     seed: i64,
+    /// The level the scenario plays in (`dim`), the overworld when it names none.
+    dim: String,
+    /// The End's own fight at the real main island (`arena`), which the law has no machinery for.
+    arena: bool,
     build: Vec<Vec<String>>,
     at: BTreeMap<i64, Vec<Vec<String>>>,
 }
@@ -29,7 +33,10 @@ struct Scenario {
 fn parse_scenario(path: &str) -> Scenario {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
-    let mut s = Scenario { name, box_lo: [0; 3], box_hi: [0; 3], ticks: 0, seed: 0, build: vec![], at: BTreeMap::new() };
+    let mut s = Scenario {
+        name, box_lo: [0; 3], box_hi: [0; 3], ticks: 0, seed: 0,
+        dim: "overworld".to_owned(), arena: false, build: vec![], at: BTreeMap::new(),
+    };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -44,6 +51,8 @@ fn parse_scenario(path: &str) -> Scenario {
             }
             "ticks" => s.ticks = w[1].parse().unwrap(),
             "seed" => s.seed = w[1].parse().unwrap(),
+            "dim" => s.dim = w[1].clone(),
+            "arena" => s.arena = true,
             "at" => s.at.entry(w[1].parse().unwrap()).or_default().push(w[2..].to_vec()),
             _ => s.build.push(w),
         }
@@ -64,6 +73,15 @@ fn state(text: &str) -> Result<StateId, String> {
 
 fn hex(x: f64) -> String {
     format!("{:016x}", x.to_bits())
+}
+
+/// The levels a scenario can name. The law plays the overworld's; a nether or an end scenario it plays as the
+/// box the scenario builds, without the overworld's flat preset under it.
+#[derive(Clone, Copy, PartialEq)]
+enum Dim {
+    Overworld,
+    Nether,
+    End,
 }
 
 /// The jar's flat preset under every scenario: bedrock, two dirt, grass.
@@ -153,6 +171,11 @@ impl<'a> Law<'a> {
                 let idx = self.world.spawn_living(e);
                 self.entities.push((leak(kind), Held::Living(idx)));
             }
+            // A scenario's player and the verbs a client's packets reach: nature places one and plays
+            // them; the law has no server player to place, so it is refused, never guessed at.
+            "player" | "hold" | "select" | "use" | "use_on" | "release" | "attack" | "look" | "move" => {
+                return Err(format!("op {}: the law has no server player to place or drive yet", w[0]));
+            }
             other => return Err(format!("op {other}: the judge cannot play it on the law yet")),
         }
         Ok(())
@@ -237,13 +260,25 @@ fn leak(s: &str) -> &'static str {
 /// Plays the scenario on the law; the trace in nature's format, the paths the law models for each
 /// body and tick, or the refusal.
 fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String, String), i64>) -> Result<(Vec<String>, States), String> {
+    let dim = match s.dim.as_str() {
+        "overworld" | "minecraft:overworld" => Dim::Overworld,
+        "the_nether" | "minecraft:the_nether" => Dim::Nether,
+        "the_end" | "minecraft:the_end" => Dim::End,
+        other => return Err(format!("dim {other}: the law knows the overworld, the nether and the end")),
+    };
+    if s.arena {
+        return Err("arena: the law has no EnderDragonFight, no dragon, no crystals and no exit portal".into());
+    }
     let base = BoxWorld::default();
     let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0, items_seen: 0, ox, oz };
     law.world.game_time = start_time;
     // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
     law.world.set_seed(s.seed);
     let mut seeded = 0usize;
-    flat(&mut law.world, [s.box_lo[0] + ox, 0, s.box_lo[2] + oz], [s.box_hi[0] + ox, 0, s.box_hi[2] + oz])?;
+    // The flat preset is the overworld's: the nether and the end hold what the scenario builds.
+    if dim == Dim::Overworld {
+        flat(&mut law.world, [s.box_lo[0] + ox, 0, s.box_lo[2] + oz], [s.box_hi[0] + ox, 0, s.box_hi[2] + oz])?;
+    }
     for w in &s.build {
         law.op(w, 2 | 16 | 32)?;
     }

@@ -1,0 +1,16 @@
+# A bed in the Nether is a bomb: the same room as `nether_bed.txt`, on a wide seed, so the explosion's
+# own random is a seed's and not a small integer's.
+dim the_nether
+box -10 0 -10 10 8 10
+ticks 100
+seed 595943044634046186
+fill -10 0 -10 10 0 10 minecraft:stone
+fill -10 1 -10 10 7 10 minecraft:air
+fill -10 1 -10 -10 7 10 minecraft:stone
+fill 10 1 -10 10 7 10 minecraft:stone
+fill -10 1 -10 10 7 -10 minecraft:stone
+fill -10 1 10 10 7 10 minecraft:stone
+fill -10 8 -10 10 8 10 minecraft:stone
+set 0 1 0 minecraft:red_bed[facing=north,occupied=false,part=foot]
+set 0 1 -1 minecraft:red_bed[facing=north,occupied=false,part=head]
+at 1 summon minecraft:tnt 0.5 1.5 -0.5 0 0 0

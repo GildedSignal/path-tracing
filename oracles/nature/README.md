@@ -39,16 +39,62 @@ A scenario is text, one op per line (`#` comments):
 |---|---|
 | `box x0 y0 z0 x1 y1 z1` | the traced cells (local coordinates) |
 | `ticks N`, `seed S` | ticks run after tick 0; the level's and each summoned entity's random seed |
+| `dim the_nether\|the_end` | the level every op, trace line and settle uses (default the overworld) |
+| `arena` | the End's own fight at the real main island (`dim the_end`), one scenario per server |
 | `set x y z state`, `fill x0 y0 z0 x1 y1 z1 state` | the build, written with flags `2\|16\|32`: no neighbour or shape updates |
 | `at T set …`, `at T fill …` | an edit at tick `T`, flags `3`: what a placement does |
 | `at T summon kind x y z vx vy vz [yaw]` | an entity, before tick `T`'s step |
+| `player x y z [yaw pitch]` | the scenario's one server player: survival, no socket (the game-test's own mock path); a second `player` moves it |
+| `hold slot item [count]` | the stack a client puts in a slot: 0-8 the hotbar, 9-35 storage, 36-39 armour, 40 the offhand |
+| `select slot` | the held hotbar slot |
+| `use [main\|off]`, `use_on x y z face [main\|off]` | right click, on air or on a block (the hit is the middle of that face) |
+| `release` | stop using |
+| `attack n` | hit the `n`th body the trace lists |
+| `look yaw pitch` | turn |
+| `move fwd strafe jump sneak sprint` | the player's input, held until changed: `fwd` and `strafe` -1, 0 or 1, the rest 0 or 1 |
+| `at T cmd …` | a server command at tick `T`; `~x` and `~z` stand for the origin |
+
+## The End's arena
+
+`arena` runs the scenario at the real main island, origin `0 0`, with the level's `EnderDragonFight` made
+fresh the way the jar makes a fresh world's: `EnderDragonFight.createDefault()`, then `init(level, seed, 0 0)`
+— the gateways shuffled from the scenario's `seed`, the boss bar's id drawn from the level's random, which
+the scenario seeds just before. The fight ticks only while a player stands within 192 blocks of its origin,
+so `arena` stands a player on the island by the same `login` the `player` op uses (a `ServerPlayer` over an
+`EmbeddedChannel`, placed by `PlayerList.placeNewPlayer`), then stood on the heightmap. Nature settles the
+arena's own 17 chunks before tick 0, so the island and the spikes' crystals exist when the trace starts; the
+fight then finds no exit portal, makes one, and spawns its dragon.
+
+No jar path resets a fight or an island: the fight is the level's saved data, and the crystals are worldgen.
+So an arena scenario runs in a server of its own, from a world of its own, one scenario per process: given a
+batch, `Nature` starts one for each arena scenario and plays the rest in its own.
+
+The End's slots start one 2048 cell out — `0 0` is the main island, about a thousand blocks across — so an
+End scenario that is not `arena` never lands on the island's terrain or its crystals, and builds its box as
+every other scenario does.
+
+A crystal heals the dragon only while the dragon's health is under its max and it passes within 32 blocks:
+that is health in the trace, which `N` lines carry. Until then an arena trace carries the dragon's flight,
+the crystals' places and the exit portal's making.
+
+A region of the overworld ticks from boot and is restored after its scenario (the pool); a scenario in
+another level, or the arena, loads and settles its own chunks and takes them back at its end.
+
+`at T` runs before tick `T`'s step, so the op's effect is that tick's. The verbs call what each packet's
+handler in `ServerGamePacketListenerImpl` reaches (`ServerPlayerGameMode.useItem` and `.useItemOn`,
+`Player.attack`, `releaseUsingItem`, `setLastClientInput`, `setShiftKeyDown`, `setSprinting`,
+`absSnapRotationTo`), never a shortcut. A player has no client: its game tick is the one its connection
+makes (`ServerGamePacketListenerImpl.tick` → `ServerPlayer.doTick`), so nature ticks it after each step,
+and the server holds its position where the scenario puts it.
 
 The trace: `S name gametime ox oz`, then per tick `B t x y z state` for each traced cell that changed and
 `E t n type x y z vx vy vz yaw on_ground removed random` per entity (doubles and floats as raw bits; positions
 absolute, because the float grid depends on where a body is: the header `S name gametime ox oz` gives the origin
 the law must play at; `random` is the body's 48-bit LCG state, `-` for another kind), `N t n path value` for the
 entity's own state, `L t state` for the level's random, `R t n seed` when an entity is first seen and its random
-seeded, then `Z`.
+seeded, then `Z`. Nature is deterministic: the crystals on the End's spikes are worldgen, so `arena` makes each
+spike's chunk on its own thread, in the spikes' order, before the trace — a body's id, and so the order of the
+`E` lines, is the same in two runs.
 
 ## The entity's state (`N`)
 
@@ -57,10 +103,13 @@ flattened to `path value` pairs) is compared with the same entity's last tick: o
 pair that changed, all of them at first sight, and `path -` when a path goes away. Paths, not fields: `Health`,
 `Fire`, `Air`, `HurtTime`, `active_effects[0].id`, `Brain.*`, so a mechanism ported into the law is judged the
 day it lands, for every kind, with no harness change per field. `Pos`, `Motion`, `Rotation` and `OnGround` are
-left out (the `E` row carries them, as raw bits), and so is `UUID`: identity, not state.
+left out (the `E` row carries them, as raw bits), and so is `UUID`: identity, not state. A scenario's player is
+a body like any other here: its `Health`, `foodLevel`, `SaturationLevel`, `absorption_amount` and `Inventory`
+change print as `N` lines, which is how eating, a shield and a totem are judged.
 
 The judge holds the law to a path only where the law reports it: a function beside where it builds the law's `E`
 row says which paths the law models and their values. A modeled path that differs is a `FAIL` naming the entity,
 the tick, the path and both values; a path the law does not model is counted, per path, and the verdict line
 prints the counts (`unjudged: Health 40, Fire 12`) - never a silent pass. That list is the frontier's
 (`jobs/port-system/frontier.md`).
+
