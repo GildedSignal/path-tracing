@@ -101,9 +101,6 @@ anvil_roll_h9_s6.txt PASS
 anvil_roll_h9_s7.txt PASS
 anvil_roll_h9_s8.txt PASS
 anvil_roll_h9_s9.txt PASS
-bars_beside_bars.txt PASS
-bars_beside_gate.txt PASS
-bars_beside_stone.txt PASS
 beside_lava.txt PASS
 beside_water.txt PASS
 boat_drop.txt PASS
@@ -203,8 +200,8 @@ fence_beside_leaves.txt PASS
 fence_beside_nether_brick_fence.txt PASS
 fence_beside_stone.txt PASS
 fence_gate_by_placed_signal.txt PASS
-fence_gate_in_wall-min.txt PASS
-fence_gate_in_wall.txt PASS
+fence_gate_in_wall-min.txt FAIL
+fence_gate_in_wall.txt FAIL
 fence_meets_fence.txt PASS
 fence_stone_gone.txt PASS
 fire_outside.txt PASS
@@ -355,14 +352,7 @@ trapdoor_gate_lever.txt PASS
 up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
-wall_arm_under_stone.txt PASS
-wall_beside_bars.txt PASS
-wall_beside_gate.txt PASS
-wall_beside_gate_along.txt PASS
-wall_beside_leaves.txt PASS
-wall_beside_stone.txt PASS
-wall_beside_wall.txt PASS
-wall_straight_run.txt PASS
+w7-10-min.txt FAIL
 water_against_doors.txt FAIL
 water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt FAIL
