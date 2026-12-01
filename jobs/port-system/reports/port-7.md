@@ -1,6 +1,6 @@
-port-7: tasks closed 3 of claimed 6; PASS 286 -> 291; ratchet ok; law +179 -4 lines; two mechanisms ported: the End's crystal as a body, and a wall's sides and post as rows of the shape update; returned: 797a9f844680 and 9e16a04d7aa9 (family b1's item body — port-2 and port-8 hold it), 26cdf34d919e (the judge lists a body the world discarded; `judge.rs`'s `adopt`/`entity_line` is the integrator's file).
+port-7: tasks closed 3 of claimed 6; PASS 286 -> 291; ratchet ok; law +191 -8 lines; three mechanisms ported: the End's crystal as a body, a wall's sides and post as shape-update rows, and a sensor's press as the field write rather than the arrival; returned: 797a9f844680 and 9e16a04d7aa9 (family b1's item body — port-2 and port-8 hold it), 26cdf34d919e (the judge lists a body the world discarded; `judge.rs`'s `adopt`/`entity_line` is the integrator's file).
 
-# This run: the End's crystal, then a wall's sides — two mechanisms nature judged
+# This run: the End's crystal, a wall's sides, and a sensor's press — three mechanisms nature judged
 
 The queue had nothing this lane could take. Every open group was family b1's (the item body: port-2, and port-8's
 claim arrived mid-run), b2's (the mob tick, port-4) or b3's (TNT and minecart, port-5); family 0 (judge what is
@@ -74,6 +74,22 @@ a block is the next row, and the shapes are in `WallBlock`'s static init: `TEST_
 16.0)`, `TEST_SHAPES_WALL = Shapes.rotateHorizontal(Block.boxZ(2.0, 16.0, 0.0, 9.0))` — the second one's argument
 order is not settled from the bytecode, and a lane that ports it should measure the box with a wall under a slab
 rather than trust a reading.
+
+
+## The third mechanism: a press is the field write, not the arrival
+
+`found/w7-10-min` is one cell: `set 2 3 0 polished_blackstone_pressure_plate[powered=true]`, twenty ticks. Nature
+never touches it; the law un-pressed it at tick 20. The jar is plain about why: `BasePressurePlateBlock`,
+`ButtonBlock` and `TripWireBlock` carry no `onPlace`, so a cell that **arrives** with its field already up is a
+state nobody asks again — and the tick a press owes belongs to `checkPressed`'s own `setBlock(…, 2)` followed by its
+`scheduleTick`. The law armed the row on any write, which conflated the two. Told apart by the block that was there
+— the same block wrote itself, or a block arrived — only the first owes the tick.
+
+Both `w7-10` worlds leave nature's side of the trace empty, so they can only ever be `INERT`; they are now, and the
+law agrees with the world on the two cells it used to change. **This change is not tested by a `PASS`**, and it
+should be: the claim it is missing is a body stepping on a plate and the un-press twenty ticks later, which nobody
+has written (a scenario of mine would need the item body's landing — b1's — to be exact first). Counted honestly:
+`FAIL` 89 -> 87, `INERT` 3 -> 5, `PASS` 291 unchanged.
 
 
 ## Returned, with the measurements
