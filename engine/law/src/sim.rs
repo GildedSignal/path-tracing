@@ -2866,18 +2866,33 @@ impl<'a, W: World> SimWorld<'a, W> {
             fb.time += 1;
             crate::basis::body::ITEM.gravity(&mut fb.vel, false);
 
+            // `xo, yo, zo`: where the tick began, the near end of the clip `@154-195` takes.
+            let from = fb.pos;
             let bounds = fb.aabb();
             let wanted = fb.vel;
             let moved = self.swept_move(bounds, wanted, fb.fall_distance);
             fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
 
-            let bpos = block_pos(fb.pos);
+            let bpos_at = block_pos(fb.pos);
             let is_concrete_powder =
                 matches!(fb.cell.kind(), CellState::Falling(FallingKind::ConcretePowder));
-            let in_water = self
-                .cell(bpos)
+            let cell_holds_water = self
+                .cell(bpos_at)
                 .fluid_info(self.fast_lava)
                 .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
+            // `@133-239`: the clip is taken only by a powder already above one block a tick, and
+            // `@232-239` a source it crossed becomes the cell the landing is decided at.
+            let crossed_water_source = if is_concrete_powder && fb.vel.length_sqr() > 1.0 {
+                self.sweep_crossed_water_source(from, fb.pos)
+            } else {
+                None
+            };
+            let in_water = falling::in_water(
+                is_concrete_powder,
+                cell_holds_water,
+                crossed_water_source.is_some(),
+            );
+            let bpos = crossed_water_source.unwrap_or(bpos_at);
 
             // Entity.checkFallDamage (`(float) moved.y` cast before subtraction!)
             if !in_water && moved.y < 0.0 {
@@ -2924,6 +2939,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 fb.fall_distance = 0.0;
             }
 
+            // `ConcretePowderBlock.onLand` → `shouldSolidify(level, pos, oldState)`: the state the
+            // landing replaces is water itself, or a water cell touches the landing one and is not
+            // sturdy towards it.
             let solidify_powder = if is_concrete_powder {
                 let mut neigh_water = [false; 6];
                 for (di, d) in Direction::ALL.into_iter().enumerate() {
@@ -2933,7 +2951,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
                     neigh_water[di] = has_w && !nc.is_sturdy(d.opposite());
                 }
-                falling::concrete_powder_should_solidify(in_water, neigh_water)
+                falling::concrete_powder_should_solidify(cell_holds_water, neigh_water)
             } else {
                 false
             };
@@ -2972,7 +2990,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             match falling::resolve_landing(ctx) {
                 LandingOutcome::Placed { flags, waterlogged } => {
                     let mut placed = if solidify_powder {
-                        BlockId::of("stone").default_state()
+                        BlockId::of(falling::concrete_of(fb.cell.block().name())).default_state()
                     } else {
                         fb.cell.clone()
                     };
@@ -3000,6 +3018,36 @@ impl<'a, W: World> SimWorld<'a, W> {
             self.falling_blocks[i] = fb;
         }
         ticked
+    }
+
+    /// `FallingBlockEntity.tick @154-239`: `level.clip(xo,yo,zo → position(), COLLIDER,
+    /// SOURCE_ONLY)`, and the cell it hit when that cell holds water. Only a concrete powder asks,
+    /// and only above one block a tick (`@133-151`); the cell it names is the one its landing is
+    /// decided at (`@232-239`), not the one the body's box happens to be in.
+    fn sweep_crossed_water_source(&self, from: Vec3, to: Vec3) -> Option<BlockPos> {
+        let ctx = CollisionContext::empty(from.y);
+        let hit = crate::basis::ray::clip(
+            from,
+            to,
+            crate::basis::ray::ClipFluidMode::SourceOnly,
+            |pos| {
+                let fluid = self.cell(pos).fluid_info(self.fast_lava);
+                (
+                    self.world.collision_shape(pos, ctx),
+                    None,
+                    fluid.map_or(0.0, |(_, c)| c.own_height()),
+                    fluid.is_some_and(|(_, c)| c.source),
+                )
+            },
+        );
+        let pos = match hit {
+            crate::basis::ray::BlockHitResult::Hit { pos, .. } => pos,
+            crate::basis::ray::BlockHitResult::Miss { .. } => return None,
+        };
+        self.cell(pos)
+            .fluid_info(self.fast_lava)
+            .is_some_and(|(k, _)| matches!(k, FlowKind::Water))
+            .then_some(pos)
     }
 
     // ------------------------------------------------------------------------

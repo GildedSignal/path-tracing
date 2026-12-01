@@ -1,0 +1,14 @@
+# Where the water gate meets the half cell: the water source sits on a bottom slab, so the landing
+# cell is replaceable but what is below it is not free — the powder hardens in the water, and the
+# slab under it is what decides it does not keep falling.
+box -3 -2 -3 18 12 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:stone_slab[type=bottom]
+set 7 2 8 minecraft:stone
+set 9 2 8 minecraft:stone
+set 8 2 7 minecraft:stone
+set 8 2 9 minecraft:stone
+set 8 2 8 minecraft:water
+at 0 set 8 8 8 minecraft:white_concrete_powder

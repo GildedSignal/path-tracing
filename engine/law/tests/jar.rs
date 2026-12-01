@@ -4472,12 +4472,9 @@ fn jar_world_sim() {
                 assert_eq!(anvil_tag, row[9], "D t={t} anvil block");
             }
             assert_eq!(sim_block_tag(&sim, d3_torch), row[10], "D t={t} torch");
-            let d4_tag = sim_block_tag(&sim, d4_water);
-            if row[11] == "white_concrete" {
-                assert_eq!(d4_tag, "stone", "D t={t} concrete solidified");
-            } else {
-                assert_eq!(d4_tag, row[11], "D t={t} concrete water");
-            }
+            // The powder hardens into the concrete its own row names (`ConcretePowderBlock.concrete`),
+            // so the jar's `white_concrete` is what the law writes, not a stand-in.
+            assert_eq!(sim_block_tag(&sim, d4_water), row[11], "D t={t} concrete water");
         }
     }
 

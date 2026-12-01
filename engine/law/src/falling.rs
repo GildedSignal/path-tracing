@@ -1,6 +1,7 @@
 //! Mojang 26.2 falling blocks (sand, gravel, concrete powder, anvil, stalactite):
-//! flight recurrence, timeout discard, anvil/stalactite/stalagmite damage, and the
-//! grounded landing placement two-conjunct gate.
+//! flight recurrence, timeout discard, anvil/stalactite/stalagmite damage, the
+//! grounded landing placement two-conjunct gate, the water gate — a concrete
+//! powder's alone — and the concrete a powder's row names.
 //!
 //! Ported from:
 //! - `lab/results/local-20261118-2344-1-0-port-falling-block-flight-and-anvil/dossier.md`
@@ -98,6 +99,23 @@ impl AnvilStage {
 #[inline]
 pub const fn is_free(is_air: bool, is_fire: bool, is_liquid: bool, can_be_replaced: bool) -> bool {
     is_air || is_fire || is_liquid || can_be_replaced
+}
+
+/// `FallingBlockEntity.tick @92-250`: the landing path is `onGround() || inWater` (`@241`), and
+/// `inWater` is never the body's own water — it is a **concrete powder's** only, by two ways in:
+/// the fluid of the cell it stands in (`@104-131`), or a water source its own sweep crossed while
+/// moving faster than a block a tick (`@133-239`). Sand, gravel, an anvil and a stalactite ignore
+/// water: they keep their flight recurrence through it and land on what is below it.
+#[inline]
+pub const fn in_water(is_concrete_powder: bool, cell_holds_water: bool, crossed_water_source: bool) -> bool {
+    is_concrete_powder && (cell_holds_water || crossed_water_source)
+}
+
+/// `ConcretePowderBlock`'s `concrete` field, read off the powder's own name: the sixteen powders
+/// are one rule, `white_concrete_powder` hardening into `white_concrete`.
+#[inline]
+pub fn concrete_of(powder: &str) -> &str {
+    powder.strip_suffix("_powder").unwrap_or(powder)
 }
 
 /// `FallingBlockEntity.tick @263-280`: velocity is damped before checking landing predicates.
@@ -257,5 +275,25 @@ mod tests {
         assert!(!concrete_powder_should_solidify(false, [true, false, false, false, false, false]));
         assert!(concrete_powder_should_solidify(false, [false, false, true, false, false, false]));
         assert_eq!(AnvilStage::Intact.damage().damage().damage(), AnvilStage::Broken);
+    }
+
+    /// `FallingBlockEntity.tick @92-239`: water opens the landing path for a concrete powder only,
+    /// and for it by either of its two ways in.
+    #[test]
+    fn water_is_a_concrete_powders_business() {
+        assert!(!in_water(false, true, false), "sand and gravel and an anvil keep flying through it");
+        assert!(!in_water(false, false, true), "a crossed source opens nothing for them either");
+        assert!(in_water(true, true, false), "a powder standing in it");
+        assert!(in_water(true, false, true), "a powder that crossed a source faster than a cell a tick");
+        assert!(!in_water(true, false, false), "a powder out of it, over it, is still flying");
+    }
+
+    /// `ConcretePowderBlock.concrete`: the powder's name is the rule, for all sixteen of them.
+    #[test]
+    fn a_powder_names_the_concrete_it_hardens_into() {
+        for colour in ["white", "red", "blue", "light_gray", "cyan", "orange"] {
+            assert_eq!(concrete_of(&format!("{colour}_concrete_powder")), format!("{colour}_concrete"));
+        }
+        assert_eq!(concrete_of("sand"), "sand", "a block that is not a powder names itself");
     }
 }
