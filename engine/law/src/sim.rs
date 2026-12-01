@@ -2967,6 +2967,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             _ => false,
         };
         let idx = self.falling_blocks.len();
+        // One counter for the whole level, a body per creation (`ServerLevel.getNextEntityId`):
+        // the falling block takes its id even though nothing in its tick reads it, so the item it
+        // leaves on landing reads the id the game gave that item.
+        self.take_entity_id();
         // The body's own random is one unseeded source, created with it (`Entity`'s constructor),
         // so it takes this scenario's next seed even though nothing here draws from it yet: the
         // seed clock is the level's, every body advances it once.
