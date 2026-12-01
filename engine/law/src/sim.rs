@@ -1649,6 +1649,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             CellState::Button(b) => b.own_signal(),
             CellState::PressurePlate(p) => p.own_signal(),
             CellState::TripwireHook(h) => h.own_signal(),
+            // `Blocks.REDSTONE_BLOCK.getSignal 0-9`: fifteen on every face, whatever feeds it. The
+            // one plain cell that answers a signal query, and it answers the same level the control
+            // query's row carries.
+            _ if cell.block() == BlockId::of("redstone_block") => crate::redstone::REDSTONE_BLOCK_SIGNAL,
             _ => 0,
         };
         if cell.is_redstone_conductor() {
