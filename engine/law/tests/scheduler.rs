@@ -10,7 +10,7 @@
 //!
 //! Three devices are wired end to end: a **repeater line** (the delayed tick, the hold, the cell in
 //! front re-reading itself), a **repeating torch** (one predicate against an inverted input, the
-//! burn-out window, the restart) and a **sensor on a wall** (one change computed at the write and
+//! burn-out window, the restart) and a **sensor on a wall** (one change armed by the press and
 //! never re-read). Each one's numbers are the rows' — `redstone`'s delays and `sensors`' press — and
 //! no test here states a tick of its own.
 
@@ -188,28 +188,37 @@ fn a_repeating_torch_wakes_nothing_and_fires_on_its_own_ticks_after_one_edit() {
     assert_eq!(sim.calendar().consulted(), 2 * (ticks + 4), "two columns a tick, nothing else");
 }
 
-/// A sensor placed on a wall owes **one** entry at its row's press, and then nothing: the world reads
-/// its row once, at the moment the cell is written, and never re-derives it per tick. The press is
+/// A sensor's tick is armed by its **press** and never by a write: `BasePressurePlateBlock` and
+/// `ButtonBlock` carry no `onPlace` (`BlockBehaviour.onPlace` is empty), and `checkPressed` is what
+/// schedules `getPressedTime()`. A world that writes a button already pressed owes nothing — nature
+/// says so in `scenarios/shrunk/w7-10-min`, whose plate stays `powered=true` for every tick — and
+/// the press owes **one** entry at its row's press, then nothing. The press is
 /// `sensors::BUTTON_WOOD`'s 30 — the row's number — and the fall at the end of it is one turn.
 #[test]
-fn a_sensor_placed_on_a_wall_schedules_its_first_change_once_and_never_polls() {
+fn a_sensor_is_armed_by_its_press_never_by_a_write() {
     let base = law::BoxWorld::default();
     let mut sim = SimWorld::new(&base);
     let wall: BlockPos = [16, Y, 0];
     let button: BlockPos = [17, Y, 0];
     sim.set_cell_raw(wall, BlockId::of("stone").default_state());
-    // Placed already pressed: a cell whose field stands owes the tick that ends it.
-    sim.set_cell_raw(
-        button,
-        StateId::of(BlockId::of("oak_button"), &[("face", "wall"), ("facing", "west"), ("powered", "false")]),
+    let idle = StateId::of(
+        BlockId::of("oak_button"),
+        &[("face", "wall"), ("facing", "west"), ("powered", "false")],
     );
+    sim.set_cell_raw(button, idle);
     assert_eq!(sim.calendar().len(), 0, "an idle wall sensor owes nothing");
 
+    // A write that stands the field up on its own arms nothing: no jar path re-reads it later.
     let pressed = StateId::of(
         BlockId::of("oak_button"),
         &[("face", "wall"), ("facing", "west"), ("powered", "true")],
     );
     sim.set_cell_with_flags(button, pressed, update_flags::ALL);
+    assert_eq!(sim.calendar().len(), 0, "a write is not a press");
+    sim.set_cell_with_flags(button, idle, update_flags::ALL);
+
+    // The press itself: the block's own `use`, which writes the field and arms the row's one tick.
+    sim.sensor_input(button, law::world_hooks::SensorInput::Use);
 
     let row = law::sensors::row("button_wood").expect("the wooden button's row");
     let handle = sim

@@ -1458,12 +1458,13 @@ impl<'a, W: World> SimWorld<'a, W> {
         // `TRIGGERED` would immediately hear itself and arm again. The crossing's rule is the one
         // that just ran, so the placement rule is for a *new* block and nothing else.
         //
-        // A **sensor**'s tick is idempotent — the row names one tick per field — so its arm runs on
-        // any write, which is what a press is.
+        // A **sensor** owes nothing here: the jar's `BasePressurePlateBlock` and `ButtonBlock` have
+        // no `onPlace`, and their tick is armed by the press that raises the field
+        // (`SensorPulse::emit`, the button's use, the wire's inside) with the row's own `press`.
+        // Arming it from a write would make a plate or a button the world *wrote* already pressed
+        // release itself twenty ticks later, which no jar path does.
         let cell = *new_cell;
-        if let Some((row, pressed)) = sensor_owed(cell) {
-            self.schedule_sensor(pos, row, pressed);
-        } else if old_cell.block() != cell.block() {
+        if old_cell.block() != cell.block() {
             if let Some(kind) = BlockTickKind::of(cell.block()) {
                 if matches!(
                     kind,
@@ -3341,25 +3342,6 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.torch_toggles.remove(&cause.pos);
     }
 
-    /// A sensor cell's first change, scheduled **once** at the moment the cell is written: the row
-    /// states the tick it owes — `press` while its field stands, `release` when it has fallen, and
-    /// the kind of entry that tick is — and `sensors::deadline` is where that becomes a crossing.
-    /// A cell that owes nothing places nothing: `None` is a result, not a miss.
-    ///
-    /// This is the world's only placer of a sensor's tick, so a row change reaches every sensor at
-    /// once and no call site restates the number.
-    fn schedule_sensor(&mut self, pos: BlockPos, row: crate::sensors::Sensor, pressed: bool) -> bool {
-        let now = self.game_time.max(0) as u64;
-        let Some(crossing) = row.next_change(pos, pressed, now, i64::MAX as u64) else {
-            return false;
-        };
-        let Some(kind) = BlockTickKind::of(self.cell(pos).block()) else {
-            return false;
-        };
-        let delay = crossing.at.saturating_sub(now).min(u32::MAX as u64) as u32;
-        self.schedule_block_tick(pos, kind, delay)
-    }
-
     fn tick_falling_blocks(&mut self) -> usize {
         let mut ticked = 0usize;
         let len = self.falling_blocks.len();
@@ -4032,8 +4014,8 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     /// The entity phase's one sensor question: which cells does a body's own box reach. A plate or
     /// a wire is never asked anything until a body is in it, and a cell with no body in it is not
-    /// looked at at all — `contact`, not a poll: the cell's schedule comes from its row
-    /// ([`Self::schedule_sensor`]), and this is only the trigger set arriving.
+    /// looked at at all — `contact`, not a poll: the cell's schedule comes from its row, armed by
+    /// the press that raises its field, and this is only the trigger set arriving.
     ///
     /// A body leaving is not this path's either: the plate owes its `press` from the tick it stood,
     /// so the fall is the deadline's and not a per-tick re-read's.
@@ -4256,21 +4238,6 @@ impl<W: World> WorldMut for Pending<'_, '_, W> {
 /// that the cell is worth asking".
 fn cell_box([x, y, z]: BlockPos) -> Aabb {
     Aabb::new(x as f64, y as f64, z as f64, x as f64 + 1.0, y as f64 + 1.0, z as f64 + 1.0)
-}
-
-/// The sensor row a cell answers, and the field it holds now: the one decode from a cell to
-/// `sensors::SENSORS`, so no call site names a row and a row change reaches every caller.
-///
-/// `None` for a cell the sensor table does not hold — which is *not* the same as a cell that owes
-/// nothing: a held row whose field is down owes nothing arithmetically, and `next_change` says so.
-fn sensor_owed(cell: StateId) -> Option<(crate::sensors::Sensor, bool)> {
-    Some(match cell.kind() {
-        CellState::Button(button) => (button.sensor(), button.powered),
-        CellState::PressurePlate(plate) => (plate.kind.row(), plate.signal > 0),
-        CellState::TripwireWire(wire) => (wire.sensor(), wire.powered),
-        CellState::TripwireHook(hook) => (hook.sensor(), hook.powered),
-        _ => return None,
-    })
 }
 
 fn piston_head_boxes(facing: Direction) -> [Aabb; 2] {
