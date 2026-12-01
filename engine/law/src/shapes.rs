@@ -355,6 +355,13 @@ impl VoxelShape {
     /// all -- a slab's top is not at the cell's top, so its face is empty and the square is not
     /// covered by anything.
     pub fn face_covers(&self, face: crate::neighbor::Direction, lo: f64, hi: f64) -> Option<bool> {
+        self.face_covers_rect(face, (lo, hi), (lo, hi))
+    }
+
+    /// The same read for a rectangle of the face: `u` and `v` are the two axes the face spans, in
+    /// `(axis + 1) % 3`, `(axis + 2) % 3` order. `WallBlock` asks it of the arm it would raise
+    /// (`TEST_SHAPES_WALL`), which is a strip at the face's edge, not the middle.
+    pub fn face_covers_rect(&self, face: crate::neighbor::Direction, u_r: (f64, f64), v_r: (f64, f64)) -> Option<bool> {
         let view = self.view();
         let a = face.axis() as usize;
         let sizes = view.sizes();
@@ -367,19 +374,23 @@ impl VoxelShape {
             return None;
         }
         let (u, v) = ((a + 1) % 3, (a + 2) % 3);
-        if [u, v].into_iter().any(|ax| view.coord(ax, 0) > lo + 1.0e-9 || view.coord(ax, sizes[ax]) < hi - 1.0e-9) {
-            return Some(false);
+        for (ax, (lo, hi)) in [(u, u_r), (v, v_r)] {
+            if view.coord(ax, 0) > lo + 1.0e-9 || view.coord(ax, sizes[ax]) < hi - 1.0e-9 {
+                return Some(false);
+            }
         }
         let mut p = [0usize; 3];
         p[a] = if up { sizes[a] - 1 } else { 0 };
+        let (u_lo, u_hi) = u_r;
+        let (v_lo, v_hi) = v_r;
         for i in 0..sizes[u] {
             let (u0, u1) = (view.coord(u, i), view.coord(u, i + 1));
-            if u1 <= lo + 1.0e-9 || u0 >= hi - 1.0e-9 {
+            if u1 <= u_lo + 1.0e-9 || u0 >= u_hi - 1.0e-9 {
                 continue;
             }
             for j in 0..sizes[v] {
                 let (v0, v1) = (view.coord(v, j), view.coord(v, j + 1));
-                if v1 <= lo + 1.0e-9 || v0 >= hi - 1.0e-9 {
+                if v1 <= v_lo + 1.0e-9 || v0 >= v_hi - 1.0e-9 {
                     continue;
                 }
                 p[u] = i;

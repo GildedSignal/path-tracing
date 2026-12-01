@@ -1,0 +1,7 @@
+# A gate is no wall and no pane: `attachsTo` does not name it, so the side stays false.
+box -3 -2 -3 18 12 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:glass_pane
+at 5 set 9 1 8 minecraft:oak_fence_gate[facing=east,open=false]

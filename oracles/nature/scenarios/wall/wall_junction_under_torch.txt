@@ -1,0 +1,13 @@
+# The junction with a torch over it: the torch is in `BlockTags.WALL_POST_OVERRIDE`, which
+# `shouldRaisePost` returns true on before any shape is read -- and its own shape covers the middle
+# column anyway.
+box -3 -2 -3 18 12 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+at 1 set 8 2 8 minecraft:torch
+at 3 set 7 1 8 minecraft:mossy_cobblestone_wall
+at 3 set 9 1 8 minecraft:mossy_cobblestone_wall
+at 3 set 8 1 7 minecraft:mossy_cobblestone_wall
+at 3 set 8 1 9 minecraft:mossy_cobblestone_wall

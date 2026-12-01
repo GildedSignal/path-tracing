@@ -1,0 +1,10 @@
+# `low` against `tall`: with a slab over the wall's cell, `makeWallState` asks whether the cell above
+# covers the arm the side would raise -- a bottom slab's bottom face is the cell's own bottom, so it
+# covers the arm's strip and the side is `tall`.
+box -3 -2 -3 18 12 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+at 1 set 8 2 8 minecraft:stone_slab[type=bottom]
+at 5 set 9 1 8 minecraft:mossy_cobblestone_wall

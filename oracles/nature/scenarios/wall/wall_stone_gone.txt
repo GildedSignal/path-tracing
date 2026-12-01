@@ -1,0 +1,9 @@
+# The other direction: the wall starts with a stone beside it at tick 0, and the stone goes at tick 5,
+# so the side written at tick 0's shape event goes back to `none`.
+box -3 -2 -3 18 12 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+set 9 1 8 minecraft:stone
+at 5 set 9 1 8 minecraft:air

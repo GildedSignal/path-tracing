@@ -1,0 +1,8 @@
+# The plain case: a pane alone, then a wall written beside it at tick 5. `IronBarsBlock.updateShape`
+# rewrites the side the change names to `attachsTo`, and a wall is in `BlockTags.WALLS`.
+box -3 -2 -3 18 12 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:glass_pane
+at 5 set 9 1 8 minecraft:cobblestone_wall

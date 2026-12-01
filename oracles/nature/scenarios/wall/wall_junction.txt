@@ -1,0 +1,13 @@
+# A wall with its four sides written: the walls arrive one at a time at tick 3, so the middle wall's
+# side is asked four times and its post with each. `WallBlock.shouldRaisePost` says a wall whose four
+# sides are all connected has no sides missing and no pair of TALL sides, so `up` is what covers its
+# middle column -- nothing here does, so the post comes down.
+box -3 -2 -3 18 12 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+at 3 set 7 1 8 minecraft:mossy_cobblestone_wall
+at 3 set 9 1 8 minecraft:mossy_cobblestone_wall
+at 3 set 8 1 7 minecraft:mossy_cobblestone_wall
+at 3 set 8 1 9 minecraft:mossy_cobblestone_wall

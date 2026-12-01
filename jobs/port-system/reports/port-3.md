@@ -1,3 +1,38 @@
+port-3: tasks closed 0 of claimed 1; PASS 290 -> 310; ratchet ok; law +170 -12 lines; returned: 425305e25df9 (8 of its 80 rows pass on this branch now; the rest parts on three things -- the mob tick, frontier b2, unheld and blocked by the judge, which prints no entity id so `Mob.serverAiStep`'s `(tickCount + id) % 2` cannot be played; the item body's lateral slide, b1, port-2; and the chaos boxes' level random by 6 or 12 steps, whose first parting hides what drew it). Two tasks whose scenarios all pass are unreachable by `claim` (largest-first): `ed3ea9dce447` (`up_under_sand-min`) and `8668f7d71617` (`sticky_zero_tick-min`) -- the integrator's sweep or a lane that claims down to them.
+
+# This run: the middle of a face, and the three cells that write their own sides
+
+The shape site asked a cell's floor for the **whole** face (`isFaceSturdy`'s full mask) where the game
+asks `Block.canSupportCenter`, `SupportType.CENTER`: the last sixteenth of the shape covers the two
+sixteenths column at the middle of the face. So a torch on a fence post, a wall post, a pane, bars or a
+hopper was popped in the law and stands in nature -- `box_01`'s `(6,6,3)` and forty chaos boxes' first
+parting. `ShapeView::face_covers` is that read; `CellState::center_sturdy` composes it with the
+generated mask (a full face covers its middle; soul sand and mud answer full although their collision is
+not; leaves answer no face at all, which the mask already says).
+
+`scenarios/support/` is the measurement: fifteen torches over fifteen support cells written at tick 1
+(stone, both slabs, fence, wall, pane, bars, hopper, soul sand, dirt path, glass, stairs, trapdoor,
+leaves, and a fence whose side state then moves). Nature keeps the torch on the fence, the wall, the
+pane, the bars, stone, glass, a top slab and soul sand, and pops it above a bottom slab, a stair, a dirt
+path, a trapdoor, a hopper and leaves -- the column, not the face. `torch_on_hopper` parts on the
+hopper's intake instead: both sides pop the torch, and nature's hopper swallows the drop in the tick it
+is made.
+
+Three more cells write their own sides, each its own row of the same generator, judged by nature:
+`WallBlock.sideUpdate` (`scenarios/wall/`, 11) -- any wall joins any wall, a side-solid block the jar
+does not except, a pane or bars, and a gate turned along the change; the side is `tall` where the cell
+above covers the arm's strip (`makeWallState`'s `TEST_SHAPES_WALL`: a bottom slab yes, a torch no) --
+and `IronBarsBlock.updateShape` (`scenarios/bars/`, 7), `attachsTo`. The gate's `in_wall` change is what
+writes a wall's side in `fence_gate_in_wall`, so that task's two scenarios pass, and so do
+`sticky_zero_tick-min` and `up_under_sand-min`.
+
+**Leads, found and not taken:** `WallBlock.topUpdate`/`shouldRaisePost` (a change above a wall rewrites
+`up`, with `WALL_POST_OVERRIDE` unnamed); `WallBlock.getStateForPlacement` (a placed wall's own sides,
+which the harness's `set` never asks); the hopper's intake (a body its own tick absorbs is never on the
+trace); and the boxes' level random above.
+
+---
+
 port-3: tasks closed 0 of claimed 1; PASS 241 -> 255; ratchet ok; law +141 -19 lines; returned: 72b93d52792a (the cow's random draws: no AI tick in `SimWorld` and no entity id on the trace, so `Mob.serverAiStep`'s `(tickCount + id) % 2` parity cannot be played -- the wall port-6 and port-1 measured; the fix is the judge's `I t n id` line plus a live mob random, a build)
 
 # This run: the shape site -- the face a cell reads, and what a pop leaves behind

@@ -1,0 +1,8 @@
+# A side-solid neighbour: `isFaceSturdy` on the change's face says yes, so the wall connects -- here
+# east, and the wall's own east face is what the neighbour's face answers.
+box -3 -2 -3 18 12 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+at 5 set 9 1 8 minecraft:stone

@@ -1787,6 +1787,48 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         }
                     }
+                    _ if cell.is_bars() => {
+                        // `IronBarsBlock.updateShape`: a horizontal change rewrites the one side it
+                        // names, `attachsTo`'s answer.
+                        let neighbour = self.cell(neighbor_pos);
+                        if let Some(side) = cell.bars_side_after(
+                            neighbour,
+                            direction,
+                            neighbour.is_sturdy(direction.opposite()),
+                        ) {
+                            let next = cell.with_bool(DIRECTION[direction as usize], side);
+                            let changed = next != cell;
+                            let action = neighbor::decide_update_or_destroy(
+                                changed,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                    }
+                    _ if cell.is_wall() => {
+                        // `WallBlock.updateShape`: a horizontal change writes the side it names and
+                        // a change above keeps all four, and both then write the post
+                        // (`shouldRaisePost`); a change below is `Block.updateShape`.
+                        let neighbour = self.cell(neighbor_pos);
+                        let above = self.cell([pos[0], pos[1] + 1, pos[2]]);
+                        if let Some(next) = cell.wall_after_shape(
+                            neighbour,
+                            direction,
+                            neighbour.is_sturdy(direction.opposite()),
+                            above,
+                        ) {
+                            let changed = next != cell;
+                            let action = neighbor::decide_update_or_destroy(
+                                changed,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                    }
                     _ if cell.is_fence() => {
                         // `FenceBlock.updateShape`: a horizontal change rewrites the one side it
                         // names, and the side is the block's own `connectsTo` row (`cell`).
