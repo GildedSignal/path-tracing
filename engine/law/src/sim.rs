@@ -1214,7 +1214,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         if update_flags::triggers_shape_updates(flags, recursion_limit) {
             let prop_flags = update_flags::propagated_shape_flags(flags);
-            if let Some(q) = queue {
+            // `Level.setBlock`'s shape phase, in its own order: the old state's indirect shapes,
+            // then the new state's six neighbours, then the new state's indirect shapes.
+            self.wire_indirect_shapes(queue.as_deref_mut(), pos, old_cell, prop_flags, recursion_limit - 1);
+            if let Some(q) = queue.as_deref_mut() {
                 for dir in UPDATE_SHAPE_ORDER {
                     let neighbor_pos = dir.relative_by(pos, 1);
                     let neighbor = self.cell(neighbor_pos);
@@ -1235,8 +1238,47 @@ impl<'a, W: World> SimWorld<'a, W> {
                     enqueued = true;
                 }
             }
+            self.wire_indirect_shapes(queue.as_deref_mut(), pos, new_cell, prop_flags, recursion_limit - 1);
         }
         enqueued
+    }
+
+    /// `RedStoneWireBlock.updateIndirectNeighbourShapes`: every connected side names a wire under
+    /// the step or over it, and that wire's shape is fired from the cell between the two. It is
+    /// what carries a shape around a corner — the wire that changed is never a neighbour of the
+    /// wire that hears it.
+    fn wire_indirect_shapes(
+        &mut self,
+        mut queue: Option<&mut NeighborQueue<BlockId>>,
+        pos: BlockPos,
+        state: StateId,
+        flags: i32,
+        recursion_left: i32,
+    ) {
+        if !self.is_wire(state) {
+            return;
+        }
+        let shape = self.wire_shape(state);
+        for (index, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
+            if !shape[index].is_connected() {
+                continue;
+            }
+            let side = dir.relative_by(pos, 1);
+            if self.is_wire(self.cell(side)) {
+                continue;
+            }
+            for (diagonal, from) in [
+                (Direction::Down.relative_by(side, 1), Direction::Down.relative_by(pos, 1)),
+                (Direction::Up.relative_by(side, 1), Direction::Up.relative_by(pos, 1)),
+            ] {
+                if !self.is_wire(self.cell(diagonal)) {
+                    continue;
+                }
+                if let Some(q) = queue.as_deref_mut() {
+                    q.shape_update(dir.opposite(), state.block(), diagonal, from, flags, recursion_left);
+                }
+            }
+        }
     }
 
     pub fn destroy_block(&mut self, pos: BlockPos, _drop_resources: bool) -> bool {
@@ -1471,6 +1513,48 @@ impl<'a, W: World> SimWorld<'a, W> {
                     return;
                 }
                 match cell.kind() {
+                    CellState::RedstoneWire { .. } => {
+                        // `RedStoneWireBlock.updateShape`: what the wire stands on is survival,
+                        // what sits above it rebuilds all four sides, and a horizontal change
+                        // rewrites its own side — or, when the connectedness moved or the wire is
+                        // already a cross, rebuilds all four from the cross.
+                        let next = match direction {
+                            Direction::Down => (!self.wire_can_survive_on(self.cell(neighbor_pos)))
+                                .then_some(StateId::AIR),
+                            other => {
+                                let (reads, above_is_not_conductor) = self.wire_reads(pos);
+                                let current = self.wire_shape(cell);
+                                let shape = if other == Direction::Up {
+                                    neighbor::wire_connection_state(
+                                        reads,
+                                        above_is_not_conductor,
+                                        neighbor::wire_is_dot(current),
+                                    )
+                                } else {
+                                    let side = neighbor::wire_connecting_side(
+                                        reads[neighbor::horizontal_index(other)],
+                                        above_is_not_conductor,
+                                    );
+                                    neighbor::wire_after_side_change(
+                                        current,
+                                        other,
+                                        side,
+                                        neighbor::wire_connection_state(reads, above_is_not_conductor, false),
+                                    )
+                                };
+                                Some(self.wire_state(cell, shape))
+                            }
+                        };
+                        if let Some(next) = next {
+                            let action = neighbor::decide_update_or_destroy(
+                                next != cell,
+                                next.is_air(),
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                    }
                     CellState::Door(door) => {
                         let other_dir = match door.half {
                             DoorHalf::Lower => Direction::Up,
@@ -1602,24 +1686,59 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     fn wire_has_connections(&self, pos: BlockPos) -> [bool; 4] {
-        let above_conductor = self
+        let (reads, above_is_not_conductor) = self.wire_reads(pos);
+        let was_dot = neighbor::wire_is_dot(self.wire_shape(self.cell(pos)));
+        neighbor::wire_connection_state(reads, above_is_not_conductor, was_dot)
+            .map(neighbor::RedstoneSide::is_connected)
+    }
+
+    /// The wire's four sides as the state carries them (`RedStoneWireBlock.PROPERTY_BY_DIRECTION`).
+    fn wire_shape(&self, state: StateId) -> neighbor::WireShape {
+        Direction::HORIZONTAL.map(|dir| match state.get(DIRECTION[dir as usize]) {
+            Some("side") => neighbor::RedstoneSide::Side,
+            Some("up") => neighbor::RedstoneSide::Up,
+            _ => neighbor::RedstoneSide::None,
+        })
+    }
+
+    /// The same wire with its four sides written as `shape`; nothing else moves.
+    fn wire_state(&self, wire: StateId, shape: neighbor::WireShape) -> StateId {
+        Direction::HORIZONTAL
+            .into_iter()
+            .zip(shape)
+            .fold(wire, |state, (dir, side)| state.with(DIRECTION[dir as usize], side.property()))
+    }
+
+    /// What `RedStoneWireBlock.getConnectingSide` reads of the four horizontal directions, and
+    /// whether the cell above the wire lets it step up at all.
+    fn wire_reads(&self, pos: BlockPos) -> ([neighbor::WireSide; 4], bool) {
+        let above_is_not_conductor = !self
             .cell(Direction::Up.relative_by(pos, 1))
             .is_redstone_conductor();
-        let wire = |c: StateId| matches!(c.kind(), CellState::RedstoneWire { .. });
-        let conn = self.wire_sides(pos).map(|(side, up, down)| {
-            if wire(side) || side.rules().is_signal_source {
-                true
-            } else if side.is_redstone_conductor() {
-                !above_conductor && wire(up)
-            } else {
-                wire(down)
+        let reads = Direction::HORIZONTAL.map(|dir| {
+            let side_pos = dir.relative_by(pos, 1);
+            let side = self.cell(side_pos);
+            let name = side.block().name();
+            let facing = matches!(name, "repeater" | "observer").then(|| side.direction("facing"));
+            neighbor::WireSide {
+                connects: neighbor::wire_should_connect_to(name, facing, side.rules().is_signal_source, Some(dir)),
+                conductor: side.is_redstone_conductor(),
+                wire_above: self.is_wire(self.cell(Direction::Up.relative_by(side_pos, 1))),
+                can_stand: matches!(side.kind(), CellState::TrapDoor { .. }) || self.wire_can_survive_on(side),
+                face_sturdy: side.is_sturdy(dir.opposite()),
+                wire_below: self.is_wire(self.cell(Direction::Down.relative_by(side_pos, 1))),
             }
         });
-        // Straight-line and cross connection rules (`RedStoneWireBlock.getConnectionState`):
-        let [n, e, s, w] = conn;
-        let ns_empty = !n && !s;
-        let ew_empty = !e && !w;
-        [n || ew_empty, e || ns_empty, s || ew_empty, w || ns_empty]
+        (reads, above_is_not_conductor)
+    }
+
+    fn is_wire(&self, state: StateId) -> bool {
+        matches!(state.kind(), CellState::RedstoneWire { .. })
+    }
+
+    /// `RedStoneWireBlock.canSurviveOn`.
+    fn wire_can_survive_on(&self, state: StateId) -> bool {
+        neighbor::wire_can_survive_on(state.is_sturdy(Direction::Up), state.block().name() == "hopper")
     }
 
     pub fn get_signal(&self, pos: BlockPos, dir: Direction, wire_should_signal: bool) -> u8 {
