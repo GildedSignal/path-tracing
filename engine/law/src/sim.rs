@@ -519,6 +519,9 @@ pub struct MovingPistonEntry {
 pub struct FallingEntity {
     pub pos: Vec3,
     pub vel: Vec3,
+    /// `Entity.getYRot` — `FallingBlockEntity`'s two constructors leave it at the zero, and only a
+    /// summoned one (`Entity.load`'s `Rotation`) writes another.
+    pub yaw: f32,
     pub time: i32,
     pub fall_distance: f64,
     pub on_ground: bool,
@@ -599,6 +602,9 @@ pub struct SimItem {
 
 #[derive(Clone, Debug)]
 pub struct SimLivingEntity {
+    /// `EntityTypes`' name for the kind, as [`crate::mob::KINDS`] spells it, or `""` for a body the
+    /// law built without a registry entry (a player). A mob's tick reads this to find its row.
+    pub kind: &'static str,
     pub position: Vec3,
     pub velocity: Vec3,
     pub width: f32,
@@ -608,6 +614,10 @@ pub struct SimLivingEntity {
     pub pitch: f32,
     pub on_ground: bool,
     pub alive: bool,
+    /// `Entity.isRemoved`: the body has left the level's list. Nothing in the world writes it yet -
+    /// a killed body dies (`alive` false) and the game keeps listing it for its death ticks - so a
+    /// command that discards a body is the one writer, and the trace prints it as it stands.
+    pub removed: bool,
     pub spectator: bool,
     pub creative_flying: bool,
     pub flying_ability: bool,
@@ -634,6 +644,7 @@ pub struct SimLivingEntity {
 impl Default for SimLivingEntity {
     fn default() -> Self {
         Self {
+            kind: "",
             position: Vec3::default(),
             velocity: Vec3::default(),
             width: 0.6,
@@ -643,6 +654,7 @@ impl Default for SimLivingEntity {
             pitch: 0.0,
             on_ground: true,
             alive: true,
+            removed: false,
             spectator: false,
             creative_flying: false,
             flying_ability: false,
@@ -668,6 +680,22 @@ impl Default for SimLivingEntity {
 }
 
 impl SimLivingEntity {
+    /// `EntityType.<kind>.create(level, COMMAND)` and the fields the game's constructors leave it: the
+    /// box and the eye the kind's [`crate::mob::Row`] holds, `Entity.onGround` false (nothing has
+    /// touched it), the body alive at its default health, and the kind carried. `None` is a kind the
+    /// law has no row for.
+    pub fn of_kind(kind: &str) -> Option<Self> {
+        let (name, row) = crate::mob::row(kind)?;
+        Some(Self {
+            kind: name,
+            width: row.width,
+            height: row.height,
+            eye_height: row.eye,
+            on_ground: false,
+            ..Self::default()
+        })
+    }
+
     pub fn aabb(&self) -> Aabb {
         let half = (self.width as f64) * 0.5;
         Aabb::new(
@@ -2889,6 +2917,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.falling_blocks.push(FallingEntity {
             pos: Vec3::new(x, y, z),
             vel: Vec3::default(),
+            yaw: 0.0,
             time: 0,
             fall_distance: 0.0,
             on_ground: false,
@@ -3527,6 +3556,27 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn drop_item_at(&mut self, at: Vec3, stack: &'static str) -> usize {
         let at = crate::items::carried_drop_position(at);
         self.spawn_item(at, stack)
+    }
+
+    /// A body a command makes: `ItemEntity`'s own constructor takes the same draws a drop's does
+    /// (`spawn_item`), and then `Entity.load` writes over it what the command's tags name — the
+    /// stack the `Item` tag holds and the `Motion` it carries. Nothing else about the body moves.
+    pub fn spawn_item_loaded(
+        &mut self,
+        at: Vec3,
+        stack: &'static str,
+        motion: Option<Vec3>,
+        yaw: Option<f32>,
+    ) -> usize {
+        let idx = self.spawn_item(at, stack);
+        let item = &mut self.items[idx];
+        if let Some(motion) = motion {
+            item.body.velocity = motion;
+        }
+        if let Some(yaw) = yaw {
+            item.yaw = yaw;
+        }
+        idx
     }
 
     /// The one body a spawn makes: `Entity`'s own random (the n-th unseeded source), its uuid's two
