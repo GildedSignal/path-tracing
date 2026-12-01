@@ -292,6 +292,7 @@ piston_rand_retract_empty.txt PASS
 piston_rand_sticky_pull.txt PASS
 piston_rand_two_pistons.txt PASS
 piston_rand_zero_tick.txt PASS
+plate_forced_pressed.txt PASS
 player_eat_bread-min.txt REFUSED
 player_eat_bread.txt REFUSED
 player_pearl_throw.txt REFUSED
@@ -371,8 +372,8 @@ trapdoor_gate_lever.txt PASS
 up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
-w7-10-min-min.txt FAIL
-w7-10-min.txt FAIL
+w7-10-min-min.txt INERT
+w7-10-min.txt INERT
 water_against_doors.txt FAIL
 water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt FAIL

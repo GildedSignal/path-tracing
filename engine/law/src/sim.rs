@@ -1458,12 +1458,18 @@ impl<'a, W: World> SimWorld<'a, W> {
         // `TRIGGERED` would immediately hear itself and arm again. The crossing's rule is the one
         // that just ran, so the placement rule is for a *new* block and nothing else.
         //
-        // A **sensor**'s tick is idempotent — the row names one tick per field — so its arm runs on
-        // any write, which is what a press is.
+        // A **sensor**'s tick is idempotent — the row names one tick per field — so its arm runs on a
+        // write of the same block, which is what a press or a fall is. A *new* block arms nothing:
+        // `Block.onPlace` is nothing for a plate, a button and a wire, so a build that writes
+        // `powered=true` directly (a `set`, a piston's finish) leaves the field standing with no
+        // turn behind it, and the cell changes only when its own face is asked.
         let cell = *new_cell;
+        let same_block = old_cell.block() == cell.block();
         if let Some((row, pressed)) = sensor_owed(cell) {
-            self.schedule_sensor(pos, row, pressed);
-        } else if old_cell.block() != cell.block() {
+            if same_block {
+                self.schedule_sensor(pos, row, pressed);
+            }
+        } else if !same_block {
             if let Some(kind) = BlockTickKind::of(cell.block()) {
                 if matches!(
                     kind,
