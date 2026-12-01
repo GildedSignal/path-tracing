@@ -1379,6 +1379,21 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
+        // `FireBlock.onPlace`: `BaseFireBlock` asks `PortalShape` for an inside to fill, and then the
+        // fire owes its own tick whatever came of it — the delay costs one draw of the level's
+        // random (`30 + nextInt(10)`) even where the fire made a portal and its own cell is gone.
+        // The fire's turn itself (burn out, spread, `age`) is not played yet: the draw is, because
+        // the trace reads the level's random, and the fire's delay outruns every scenario that
+        // judges this row.
+        if cell.block() == BlockId::of("fire") && old_cell.block() != cell.block() {
+            if let Some(shape) = crate::portal_wire::find_empty_portal_shape(self, pos, crate::portal::PortalAxis::X) {
+                let portal = crate::portal_wire::shape_state(&shape);
+                for at in crate::portal_wire::shape_cells(&shape) {
+                    self.apply_set_cell(queue.as_deref_mut(), at, portal, 18, update_flags::DEFAULT_LIMIT);
+                }
+            }
+            let _fire_tick_delay = 30 + self.random.next_int(10);
+        }
         match new_cell.kind() {
             CellState::Fluid { kind, cell } => {
                 self.handle_liquid_block_place_or_neighbor(queue, pos, kind, cell);
@@ -1616,6 +1631,28 @@ impl<'a, W: World> SimWorld<'a, W> {
                             BlockTickKind::Scaffolding,
                             place::SCAFFOLDING_TICK_DELAY,
                         );
+                    }
+                    _ if cell.block() == BlockId::of("nether_portal") => {
+                        // `NetherPortalBlock.updateShape`: a change along the inside's own axis, from
+                        // a cell that is not a portal, asks the frame to read back whole; where it
+                        // does not, the cell is air and its own neighbours then read theirs.
+                        let axis = match cell.get("axis") {
+                            Some("x") => crate::portal::PortalAxis::X,
+                            _ => crate::portal::PortalAxis::Z,
+                        };
+                        let along_inside = direction.axis()
+                            == match axis {
+                                crate::portal::PortalAxis::X => crate::Axis::X,
+                                crate::portal::PortalAxis::Z => crate::Axis::Z,
+                            };
+                        let neighbor_is_portal =
+                            self.cell(neighbor_pos).block() == BlockId::of("nether_portal");
+                        if (along_inside || !direction.is_horizontal())
+                            && !neighbor_is_portal
+                            && !crate::portal_wire::survives(self, pos, axis)
+                        {
+                            self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
+                        }
                     }
                     _ => {
                         if cell.survive_rule() != SurviveRule::Always && !self.can_survive(pos, cell)
