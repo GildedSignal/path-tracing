@@ -6397,6 +6397,7 @@ fn jar_piston_constants() {
     assert_eq!(set_block_flags::EXTEND_BODY, 67);
     assert_eq!(set_block_flags::RETRACT_BODY_TO_MOVING, 276);
     assert_eq!(set_block_flags::RETRACT_HEAD_TO_AIR, 276);
+    assert_eq!(set_block_flags::REMOVE_HEAD, 3);
     assert_eq!(set_block_flags::DESTROYED_TO_AIR, 18);
     assert_eq!(set_block_flags::PUSHED_TO_MOVING, 324);
     assert_eq!(set_block_flags::LEFTOVER_TO_AIR, 82);

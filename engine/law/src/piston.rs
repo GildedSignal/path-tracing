@@ -530,6 +530,10 @@ pub mod set_block_flags {
         update::SKIP_BLOCK_ENTITY_SIDEEFFECTS | update::KNOWN_SHAPE | update::INVISIBLE; // 276
     pub const RETRACT_HEAD_TO_AIR: i32 =
         update::SKIP_BLOCK_ENTITY_SIDEEFFECTS | update::KNOWN_SHAPE | update::INVISIBLE; // 276
+    /// `triggerEvent`'s head removal is not `moveBlocks`' clear: it is `Level.removeBlock(pos, false)`,
+    /// which is `setBlock(..., NEIGHBORS | CLIENTS)`, so the cell it empties tells its neighbours —
+    /// the sand a head was holding up takes its fall schedule from here (`up_under_sand`).
+    pub const REMOVE_HEAD: i32 = update::NEIGHBORS | update::CLIENTS; // 3
     pub const DESTROYED_TO_AIR: i32 = update::KNOWN_SHAPE | update::CLIENTS; // 18
     pub const PUSHED_TO_MOVING: i32 =
         update::SKIP_BLOCK_ENTITY_SIDEEFFECTS | update::MOVE_BY_PISTON | update::INVISIBLE; // 324
