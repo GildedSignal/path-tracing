@@ -166,6 +166,22 @@ impl<'a, W: World> WorldDelta<'a, W> {
     }
 }
 
+impl<W: World> crate::items::Contacts for SimWorld<'_, W> {
+    /// `Entity.move` -> `collide`, over the same collider set every other body sweeps.
+    fn swept(&self, bounds: Aabb, wanted: Vec3) -> Vec3 {
+        self.swept_move(bounds, wanted, 0.0)
+    }
+    /// `Level.noCollision(this, box)`.
+    fn walled(&self, bounds: Aabb) -> bool {
+        let context = CollisionContext { feet_y: bounds.min.y, descending: false, fall_distance: 0.0, leather_boots: false };
+        !self.world.no_collision(bounds, context)
+    }
+    /// `BlockState.isCollisionShapeFullBlock` at the cell.
+    fn free(&self, pos: BlockPos) -> bool {
+        !self.world().block(pos).collision_full_cube()
+    }
+}
+
 impl<W: World> World for WorldDelta<'_, W> {
     #[inline]
     fn block(&self, p: BlockPos) -> &Block {
@@ -3618,8 +3634,8 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     /// `ItemEntity.tick` for every body the world holds. `items::tick` is the row (its schedule, its
-    /// fluid float, its move, its drag, its bounce, its age); the world here reads what the row
-    /// cannot: the fluid the body stands in, the floor it stands on and that floor's friction.
+    /// fluid float, its step out of a wall, its move, its drag, its bounce, its age); the world here
+    /// reads what the row cannot: the fluid the body stands in, and the friction under it.
     fn tick_items(&mut self) -> usize {
         let mut ticked = 0usize;
         for i in 0..self.items.len() {
@@ -3641,19 +3657,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                 _ => crate::items::Fluid::None,
             };
             let below = [here[0], here[1] - 1, here[2]];
-            let floor_friction = self.world().block(below).friction;
-            let floor_top = self.world().block(below).shape.view().max_y();
-            let floor_empty = self.world().block(below).shape.is_empty();
-            let (ground, friction) = if floor_empty {
-                (None, 0.6f32)
-            } else {
-                (Some(below[1] as f64 + floor_top), floor_friction)
-            };
+            let floor = self.world().block(below);
+            let friction = if floor.shape.is_empty() { 0.6f32 } else { floor.friction };
             // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
             // `tickCount` grows: on the tick after it was born the body reads 1, so its clock is
             // the world's tick minus the tick it was born on.
             let now = (self.game_time - it.born) as i32;
-            let events = crate::items::tick(&mut it.body, now, fluid, ground, friction, 0.0);
+            let events = crate::items::tick(&mut it.body, now, fluid, friction, 0.0, &*self, &mut it.random);
             if events.despawn {
                 it.removed = true;
             }

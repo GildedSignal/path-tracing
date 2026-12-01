@@ -19,6 +19,17 @@ struct Row {
     fields: Vec<String>,
 }
 
+/// The scene's ground: a full cube in every cell under `y`, air above it.
+struct Ground(f64);
+impl law::items::Contacts for Ground {
+    fn swept(&self, bounds: law::Aabb, wanted: Vec3) -> Vec3 {
+        let lowest = self.0 - bounds.min.y;
+        if wanted.y < lowest { Vec3::new(wanted.x, lowest, wanted.z) } else { wanted }
+    }
+    fn walled(&self, bounds: law::Aabb) -> bool { bounds.min.y < self.0 }
+    fn free(&self, pos: law::BlockPos) -> bool { (pos[1] as f64) >= self.0 }
+}
+
 fn rows() -> Vec<Row> {
     let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/items_rest.tsv"))
         .expect("tests/data/items_rest.tsv");
@@ -56,9 +67,10 @@ fn observe_rest(kind: &str, id: i32, now: i32, pickup_delay: i32, age: i32, wind
         on_ground: true,
         rest: Rest::at_rest(now, id, pickup_delay, age),
     };
+    let mut rng = law::math::JavaRandom::new(0x262);
     let mut seen = Vec::new();
     for step in 1..=window {
-        let events = items::tick(&mut body, now + step, Fluid::None, Some(64.0), 0.6, 0.0);
+        let events = items::tick(&mut body, now + step, Fluid::None, 0.6, 0.0, &Ground(64.0), &mut rng);
         let hit = match kind {
             "gait" => events.moved,
             "merge" => events.try_merge,

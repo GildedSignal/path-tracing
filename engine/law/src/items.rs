@@ -17,6 +17,7 @@
 
 use crate::certificate::{Certificate, Class, Crossing, Dep, Deps, Evidence, Generator, Local, Seat, Table};
 use crate::ticks::TickPriority;
+use crate::basis::body::Moved;
 use crate::{math, Aabb, BlockPos, Vec3};
 
 // ============================================================================
@@ -506,20 +507,33 @@ pub struct TickEvents {
     pub pickup_opened: bool,
 }
 
-/// One ItemEntity.tick on open ground; `ground` is the y of the support plane
-/// (`None` = free fall), `friction` the support block's `Block.getFriction()`.
+/// The world reads one item's tick makes around its move, and nothing else. `ItemEntity.tick`
+/// asks the level three questions — is my own box in a wall (`Level.noCollision`, 135-180), which
+/// neighbour do I step out through (`BlockState.isCollisionShapeFullBlock`, 183-221), and what does
+/// my wanted move become (`Entity.move` -> `collide`, 256-264) — so the row takes them instead of
+/// the world, and the world answers with its own collision set.
+pub trait Contacts {
+    /// `Entity.collide`: the displacement `wanted` gives the box `bounds`.
+    fn swept(&self, bounds: Aabb, wanted: Vec3) -> Vec3;
+    /// `Level.noCollision(this, box)`: the box stands in a collider.
+    fn walled(&self, bounds: Aabb) -> bool;
+    /// `BlockState.isCollisionShapeFullBlock`: the cell's collision shape is the whole cube.
+    fn free(&self, pos: BlockPos) -> bool;
+}
+
+/// One ItemEntity.tick; `friction` is the support block's `Block.getFriction()`.
 ///
-/// Order (tick offsets): pickup delay 19-43, fluid float or gravity 75-135, move + collide 221-264
-/// (rest skip 221-253: on ground, horizontal speed^2 <= 1e-5 and (tickCount+id)%4 != 0 skips BOTH
-/// move and the drag multiply), drag multiply 271-319 (x,z by 0.98*friction on ground else 0.98,
-/// y always by 0.98), bounce 322-356 (y *= -0.5 when y < 0 survived the move), merge cadence 366-461,
-/// age increment 464-481, despawn 534-555.
+/// Order (tick offsets): pickup delay 19-43, fluid float or gravity 75-135, the wall test and the
+/// step out of it 135-221, move + collide 221-264 (rest skip 221-253: on ground, horizontal speed^2
+/// <= 1e-5 and (tickCount+id)%4 != 0 skips BOTH move, drag AND bounce), drag multiply 271-319
+/// (x,z by 0.98*friction on ground else 0.98, y always by 0.98), bounce 322-356 (y *= -0.5 when
+/// y < 0 survived the move), merge cadence 366-461, age increment 464-481, despawn 534-555.
 ///
 /// Collision response follows `Entity.move` -> `restituteMovementAfterCollisions`: for a non-living
 /// body on a block with `getBounceRestitution() == 0` (stone, ice, dirt) the collided axis is zeroed,
 /// so the bounce branch is dead on plain ground; bouncy blocks multiply the axis by
 /// `max(0, restitution * 0.8)` instead of zeroing it.
-pub fn tick(body: &mut ItemBody, now: i32, fluid: Fluid, ground: Option<f64>, friction: f32, bounce_restitution: f32) -> TickEvents {
+pub fn tick(body: &mut ItemBody, now: i32, fluid: Fluid, friction: f32, bounce_restitution: f32, contacts: &impl Contacts, rng: &mut math::JavaRandom) -> TickEvents {
     // The four crossings are read from the schedule the item carries, not counted down here:
     // no `tickCount += 1`, no `pickup_delay -= 1`, no `age += 1`, and the gait and merge come
     // from the arithmetic progression rather than a modulo of a counter maintained per tick.
@@ -540,23 +554,31 @@ pub fn tick(body: &mut ItemBody, now: i32, fluid: Fluid, ground: Option<f64>, fr
             }
         }
     }
+    // `ItemEntity.tick` 135-221, before the rest gait and outside it: a body whose own box stands
+    // in a collider gets `noPhysics` for this tick and is stepped out of the wall; the gait below
+    // may still skip its move and its drag, but the step out has already happened.
+    let bounds = item_aabb(body.position);
+    let walled = contacts.walled(bounds.deflate(1.0e-7));
+    if walled {
+        body.velocity = crate::basis::body::closest_space(body.position, bounds, body.velocity, rng.next_float(), |pos| contacts.free(pos));
+    }
     let h2 = body.velocity.horizontal_sqr();
     let move_runs = !body.on_ground
         || h2 > REST_HORIZ_SPEED_SQR
         || gait;
     if move_runs {
-        body.position = body.position.plus(body.velocity);
-        if let Some(g) = ground {
-            if body.position.y <= g && body.velocity.y <= 0.0 {
-                body.position.y = g;
-                let bounciness = if bounce_restitution <= 0.0 { 0.0 } else { (bounce_restitution * 0.8) as f64 };
-                body.velocity.y = -body.velocity.y * bounciness; // restituteMovementAfterCollisions
-                body.on_ground = true;
-            } else if body.position.y > g {
-                body.on_ground = false;
-            }
+        if walled {
+            // `Entity.move`'s `noPhysics` branch: the wanted move lands whole, no flags move.
+            body.position = body.position.plus(body.velocity);
         } else {
-            body.on_ground = false;
+            let moved = contacts.swept(bounds, body.velocity);
+            let m = Moved::new(body.velocity, moved);
+            if m.applies() {
+                body.position = body.position.plus(moved);
+            }
+            let bounciness = if bounce_restitution <= 0.0 { 0.0 } else { (bounce_restitution * 0.8) as f64 };
+            m.restitute(&mut body.velocity, 0.0, bounciness, || (0.0, 1.0));
+            body.on_ground = m.below();
         }
         body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, if body.on_ground { friction } else { 1.0 });
         if body.on_ground && body.velocity.y < 0.0 {
@@ -1068,14 +1090,33 @@ mod item_entity_tests {
             (0x3FA006DE1ECE7435, 0xBFA7D96498C40D11, 0x3FB5F8CC417D9185),
         ];
         for (t, e) in expect.iter().enumerate() {
-            tick(&mut body, t as i32 + 1, Fluid::None, Some(64.0), 0.6, 0.0);
+            tick(&mut body, t as i32 + 1, Fluid::None, 0.6, 0.0, &Floor(64.0), &mut rng);
             assert_eq!((bits_d(body.velocity.x), bits_d(body.velocity.y), bits_d(body.velocity.z)), *e, "tick {}", t + 1);
         }
         // run to t24: the item has landed and rests at y = 64 exactly (restitution clamps to ground)
         for at in 7..=24 {
-            tick(&mut body, at, Fluid::None, Some(64.0), 0.6, 0.0);
+            tick(&mut body, at, Fluid::None, 0.6, 0.0, &Floor(64.0), &mut rng);
         }
         assert_eq!(bits_d(body.position.y), 0x4050000000000000);
+    }
+
+    /// The harness's ground: every cell under `y` is a full cube, every cell above it is air.
+    struct Floor(f64);
+    impl Contacts for Floor {
+        fn swept(&self, bounds: Aabb, wanted: Vec3) -> Vec3 {
+            let lowest = self.0 - bounds.min.y;
+            if wanted.y < lowest { Vec3::new(wanted.x, lowest, wanted.z) } else { wanted }
+        }
+        fn walled(&self, bounds: Aabb) -> bool { bounds.min.y < self.0 }
+        fn free(&self, pos: BlockPos) -> bool { !((pos[1] as f64) < self.0) }
+    }
+
+    /// A world with nothing in it.
+    struct Open;
+    impl Contacts for Open {
+        fn swept(&self, _bounds: Aabb, wanted: Vec3) -> Vec3 { wanted }
+        fn walled(&self, _bounds: Aabb) -> bool { false }
+        fn free(&self, _pos: BlockPos) -> bool { true }
     }
 
     #[test]
@@ -1083,11 +1124,12 @@ mod item_entity_tests {
         // fluid.WATER.t1/t2 from v = (0.05, -0.12, -0.05): setFluidMovement, then the
         // post-move drag multiply (both executed by the jar-backed harness)
         let mut b = ItemBody { velocity: Vec3::new(0.05, -0.12, -0.05), ..Default::default() };
+        let mut rng = math::JavaRandom::new(0x317);
         for (at, (ex, ey, ez)) in [
             (0x3FA8D64D8B2E9CCDu64, 0xBFBDFAEBCDB95AAF, 0xBFA8D64D8B2E9CCD),
             (0x3FA818D35E513B87, 0xBFBD414F689B74C6, 0xBFA818D35E513B87),
         ].into_iter().enumerate() {
-            tick(&mut b, at as i32 + 1, Fluid::Water, None, 0.6, 0.0);
+            tick(&mut b, at as i32 + 1, Fluid::Water, 0.6, 0.0, &Open, &mut rng);
             assert_eq!((bits_d(b.velocity.x), bits_d(b.velocity.y), bits_d(b.velocity.z)), (ex, ey, ez));
         }
     }

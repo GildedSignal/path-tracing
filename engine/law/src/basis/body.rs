@@ -243,6 +243,35 @@ pub fn settle(p: &mut Vec3, v: &mut Vec3, moved: Vec3) -> Moved {
     m
 }
 
+/// `Entity.moveTowardsClosestSpace` (`Entity` 459-348): a body whose own box stands in a collider
+/// is stepped out of it, not clipped by it. The cell the box's middle stands in answers where:
+/// `NORTH`, `SOUTH`, `WEST`, `EAST` then `UP` — never down — in that order, the nearest one whose
+/// neighbour is not a full collision block (`Direction.getAxisDirection` gives the distance: the
+/// local coordinate on a negative step, one minus it on a positive one). The velocity keeps three
+/// quarters of both other components and takes `step * f` on that axis, `f = draw * 0.2f + 0.1f`
+/// from the body's own random (`ItemEntity.tick` 183-221, `ExperienceOrb.tick`).
+pub fn closest_space(position: Vec3, bounds: crate::Aabb, v: Vec3, draw: f32, free: impl Fn(crate::BlockPos) -> bool) -> Vec3 {
+    let middle = (bounds.min.y + bounds.max.y) / 2.0;
+    let here = crate::world::block_pos(Vec3::new(position.x, middle, position.z));
+    let local = Vec3::new(position.x - here[0] as f64, middle - here[1] as f64, position.z - here[2] as f64);
+    // `Direction.UP` is where the jar starts: a body walled in on every side still takes it.
+    let (mut axis, mut step) = (crate::Axis::Y, 1i32);
+    let mut smallest = f64::MAX;
+    for (a, s) in [(crate::Axis::Z, -1i32), (crate::Axis::Z, 1), (crate::Axis::X, -1), (crate::Axis::X, 1), (crate::Axis::Y, 1)] {
+        let mut cell = here;
+        cell[a as usize] += s;
+        if !free(cell) { continue; }
+        let distance = if s > 0 { 1.0 - local.get(a) } else { local.get(a) };
+        if distance < smallest {
+            smallest = distance;
+            axis = a;
+            step = s;
+        }
+    }
+    let f = draw * 0.2f32 + 0.1f32;
+    v.scale(0.75).with(axis, (step as f32 * f) as f64)
+}
+
 /// A body's first velocity and facing from an aim (`Projectile.shoot`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Launch { pub velocity: Vec3, pub y_rot: f32, pub x_rot: f32 }

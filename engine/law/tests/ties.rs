@@ -163,6 +163,17 @@ impl Kind for Edge {
 /// The body's cell, and the plane it rests on.
 const CELL: BlockPos = [3, 64, 5];
 const GROUND: f64 = 64.0;
+
+/// The scene's ground: a full cube in every cell under `GROUND`, air above it.
+struct Ground;
+impl items::Contacts for Ground {
+    fn swept(&self, bounds: law::Aabb, wanted: Vec3) -> Vec3 {
+        let lowest = GROUND - bounds.min.y;
+        if wanted.y < lowest { Vec3::new(wanted.x, lowest, wanted.z) } else { wanted }
+    }
+    fn walled(&self, bounds: law::Aabb) -> bool { bounds.min.y < GROUND }
+    fn free(&self, pos: BlockPos) -> bool { (pos[1] as f64) >= GROUND }
+}
 /// Stone's `Block.getFriction()`.
 const STONE: f32 = 0.6;
 /// `ItemEntity.<init>` / `drop_origin`: every dropped stack carries this pickup delay.
@@ -269,9 +280,10 @@ impl Facts {
         let mut body = self.body;
         let mut cycle = [self.body; REST_MOVE_MODULUS as usize];
         let born = self.born();
+        let mut rng = law::math::JavaRandom::new(0x262);
         for (step, slot) in cycle.iter_mut().enumerate() {
             *slot = body;
-            items::tick(&mut body, born + step as i32 + 1, Fluid::None, Some(self.ground), STONE, 0.0);
+            items::tick(&mut body, born + step as i32 + 1, Fluid::None, STONE, 0.0, &Ground, &mut rng);
         }
         Phase { facts: *self, cycle }
     }
@@ -384,9 +396,10 @@ fn one_machine_two_orders() {
     // The dense order: the law's own tick, walked once, with its own events.
     let carried_rest = phase.rest();
     let mut dense = facts.body;
+    let mut rng = law::math::JavaRandom::new(0x262);
     for t in 1..=LIFETIME as u64 {
         let now = t as i32;
-        let events = items::tick(&mut dense, now, Fluid::None, Some(GROUND), STONE, 0.0);
+        let events = items::tick(&mut dense, now, Fluid::None, STONE, 0.0, &Ground, &mut rng);
 
         // The four crossings: what the law reported this tick against what the schedule the
         // certificate read says is due. Three of them replace a field the body used to carry —

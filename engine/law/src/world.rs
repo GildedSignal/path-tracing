@@ -307,6 +307,13 @@ impl Block {
     }
     /// No collision shape in any context leaves the block's own cell.
     pub fn collision_within_cell(&self)->bool { self.collision_shapes().all(|shape|shape.within_cell()) }
+    /// `BlockState.isCollisionShapeFullBlock` (`Block.isShapeFullBlock`): the cell's collision
+    /// shape is the whole cube. `Entity.moveTowardsClosestSpace` steps out through the neighbours
+    /// that answer false here.
+    pub fn collision_full_cube(&self)->bool {
+        let c = &self.shape.coords;
+        !self.shape.is_empty() && [0usize, 1, 2].iter().all(|&a| c[a].first() == Some(&0.0) && c[a].last() == Some(&1.0))
+    }
     /// No context gives a collision shape, so the block cannot collide or suffocate:
     /// a world may omit it from `visit_collision_cells`.
     pub fn never_collides(&self)->bool { self.inside!=Inside::PowderSnow && self.collision_shapes().all(|shape|shape.is_empty()) }
