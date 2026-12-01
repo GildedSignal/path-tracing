@@ -504,6 +504,9 @@ pub enum FallingKind {
     Sand,
     Anvil { facing_x_axis: bool, stage: AnvilStage },
     ConcretePowder,
+    /// `BrushableBlock` (suspicious sand and gravel): it falls like sand and is destroyed where it
+    /// lands, dropping nothing (see `falling::breaks_on_landing`).
+    Brushable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -576,6 +579,7 @@ impl StateId {
                 stage: [AnvilStage::Intact, AnvilStage::Chipped, AnvilStage::Damaged][ANVILS.iter().position(|a| *a == name).expect("an anvil")],
             }),
             _ if name.ends_with("_concrete_powder") => CellState::Falling(FallingKind::ConcretePowder),
+            "suspicious_sand" | "suspicious_gravel" => CellState::Falling(FallingKind::Brushable),
             _ if name.ends_with("_trapdoor") => CellState::TrapDoor {
                 facing: dir("facing"), half: if get("half") == "top" { Half::Top } else { Half::Bottom }, open: on("open"), powered: on("powered"), waterlogged: on("waterlogged"),
             },

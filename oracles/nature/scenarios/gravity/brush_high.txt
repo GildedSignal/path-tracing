@@ -1,0 +1,7 @@
+# The same row at its extreme: forty cells of flight, so the recurrence, the terminal velocity and
+# the tick the break happens on are all pinned at once.
+box -3 -2 -3 18 43 18
+ticks 60
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 set 8 41 8 minecraft:suspicious_sand

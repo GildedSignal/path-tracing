@@ -1,0 +1,8 @@
+# A suspicious sand block with air under it: the plan case of the brushable row.
+# `BrushableBlock.tick` falls it (2 ticks after the place) and `disableDrop` means the landing
+# leaves nothing: no cell where it lands, no item. The claim: it breaks, and the fall is one.
+box -3 -2 -3 18 8 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 set 8 5 8 minecraft:suspicious_sand
