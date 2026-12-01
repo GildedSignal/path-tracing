@@ -354,7 +354,8 @@ public class Nature {
       p.resetLastActionTime();
       if (stack.isEmpty() || !stack.isItemEnabled(level.enabledFeatures())) return;
       InteractionResult r = p.gameMode.useItem(p, level, stack, h);
-      dbg("use " + h + " " + stack + " -> " + r + stateOf(p));      if (r instanceof InteractionResult.Success s && s.swingSource() == InteractionResult.SwingSource.SERVER) p.swing(h, true);
+      dbg("use " + h + " " + stack + " -> " + r + stateOf(p));
+      if (r instanceof InteractionResult.Success s && s.swingSource() == InteractionResult.SwingSource.SERVER) p.swing(h, true);
     }
 
     /** `ServerboundUseItemOnPacket`: the hit the client sends is the middle of the block's face. */
