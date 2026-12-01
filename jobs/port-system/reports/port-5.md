@@ -1,4 +1,4 @@
-port-5: tasks closed 1 of claimed 1 (4f7e6e11a737, the wall beside a gate); PASS 276 -> 289 on the lane, fell 0; ratchet ok; law +159 -7 lines; returned: 797a9f844680 (the item body's lateral motion, a family this lane is not porting); b3 still held: `summon tnt` and `summon end_crystal` have no row in the judge's `op`, so `tnt_primed`, `minecart_on_rail`, `nether_bed` and the two crystal rows stay REFUSED until the integrator lands a `Held::Tnt`, a `Held::Minecart` and a `Held::EndCrystal`.
+port-5: tasks closed 1 of claimed 1 (4f7e6e11a737, the wall beside a gate); PASS 276 -> 289 on the lane and 276 -> 289 on the merge, rose 13, fell 0; ratchet ok; law +159 -7 lines; `cargo test --release` green on the merge; returned: 797a9f844680 (the item body's lateral motion, a family this lane is not porting); b3 still held: `summon tnt` and `summon end_crystal` have no row in the judge's `op`, so `tnt_primed`, `minecart_on_rail`, `nether_bed` and the two crystal rows stay REFUSED until the integrator lands a `Held::Tnt`, a `Held::Minecart` and a `Held::EndCrystal`.
 
 ## This session in the order it happened
 
