@@ -37,4 +37,4 @@ done
 # The queue learns the merged law's failures from the judge's own verdicts (with partings; verdicts.txt has none).
 bash oracles/nature/queue.sh seed D:/path-tracing-target/judge-integrate/verdicts.txt 2>/dev/null | tail -1
 echo "integrate: $(git rev-list --count port/judge..integrate) commits ahead of port/judge; land with:"
-echo "   git -C \"$root\" merge --no-edit integrate"
+echo "   git -C \"$root\" merge integrate -m \"merge integrate\" -m \"$mapline\" -m \"Bought: the merged lanes' rows, judged by the ratchet\""
