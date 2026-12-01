@@ -26,11 +26,15 @@ what still parts there is three other families: the fluid's spread levels, an it
 
 **Leads, found and not taken** (each needs its own bytecode read, so not a fix made in passing):
 
-- the piston's retraction. `up_under_sand` and `sticky_zero_tick` both hang off it. Nature's sand above a
-  retracting head falls two ticks later (`B 10 8 2 8 air`, `B 12 8 3 8 air`, `B 14 8 4 8 air`), so the
-  head's removal fires a shape update; the law's `RETRACT_HEAD_TO_AIR` (276, transcribed and pinned by
-  `set_block_flags_match_mojang_26_2`) skips the shape phase -- so the jar fires it somewhere else in the
-  retraction, and that call site is what to find.
+- the piston's retraction, and the row is now named: `PistonBaseBlock.triggerEvent` (26.2) writes the
+  moving-piston body with `setBlock(pos, moving_piston, 276)` and then calls
+  `movingState.updateNeighbourShapes(level, pos, 2)` (`javap`, bytecode 307-312), a shape phase on the **body's own
+  six neighbours** that the law's retraction never runs. The head cell is one of them and is asked from
+  behind (`PistonHeadBlock.updateShape` reads `FACING.opposite()`; `canSurvive` is a fitting extended base
+  or a same-facing `moving_piston`), so it pops to air in that tick -- and its own write asks the sand,
+  which falls two ticks later (`B 10 8 2 8 air`, `B 12 8 3 8 air`, `B 14 8 4 8 air`). The law has no
+  `PistonHead` shape row at all, so `up_under_sand` and `sticky_zero_tick` are that one row plus that one
+  call.
 - a cell written where it cannot stand (`set 9 2 8 lever` in air) still parts one box: nature leaves it
   standing until its own face is asked. `box_01`'s `(6,6,3)` is that cell.
 
