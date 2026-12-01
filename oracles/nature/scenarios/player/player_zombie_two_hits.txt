@@ -1,7 +1,7 @@
 # a player hits a zombie twice within ten ticks: the second hit lands inside the hurt window
 box -2 -2 -2 17 12 17
 ticks 40
-seed 31337
+seed 1701411834604692317
 fill 0 0 0 15 0 15 minecraft:stone
 at 0 player 8.5 1 8.5 0 0
 at 0 summon minecraft:zombie 9.5 1 8.5 0 0 0 0

@@ -1,7 +1,7 @@
 # a player blocks a skeleton's arrow with a shield: the use is held through the volley
 box -2 -2 -2 19 12 19
 ticks 80
-seed 42
+seed 1122334455667788991
 fill 0 0 0 19 0 19 minecraft:stone
 # the player faces east, at a skeleton two blocks away, so every arrow reaches it
 at 0 player 8.5 1 8.5 270 0
