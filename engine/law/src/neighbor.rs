@@ -130,14 +130,19 @@ impl Direction {
 
 /// `NeighborUpdater.UPDATE_ORDER` (neighbor block updates): `{WEST, EAST, DOWN, UP, NORTH, SOUTH}`.
 /// Differs from both `Direction::ALL` and `UPDATE_SHAPE_ORDER`.
-pub const UPDATE_ORDER: [Direction; 6] = [
-    Direction::West,
-    Direction::East,
-    Direction::Down,
-    Direction::Up,
-    Direction::North,
-    Direction::South,
-];
+pub const UPDATE_ORDER: [Direction; 6] = if cfg!(feature = "mutant-neighbor-order") {
+    // `mutant-neighbor-order`: East before West, the two directions transposed.
+    [Direction::East, Direction::West, Direction::Down, Direction::Up, Direction::North, Direction::South]
+} else {
+    [
+        Direction::West,
+        Direction::East,
+        Direction::Down,
+        Direction::Up,
+        Direction::North,
+        Direction::South,
+    ]
+};
 
 /// `BlockBehaviour.UPDATE_SHAPE_ORDER` (neighbor shape updates): `{WEST, EAST, NORTH, SOUTH, DOWN, UP}`.
 pub const UPDATE_SHAPE_ORDER: [Direction; 6] = [
@@ -362,7 +367,9 @@ impl<B: Copy> NeighborQueue<B> {
 #[inline]
 pub fn redstone_wire_target_strength(block_signal: u8, incoming_wire_signals: [u8; 4]) -> u8 {
     let max_wire = incoming_wire_signals.into_iter().max().unwrap_or(0);
-    block_signal.max(max_wire.saturating_sub(1)).min(15)
+    // `mutant-wire-decay`: a wire weakens its neighbour's power by two, not one.
+    let decay = if cfg!(feature = "mutant-wire-decay") { 2 } else { 1 };
+    block_signal.max(max_wire.saturating_sub(decay)).min(15)
 }
 
 /// `RedstoneWireEvaluator.getIncomingWireSignal` for one horizontal direction:

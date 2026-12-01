@@ -928,6 +928,8 @@ impl<'a, W: World> SimWorld<'a, W> {
         priority: TickPriority,
     ) -> bool {
         let order = self.sub_tick_counter.next();
+        // `mutant-scheduled-delay`: every scheduled tick lands one tick later than it is asked for.
+        let delay = if cfg!(feature = "mutant-scheduled-delay") { delay + 1 } else { delay };
         // The jar's `triggerTick` is `gameTime + delay` in a signed clock; a calendar root tick is
         // unsigned, so the sum is taken in the jar's own type and clamped once, where a sign can
         // exist at all.
@@ -2033,6 +2035,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `LavaFluid.getSpreadDelay` draws `level.random.nextInt(4)` only when its other
             // conditions hold; water never draws.
             let random = &mut self.random;
+            // `mutant-water-draw`: water draws where the jar draws only for lava.
+            if cfg!(feature = "mutant-water-draw") && kind == FlowKind::Water { let _ = random.next_int(4); }
             let delay = kind.spread_delay(fcell, new_liquid, || random.next_int(4)) as u32;
             if new_liquid.amount == 0 {
                 fcell = FluidCell::EMPTY;
@@ -2163,11 +2167,15 @@ impl<'a, W: World> SimWorld<'a, W> {
             let front2 = facing.relative_by(pos, 2);
             let mut event = piston_trigger::CONTRACT;
             if let Some(entry) = self.moving_pistons.get(&front2) {
+                // `mutant-piston-contact-le`: the front's half-way contact counts as reached.
+                let early = if cfg!(feature = "mutant-piston-contact-le") {
+                    entry.moving.progress <= 0.5
+                } else {
+                    entry.moving.progress < 0.5
+                };
                 if entry.moving.direction == facing
                     && entry.moving.extending
-                    && (entry.moving.progress < 0.5
-                        || self.game_time == entry.last_ticked
-                        || self.handling_tick)
+                    && (early || self.game_time == entry.last_ticked || self.handling_tick)
                 {
                     event = piston_trigger::DROP;
                 }
@@ -2903,7 +2911,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                         }) = fb.cell.kind()
                         {
                             // `FallingBlockEntity.causeFallDamage`: the body's own random.
-                            let r = fb.random.next_float();
+                            // `mutant-anvil-roll-skip`: the roll is read as zero without drawing.
+                            let r = if cfg!(feature = "mutant-anvil-roll-skip") { 0.0 } else { fb.random.next_float() };
                             if falling::anvil_degrades(cells, r) {
                                 let next_stage = stage.damage();
                                 if next_stage == AnvilStage::Broken {
@@ -2993,7 +3002,10 @@ impl<'a, W: World> SimWorld<'a, W> {
                     if falling::discards(fb.time, bpos[1], self.min_y, self.max_y) {
                         fb.removed = true;
                     } else {
-                        fb.vel = crate::basis::body::ITEM.friction_drag(fb.vel, fb.vel.y, 1.0);
+                        // `mutant-falling-drag`: the falling body's vertical drag is 0.97, not 0.98.
+                        let drag_y = if cfg!(feature = "mutant-falling-drag") { 0.97 } else { 0.98 };
+                        let row = crate::basis::body::AffineBody { drag_y, ..crate::basis::body::ITEM };
+                        fb.vel = row.friction_drag(fb.vel, fb.vel.y, 1.0);
                     }
                 }
             }
