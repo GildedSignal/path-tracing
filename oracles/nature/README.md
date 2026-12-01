@@ -54,6 +54,29 @@ A scenario is text, one op per line (`#` comments):
 | `move fwd strafe jump sneak sprint` | the player's input, held until changed: `fwd` and `strafe` -1, 0 or 1, the rest 0 or 1 |
 | `at T cmd …` | a server command at tick `T`; `~x` and `~z` stand for the origin |
 
+## What the judge plays of a command
+
+`at T cmd …` is the server's own command, `~x`/`~z` substituted and run with suppressed output, exactly as nature
+runs it. The judge parses the verbs the corpus and the frontier's families use and plays each as the law op the
+jar's command performs:
+
+| verb | what the law plays |
+|---|---|
+| `setblock`, `fill` | the cell write with `UPDATE_ALL`: the jar sets `UPDATE_CLIENTS\|UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS` and then calls `Level.updateNeighboursOnBlockSet`, which the law has no single entry for |
+| `summon` | the body by kind — a mob is its `mob::Row`'s box and eye, an `Item` tag names the stack, a `Motion` tag the velocity — at `Vec3Argument`'s center-corrected position, with the tags' `Rotation` or the zero the game's load leaves |
+| `kill` | a living body dies (its health spent), a plain entity is removed |
+| `damage` | the amount comes off the body's health; the jar's hurt chain — armour, effects, `invulnerableTime` — is not in the law's body yet |
+| `data merge entity` | `Motion`, `Pos` and `Health`: the tags the law's bodies have a field for |
+| `effect give`, `item replace` | played, and nothing is written: the law's bodies hold no effects and no equipment, so the game's `active_effects[…]` and `equipment.*` are counted as unjudged, never passed over |
+| `time set`, `weather` | played, and nothing is written: `SimWorld` holds no day time and no sky |
+
+Anything else is `REFUSED cmd <verb>: the judge cannot play it`, naming the verb. A target the judge cannot resolve is
+refused by name too: the selectors it reads are `@e` with `type=` and `limit=`, so a `@p`-family selector, or a `limit`
+that would have to choose among several matches, names what the law does not have (a server player, a distance sort).
+
+`~x` and `~z` are substituted as whole words, so a command can only name the box's origin column; a command that needs
+another column has no spelling until the harness takes an offset.
+
 ## The End's arena
 
 `arena` runs the scenario at the real main island, origin `0 0`, with the level's `EnderDragonFight` made
