@@ -64,13 +64,25 @@ public class Nature {
     PrintStream out = new PrintStream(new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)), false, "UTF-8");
     int slot = 0;
     for (int i = 1; i < args.length; i++) {
-      new Scenario(Paths.get(args[i]), slot++).run(out);
+      try {
+        new Scenario(Paths.get(args[i]), slot++).run(out);
+      } catch (Throwable e) {
+        out.println("X " + Paths.get(args[i]).getFileName() + " " + e.toString().replace('\n', ' '));
+        clear();
+      }
       out.flush();
     }
     System.err.printf("NATURE steps=%d mean_step_us=%.1f%n", steps, stepNanos / 1e3 / Math.max(1, steps));
     out.close();
     realOut.flush();
     Runtime.getRuntime().halt(0); // the server's own threads would keep the JVM alive
+  }
+
+  /** Every entity gone, so the next scenario starts empty. The lookup cannot be walked while it changes. */
+  static void clear() {
+    List<Entity> all = new ArrayList<>();
+    for (Entity e : level.getAllEntities()) if (e != null) all.add(e);
+    for (Entity e : all) e.discard();
   }
 
   static void command(String c) {
@@ -91,7 +103,9 @@ public class Nature {
 
   static boolean ticking(int cx0, int cx1, int cz0, int cz1) {
     for (int cx = cx0 + 1; cx < cx1; cx++) for (int cz = cz0 + 1; cz < cz1; cz++) {
-      if (!level.shouldTickBlocksAt(net.minecraft.world.level.ChunkPos.pack(cx, cz))) return false;
+      long c = net.minecraft.world.level.ChunkPos.pack(cx, cz);
+      // the predicate LevelTicks itself asks: ticking, and the chunk's entities loaded
+      if (!level.isPositionTickingWithEntitiesLoaded(c)) return false;
       if (!level.isPositionEntityTicking(new BlockPos(cx << 4, 0, cz << 4))) return false;
     }
     return true;
@@ -140,7 +154,7 @@ public class Nature {
             + " gt=" + level.getGameTime() + " blocks=" + level.shouldTickBlocksAt(c)
             + " entities=" + level.isPositionEntityTicking(new BlockPos((cx0 + 1) << 4, 0, (cz0 + 1) << 4))
             + " posTicking=" + level.getChunkSource().isPositionTicking(c));
-        if (++settle > 40) throw new IllegalStateException("chunks never ticked");
+        if (++settle > 600) throw new IllegalStateException("chunks never ticked");
         step();
       }
       level.getRandom().setSeed(seed);
@@ -155,6 +169,7 @@ public class Nature {
       for (int t = 0; t <= ticks; t++) {
         for (String[] w : at.getOrDefault(t, List.of())) op(w, 3);
         if (t > 0) step();
+        if (t < 4 && System.getenv("NATURE_DEBUG") != null) System.err.println("DBG " + file.getFileName() + " t=" + t + " gt=" + level.getGameTime() + " blockTicks=" + level.getBlockTicks().count() + " fluidTicks=" + level.getFluidTicks().count() + " ticksBlocks=" + level.shouldTickBlocksAt(net.minecraft.world.level.ChunkPos.pack((ox + 8) >> 4, (oz + 8) >> 4)) + " withEntities=" + level.isPositionTickingWithEntitiesLoaded(net.minecraft.world.level.ChunkPos.pack((ox + 8) >> 4, (oz + 8) >> 4)) + " entLoaded=" + level.areEntitiesLoaded(net.minecraft.world.level.ChunkPos.pack((ox + 8) >> 4, (oz + 8) >> 4)) + " posTicking=" + level.getChunkSource().isPositionTicking(net.minecraft.world.level.ChunkPos.pack((ox + 8) >> 4, (oz + 8) >> 4)));
         for (var e : seen.entrySet()) {
           BlockState now = level.getBlockState(e.getKey());
           if (now != e.getValue()) {
@@ -164,7 +179,7 @@ public class Nature {
           }
         }
         List<Entity> es = new ArrayList<>();
-        for (Entity e : level.getAllEntities()) es.add(e);
+        for (Entity e : level.getAllEntities()) if (e != null) es.add(e);
         es.sort(Comparator.comparingInt(Entity::getId));
         for (Entity e : es) {
           int n = order.computeIfAbsent(e.getId(), k -> order.size());
@@ -176,7 +191,7 @@ public class Nature {
         }
       }
       // leave nothing behind for the next scenario
-      for (Entity e : level.getAllEntities()) e.discard();
+      clear();
       for (int cx = cx0; cx <= cx1; cx++) for (int cz = cz0; cz <= cz1; cz++) { level.setChunkForced(cx, cz, false); level.getChunkSource().removeTicketWithRadius(net.minecraft.server.level.TicketType.PLAYER_SIMULATION, new net.minecraft.world.level.ChunkPos(cx, cz), 2); }
       out.println("Z " + file.getFileName());
     }

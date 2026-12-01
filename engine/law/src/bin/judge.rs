@@ -136,11 +136,10 @@ impl<'a> Law<'a> {
     }
 
     fn put(&mut self, pos: BlockPos, id: StateId, flags: i32) {
-        if flags == 3 {
-            self.world.set_cell_with_flags(pos, id, 3);
-        } else {
-            self.world.set_cell_raw(pos, id);
-        }
+        // The same call nature makes: `Level.setBlock(pos, state, flags)`. Even the build's flags
+        // (`2|16|32`: no neighbour or shape updates, no drops) still run `onPlace`, so a built sand
+        // schedules its fall exactly as the server's does.
+        self.world.set_cell_with_flags(pos, id, flags);
     }
 
     /// New falling blocks appear in the law's vector; they join the appearance order.
@@ -228,15 +227,17 @@ fn nature_lines(trace: &str, name: &str) -> Option<(i64, Vec<String>)> {
     Some((start, body))
 }
 
-/// Cells as `(tick, x, y, z) → state`; entities as `(type, order within type) → [(tick, fields)]`.
+/// Cells as `(tick, x, y, z) → state`; entities as `(type, birth) → [(tick, fields)]`, where the
+/// birth is the tick and the position (as bits) it was first seen at: an entity is what it is,
+/// when and where it came, never the order a loop happened to list it in.
 type Cells = BTreeMap<(i64, i32, i32, i32), String>;
-type Bodies = BTreeMap<(String, usize), Vec<(i64, Vec<String>)>>;
+type Bodies = BTreeMap<(String, String), Vec<(i64, Vec<String>)>>;
 
 fn split(lines: &[String]) -> (Cells, Bodies) {
     let mut cells = Cells::new();
     let mut bodies = Bodies::new();
-    let mut order: HashMap<String, (String, usize)> = HashMap::new(); // global index -> (type, within)
-    let mut per_type: HashMap<String, usize> = HashMap::new();
+    let mut order: HashMap<String, (String, String)> = HashMap::new(); // trace index -> (type, birth)
+    let mut twins: HashMap<(String, String), usize> = HashMap::new();
     for l in lines {
         let w: Vec<&str> = l.split_whitespace().collect();
         match w.first() {
@@ -246,9 +247,10 @@ fn split(lines: &[String]) -> (Cells, Bodies) {
             }
             Some(&"E") => {
                 let key = order.entry(w[2].to_owned()).or_insert_with(|| {
-                    let c = per_type.entry(w[3].to_owned()).or_default();
+                    let birth = format!("t{}@{},{},{}", w[1], f64_of(w[4]), f64_of(w[5]), f64_of(w[6]));
+                    let c = twins.entry((w[3].to_owned(), birth.clone())).or_default();
                     *c += 1;
-                    (w[3].to_owned(), *c - 1)
+                    (w[3].to_owned(), if *c == 1 { birth } else { format!("{birth}~{}", *c - 1) })
                 });
                 bodies.entry(key.clone()).or_default().push((w[1].parse().unwrap(), w[4..].iter().map(|s| s.to_string()).collect()));
             }
@@ -343,7 +345,22 @@ fn main() -> ExitCode {
             }
             let body: Vec<String> = law[1..law.len() - 1].to_vec();
             let verdict = compare(&nature, &body);
-            if verdict.is_empty() {
+            // A scenario where nature changes nothing after tick 0 proves nothing: it is inert.
+            let moved = nature.iter().any(|l| {
+                let w: Vec<&str> = l.split_whitespace().collect();
+                match w.first() {
+                    Some(&"B") => w[1] != "0",
+                    Some(&"E") => w[1] != "0" && nature.iter().any(|m| {
+                        let v: Vec<&str> = m.split_whitespace().collect();
+                        v.first() == Some(&"E") && v[1] == "0" && v[2] == w[2] && v[4..] != w[4..]
+                    }) || (w[1] != "0" && !nature.iter().any(|m| m.starts_with("E 0 ") && m.split_whitespace().nth(2) == Some(w[2]))),
+                    _ => false,
+                }
+            });
+            if verdict.is_empty() && !moved {
+                println!("{} INERT (nature changed nothing after tick 0; the scenario proves nothing)", s.name);
+                ExitCode::from(4)
+            } else if verdict.is_empty() {
                 println!("{} PASS ({} lines)", s.name, nature.len());
                 ExitCode::SUCCESS
             } else {
