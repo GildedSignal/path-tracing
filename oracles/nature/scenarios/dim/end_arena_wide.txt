@@ -1,0 +1,7 @@
+# The End's own fight, at the real main island, on a wide seed: the gateways' shuffle, the boss bar's id,
+# the dragon's yaw and every crystal's random come from a seed's, and the same 200 ticks play the same fight.
+dim the_end
+arena
+box -8 40 -8 8 100 8
+ticks 200
+seed 595943044634046186
