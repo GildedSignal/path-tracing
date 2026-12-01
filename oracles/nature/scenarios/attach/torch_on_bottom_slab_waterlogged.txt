@@ -1,0 +1,11 @@
+# The pops side of the same read: a torch on a *bottom* slab. Water reaches the slab at tick ~2 and
+# waterlogs it, the slab's own write asks the cell above, and the block below the torch no longer
+# reaches the top of its cell, so `canSupportCenter` fails and the torch goes -- its loot table paid
+# from the level's random.
+box -3 -2 -3 18 10 18
+ticks 20
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:stone_slab[type=bottom,waterlogged=false]
+set 8 2 8 minecraft:torch
+at 0 set 6 1 8 minecraft:water

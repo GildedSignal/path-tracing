@@ -1,0 +1,10 @@
+# The same ask on a wall: a torch on a cobblestone wall, a stone placed beside the wall at tick 1
+# turns the wall's side low, and the wall's write asks the torch above. A wall's post is 8 wide and
+# covers the center column the torch reads, so the torch stands.
+box -3 -2 -3 18 10 18
+ticks 8
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]
+set 8 2 8 minecraft:torch
+at 1 set 9 1 8 minecraft:stone

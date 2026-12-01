@@ -458,6 +458,11 @@ pub trait WorldMut {
     fn can_survive(&self, pos: BlockPos, state: StateId) -> bool {
         let Some(support) = state.survive_support() else { return true };
         let under = support.relative(pos);
+        // `BaseTorchBlock.canSurvive` is `Block.canSupportCenter`, the center column; every other
+        // rule the law carries asks `isFaceSturdy`, the full face.
+        if state.support_center() {
+            return self.cell(under).supports_center(support.opposite());
+        }
         let sturdy = self.sturdy(under, support.opposite());
         // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
         // sturdy face, and a wire stood on one does not pop.
@@ -632,11 +637,42 @@ impl StateId {
         self.rules().sturdy_faces.expect("sturdy face needs a world context") & (1 << face as u8) != 0
     }
 
+    /// `SupportType.CENTER`, the jar's `Block.canSupportCenter`: the cell's shape covers a 2×2
+    /// column standing `10/16` deep against `face` (`SupportType.CENTER`'s `Block.column(2, 0, 10)`,
+    /// mirrored onto the face by `VoxelShape.getFaceShape`). Not `isFaceFull`: a post, a wall, a pane
+    /// and a chest are four different answers, and only a torch asks this one.
+    pub fn supports_center(self, face: Direction) -> bool {
+        const LOW: f64 = 7.0 / 16.0;
+        const HIGH: f64 = 9.0 / 16.0;
+        const DEEP: f64 = 10.0 / 16.0;
+        const UNDER: f64 = 1.0 - DEEP;
+        if self.is_sturdy(face) {
+            return true;
+        }
+        let column = match face {
+            Direction::Up => Aabb::new(LOW, UNDER, LOW, HIGH, 1.0, HIGH),
+            Direction::Down => Aabb::new(LOW, 0.0, LOW, HIGH, DEEP, HIGH),
+            Direction::West => Aabb::new(0.0, LOW, LOW, DEEP, HIGH, HIGH),
+            Direction::East => Aabb::new(UNDER, LOW, LOW, 1.0, HIGH, HIGH),
+            Direction::North => Aabb::new(LOW, LOW, 0.0, HIGH, HIGH, DEEP),
+            Direction::South => Aabb::new(LOW, LOW, UNDER, HIGH, HIGH, 1.0),
+        };
+        self.model_block().shape.covers(column)
+    }
+
+    /// Whether the cell's `canSurvive` asks the center column instead of a full face: every standing
+    /// torch is a `BaseTorchBlock`, whose `canSurvive` is `Block.canSupportCenter`. The wall torches,
+    /// the lever, the buttons, the hook, the ladder and the wire ask `isFaceSturdy`, the full face.
+    pub fn support_center(self) -> bool {
+        matches!(self.block().name(), "torch" | "soul_torch" | "redstone_torch" | "copper_torch")
+    }
+
     pub fn survive_rule(self) -> SurviveRule {
         match self.block().name() {
-            "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
-            "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
-            | "tripwire_hook" | "ladder" => SurviveRule::Attached,
+            "torch" | "soul_torch" | "redstone_torch" | "copper_torch" | "redstone_wire"
+            | "stone_pressure_plate" => SurviveRule::FloorSturdy,
+            "wall_torch" | "soul_wall_torch" | "copper_wall_torch" | "redstone_wall_torch" | "lever"
+            | "stone_button" | "oak_button" | "tripwire_hook" | "ladder" => SurviveRule::Attached,
             _ => SurviveRule::Always,
         }
     }

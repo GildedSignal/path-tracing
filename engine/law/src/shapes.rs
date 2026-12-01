@@ -354,6 +354,12 @@ impl VoxelShape {
     pub fn intersects(&self, bounds: Aabb) -> bool {
         self.view().intersects(bounds)
     }
+
+    /// `!Shapes.joinIsNotEmpty(this, b, BooleanOp.ONLY_SECOND)`: every part of `b` is inside the
+    /// shape. The grid is the jar's own discretization, so the answer is exact on it.
+    pub fn covers(&self, b: Aabb) -> bool {
+        !self.is_empty() && self.view().grid_cells().all(|(cell, full)| full || !cell.intersects(b))
+    }
 }
 
 /// A borrowed shape with lazy world coordinates. Add the offset to each plane,

@@ -1,0 +1,12 @@
+# A torch on a fence post, then a stone placed beside the post: the post's shape turns its side
+# true, and the post's own write asks the cell above -- the torch. `BaseTorchBlock.canSurvive` is
+# `Block.canSupportCenter` (SupportType.CENTER: the support shape must cover the 2x2 column, 10/16
+# deep), and a post's 4x4 column covers it, so the torch stands -- where a law that asks for a full
+# face pops it and pays its loot table.
+box -3 -2 -3 18 10 18
+ticks 8
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_fence
+set 8 2 8 minecraft:torch
+at 1 set 9 1 8 minecraft:stone
