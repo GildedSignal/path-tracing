@@ -1,0 +1,13 @@
+# door_through_wire: the door's signal arrives through a redstone wire — lever, one wire, then the
+# door — so the door hears a *weak* signal (a wire's power on its sides) rather than a lever's
+# direct one, and the wire takes its own turn to fall to 15 before it does.
+box -3 -2 -3 18 15 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_door[half=lower,facing=north]
+set 8 2 8 minecraft:oak_door[half=upper,facing=north]
+set 6 1 8 minecraft:lever[face=floor,facing=east]
+set 7 1 8 minecraft:redstone_wire
+at 3 set 6 1 8 minecraft:lever[face=floor,facing=east,powered=true]
+at 9 set 6 1 8 minecraft:lever[face=floor,facing=east,powered=false]

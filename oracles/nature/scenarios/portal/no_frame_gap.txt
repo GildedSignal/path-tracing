@@ -1,0 +1,14 @@
+# portal_no_frame: the plain negative — a hole where one block of the frame should be (the closing
+# block of the ring is missing, so the frame is not closed). No portal forms, the fire stays where
+# it was put, and it owes itself a tick (`scheduleTick(pos, this, 30 + nextInt(10))`, one draw of
+# the level's random) — which is the second half of the mechanism: the draw happens only where the
+# portal is not made.
+box -3 -2 -3 18 15 18
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 2 1 8 5 1 8 minecraft:obsidian
+fill 2 5 8 5 5 8 minecraft:obsidian
+fill 2 2 8 2 4 8 minecraft:obsidian
+fill 5 2 8 5 2 8 minecraft:obsidian
+at 1 set 3 2 8 minecraft:fire

@@ -1,0 +1,14 @@
+# portal_beside_lava: the mechanism meets a fluid — a lit portal with a lava source on the open
+# side of its frame. Lava flows on stone but not into the portal (`NetherPortalBlock` is no hole
+# and no washable container), the portal keeps its six blocks, and the lava that reaches the frame
+# is stopped by the obsidian.
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 2 1 8 5 1 8 minecraft:obsidian
+fill 2 5 8 5 5 8 minecraft:obsidian
+fill 2 2 8 2 4 8 minecraft:obsidian
+fill 5 2 8 5 4 8 minecraft:obsidian
+at 1 set 3 2 8 minecraft:fire
+at 1 set 7 1 8 minecraft:lava

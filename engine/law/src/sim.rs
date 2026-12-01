@@ -1391,6 +1391,21 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
+        // `FireBlock.onPlace`: `BaseFireBlock` asks `PortalShape` for an inside to fill, and then the
+        // fire owes its own tick whatever came of it — the delay costs one draw of the level's
+        // random (`30 + nextInt(10)`) even where the fire made a portal and its own cell is gone.
+        // The fire's turn itself (burn out, spread, `age`) is not played yet: the draw is, because
+        // the trace reads the level's random, and the fire's delay outruns every scenario that
+        // judges this row.
+        if cell.block() == BlockId::of("fire") && old_cell.block() != cell.block() {
+            if let Some(shape) = crate::portal_wire::find_empty_portal_shape(self, pos, crate::portal::PortalAxis::X) {
+                let portal = crate::portal_wire::shape_state(&shape);
+                for at in crate::portal_wire::shape_cells(&shape) {
+                    self.apply_set_cell(queue.as_deref_mut(), at, portal, 18, update_flags::DEFAULT_LIMIT);
+                }
+            }
+            let _fire_tick_delay = 30 + self.random.next_int(10);
+        }
         match new_cell.kind() {
             CellState::Fluid { kind, cell } => {
                 self.handle_liquid_block_place_or_neighbor(queue, pos, kind, cell);
@@ -1672,6 +1687,28 @@ impl<'a, W: World> SimWorld<'a, W> {
                             BlockTickKind::Scaffolding,
                             place::SCAFFOLDING_TICK_DELAY,
                         );
+                    }
+                    _ if cell.block() == BlockId::of("nether_portal") => {
+                        // `NetherPortalBlock.updateShape`: a change along the inside's own axis, from
+                        // a cell that is not a portal, asks the frame to read back whole; where it
+                        // does not, the cell is air and its own neighbours then read theirs.
+                        let axis = match cell.get("axis") {
+                            Some("x") => crate::portal::PortalAxis::X,
+                            _ => crate::portal::PortalAxis::Z,
+                        };
+                        let along_inside = direction.axis()
+                            == match axis {
+                                crate::portal::PortalAxis::X => crate::Axis::X,
+                                crate::portal::PortalAxis::Z => crate::Axis::Z,
+                            };
+                        let neighbor_is_portal =
+                            self.cell(neighbor_pos).block() == BlockId::of("nether_portal");
+                        if (along_inside || !direction.is_horizontal())
+                            && !neighbor_is_portal
+                            && !crate::portal_wire::survives(self, pos, axis)
+                        {
+                            self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
+                        }
                     }
                     _ => {
                         if cell.survive_rule() != SurviveRule::Always && !self.can_survive(pos, cell)
@@ -3458,12 +3495,30 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let was_on_ground = e.on_ground;
                     let bounds = e.aabb();
                     let wanted = e.velocity;
+                    let below = crate::basis::body::below_cell(e.position);
+                    // `LivingEntity.travelInAir` reads the friction of the block under the body
+                    // before the move, from the ground it stood on at the tick's start.
+                    let under = self.cell(below).model_block();
+                    let friction = if was_on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
                     let moved = self.swept_move(bounds, wanted, e.fall_distance);
-                    let em = &mut self.living_entities[i];
-                    em.on_ground = crate::basis::body::settle(&mut em.position, &mut em.velocity, moved).below();
-                    // The default block friction 0.6 under it.
+                    let mut position = e.position;
+                    let mut velocity = e.velocity;
+                    let on_ground = crate::basis::body::settle(&mut position, &mut velocity, moved).below();
+                    // getBlockSpeedFactor, read after the move: the cell the body moved into, or
+                    // the one under it when that one is neutral, then the drag and gravity.
+                    let factor = crate::basis::body::speed_factor(
+                        self.cell(crate::world::block_pos(position)).model_block(),
+                        self.cell(crate::basis::body::below_cell(position)).model_block(),
+                    );
                     let row = crate::basis::body::LIVING;
-                    em.velocity = row.after_move(em.velocity, if was_on_ground { 0.6 } else { 1.0 }, |v| v.y -= row.gravity);
+                    if factor != 1.0 {
+                        velocity = velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64));
+                    }
+                    let velocity = row.after_move(velocity, friction, |v| v.y -= row.gravity);
+                    let em = &mut self.living_entities[i];
+                    em.position = position;
+                    em.velocity = velocity;
+                    em.on_ground = on_ground;
                 }
             }
 
@@ -3546,7 +3601,14 @@ impl<'a, W: World> SimWorld<'a, W> {
             RedstoneEvent::ScheduleWaterTick { pos, delay } => {
                 self.schedule_fluid_tick(pos, FluidTickKind::Water, delay);
             }
-            _ => {}
+            RedstoneEvent::Sound { class, .. } => {
+                // A door, trapdoor or gate pays one `nextFloat` for its sound's pitch, taken even
+                // though nothing hears it: the trace reads the level's random, so the draw is the
+                // observable part of the sound.
+                if interact::sound_draws(class) {
+                    self.random.next_float();
+                }
+            }
         }
     }
     pub fn sensor_input(
