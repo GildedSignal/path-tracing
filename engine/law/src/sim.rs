@@ -1637,6 +1637,32 @@ impl<'a, W: World> SimWorld<'a, W> {
                             );
                         }
                     }
+                    CellState::Falling(FallingKind::ConcretePowder) => {
+                        // `ConcretePowderBlock.updateShape @0-34`: water that touches a powder
+                        // already in the world turns it into the concrete its row names, and only
+                        // otherwise is the fall scheduled two ticks out like any falling block's.
+                        let mut neighbour = [false; 6];
+                        for (di, d) in Direction::ALL.into_iter().enumerate() {
+                            let nc = self.cell(d.relative_by(pos, 1));
+                            let has_w = nc
+                                .fluid_info(self.fast_lava)
+                                .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
+                            neighbour[di] = has_w && !nc.is_sturdy(d.opposite());
+                        }
+                        if falling::touches_liquid(false, neighbour) {
+                            let concrete =
+                                BlockId::of(falling::concrete_of(cell.block().name())).default_state();
+                            let action = neighbor::decide_update_or_destroy(
+                                concrete != cell,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(concrete));
+                        } else {
+                            self.schedule_block_tick(pos, BlockTickKind::FallingBlock, 2);
+                        }
+                    }
                     CellState::Falling(_) => {
                         self.schedule_block_tick(pos, BlockTickKind::FallingBlock, 2);
                     }
@@ -3127,28 +3153,42 @@ impl<'a, W: World> SimWorld<'a, W> {
             fb.time += 1;
             crate::basis::body::ITEM.gravity(&mut fb.vel, false);
 
+            // `xo, yo, zo`: where the tick began, the near end of the clip `@154-195` takes.
+            let from = fb.pos;
             let bounds = fb.aabb();
             let wanted = fb.vel;
             let moved = self.swept_move(bounds, wanted, fb.fall_distance);
             fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
 
-            let bpos = block_pos(fb.pos);
+            let bpos_at = block_pos(fb.pos);
             let breaks_on_landing = match fb.cell.kind() {
                 CellState::Falling(k) => falling::breaks_on_landing(k),
                 _ => false,
             };
             let is_concrete_powder =
                 matches!(fb.cell.kind(), CellState::Falling(FallingKind::ConcretePowder));
-            let in_water = self
-                .cell(bpos)
+            // `@104-131`: the cell the powder stands in holds water.
+            let cell_holds_water = self
+                .cell(bpos_at)
                 .fluid_info(self.fast_lava)
                 .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
-            // The jar's `bl2`: `isConcretePowder && the cell holds water`. Only that, or the ground,
-            // enters the landing branch (`tick @242-253`).
+            // `@133-239`: the other way in — a water source the powder's own sweep crossed above
+            // one block a tick; `@232-239` makes that source the cell its landing is decided at.
+            let crossed_water_source = if is_concrete_powder && fb.vel.length_sqr() > 1.0 {
+                self.sweep_crossed_water_source(from, fb.pos)
+            } else {
+                None
+            };
+            // The jar's `bl5`: `isConcretePowder && (cell holds water || crossed a source)`.
+            let in_water = cell_holds_water || crossed_water_source.is_some();
             let powder_in_water = in_water && is_concrete_powder;
+            let bpos = crossed_water_source.unwrap_or(bpos_at);
 
-            // Entity.checkFallDamage (`(float) moved.y` cast before subtraction!)
-            if !in_water && moved.y < 0.0 {
+            // `Entity.checkFallDamage @0-25`: `isInWater() ? … : fallDistance -= (double)(float) y`
+            // (`(float)` before the subtraction!). A falling block's own `tick` never runs
+            // `baseTick`, so its `isInWater()` is false however deep it is: the distance it falls
+            // through water counts, and an anvil that drops into a lake is hurt by the whole fall.
+            if moved.y < 0.0 {
                 fb.fall_distance -= (moved.y as f32) as f64;
             }
             if fb.on_ground {
@@ -3272,6 +3312,36 @@ impl<'a, W: World> SimWorld<'a, W> {
             self.falling_blocks[i] = fb;
         }
         ticked
+    }
+
+    /// `FallingBlockEntity.tick @154-239`: `level.clip(xo,yo,zo → position(), COLLIDER,
+    /// SOURCE_ONLY)`, and the cell it hit when that cell holds water. Only a concrete powder asks,
+    /// and only above one block a tick (`@133-151`); the cell it names is the one its landing is
+    /// decided at (`@232-239`), not the one the body's box happens to be in.
+    fn sweep_crossed_water_source(&self, from: Vec3, to: Vec3) -> Option<BlockPos> {
+        let ctx = CollisionContext::empty(from.y);
+        let hit = crate::basis::ray::clip(
+            from,
+            to,
+            crate::basis::ray::ClipFluidMode::SourceOnly,
+            |pos| {
+                let fluid = self.cell(pos).fluid_info(self.fast_lava);
+                (
+                    self.world.collision_shape(pos, ctx),
+                    None,
+                    fluid.map_or(0.0, |(_, c)| c.own_height()),
+                    fluid.is_some_and(|(_, c)| c.source),
+                )
+            },
+        );
+        let pos = match hit {
+            crate::basis::ray::BlockHitResult::Hit { pos, .. } => pos,
+            crate::basis::ray::BlockHitResult::Miss { .. } => return None,
+        };
+        self.cell(pos)
+            .fluid_info(self.fast_lava)
+            .is_some_and(|(k, _)| matches!(k, FlowKind::Water))
+            .then_some(pos)
     }
 
     // ------------------------------------------------------------------------

@@ -1,3 +1,4 @@
+anvil_deep_water_column.txt PASS
 anvil_h1.txt PASS
 anvil_h16.txt PASS
 anvil_h2.txt PASS
@@ -155,8 +156,12 @@ chipped_anvil_h40.txt PASS
 chipped_anvil_h5.txt PASS
 comparator_subtract-min.txt PASS
 comparator_subtract.txt PASS
+concrete_powder_beside_flowing_water.txt PASS
+concrete_powder_from_height_into_water.txt PASS
+concrete_powder_into_still_pool.txt PASS
 concrete_powder_into_water-min.txt PASS
 concrete_powder_into_water.txt PASS
+concrete_powder_onto_slab_in_water.txt PASS
 corner.txt PASS
 cow_drop_3-min.txt FAIL
 cow_drop_3.txt FAIL
@@ -239,6 +244,7 @@ repeater_delay_1.txt PASS
 repeater_delay_2.txt PASS
 repeater_delay_3.txt PASS
 repeater_delay_4.txt PASS
+sand_deep_water_column.txt PASS
 sand_grid_25.txt PASS
 sand_h1.txt PASS
 sand_h16.txt PASS

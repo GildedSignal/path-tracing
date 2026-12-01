@@ -1,0 +1,10 @@
+# The other mechanism the powder has: `ConcretePowderBlock.updateShape` — water that reaches a
+# powder already in the world turns it into its concrete, where the powder's own flight is only the
+# second answer. The powder is built into the cell and never falls; the source one cell above and
+# beside it flows down, and the write that lands beside it is what tells the powder.
+box -3 -2 -3 18 12 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:white_concrete_powder
+set 7 2 8 minecraft:water
