@@ -104,7 +104,7 @@ anvil_roll_h9_s9.txt PASS
 beside_lava.txt PASS
 boat_drop.txt PASS
 boat_on_water.txt PASS
-box_01-min.txt FAIL
+box_01-min.txt PASS
 box_01.txt FAIL
 box_02.txt FAIL
 box_03.txt FAIL
@@ -201,6 +201,8 @@ item_in_water.txt PASS
 item_on_ice-min.txt REFUSED
 item_on_ice.txt REFUSED
 item_two_drops.txt PASS
+ladder_beside_change.txt PASS
+ladder_wall_gone.txt PASS
 lava_against_doors.txt FAIL
 lava_breaks_flowers.txt FAIL
 lava_channel.txt PASS
@@ -212,7 +214,9 @@ lava_onto_water_source.txt PASS
 lava_removed.txt PASS
 lava_source_flat.txt PASS
 lava_staircase.txt PASS
+lever_beside_change.txt PASS
 lever_door.txt PASS
+lever_floor_gone.txt PASS
 lever_wire_15.txt PASS
 light_frame.txt PASS
 light_wide.txt PASS
@@ -295,6 +299,8 @@ torch_and_lamp-min.txt PASS
 torch_and_lamp.txt PASS
 torch_clock-min.txt PASS
 torch_clock.txt PASS
+torch_floor_gone.txt PASS
+torch_side_change.txt PASS
 trapdoor_gate_lever.txt PASS
 up_under_sand.txt FAIL
 upper_half_lever.txt PASS

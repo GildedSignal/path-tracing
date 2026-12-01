@@ -1,0 +1,10 @@
+# A torch written with air under it (`set` writes the state and skips the shape phase), then a
+# change beside it: a sand falls away to its east. `TorchBlock.updateShape` reads DOWN alone, so the
+# torch is never asked and stands; a law that asks every cell's floor on any face pops it.
+box -3 -2 -3 18 10 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 2 8 minecraft:torch
+set 9 1 8 minecraft:air
+set 9 2 8 minecraft:sand

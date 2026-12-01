@@ -1,0 +1,10 @@
+# The same torch asked on the one face it reads: the sand it stands on falls away at tick 2, so the
+# change is DOWN and the torch goes. Both sides must pop it, and at the same tick.
+box -3 -2 -3 18 10 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 0 8 minecraft:air
+set 8 -1 8 minecraft:stone
+set 8 1 8 minecraft:sand
+set 8 2 8 minecraft:torch

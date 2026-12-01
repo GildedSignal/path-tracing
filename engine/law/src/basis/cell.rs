@@ -456,16 +456,7 @@ pub trait WorldMut {
     fn within_border(&self, _pos: BlockPos) -> bool { true }
     fn sturdy(&self, pos: BlockPos, face: Direction) -> bool { self.cell(pos).is_sturdy(face) }
     fn can_survive(&self, pos: BlockPos, state: StateId) -> bool {
-        let support = match state.survive_rule() {
-            SurviveRule::Always => return true,
-            SurviveRule::FloorSturdy => Direction::Down,
-            SurviveRule::Attached => match state.kind() {
-                CellState::Lever(lever) => lever.connected_direction().opposite(),
-                CellState::Button(button) => button.connected_direction().opposite(),
-                CellState::TripwireHook(hook) => hook.facing.opposite(),
-                _ => state.direction("facing").opposite(),
-            },
-        };
+        let Some(support) = state.survive_support() else { return true };
         let under = support.relative(pos);
         let sturdy = self.sturdy(under, support.opposite());
         // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
@@ -637,9 +628,28 @@ impl StateId {
 
     pub fn survive_rule(self) -> SurviveRule {
         match self.block().name() {
-            "torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
-            "lever" | "stone_button" | "oak_button" | "tripwire_hook" | "ladder" => SurviveRule::Attached,
+            "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
+            "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
+            | "tripwire_hook" | "ladder" => SurviveRule::Attached,
             _ => SurviveRule::Always,
+        }
+    }
+
+    /// The one face a cell's `updateShape` reads. `Block.updateShape` asks a block whether it can
+    /// still stand on the face that holds it, and only when that face is the change:
+    /// `TorchBlock.updateShape` reads DOWN, `LadderBlock` the wall behind it (`facing.opposite()`),
+    /// `LeverBlock` `getConnectedDirection(state).getOpposite()` -- a floor lever's floor, a wall
+    /// lever's wall. `None` for a block with no shape rule, which no change is ever asked about.
+    pub fn survive_support(self) -> Option<Direction> {
+        match self.survive_rule() {
+            SurviveRule::Always => None,
+            SurviveRule::FloorSturdy => Some(Direction::Down),
+            SurviveRule::Attached => Some(match self.kind() {
+                CellState::Lever(lever) => lever.connected_direction().opposite(),
+                CellState::Button(button) => button.connected_direction().opposite(),
+                CellState::TripwireHook(hook) => hook.facing.opposite(),
+                _ => self.direction("facing").opposite(),
+            }),
         }
     }
 

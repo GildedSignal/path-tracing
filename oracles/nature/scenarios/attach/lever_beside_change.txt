@@ -1,0 +1,10 @@
+# A floor lever written with air under it, then a change beside it: a sand falls away to its east.
+# `LeverBlock.updateShape` reads `getConnectedDirection(state).getOpposite()` -- the face that holds
+# it, DOWN for a floor lever -- so the lever is not asked and stands.
+box -3 -2 -3 18 10 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 2 8 minecraft:lever[face=floor,facing=north]
+set 9 1 8 minecraft:air
+set 9 2 8 minecraft:sand
