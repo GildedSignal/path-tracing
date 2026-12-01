@@ -85,7 +85,9 @@ which is where nature runs `player.connection.tick()`. `player` places it (a sec
 `look` write the input for the tick, `hold` and `select` fill its slots and its selection, and the `E` row and the
 `N` paths are the law's: `Health`, `Air`, the food bar (`foodLevel`, `foodSaturationLevel`, `foodExhaustionLevel`,
 `foodTickTimer`), `fall_distance`, `SelectedItemSlot` and `Inventory[i].{Slot,count,id}`. A command's `@p` and `@a`
-name it now that the law holds a player; `@e` names it too, as the jar's does.
+name it now that the law holds a player; `@e` names it too, as the jar's does. `Fire` is counted, not claimed: the game
+writes a player's fire grace every server tick and the law's row for it (`player::apply_effects_fire_tail`) has no
+caller, so it stands in the unjudged list with the frontier's other paths.
 
 `use`, `use_on`, `release` and `attack` call the law's entry for what the packet reaches; a verb with no entry is
 `REFUSED <verb>: no law entry`, naming the entry it waits for. Eating, blocking, throwing and melee are port lanes' —
