@@ -14,6 +14,10 @@ public final class ResidentSource {
     static long session, revision, lawRevision;
     public static void resetWorld() { join(Minecraft.getInstance()); }
     private static final Map<BlockPos,long[]> sections = new HashMap<>();
+    static long receivedRevision(BlockPos cell) {
+        long[] entry = sections.get(new BlockPos(cell.getX() >> 4, cell.getY() >> 4, cell.getZ() >> 4));
+        return entry == null ? 0 : entry[2];
+    }
     static void join(Minecraft mc) {
         ResidentRunner.cancel(mc);
         session++; revision = 1; lawRevision = 1; sections.clear();
@@ -76,7 +80,7 @@ public final class ResidentSource {
         if (!sections.containsKey(address)) return; // Not client-loaded: never grant a lease.
         sections.remove(address); // A replacement section packet must compare against fresh contents.
         // Keep the loaded address; contents are owned by Rust after the first section.
-        sections.put(address,new long[0]);
+        sections.put(address,new long[]{2,session,revision + 1});
         ArrayList<Long> data = new ArrayList<>();
         for (long value : new long[]{2,session,++revision,p.getX(),p.getY(),p.getZ()}) data.add(value);
         text(data,canonical(state));

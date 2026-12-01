@@ -80,12 +80,14 @@ pub struct PrefixPlan {
     pub target: Goal,
     pub final_goal: Goal,
     pub remaining_est_ticks: u64,
+    pub observation: Option<BlockPos>,
 }
 #[derive(Clone, Debug)]
 pub enum PlanOutcome {
     Ready(Plan),
     Prefix(Box<PrefixPlan>),
     NeedsJoints { exception: BlockPos, exceptions: usize, bracket: Bracket },
+    NeedsObservation { cell: BlockPos },
     Unknown(Refusal),
 }
 #[derive(Clone, Debug)]
@@ -338,6 +340,9 @@ pub fn solve<S: CorridorSource>(
     let PlanOutcome::Prefix(pref) = first.outcome else {
         return first;
     };
+    if let Some(cell) = pref.observation {
+        return SolveResult { outcome: PlanOutcome::NeedsObservation { cell }, stages: first.stages, explanation: first.explanation };
+    }
     let lb = pref.plan.bracket.lb;
     let label = pref.plan.label;
     let mut thinking = pref.plan.thinking;
@@ -378,6 +383,9 @@ pub fn solve<S: CorridorSource>(
                 };
             }
             PlanOutcome::Prefix(np) => {
+                if let Some(cell) = np.observation {
+                    return SolveResult { outcome: PlanOutcome::NeedsObservation { cell }, stages: all_stages, explanation: last_note };
+                }
                 all_words.extend(np.plan.words);
                 total_ticks += np.plan.ticks;
                 cur_state = np.plan.end.materialize();
@@ -483,13 +491,23 @@ pub fn solve_step<S: CorridorSource>(
                 return Err(format!("word needs bare legs and invariant resource guards: {name}"));
             }
             stages.push(Stage::Extend);
+            let observation = if !source.loaded(to.cell) {
+                Some(to.cell)
+            } else if to.effect.is_some() && !source.loaded(crate::Face::Up.relative(to.cell)) {
+                Some(crate::Face::Up.relative(to.cell))
+            } else {
+                None
+            };
             let defect_window = || {
                 let p = [from.position.x.floor() as i32, from.position.y.floor() as i32, from.position.z.floor() as i32];
                 let lo = [p[0].min(to.cell[0]) - 2, p[1].min(to.cell[1]) - 4, p[2].min(to.cell[2]) - 2];
                 let hi = [p[0].max(to.cell[0]) + 2, p[1].max(to.cell[1]) + 4, p[2].max(to.cell[2]) + 2];
-                cut::Cut::Defect(cut::Window { first: p, exceptions: 1, bounds: (lo, hi), prefixes: Vec::new() })
+                cut::Cut::Defect(cut::Window { first: p, observation: None, exceptions: 1, bounds: (lo, hi), prefixes: Vec::new() })
             };
-            let cut_outcome = if from.in_water || from.in_lava || from.crouching || to.settle {
+            // The input stage recomputes crouching from the previous shift flag and clearance.
+            // A standing body that released shift at a stop can still carry the last tick's flag.
+            let constrained_pose = from.shift_key_down || from.pose != law::Pose::Standing;
+            let cut_outcome = if from.in_water || from.in_lava || constrained_pose || (to.settle && observation.is_none()) {
                 Ok(defect_window())
             } else {
                 (|| -> Result<cut::Cut, String> {
@@ -509,7 +527,7 @@ pub fn solve_step<S: CorridorSource>(
                     let mut crossing = Crossing {
                         gait: &g,
                         from,
-                        goal: to,
+                        goal: if observation.is_some() { Goal::of([to.cell[0], support[1], to.cell[2]]) } else { to },
                         top,
                         radius,
                         min: m.p,
@@ -532,6 +550,7 @@ pub fn solve_step<S: CorridorSource>(
             let time = std::time::Instant::now();
             match cut_outcome {
                 cut::Cut::Clear(mut words) => {
+                    if let Some(cell) = observation { return Ok(PlanOutcome::NeedsObservation { cell }); }
                     if let Some(w) = words.first_mut() {
                         w.events.marks.push(Event { tick: from.t, kind: EventKind::FoodGuard { sprint_allowed: sprint_allowed(from) } });
                     }
@@ -542,9 +561,37 @@ pub fn solve_step<S: CorridorSource>(
                     thinking.output_ns = time.elapsed().as_nanos();
                     crate::word_store::compose_chain(from, to, words, &mut store.words.borrow_mut().work)
                 }
-                cut::Cut::Unknown(r) => return Ok(PlanOutcome::Unknown(r)),
+                cut::Cut::Unknown(r) => return Ok(observation.map_or(PlanOutcome::Unknown(r), |cell| PlanOutcome::NeedsObservation { cell })),
                 cut::Cut::Defect(win) => {
                     stages.push(Stage::Cut);
+                    if let Some(cell) = win.observation.filter(|_| observation.is_some()) {
+                        let mut ticks = 0;
+                        let programs = words::tiny_programs();
+                        for prefix in &win.prefixes {
+                            let Some(last) = prefix.last().filter(|w| to.gap(&w.end) < to.gap(from)) else { continue; };
+                            let Some((mid, stop)) = crate::joint::close_frontier(source, last, &mut ticks) else { continue; };
+                            let mut steps = prefix.clone();
+                            steps.push(stop);
+                            let before_certify = ticks;
+                            let proved = certify::certify_route(from, mid, label, source.provenance(), source, &programs, &steps, kit_key, restore_required, &mut ticks);
+                            store.words.borrow_mut().work.certify_ticks += ticks - before_certify;
+                            if let Ok((route, _)) = proved {
+                                let remaining = u64::from(to.lower_bound(&route.end));
+                                store.words.borrow_mut().work.law_ticks += ticks;
+                                stages.push(Stage::Compose);
+                                return Ok(PlanOutcome::Prefix(Box::new(PrefixPlan {
+                                    plan: Plan {
+                                        ticks: route.ticks, words: route.words, end: route.end, bracket,
+                                        label, deadline: deadline_ticks, lattice_cost: Default::default(), thinking,
+                                    },
+                                    target: mid, final_goal: to, remaining_est_ticks: remaining, observation: Some(cell),
+                                })));
+                            }
+                        }
+                        store.words.borrow_mut().work.law_ticks += ticks;
+                        return Ok(PlanOutcome::NeedsObservation { cell });
+                    }
+                    if let Some(cell) = observation { return Ok(PlanOutcome::NeedsObservation { cell }); }
                     let first_pos = win.first;
                     let exceptions = win.exceptions;
                     // Fast-path: if a long clear sprint-jump prefix lands >= 36 ticks before the defect and far from `to`, emit immediately.
@@ -580,6 +627,7 @@ pub fn solve_step<S: CorridorSource>(
                                             target: mid,
                                             final_goal: to,
                                             remaining_est_ticks: est_rem,
+                                            observation: None,
                                         })));
                                     }
                                 }
@@ -617,6 +665,7 @@ pub fn solve_step<S: CorridorSource>(
                         let ap = [anchor.position.x.floor() as i32, anchor.position.y.floor() as i32, anchor.position.z.floor() as i32];
                         cut::Window {
                             first: w.first,
+                            observation: w.observation,
                             exceptions: w.exceptions,
                             bounds: (
                                 [fx.min(ap[0]).min(mid.cell[0]) - 2, fy.min(ap[1]).min(mid.cell[1]) - 4, fz.min(ap[2]).min(mid.cell[2]) - 2],
@@ -712,6 +761,7 @@ pub fn solve_step<S: CorridorSource>(
                 target: mid,
                 final_goal: to,
                 remaining_est_ticks: rem_est,
+                observation: None,
             })));
         }
         Ok(PlanOutcome::Ready(Plan {

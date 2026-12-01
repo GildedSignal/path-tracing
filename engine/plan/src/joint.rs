@@ -153,12 +153,12 @@ fn headings(from: &PlayerState, goal: Goal) -> impl Iterator<Item = u16> {
 fn brake<W: World>(
     world: &ObservedWorld<'_, W>,
     from: &PlayerState,
-    goal: Goal,
+    goal: Option<Goal>,
     yaw: u16,
     time_to_beat: u64,
     work: &mut u64,
-) -> Option<PlayerState> {
-    if !goal.settle || !from.on_ground || from.velocity.y > 0.0 || from.in_water {
+) -> Option<(PlayerState, Goal)> {
+    if goal.is_some_and(|target| !target.settle) || !from.on_ground || from.velocity.y > 0.0 || from.in_water {
         return None;
     }
     let mut state = from.clone();
@@ -176,14 +176,28 @@ fn brake<W: World>(
         {
             break;
         }
-        if goal.reached_in(world, before, &state) && world.check().is_ok() {
-            return Some(state);
-        }
         if Goal::settled(&state) {
+            let target = goal.or_else(|| state.main_supporting_block.map(|support|
+                Goal { face: Some(crate::Face::Up), settle: true, ..Goal::of(support) }
+            ));
+            if let Some(target) = target.filter(|target| target.reached_in(world, before, &state) && world.check().is_ok()) {
+                return Some((state, target));
+            }
             break;
         }
     }
     None
+}
+
+/// Close the last observed passage at a place that can hold with released controls.
+pub(super) fn close_frontier<W: World>(world: &W, last: &WordStep, work: &mut u64) -> Option<(Goal, WordStep)> {
+    let from = last.end.materialize();
+    let yaw = last.events.span.as_ref()?.yaw;
+    let observed = ObservedWorld::new(world);
+    let (stop, goal) = brake(&observed, &from, None, yaw, u64::MAX, work)?;
+    let mut join = Join::new();
+    join.push(&from, &stop, goal, yaw, P_BRAKE, &last.certificate);
+    Some((goal, join.steps.pop()?))
 }
 
 fn gap(goal: Goal, body: &PlayerState) -> (f64, f64) {
@@ -231,7 +245,7 @@ fn passage<W: World>(
     loop {
         let left = time_to_beat.saturating_sub(at.t - from.t);
         if left <= 1 { return None; }
-        if let Some(end) = brake(world, &at, goal, yaw, left, work) {
+        if let Some((end, _)) = brake(world, &at, Some(goal), yaw, left, work) {
             joined.push(&at, &end, goal, yaw, P_BRAKE, proof);
             return Some(joined);
         }

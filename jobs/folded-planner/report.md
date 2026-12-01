@@ -97,3 +97,27 @@ The copied Spiral acknowledges checkpoint 1 in 92 controls at full health. The m
 ## Capability boundary
 
 Neon's [handoff](../../archive/turns/2026-12-01-neon-handoff.md) supplies the recipe, resource, source and risk side through `engine/hyper`. Its spatial boundary takes `KitSummary` and returns `DollBracket` with lower T, p50, p95, ruin veto, log survival and structured fragility. Planner citations of observed source availability must include remaining uses when a trade supplies an effect. Covered movement witnesses supply evidence for the spatial bracket. Unresolved geometry or unsampled risk stays open. The handoff's planner work starts at the word's identity and causal premises. The fixed terrain signature is still in the atomic identity, and compounds still keep their ordered children and click context. The crate exists in the primary checkout and is outside this branch's Git history.
+
+## Reference speed and the range problem
+
+The matched comparison pins `f32679d0` and `6ae9dfc7`, uses the same saved Java 26.2 terrain, the track clock after departure, a fresh store per route and the bare movement entry point. The tick export replays through the law. Thirteen tracks complete in both builds. Ten tie and the following three improve.
+
+| Track | Before | Contact build | Julien |
+|---|---:|---:|---:|
+| `butoonpressureplates` | 74 | 72 | 71 |
+| `carpetwater` | 109 | 90 | 85 |
+| `mangrovejumpeasy` | 57 | 43 | 45 |
+
+Four tracks return open joints in both builds. The saved world is missing required chunks for `birchparkourmedium`, the three straight tracks and `hardtrack`. The table leaves those unscored. Planning wall times come from a single pass on each build. The backed claim is on movement ticks. The driver and per-track exports are in `D:/path-tracing-evidence/folded-planner/reference-comparison`.
+
+The play client log shows two cactus-area attempts with ten and eight motion interruptions. The first ends with a missing continuation. The log lacks aligned before-and-after body states for each contact. The earlier damage callback witness constrains the damage event. Collision can separately clip velocity, so the first disagreeing contact still needs a paired body trace. The live lily-pad slowdown likewise needs matched flights. The `carpetwater` tick improvement is for its own saved track.
+
+The longer live request toward `[-30,72,37]` opens Phase B inside received terrain, consumes 97,805 search ticks and finds no sentence. This is separate from the resident's range gate for an unobserved destination. The observation path removes the entry rejection. The same goal survives a witnessed moving prefix with a safe stop. A receipt for the demanded section resumes from the actual body. Other terrain receipts leave the observation need alone.
+
+On the isolated Java 26.3 strip, one command starts at `[70.5,141,0.5]` and targets the pressure plate at `[400,141,0]`, beyond the bot's initial view. The first attempt applies 428 controls and stops near x = 219 with its next section received. The request at rest has the standing pose and released shift, with the old crouch flag still set. That flag formerly suppressed the next counted word. The law computes crouching from the shift flag and clearance before movement. The entry guard uses the observed pose and shift flag, and the worldtube and stopped end still require witnesses.
+
+The final flight retains one command across two observation stops. The demands name `[224,141,0]` and `[368,141,0]`. The bot powers the originally requested plate and holds at `[399.8963417529819,141,0.3445315370313094]` with 20 health and zero horizontal velocity. First input is 55 ms after command receipt, and the bot applies 963 controls. The server samples span 1,049 game ticks through the second settled observation. The flight judge is the powered plate. The traces `live-far.txt`, `live-far-final.txt`, `capture/hops-bot-40384.tsv` and `capture/hops-bot-41684.tsv` are under `D:/path-tracing-evidence/folded-planner/far-flights`. The rig uses a copied world and shuts down after capture.
+
+The covered approach and brake still replay for certification and control expansion. Already observed complex routes still use the fixed-window far field and Phase B. New sections still invalidate the existing far field cache globally. The distant strip isolates observation and resumption. It leaves the scale of site composition on complex terrain open.
+
+The 24 Java 26.3 native, planner, face and far-field release checks pass. The native range check uses the standing body with the stale crouch flag captured at the handoff.

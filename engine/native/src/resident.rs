@@ -15,6 +15,17 @@ pub const KIT_PLAN: u64 = 4;
 pub const PLAN_APPEND: u64 = 5;
 pub const KIT_PLAN_APPEND: u64 = 6;
 const SUPERSEDED_PLAN: u64 = 7;
+const NEEDS_OBSERVATION: u64 = 8;
+
+fn observation_words(source: &Source, cell: BlockPos) -> [u64; 4] {
+    [source.revision, cell[0] as u64, cell[1] as u64, cell[2] as u64]
+}
+
+fn observation_packet(source: &Source, version: u64, cell: BlockPos) -> Vec<u64> {
+    let mut packet = vec![NEEDS_OBSERVATION, version];
+    packet.extend(observation_words(source, cell));
+    packet
+}
 pub fn refusal(version: u64, reason: impl AsRef<str>) -> Vec<u64> {
     let at = crate::qpc().0 as u64;
     let mut out = vec![REFUSAL, version, at, at];
@@ -814,14 +825,14 @@ fn plan_step_with_prov(source: &Source, store: &plan::store::GeneratorStore, cod
         Ok(s) => s,
         Err(why) => return (refusal(requested, why), None, None),
     };
-    if (0..3).any(|i| goal[i] < lo[i] || goal[i] > hi[i]) { return (refusal(requested,"the goal is outside the chunks the bot has received"), None, None); }
     let corridor = match ResidentCorridor::new(source, a, (lo, hi)) { Ok(c) => c, Err(why) => return (refusal(requested, why), None, None) };
     let prov = corridor.provenance_hash;
     let result = plan::solve_step(&state, target, carried.kit, &corridor, store, codec, u64::MAX);
     if superseded() { return (vec![SUPERSEDED_PLAN, requested], None, Some(prov)); }
-    let (found, eval_goal, cont) = match result.outcome {
-        plan::PlanOutcome::Ready(plan) => (plan, target, None),
+    let (found, eval_goal, cont, observation) = match result.outcome {
+        plan::PlanOutcome::Ready(plan) => (plan, target, None, None),
         plan::PlanOutcome::Prefix(pref) => {
+            let observation = pref.observation;
             let next_state = pref.plan.end.materialize();
             let tick_offset = pref.plan.ticks;
             let cont = ActiveContinuation {
@@ -833,8 +844,9 @@ fn plan_step_with_prov(source: &Source, store: &plan::store::GeneratorStore, cod
                 tick_offset,
                 bounds: (lo, hi),
             };
-            (pref.plan, pref.target, Some(cont))
+            (pref.plan, pref.target, observation.is_none().then_some(cont), observation)
         }
+        plan::PlanOutcome::NeedsObservation { cell } => return (observation_packet(source, requested, cell), None, Some(prov)),
         other => return (refusal(requested, format!("{:?} {}", other, result.explanation.unwrap_or_default())), None, Some(prov)),
     };
     let programs = words::tiny_programs();
@@ -849,6 +861,7 @@ fn plan_step_with_prov(source: &Source, store: &plan::store::GeneratorStore, cod
             let fallback_lo = [p[0].min(goal[0]).saturating_sub(2).max(lo[0]), p[2].min(goal[2]).saturating_sub(2).max(lo[2])];
             let fallback_hi = [p[0].max(goal[0]).saturating_add(2).min(hi[0]), p[2].max(goal[2]).saturating_add(2).min(hi[2])];
             out.extend(plan_hull(&found.words, fallback_lo, fallback_hi));
+            if let Some(cell) = observation { out.extend(observation_words(source, cell)); }
             (out, cont, Some(prov))
         }
         Err(why) => (refusal(requested,why), None, Some(prov)),
@@ -877,9 +890,10 @@ fn advance_continuation(
     if version.load(Ordering::Acquire) != cont.requested {
         return None;
     }
-    let (found, eval_goal, more) = match result.outcome {
-        plan::PlanOutcome::Ready(plan) => (plan, cont.final_goal, false),
-        plan::PlanOutcome::Prefix(pref) => (pref.plan, pref.target, true),
+    let (found, eval_goal, more, observation) = match result.outcome {
+        plan::PlanOutcome::Ready(plan) => (plan, cont.final_goal, false, None),
+        plan::PlanOutcome::Prefix(pref) => (pref.plan, pref.target, pref.observation.is_none(), pref.observation),
+        plan::PlanOutcome::NeedsObservation { cell } => return Some((observation_packet(source, cont.requested, cell), false)),
         other => return Some((refusal(cont.requested, format!("next part: {other:?} {}", result.explanation.unwrap_or_default())), false)),
     };
     let programs = words::tiny_programs();
@@ -902,6 +916,7 @@ fn advance_continuation(
     let fallback_lo = [p[0].min(eval_goal.cell[0]).saturating_sub(2).max(bounds.0[0]), p[2].min(eval_goal.cell[2]).saturating_sub(2).max(bounds.0[2])];
     let fallback_hi = [p[0].max(eval_goal.cell[0]).saturating_add(2).min(bounds.1[0]), p[2].max(eval_goal.cell[2]).saturating_add(2).min(bounds.1[2])];
     out.extend(plan_hull(&found.words, fallback_lo, fallback_hi));
+    if let Some(cell) = observation { out.extend(observation_words(source, cell)); }
     if more {
         cont.state = found.end.materialize();
         cont.tick_offset = cont.tick_offset.saturating_add(found.ticks);
@@ -1217,6 +1232,33 @@ mod tests {
             if target.reached_boxes(before, &sim) { hit.get_or_insert(idx + 1); }
         }
         assert_eq!(hit, Some(all_inputs.len()));
+    }
+
+    #[test]
+    fn distant_goal_emits_a_witness_to_an_observed_stop() {
+        let source = field(None);
+        let target = Goal { face: Some(plan::Face::Up), settle: true, ..Goal::of([96, 0, 8]) };
+        let state = PlayerState {
+            position: law::Vec3::new(8.5, 1.0, 8.5), on_ground: true,
+            main_supporting_block: Some([8, 0, 8]), crouching: true, ..PlayerState::default()
+        };
+        let corridor = ResidentCorridor::new(&source, [8, 0, 8], source.bounds().unwrap()).unwrap();
+        let store = plan::store::GeneratorStore::default();
+        let mut codec = law::codec::Interner::default();
+        let result = plan::solve_step(&state, target, plan::Kit::BareLegs, &corridor, &store, &mut codec, u64::MAX);
+        let plan::PlanOutcome::Prefix(observed) = result.outcome else { panic!("{:?}", result.outcome); };
+        let end = observed.plan.end.materialize();
+        let missing = observed.observation.unwrap();
+        assert_eq!(observed.final_goal, target);
+        assert!(end.position.x > state.position.x && target.gap(&end) < target.gap(&state));
+        assert!(observed.target.reached_in(&source, end.bounding_box(), &end));
+        assert!(!source.loaded(missing));
+        let meta = vec![7, 1, 0, 0, 0, 1, 2, 123, 125];
+        let (packet, continuation) = plan_step(&source, &store, &mut codec,
+            Request { state, meta, goal: target, issue: 9, version: 3 }, &AtomicU64::new(3), &AtomicU64::new(1));
+        assert_eq!(packet[0], WORD_PLAN);
+        assert_eq!(&packet[packet.len()-4..], &observation_words(&source, missing));
+        assert!(continuation.is_none());
     }
 
     #[test]

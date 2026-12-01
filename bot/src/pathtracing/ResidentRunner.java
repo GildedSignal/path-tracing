@@ -10,10 +10,14 @@ import net.minecraft.world.phys.Vec3;
 /** A-only legacy_sentence_adapter consumer; F owns the eventual word runner. */
 final class ResidentRunner {
     private static final long SUPERSEDED_PLAN = 7;
+    private static final long NEEDS_OBSERVATION = 8;
     private static final long[] EMPTY = new long[0];
     private static final List<String> FACES = List.of("down","up","north","south","west","east");
     private static long version, issue, activeIssue, requestedRevision, requestedLawRevision;
     private static BlockPos pending, activeGoal;
+    private static BlockPos observationNeed;
+    private static long observationRevision;
+    private static boolean observationSaid;
     private static String activeFace;
     // B's face as Direction.get3DDataValue(), or -1 for any face.
     private static int pendingFace = -1, retries;
@@ -37,7 +41,7 @@ final class ResidentRunner {
         if (!executing) return;
         executing = false;
         actions.clear();
-        activeGoal = null;
+        if (observationNeed == null) activeGoal = null;
         scheduledTicks = 0;
         interruptions.clear();
     }
@@ -158,9 +162,16 @@ final class ResidentRunner {
         cancelInternal(mc);
     }
     private static void cancelInternal(Minecraft mc) {
+        observationNeed = null;
         version++; pending = null; pendingSettle = false; waiting = false; executing = false; actions.clear(); scheduledTicks = 0;
         if (NativeChannel.loadFailure() == null) NativeChannel.Cancel(version);
         Recorder.cancelPlan(mc);
+    }
+    // At a witnessed standstill, the next request uses the actual arrival.
+    private static void watchObservation(long[] wire, int at) {
+        observationRevision = wire[at];
+        observationNeed = new BlockPos((int)wire[at+1], (int)wire[at+2], (int)wire[at+3]);
+        observationSaid = false;
     }
     static void tick(Minecraft mc) {
         if (mc.player == null || mc.level == null || NativeChannel.loadFailure() != null) return;
@@ -168,6 +179,16 @@ final class ResidentRunner {
         if (!mc.player.connection.hasClientLoaded()) {
             if (executing && !retryActive(mc)) cancel(mc);
             return;
+        }
+        if (observationNeed != null && !executing && !waiting && pending == null) {
+            if (ResidentSource.receivedRevision(observationNeed) <= observationRevision) {
+                if (!observationSaid) {
+                    observationSaid = true;
+                    Bot.reply(mc, "Waiting for observed terrain near " + observationNeed.toShortString() + ".");
+                }
+                return;
+            }
+            if (!retryActive(mc)) cancel(mc);
         }
         long[] answer = null;
         if (pending != null) {
@@ -203,13 +224,18 @@ final class ResidentRunner {
                 if (app[0] == 0) break;
                 // The next part could not be planned: the part in hand plays out, and the reason is said.
                 if (app[0] == 3 && app[1] == version) { refuse(mc, app); continue; }
+                if (app[0] == NEEDS_OBSERVATION && app[1] == version && app.length == 6) {
+                    watchObservation(app, 2);
+                    continue;
+                }
                 if ((app[0] == 5 || app[0] == 6) && app[1] == version && app.length >= 8) {
                     int tickOffset = Math.toIntExact(app[2]);
                     int moreCount = Math.toIntExact(app[3]);
                     int inEnd = 4 + moreCount * 3;
                     int moreKits = app[0] == 6 && app.length > inEnd ? Math.toIntExact(app[inEnd]) : 0;
                     int hullAt = app[0] == 6 ? inEnd + 1 + moreKits * KitAction.WORDS : inEnd;
-                    if (tickOffset != scheduledTicks || app.length != hullAt + 4) {
+                    boolean frontier = app.length == hullAt + 8;
+                    if (tickOffset != scheduledTicks || (app.length != hullAt + 4 && !frontier)) {
                         if (retryInterrupted(mc, "plan part", PlayerSnapshot.observed(mc))) { Bot.reply(mc, "Replanning: a plan part did not line up (" + retries + ")."); return; }
                         cancel(mc); TickInput.release(mc); Bot.reply(mc, "Stopped: plan parts kept not lining up."); return;
                     }
@@ -230,6 +256,7 @@ final class ResidentRunner {
                     }
                     scheduledTicks += moreCount;
                     predictedT = scheduledTicks;
+                    if (frontier) watchObservation(app, hullAt + 4);
                     corridor[0] = Math.min(corridor[0], (int)app[hullAt]);
                     corridor[1] = Math.min(corridor[1], (int)app[hullAt+1]);
                     corridor[2] = Math.max(corridor[2], (int)app[hullAt+2]);
@@ -255,6 +282,10 @@ final class ResidentRunner {
             Bot.reply(mc, "Replanning after a world change while thinking.");
             return;
         }
+        if (answer[0] == NEEDS_OBSERVATION && answer.length == 6) {
+            watchObservation(answer, 2);
+            return;
+        }
         // 1 = WORD_PLAN; 4 = KIT_PLAN, the same with [a, a × 10 action words] between the inputs and the hull.
         if (answer[0] != 1 && answer[0] != 4) { activeGoal = null; refuse(mc,answer); return; }
         if (answer.length < 9 || answer[5] != requestedRevision || ResidentSource.lawRevision != requestedLawRevision) {
@@ -267,7 +298,8 @@ final class ResidentRunner {
         int hullBase = answer[0] == 4 ? inputsEnd+1+kits*KitAction.WORDS : inputsEnd;
         StateBits.Observation now = PlayerSnapshot.observed(mc);
         // Word 0 is the tick counter, which moves while the plan is thought; every other word must still hold.
-        if (answer.length != hullBase+4 || now.bits().length != n) {
+        boolean frontier = answer.length == hullBase+8;
+        if ((answer.length != hullBase+4 && !frontier) || now.bits().length != n) {
             if (retryActive(mc)) return;
             activeGoal = null;
             Bot.reply(mc,"Native plan refused: observed start length changed while planning (" + n + " -> " + now.bits().length + ")."); return;
@@ -283,6 +315,7 @@ final class ResidentRunner {
         if (count == 0) { activeGoal = null; predictedT = 0; Bot.reply(mc,"Already there."); return; }
         scheduledTicks = count;
         predictedT = count;
+        if (frontier) watchObservation(answer, hullBase + 4);
         corridor = new int[]{(int)answer[hullBase],(int)answer[hullBase+1],(int)answer[hullBase+2],(int)answer[hullBase+3]};
         actions.clear();
         actions.addAll(KitAction.read(answer,inputsEnd+1,kits)); stalls = 0;
