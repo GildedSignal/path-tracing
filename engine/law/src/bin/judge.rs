@@ -566,17 +566,54 @@ impl<'a> Law<'a> {
     }
 
     /// The body's state, beside the `E` row above: the paths the law models and their values, in the
-    /// game's spelling, so nature's `N` line of the same path can be held to it. Empty today: no
-    /// mechanism in `SimWorld` writes a body's state (its `health` field is a default nothing moves),
-    /// so every path the game prints is counted as unjudged and the frontier carries it. A lane that
-    /// ports a mechanism adds its path here - never a harness change per field.
+    /// game's spelling, so nature's `N` line of the same path can be held to it. A path a mechanism of
+    /// `SimWorld` writes and nothing else is counted as unjudged, and the frontier carries it; a lane
+    /// that ports a mechanism adds its path here - never a harness change per field.
+    ///
+    /// A falling block's own state is [`law::sim::FallingEntity`]'s fields, which the flight already
+    /// writes: `Time` (`FallingBlockEntity.time`, the flight's age), `fall_distance` (the `Entity`
+    /// field it carries, which the game serializes as a double), the block it carries
+    /// (`BlockState.Name`), and the landing's hurt row (`HurtEntities`, `FallHurtAmount`,
+    /// `FallHurtMax`) with the two drop flags.
     ///
     /// `JUDGE_MODEL=health` is the negative control, as `JUDGE_NO_SEEDS` is for the seeds: the judge
     /// claims the body's health while the law applies no damage, so the scenarios where the game
     /// damages a body must FAIL naming `Health`. A comparison that can never fail is not a comparison.
     fn state_of(&self, n: usize) -> Vec<(&'static str, String)> {
-        match (std::env::var("JUDGE_MODEL").ok().as_deref(), self.entities[n].1) {
+        let held = self.entities[n].1;
+        // The level lists a body until the tick it is removed, and a body discarded during a tick is
+        // gone from the trace at that tick's end: its state is not held to the last one the game
+        // printed while it stood there.
+        let listed = match held {
+            Held::Falling(i) => !self.world.falling_blocks[i].removed,
+            Held::Living(i) => !self.world.living_entities[i].removed,
+            Held::Item(i) => !self.world.items[i].removed,
+            Held::Boat(i) => !self.world.boats[i].removed,
+            Held::Pearl(i) => !self.world.pearls[i].removed,
+        };
+        if !listed {
+            return vec![];
+        }
+        match (std::env::var("JUDGE_MODEL").ok().as_deref(), held) {
             (Some("health"), Held::Living(i)) => vec![("Health", float_text(self.world.living_entities[i].health))],
+            (_, Held::Falling(i)) => {
+                let fb = &self.world.falling_blocks[i];
+                let mut paths = vec![
+                    ("Time", fb.time.to_string()),
+                    ("fall_distance", double_text(fb.fall_distance)),
+                    ("BlockState.Name", block_name(fb.cell)),
+                    ("HurtEntities", flag_text(fb.hurt_entities)),
+                    ("FallHurtAmount", float_text(fb.fall_damage_per_distance)),
+                    ("FallHurtMax", fb.fall_damage_max.to_string()),
+                    ("CancelDrop", flag_text(fb.cancel_drop)),
+                    ("DropItem", flag_text(fb.drop_item)),
+                ];
+                // The carried state's properties, as the game serializes them beside its name.
+                for (property, value) in state_properties(fb.cell) {
+                    paths.push((leak(&format!("BlockState.Properties.{property}")), value));
+                }
+                paths
+            }
             _ => vec![],
         }
     }
@@ -586,6 +623,44 @@ impl<'a> Law<'a> {
 fn float_text(f: f32) -> String {
     let s = format!("{f:?}");
     if s.contains('.') || s.contains('e') { s } else { format!("{s}.0") }
+}
+
+/// Java's `Double.toString` spelling: the game's `fall_distance` is a `float` field it serializes and
+/// prints as a double, so the law's value is widened from the `f32` it is stored in and printed the
+/// same way.
+fn double_text(d: f64) -> String {
+    let s = format!("{d:?}");
+    if s.contains('.') || s.contains('e') { s } else { format!("{s}.0") }
+}
+
+/// A tag written from a boolean prints as the game's own `0`/`1`: `HurtEntities 1`, not `true`.
+fn flag_text(b: bool) -> String {
+    if b { "1".to_owned() } else { "0".to_owned() }
+}
+
+/// `BlockState.Name`: the block's registry name, without the properties `describe` appends.
+fn block_name(cell: StateId) -> String {
+    cell.describe().split('[').next().unwrap_or_default().to_owned()
+}
+
+/// The properties `describe` appends, in its own spelling: `facing=north,dusted=false` becomes
+/// `("facing", "north")` and `("dusted", "0")` — a boolean property prints as the `0`/`1` the game's
+/// writer gives it, a block's other properties by their name.
+fn state_properties(cell: StateId) -> Vec<(String, String)> {
+    let described = cell.describe();
+    let Some((_, rest)) = described.split_once('[') else { return vec![] };
+    rest.trim_end_matches(']')
+        .split(',')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| {
+            let value = match v {
+                "true" => "1".to_owned(),
+                "false" => "0".to_owned(),
+                other => other.to_owned(),
+            };
+            (k.to_owned(), value)
+        })
+        .collect()
 }
 
 fn leak(s: &str) -> &'static str {

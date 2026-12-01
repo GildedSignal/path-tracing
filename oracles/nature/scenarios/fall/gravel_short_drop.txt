@@ -1,0 +1,8 @@
+# fall: a gravel dropped six cells onto stone. The body's own state is the claim: `Time` counts the
+# flight, `fall_distance` climbs by the tick's own move (a float narrowing, not a double sum), and the
+# carried block and the hurt fields are the rows `FallingBlockEntity` is built with.
+box -3 -2 -3 18 12 18
+ticks 20
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 set 8 8 8 minecraft:gravel

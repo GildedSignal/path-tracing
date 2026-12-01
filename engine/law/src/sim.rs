@@ -2968,16 +2968,21 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn spawn_falling_block(&mut self, pos: BlockPos, cell: StateId) -> usize {
         let (x, y, z) = falling::spawn(pos[0], pos[1], pos[2]);
         let kind = cell.kind();
+        // `FallingBlockEntity`'s hurt row: the max is the field's own default for every kind (40), and
+        // only the row that hurts (`setHurtsEntities`) writes a per-distance amount; `hurt_entities`
+        // false is what makes a sand harmless, not a zeroed max.
         let (hurt, per_dist, max_dmg) = match kind {
             CellState::Falling(FallingKind::Anvil { .. }) => (
                 true,
                 falling::ANVIL_PER_DISTANCE,
-                falling::ANVIL_MAX_DAMAGE,
+                falling::FALL_HURT_MAX,
             ),
-            _ => (false, 0.0, 0),
+            _ => (false, 0.0, falling::FALL_HURT_MAX),
         };
-        // `BrushableBlock.tick` calls `disableDrop` (`@62-64`): a suspicious block leaves no item.
-        let breaks = match kind {
+        // `BrushableBlock.tick` calls `disableDrop` (`@62-64`): a brushable block's body cancels the
+        // drop it would leave where it lands. The jar's two flags are separate - `dropItem` stays
+        // true as the constructor leaves it, `cancelDrop` is the one the call writes.
+        let cancel_drop = match kind {
             CellState::Falling(k) => falling::breaks_on_landing(k),
             _ => false,
         };
@@ -2994,8 +2999,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             fall_distance: 0.0,
             on_ground: false,
             cell,
-            drop_item: !breaks,
-            cancel_drop: false,
+            drop_item: true,
+            cancel_drop,
             hurt_entities: hurt,
             fall_damage_per_distance: per_dist,
             fall_damage_max: max_dmg,
@@ -3381,6 +3386,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             let from = fb.pos;
             let bounds = fb.aabb();
             let wanted = fb.vel;
+            // `Entity.move` resets a fall in flight before it moves: the look ahead finds a cell that
+            // stops a fall, and the distance starts again from this tick's own move.
+            if fb.fall_distance != 0.0 && falling::resets_fall_ahead(from, wanted, |pos| self.ends_fall(pos)) {
+                fb.fall_distance = 0.0;
+            }
             let moved = self.swept_move(bounds, wanted, fb.fall_distance);
             fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
 
@@ -3544,6 +3554,16 @@ impl<'a, W: World> SimWorld<'a, W> {
             self.falling_blocks[i] = fb;
         }
         ticked
+    }
+
+    /// `ClipContext.Block.FALLDAMAGE_RESETTING` with water beside it: a cell a fall ends in — a water
+    /// cell, or a block whose row says it stops one (cobweb, powder snow, a berry bush, scaffolding).
+    fn ends_fall(&self, pos: BlockPos) -> bool {
+        let cell = self.cell(pos);
+        cell.model_block().resets_fall_distance
+            || cell
+                .fluid_info(self.fast_lava)
+                .is_some_and(|(k, _)| matches!(k, FlowKind::Water))
     }
 
     /// `FallingBlockEntity.tick @154-239`: `level.clip(xo,yo,zo → position(), COLLIDER,
