@@ -1,3 +1,81 @@
+port-6: tasks closed 1 of claimed 1; PASS 241 -> 249; ratchet ok; law +230 -63 lines; closed: 11abf8e29915 (the level's random was the missing drop — no scenario in the corpus carries that signature now); the item's move and the level's id counter are what was left of family b1 (the item entity); returned: nothing; what the group's remaining scenarios still need is named in the section below (fences, water levels, the fluid current on bodies, the piston's entity push, merging).
+
+# This run: the drop, the item's move, and the body's id — the item family's three remaining rows
+
+The queue's largest group (`11abf8e29915`, 46 scenarios: every chaos box plus the flowers,
+the doors, the piston and `box_01-min`) parted on the **level's random**, by a multiple of six
+every time: a destroyed block spends three `Mth.nextDouble` on `Block.popResource` and the law
+never made the item. `items::loot` is that row — the block's loot table read with no tool, no
+luck and no explosion — and every destroy site asks it once:
+
+- `Level.destroyBlock(pos, drops)` and the `Destroy` arm of `Block.updateOrDestroy`, which is how
+  a torch on a taken-away block, a ladder with no wall and a wire that cannot stand all leave
+  their item (`Level.destroyBlock` in the jar calls `Block.dropResources` first);
+- `PistonBaseBlock`'s destroy frontier (`dropResources` before the air write with flags 18);
+- `FlowingFluid.spreadTo`'s `beforeDestroyingBlock`, which the two fluids answer differently:
+  `WaterFluid` drops the cell, `LavaFluid` only fizzes.
+
+Three rows fell out of the same measurements, each judged the day it landed:
+
+- **A cell's survival is the floor's identity, not its sturdiness.** `VegetationBlock.mayPlaceOn`
+  asks `BlockTags.SUPPORTS_VEGETATION` (eleven blocks: dirt, mud, moss, grass, podzol, mycelium,
+  farmland), so a bed of dandelions on stone pops in the one shape cascade the water's edge
+  reaches; `SurviveRule::FloorIn` is that row. The law said "a sturdy floor" and kept the bed.
+- **`updateShape` tests the side a cell stands on.** A floor torch hears only `Direction::Down`, a
+  ladder only its wall; `VegetationBlock` re-asks on any side. `StateId::reasks_survival_on` is the
+  row, and `drop_wire_then_torch` / `drop_torch_then_wire` are its pair: a wire breaking at
+  placement leaves the torch beside it standing, in both orders.
+- **A body born before the entity pass ticks in that tick.** The jar's `entityTickList.forEach`
+  walks what the list held when it began, so a drop made by a cell's turn, a fluid's turn or a
+  block event is walked by the pass of the same tick, and one made during or after it — or
+  outside any tick, as a scenario's build is — waits for the next (`SimItem::first_tick`).
+
+Then the item's **move**: it was a floor plane, so a body slid through walls and rested on the
+*height* of the cell below it whatever that cell's shape was. It is now `Entity.collide` with
+`maxUpStep` 0 — the sweep the falling block already uses, moving pistons included, folded onto
+`basis::sweep::moved` and `basis::body::settle`, which are the boat's and the falling block's
+rows — and the friction is the cell `getBlockPosBelowThatAffectsMyMovement` names.
+
+And the level's **id**: `ServerLevel.getNextEntityId` numbers *every* body from one counter, and
+an item's rest cadence is `(tickCount + id) % 4`. Only items took a number, so a falling block
+made first left the item it dropped with the first body's id; its gait ran one tick late and
+`sand_onto_rail`, `sand_onto_slab`, `sand_onto_torch` parted at tick 39 on x. Every kind takes
+its number now.
+
+Judged: the new family `oracles/nature/scenarios/drop/` (`drop_unsupported_torch`,
+`drop_water_wash`, `drop_lava_burn`, `drop_piston_torch`, `drop_wire_then_torch`,
+`drop_torch_then_wire`) plus `box_01-min`, `sand_onto_rail`, `sand_onto_slab`, `sand_onto_torch`
+and `sand_onto_rail-min`: PASS 241 -> 249, fell 0. `cargo test --release` green (390 tests).
+
+## What the claimed group's scenarios still part on, named for the next lane
+
+- **`oak_fence` connections** — 32 of the 40 boxes part on a fence's `east/north/south/west`
+  shape after a neighbour changes (`FenceBlock.updateShape`, a connection table).
+- **Water levels** — eight boxes (`box_09`, `box_12`, `box_14`, `box_27`, `box_31`,
+  `box_38`, `box_39`, and `box_05` beside its fence) part on a `water[level=n]`: the flow's
+  amount after a write, not its direction.
+- **The fluid current on a body** — `water_against_doors`, `water_breaks_flowers`,
+  `lava_against_doors`, `lava_breaks_flowers` part on the item's x: 26.2's
+  `EntityFluidInteraction.update` + `applyCurrentTo(tag, entity, 0.014)` (lava 0.007/0.00233) and
+  the fluid height that decides `isInWater` are not ported; the law says "in water" from the
+  cell's fluid alone.
+- **A moving piston shoves a body** — `pushes_torch_breaks` drops its torch correctly and then
+  parts on the item's *birth position*: the head's `moveCollidedEntities` pushes the new item
+  0.021 east before the trace reads it.
+- **Merging** — `box_05` parts 6 LCG steps *more*: the law drops a torch the water reaches one
+  tick early (its water level is ahead), and two of its items occupy one cell where the jar
+  merged them into one stack (`ItemEntity.tryToMerge`, unmodelled).
+- **The loot tables are hand-read** — twelve rows, each cited to its
+  `data/minecraft/loot_table/blocks/<block>.json`. A table that draws (gravel's 0.1 flint) or
+  asks for a tool (glass, ice) is not a row yet; the generator that would read all 1389 is the
+  widening.
+
+## The queue
+
+`11abf8e29915` is marked done: its signature ("the law took # LCG steps *fewer* than nature",
+the level's random) no longer occurs anywhere in the corpus, and the groups its scenarios now
+fall into are new signatures for the integrator's seeding to hand out. Nothing was returned.
+
 port-6: tasks closed 0 of claimed 1; PASS 202 -> 206; ratchet ok; law +249 -6 lines; family b1 (the item entity) claimed and its four scenarios pass; returned: afb57cf0a70e (54 scenarios) and 118e3a1b70ae (4): items exist and are judged now, but the body still needs its lateral collision (the move reads only a floor plane, so a wall parts at once) and lava destroying items; the sand drops are down to a 7e-4 slide after the landing.
 
 # This run: the item entity, judged
