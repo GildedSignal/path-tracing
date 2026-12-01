@@ -18,6 +18,7 @@ Labour is cheap and verification is the bottleneck: a lane that ports a mechanis
 
 - **Nature is paid once per scenario, ever:** `nature.sh` caches each trace by the scenario's content and the harness, shared by every lane and worktree on D:. A lane's loop is its build plus about a second of judging.
 - **One command:** `judge.sh [family]` generates the corpus (`corpus.pl`, the generator) plus the hand-written `scenarios/`, fetches nature, builds the law in the lane's worktree and judges every scenario in one process.
+- **A generator beside the corpus:** `worldgen.sh <seed> <n>` samples worlds from the law's own registry tables (blocks from `defaults.txt` and `states.tsv`, entities the judge plays) and judges them from a root of the run's own on D:, so nothing generated enters git; failures are grouped by `queue.sh`'s signature, shrunk, and only what survives is kept in `scenarios/found/`. Its control is `recall.sh` over the generated worlds ([worldgen lane](../jobs/port-system/lanes/worldgen.md)).
 - **The ratchet:** `verdicts.txt` holds every scenario's verdict; no `PASS` may fall, and `--accept` records new passes. Only the integrator rebases it, when the judge itself sees more.
 - **Verdicts that point:** a `FAIL` names the first parting; `INERT` is a scenario that proves nothing; `REFUSED` is what the law cannot express yet.
 

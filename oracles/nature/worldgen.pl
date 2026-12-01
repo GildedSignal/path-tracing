@@ -232,7 +232,7 @@ sub gadget {
     my $d = 1 + $r->below(4);
     my $l0 = $cell->(1); my $rep = $cell->(2); my $lamp = $cell->(3);
     return unless $fits->($l0) && $fits->($rep) && $fits->($lamp);
-    $op->("set $rep->[0] 1 $rep->[1] minecraft:repeater[delay=$d,facing=$facing,locked=false,powered=false]");
+    $op->("set $rep->[0] 1 $rep->[1] minecraft:repeater[delay=$d,facing=$back,locked=false,powered=false]");
     $op->("set $l0->[0] 1 $l0->[1] " . $lever->('false'));
     $op->("set $lamp->[0] 1 $lamp->[1] minecraft:redstone_lamp[lit=false]");
     my $t = 1 + $r->below(12);
