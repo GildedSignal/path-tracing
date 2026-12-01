@@ -575,11 +575,14 @@ impl Default for SimBoat {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SimPearl {
     pub state: PearlState,
     pub owner_idx: Option<usize>,
     pub removed: bool,
+    /// The body's own random (`Entity.random`): one unseeded source, as a falling block's. A pearl
+    /// draws nothing from it, so its state is the seed the trace prints at first sight.
+    pub random: crate::math::JavaRandom,
 }
 
 /// One `ItemEntity` in this world: the row's body (`items::ItemBody`, which carries the position,

@@ -246,7 +246,10 @@ impl<'a> Law<'a> {
         }
         if kind == "ender_pearl" {
             let state = law::pearl::PearlState::new(at, motion).snapped_to(yaw);
-            self.world.pearls.push(law::sim::SimPearl { state, owner_idx: None, removed: false });
+            // `Entity`'s constructor creates the body's own random: one unseeded source, whose seed the
+            // trace names at first sight and `adopt` sets.
+            let random = law::math::JavaRandom::new(self.world.unseeded_seed());
+            self.world.pearls.push(law::sim::SimPearl { state, owner_idx: None, removed: false, random });
             return Ok(self.push(kind, Held::Pearl(self.world.pearls.len() - 1)));
         }
         if kind == "item" {
@@ -540,13 +543,16 @@ impl<'a> Law<'a> {
                 let e = &self.world.living_entities[i];
                 (e.position, e.velocity, e.yaw, e.on_ground, e.removed, format!("{:x}", e.random.state()))
             }
+            // A boat's `Entity.random` is not a field of the law's body yet, and the game's boat does
+            // draw from it (292 LCG steps by the third tick in water, the boat's own water physics):
+            // the `-` says so, and the comparison skips the field rather than passing it.
             Held::Boat(i) => {
                 let b = &self.world.boats[i];
                 (b.body.boat.position, b.body.boat.velocity, b.body.boat.yaw, b.body.on_ground, b.removed, "-".to_owned())
             }
             Held::Pearl(i) => {
                 let p = &self.world.pearls[i];
-                (p.state.pos, p.state.vel, p.state.yaw, p.state.on_ground, p.removed, "-".to_owned())
+                (p.state.pos, p.state.vel, p.state.yaw, p.state.on_ground, p.removed, format!("{:x}", p.random.state()))
             }
             Held::Item(i) => {
                 let e = &self.world.items[i];
@@ -644,7 +650,8 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
                     Held::Falling(i) => law.world.falling_blocks[i].random.set_seed(seed),
                     Held::Living(i) => law.world.living_entities[i].random.set_seed(seed),
                     Held::Item(i) => law.world.items[i].random.set_seed(seed),
-                    Held::Boat(_) | Held::Pearl(_) => {}
+                    Held::Boat(_) => {}
+                    Held::Pearl(i) => law.world.pearls[i].random.set_seed(seed),
                 }
             }
             seeded += 1;
