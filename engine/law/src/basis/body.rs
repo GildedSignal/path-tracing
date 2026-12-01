@@ -165,6 +165,24 @@ impl AffineBody {
     }
 }
 
+/// `Entity.getBlockSpeedFactor` over the two cells the jar reads: the one at the body's feet, and
+/// the one below it when the feet's is neutral. A water cell stops at the feet (the jar excludes
+/// water and a bubble column from the look under), so a body standing in water keeps the water's
+/// own factor. One row: the player, a mob's turn and its idle ticks, a climb's surface and the
+/// crowd's stand-in all read it here, and the multiply that uses it is the call site's.
+#[inline(always)]
+pub fn speed_factor(here: &crate::Block, below: &crate::Block) -> f32 {
+    if !here.water_block && here.speed_factor as f64 == 1.0 { below.speed_factor } else { here.speed_factor }
+}
+
+/// `getBlockPosBelowThatAffectsMyMovement` = `Entity.getOnPos(0.500001f)` with no supporting block
+/// recorded: the cell the body's own `y` sits over, which is the one `Block.getFriction` and the
+/// speed factor's look under read.
+#[inline(always)]
+pub fn below_cell(position: Vec3) -> crate::BlockPos {
+    crate::world::block_pos(Vec3::new(position.x, position.y - 0.500001, position.z))
+}
+
 /// `Entity.getInputVector`: the input, normalised past length 1, scaled by the
 /// acceleration and turned by the yaw through the sine table.
 pub fn input_vector(input: Vec3, acceleration: f32, yaw: f32) -> Vec3 {

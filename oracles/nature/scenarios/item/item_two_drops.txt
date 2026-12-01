@@ -1,0 +1,9 @@
+# Two drops in one world: two wires, the same seed, so their construction is identical and their
+# ids are the only difference. An item's move gait and merge cadence read (tickCount + id)
+# (ItemEntity.tick 221-264, 366-461), so the two bodies fall and rest on different ticks.
+box 0 -2 0 16 10 16
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 6 4 8 minecraft:redstone_wire
+set 10 4 8 minecraft:redstone_wire

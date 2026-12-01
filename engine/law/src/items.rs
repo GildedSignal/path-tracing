@@ -581,6 +581,80 @@ pub fn spawn_velocity(rng: &mut math::JavaRandom) -> Vec3 {
     Vec3::new(rng.next_double() * 0.2 - 0.1, 0.2, rng.next_double() * 0.2 - 0.1)
 }
 
+/// `Entity(EntityType, Level)` 43-100: a body's own random is created (`RandomSource.create`), and
+/// then `Mth.createInsecureUUID(this.random)` spends its first two `nextLong` (four LCG steps) on
+/// the body's uuid — before any constructor of the body itself draws.
+pub fn body_identity_draws(rng: &mut math::JavaRandom) {
+    let _l = rng.next_long();
+    let _m = rng.next_long();
+}
+
+/// `ItemEntity(EntityType, Level)` 21-55: the two draws the body's own random takes before its
+/// motion — `bobOffs = nextFloat() * 3.1415927f * 2.0f` (not traced, one draw) and
+/// `setYRot(nextFloat() * 360.0f)`.
+pub fn constructor_yaw(rng: &mut math::JavaRandom) -> f32 {
+    let _bob_offs = rng.next_float() * 3.1415927f32 * 2.0f32;
+    rng.next_float() * 360.0f32
+}
+
+/// `Entity.doWaterSplashEffect` (26.2): the tick a body first finds itself in water it splashes.
+/// The splash's sound pitch takes two `nextFloat`, and its two particle loops — each
+/// `1 + width*20` iterations — take three and two `nextDouble` a particle. It changes no state the
+/// trace carries, only the body's random, which the judge counts: the draws are the row.
+pub fn water_splash_draws(rng: &mut math::JavaRandom, width: f32) {
+    let n = (1.0f32 + width * 20.0f32) as i32;
+    let _pitch = rng.next_float() - rng.next_float();
+    for _ in 0..n {
+        let _x = rng.next_double();
+        let _z = rng.next_double();
+        let _y = rng.next_double();
+    }
+    for _ in 0..n {
+        let _x = rng.next_double();
+        let _z = rng.next_double();
+    }
+}
+
+/// `Block.popResource(Level, BlockPos, ItemStack)` 12-107: the body lands in the cell's middle,
+/// jittered by three `Mth.nextDouble(level.getRandom(), -0.25, 0.25)` (six LCG steps from the
+/// LEVEL's random, in x, y, z order), its y lowered by `EntityType.ITEM.getHeight()/2`
+/// (`0.25f/2`). `getHeight()` is the body's height, so the lift is `0.125`.
+pub fn pop_resource_position(level: &mut math::JavaRandom, pos: crate::BlockPos) -> Vec3 {
+    let j = |r: &mut math::JavaRandom| -0.25 + r.next_double() * 0.5;
+    let dx = j(level);
+    let dy = j(level);
+    let dz = j(level);
+    let lift = (crate::items::HEIGHT as f64) / 2.0;
+    Vec3::new(
+        pos[0] as f64 + 0.5 + dx,
+        pos[1] as f64 + 0.5 + dy - lift,
+        pos[2] as f64 + 0.5 + dz,
+    )
+}
+
+/// `Entity.spawnAtLocation(ItemStack)` (26.2): the second producer of an item — a body that leaves
+/// its stack where *it* is, not in a cell's middle. It draws nothing from the level's random: only
+/// the new body's own constructor and its `setDefaultPickUpDelay` (10) run.
+pub fn carried_drop_position(at: Vec3) -> Vec3 {
+    Vec3::new(at.x, at.y + 0.0, at.z)
+}
+
+/// `ItemEntity`'s dimensions (`EntityType.ITEM`: 0.25 × 0.25).
+pub const WIDTH: f32 = 0.25;
+pub const HEIGHT: f32 = 0.25;
+
+/// The redstone wire's loot table (`data/minecraft/loot_table/blocks/redstone_wire.json`): one
+/// `minecraft:redstone`, no draw, no fortune. `RedStoneWireBlock.neighborChanged` 44-56 drops it
+/// where the wire stood and removes the wire.
+pub const WIRE_DROP: &str = "minecraft:redstone";
+
+/// `RandomSupport.SEED_UNIQUIFIER.updateAndGet(x -> x * 1181783497276652981L)`: the multiplicand the
+/// game's unseeded sources advance by, one step per source.
+pub const SEED_MULTIPLIER: u64 = 1181783497276652981;
+
+/// `RandomSupport.SEED_UNIQUIFIER`'s starting value, which the judge resets per scenario.
+pub const SEED_UNIQUIFIER_START: u64 = 8682522807148012;
+
 /// `LivingEntity.createItemStackToDrop` 9-33: spawn origin, always `pickupDelay = 40`.
 pub fn drop_origin(eye_y: f64) -> (f64, f64) {
     (0.3f32 as f64, eye_y - 0.3f32 as f64) // x offset constant, y = eyeY - 0.3f

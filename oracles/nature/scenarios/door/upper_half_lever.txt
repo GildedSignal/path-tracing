@@ -1,0 +1,13 @@
+# upper_half_lever: the lever put beside the door's **upper** half, where only that half can hear it
+# (a floor lever stands on the stone beside the door's lower half). The jar asks the signal at the
+# cell and at the other half before it writes, so both halves take `open` and `powered` and the
+# sound is paid once.
+box -3 -2 -3 18 15 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 9 1 8 9 1 8 minecraft:stone
+set 8 1 8 minecraft:oak_door[half=lower,facing=north]
+set 8 2 8 minecraft:oak_door[half=upper,facing=north]
+set 9 2 8 minecraft:lever[face=floor,facing=west]
+at 3 set 9 2 8 minecraft:lever[face=floor,facing=west,powered=true]
