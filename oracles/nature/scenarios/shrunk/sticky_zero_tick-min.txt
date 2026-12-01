@@ -1,0 +1,9 @@
+# sticky_zero_tick-min: the smallest world that still parts where sticky_zero_tick.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:air law=minecraft:piston_head[facing=east,short=false,type=sticky]
+# source: 8 lines, 260 cells; here: 6 lines, 4 cells
+box -3 -2 -3 18 15 18
+ticks 2
+set 2 1 8 minecraft:sticky_piston[facing=east,extended=false]
+set 3 1 8 minecraft:stone
+at 1 set 1 1 8 minecraft:redstone_block
+at 2 set 1 1 8 minecraft:air

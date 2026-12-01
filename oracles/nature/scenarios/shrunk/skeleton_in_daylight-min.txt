@@ -1,0 +1,6 @@
+# skeleton_in_daylight-min: the smallest world that still parts where skeleton_in_daylight.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED summon skeleton: no law row in the judge yet
+# source: 5 lines, 256 cells; here: 3 lines, 0 cells
+box -3 -2 -3 18 8 18
+ticks 1
+at 0 summon minecraft:skeleton 8.5 1 8.5 0 0 0 0
