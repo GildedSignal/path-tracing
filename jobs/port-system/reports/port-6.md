@@ -1,6 +1,58 @@
+port-6: tasks closed 0 of claimed 1; PASS 202 -> 206; ratchet ok; law +209 -1 lines; family b1 (the item entity) claimed and its four scenarios pass; returned: afb57cf0a70e (54 scenarios): the item entity is in the law now, but the group needs three rows, not a fix — the body's lateral collision (the item's move reads only the floor plane, so a wall parts at once), the falling block's landing drop (a carried block that cannot place leaves an item), and lava destroying items.
+
+# This run: the item entity, judged
+
+The largest group in the queue (`afb57cf0a70e`, 54 scenarios, "the level's random parts: the
+law took N LCG steps fewer") and 80 of the 80 FAIL rows came down to one thing the law did not
+have: an item. `map/now.md`'s frontier calls it b1, and nothing held it, so the lane claimed the
+family (`queue/family-b1`) and ported it instead of returning the task again.
+
+What the law holds now, each row read from the 26.2 jar's bytecode and then judged by the server:
+
+- **The spawn.** `Block.popResource` (26.2) draws three `Mth.nextDouble(level.getRandom(), -0.25,
+  0.25)` — six LCG steps from the **level's** random, which is what the group was parting on — and
+  lowers y by `EntityType.ITEM.getHeight()/2`. `ItemEntity`'s own constructor then takes the
+  body's `bobOffs` and `setYRot(nextFloat() * 360.0f)` and its random motion.
+- **The body's seed.** A body's random is the n-th unseeded source of the scenario
+  (`RandomSupport.generateUniqueSeed`: the xored uniquifier and the judge's clock, which starts at
+  the scenario's seed), and `Entity`'s constructor spends its first two `nextLong` on the body's
+  insecure uuid **before** anything the item itself draws. Nature re-seeds at first sight (`R`
+  line), i.e. after those construction draws, so the law must produce them itself. Measured: the
+  same seed formula reproduces all sixteen box_01 item velocities and yaws bit for bit.
+- **The body's id.** `ServerLevel` numbers every body from one counter, from 1, and nature resets
+  it per scenario. An item's rest gait is `(tickCount + id) % 4`, and `tickCount` grows in
+  `baseTick` — which `ItemEntity.tick` runs first — so the row's clock is the world tick minus the
+  tick the body was born on. Both mistakes (id, clock) are one tick of gait, and nature names them.
+- **The water.** `setUnderwaterMovement` replaces gravity; `Entity.updateFluidInteraction` at the
+  *end* of the tick is what first reports water, so the next tick's `doWaterSplashEffect` pays its
+  sound's two `nextFloat` and its two particle loops' `1 + width*20` particles (62 LCG steps for a
+  0.25-wide body) from the body's own random.
+- **The producer that needs no player.** `RedStoneWireBlock.neighborChanged` 44-56: a wire that
+  cannot survive where it is laid **drops its loot table** (one `minecraft:redstone`) and is
+  removed. The law removed the wire and dropped nothing; that is why the chaos boxes' level random
+  parted at tick 0 by a multiple of six.
+
+Judged by `oracles/nature/scenarios/item/`: `item_drop_rest` (the plain drop, falls and rests),
+`item_drop_ice` (the ice floor: the friction row), `item_two_drops` (two bodies, so the id's gait
+is what decides), `item_in_water` (the drop meets a fluid). All four `PASS`; the ratchet is green
+and nothing that passed fell.
+
+**Returned, with the three rows it still needs** (the task now says what is missing instead of
+"needs an item"): the item's **lateral collision** — the row moves against a floor plane, so
+box_01 parts at tick 2 where a wall stops the body, while seats, ice and water are exact; the
+**falling block's landing drop** — `FallingBlockEntity` leaves the carried block as an item when it
+cannot place, which is `sand_onto_slab` and `box_01-min`; **lava destroying items**
+(`Entity.lavaHurt`). Also unmodelled and named: merging, pickup and despawn are rows `items.rs`
+already carries, but no scenario in this family can produce two bodies at one cell or a player, and
+6000 ticks is a scenario nobody should pay for.
+
+---
+
+# port-6's first run (merged): returned the cow, closed the fluid write, returned the diode
+
 port-6: tasks closed 1 of claimed 3; PASS 158 -> 161; ratchet ok; law +52 -14 lines; returned: 2679b992d062 (cow): SimWorld has no mob tick (the AI, its draws and the walk are a build, not a fix) and no trace line prints an entity id, so the AI's parity cannot be played at all; cc90aebaed35 (comparator): its redstone-block input now reads 15, but the lamp's `neighborChanged`/`tick` and the wire's `updateShape` are not carried (a build).
 
-# The cow task, returned: a mob's turn is not judgeable through this trace
+## The cow task, returned: a mob's turn is not judgeable through this trace
 
 `Mob.serverAiStep` asks the goal selectors only when `(tickCount + id) % 2 == 0` (`Mob.serverAiStep
 36-104`; the body's first tick is forced), and `id` is `ServerLevel.ENTITY_COUNTER`, a **static**
@@ -44,7 +96,7 @@ probe on `cow_drop_3` (which reproduces nature's trace to the bit):
 - the walk itself is `mob.rs`'s existing `Mob::tick`, whose `wander_target` is the one part that is
   wrong for nature: it draws one attempt, and it takes the first candidate.
 
-# The task closed: a cell takes a fluid only where the write lands
+## The task closed: a cell takes a fluid only where the write lands
 
 `water_on_slabs` and `waterlogged_stairs` parted at tick 5 with nature's `water[level=1]` on four cells
 the law never touched. The law's water source **did** take its turn: the down gate said the slab below
@@ -61,7 +113,7 @@ Three scenarios judge it: `water_on_slabs` and `waterlogged_stairs` (a flowing w
 and a dry stair from above), and the new `oracles/nature/scenarios/fluid/water_beside_dry_slab.txt` (a
 flowing write meets a dry slab *beside* the source: the slab stays dry, the other three sides spread).
 
-# The second task returned: a diode announces, the lamp and the wire do not answer
+## The second task returned: a diode announces, the lamp and the wire do not answer
 
 `comparator_subtract` parted on three silent cells; the comparator had read zero from the redstone
 block feeding it because `get_signal` had no arm for a plain `redstone_block` (fifteen on every face,
