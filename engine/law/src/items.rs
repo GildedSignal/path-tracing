@@ -632,6 +632,13 @@ pub fn pop_resource_position(level: &mut math::JavaRandom, pos: crate::BlockPos)
     )
 }
 
+/// `Entity.spawnAtLocation(ItemStack)` (26.2): the second producer of an item — a body that leaves
+/// its stack where *it* is, not in a cell's middle. It draws nothing from the level's random: only
+/// the new body's own constructor and its `setDefaultPickUpDelay` (10) run.
+pub fn carried_drop_position(at: Vec3) -> Vec3 {
+    Vec3::new(at.x, at.y + 0.0, at.z)
+}
+
 /// `ItemEntity`'s dimensions (`EntityType.ITEM`: 0.25 × 0.25).
 pub const WIDTH: f32 = 0.25;
 pub const HEIGHT: f32 = 0.25;

@@ -2743,6 +2743,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             _ => false,
         };
         let idx = self.falling_blocks.len();
+        // The body's own random is one unseeded source, created with it (`Entity`'s constructor),
+        // so it takes this scenario's next seed even though nothing here draws from it yet: the
+        // seed clock is the level's, every body advances it once.
+        let random = crate::math::JavaRandom::new(self.unseeded_seed());
         self.falling_blocks.push(FallingEntity {
             pos: Vec3::new(x, y, z),
             vel: Vec3::default(),
@@ -2756,7 +2760,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             fall_damage_per_distance: per_dist,
             fall_damage_max: max_dmg,
             removed: false,
-            random: crate::math::JavaRandom::new(0),
+            random,
         });
         idx
     }
@@ -3242,9 +3246,17 @@ impl<'a, W: World> SimWorld<'a, W> {
                     self.set_cell_with_flags(bpos, placed, flags);
                     fb.removed = true;
                 }
-                LandingOutcome::DiscardCancelledNoDrop
-                | LandingOutcome::PreconditionRefuse { .. }
-                | LandingOutcome::SetBlockRejectedDiscard { .. } => {
+                LandingOutcome::DiscardCancelledNoDrop => {
+                    fb.removed = true;
+                }
+                LandingOutcome::PreconditionRefuse { spawn_drop }
+                | LandingOutcome::SetBlockRejectedDiscard { spawn_drop } => {
+                    // `FallingBlockEntity.tick` 741/784: the carried block is left where the body
+                    // stands when the landing refuses it and the world drops items.
+                    if spawn_drop {
+                        let stack = fb.cell.block().name();
+                        self.drop_item_at(fb.pos, stack);
+                    }
                     fb.removed = true;
                 }
                 LandingOutcome::Airborne
@@ -3308,6 +3320,20 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// clock would give it. Returns the body's index, as every spawn does.
     pub fn pop_item(&mut self, pos: BlockPos, stack: &'static str) -> usize {
         let at = crate::items::pop_resource_position(&mut self.random, pos);
+        self.spawn_item(at, stack)
+    }
+
+    /// `Entity.spawnAtLocation(ItemStack)` for one stack: the body appears where the body that
+    /// dropped it stands, and the level's random is not asked (`FallingBlockEntity` leaving its
+    /// carried block when the landing refuses it).
+    pub fn drop_item_at(&mut self, at: Vec3, stack: &'static str) -> usize {
+        let at = crate::items::carried_drop_position(at);
+        self.spawn_item(at, stack)
+    }
+
+    /// The one body a spawn makes: `Entity`'s own random (the n-th unseeded source), its uuid's two
+    /// `nextLong`, then `ItemEntity`'s yaw and motion — wherever the position came from.
+    fn spawn_item(&mut self, at: Vec3, stack: &'static str) -> usize {
         let mut rng = crate::math::JavaRandom::new(self.unseeded_seed());
         crate::items::body_identity_draws(&mut rng);
         let yaw = crate::items::constructor_yaw(&mut rng);
@@ -3330,7 +3356,9 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn tick_items(&mut self) -> usize {
         let mut ticked = 0usize;
         for i in 0..self.items.len() {
-            if self.items[i].removed {
+            if self.items[i].removed || self.items[i].born == self.game_time {
+                // A body born during this tick's entity phase is in the level's list but not in the
+                // pass that is already walking it: its first tick is the next one.
                 continue;
             }
             ticked += 1;
