@@ -1649,6 +1649,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             CellState::Button(b) => b.own_signal(),
             CellState::PressurePlate(p) => p.own_signal(),
             CellState::TripwireHook(h) => h.own_signal(),
+            // `RedstoneBlock.getSignal` @0-9: `Blocks.REDSTONE_BLOCK` is its own source and answers
+            // `15` on every face. It holds no field, so it owes no turn and has no `Control` row to
+            // read; and `Block.getDirectSignal`'s default `0` is behind it, so a conductor beside it
+            // is not strong-powered — which is why `get_direct_signal` does not answer for it.
+            _ if cell.block().name() == "redstone_block" => 15,
             _ => 0,
         };
         if cell.is_redstone_conductor() {
