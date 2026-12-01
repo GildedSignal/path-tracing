@@ -16,12 +16,14 @@ mapline='Map: unchanged, because a lane merge is judged by the ratchet; the inte
 export PATH="/d/rust/cargo/bin:$PATH" RUSTUP_HOME=D:/rust/rustup CARGO_HOME=D:/rust/cargo
 for b in "$@"; do
   echo "== $b ($(git rev-list --count port/judge.."$b") commits)"
-  if ! git merge -q --no-ff --no-edit "$b" -m "merge $b" -m "$mapline" > /dev/null 2>&1; then
+  bought=$(git log port/judge.."$b" --format=%B | grep -E "^Bought:" | sed "s/^Bought: */  - /"); [ -n "$bought" ] || bought="  - the lane's ported rows"
+  if ! git merge -q --no-ff --no-edit "$b" -m "merge $b" -m "$mapline" -m "Bought: what the lane's commits bought, judged by the ratchet:
+$bought" > /dev/null 2>&1; then
     # The ratchet is the judge's output, recomputed below by --accept: its conflicts are never real.
     git checkout -q --ours oracles/nature/verdicts.txt 2>/dev/null && git add oracles/nature/verdicts.txt
     left=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
     if [ -n "$left" ]; then echo "   CONFLICT: $left"; git merge --abort; continue; fi
-    git commit -q --no-edit || { echo "   COMMIT REFUSED"; git merge --abort; continue; }
+    if ! git commit -q --no-edit > /tmp/integrate-commit.txt 2>&1; then echo "   COMMIT REFUSED: $(tail -1 /tmp/integrate-commit.txt)"; git merge --abort; continue; fi
   fi
   if ! bash oracles/nature/judge.sh --accept > /tmp/integrate-judge.txt 2>&1; then
     echo "   RATCHET REFUSED: $(grep -E '^FELL' /tmp/integrate-judge.txt | head -3 | tr '\n' ' ')"; git reset -q --hard HEAD~1; continue
