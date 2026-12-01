@@ -1,0 +1,9 @@
+# The plain case: a dandelion on dirt, then a stone written beside it. `VegetationBlock.canSurvive`
+# asks `mayPlaceOn` of the cell below, and dirt is in `BlockTags.SUPPORTS_VEGETATION`.
+box -3 -2 -3 18 12 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:dirt
+set 8 2 8 minecraft:dandelion
+at 5 set 9 1 8 minecraft:stone

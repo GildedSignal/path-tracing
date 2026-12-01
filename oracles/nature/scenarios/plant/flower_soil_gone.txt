@@ -1,0 +1,8 @@
+# The soil itself removed: the change is DOWN and the flower goes with it.
+box -3 -2 -3 18 12 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:dirt
+set 8 2 8 minecraft:dandelion
+at 5 set 8 1 8 minecraft:air

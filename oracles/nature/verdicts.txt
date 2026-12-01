@@ -206,6 +206,17 @@ fence_meets_fence.txt PASS
 fence_stone_gone.txt PASS
 fire_outside.txt PASS
 floor_hopper_stays.txt PASS
+flower_above_change.txt PASS
+flower_on_dirt.txt PASS
+flower_on_farmland.txt PASS
+flower_on_grass_block.txt PASS
+flower_on_hopper.txt PASS
+flower_on_moss.txt PASS
+flower_on_mud.txt PASS
+flower_on_sand.txt PASS
+flower_on_slab.txt PASS
+flower_on_stone.txt PASS
+flower_soil_gone.txt PASS
 follows_lever.txt PASS
 frame_replaced.txt PASS
 gravel_column.txt PASS

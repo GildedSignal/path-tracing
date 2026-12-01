@@ -663,6 +663,23 @@ pub fn cell_loot(name: &str) -> Option<&'static str> {
         "stone_pressure_plate" => "minecraft:stone_pressure_plate",
         "tripwire_hook" => "minecraft:tripwire_hook",
         "redstone_wire" => WIRE_DROP,
+        // A flower's table is one of itself (`data/minecraft/loot_table/blocks/<name>.json`,
+        // `survives_explosion`, one item, no draw), so a plant that pops leaves its flower behind
+        // -- the row `water_breaks_flowers` and `flower_soil_gone` ask for.
+        "dandelion" => "minecraft:dandelion",
+        "poppy" => "minecraft:poppy",
+        "blue_orchid" => "minecraft:blue_orchid",
+        "allium" => "minecraft:allium",
+        "azure_bluet" => "minecraft:azure_bluet",
+        "red_tulip" => "minecraft:red_tulip",
+        "orange_tulip" => "minecraft:orange_tulip",
+        "white_tulip" => "minecraft:white_tulip",
+        "pink_tulip" => "minecraft:pink_tulip",
+        "oxeye_daisy" => "minecraft:oxeye_daisy",
+        "cornflower" => "minecraft:cornflower",
+        "lily_of_the_valley" => "minecraft:lily_of_the_valley",
+        "wither_rose" => "minecraft:wither_rose",
+        "torchflower" => "minecraft:torchflower",
         _ => return None,
     })
 }

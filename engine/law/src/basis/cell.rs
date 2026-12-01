@@ -91,6 +91,10 @@ pub enum SurviveRule {
     FloorSturdy,
     /// Requires a sturdy face on the attachment side.
     Attached,
+    /// A plant: `VegetationBlock.canSurvive` asks `mayPlaceOn` of the cell below, which is
+    /// `BlockTags.SUPPORTS_VEGETATION` -- and `VegetationBlock.updateShape` asks it on **every**
+    /// change, not the one face.
+    Soil,
 }
 
 pub fn models() -> &'static Models {
@@ -467,7 +471,11 @@ pub trait WorldMut {
             return crate::neighbor::wire_can_survive_on(sturdy, self.cell(under).block().name() == "hopper");
         }
         // A cell that stands on the floor below asks `canSupportCenter` on that floor's top; the
-        // face a lever, a button, a hook or a ladder leans on is asked whole.
+        // face a lever, a button, a hook or a ladder leans on is asked whole; a plant asks the cell
+        // below for soil (`VegetationBlock.canSurvive` -> `mayPlaceOn`).
+        if state.survive_rule() == SurviveRule::Soil {
+            return self.cell(under).supports_vegetation();
+        }
         if state.survive_rule() == SurviveRule::FloorSturdy {
             return self.center_sturdy(under, support.opposite());
         }
@@ -682,8 +690,24 @@ impl StateId {
             "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
             "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
             | "tripwire_hook" | "ladder" => SurviveRule::Attached,
+            // The jar's `FlowerBlock`s, which are the `VegetationBlock`s the corpus judges. A
+            // sapling, a grass and a crop are `VegetationBlock`s too and answer `mayPlaceOn` the
+            // same way (a crop narrows it to farmland), but no scenario here measures them yet.
+            "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip"
+            | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower"
+            | "lily_of_the_valley" | "wither_rose" | "torchflower" => SurviveRule::Soil,
             _ => SurviveRule::Always,
         }
+    }
+
+    /// `BlockTags.SUPPORTS_VEGETATION`: `#minecraft:substrate_overworld` (the dirt, mud, moss and
+    /// grass-block tags) and farmland, read off the names the jar's four tag files list.
+    pub fn supports_vegetation(self) -> bool {
+        matches!(
+            self.block().name(),
+            "dirt" | "coarse_dirt" | "rooted_dirt" | "farmland" | "grass_block" | "podzol"
+                | "mycelium" | "moss_block" | "pale_moss_block" | "mud" | "muddy_mangrove_roots"
+        )
     }
 
     /// The one face a cell's `updateShape` reads. `Block.updateShape` asks a block whether it can
@@ -694,13 +718,25 @@ impl StateId {
     pub fn survive_support(self) -> Option<Direction> {
         match self.survive_rule() {
             SurviveRule::Always => None,
-            SurviveRule::FloorSturdy => Some(Direction::Down),
+            SurviveRule::FloorSturdy | SurviveRule::Soil => Some(Direction::Down),
             SurviveRule::Attached => Some(match self.kind() {
                 CellState::Lever(lever) => lever.connected_direction().opposite(),
                 CellState::Button(button) => button.connected_direction().opposite(),
                 CellState::TripwireHook(hook) => hook.facing.opposite(),
                 _ => self.direction("facing").opposite(),
             }),
+        }
+    }
+
+    /// Whether a change along `direction` asks this cell at all. `Block.updateShape` is the block's
+    /// own read and every rule the law has asks on the face that holds it up -- except a plant,
+    /// which `VegetationBlock.updateShape` asks on any change (its `canSurvive` reads the cell
+    /// below, but the ask is not the change's face).
+    pub fn asks_on(self, direction: Direction) -> bool {
+        match self.survive_rule() {
+            SurviveRule::Always => false,
+            SurviveRule::Soil => true,
+            _ => self.survive_support() == Some(direction),
         }
     }
 

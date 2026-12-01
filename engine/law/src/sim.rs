@@ -1853,10 +1853,10 @@ impl<'a, W: World> SimWorld<'a, W> {
                         // `Block.updateShape` is the block's own read, and a block reads the one
                         // face that holds it up: a change anywhere else is not its business
                         // (a torch stands until its floor goes, a wall lever until its wall does).
-                        let destroyed = cell
-                            .survive_support()
-                            .is_some_and(|support| direction == support)
-                            && !self.can_survive(pos, cell);
+                        // A plant is the exception: `VegetationBlock.updateShape` asks on every
+                        // change, so a flower pops when the soil under it goes however the change
+                        // reaches it.
+                        let destroyed = cell.asks_on(direction) && !self.can_survive(pos, cell);
                         if destroyed {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         } else if matches!(
@@ -2422,6 +2422,15 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
             SpreadWrite::ReplaceFluid { .. } => {
+                // `FlowingFluid.spreadTo`: a cell a fluid may replace holds a block the fluid
+                // **washes away**, and the jar is `Level.destroyBlock(pos, true)` before its legacy
+                // state takes the cell -- so a torch in the flow's way drops a torch, and the
+                // level's three jitter doubles are paid where the block stood
+                // (`water_breaks_flowers`, and `box_01`'s `(6,6,3)`).
+                let washed = !target_cell.is_air() && !matches!(target_cell.kind(), CellState::Fluid { .. });
+                if washed {
+                    self.destroy_block(pos, true);
+                }
                 let next = self.fluid_cell_from_kind(kind, new_fluid);
                 self.set_cell_with_flags(pos, next, update_flags::ALL);
             }
