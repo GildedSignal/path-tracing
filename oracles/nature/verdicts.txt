@@ -195,8 +195,12 @@ gravel_through_water_column.txt PASS
 infinite_source.txt PASS
 inside_obstructed.txt PASS
 into_wire.txt PASS
+item_drop_ice.txt PASS
+item_drop_rest.txt PASS
+item_in_water.txt PASS
 item_on_ice-min.txt REFUSED
 item_on_ice.txt REFUSED
+item_two_drops.txt PASS
 lava_against_doors.txt FAIL
 lava_breaks_flowers.txt FAIL
 lava_channel.txt PASS
