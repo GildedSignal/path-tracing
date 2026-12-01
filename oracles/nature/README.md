@@ -12,6 +12,11 @@ done by the machine instead of by reading. One line per scenario, `<family>/<nam
 line the two traces part at, then `delta: <k> of <n> scenarios differ`. The `S` header is skipped: its
 game time is how many ticks the chunks took to settle on this machine, not what the scenario did.
 
+The two sides are one batch, in the same order, each in its own cache under `D:/path-tracing-target/nature-delta/`,
+and the pair is rebuilt together when the corpus changes: a scenario's slot in the batch is its region,
+a region is where its floats live, so a trace of another batch is not comparable and is refused. An
+unchanged corpus is played once per jar, ever.
+
 ## Two jars
 
 `NATURE_VERSION=26.3` runs everything above on 26.3; 26.2 is the default. The version fixes the jar and
