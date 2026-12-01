@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# The lane's one command: nature (cached), the law built in this worktree, every scenario judged,
+# and the ratchet: no scenario that passes in oracles/nature/verdicts.txt may stop passing.
+#
+# usage: oracles/nature/judge.sh [--accept] [filter...]
+#   filter    substrings of "family/name"; only matching scenarios are judged (all when none)
+#   --accept  write the new verdicts into oracles/nature/verdicts.txt (refused if any PASS fell)
+#   --rebase  the same, accepting falls: only when the judge itself changed (it sees more), never the
+#             law; the commit names every scenario that fell and why
+#
+# Scenarios: the generated corpus (corpus.pl, the generator) and every file under
+# oracles/nature/scenarios/<family>/. Exit 0 when nothing that passed has fallen.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../.." && pwd)"
+accept=0; rebase=0; filters=()
+for a in "$@"; do case "$a" in --accept) accept=1;; --rebase) accept=1; rebase=1;; *) filters+=("$a");; esac; done
+lane="$(basename "$root")"
+work="${JUDGE_WORK:-D:/path-tracing-target/judge-$lane}"
+target="${CARGO_TARGET_DIR:-D:/path-tracing-target/$lane}"
+rm -rf "${work:?}/corpus"; mkdir -p "$work/corpus"
+perl "$here/corpus.pl" "$work/corpus" > /dev/null
+for d in "$here"/scenarios/*/; do [ -d "$d" ] && mkdir -p "$work/corpus/$(basename "$d")" && cp "$d"*.txt "$work/corpus/$(basename "$d")/"; done
+cp "$here"/scenarios/*.txt "$work/corpus/" 2>/dev/null || true
+dups=$(find "$work/corpus" -name "*.txt" -printf '%f\n' | sort | uniq -d)
+[ -z "$dups" ] || { echo "judge: scenario names must be unique (the baseline is keyed by name): $dups" >&2; exit 2; }
+picked=()
+while IFS= read -r f; do
+  rel="${f#$work/corpus/}"
+  if [ ${#filters[@]} -eq 0 ]; then picked+=("$f"); continue; fi
+  for x in "${filters[@]}"; do case "$rel" in *"$x"*) picked+=("$f"); break;; esac; done
+done < <(find "$work/corpus" -name '*.txt' | sort)
+[ ${#picked[@]} -gt 0 ] || { echo "judge: no scenario matches ${filters[*]}" >&2; exit 2; }
+bash "$here/nature.sh" "${picked[@]}" > "$work/list.txt"
+export PATH="/d/rust/cargo/bin:$PATH" RUSTUP_HOME="${RUSTUP_HOME:-D:/rust/rustup}" CARGO_HOME="${CARGO_HOME:-D:/rust/cargo}"
+CARGO_TARGET_DIR="$target" cargo build -q --release --manifest-path "$root/engine/law/Cargo.toml" --bin judge >&2
+"$target/release/judge.exe" --batch "$work/list.txt" > "$work/verdicts.txt" || true
+# The ratchet: the baseline's PASS rows must stay PASS.
+base="$here/verdicts.txt"; touch "$base"
+awk 'FILENAME == ARGV[1] { if ($0 !~ /^ /) was[$1] = $2; next }
+     /^ / { next }
+     { now = $2; old = was[$1]
+       if (old == "PASS" && now != "PASS") { fell++; print "FELL   " $0 }
+       else if (old != "PASS" && now == "PASS") { rose++; print "ROSE   " $1 (old == "" ? " (new)" : " (was " old ")") }
+       n[now]++ }
+     END { printf "judged:"; for (k in n) printf " %s %d", k, n[k]; printf "; rose %d, fell %d\n", rose + 0, fell + 0
+           exit (fell > 0) }' "$base" "$work/verdicts.txt" && ok=1 || ok=0
+echo "verdicts: $work/verdicts.txt (partings indented under each FAIL)"
+if [ $ok = 0 ] && [ $rebase = 0 ]; then echo "judge: a scenario that passed no longer does; the ratchet refuses" >&2; exit 1; fi
+if [ $accept = 1 ]; then
+  # Merge: judged rows replace their old rows, the rest of the baseline stays.
+  awk 'FILENAME == ARGV[1] { if ($0 !~ /^ /) now[$1] = $1 " " $2; next } ($1 in now) { print now[$1]; delete now[$1]; next } { print }
+       END { for (k in now) print now[k] }' "$work/verdicts.txt" "$base" | sort > "$base.new"
+  mv "$base.new" "$base"; echo "judge: baseline updated ($(grep -c ' PASS' "$base") PASS)"
+fi

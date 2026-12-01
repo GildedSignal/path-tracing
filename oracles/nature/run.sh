@@ -10,7 +10,7 @@ work="${NATURE_WORK:-D:/path-tracing-target/nature}"
 mkdir -p "$work/classes"
 # The jar is signed, so no class may join its packages; nature runs from an unsigned extraction of it
 # (on D:, never in git), which RandomSupport.java can shadow.
-unsigned="$work/unsigned-$(basename "$jar" .jar)"
+unsigned="${NATURE_UNSIGNED_ROOT:-D:/path-tracing-target/nature-unsigned}/$(basename "$jar" .jar)" # shared by every run: extracted once
 if [ ! -f "$unsigned/version.json" ]; then
   rm -rf "$unsigned"; mkdir -p "$unsigned"
   (cd "$unsigned" && "$jdk/jar" xf "$jar" && rm -f META-INF/*.SF META-INF/*.RSA META-INF/*.DSA)

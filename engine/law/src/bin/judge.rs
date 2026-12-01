@@ -173,26 +173,26 @@ impl<'a> Law<'a> {
 
     fn entity_line(&self, t: i64, n: usize) -> String {
         let (kind, held) = self.entities[n];
-        let (p, v, yaw, ground, removed) = match held {
+        let (p, v, yaw, ground, removed, random) = match held {
             Held::Falling(i) => {
                 let e = &self.world.falling_blocks[i];
-                (e.pos, e.vel, 0f32, e.on_ground, e.removed)
+                (e.pos, e.vel, 0f32, e.on_ground, e.removed, format!("{:x}", e.random.state()))
             }
             Held::Living(i) => {
                 let e = &self.world.living_entities[i];
-                (e.position, e.velocity, e.yaw, e.on_ground, !e.alive)
+                (e.position, e.velocity, e.yaw, e.on_ground, !e.alive, format!("{:x}", e.random.state()))
             }
             Held::Boat(i) => {
                 let b = &self.world.boats[i];
-                (b.body.boat.position, b.body.boat.velocity, b.body.boat.yaw, b.body.on_ground, b.removed)
+                (b.body.boat.position, b.body.boat.velocity, b.body.boat.yaw, b.body.on_ground, b.removed, "-".to_owned())
             }
             Held::Pearl(i) => {
                 let p = &self.world.pearls[i];
-                (p.state.pos, p.state.vel, 0f32, false, p.removed)
+                (p.state.pos, p.state.vel, 0f32, false, p.removed, "-".to_owned())
             }
         };
         format!(
-            "E {t} {n} {kind} {} {} {} {} {} {} {:08x} {} {}",
+            "E {t} {n} {kind} {} {} {} {} {} {} {:08x} {} {} {random}",
             hex(p.x), hex(p.y), hex(p.z), hex(v.x), hex(v.y), hex(v.z), yaw.to_bits(), ground as u8, removed as u8
         )
     }
@@ -260,6 +260,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
         for n in 0..law.entities.len() {
             out.push(law.entity_line(t, n));
         }
+        out.push(format!("L {t} {:x}", law.world.random_state()));
     }
     out.push(format!("Z {}", s.name));
     Ok(out)
@@ -309,7 +310,7 @@ fn split(lines: &[String]) -> (Cells, Bodies) {
     (cells, bodies)
 }
 
-const FIELDS: [&str; 9] = ["x", "y", "z", "vx", "vy", "vz", "yaw", "on_ground", "removed"];
+const FIELDS: [&str; 10] = ["x", "y", "z", "vx", "vy", "vz", "yaw", "on_ground", "removed", "random"];
 
 fn f64_of(h: &str) -> f64 {
     f64::from_bits(u64::from_str_radix(h, 16).unwrap_or(0))
@@ -320,6 +321,7 @@ fn compare(nature: &[String], law: &[String]) -> Vec<String> {
     let (nc, nb) = split(nature);
     let (lc, lb) = split(law);
     let mut out = vec![];
+    out.extend(level_random(nature, law));
     // Cells: the first tick where the two sets of changes differ.
     let ticks: std::collections::BTreeSet<i64> = nc.keys().chain(lc.keys()).map(|k| k.0).collect();
     for t in ticks {
@@ -353,11 +355,15 @@ fn compare(nature: &[String], law: &[String]) -> Vec<String> {
                         out.push(format!("{name}: tick {t} nature has it, the law has not"));
                         break;
                     };
-                    if let Some(i) = (0..FIELDS.len()).find(|&i| fa.get(i) != fb.get(i)) {
+                    if let Some(i) = (0..FIELDS.len()).find(|&i| fa.get(i) != fb.get(i) && !(i == 9 && (fa.get(i).map(String::as_str) == Some("-") || fb.get(i).map(String::as_str) == Some("-")))) {
                         let shown = |v: &Vec<String>| match i {
                             0..=5 => format!("{} ({})", f64_of(&v[i]), v[i]),
                             _ => v[i].clone(),
                         };
+                        if i == 9 {
+                            out.push(format!("{name}: its random parts at tick {t}: {}", draws_apart(&fa[9], &fb[9])));
+                            break;
+                        }
                         out.push(format!("{name}: parts at tick {t} on {}: nature {} law {}", FIELDS[i], shown(fa), shown(fb)));
                         break;
                     }
@@ -369,57 +375,121 @@ fn compare(nature: &[String], law: &[String]) -> Vec<String> {
     out
 }
 
+/// One verdict: the word (`PASS`, `FAIL`, `REFUSED`, `INERT`, `NO-NATURE`), its one-line reason, and
+/// the partings under it.
+struct Verdict {
+    word: &'static str,
+    reason: String,
+    partings: Vec<String>,
+}
+
+fn judge_one(scenario: &str, trace: &str, print: bool) -> (String, Verdict) {
+    let s = parse_scenario(scenario);
+    let verdict = |word, reason: String, partings| Verdict { word, reason, partings };
+    let Some((start, ox, oz, nature)) = nature_lines(trace, &s.name) else {
+        return (s.name, verdict("NO-NATURE", "the trace holds no run of it".into(), vec![]));
+    };
+    let law = match play(&s, start, ox, oz, &nature_seeds(&nature)) {
+        Err(reason) => return (s.name, verdict("REFUSED", reason, vec![])),
+        Ok(law) => law,
+    };
+    if print {
+        for l in &law {
+            eprintln!("{l}");
+        }
+    }
+    let partings = compare(&nature, &law[1..law.len() - 1]);
+    // A scenario where nature changes nothing after tick 0 proves nothing: it is inert. A cell
+    // changing after tick 0, or a body that is born later or moves, is a change.
+    let mut first: HashMap<&str, &[&str]> = HashMap::new();
+    let words: Vec<Vec<&str>> = nature.iter().map(|l| l.split_whitespace().collect()).collect();
+    let mut moved = false;
+    for w in &words {
+        match w.first() {
+            Some(&"B") if w[1] != "0" => moved = true,
+            Some(&"E") => match first.get(w[2]) {
+                None => {
+                    moved |= w[1] != "0";
+                    first.insert(w[2], &w[4..]);
+                }
+                Some(f) => moved |= *f != &w[4..],
+            },
+            _ => {}
+        }
+    }
+    let lines = nature.len();
+    let v = match (partings.is_empty(), moved) {
+        (true, false) => verdict("INERT", "nature changed nothing after tick 0; the scenario proves nothing".into(), vec![]),
+        (true, true) => verdict("PASS", format!("{lines} lines"), vec![]),
+        (false, _) => verdict("FAIL", partings[0].clone(), partings),
+    };
+    (s.name, v)
+}
+
+/// `judge --batch <list> [--jobs N]`: every line of the list is `<scenario> <trace>`; one process
+/// judges them all, `N` at a time, and prints one verdict line per scenario in the list's order,
+/// partings indented beneath.
+fn batch(list: &str, jobs: usize) -> ExitCode {
+    let text = std::fs::read_to_string(list).unwrap_or_else(|e| panic!("{list}: {e}"));
+    let work: Vec<(String, String)> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let (a, b) = l.trim().split_once(' ').expect("<scenario> <trace>");
+            (a.to_owned(), b.trim().to_owned())
+        })
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<(String, Verdict)>>> = work.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.max(1) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((scenario, trace)) = work.get(i) else { break };
+                let trace = std::fs::read_to_string(trace).unwrap_or_default();
+                let one = std::panic::catch_unwind(|| judge_one(scenario, &trace, false)).unwrap_or_else(|p| {
+                    let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
+                    let name = std::path::Path::new(scenario).file_name().unwrap().to_string_lossy().into_owned();
+                    (name, Verdict { word: "PANIC", reason: why.unwrap_or_default().replace('\n', " "), partings: vec![] })
+                });
+                *results[i].lock().unwrap() = Some(one);
+            });
+        }
+    });
+    let mut failed = false;
+    for r in results {
+        let (name, v) = r.into_inner().unwrap().expect("every scenario judged");
+        failed |= v.word != "PASS";
+        println!("{name} {} {}", v.word, v.reason);
+        for p in v.partings.iter().skip(1).take(4) {
+            println!("  {p}");
+        }
+    }
+    if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--batch") && args.len() >= 3 {
+        let jobs = args.iter().position(|a| a == "--jobs").and_then(|i| args.get(i + 1)).and_then(|n| n.parse().ok());
+        let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+        return batch(&args[2], jobs);
+    }
     if args.len() < 3 {
-        eprintln!("usage: judge <scenario.txt> <nature.trace> [--print]");
+        eprintln!("usage: judge <scenario.txt> <nature.trace> [--print] | judge --batch <list> [--jobs N]");
         return ExitCode::from(2);
     }
-    let s = parse_scenario(&args[1]);
     let trace = std::fs::read_to_string(&args[2]).expect("nature trace");
-    let Some((start, ox, oz, nature)) = nature_lines(&trace, &s.name) else {
-        println!("{} NO-NATURE (the trace holds no run of it)", s.name);
-        return ExitCode::from(1);
-    };
-    match play(&s, start, ox, oz, &nature_seeds(&nature)) {
-        Err(reason) => {
-            println!("{} REFUSED {reason}", s.name);
-            ExitCode::from(3)
-        }
-        Ok(law) => {
-            if args.iter().any(|a| a == "--print") {
-                for l in &law {
-                    eprintln!("{l}");
-                }
-            }
-            let body: Vec<String> = law[1..law.len() - 1].to_vec();
-            let verdict = compare(&nature, &body);
-            // A scenario where nature changes nothing after tick 0 proves nothing: it is inert.
-            let moved = nature.iter().any(|l| {
-                let w: Vec<&str> = l.split_whitespace().collect();
-                match w.first() {
-                    Some(&"B") => w[1] != "0",
-                    Some(&"E") => w[1] != "0" && nature.iter().any(|m| {
-                        let v: Vec<&str> = m.split_whitespace().collect();
-                        v.first() == Some(&"E") && v[1] == "0" && v[2] == w[2] && v[4..] != w[4..]
-                    }) || (w[1] != "0" && !nature.iter().any(|m| m.starts_with("E 0 ") && m.split_whitespace().nth(2) == Some(w[2]))),
-                    _ => false,
-                }
-            });
-            if verdict.is_empty() && !moved {
-                println!("{} INERT (nature changed nothing after tick 0; the scenario proves nothing)", s.name);
-                ExitCode::from(4)
-            } else if verdict.is_empty() {
-                println!("{} PASS ({} lines)", s.name, nature.len());
-                ExitCode::SUCCESS
-            } else {
-                println!("{} FAIL", s.name);
-                for v in verdict {
-                    println!("  {v}");
-                }
-                ExitCode::from(1)
-            }
-        }
+    let (name, v) = judge_one(&args[1], &trace, args.iter().any(|a| a == "--print"));
+    println!("{name} {} {}", v.word, v.reason);
+    for p in v.partings.iter().skip(1) {
+        println!("  {p}");
+    }
+    match v.word {
+        "PASS" => ExitCode::SUCCESS,
+        "REFUSED" => ExitCode::from(3),
+        "INERT" => ExitCode::from(4),
+        _ => ExitCode::from(1),
     }
 }
 
@@ -444,4 +514,45 @@ fn nature_seeds(nature: &[String]) -> HashMap<(String, String), i64> {
         }
     }
     out
+}
+
+/// How far apart two states of one LCG are, in steps: what a lane needs to hear when a random parts
+/// ("the law took one draw fewer"), not only that a number parted. A `nextInt`, `nextFloat` or
+/// `nextBoolean` is one step; a `nextDouble` or `nextLong` two; a gaussian at least four.
+fn draws_apart(nature: &str, law: &str) -> String {
+    let (Ok(n), Ok(l)) = (u64::from_str_radix(nature, 16), u64::from_str_radix(law, 16)) else {
+        return format!("nature {nature}, law {law}");
+    };
+    let step = law::math::LcgJump::STEP;
+    let (mut a, mut b) = (l, n);
+    for k in 1..=4096u32 {
+        a = step.apply(a);
+        b = step.apply(b);
+        if a == n {
+            return format!("the law took {k} LCG steps fewer than nature (nature {nature}, law {law})");
+        }
+        if b == l {
+            return format!("the law took {k} LCG steps more than nature (nature {nature}, law {law})");
+        }
+    }
+    format!("not one stream within 4,096 steps: another seed (nature {nature}, law {law})")
+}
+
+/// The level's random, compared tick by tick (`L` lines): the first tick its state parts, and by how
+/// many steps.
+fn level_random(nature: &[String], law: &[String]) -> Option<String> {
+    let states = |lines: &[String]| -> BTreeMap<i64, String> {
+        lines.iter().filter(|l| l.starts_with("L ")).filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            Some((w.get(1)?.parse().ok()?, w.get(2)?.to_string()))
+        }).collect()
+    };
+    let (a, b) = (states(nature), states(law));
+    for (t, n) in &a {
+        match b.get(t) {
+            Some(l) if l != n && n != "-" => return Some(format!("the level's random parts at tick {t}: {}", draws_apart(n, l))),
+            _ => {}
+        }
+    }
+    None
 }

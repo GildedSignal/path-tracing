@@ -843,6 +843,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.random.set_seed(seed);
     }
 
+    /// The level's random state, read only: what the judge compares tick by tick.
+    pub fn random_state(&self) -> u64 {
+        self.random.state()
+    }
+
     /// The rule's view of the cell at `pos`: its canonical state, edited or the base's. A base
     /// that holds no states is read by its model: air, a fluid, slime, honey, else stone.
     pub fn cell(&self, pos: BlockPos) -> StateId {

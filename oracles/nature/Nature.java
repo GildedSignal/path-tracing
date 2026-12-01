@@ -114,6 +114,21 @@ public class Nature {
   static String hex(double d) { return String.format("%016x", Double.doubleToRawLongBits(d)); }
   static String hexf(float f) { return String.format("%08x", Float.floatToRawIntBits(f)); }
 
+  static java.lang.reflect.Field legacySeed;
+  /** A random's 48-bit state (`LegacyRandomSource.seed`), so the judge can count draws; `-` for another kind. */
+  static String randomState(net.minecraft.util.RandomSource r) {
+    if (!(r instanceof net.minecraft.world.level.levelgen.LegacyRandomSource)) return "-";
+    try {
+      if (legacySeed == null) {
+        legacySeed = net.minecraft.world.level.levelgen.LegacyRandomSource.class.getDeclaredField("seed");
+        legacySeed.setAccessible(true);
+      }
+      return Long.toHexString(((java.util.concurrent.atomic.AtomicLong) legacySeed.get(r)).get());
+    } catch (ReflectiveOperationException ex) {
+      return "?";
+    }
+  }
+
   /** One scenario: build without updates, then edits and summons at their ticks, then trace. */
   static class Scenario {
     final Path file; final int slot;
@@ -189,8 +204,10 @@ public class Nature {
           out.println("E " + t + " " + n + " " + BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath()
               + " " + hex(p.x) + " " + hex(p.y) + " " + hex(p.z) // absolute: subtracting the origin would drop bits
               + " " + hex(v.x) + " " + hex(v.y) + " " + hex(v.z)
-              + " " + hexf(e.getYRot()) + " " + (e.onGround() ? 1 : 0) + " " + (e.isRemoved() ? 1 : 0));
+              + " " + hexf(e.getYRot()) + " " + (e.onGround() ? 1 : 0) + " " + (e.isRemoved() ? 1 : 0)
+              + " " + randomState(e.getRandom()));
         }
+        out.println("L " + t + " " + randomState(level.getRandom())); // the level's own random
       }
       // leave nothing behind for the next scenario
       clear();

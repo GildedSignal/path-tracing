@@ -12,18 +12,20 @@ Numbers are printed, never quoted: `bash scripts/yardstick.sh` prints the law's 
 
 Labour is cheap and verification is the bottleneck: a lane that ports a mechanism and writes its own expected values can be wrong twice in the same direction. The witness tables mostly cannot catch that: the rows produced by running Mojang's code are a few percent; the rest are a model's reading of the bytecode (`# source: jar`) or the law's own output (`# source: derived from engine/law/src/…`), which pins our behaviour, bugs included.
 
-**Nature** ([oracles/nature](../oracles/nature/README.md)) is the judge: the real 26.2 `GameTestServer`, driven in lockstep on one thread, plays a scenario (a build, edits and summons at ticks) and prints every traced cell change and every entity's position, velocity, yaw and ground flag as raw bits. `judge` (`engine/law/src/bin/judge.rs`) plays the same scenario on `SimWorld` and names the first tick and field where each stream parts, or refuses what the law cannot express. One JVM runs many scenarios; a server tick costs about 2 ms with the scenario's chunks loaded.
+**Nature** ([oracles/nature](../oracles/nature/README.md)) is the judge: the real server jar's `GameTestServer`, driven in lockstep on one thread and deterministic, plays a scenario (a build, edits and summons at ticks) and prints every traced cell change, every entity's position, velocity, yaw, ground flag and random state as raw bits, and the level's random. `judge` (`engine/law/src/bin/judge.rs`) plays the same scenario on `SimWorld` at nature's coordinates and seeds, and names where each stream first parts: a cell and its states, a body's tick and field, or a random by how many draws apart.
 
-The smoke scenario agrees bit for bit on water spread and a sand fall, and a cow falls bit for bit until its first AI step (tick 30): the law's living body has no AI. That is where the port stands, measured by the game.
+**The system the lanes run on.** The integrator builds and owns it; the lanes port with it ([recipe](../jobs/port-lane/recipe.md)).
+
+- **Nature is paid once per scenario, ever:** `nature.sh` caches each trace by the scenario's content and the harness, shared by every lane and worktree on D:. A lane's loop is its build plus about a second of judging.
+- **One command:** `judge.sh [family]` generates the corpus (`corpus.pl`, the generator) plus the hand-written `scenarios/`, fetches nature, builds the law in the lane's worktree and judges every scenario in one process.
+- **The ratchet:** `verdicts.txt` holds every scenario's verdict; no `PASS` may fall, and `--accept` records new passes. Only the integrator rebases it, when the judge itself sees more.
+- **Verdicts that point:** a `FAIL` names the first parting; `INERT` is a scenario that proves nothing; `REFUSED` is what the law cannot express yet.
 
 ## The order
 
-1. **The judge, rich.** A scenario corpus by family (fluids, redstone, pistons, falling blocks, items, TNT, boats, minecarts, mobs, growth, fire, portals), each with its extremes and seeded chaos, run against the law; nature's seeds pinned so random mechanics compare bit for bit; the derived and transcribed tables judged against nature.
-2. **The scheduler**, from ES's calendar and principles (ES is unfinished; the port finishes the part it needs): every mechanism a cause with `(tick, id, kind)` and its invalidation set; wake-ups counted against Mojang's per-tick scans.
-3. **The generators, checked.** The few generators are read for better math: the contraction and its closed forms, the event algebra, what a billion resident bodies need from them.
-4. **One fold by hand**, the `advance` signature that six bodies spell out (`gravity → sweep → settle → drag`), judged by nature before and after.
-5. **The lane recipe on three lanes**, serially, judged: census row → scenarios → nature → port onto the generators or a named silo → zero partings. The army goes out only if two of three pass unaided.
-6. **The army**, by the census, what the bot meets first first; merges gated by the judge; a fold sweep by the strongest model every twenty silos.
+1. **The lane recipe on three lanes**, serially, judged. The army goes out only if two of three pass unaided.
+2. **The army**, by the census, what the bot meets first first; merges gated by the ratchet; a fold sweep by the strongest model every twenty silos; the scheduler and generator proposals ([generators](../jobs/port-judge/generators.md)) handed out as folds.
+3. **The judge keeps widening** as lanes need it: items, primed TNT, minecarts and mob AI in the law runner; scheduled ticks and block events in the trace; the derived and transcribed tables judged against nature.
 
 The pathfinding algorithm is being rethought in parallel; the law serves any planner.
 
