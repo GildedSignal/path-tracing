@@ -43,8 +43,24 @@ A scenario is text, one op per line (`#` comments):
 | `at T set …`, `at T fill …` | an edit at tick `T`, flags `3`: what a placement does |
 | `at T summon kind x y z vx vy vz [yaw]` | an entity, before tick `T`'s step |
 
-The trace: `S name gametime`, then per tick `B t x y z state` for each traced cell that changed and
+The trace: `S name gametime ox oz`, then per tick `B t x y z state` for each traced cell that changed and
 `E t n type x y z vx vy vz yaw on_ground removed random` per entity (doubles and floats as raw bits; positions
 absolute, because the float grid depends on where a body is: the header `S name gametime ox oz` gives the origin
-the law must play at; `random` is the body's 48-bit LCG state, `-` for another kind), `L t state` for the
-level's random, `R t n seed` when an entity is first seen and its random seeded, then `Z`.
+the law must play at; `random` is the body's 48-bit LCG state, `-` for another kind), `N t n path value` for the
+entity's own state, `L t state` for the level's random, `R t n seed` when an entity is first seen and its random
+seeded, then `Z`.
+
+## The entity's state (`N`)
+
+Each tick, for each entity, the game's own serialization of it (`Entity.saveWithoutId`, written into a tag and
+flattened to `path value` pairs) is compared with the same entity's last tick: one `N t n path value` line per
+pair that changed, all of them at first sight, and `path -` when a path goes away. Paths, not fields: `Health`,
+`Fire`, `Air`, `HurtTime`, `active_effects[0].id`, `Brain.*`, so a mechanism ported into the law is judged the
+day it lands, for every kind, with no harness change per field. `Pos`, `Motion`, `Rotation` and `OnGround` are
+left out (the `E` row carries them, as raw bits), and so is `UUID`: identity, not state.
+
+The judge holds the law to a path only where the law reports it: a function beside where it builds the law's `E`
+row says which paths the law models and their values. A modeled path that differs is a `FAIL` naming the entity,
+the tick, the path and both values; a path the law does not model is counted, per path, and the verdict line
+prints the counts (`unjudged: Health 40, Fire 12`) - never a silent pass. That list is the frontier's
+(`jobs/port-system/frontier.md`).

@@ -1,0 +1,8 @@
+# state: a skeleton in daylight. The sun sets it alight (Fire) and burns it down (Health), a chain
+# that reads no block and no motion: only the entity's own state shows it. Nature freezes the clock
+# (`advance_time false`) with the sun up, so the day here is the world's, not a command's.
+box -3 -2 -3 18 8 18
+ticks 80
+seed 9182736451
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:skeleton 8.5 1 8.5 0 0 0 0
