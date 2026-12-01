@@ -2421,6 +2421,10 @@ impl<'a, W: World> SimWorld<'a, W> {
                         }
                     }
                     if ok {
+                        // `PistonBaseBlock.triggerEvent` ends with `playSound(..., level.random
+                        // .nextFloat() * 0.25f + 0.6f)` for an extend that moved and
+                        // `* 0.15f + 0.6f` for a contract: one draw from the level's random.
+                        let _ = self.random.next_float();
                         ran += 1;
                     }
                 }
@@ -2496,8 +2500,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             let old_state = orig_push_cells[idx].clone();
             let dst_pos = push_dir.relative_by(src_pos, 1);
             map.remove(&dst_pos);
+            // `PistonBaseBlock.moveBlocks` writes a carried block's `moving_piston` with FACING
+            // alone, so its `type` keeps the property's default (`normal`) even on a sticky
+            // piston: only the head's cell (below) carries the piston's own type.
             self.install_moving_piston(dst_pos, MovingPiston::new(facing, extending, false),
-                old_state, sticky, set_block_flags::PUSHED_TO_MOVING);
+                old_state, false, set_block_flags::PUSHED_TO_MOVING);
             notifications.push((dst_pos, old_state.block()));
         }
 
@@ -2528,12 +2535,36 @@ impl<'a, W: World> SimWorld<'a, W> {
         true
     }
 
+    /// `Block.updateFromNeighbourShapes`: the carried state as it lands, shaped by what now stands
+    /// beside it. Only the piston head answers its cell (`PistonHeadBlock.canSurvive`: the cell
+    /// behind it must be an extended piston of the head's own facing, so a head whose piston has
+    /// begun to retract is destroyed); every other carried state lands as it is.
+    fn landed_carried(&self, pos: BlockPos, carried: StateId) -> StateId {
+        if let CellState::PistonHead { facing, .. } = carried.kind() {
+            let fitted = matches!(
+                self.cell(facing.opposite().relative(pos)).kind(),
+                CellState::Piston { facing: f, extended: true, .. } if f == facing
+            );
+            if !fitted {
+                return StateId::AIR;
+            }
+        }
+        carried
+    }
+
     fn final_tick_moving_piston(&mut self, pos: BlockPos) {
         let Some(entry) = self.moving_pistons.remove(&pos) else {
             return;
         };
         if matches!(self.cell(pos).kind(), CellState::MovingPiston { .. }) {
-            let restored = entry.carried;
+            // `PistonMovingBlockEntity.finalTick`: a source piston's cell is left empty (the head
+            // it was carrying goes with the extension it no longer has); any other cell takes its
+            // state back through its neighbours' shapes.
+            let restored = if entry.moving.is_source_piston {
+                StateId::AIR
+            } else {
+                self.landed_carried(pos, entry.carried)
+            };
             self.set_cell_with_flags(pos, restored, set_block_flags::FINAL_RESTORE);
         }
     }
@@ -2556,7 +2587,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             let finished = entry.moving.advance(false);
             if finished {
                 if matches!(self.cell(pos).kind(), CellState::MovingPiston { .. }) {
-                    let mut restored = entry.carried;
+                    // `PistonMovingBlockEntity.tick` at progress 1: the carried state lands
+                    // through its neighbours' shapes, so one that cannot stand is destroyed.
+                    let mut restored = self.landed_carried(pos, entry.carried);
                     if restored.is_waterlogged_container() {
                         restored = restored.with_bool("waterlogged", false);
                     }
