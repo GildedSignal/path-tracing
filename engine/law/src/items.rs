@@ -507,9 +507,9 @@ pub struct TickEvents {
 }
 
 /// One ItemEntity.tick; the move is the world's sweep (`Entity.collide` through
-/// `sweep::moved`, `move_body` handed the velocity at the move boundary), so a body stops
-/// against a wall, rests on a shape that is not a full cell, and climbs nothing — a cell's
-/// top face is where it rests, whatever the cell holds.
+/// `sweep::moved`, `move_body` handed the box's position and the velocity at the move boundary),
+/// so a body stops against a wall, rests on a shape that is not a full cell, and climbs nothing —
+/// a cell's top face is where it rests, whatever the cell holds.
 ///
 /// Order (tick offsets): pickup delay 19-43, fluid float or gravity 75-135, move + collide 221-264
 /// (rest skip 221-253: on ground, horizontal speed^2 <= 1e-5 and (tickCount+id)%4 != 0 skips BOTH
@@ -525,7 +525,7 @@ pub fn tick(
     now: i32,
     fluid: Fluid,
     friction: f32,
-    move_body: impl FnOnce(Vec3) -> Vec3,
+    move_body: impl FnOnce(Vec3, Vec3) -> Vec3,
 ) -> TickEvents {
     // The four crossings are read from the schedule the item carries, not counted down here:
     // no `tickCount += 1`, no `pickup_delay -= 1`, no `age += 1`, and the gait and merge come
@@ -553,7 +553,8 @@ pub fn tick(
         || gait;
     if move_runs {
         let wanted = body.velocity;
-        let m = crate::basis::body::settle(&mut body.position, &mut body.velocity, move_body(wanted));
+        let at = body.position;
+        let m = crate::basis::body::settle(&mut body.position, &mut body.velocity, move_body(at, wanted));
         body.on_ground = m.below();
         body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, if body.on_ground { friction } else { 1.0 });
         if body.on_ground && body.velocity.y < 0.0 {
@@ -1058,6 +1059,15 @@ mod item_entity_tests {
     fn bits_f(x: f32) -> u32 { x.to_bits() }
     fn bits_d(x: f64) -> u64 { x.to_bits() }
 
+    /// The world these rows replay: one plane under the body, at the height its witness reports its
+    /// support. `None` is the open air the water row floats in.
+    fn plane(ground: Option<f64>, at: Vec3, wanted: Vec3) -> Vec3 {
+        match ground {
+            Some(g) if wanted.y < 0.0 && at.y + wanted.y <= g => wanted.with(crate::Axis::Y, g - at.y),
+            _ => wanted,
+        }
+    }
+
     // Harness run local-20261122-145224-30192-1-0: harness-output.txt.
     #[test]
     fn constants_match_jar() {
@@ -1087,12 +1097,12 @@ mod item_entity_tests {
             (0x3FA006DE1ECE7435, 0xBFA7D96498C40D11, 0x3FB5F8CC417D9185),
         ];
         for (t, e) in expect.iter().enumerate() {
-            tick(&mut body, t as i32 + 1, Fluid::None, Some(64.0), 0.6, 0.0);
+            tick(&mut body, t as i32 + 1, Fluid::None, 0.6, |at, wanted| plane(Some(64.0), at, wanted));
             assert_eq!((bits_d(body.velocity.x), bits_d(body.velocity.y), bits_d(body.velocity.z)), *e, "tick {}", t + 1);
         }
         // run to t24: the item has landed and rests at y = 64 exactly (restitution clamps to ground)
         for at in 7..=24 {
-            tick(&mut body, at, Fluid::None, Some(64.0), 0.6, 0.0);
+            tick(&mut body, at, Fluid::None, 0.6, |at, wanted| plane(Some(64.0), at, wanted));
         }
         assert_eq!(bits_d(body.position.y), 0x4050000000000000);
     }
@@ -1106,7 +1116,7 @@ mod item_entity_tests {
             (0x3FA8D64D8B2E9CCDu64, 0xBFBDFAEBCDB95AAF, 0xBFA8D64D8B2E9CCD),
             (0x3FA818D35E513B87, 0xBFBD414F689B74C6, 0xBFA818D35E513B87),
         ].into_iter().enumerate() {
-            tick(&mut b, at as i32 + 1, Fluid::Water, None, 0.6, 0.0);
+            tick(&mut b, at as i32 + 1, Fluid::Water, 0.6, |at, wanted| plane(None, at, wanted));
             assert_eq!((bits_d(b.velocity.x), bits_d(b.velocity.y), bits_d(b.velocity.z)), (ex, ey, ez));
         }
     }

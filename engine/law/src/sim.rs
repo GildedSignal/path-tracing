@@ -3582,7 +3582,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `first_tick` however long it waited to be walked.
             let now = (self.game_time - it.first_tick + 1) as i32;
             let at = it.body.position;
-            let events = crate::items::tick(&mut it.body, now, fluid, friction, |wanted| {
+            let events = crate::items::tick(&mut it.body, now, fluid, friction, |at, wanted| {
                 // `AbstractBoat.maxUpStep() == 0.0f`'s cousin: a non-living body never steps up, so
                 // the move is the sweep alone (`Entity.collide` with no candidate heights).
                 self.swept_move(crate::items::aabb(at), wanted, 0.0)
