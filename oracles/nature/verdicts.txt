@@ -352,6 +352,7 @@ trapdoor_gate_lever.txt PASS
 up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
+w7-10-min.txt FAIL
 water_against_doors.txt FAIL
 water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt FAIL
