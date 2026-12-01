@@ -4073,6 +4073,8 @@ fn jar_world_sim() {
                 name @ ("stone" | "cobblestone" | "obsidian" | "torch") => name.to_owned(),
                 "slime_block" => "slime".to_owned(),
                 "honey_block" => "honey".to_owned(),
+                // The D rows name the concrete a powder hardened into, so the reader reads it.
+                name if name.ends_with("_concrete") => name.to_owned(),
                 _ => "solid".to_owned(),
             },
             CellState::Fluid { kind, cell: fc } => {
