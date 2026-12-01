@@ -14,8 +14,8 @@ fresh-world survival and 6B6T), kept where it serves completeness and re-ordered
 |---|---|---|
 | blocks, entity motion, the randoms | yes | done |
 | entity state (health, hurt time, effects, fire, air, a mob's phase, food on a player) | yes: `N` lines; unjudged paths, most first: `Age`, `fall_distance`, `Time`, `PickupDelay`, `Fire` | done |
-| a player that acts (use, attack, eat, equip, block) | no | `surface-player` |
-| the End and the Nether as the scenario's level | no | `surface-dim` |
+| a player that acts (use, attack, eat, equip, block) | yes: `player` and eight verbs; the law refuses `op player` until a lane ports it | done |
+| the End and the Nether as the scenario's level | yes: `dim`, and `arena` for the dragon fight (one fresh world each) | done |
 | 26.3 beside 26.2 | yes: `delta.sh`; the corpus parts in one scenario, `chaos/box_38` | done |
 
 ## Order
