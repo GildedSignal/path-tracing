@@ -215,25 +215,25 @@ shrink_one() {
   echo "shrink: $name parts at tick ${tick:-?}: $target_sig" >&2
   cur_lines=$src_lines; cur_cells=$src_cells
 
-  # Rounds: drop a half or a quarter of the lines, drop one line, or cut a fill down to a piece.
+  # Rounds: drop a contiguous chunk of the lines (a half, a quarter, an eighth, a sixteenth), drop
+  # one line, or cut a fill down to a piece. Coarse before fine: a 290-line scenario must not pay
+  # 290 nature runs a round for the single-line pass, so that pass waits until the world is small.
   # The best keeper of the round becomes the new world; a round that finds nothing ends the loop.
   local best
   while ((R < rounds_max)); do
     R=$((R + 1))
     round_dir="$dir/r$R"; mkdir -p "$round_dir"; : > "$round_dir/cand.tsv"; ci=0
     n=${#cur[@]}
-    if ((n >= 4)); then
-      local h=$(((n + 1) / 2))
-      add_cand drop-half < <(drop_range 1 $h)
-      add_cand drop-half < <(drop_range $((n - h + 1)) $h)
-    fi
-    if ((n >= 8)); then
-      local q=$(((n + 3) / 4)) from
-      for from in 1 $((q + 1)) $((2 * q + 1)) $((3 * q + 1)); do
-        if ((from <= n)); then add_cand drop-quarter < <(drop_range $from $q); fi
+    local size from
+    for size in $(((n + 1) / 2)) $(((n + 3) / 4)) $(((n + 7) / 8)) $(((n + 15) / 16)); do
+      if ((size < 1 || size >= n)); then continue; fi
+      for ((from = 1; from <= n; from += size)); do
+        add_cand "drop-$size" < <(drop_range $from $size)
       done
+    done
+    if ((n <= 24)); then
+      for ((k = 1; k <= n; k++)); do add_cand drop-line < <(drop_range $k 1); done
     fi
-    for ((k = 1; k <= n; k++)); do add_cand drop-line < <(drop_range $k 1); done
     for ((k = 1; k <= n; k++)); do
       local piece
       for g in 2 4; do
@@ -299,7 +299,8 @@ shrink_one() {
 
   # Write it where the queue reads it, and prove it fresh: the file as a lane gets it, judged by
   # nature and the law with nothing from the loop.
-  local final="$out/$stem-min.txt"
+  local final="$out/$stem-min.txt" had=0
+  if [ -f "$final" ]; then cp "$final" "$dir/final.bak"; had=1; fi
   {
     printf '# %s-min: the smallest world that still parts where %s.txt does (oracles/nature/shrink.sh)\n' "$stem" "$stem"
     printf '# signature: %s\n' "$target_sig"
@@ -308,10 +309,11 @@ shrink_one() {
   } > "$final"
   mkdir -p "$dir/final"; round_dir="$dir/final"; : > "$round_dir/cand.tsv"
   printf '0\tfinal\t%s\n' "$final" > "$round_dir/cand.tsv"
-  judge_round "$round_dir" || return 1
-  local final_sig; final_sig=$(printf '%s\n' "$(head -1 "$round_dir/verd.txt")" | sig_awk)
+  local final_sig=""
+  if judge_round "$round_dir"; then final_sig=$(printf '%s\n' "$(head -1 "$round_dir/verd.txt")" | sig_awk); fi
   if [ "$final_sig" != "$target_sig" ]; then
-    echo "shrink: $final did not keep the signature when judged fresh: $final_sig" >&2
+    echo "shrink: $final did not keep the signature when judged fresh: ${final_sig:-no verdict}" >&2
+    if [ $had = 1 ]; then mv -f "$dir/final.bak" "$final"; else rm -f "$final"; fi
     return 1
   fi
   echo "shrink: $stem.txt $src_lines lines/$src_cells cells -> $cur_lines lines/$cur_cells cells ($(basename "$final")); $R rounds, $nature_runs nature runs"
