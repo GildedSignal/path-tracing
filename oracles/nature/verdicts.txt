@@ -149,6 +149,7 @@ chipped_anvil_h40.txt PASS
 chipped_anvil_h5.txt PASS
 comparator_subtract.txt FAIL
 concrete_powder_into_water.txt FAIL
+corner.txt PASS
 cow_drop_3.txt FAIL
 cow_fling.txt FAIL
 cow_into_water.txt FAIL
@@ -158,6 +159,8 @@ cow_onto_hay.txt FAIL
 cow_onto_slime.txt FAIL
 cows_crammed.txt FAIL
 door_by_button.txt REFUSED
+dot_stays.txt PASS
+floor_hopper_stays.txt PASS
 gravel_h1.txt PASS
 gravel_h16.txt PASS
 gravel_h2.txt PASS
@@ -178,6 +181,7 @@ lava_removed.txt PASS
 lava_source_flat.txt PASS
 lava_staircase.txt PASS
 lever_wire_15.txt PASS
+line_16.txt PASS
 minecart_on_rail.txt REFUSED
 observer_clock.txt PASS
 obsidian_blocks.txt PASS
@@ -197,6 +201,7 @@ red_sand_h16.txt PASS
 red_sand_h2.txt PASS
 red_sand_h40.txt PASS
 red_sand_h5.txt PASS
+repeater_axis.txt PASS
 repeater_delay_1.txt FAIL
 repeater_delay_2.txt FAIL
 repeater_delay_3.txt FAIL
@@ -216,6 +221,8 @@ sand_tower_10.txt PASS
 slime_honey_split.txt PASS
 slime_structure.txt PASS
 smoke.txt FAIL
+source_beside_wire.txt PASS
+step_up.txt PASS
 sticky_pull.txt FAIL
 sticky_zero_tick.txt FAIL
 suspicious_sand_h1.txt FAIL
@@ -225,7 +232,7 @@ suspicious_sand_h40.txt FAIL
 suspicious_sand_h5.txt FAIL
 tnt_primed.txt REFUSED
 torch_and_lamp.txt FAIL
-torch_clock.txt FAIL
+torch_clock.txt PASS
 up_under_sand.txt FAIL
 water_against_doors.txt FAIL
 water_breaks_flowers.txt FAIL
