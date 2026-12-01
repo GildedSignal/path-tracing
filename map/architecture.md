@@ -36,8 +36,8 @@ solve(from, to, kit, deadline):
   3. extend    The biggest word the kit holds; one presence query over its
                worldtube gives its count and the first exception.
   4. cut       Bisects the straight extend to the last clear prefix before the defect.
-  5. propose   Phase A queries WordStore (fine -> coarse -> Zipf head) in raw law::try_tick.
-     -> learn  Phase B explores raw only on miss on the sections with a TopoField Dial BFS.
+  5. propose   WordStore proposals and exact contact joins supply witnessed paths.
+     -> learn  Open alternatives still use Phase B with a TopoField-guided search.
   6. certify   Single RecordingWorld pass on the winning route + NoRegen damage guard,
                promoting recursive compounds before returning.
 ```
@@ -45,7 +45,7 @@ solve(from, to, kit, deadline):
 - The bot moves at once when the first word's bracket closes; the rest is thought while it moves (free compute).
 - A worldtube is checked once, when its certificate is made; the server judges afterwards.
 - Changing its mind is `solve` from the observed state.
-- No A\* in acting: inside a zone the answer is a closed form; across known joints, two labels merged; at a new site, one backward wave, kept.
+- Known zones use their closed form. Known joints compose their witnessed states. The target for an open site is a shared backward wave.
 
 ## 4. Learning: one queue, one operation, one record (detail/learning.md section 2)
 

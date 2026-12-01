@@ -1723,7 +1723,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
     let mut best: Option<(u64, usize, Vec<WordStep>, Vec<ObservedStep>)> = None;
     // A route stitched from guessed words (coarse or regime-head, not this defect's own) leaves
     // the bracket open: its T is not known to be the site's, so learning still runs under it.
-    let mut best_guessed = false;
+    let mut refine = false;
     let mut prop_ticks = 0u64;
     let has_words = store.words.borrow().work.words_total > 0;
 
@@ -1748,14 +1748,14 @@ pub(super) fn solve_defect<S: CorridorSource>(
         let mut saw_fine = false;
         while let Some(Reverse((_, _, idx))) = heap.pop() {
             let cap = if best.is_some() {
-                if !best_guessed { 1_500 } else { 1_000 }
+                if !refine { 1_500 } else { 1_000 }
             } else if saw_fine {
                 900
             } else {
                 360
             };
             let pop_cap = if best.is_some() {
-                if !best_guessed { 24 } else { 12 }
+                if !refine { 24 } else { 12 }
             } else if saw_fine {
                 16
             } else {
@@ -1782,7 +1782,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
             if clear(&arena[idx]) && goal.reached_in(&delta, state.bounding_box(), state) && grid.check().is_ok() {
                 let (pl, steps, obs) = reconstruct(&arena, idx, Vec::new(), Vec::new());
                 best = Some((arena[idx].arrival, pl, steps, obs));
-                best_guessed = guessed[idx];
+                refine = guessed[idx];
                 proposal_hits += 1;
                 continue;
             }
@@ -1796,7 +1796,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
             for (wid, known) in wids {
                 if known { saw_fine = true; }
                 let cap = if best.is_some() {
-                    if !best_guessed { 1_500 } else { 1_000 }
+                    if !refine { 1_500 } else { 1_000 }
                 } else if saw_fine {
                     900
                 } else {
@@ -1855,7 +1855,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
                         proposal_hits += 1;
                         progressed = true;
                         best = Some((child.arrival, pl, full_s, full_o));
-                        best_guessed = child_guessed;
+                        refine = child_guessed;
                         break;
                     }
                     if child.edits.is_empty() && clear(&child) {
@@ -1868,7 +1868,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
                                 proposal_hits += 1;
                                 progressed = true;
                                 best = Some((tot, pl, full_s, full_o));
-                                best_guessed = child_guessed;
+                                refine = child_guessed;
                             }
                             break;
                         }
@@ -1909,9 +1909,9 @@ pub(super) fn solve_defect<S: CorridorSource>(
         }
     }
 
-    // The built-in takeoff family is also a word producer. It can join the exact run-up
-    // entries with the goal's desired arrival without opening the cell field.
-    if best.is_none() && kit.is_none_or(|kv| kv.spec.verb_mask() & !crate::kit::VERB_INTERACT == 0) {
+    // Keep an exact movement witness as an incumbent while comparing the
+    // other actions the kit makes possible.
+    if best.is_none() {
         if let Ok(gait) = store.gait(label, source, from, SPRINT_JUMP) {
             let proof = CorridorProof { label, min: win.first, max: win.first, version: provenance };
             for seed in &seeds {
@@ -1929,12 +1929,15 @@ pub(super) fn solve_defect<S: CorridorSource>(
             if joint_ticks > 0 {
                 stages.push(Stage::Joint { witness_ticks: best.as_ref().map(|candidate| candidate.0), law_ticks: joint_ticks });
             }
+            if best.is_some() {
+                refine = kit.is_some_and(|kv| kv.spec.verb_mask() & !crate::kit::VERB_INTERACT != 0);
+            }
         }
     }
 
-    // Phase B: raw best-first learning guided by the field, when Phase A missed or its route is
-    // a guess: then Phase A's T is the bound Phase B must beat.
-    if best.is_none() || best_guessed {
+    // Phase B opens when a witness is absent or leaves alternatives unresolved.
+    // A witness supplies the T to beat.
+    if best.is_none() || refine {
         let topo = Legs::of(store, label, source, from).map_or_else(
             || Arc::new(TopoField::empty()),
             |legs| TopoField::get_or_build(store, provenance, kit_key, &grid, bounds, from, goal, kit, legs),

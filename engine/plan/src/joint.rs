@@ -1,4 +1,4 @@
-//! Forward witnesses for the two sides of a takeoff joint.
+//! Forward witnesses for joining contact events.
 //!
 //! The approach supplies a family of exact grounded states. The outgoing word
 //! accepts one of those states if its arc reaches the desired face. A rebound
@@ -73,6 +73,12 @@ impl Join {
             delta_along: (delta.x * f64::from(forward[0]) + delta.z * f64::from(forward[1])) as f32,
             delta_y: delta.y.round().clamp(-127.0, 127.0) as i8,
         });
+    }
+
+    fn append(&mut self, tail: Self) {
+        self.steps.extend(tail.steps);
+        self.observations.extend(tail.observations);
+        self.ticks += tail.ticks;
     }
 }
 
@@ -180,55 +186,96 @@ fn brake<W: World>(
     None
 }
 
-struct Rebound {
-    contact: PlayerState,
-    stop: Option<PlayerState>,
-    yaw: u16,
+fn gap(goal: Goal, body: &PlayerState) -> (f64, f64) {
+    let b = body.bounding_box();
+    let z = goal.zone();
+    (goal.gap(body), (z.min.y - b.max.y).max(b.min.y - z.max.y).max(0.0))
 }
 
-fn rebound<W: World>(
+fn run_on_support<W: World>(
+    world: &ObservedWorld<'_, W>,
+    at: &mut PlayerState,
+    top: f64,
+    input: &Input,
+    work: &mut u64,
+) -> bool {
+    tick(world, at, input, work)
+        && at.on_ground
+        && !at.horizontal_collision
+        && !at.in_water
+        && !at.in_lava
+        && at.position.y == top
+}
+
+/// The same bearing is an argument of the whole passage. Each contact hands
+/// its exact exit to the next word. An arrival that needs another bearing
+/// later in the passage is outside this generator's premises.
+fn passage<W: World>(
     world: &ObservedWorld<'_, W>,
     from: &PlayerState,
     goal: Goal,
-    input: Input,
-    mut time_to_beat: u64,
+    yaw: u16,
+    gait_period: usize,
+    proof: &CorridorProof,
+    time_to_beat: u64,
     work: &mut u64,
-) -> Option<Rebound> {
-    if !from.on_ground || from.velocity.y <= 0.0 {
-        return None;
-    }
-    let mut best = None;
-    for yaw in headings(from, goal) {
-        let input = Input {
-            yaw: lattice::yaw(yaw),
-            ..input
-        };
-        let Some((contact, reached)) = arc(world, from, goal, input, time_to_beat, work) else {
-            continue;
-        };
-        let stop = if reached {
-            None
-        } else {
-            brake(
-                world,
-                &contact,
-                goal,
-                yaw,
-                time_to_beat - (contact.t - from.t),
-                work,
-            )
-        };
-        if reached || stop.is_some() {
-            time_to_beat = stop.as_ref().unwrap_or(&contact).t - from.t;
-            best = Some(Rebound { contact, stop, yaw });
+) -> Option<Join> {
+    let mut at = from.clone();
+    let mut joined = Join::new();
+    let run = Input {
+        yaw: lattice::yaw(yaw),
+        forward: true,
+        sprint: true,
+        ..Input::default()
+    };
+    loop {
+        let left = time_to_beat.saturating_sub(at.t - from.t);
+        if left <= 1 { return None; }
+        if let Some(end) = brake(world, &at, goal, yaw, left, work) {
+            joined.push(&at, &end, goal, yaw, P_BRAKE, proof);
+            return Some(joined);
         }
+        if at.in_water || at.in_lava || at.crouching || !sprint_allowed(&at) {
+            return None;
+        }
+        let distance = gap(goal, &at);
+        let is_takeoff = at.on_ground && at.velocity.y <= 0.0;
+        let mut entry = at.clone();
+        let mut crossing = None;
+        for _ in 0..gait_period {
+            let remaining = left.saturating_sub(entry.t - at.t);
+            if u64::from(goal.lower_bound(&entry)).max(1) >= remaining { break; }
+            if !is_takeoff || entry.no_jump_delay <= 1 {
+                let input = Input { jump: is_takeoff, ..run };
+                if let Some((next, reached)) = arc(world, &entry, goal, input, remaining, work) {
+                    if reached || gap(goal, &next) < distance {
+                        crossing = Some((next, reached));
+                        break;
+                    }
+                }
+            }
+            // The next arc did not join. Refine the takeoff at this contact
+            // while its support holds. No earlier contact needs a replay.
+            if !is_takeoff { break; }
+            let before = entry.bounding_box();
+            if !run_on_support(world, &mut entry, at.position.y, &run, work) { break; }
+            if goal.reached_in(world, before, &entry) && world.check().is_ok() {
+                joined.push(&at, &entry, goal, yaw, SPRINT, proof);
+                return Some(joined);
+            }
+        }
+        let (next, reached) = crossing?;
+        joined.push(&at, &entry, goal, yaw, SPRINT, proof);
+        let program = if is_takeoff { SPRINT_JUMP } else { SPRINT };
+        joined.push(&entry, &next, goal, yaw, program, proof);
+        if reached { return Some(joined); }
+        at = next;
     }
-    best
 }
 
-/// Join a run-up, a jump, and an optional natural rebound to a desired face.
-/// Each row is a witness for one exact entry, rather than a claim that the
-/// states between sampled entries also work. Uncovered families stay open.
+/// Join the exact approach and first contact to a witnessed passage. A
+/// natural launch can open a different bearing. Other contacts extend the
+/// held bearing without multiplying the number of proposals.
 pub(super) fn jump<W: World>(
     world: &ObservedWorld<'_, W>,
     from: &PlayerState,
@@ -237,14 +284,24 @@ pub(super) fn jump<W: World>(
     proof: &CorridorProof,
     work: &mut u64,
 ) -> Option<Join> {
-    if !from.on_ground
-        || !sprint_allowed(from)
+    if !sprint_allowed(from)
         || from.in_water
         || from.in_lava
         || from.crouching
         || from.profile.gravity <= 0.0
     {
         return None;
+    }
+    if !from.on_ground || from.velocity.y > 0.0 {
+        let mut limit = u64::MAX;
+        let mut best = None;
+        for yaw in headings(from, goal) {
+            if let Some(join) = passage(world, from, goal, yaw, gait_period, proof, limit, work) {
+                limit = join.ticks;
+                best = Some(join);
+            }
+        }
+        return best;
     }
     let mut best: Option<Join> = None;
     for yaw in headings(from, goal) {
@@ -267,43 +324,30 @@ pub(super) fn jump<W: World>(
             }
             if entry.no_jump_delay <= 1 {
                 if let Some((contact, reached)) = arc(world, &entry, goal, launch, limit, work) {
-                    let left = limit.saturating_sub(contact.t - entry.t);
-                    let continuation = (!reached)
-                        .then(|| rebound(world, &contact, goal, run, left, work))
-                        .flatten();
-                    let stop = if reached || continuation.is_some() {
-                        None
-                    } else {
-                        brake(world, &contact, goal, yaw, left, work)
-                    };
-                    if reached || continuation.is_some() || stop.is_some() {
+                    let mut left = limit.saturating_sub(contact.t - entry.t);
+                    let mut tail = reached.then(Join::new);
+                    if !reached {
+                        let onward = (contact.velocity.y > 0.0)
+                            .then(|| headings(&contact, goal))
+                            .into_iter().flatten().filter(|aim| *aim != yaw);
+                        for next_yaw in std::iter::once(yaw).chain(onward) {
+                            if let Some(join) = passage(world, &contact, goal, next_yaw, gait_period, proof, left, work) {
+                                left = join.ticks;
+                                tail = Some(join);
+                            }
+                        }
+                    }
+                    if let Some(tail) = tail {
                         let mut joined = Join::new();
                         joined.push(from, &entry, goal, yaw, SPRINT, proof);
                         joined.push(&entry, &contact, goal, yaw, SPRINT_JUMP, proof);
-                        if let Some(Rebound {
-                            contact: end,
-                            stop,
-                            yaw,
-                        }) = continuation
-                        {
-                            joined.push(&contact, &end, goal, yaw, SPRINT, proof);
-                            if let Some(stopped) = stop {
-                                joined.push(&end, &stopped, goal, yaw, P_BRAKE, proof);
-                            }
-                        } else if let Some(stopped) = stop {
-                            joined.push(&contact, &stopped, goal, yaw, P_BRAKE, proof);
-                        }
+                        joined.append(tail);
                         best = Some(joined);
                     }
                 }
             }
             let before = entry.bounding_box();
-            if !tick(world, &mut entry, &run, work)
-                || !entry.on_ground
-                || entry.horizontal_collision
-                || entry.in_water
-                || entry.in_lava
-                || entry.position.y != from.position.y
+            if !run_on_support(world, &mut entry, from.position.y, &run, work)
                 || goal.reached_in(world, before, &entry)
             {
                 break;
@@ -396,17 +440,22 @@ mod tests {
             let programs = words::tiny_programs();
             let observed = ObservedWorld::new(&source);
             let mut state = start.clone();
+            let mut first_touch = None;
             for word in &plan.words {
                 for elapsed in 0..word.ticks {
+                    let before = state.bounding_box();
                     let (_, input) = programs[usize::from(word.program)]
                         .select(&observed, &state, elapsed, word.args)
                         .unwrap();
                     law::try_tick(&mut state, &observed, &input).unwrap();
                     observed.check().unwrap();
+                    if goal.reached_in(&observed, before, &state) {
+                        first_touch.get_or_insert(state.t - start.t);
+                    }
                 }
                 assert_eq!(state.bits(), word.end.bits());
             }
-            assert!(goal.reached(&state, &state));
+            assert_eq!(first_touch, Some(plan.ticks));
             if settle {
                 assert_eq!(plan.words.last().unwrap().program, P_BRAKE);
             }

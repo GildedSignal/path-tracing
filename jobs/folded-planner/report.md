@@ -71,3 +71,29 @@ A flat-strip command exposed a world change while the native worker was still pl
 The final build returns to Spiral checkpoint 1 in 92 applied controls with 20 health, no motion replan and the map's respawn acknowledgement. It takes 8.45 s to the first applied input and 8.33 s inside the worker for the two returned sentences. The traces are `current-retarget-flight.txt`, `current-retarget-plate.txt`, `release-checkpoint-flight.txt` and `capture/hops-bot-26100.tsv`. The isolated client and server shut down after capture. The 23 release checks for the planner, resident, face and far field pass on the 26.3 build.
 
 The generated flat checks use the same Rust solve entry. The 800-block line uses three counted words, 2,248 T and 248.40 µs with 15 ticks of gait preparation. The million-block line on that store uses three counted words, 2,806,325 T and 11.00 µs with zero preparation ticks. Tick replay matches the word ends and first goal touch on both. These are planner measurements on generated terrain. Resident input expansion and world ingestion are outside that measurement. The release timing suite passes with 60 queries per series and medians of 11.95 µs for new standing goals, 12.40 µs for new moving goals and 4.90 µs for repeated goals. The traces are `straight-scale.txt` and `real-time.txt`.
+
+## Joining successive contacts
+
+The takeoff producer carries each complete law state from contact to contact. It can reuse a bearing across consecutive landings. When an immediate takeoff fails to advance the passage, it varies the next run-up phase while the current support holds. Each trial at that joint keeps the preceding witness. One natural launch can open a new bearing without branching at every landing. A remaining open joint goes through the existing planner. The full planner uses its existing far field for active targets when needed.
+
+The cold replay series grows a strip of pads beyond a slime rebound. Each row also runs with a translated 90° rotation and with wider terrain including irrelevant stone. All 15 runs are represented. The main table uses the narrow, unrotated strip. The counter includes planning and certification law ticks and excludes ingestion and playback. The reference is `f32679d0`.
+
+| Pads | Reference result and law ticks | Contact passage result and law ticks |
+|---:|---|---|
+| 1 | 47 T, 13,798 | 47 T, 19,009 |
+| 2 | Open, 21,859 | 59 T, 21,082 |
+| 4 | Open, 21,853 | Open, 49,814 |
+| 8 | Open, 21,855 | Open, 47,801 |
+| 16 | Open, 21,850 | 217 T, 51,593 |
+
+The successful rows use zero Phase B learning ticks. All three variants in each row agree on completion, T when complete, and joint-generator law ticks. The wider and rotated failures differ in Phase B work by up to 13 ticks. For 16 pads, the wider snapshot takes 2.16 ms to ingest instead of 0.40 ms, with identical planner law work. The sixteen-pad witness has 19 words and uses a far field. The first-move bound on the existing alternating long parkour still passes. The four- and eight-pad targets remain open even though the same geometry admits a longer passage. The phase variation solves some next contacts and leaves arrivals requiring an earlier phase or another bearing unresolved.
+
+The replay driver and traces are `contact-scale.rs`, `contact-scale.txt` and `contact-scale-baseline.txt` under `D:/path-tracing-evidence/folded-planner/joint-flights`. The inputs are replayed through the law to the first accepted arrival. The copied 26.3 server additionally judges the isolated courses with a powered finish plate and a settled body.
+
+The two-pad strip and its rotated copy each power the finish plate. The final build also powers the sixteen-pad plate in Survival with 20 health, zero horizontal velocity and 217 applied controls. Its first input comes after 5.80 s in this run. The server and bot run on a private rig and an inactive desktop. The private server permits flight to avoid a disconnect while the interpreted client loads a distant test spawn. The bot uses ordinary movement controls. Initial fixture commands issued before the bot landed or its support refreshed are recorded separately from the settled-start witnesses.
+
+The copied Spiral acknowledges checkpoint 1 in 92 controls at full health. The map then has the bot in Survival with an empty inventory. The movement producer is now available with that kit, and the kit's other verbs can compete under a movement witness's upper T. The next settled-face target at `[-32,62,-38]` remains open. Live work goes from zero join ticks with the kit gate to 370 join ticks with the producer available, followed by 303,614 Phase B ticks. The bot spends no controls on that request and remains on the checkpoint. Replay from the captured body also returns an open joint. The raw traces are `live-courses-landed.txt`, `live-spiral-final.txt`, `live-survival-final.txt`, `spiral-survival.txt` and `capture/hops-bot-34160.tsv`. The 23 Java 26.3 release checks and the nine Java 26.2 transfer and kit checks pass. The private rig shuts down after capture.
+
+## Capability boundary
+
+Neon's [handoff](../../archive/turns/2026-12-01-neon-handoff.md) supplies the recipe, resource, source and risk side through `engine/hyper`. Its spatial boundary takes `KitSummary` and returns `DollBracket` with lower T, p50, p95, ruin veto, log survival and structured fragility. Planner citations of observed source availability must include remaining uses when a trade supplies an effect. Covered movement witnesses supply evidence for the spatial bracket. Unresolved geometry or unsampled risk stays open. The handoff's planner work starts at the word's identity and causal premises. The fixed terrain signature is still in the atomic identity, and compounds still keep their ordered children and click context. The crate exists in the primary checkout and is outside this branch's Git history.
