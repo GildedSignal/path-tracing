@@ -1,0 +1,11 @@
+# piston: the block a piston cannot push leaves its loot where it stood. The jar's
+# `PistonBaseBlock.moveBlocks` walks `getToDestroy` backwards and calls `Block.dropResources` before
+# it writes the air, so the torch becomes an item body and the level's random takes the three jitter
+# doubles. Compare with the world of the same shape that pushes a block it can move.
+box -3 -2 -3 18 15 18
+ticks 12
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+set 2 1 8 minecraft:piston[facing=east,extended=false]
+set 3 1 8 minecraft:torch
+at 1 set 1 1 8 minecraft:redstone_block

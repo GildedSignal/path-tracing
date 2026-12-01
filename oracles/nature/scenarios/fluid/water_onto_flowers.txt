@@ -1,0 +1,10 @@
+# fluid: water flowing into a replaceable block destroys it and pays its loot. `FlowingFluid.spreadTo`
+# asks `LiquidBlockContainer` first, else calls `beforeDestroyingBlock` (for water,
+# `Block.dropResources`) and writes the liquid in the cell's place. The flowers stand on dirt, so the
+# shape cascade is not what moves them here: the water is.
+box -3 -2 -3 18 15 18
+ticks 30
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:dirt
+fill 0 1 0 5 1 5 minecraft:dandelion
+at 0 set 7 1 0 minecraft:water

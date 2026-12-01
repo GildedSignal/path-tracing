@@ -2731,9 +2731,14 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         let mut notifications = Vec::with_capacity(to_push.len() + to_destroy.len());
 
-        // Destroy frontier blocks first (reverse order)
+        // Destroy frontier blocks first (reverse order). `PistonBaseBlock.moveBlocks` 204..335 pays
+        // `Block.dropResources` before it writes the air: the block a piston cannot push leaves its
+        // loot where it stood, one body jittered by the level's random (`Block.popResource`).
         for &dpos in to_destroy.iter().rev() {
             let old = self.cell(dpos);
+            if let Some(loot) = crate::items::cell_loot(old.block().name()) {
+                self.pop_item(dpos, loot);
+            }
             let air = StateId::AIR;
             self.set_cell_with_flags(dpos, air, set_block_flags::DESTROYED_TO_AIR);
             notifications.push((dpos, old.block()));
