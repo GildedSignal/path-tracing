@@ -21,8 +21,10 @@ run_lane() {
   [ -n "${LANE_CONTINUE:-}" ] && { cont=(--continue); prompt="$out/continue.md"; }
   while :; do
     local left=$(( end - $(date +%s) )); [ "$left" -gt 120 ] || break
-    "$vibe" --workdir "$(cygpath -w "$wt")" --prompt-file "$(cygpath -w "$prompt")" "${cont[@]}" \
-      --model "$model" --thinking max --approval-policy auto-approve --trust \
+    # A continued session keeps its own model and thinking; Vibe refuses them on --continue.
+    local fresh=(--model "$model" --thinking max); [ ${#cont[@]} -gt 0 ] && fresh=()
+    "$vibe" --workdir "$(cygpath -w "$wt")" --prompt-file "$(cygpath -w "$prompt")" "${cont[@]}" "${fresh[@]}" \
+      --approval-policy auto-approve --trust \
       --time-limit "$left" --output-dir "$(cygpath -w "$out")" >> "$out/log.txt" 2>&1
     grep -q '"outcome": *"infrastructure_failure"' "$out/export.json" 2>/dev/null || break
     n=$((n + 1)); echo "$(date +%T) provider fault $n; continuing" >> "$out/restarts.txt"
