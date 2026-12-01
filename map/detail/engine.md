@@ -38,6 +38,8 @@ Exactness classes:
 | advisory | floats on the GPU, learned estimates, forecasts | nothing: a wrong value may only cost speed, never change T |
 | server-driven | state the server computes and the client only receives: speed modifiers by attribute packet (powder-snow frost, effects), `ticksFrozen` decay (freezing runs only in `ServerLevel`); entity data the server echoes to its own player (the sprint flag, pose, the swimming flag: `ServerEntity.sendDirtyEntityData`, applied without the client's setters) | recorded per tick and read by the law as input, never simulated, because the packet's arrival tick is network timing |
 
+For an own-motion packet, the resident runner compares the velocity bits before and after the game's application. Identical bits leave the current word running. A changed velocity invalidates the current trajectory and supplies the new observation. Hop capture records both sides of that change.
+
 There is one known exception. Elytra flight (`LivingEntity.updateFallFlyingMovement`) calls `Math.cos` and `Math.sqrt`. `Math.cos` goes through HotSpot's own implementation, so the port must reproduce it bit for bit or give it a class of its own (Phase 11).
 
 ## What it keeps and what it drops

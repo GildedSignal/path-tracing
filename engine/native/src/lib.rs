@@ -72,7 +72,7 @@ pub unsafe extern "system" fn Java_pathtracing_NativeChannel_RequestGoal(env: *m
             Some(_) => return Err("goal face".into()),
         };
         let settle = match raw_goal.get(4) { None | Some(&0) => false, Some(&1) => true, Some(_) => return Err("goal settle".into()) };
-        let mut ready = resident::request(resident::Request { state,meta,goal: plan::Goal { cell, face, settle },issue: issue as u64,version: version as u64 });
+        let mut ready = resident::request(resident::Request { state,meta,goal: plan::Goal { face, settle, ..plan::Goal::of(cell) },issue: issue as u64,version: version as u64 });
         if ready[0] == resident::READY { ready.extend([entered,qpc().0 as u64]); } Ok::<_,String>(ready)
     })()).unwrap_or_else(|_| Err("request panic".into())).unwrap_or_else(|e| resident::refusal(version as u64,e));
     result[2] = entered; result[3] = qpc().0 as u64;

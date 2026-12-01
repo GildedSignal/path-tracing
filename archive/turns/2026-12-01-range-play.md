@@ -1,0 +1,1 @@
+the lilipad portion seems slower than before. the cacti section he is determined but keeps failing and i think in different ways but still he doesn't understand the momentum cancel of the cacti. did he got faster or not on the reference tracks? ok we need to start working on far away things it is way too short of an action range for now, it is the current bottleneck.

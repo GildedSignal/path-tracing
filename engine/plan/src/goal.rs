@@ -1,5 +1,6 @@
 //! The goal is a region, and the lower bound nothing can beat.
-use law::{Aabb, BlockPos, Vec3};
+use law::{Aabb, BlockPos, PlayerState, Vec3, World};
+use law::{basis::cell::CellState, player::GameType, world_hooks::{PressurePlateState, TriggerEntity}};
 
 /// A face of B: the law's `Direction`, in Mojang's 3D-data order (down, up, north, south,
 /// west, east), which is also its wire value.
@@ -19,29 +20,88 @@ pub fn face_named(name: &str) -> Result<Face, String> {
     law::basis::cell::DIRECTION.iter().position(|&d| d == name).map(|i| Face::from_3d_data(i as u8)).ok_or_else(|| format!("invalid B face: {name}"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GoalEffect { PressurePlate }
+
 /// Touch B: the track detector's rule (bot/src/pathtracing/TrackDetector.java). A sample
 /// stops the clock when the box enclosing the body before and after the tick meets a face of
 /// B: closed on the face's plane, open on its two tangent axes, without epsilon. Standing
 /// exactly on B touches its top; an edge or a corner alone touches nothing. A selected face
 /// is the only face that counts; `None` is any face.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Goal { pub cell: BlockPos, pub face: Option<Face>, pub settle: bool }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Goal {
+    pub cell: BlockPos,
+    pub face: Option<Face>,
+    pub settle: bool,
+    pub effect: Option<GoalEffect>,
+}
 impl Goal {
     /// B, any face.
-    pub const fn of(cell: BlockPos) -> Self { Self { cell, face: None, settle: false } }
-    /// Completion check: earliest touch when `!self.settle`, or grounded & slow on target when `self.settle`.
+    pub const fn of(cell: BlockPos) -> Self { Self { cell, face: None, settle: false, effect: None } }
+    /// Keep the support cell for route generation and the plate for the goal's effect.
+    pub fn activate_plate(plate: BlockPos) -> Self {
+        Self { cell: Face::Down.relative(plate), face: Some(Face::Up), settle: true, effect: Some(GoalEffect::PressurePlate) }
+    }
+    fn plate_at_goal(&self, world: &impl World) -> Option<PressurePlateState> {
+        match world.state_id(Face::Up.relative(self.cell))?.kind() {
+            CellState::PressurePlate(plate) => Some(plate),
+            _ => None,
+        }
+    }
+    pub(crate) fn effect_available(&self, world: &impl World) -> bool {
+        self.effect.is_none() || self.plate_at_goal(world).is_some()
+    }
+    /// Geometric arrival. A settled command also checks the released controls in `reached_in`.
     pub fn reached(&self, before: &impl crate::state_view::StateSource, after: &impl crate::state_view::StateSource) -> bool {
         if !self.settle { return self.touched(before, after); }
         let a = after.view();
-        a.phase.on_ground && a.phase.velocity.horizontal_sqr() <= 0.01 && self.touched(after, after)
+        Self::settled(a.phase) && self.touched(after, after)
     }
     pub fn reached_boxes(&self, before: Aabb, after: &law::PlayerState) -> bool {
         if !self.settle { return self.touched_boxes(before, after.bounding_box()); }
         let b = after.bounding_box();
-        after.on_ground && after.velocity.horizontal_sqr() <= 0.01 && self.touched_boxes(b, b)
+        Self::settled(after) && self.touched_boxes(b, b)
+    }
+    /// A settled command releases the controls. Check the stationary contact in the law
+    /// with a fresh damage window so an active cooldown cannot mask a recurring hit.
+    pub fn reached_in(&self, world: &impl World, before: Aabb, after: &PlayerState) -> bool {
+        if !self.reached_boxes(before, after) { return false; }
+        if self.effect == Some(GoalEffect::PressurePlate) {
+            let pos = Face::Up.relative(self.cell);
+            let Some(plate) = self.plate_at_goal(world) else { return false; };
+            let body = TriggerEntity {
+                bbox: after.bounding_box(),
+                is_living: after.health > 0.0,
+                is_spectator: after.profile.game_mode == GameType::Spectator,
+                is_ignoring_block_triggers: false,
+            };
+            if plate.compute_signal_strength(pos, &[body]) == 0 { return false; }
+        }
+        if !self.settle { return true; }
+        let mut hold = after.clone();
+        hold.hurt_cooldown = Default::default();
+        // Residual fire from the approach belongs to the arrival state. This probe asks
+        // whether the place itself starts or continues a damaging contact.
+        hold.remaining_fire_ticks = 0;
+        let input = law::Input { yaw: hold.yaw, pitch: hold.pitch, ..Default::default() };
+        let Ok(effect) = law::core::step(&mut hold, world, &input) else { return false; };
+        if let Some(contact) = effect.contact {
+            law::core::hurt(&mut hold, law::core::Hit::contact(contact));
+        }
+        hold.position == after.position
+            && hold.health > 0.0
+            && Self::settled(&hold)
+            && hold.hurt_cooldown.last_raw_hit == 0.0
+    }
+    pub(crate) fn settled(state: &law::PlayerState) -> bool {
+        state.on_ground && law::core::snaps_horizontal_to_zero(state.velocity)
     }
     /// The region to reach: B's cell, or the selected face's square.
     pub fn zone(&self) -> Aabb {
+        if self.effect == Some(GoalEffect::PressurePlate) {
+            let pos = Face::Up.relative(self.cell);
+            return PressurePlateState::activation_volume(pos);
+        }
         let [x, y, z] = self.cell.map(|v| v as f64);
         let (mut lo, mut hi) = ([x, y, z], [x + 1.0, y + 1.0, z + 1.0]);
         if let Some(f) = self.face {
@@ -55,6 +115,7 @@ impl Goal {
     }
     /// The same predicate for exact generator readouts, without copying states.
     pub fn touched_boxes(&self,before:Aabb,after:Aabb)->bool {
+        if self.effect.is_some() { return after.intersects(self.zone()); }
         let h = hull(before, after);
         let (lo, hi, c) = ([h.min.x, h.min.y, h.min.z], [h.max.x, h.max.y, h.max.z], self.cell.map(|v| v as f64));
         let open = |t: usize| lo[t] < c[t] + 1.0 && hi[t] > c[t];

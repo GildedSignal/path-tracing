@@ -18,7 +18,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -34,6 +36,9 @@ import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
 
 @Mixin(ClientPacketListener.class)
 abstract class ClientPacketListenerMixin {
+    @Unique
+    private Vec3 pathtracing$beforeOwnMotion;
+
     @Inject(method = "handleSetHealth", at = @At("RETURN"))
     private void ptHealth(ClientboundSetHealthPacket packet, CallbackInfo ci) { ResidentEvents.observe("health-food"); }
     @Inject(method = "handleUpdateAttributes", at = @At("RETURN"))
@@ -67,8 +72,6 @@ abstract class ClientPacketListenerMixin {
 
     @Inject(method = "handleSetEntityMotion", at = @At("RETURN"))
     private void pathtracing$motion(ClientboundSetEntityMotionPacket packet, CallbackInfo ci) {
-        var p = Minecraft.getInstance().player;
-        if (p != null && packet.id() == p.getId()) ResidentEvents.observe("motion");
         Recorder.motionPacket(packet);
     }
 
@@ -81,6 +84,7 @@ abstract class ClientPacketListenerMixin {
         target = "Lnet/minecraft/world/entity/Entity;lerpMotion(Lnet/minecraft/world/phys/Vec3;)V"),
         locals = LocalCapture.CAPTURE_FAILHARD)
     private void ptBeforeMotion(ClientboundSetEntityMotionPacket packet, CallbackInfo ci, Entity target) {
+        if (target == Minecraft.getInstance().player) pathtracing$beforeOwnMotion = target.getDeltaMovement();
         if (LandingClientTrace.ENABLED) LandingClientTrace.beforeMotion(packet, target);
     }
 
@@ -89,6 +93,11 @@ abstract class ClientPacketListenerMixin {
         shift = At.Shift.AFTER), locals = LocalCapture.CAPTURE_FAILHARD)
     private void ptAfterMotion(ClientboundSetEntityMotionPacket packet, CallbackInfo ci, Entity target) {
         if (LandingClientTrace.ENABLED) LandingClientTrace.afterMotion(packet, target);
+        if (target == Minecraft.getInstance().player) {
+            Vec3 before = pathtracing$beforeOwnMotion;
+            pathtracing$beforeOwnMotion = null;
+            ResidentEvents.observeMotion(before, target.getDeltaMovement());
+        }
     }
 
     @Inject(method = "handleRotatePlayer", at = @At("RETURN"))

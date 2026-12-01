@@ -270,6 +270,11 @@ impl<W: World> World for RecordingWorld<'_, W> {
         self.world.block(p)
     }
 
+    fn state_id(&self, p: BlockPos) -> Option<crate::basis::cell::StateId> {
+        self.read(p, Query::Block);
+        self.world.state_id(p)
+    }
+
     fn hook_block(&self, p: BlockPos) -> &Block {
         self.read(p, Query::Hooks);
         self.world.hook_block(p)

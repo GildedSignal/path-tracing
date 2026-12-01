@@ -499,8 +499,10 @@ pub struct CachedRoute {
     pub route: Route,
     pub lo: BlockPos,
     pub hi: BlockPos,
-    /// Single-winner read cells (`(pos, mask, legs_or_full_digest)`) verified by `RecordingWorld`.
-    pub reads: Vec<(BlockPos, u8, u128)>,
+    /// Each distinct cell answer and the last word that needs it.
+    pub(crate) reads: Vec<(BlockPos, u8, u128, usize)>,
+    pub(crate) valid_from: usize,
+    pub(crate) has_edits: bool,
     pub env: (u8, bool, i32, bool),
 }
 
@@ -519,18 +521,73 @@ pub(crate) fn motion_key(s: &PlayerState) -> Vec<u64> {
     key
 }
 
-fn rebase_route(orig: &Route, start_t: u64) -> Route {
-    let mut route = orig.clone();
-    let dt = start_t as i64 - route.words.first().map_or(start_t, |w| w.end.t - u64::from(w.ticks)) as i64;
-    if dt != 0 {
-        let rebase_t = |t: u64| (t as i64 + dt) as u64;
+fn rebase_route(orig: &Route, first: usize, start_t: u64) -> Route {
+    let mut route = if first == 0 {
+        orig.clone()
+    } else {
+        let skipped_t = orig.words[first - 1].end.t - (orig.end.t - orig.ticks);
+        Route {
+            words: orig.words[first..].iter().cloned().collect(),
+            ticks: orig.ticks - skipped_t,
+            end: orig.end.clone(),
+        }
+    };
+    let old_start = orig.end.t - route.ticks;
+    if start_t != old_start {
+        let rebase_t = |t: u64| {
+            if t >= old_start { start_t.saturating_add(t - old_start) }
+            else { start_t.saturating_sub(old_start - t) }
+        };
         for w in &mut route.words {
             w.expected_end_t = rebase_t(w.expected_end_t);
             w.end.t = rebase_t(w.end.t);
+            for event in &mut w.events.marks { event.tick = rebase_t(event.tick); }
+            if let Some(span) = &mut w.events.span { span.start.t = rebase_t(span.start.t); }
         }
         route.end.t = rebase_t(route.end.t);
     }
     route
+}
+
+fn answers_read(world: &impl World, p: BlockPos, mask: u8, digest: u128) -> bool {
+    world.known_block(p).ok()
+        .and_then(|block| codec::cell(block, world.loaded(p), mask).ok())
+        .is_some_and(|cell| codec::digest(cell.bytes()) == digest)
+}
+
+impl CachedRoute {
+    fn suffix_entry(&self, start: &PlayerState) -> impl Iterator<Item = usize> + '_ {
+        // The movement accumulator is overwritten before its first read by the next law tick.
+        // Observation cannot supply its previous value. The clock is rebased, all other
+        // state including resources, velocity and contact phase has to match the proved point.
+        let mut observed = start.clone();
+        observed.t = 0;
+        observed.movement_this_tick = None;
+        let mut bits = None;
+        (self.valid_from.max(1)..self.route.words.len()).filter(move |&i| {
+            let end = &self.route.words[i - 1].end;
+            if end.position != observed.position || end.velocity != observed.velocity { return false; }
+            let mut witnessed = end.materialize();
+            witnessed.t = 0;
+            witnessed.movement_this_tick = None;
+            &witnessed.bits() == bits.get_or_insert_with(|| observed.bits())
+        })
+    }
+
+    fn invalidate(&mut self, world: &impl World, affected: impl Fn(BlockPos) -> bool) -> bool {
+        let broken = self.reads.iter()
+            .filter(|&&(p, mask, digest, last)| {
+                last >= self.valid_from && affected(p) && !answers_read(world, p, mask, digest)
+            })
+            .map(|&(_, _, _, last)| last)
+            .max();
+        if let Some(last) = broken {
+            if self.has_edits { return false; }
+            self.valid_from = last + 1;
+            self.reads.retain(|&(_, _, _, last)| last >= self.valid_from);
+        }
+        self.valid_from < self.route.words.len()
+    }
 }
 
 #[derive(Default)]
@@ -544,7 +601,7 @@ pub struct WordStore {
     coarse_index: HashMap<(u64, EntryClass), Vec<WordId>>,
     effect_index: HashMap<EffectKey, Vec<WordId>>,
     zipf_head: HashMap<EntryClass, Vec<WordId>>,
-    routes: HashMap<BlockPos, Vec<CachedRoute>>,
+    routes: HashMap<Goal, Vec<CachedRoute>>,
 }
 
 impl WordStore {
@@ -561,13 +618,13 @@ impl WordStore {
     }
 
     pub fn route_for_kit(&self, start: &PlayerState, goal: Goal, kit_key: u64) -> Option<Route> {
-        let list = self.routes.get(&goal.cell)?;
+        let list = self.routes.get(&goal)?;
         let mk = motion_key(start);
         let guard = Guard::of(start);
         let entry = list
             .iter()
-            .find(|c| c.kit_key == kit_key && c.motion_key == mk && c.guard.admits(guard, c.damage_no_regen))?;
-        Some(rebase_route(&entry.route, start.t))
+            .find(|c| c.valid_from == 0 && c.kit_key == kit_key && c.motion_key == mk && c.guard.admits(guard, c.damage_no_regen))?;
+        Some(rebase_route(&entry.route, 0, start.t))
     }
 
     pub fn route_for_kit_in_world(
@@ -577,24 +634,53 @@ impl WordStore {
         kit_key: u64,
         world: &impl World,
     ) -> Option<Route> {
-        let list = self.routes.get(&goal.cell)?;
+        self.witnessed_route(start, goal, kit_key, world).map(|(route, _)| route)
+    }
+
+    pub(crate) fn witnessed_route(
+        &self,
+        start: &PlayerState,
+        goal: Goal,
+        kit_key: u64,
+        world: &impl World,
+    ) -> Option<(Route, usize)> {
+        let list = self.routes.get(&goal)?;
+        if !goal.effect_available(world) { return None; }
         let mk = motion_key(start);
         let guard = Guard::of(start);
         let env = (world.difficulty(), world.natural_regeneration(), world.min_y(), world.fast_lava());
-        let entry = list.iter().find(|c| {
-            c.kit_key == kit_key
-                && c.env == env
-                && c.motion_key == mk
-                && c.guard.admits(guard, c.damage_no_regen)
-                && c.reads.iter().all(|&(p, mask, digest)| {
-                    world
-                        .known_block(p)
-                        .ok()
-                        .and_then(|b| codec::cell(b, world.loaded(p), mask).ok())
-                        .is_some_and(|cell| codec::digest(cell.bytes()) == digest)
-                })
-        })?;
-        Some(rebase_route(&entry.route, start.t))
+        let mut best = None;
+        let mut best_t = u64::MAX;
+        for entry in list.iter().filter(|c| c.kit_key == kit_key && c.env == env) {
+            let whole = entry.valid_from == 0 && entry.motion_key == mk && entry.guard.admits(guard, entry.damage_no_regen);
+            let suffix = (!entry.has_edits).then(|| entry.suffix_entry(start)).into_iter().flatten();
+            for first in whole.then_some(0).into_iter().chain(suffix) {
+                let ticks = if first == 0 { entry.route.ticks } else { entry.route.end.t - entry.route.words[first - 1].end.t };
+                if ticks < best_t && entry.reads.iter().all(|&(p, mask, digest, last)| {
+                    last < first || answers_read(world, p, mask, digest)
+                }) {
+                    best = Some((entry, first));
+                    best_t = ticks;
+                }
+            }
+        }
+        best.map(|(entry, first)| (rebase_route(&entry.route, first, start.t), first))
+    }
+
+    /// An observed body at a recorded boundary may have different momentum or resources.
+    /// It can request a new witness for these generators. Coordinates only locate the joint.
+    pub(crate) fn suffix_proposal(&self, start: &PlayerState, goal: Goal, kit_key: u64) -> Option<(Route, usize)> {
+        let (entry, first) = self.routes.get(&goal)?.iter()
+            .filter(|entry| !entry.has_edits && entry.kit_key == kit_key)
+            .flat_map(|entry| (entry.valid_from.max(1)..entry.route.words.len())
+                .filter(move |&i| entry.route.words[i - 1].end.position == start.position)
+                .map(move |i| (entry, i)))
+            .min_by_key(|(entry, i)| entry.route.end.t - entry.route.words[*i - 1].end.t)?;
+        let mut route = rebase_route(&entry.route, first, start.t);
+        for word in &mut route.words {
+            word.events = Default::default();
+        }
+        Some((route, first))
     }
 
     pub fn file_route(&mut self, start: &PlayerState, goal: Goal, cached: CachedRoute) {
@@ -603,7 +689,7 @@ impl WordStore {
 
     pub fn file_route_for_kit(&mut self, _start: &PlayerState, goal: Goal, kit_key: u64, mut cached: CachedRoute) {
         cached.kit_key = kit_key;
-        let bucket = self.routes.entry(goal.cell).or_default();
+        let bucket = self.routes.entry(goal).or_default();
         if let Some(slot) = bucket.iter_mut().find(|c| {
             c.kit_key == cached.kit_key
                 && c.motion_key == cached.motion_key
@@ -625,27 +711,12 @@ impl WordStore {
         let mut removed = 0usize;
         self.routes.retain(|_, list| {
             let before = list.len();
-            list.retain(|entry| {
+            list.retain_mut(|entry| {
                 let in_box = (0..3).all(|a| entry.lo[a] <= p[a] && p[a] <= entry.hi[a]);
                 if !in_box {
                     return true;
                 }
-                let mut broken = false;
-                for &(cp, mask, digest) in &entry.reads {
-                    if cp != p {
-                        continue;
-                    }
-                    let Ok(b) = world.known_block(p) else { broken = true; break; };
-                    let cur = match codec::cell(b, world.loaded(p), mask) {
-                        Ok(c) => codec::digest(c.bytes()),
-                        Err(_) => { broken = true; break; }
-                    };
-                    if cur != digest {
-                        broken = true;
-                        break;
-                    }
-                }
-                !broken
+                entry.invalidate(world, |cp| cp == p)
             });
             removed += before - list.len();
             !list.is_empty()
@@ -664,29 +735,14 @@ impl WordStore {
         let mut removed = 0usize;
         self.routes.retain(|_, list| {
             let before = list.len();
-            list.retain(|entry| {
+            list.retain_mut(|entry| {
                 let overlaps = entry.lo[0] <= sx1 && entry.hi[0] >= sx0
                     && entry.lo[1] <= sy1 && entry.hi[1] >= sy0
                     && entry.lo[2] <= sz1 && entry.hi[2] >= sz0;
                 if !overlaps {
                     return true;
                 }
-                let mut broken = false;
-                for &(cp, mask, digest) in &entry.reads {
-                    if cp[0] < sx0 || cp[0] > sx1 || cp[1] < sy0 || cp[1] > sy1 || cp[2] < sz0 || cp[2] > sz1 {
-                        continue;
-                    }
-                    let Ok(b) = world.known_block(cp) else { broken = true; break; };
-                    let cur = match codec::cell(b, world.loaded(cp), mask) {
-                        Ok(c) => codec::digest(c.bytes()),
-                        Err(_) => { broken = true; break; }
-                    };
-                    if cur != digest {
-                        broken = true;
-                        break;
-                    }
-                }
-                !broken
+                entry.invalidate(world, |cp| (0..3).all(|a| cp[a].div_euclid(16) == section[a]))
             });
             removed += before - list.len();
             !list.is_empty()
@@ -910,14 +966,18 @@ impl WordStore {
         self.work.compounds_total = self.words.iter().filter(|w| matches!(w.body, WordBody::Compound(_))).count() as u64;
     }
 
-    /// The compound of `parts` in order, flattened to atomics; its regime runs from the first
-    /// part's entry to the last part's exit.
+    /// Keep the child words. Intern by the atomic sequence so equivalent parenthesizations
+    /// still share the same word and its observed entry and exit.
     fn intern(&mut self, parts: &[WordId]) -> WordId {
         let mut flat = Vec::new();
+        let mut stack = Vec::new();
         for &id in parts {
-            match &self.words[id.0].body {
-                WordBody::Compound(atoms) => flat.extend_from_slice(atoms),
-                WordBody::Atomic { .. } => flat.push(id),
+            stack.push(id);
+            while let Some(child) = stack.pop() {
+                match &self.words[child.0].body {
+                    WordBody::Compound(parts) => stack.extend(parts.iter().rev().copied()),
+                    WordBody::Atomic { .. } => flat.push(child),
+                }
             }
         }
         if let Some(&cid) = self.by_compound.get(&flat) {
@@ -940,7 +1000,7 @@ impl WordStore {
             exit: last.exit,
             defect_fine: first.defect_fine,
             defect_coarse: first.defect_coarse,
-            body: WordBody::Compound(flat.clone()),
+            body: WordBody::Compound(parts.to_vec()),
             delta_along,
             delta_y,
             ticks_min,

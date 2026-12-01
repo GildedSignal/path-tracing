@@ -85,6 +85,7 @@ On his server vanilla loads 625 chunks around a player and ticks 441, because a 
 - **Far from every player: frozen.** Outside loaded chunks nothing ticks. The engine knows every block from disk, and a certificate there never expires until a loader's cone arrives.
 - **Never generated:** the generator is the far field. Pregeneration covers the worlds we use. Reading only the generator's low octaves is a later option.
 - **Far in time: the same rule.** Precision follows time-to-use: certify what will be executed before its certificates are likely to break; the rest stays a bracket.
+- **At the edge of observation**, a distant command keeps its final goal. A counted word cuts at the first uncovered part of its worldtube. It can dispatch the approach and brake when the law witnesses a place to hold. The next request uses the actual arrival and opens on a new receipt for the needed section. The edge follows available observations and the stopping witness. The section address names the observation.
 - *Killed if:* the overturn rate (fine overturning coarse beyond its bracket) exceeds what the bracket states.
 
 ### 4.4 The swarm: local rules that come with proofs

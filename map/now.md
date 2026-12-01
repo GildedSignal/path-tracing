@@ -30,7 +30,7 @@ What is in flight and what comes next. Rewritten freely; history lives in git.
 
 ## Next, in order
 
-0. **A gap is the gait's arc, not a defect** ([Spiral](../jobs/spiral-session/report.md): 10⁵ learn ticks a jump, refused; floor 1 µs). Detour: least T-to-go, learn while moving.
+0. **Spiral:** extend the [takeoff join](detail/learning.md) to recursive cuts and certified detours. Keep failed joints so they teach the next flight.
 
 1. **Remaining live gaps:** empty-hotbar (`blocks=0`) `ametwoodbox` live check and a face-track flight (B on a wall or ceiling face).
 2. **Further law compression & gaps:** close remaining law behavior toward the `7,920`-line Fermi floor plus client 5-tick break cooldown in the law.

@@ -15,6 +15,7 @@ pub(super) type Cells = (BlockPos, BlockPos);
 #[derive(Clone)]
 pub(super) struct Window {
     pub first: BlockPos,
+    pub observation: Option<BlockPos>,
     pub exceptions: usize,
     pub bounds: Cells,
     pub prefixes: Vec<List<WordStep, 12>>,
@@ -31,6 +32,23 @@ pub(crate) fn cells(h: Aabb, floor: i32, radius: f64, height: f32) -> Cells {
         [(h.min.x - radius).floor() as i32, floor.min(h.min.y.floor() as i32), (h.min.z - radius).floor() as i32],
         [(h.max.x + radius).floor() as i32, (h.max.y + f64::from(height)).floor() as i32, (h.max.z + radius).floor() as i32],
     )
+}
+
+fn uncovered<S: CorridorSource>(source: &S, (lo, hi): Cells, at: Motion) -> Option<BlockPos> {
+    let (observed_lo, observed_hi) = source.bounds_box()?;
+    let foot = [at.p.x.floor() as i32, at.p.y.floor() as i32, at.p.z.floor() as i32];
+    let mut cell = std::array::from_fn(|i| foot[i].clamp(observed_lo[i], observed_hi[i]));
+    for axis in [0, 2] {
+        if lo[axis].saturating_sub(1) < observed_lo[axis] {
+            cell[axis] = observed_lo[axis].saturating_sub(1);
+        } else if hi[axis].saturating_add(1) > observed_hi[axis] {
+            cell[axis] = observed_hi[axis].saturating_add(1);
+        } else {
+            continue;
+        }
+        return Some(cell);
+    }
+    None
 }
 
 impl Span {
@@ -141,14 +159,15 @@ pub(super) fn cut<S: CorridorSource>(mut crossing: Crossing<'_>, arrival: Result
     let floor = crossing.proof.min[1];
     let label = crossing.proof.label;
     let bounds = cells(Aabb { min: crossing.min, max: crossing.max }, floor, crossing.radius, crossing.from.pose.height());
-    let (mut first, exceptions) = match source.corridor_query(codec, label, bounds.0, bounds.1) {
+    let (outer, exceptions) = match source.corridor_query(codec, label, bounds.0, bounds.1) {
         CorridorResult::Clear(proof) => {
             arrival?;
             for w in &mut crossing.words { w.certificate = proof.clone(); }
             return Ok(Cut::Clear(crossing.words));
         }
+        CorridorResult::Unknown(Refusal::Coverage | Refusal::Loaded) => (None, 1),
         CorridorResult::Unknown(reason) => return Ok(Cut::Unknown(reason)),
-        CorridorResult::Exception { first_pos, exceptions } => (first_pos, exceptions),
+        CorridorResult::Exception { first_pos, exceptions } => (Some(first_pos), exceptions),
     };
     let end: u32 = crossing.words.iter().map(|w| w.events.span.as_ref().unwrap().periods()).sum();
     let (mut lo, mut hi) = (0u32, end);
@@ -162,9 +181,13 @@ pub(super) fn cut<S: CorridorSource>(mut crossing: Crossing<'_>, arrival: Result
         }
     }
     let (hit, _, b, _, _) = crossing.checkpoint(lo, false);
-    if let CorridorResult::Exception { first_pos, .. } = source.corridor_query(codec, label, b.0, b.1) {
-        first = first_pos;
-    }
+    let first = match source.corridor_query(codec, label, b.0, b.1) {
+        CorridorResult::Exception { first_pos, .. } => Some(first_pos),
+        CorridorResult::Unknown(Refusal::Coverage | Refusal::Loaded) => uncovered(source, b, hit),
+        _ => outer,
+    };
+    let Some(first) = first else { return Ok(Cut::Unknown(Refusal::Coverage)); };
+    let observation = (!source.loaded(first)).then_some(first);
     let mut prefixes = Vec::new();
     for c in (0..=lo).rev() {
         let (m, body, _, r, mut words) = crossing.checkpoint(c, true);
@@ -183,5 +206,5 @@ pub(super) fn cut<S: CorridorSource>(mut crossing: Crossing<'_>, arrival: Result
     if prefixes.is_empty() {
         prefixes.push(List::new());
     }
-    Ok(Cut::Defect(Window { first, exceptions, bounds: b, prefixes }))
+    Ok(Cut::Defect(Window { first, observation, exceptions, bounds: b, prefixes }))
 }

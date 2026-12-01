@@ -17,6 +17,7 @@ pub use store::SharedFieldSnapshot;
 pub mod word_store;
 mod cut;
 mod defect;
+mod joint;
 mod far_field;
 mod certify;
 pub mod solve;

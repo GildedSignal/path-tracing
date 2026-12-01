@@ -16,7 +16,7 @@ use words::{
     program::{HeldPredicate::{Always, Never, OnGround}, tiny_program_id},
 };
 use crate::{
-    Goal, cut,
+    Goal, cut, joint,
     inline::List,
     kit::{FieldEdit, HandStep, KitCounts, KitOp, KitView, ObligationLedger, cell_box, digest_edits},
     solve::{Stage, ThinkingCosts, WordEvents, WordStep, extend_corridor},
@@ -1066,7 +1066,7 @@ fn exec_atomic_raw<W: World>(
         if collected_now {
             any_drop_collected = true;
         }
-        if goal.reached_boxes(prev_box, &s) {
+        if goal.reached_in(world, prev_box, &s) && grid_missing.is_none_or(|g| g.check().is_ok()) {
             hit_goal = true;
             break;
         }
@@ -1171,7 +1171,7 @@ fn exec_atomic_raw<W: World>(
             return AtomicOutcome::Failed;
         }
 
-        let braked = !holding_for_drop && program_id == words::program::P_BRAKE && s.on_ground && s.velocity.horizontal_sqr() <= 0.01;
+        let braked = !holding_for_drop && program_id == words::program::P_BRAKE && Goal::settled(&s);
         if landed || stepped || hit_wall || stalled || stuck_on_ground || support_ends || medium_changed || opening_cleared || kit_window || braked {
             break;
         }
@@ -1476,7 +1476,7 @@ fn step_kit_node<S: World>(
             delta.rollback(mark);
             return None;
         }
-        if goal.reached_boxes(prev, &s) {
+        if goal.reached_in(delta, prev, &s) && grid.check().is_ok() {
             if t < land {
                 if restore_required {
                     delta.rollback(mark);
@@ -1493,7 +1493,7 @@ fn step_kit_node<S: World>(
             break;
         }
     }
-    if still && goal.reached(&s, &s) {
+    if still && goal.reached_in(delta, s.bounding_box(), &s) && grid.check().is_ok() {
         hit_goal = true;
     }
     delta.rollback(mark);
@@ -1716,13 +1716,14 @@ pub(super) fn solve_defect<S: CorridorSource>(
     let mut proposals_tried = 0u64;
     let mut proposal_hits = 0u64;
     let mut raw_learn_ticks = 0u64;
+    let mut joint_ticks = 0u64;
 
     // Phase A: propose from the WordStore only, no learning: raw try_tick on the observed world;
     // with a kit, on its delta, each click instantiated from its frame-relative template.
     let mut best: Option<(u64, usize, Vec<WordStep>, Vec<ObservedStep>)> = None;
     // A route stitched from guessed words (coarse or regime-head, not this defect's own) leaves
     // the bracket open: its T is not known to be the site's, so learning still runs under it.
-    let mut best_guessed = false;
+    let mut refine = false;
     let mut prop_ticks = 0u64;
     let has_words = store.words.borrow().work.words_total > 0;
 
@@ -1747,14 +1748,14 @@ pub(super) fn solve_defect<S: CorridorSource>(
         let mut saw_fine = false;
         while let Some(Reverse((_, _, idx))) = heap.pop() {
             let cap = if best.is_some() {
-                if !best_guessed { 1_500 } else { 1_000 }
+                if !refine { 1_500 } else { 1_000 }
             } else if saw_fine {
                 900
             } else {
                 360
             };
             let pop_cap = if best.is_some() {
-                if !best_guessed { 24 } else { 12 }
+                if !refine { 24 } else { 12 }
             } else if saw_fine {
                 16
             } else {
@@ -1774,10 +1775,14 @@ pub(super) fn solve_defect<S: CorridorSource>(
             best_bucket.insert(b, arena[idx].arrival);
             pops += 1;
 
-            if goal.reached(&arena[idx].state, &arena[idx].state) && clear(&arena[idx]) {
+            delta.rollback(0);
+            for &(p, id) in &arena[idx].edits { delta.set(p, id); }
+            let state = &arena[idx].state;
+            grid.reset_missing();
+            if clear(&arena[idx]) && goal.reached_in(&delta, state.bounding_box(), state) && grid.check().is_ok() {
                 let (pl, steps, obs) = reconstruct(&arena, idx, Vec::new(), Vec::new());
                 best = Some((arena[idx].arrival, pl, steps, obs));
-                best_guessed = guessed[idx];
+                refine = guessed[idx];
                 proposal_hits += 1;
                 continue;
             }
@@ -1791,7 +1796,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
             for (wid, known) in wids {
                 if known { saw_fine = true; }
                 let cap = if best.is_some() {
-                    if !best_guessed { 1_500 } else { 1_000 }
+                    if !refine { 1_500 } else { 1_000 }
                 } else if saw_fine {
                     900
                 } else {
@@ -1850,7 +1855,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
                         proposal_hits += 1;
                         progressed = true;
                         best = Some((child.arrival, pl, full_s, full_o));
-                        best_guessed = child_guessed;
+                        refine = child_guessed;
                         break;
                     }
                     if child.edits.is_empty() && clear(&child) {
@@ -1863,7 +1868,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
                                 proposal_hits += 1;
                                 progressed = true;
                                 best = Some((tot, pl, full_s, full_o));
-                                best_guessed = child_guessed;
+                                refine = child_guessed;
                             }
                             break;
                         }
@@ -1904,9 +1909,35 @@ pub(super) fn solve_defect<S: CorridorSource>(
         }
     }
 
-    // Phase B: raw best-first learning guided by the field, when Phase A missed or its route is
-    // a guess: then Phase A's T is the bound Phase B must beat.
-    if best.is_none() || best_guessed {
+    // Keep an exact movement witness as an incumbent while comparing the
+    // other actions the kit makes possible.
+    if best.is_none() {
+        if let Ok(gait) = store.gait(label, source, from, SPRINT_JUMP) {
+            let proof = CorridorProof { label, min: win.first, max: win.first, version: provenance };
+            for seed in &seeds {
+                if let Some(join) = joint::jump(&grid, &seed.state, goal, gait.phases.len(), &proof, &mut joint_ticks) {
+                    let ticks = seed.arrival + join.ticks;
+                    if best.as_ref().is_none_or(|b| ticks < b.0) {
+                        let mut steps = seed.edge_steps.clone();
+                        let prefix_len = steps.len();
+                        steps.extend(join.steps);
+                        best = Some((ticks, prefix_len, steps, join.observations));
+                    }
+                }
+            }
+            prop_ticks += joint_ticks;
+            if joint_ticks > 0 {
+                stages.push(Stage::Joint { witness_ticks: best.as_ref().map(|candidate| candidate.0), law_ticks: joint_ticks });
+            }
+            if best.is_some() {
+                refine = kit.is_some_and(|kv| kv.spec.verb_mask() & !crate::kit::VERB_INTERACT != 0);
+            }
+        }
+    }
+
+    // Phase B opens when a witness is absent or leaves alternatives unresolved.
+    // A witness supplies the T to beat.
+    if best.is_none() || refine {
         let topo = Legs::of(store, label, source, from).map_or_else(
             || Arc::new(TopoField::empty()),
             |legs| TopoField::get_or_build(store, provenance, kit_key, &grid, bounds, from, goal, kit, legs),
@@ -1963,7 +1994,13 @@ pub(super) fn solve_defect<S: CorridorSource>(
             }
             pb.best_bucket.insert(b, pb.arena[idx].arrival);
 
-            if goal.reached(&pb.arena[idx].state, &pb.arena[idx].state) && (!restore_required || pb.arena[idx].ledger.open.is_empty()) {
+            delta.rollback(0);
+            for &(ep, es) in &pb.arena[idx].edits {
+                delta.set(ep, es);
+            }
+            let state = &pb.arena[idx].state;
+            grid.reset_missing();
+            if (!restore_required || pb.arena[idx].ledger.open.is_empty()) && goal.reached_in(&delta, state.bounding_box(), state) && grid.check().is_ok() {
                 if pb.arena[idx].arrival < ub {
                     let (pl, steps, obs) = reconstruct(&pb.arena, idx, Vec::new(), Vec::new());
                     *pb.best = Some((pb.arena[idx].arrival, pl, steps, obs));
@@ -1981,11 +2018,6 @@ pub(super) fn solve_defect<S: CorridorSource>(
                         pb.incumbent_at.get_or_insert(raw_learn_ticks);
                     }
                 }
-            }
-
-            delta.rollback(0);
-            for &(ep, es) in &pb.arena[idx].edits {
-                delta.set(ep, es);
             }
 
             if let Some(kv) = kit {
@@ -2093,7 +2125,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
     stages.push(Stage::Defect { proposals: proposals_tried as u32, learn_ticks: raw_learn_ticks, certify_ticks: 0, nanos });
 
     let Some((_, prefix_len, steps, mut obs)) = best else {
-        return Err((win.exceptions, format!("defect uncrossed at {:?}: proposals={}, learn_ticks={}", win.first, proposals_tried, raw_learn_ticks)));
+        return Err((win.exceptions, format!("defect uncrossed at {:?}: proposals={}, joint_ticks={}, learn_ticks={}", win.first, proposals_tried, joint_ticks, raw_learn_ticks)));
     };
 
     for (i, ob) in obs.iter_mut().enumerate() {

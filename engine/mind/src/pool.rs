@@ -2531,6 +2531,16 @@ fn solve_slot(
                 msg: format!("NeedsJoints at {exception:?}"),
             }
         }
+        PlanOutcome::NeedsObservation { cell } => {
+            bot.phase = BotPhase::Idle;
+            PlanStatusOut {
+                bot_id,
+                status: PLAN_STATUS_REFUSED,
+                predicted_ticks: 0,
+                solve_ns,
+                msg: format!("NeedsObservation at {cell:?}"),
+            }
+        }
         PlanOutcome::Prefix(_) => unreachable!("plan::solve chains prefixes into Ready"),
         PlanOutcome::Unknown(refusal) => {
             bot.phase = BotPhase::Idle;
