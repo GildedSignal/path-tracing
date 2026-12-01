@@ -204,6 +204,7 @@ item_in_water.txt PASS
 item_on_ice-min.txt REFUSED
 item_on_ice.txt REFUSED
 item_two_drops.txt PASS
+item_wall_in_the_cell.txt FAIL
 lava_against_doors.txt FAIL
 lava_breaks_flowers.txt FAIL
 lava_channel.txt PASS
