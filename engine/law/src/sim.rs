@@ -1368,7 +1368,6 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// `Block.dropResources`: the cell's loot row, one item body per stack, where the cell stands.
     /// Every destroy site asks this one row, so no site can drop a different set.
     fn drop_loot(&mut self, pos: BlockPos, cell: StateId) {
-        if std::env::var_os("DROP_DEBUG").is_some() { eprintln!("DROP t={} {pos:?} {:?} airtight={} handling={}", self.game_time, cell.block().name(), self.ticking, self.handling_tick); }
         for stack in crate::items::loot(cell) {
             self.pop_item(pos, stack);
         }
@@ -2876,6 +2875,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     pub fn spawn_falling_block(&mut self, pos: BlockPos, cell: StateId) -> usize {
+        self.take_entity_id();
         let (x, y, z) = falling::spawn(pos[0], pos[1], pos[2]);
         let kind = cell.kind();
         let (hurt, per_dist, max_dmg) = match kind {
@@ -3476,6 +3476,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     // ------------------------------------------------------------------------
 
     pub fn spawn_boat(&mut self, position: Vec3, yaw: f32) -> usize {
+        self.take_entity_id();
         let mut b = SimBoat::default();
         b.body.boat.position = position;
         b.body.boat.yaw = yaw;
@@ -3485,6 +3486,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     pub fn spawn_living(&mut self, entity: SimLivingEntity) -> usize {
+        self.take_entity_id();
         let idx = self.living_entities.len();
         self.living_entities.push(entity);
         idx
@@ -3492,7 +3494,9 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     /// The next id nature's counter would hand out (`ServerLevel.getNextEntityId`): one counter for
     /// the whole level, every body in it, from 1. Nature resets it per scenario, so the law's first
-    /// body is its first too, and `ItemEntity`'s rest cadence `(tickCount + id) % 4` reads it.
+    /// body is its first too, and `ItemEntity`'s rest cadence `(tickCount + id) % 4` reads it —
+    /// which is why every kind takes a number at creation, not only the kinds a row reads back: a
+    /// falling block made before an item moves that item's gait.
     pub fn take_entity_id(&mut self) -> i32 {
         self.next_entity_id += 1;
         self.next_entity_id
@@ -3554,7 +3558,8 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     /// `ItemEntity.tick` for every body the world holds. `items::tick` is the row (its schedule, its
     /// fluid float, its move, its drag, its bounce, its age); the world here reads what the row
-    /// cannot: the fluid the body stands in, the floor it stands on and that floor's friction.
+    /// cannot: the fluid the body stands in, the sweep it moves through, and the friction of the
+    /// cell the jar's `getBlockPosBelowThatAffectsMyMovement` names.
     fn tick_items(&mut self) -> usize {
         let mut ticked = 0usize;
         for i in 0..self.items.len() {
@@ -3571,20 +3576,17 @@ impl<'a, W: World> SimWorld<'a, W> {
                 Some((FlowKind::Lava { .. }, _)) => crate::items::Fluid::Lava,
                 _ => crate::items::Fluid::None,
             };
-            let below = [here[0], here[1] - 1, here[2]];
-            let floor_friction = self.world().block(below).friction;
-            let floor_top = self.world().block(below).shape.view().max_y();
-            let floor_empty = self.world().block(below).shape.is_empty();
-            let (ground, friction) = if floor_empty {
-                (None, 0.6f32)
-            } else {
-                (Some(below[1] as f64 + floor_top), floor_friction)
-            };
+            let friction = self.world().block(crate::basis::body::below_cell(it.body.position)).friction;
             // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
             // `tickCount` grows: the body's first walk reads 1, so its clock is one past
             // `first_tick` however long it waited to be walked.
             let now = (self.game_time - it.first_tick + 1) as i32;
-            let events = crate::items::tick(&mut it.body, now, fluid, ground, friction, 0.0);
+            let at = it.body.position;
+            let events = crate::items::tick(&mut it.body, now, fluid, friction, |wanted| {
+                // `AbstractBoat.maxUpStep() == 0.0f`'s cousin: a non-living body never steps up, so
+                // the move is the sweep alone (`Entity.collide` with no candidate heights).
+                self.swept_move(crate::items::aabb(at), wanted, 0.0)
+            });
             if events.despawn {
                 it.removed = true;
             }
