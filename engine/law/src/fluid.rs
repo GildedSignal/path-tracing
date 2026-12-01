@@ -143,7 +143,8 @@ pub enum LavaContact {
 /// goes.
 pub use crate::fluid_flow::{
     can_waterlog_container, compute_spread_directions, get_new_liquid, should_spread_liquid,
-    side_amount, spread_write, spreads_to_sides, water_replaced_by, water_replaces_lava, NO_HOLE,
+    side_amount, spread_write, spreads_to_sides, water_replaced_by, water_replaces_lava, waterlogs,
+    write_lands, FLOWING, NO_HOLE,
 };
 
 #[cfg(test)]
