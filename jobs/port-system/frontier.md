@@ -25,7 +25,7 @@ fresh-world survival and 6B6T), kept where it serves completeness and re-ordered
 | b1 | builds the queue returned: the item entity in `SimWorld` (drops, pickup, merging, despawn); it exists and is judged, its lateral collision is next | motion | 6, and every drop |
 | b2 | a mob's tick in `SimWorld`: idle AI's random draws (4 LCG steps a tick, zombie 10), then goals and navigation | motion, state | 6, and every mob after it |
 | b3 | primed TNT and the minecart as bodies in `SimWorld` | motion | 2 |
-| b4 | (a judge lane, after the surface lanes merge, not a port lane) the judge prints the pearl's yaw from the law, not a constant 0 (port-4); the judge plays `cmd` (summon, setblock, fill, effect, item, damage, data) as law ops; `REFUSED` names the rest | all | every family that sets state with a command |
+| b4 | done (judge-play): kinds reach their rows, no constants, ten `cmd` verbs played; the player on the law is `judge-player`, running; the judge plays `cmd` (summon, setblock, fill, effect, item, damage, data) as law ops; `REFUSED` names the rest | all | every family that sets state with a command |
 | 0 | judge what is called ported: `explosion`, `projectiles`, `combat` (receiving side), `pearl`, `items` pickup, `fluid` with lava | motion, then state | the "already ported" list: ported is not judged |
 | 1 | damage received: armor, toughness, protection, `invulnerableTime`, the higher-hit override, fire, fall, drowning | state | 4 |
 | 2 | food and healing: `FoodData.tick`, exhaustion, starvation, saturation regen | state, player | 5 |
