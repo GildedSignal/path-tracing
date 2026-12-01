@@ -12,20 +12,21 @@ Numbers are printed, never quoted: `bash scripts/yardstick.sh` prints the law's 
 
 Labour is cheap and verification is the bottleneck: a lane that ports a mechanism and writes its own expected values can be wrong twice in the same direction. The witness tables mostly cannot catch that: the rows produced by running Mojang's code are a few percent; the rest are a model's reading of the bytecode (`# source: jar`) or the law's own output (`# source: derived from engine/law/src/…`), which pins our behaviour, bugs included.
 
-**Nature** ([oracles/nature](../oracles/nature/README.md)) is the judge: the real server jar's `GameTestServer`, driven in lockstep on one thread and deterministic, plays a scenario (a build, edits and summons at ticks) and prints every traced cell change, every entity's position, velocity, yaw, ground flag and random state as raw bits, and the level's random. `judge` (`engine/law/src/bin/judge.rs`) plays the same scenario on `SimWorld` at nature's coordinates and seeds, and names where each stream first parts: a cell and its states, a body's tick and field, or a random by how many draws apart.
+**Nature** ([oracles/nature](../oracles/nature/README.md)) is the judge: the real server jar's `GameTestServer`, driven in lockstep on one thread and deterministic, plays a scenario (a build, edits and summons at ticks) and prints every traced cell change, every entity's position, velocity, yaw, ground flag and random state as raw bits, and the level's random. `judge` (`engine/law/src/bin/judge.rs`) plays the same scenario on `SimWorld` at nature's coordinates and seeds, and names where each stream first parts: a cell and its states, a body's tick and field, or a random by how many draws apart. Nature also prints each entity's state as the game serializes it (`N` lines: health, fire, air, effects, a mob's phase), and either jar runs: `delta.sh` lists the scenarios whose trace parts between 26.2 and 26.3.
 
 **The system the lanes run on.** The integrator builds and owns it; the lanes port with it ([recipe](../jobs/port-lane/recipe.md)).
 
 - **Nature is paid once per scenario, ever:** `nature.sh` caches each trace by the scenario's content and the harness, shared by every lane and worktree on D:. A lane's loop is its build plus about a second of judging.
 - **One command:** `judge.sh [family]` generates the corpus (`corpus.pl`, the generator) plus the hand-written `scenarios/`, fetches nature, builds the law in the lane's worktree and judges every scenario in one process.
 - **The ratchet:** `verdicts.txt` holds every scenario's verdict; no `PASS` may fall, and `--accept` records new passes. Only the integrator rebases it, when the judge itself sees more.
-- **Verdicts that point:** a `FAIL` names the first parting; `INERT` is a scenario that proves nothing; `REFUSED` is what the law cannot express yet.
+- **Verdicts that point:** a `FAIL` names the first parting; `INERT` is a scenario that proves nothing; `REFUSED` is what the law cannot express yet. A state path the law does not model is counted as unjudged, never failed: that count is the next surface to port.
+- **The bridge:** a pool of sixteen regions makes nature cheap per scenario; `shrink.sh` cuts a failing world to its smallest; `queue.sh` groups failures by the defect they name and hands them out one claim each; law mutants (`recall.sh`) measure what the bridge finds; `worldgen` samples worlds the hand corpus never wrote.
+- **The lanes:** headless DeepSeek runs through Vibe (`jobs/port-system/launch.sh`), each in its own worktree, surviving provider faults; `integrate.sh` lands a lane on `port/judge` only through the ratchet and the law's tests. When the queue is empty a lane takes the next family in [the frontier](../jobs/port-system/frontier.md): the bot's needs (the Dragon race, then survival and 6B6T), ordered by what nature observes.
 
 ## The order
 
-1. **The lane recipe on three lanes**, serially, judged. The army goes out only if two of three pass unaided.
-2. **The army**, by the census, what the bot meets first first; merges gated by the ratchet; a fold sweep by the strongest model every twenty silos; the scheduler and generator proposals ([generators](../jobs/port-judge/generators.md)) handed out as folds.
-3. **The judge keeps widening** as lanes need it: items, primed TNT, minecarts and mob AI in the law runner; scheduled ticks and block events in the trace; the derived and transcribed tables judged against nature.
+1. **The army**, by the census, what the bot meets first first; merges gated by the ratchet; a fold sweep by the strongest model every twenty silos; the scheduler and generator proposals ([generators](../jobs/port-judge/generators.md)) handed out as folds.
+2. **The judge keeps widening** as lanes need it: a player who acts, items, primed TNT, minecarts and mob AI in the law runner; the judge playing `cmd`; scheduled ticks and block events in the trace; the derived and transcribed tables judged against nature.
 
 The pathfinding algorithm is being rethought in parallel; the law serves any planner.
 

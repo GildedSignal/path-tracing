@@ -36,7 +36,7 @@ impl Surface {
     pub fn of(at: &Block, under: &Block, below: &Block, weaving: bool) -> Self {
         Self {
             friction: under.friction,
-            speed: if !at.water_block && at.speed_factor == 1.0 { under.speed_factor } else { at.speed_factor },
+            speed: crate::basis::body::speed_factor(at, under),
             jump: if at.jump_factor == 1.0 { under.jump_factor } else { at.jump_factor },
             grip: at.climbable || at.open_trapdoor_facing.is_some_and(|f| below.ladder_facing == Some(f)),
             scaffold: at.scaffolding,

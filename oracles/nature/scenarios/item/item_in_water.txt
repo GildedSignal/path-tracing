@@ -1,0 +1,7 @@
+# The item meets a fluid: the drop falls into water and rises to float in it (ItemEntity.tick
+# 75-135: setUnderwaterMovement replaces gravity, x,z drag 0.99, y climbs to 0.06).
+box 0 -2 0 16 10 16
+ticks 40
+seed 1
+fill 0 1 0 15 3 15 minecraft:water
+set 8 6 8 minecraft:redstone_wire

@@ -294,6 +294,15 @@ pub enum OpenableClass {
     Lever,
 }
 
+/// Whether a change's own sound costs the level's random: `DoorBlock`, `TrapDoorBlock` and
+/// `FenceGateBlock` `playSound` pass `0.9f + 0.1f * level.getRandom().nextFloat()` as the pitch,
+/// one `nextFloat` (one LCG step) every time they open or close; `LeverBlock.playSound` passes a
+/// constant and draws nothing. Nothing on the server hears the pitch — the trace reads the draw.
+#[inline]
+pub const fn sound_draws(class: OpenableClass) -> bool {
+    !matches!(class, OpenableClass::Lever)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RedstoneEvent {
     SetBlock {
