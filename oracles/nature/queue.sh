@@ -24,9 +24,11 @@
 #     its parting is all we have, so it joins the group with that parting, if there is one.
 #
 # seed attaches one representative per task: the shrunk scenario when oracles/nature/shrink.sh exists (or
-# $SHRINK names it), else the member with the fewest lines. A claim is an atomic rename and the claimed
-# file's mtime is the claim time, so two lanes never own one task; a claim older than six hours whose lane
-# branch has no newer commit goes back to open by itself, and `list` reaps first.
+# $SHRINK names it), else the member with the fewest lines. A task is claimed through a directory, which
+# Windows makes atomically (mv does not: ten tasks, twenty lanes, twelve winners), and the claimed file's
+# mtime is the claim time, so two lanes never own one task; a claim older than six hours whose lane branch
+# has no newer commit goes back to open by itself, and `list` reaps first. A group the v0 rule wrote takes
+# v1's signature and key when its parting comes back, so a queue lanes are working in keeps its tasks.
 #
 # QUEUE moves the queue (default D:/path-tracing-target/queue). SCENARIO_DIRS adds the directories seed
 # searches for a scenario by name, on top of the verdicts file's own directory and corpus.
@@ -115,6 +117,22 @@ signature_of() {  # <name> <parting>
 }
 
 # ---- the queue ------------------------------------------------------------------------------------
+
+# A task is claimed through a directory under .claim/: Windows makes a directory atomically and shows
+# the one that is there, while mv falls back to copy-unlink when a file is open elsewhere and lets two
+# lanes win one task (measured: twelve winners for ten tasks).
+take() {  # <key>: the claim on a task, waiting a moment for another lane's command to finish
+  local n=0
+  mkdir -p "$q/.claim"
+  until mkdir "$q/.claim/$1" 2>/dev/null; do
+    n=$((n + 1))
+    [ $n -lt 50 ] || return 1
+    sleep 0.1
+  done
+  return 0
+}
+trytake() { mkdir -p "$q/.claim"; mkdir "$q/.claim/$1" 2>/dev/null; }
+drop() { rmdir "$q/.claim/$1" 2>/dev/null || rm -rf "$q/.claim/$1"; }
 
 lock() {
   local n=0
@@ -225,9 +243,58 @@ find_group_by_parting() {  # <norm parting>: a queued group whose signature has 
   return 1
 }
 
+# A group the v0 rule wrote (its signature is the parting alone) takes v1's signature and key: the queue
+# the lanes are working in keeps its tasks when the rule changes under it, instead of doubling them.
+canon() {  # one spacing, whatever wrote the signature (v0 left runs of spaces where it cut coordinates)
+  local s=" $1"
+  while [ "$s" != "${s//  / }" ]; do s=${s//  / }; done
+  s=${s# }; s=${s% }
+  printf '%s' "$s"
+}
+v0_form() {  # the signature as the v0 rule wrote it: no step count
+  local s="$1"
+  if [[ $s =~ (.*)took\ [0-9]+\ LCG\ steps(.*) ]]; then s="${BASH_REMATCH[1]}took # LCG steps${BASH_REMATCH[2]}"; fi
+  canon "$s"
+}
+adopt_v0_group() {  # <norm> <tag> <key>: the adopted file, or nothing
+  local g l want
+  local -a out=()
+  want=$(v0_form "$1")
+  for g in "$q"/open/*.task; do
+    [ -f "$g" ] || continue
+    while IFS= read -r l; do case "$l" in "signature: "*) break;; esac; done < "$g"
+    l=${l#signature: }
+    case "$l" in *"[block="*) continue;; esac
+    [ "$(v0_form "$l")" = "$want" ] || continue
+    out=()
+    while IFS= read -r l; do
+      case "$l" in "signature: "*) out+=("signature: $1 $2");; *) out+=("$l");; esac
+    done < "$g"
+    printf '%s\n' "${out[@]}" > "$g.new" && mv "$g.new" "$g" && mv "$g" "$q/open/$3.task"
+    printf '%s' "$q/open/$3.task"
+    return 0
+  done
+  return 1
+}
+
+# A v0 group a lane holds (or one that is done) is still that defect: a row with its parting is not new.
+v0_held() {  # <norm parting>
+  local g l want
+  want=$(v0_form "$1")
+  for g in "$q"/claimed/*.task.* "$q"/done/*.task.*; do
+    [ -f "$g" ] || continue
+    while IFS= read -r l; do case "$l" in "signature: "*) break;; esac; done < "$g"
+    l=${l#signature: }
+    case "$l" in *"[block="*) continue;; esac
+    [ "$(v0_form "$l")" = "$want" ] && return 0
+  done
+  return 1
+}
+
 reap() {  # reopen the claims older than six hours whose lane branch has no newer commit
   local f b key lane claimed age tip now reopened=0
   now=$(date +%s)
+  find "$q/.claim" -mindepth 1 -maxdepth 1 -mmin +10 -exec rm -rf {} + 2>/dev/null || true
   for f in "$q"/claimed/*.task.*; do
     [ -f "$f" ] || continue
     b=$(basename "$f")
@@ -238,8 +305,10 @@ reap() {  # reopen the claims older than six hours whose lane branch has no newe
     [ "$age" -ge $stale_secs ] || continue
     tip=$(git -C "$root" log -1 --format=%ct "lane/$lane" 2>/dev/null || git -C "$root" log -1 --format=%ct "$lane" 2>/dev/null || echo 0)
     [ "${tip:-0}" -gt "$claimed" ] && continue
+    trytake "$key" || continue               # a lane's own command is on it: leave it
     note "$f" "returned: lane $lane claimed $((age / 3600))h ago, no commit on lane/$lane since"
-    mv "$f" "$q/open/$key.task" || continue
+    if mv "$f" "$q/open/$key.task" 2>/dev/null; then rm -f "$f" 2>/dev/null || true; else drop "$key"; continue; fi
+    drop "$key"
     reopened=$((reopened + 1))
     echo "queue: reopened $key from $lane ($((age / 3600))h, no commit)"
   done
@@ -260,15 +329,18 @@ case "${1:-list}" in
          { rest = $0; sub(/^[^ \t]+[ \t]+[^ \t]+[ \t]+/, "", rest); print $1 "\t" $2 "\t" rest }' "$vf" > "$rows"
     new=0; grown=0; kept=0
     while IFS=$'\t' read -r name word rest; do
-      signature_of "$name" "$rest"
+      signature_of "$name" "$word $rest"
       norm="$sig_norm"; tag="$sig_tag"
       key=$(printf '%s %s' "$norm" "$tag" | sha256sum)
       key=${key:0:12}
       if [ -e "$q"/claimed/"$key".task.* ] || [ -e "$q"/done/"$key".task.* ]; then kept=$((kept + 1)); continue; fi
       if [ "$tag" = "[block=? entity=?]" ] && find_group_by_parting "$norm" >/dev/null; then kept=$((kept + 1)); continue; fi
       f="$q/open/$key.task"
+      if [ ! -f "$f" ]; then f=$(adopt_v0_group "$norm" "$tag" "$key") || f="$q/open/$key.task"; fi
+      if [ ! -f "$f" ] && v0_held "$norm"; then kept=$((kept + 1)); continue; fi
       if [ -f "$f" ]; then
-        if ! has_scenario "$f" "$name"; then
+        if has_scenario "$f" "$name"; then kept=$((kept + 1))
+        else
           printf '  %s  %s %s\n' "$name" "$word" "$rest" >> "$f"
           grown=$((grown + 1))
           refresh_rep "$f"
@@ -293,8 +365,14 @@ case "${1:-list}" in
   claim)
     lane="${2:?usage: queue.sh claim <lane>}"
     for f in $(ls -S "$q"/open/*.task 2>/dev/null); do
-      t="$q/claimed/$(basename "$f").$lane"
-      if mv "$f" "$t" 2>/dev/null; then touch "$t"; echo "$t"; exit 0; fi
+      key=$(basename "$f" .task)
+      trytake "$key" || continue
+      t="$q/claimed/$key.task.$lane"
+      if mv "$f" "$t" 2>/dev/null; then
+        rm -f "$f" 2>/dev/null || true        # a copy that could not unlink its source
+        touch "$t"; drop "$key"; echo "$t"; exit 0
+      fi
+      drop "$key"
     done
     echo "queue: nothing open" >&2; exit 1 ;;
   done)
@@ -304,15 +382,20 @@ case "${1:-list}" in
     case "$b" in *.task.*) ;; *) echo "queue: $t is open, not claimed: no lane holds it" >&2; exit 2;; esac
     held="${b#*.task.}"
     [ -z "$lane" ] || [ "$held" = "$lane" ] || { echo "queue: $b is held by $held, not $lane" >&2; exit 2; }
-    mv "$t" "$q/done/$b" && echo "queue: done $b" ;;
+    key="${b%%.task.*}"
+    take "$key" || { echo "queue: $b is held by another queue command; try again" >&2; exit 3; }
+    if mv "$t" "$q/done/$b" 2>/dev/null; then rm -f "$t" 2>/dev/null || true; drop "$key"; echo "queue: done $b"
+    else drop "$key"; exit 2; fi ;;
   release)
     t="${2:?usage: queue.sh release <task> [why]}"; shift 2 || true; why="${*:-}"
     [ -f "$t" ] || { echo "queue: no such task: $t" >&2; exit 2; }
     b=$(basename "$t")
     case "$b" in *.task.*) ;; *) echo "queue: $t is not claimed" >&2; exit 2;; esac
     key="${b%%.task.*}"; lane="${b#*.task.}"
+    take "$key" || { echo "queue: $b is held by another queue command; try again" >&2; exit 3; }
     note "$t" "returned: lane $lane, ${why:-released without a word}"
-    mv "$t" "$q/open/$key.task" && echo "queue: released $key from $lane" ;;
+    if mv "$t" "$q/open/$key.task" 2>/dev/null; then rm -f "$t" 2>/dev/null || true; drop "$key"; echo "queue: released $key from $lane"
+    else drop "$key"; exit 2; fi ;;
   reap)
     reap ;;
   list)
