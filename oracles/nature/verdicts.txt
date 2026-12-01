@@ -161,6 +161,7 @@ cows_crammed.txt FAIL
 door_by_button.txt REFUSED
 dot_stays.txt PASS
 floor_hopper_stays.txt PASS
+follows_lever.txt PASS
 gravel_h1.txt PASS
 gravel_h16.txt PASS
 gravel_h2.txt PASS
@@ -218,6 +219,7 @@ sand_onto_rail.txt FAIL
 sand_onto_slab.txt FAIL
 sand_onto_torch.txt FAIL
 sand_tower_10.txt PASS
+signal_returns.txt PASS
 slime_honey_split.txt PASS
 slime_structure.txt PASS
 smoke.txt FAIL
@@ -230,8 +232,9 @@ suspicious_sand_h16.txt FAIL
 suspicious_sand_h2.txt FAIL
 suspicious_sand_h40.txt FAIL
 suspicious_sand_h5.txt FAIL
+through_wire.txt PASS
 tnt_primed.txt REFUSED
-torch_and_lamp.txt FAIL
+torch_and_lamp.txt PASS
 torch_clock.txt PASS
 up_under_sand.txt FAIL
 water_against_doors.txt FAIL
