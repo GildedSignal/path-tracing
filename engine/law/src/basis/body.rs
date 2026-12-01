@@ -165,6 +165,27 @@ impl AffineBody {
     }
 }
 
+/// `LivingEntity.travelInLava 30-105`: the medium's own drag and sink, after the move. Deep lava
+/// scales the whole velocity by `0.5`; shallow lava scales `(0.5, 0.8f, 0.5)` and then takes
+/// `getFluidFallingAdjustedMovement`'s vertical (`y - gravity / 16`, or `-0.003` flat when the fall
+/// already sits at that fixed point). Either way the vertical then loses `gravity / 4` — a body in
+/// lava sinks a quarter as fast as it falls, which is why one resting in a pool holds `vy` at
+/// `-0.02` and not at the air's `-0.0784`. No mob in the law sprints, so the jar's `isSprinting`
+/// gate on the falling adjustment is not a parameter here.
+#[inline]
+pub fn lava_drag(v: Vec3, gravity: f64, falling: bool, shallow: bool) -> Vec3 {
+    let adjusted = |y: f64| {
+        if falling && (y - 0.005).abs() >= 0.003 && (y - gravity / 16.0).abs() < 0.003 { -0.003 }
+        else { y - gravity / 16.0 }
+    };
+    let sunk = if shallow {
+        Vec3::new(v.x * 0.5, adjusted(v.y * (0.8f32 as f64)), v.z * 0.5)
+    } else {
+        v.scale(0.5)
+    };
+    if gravity == 0.0 { sunk } else { sunk.plus(Vec3::new(0.0, -gravity / 4.0, 0.0)) }
+}
+
 /// `Entity.getBlockSpeedFactor` over the two cells the jar reads: the one at the body's feet, and
 /// the one below it when the feet's is neutral. A water cell stops at the feet (the jar excludes
 /// water and a bubble column from the look under), so a body standing in water keeps the water's

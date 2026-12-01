@@ -2841,6 +2841,34 @@ impl<'a, W: World> SimWorld<'a, W> {
         collide_with_shapes(wanted, body, &self.collect_world_collisions(body.expand(wanted), ctx))
     }
 
+    /// `Entity.updateFluidHeightAndDoFluidPushing` for one fluid: the tallest column of `kind` a
+    /// body's box stands in, above the box's floor, over the cells the box overlaps (`floor` of each
+    /// low side up to `ceil` of each high side, less one). A cell whose surface is under the floor
+    /// contributes nothing; `0.0` is a box that touches none of the fluid.
+    fn fluid_height(&self, body: Aabb, kind: FluidKind) -> f64 {
+        let floor = |v: f64| v.floor() as i32;
+        let ceil = |v: f64| v.ceil() as i32;
+        let (lo, hi) = (body.min, body.max);
+        let mut height = 0.0f64;
+        for x in floor(lo.x)..ceil(hi.x) {
+            for y in floor(lo.y)..ceil(hi.y) {
+                for z in floor(lo.z)..ceil(hi.z) {
+                    let fluid = self.cell([x, y, z]).model_block().fluid;
+                    if fluid.kind != kind {
+                        continue;
+                    }
+                    // `FluidState.getHeight`: the fluid's own surface, or the whole cell when the
+                    // column continues above it.
+                    let surface = y as f64 + fluid.surface_height(&self.world, [x, y, z]) as f64;
+                    if surface >= lo.y {
+                        height = height.max(surface - lo.y);
+                    }
+                }
+            }
+        }
+        height
+    }
+
     fn collect_world_collisions(&self, bounds: Aabb, ctx: CollisionContext) -> Vec<VoxelShape> {
         let mut shapes = self.world.collisions(bounds, ctx);
         for entry in self.moving_pistons.values() {
@@ -3774,21 +3802,37 @@ impl<'a, W: World> SimWorld<'a, W> {
                     // before the move, from the ground it stood on at the tick's start.
                     let under = self.cell(below).model_block();
                     let friction = if was_on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
+                    // `LivingEntity.travel`'s medium: a body in lava travels in the fluid
+                    // (`travelInLava`), everything else in air. The depth is the box's own
+                    // (`getFluidHeight`), and `isInShallowFluid`'s line is `getFluidJumpThreshold`:
+                    // `getEyeHeight() < 0.4 ? 0.0 : 0.4`. Water's arm is the same question with the
+                    // other fluid and is not landed: no scenario parts on a living body's motion in
+                    // water first, so nothing would judge it.
+                    let lava = self.fluid_height(bounds, FluidKind::Lava);
+                    let shallow = lava <= if e.eye_height < 0.4 { 0.0 } else { 0.4 };
+                    let falling = e.velocity.y <= 0.0;
                     let moved = self.swept_move(bounds, wanted, e.fall_distance);
                     let mut position = e.position;
                     let mut velocity = e.velocity;
                     let on_ground = crate::basis::body::settle(&mut position, &mut velocity, moved).below();
-                    // getBlockSpeedFactor, read after the move: the cell the body moved into, or
-                    // the one under it when that one is neutral, then the drag and gravity.
-                    let factor = crate::basis::body::speed_factor(
-                        self.cell(crate::world::block_pos(position)).model_block(),
-                        self.cell(crate::basis::body::below_cell(position)).model_block(),
-                    );
                     let row = crate::basis::body::LIVING;
-                    if factor != 1.0 {
-                        velocity = velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64));
-                    }
-                    let velocity = row.after_move(velocity, friction, |v| v.y -= row.gravity);
+                    let velocity = if lava > 0.0 {
+                        // `travelInLava`: `moveRelative(0.02F)`'s input is zero (this body carries no
+                        // `MoveControl` row yet), the sweep is the move above, and what is left is the
+                        // medium's own drag and sink -- no `getBlockSpeedFactor` in this arm.
+                        crate::basis::body::lava_drag(velocity, row.gravity, falling, shallow)
+                    } else {
+                        // getBlockSpeedFactor, read after the move: the cell the body moved into, or
+                        // the one under it when that one is neutral, then the drag and gravity.
+                        let factor = crate::basis::body::speed_factor(
+                            self.cell(crate::world::block_pos(position)).model_block(),
+                            self.cell(crate::basis::body::below_cell(position)).model_block(),
+                        );
+                        if factor != 1.0 {
+                            velocity = velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64));
+                        }
+                        row.after_move(velocity, friction, |v| v.y -= row.gravity)
+                    };
                     let em = &mut self.living_entities[i];
                     em.position = position;
                     em.velocity = velocity;
