@@ -22,6 +22,10 @@ fresh-world survival and 6B6T), kept where it serves completeness and re-ordered
 
 | # | family | needs | wish-list item |
 |---|---|---|---|
+| b1 | builds the queue returned: the item entity in `SimWorld` (drops, pickup, merging, despawn) | motion | 6, and every drop |
+| b2 | a mob's tick in `SimWorld`: idle AI's random draws (4 LCG steps a tick, zombie 10), then goals and navigation | motion, state | 6, and every mob after it |
+| b3 | primed TNT and the minecart as bodies in `SimWorld` | motion | 2 |
+| b4 | (a judge lane, after the surface lanes merge, not a port lane) the judge plays `cmd` (summon, setblock, fill, effect, item, damage, data) as law ops; `REFUSED` names the rest | all | every family that sets state with a command |
 | 0 | judge what is called ported: `explosion`, `projectiles`, `combat` (receiving side), `pearl`, `items` pickup, `fluid` with lava | motion, then state | the "already ported" list: ported is not judged |
 | 1 | damage received: armor, toughness, protection, `invulnerableTime`, the higher-hit override, fire, fall, drowning | state | 4 |
 | 2 | food and healing: `FoodData.tick`, exhaustion, starvation, saturation regen | state, player | 5 |
