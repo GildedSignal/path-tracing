@@ -215,6 +215,22 @@ impl Moved {
     }
 }
 
+/// `Entity.getBlockSpeedFactor`: the block the body is in answers with its own `speedFactor`,
+/// unless that is 1 — then the block under the one that bears its movement does. Water and the
+/// bubble column answer for themselves. `LivingEntity`'s override lerps this by
+/// `MOVEMENT_EFFICIENCY`, which is 0 for every body without effects, so the number is the same.
+#[inline(always)]
+pub fn block_speed_factor(here: &crate::Block, below: &crate::Block) -> f32 {
+    if !here.water_block && here.speed_factor as f64 == 1.0 { below.speed_factor } else { here.speed_factor }
+}
+
+/// `Entity.move`'s last statement: the horizontal velocity × the speed factor of the block at the
+/// body's moved position, the vertical untouched.
+#[inline(always)]
+pub fn speed_factor_after_move(v: Vec3, factor: f32) -> Vec3 {
+    if factor == 1.0 { v } else { v.multiply(Vec3::new(factor as f64, 1.0, factor as f64)) }
+}
+
 /// `Entity.move` for a body that is not living (boat, falling block, mob without AI):
 /// `moved` is the sweep of `*v`; the position follows the rule and the hit axes stop
 /// (bounciness 0). Returns the flags.

@@ -3459,8 +3459,16 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let bounds = e.aabb();
                     let wanted = e.velocity;
                     let moved = self.swept_move(bounds, wanted, e.fall_distance);
+                    // `Entity.move` reads the speed factor after `setPos`: the block at the body's
+                    // moved position, or the one under the block that bears its movement.
+                    let at = if crate::basis::body::Moved::new(wanted, moved).applies() { e.position.plus(moved) } else { e.position };
+                    let factor = crate::basis::body::block_speed_factor(
+                        self.world.block(block_pos(at)),
+                        self.world.block(block_pos(Vec3::new(at.x, at.y - 0.500001, at.z))),
+                    );
                     let em = &mut self.living_entities[i];
                     em.on_ground = crate::basis::body::settle(&mut em.position, &mut em.velocity, moved).below();
+                    em.velocity = crate::basis::body::speed_factor_after_move(em.velocity, factor);
                     // The default block friction 0.6 under it.
                     let row = crate::basis::body::LIVING;
                     em.velocity = row.after_move(em.velocity, if was_on_ground { 0.6 } else { 1.0 }, |v| v.y -= row.gravity);

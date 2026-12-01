@@ -1215,8 +1215,7 @@ impl Mob {
         debug_assert!(self.route.is_empty() && self.on_ground && !self.jumping, "idle is for a body at rest");
         let below = block_pos(Vec3::new(self.position.x, self.position.y - 0.500001, self.position.z));
         let f = math::modified_friction(world.block(below).friction, 1.0);
-        let here = world.block(block_pos(self.position));
-        let sf = if here.speed_factor as f64 == 1.0 { world.block(below).speed_factor } else { here.speed_factor };
+        let sf = body::block_speed_factor(world.block(block_pos(self.position)), world.block(below));
         self.jumping = false;                                        // MoveControl with no waypoint
         self.forward = 0.0;
         self.no_jump_delay = 0;                                      // the jump gate, no request
@@ -1687,9 +1686,8 @@ fn travel(world: &impl World, m: &mut Mob) {
     m.horizontal_collision = moved.horizontal();
     m.on_ground = moved.below();
     // getBlockSpeedFactor: the cell at the feet, or the one under them when that one is neutral.
-    let here = world.block(block_pos(m.position));
-    let factor = if here.speed_factor as f64 == 1.0 { world.block(below).speed_factor } else { here.speed_factor };
-    if factor != 1.0 { m.velocity = m.velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64)); }
+    let factor = body::block_speed_factor(world.block(block_pos(m.position)), world.block(below));
+    m.velocity = body::speed_factor_after_move(m.velocity, factor);
     m.velocity = body::LIVING.after_move(m.velocity, f, |v| v.y -= 0.08);   // Attributes.GRAVITY
 }
 

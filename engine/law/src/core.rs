@@ -305,8 +305,7 @@ fn jump_factor(s: &PlayerState, world: &impl World) -> f32 {
     if here as f64 == 1.0 { below } else { here }
 }
 fn speed_factor(s: &PlayerState, world: &impl World) -> f32 {
-    let here = world.hook_block(block_pos(s.position));
-    if !here.water_block && here.speed_factor as f64 == 1.0 { on_pos_block(s, world, 0.500001).1.speed_factor } else { here.speed_factor }
+    crate::basis::body::block_speed_factor(world.hook_block(block_pos(s.position)), on_pos_block(s, world, 0.500001).1)
 }
 
 // LivingEntity.jumpFromGround; ServerPlayer.jumpFromGround
