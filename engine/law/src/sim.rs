@@ -1824,11 +1824,12 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         }
                     }
-                    _ if cell.is_fence() => {
-                        // `FenceBlock.updateShape`: a horizontal change rewrites the one side it
-                        // names, and the side is the block's own `connectsTo` row (`cell`).
+                    _ if cell.is_fence() || cell.is_bars() => {
+                        // `FenceBlock.updateShape`'s and `IronBarsBlock.updateShape`'s horizontal
+                        // arm: the change rewrites the one side it names, and the side is the
+                        // block's own `connectsTo` row (`cell`).
                         let neighbour = self.cell(neighbor_pos);
-                        if let Some(side) = cell.fence_side_after(
+                        if let Some(side) = cell.cross_side_after(
                             neighbour,
                             direction,
                             neighbour.is_sturdy(direction.opposite()),
