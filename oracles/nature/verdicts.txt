@@ -272,6 +272,7 @@ sand_h40.txt PASS
 sand_h5.txt PASS
 sand_onto_falling_sand.txt PASS
 sand_onto_fence.txt PASS
+sand_onto_rail-min-min.txt FAIL
 sand_onto_rail-min.txt FAIL
 sand_onto_rail.txt FAIL
 sand_onto_slab.txt FAIL
