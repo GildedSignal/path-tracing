@@ -14,7 +14,7 @@ Read `AGENTS.md`, `map/now.md` and `oracles/nature/README.md`; nothing else is r
    When it passes, `bash oracles/nature/queue.sh done <task file> <lane>` and claim the next. A task that needs a
    build (the law lacks a whole entity, its tick, an item or a dimension) is a build named on the frontier
    (`jobs/port-system/frontier.md`, rows `b…`): if no lane holds that build (`mkdir D:/path-tracing-target/queue/family-b<n>`
-   claims it; it fails if taken), the build is your work, in small judged steps, each its own commit; if a lane holds
+   claims it; it fails if taken; then write your lane name into it, `echo <lane> > .../family-b<n>/lane`), the build is your work, in small judged steps, each its own commit; if a lane holds
    it, release the task with one line (`queue.sh release <task> "<what is missing>"`) and claim another. A build the
    frontier does not name goes back the same way, and its line names it. When nothing is open, take the first family
    in `jobs/port-system/frontier.md` whose surface nature observes and no lane holds (`mkdir
