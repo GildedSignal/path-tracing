@@ -1,4 +1,4 @@
-port-11: tasks closed 1 of claimed 2; PASS 286 -> 290; ratchet ok; law +104 -43 lines; returned: 425305e25df9 (80 scenarios, a bare FAIL): its rows are b1/b2 builds other lanes hold, and its flower half is down to the items in flowing water; 425305e25df9 is still claimed and its file carries this run's line.
+port-11: tasks closed 1 of claimed 2; PASS 286 -> 290; ratchet ok; law +104 -43 lines; returned: 425305e25df9 (80 scenarios, a bare FAIL) -- its rows are b1/b2 builds other lanes hold, and its flower half is now down to the items in flowing water.
 
 # This run, first task (closed): the item's move is `Entity.move`, and every body takes an id
 
