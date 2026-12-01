@@ -268,8 +268,8 @@ pub fn spread_write(lava: bool, direction: Direction, target: TargetCell) -> Spr
 }
 
 /// `SimpleWaterloggedBlock.canPlaceLiquid 0-13`: only a water **source** waterlogs a container;
-/// flowing water never waterlogs dry stairs, slabs or containers. `sim` hands the conjunction in;
-/// [`waterlogs`] is the rule itself, and the day `sim` calls it the identity goes.
+/// flowing water never waterlogs dry stairs, slabs or containers. This is the conjunction `sim` used
+/// to hand in, kept as the witnessed identity of [`waterlogs`], which is the rule `sim` asks.
 #[inline]
 pub const fn can_waterlog_container(fluid_is_water_source: bool) -> bool {
     fluid_is_water_source
@@ -279,6 +279,24 @@ pub const fn can_waterlog_container(fluid_is_water_source: bool) -> bool {
 #[inline]
 pub const fn waterlogs(kind: FlowKind, amount: Amount) -> bool {
     matches!(kind, FlowKind::Water) && amount.source
+}
+
+/// `FlowingFluid.getFlowing()`'s default state: `water[level=1]`, seven levels and not falling. The
+/// two gates the jar asks about *a particular* liquid ask about this one — `canPassThroughWall`'s
+/// slope search and `isWaterHole` both hand `getFlowing()` to `canHoldFluid`.
+pub const FLOWING: Amount = Amount { amount: 7, falling: false, source: false };
+
+/// `FlowingFluid.spreadTo`'s gate: does the cell below or beside take this write **at all**? The jar
+/// asks `canHoldSpecificFluid(state, the new liquid's type)` before it writes, and for a
+/// `LiquidBlockContainer` that question is `canPlaceLiquid` — a water **source** — so the gate and
+/// the write cannot part: a flowing cell is never held by a dry slab, stair or container, which is
+/// `waterlogs` and nothing else. Every other cell class takes the write `spread_write` names.
+#[inline]
+pub const fn write_lands(target: TargetBlock, kind: FlowKind, incoming: Amount) -> bool {
+    match target {
+        TargetBlock::Container => waterlogs(kind, incoming),
+        TargetBlock::Air | TargetBlock::Solid | TargetBlock::Destroyable => true,
+    }
 }
 
 /// `LavaFluid.canBeReplacedWith 0-28`: water can enter lava only when `lava_height >= 4.0f / 9.0f`

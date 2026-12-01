@@ -13,15 +13,19 @@ fresh-world survival and 6B6T), kept where it serves completeness and re-ordered
 | surface | today | lane |
 |---|---|---|
 | blocks, entity motion, the randoms | yes | done |
-| entity state (health, hurt time, effects, fire, air, a mob's phase, food on a player) | no | `surface-state` |
+| entity state (health, hurt time, effects, fire, air, a mob's phase, food on a player) | yes: `N` lines; unjudged paths, most first: `Age`, `fall_distance`, `Time`, `PickupDelay`, `Fire` | done |
 | a player that acts (use, attack, eat, equip, block) | no | `surface-player` |
 | the End and the Nether as the scenario's level | no | `surface-dim` |
-| 26.3 beside 26.2 | no | `nature-26.3` |
+| 26.3 beside 26.2 | yes: `delta.sh`; the corpus parts in one scenario, `chaos/box_38` | done |
 
 ## Order
 
 | # | family | needs | wish-list item |
 |---|---|---|---|
+| b1 | builds the queue returned: the item entity in `SimWorld` (drops, pickup, merging, despawn) | motion | 6, and every drop |
+| b2 | a mob's tick in `SimWorld`: idle AI's random draws (4 LCG steps a tick, zombie 10), then goals and navigation | motion, state | 6, and every mob after it |
+| b3 | primed TNT and the minecart as bodies in `SimWorld` | motion | 2 |
+| b4 | (a judge lane, after the surface lanes merge, not a port lane) the judge plays `cmd` (summon, setblock, fill, effect, item, damage, data) as law ops; `REFUSED` names the rest | all | every family that sets state with a command |
 | 0 | judge what is called ported: `explosion`, `projectiles`, `combat` (receiving side), `pearl`, `items` pickup, `fluid` with lava | motion, then state | the "already ported" list: ported is not judged |
 | 1 | damage received: armor, toughness, protection, `invulnerableTime`, the higher-hit override, fire, fall, drowning | state | 4 |
 | 2 | food and healing: `FoodData.tick`, exhaustion, starvation, saturation regen | state, player | 5 |

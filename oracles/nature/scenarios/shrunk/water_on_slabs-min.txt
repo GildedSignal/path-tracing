@@ -1,0 +1,7 @@
+# water_on_slabs-min: the smallest world that still parts where water_on_slabs.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:water[level=#] law=unchanged
+# source: 6 lines, 513 cells; here: 4 lines, 2 cells
+box -3 -2 -3 18 15 18
+ticks 5
+fill 8 1 8 8 1 8 minecraft:stone_slab[type=bottom]
+at 0 set 8 2 8 minecraft:water

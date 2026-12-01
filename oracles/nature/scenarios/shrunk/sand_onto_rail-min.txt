@@ -1,0 +1,8 @@
+# sand_onto_rail-min: the smallest world that still parts where sand_onto_rail.txt does (oracles/nature/shrink.sh)
+# signature: FAIL item: nature has it, the law never made it
+# source: 6 lines, 258 cells; here: 5 lines, 3 cells
+box -3 -2 -3 18 15 18
+ticks 60
+fill 8 0 8 8 0 8 minecraft:stone
+set 8 1 8 minecraft:rail
+at 0 set 8 8 8 minecraft:sand

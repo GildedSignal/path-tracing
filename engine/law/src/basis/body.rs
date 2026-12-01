@@ -94,7 +94,8 @@ impl AffineBody {
     /// drag), the vertical `vy` × the vertical drag; `friction` is 1 off the ground.
     #[inline(always)]
     pub fn friction_drag(&self, v: Vec3, vy: f64, friction: f32) -> Vec3 {
-        let h = (friction * self.air_drag) as f64;
+        // `mutant-body-friction`: the friction of the block under the body is dropped.
+        let h = if cfg!(feature = "mutant-body-friction") { self.air_drag as f64 } else { (friction * self.air_drag) as f64 };
         Vec3::new(v.x * h, vy * self.drag_y as f64, v.z * h)
     }
 
@@ -162,6 +163,24 @@ impl AffineBody {
     pub fn tick(&self, order: Order, p: &mut Vec3, v: &mut Vec3, in_water: bool) {
         *p = self.advance(order, v, Medium::Steady(in_water), 1.0, |delta| p.plus(delta));
     }
+}
+
+/// `Entity.getBlockSpeedFactor` over the two cells the jar reads: the one at the body's feet, and
+/// the one below it when the feet's is neutral. A water cell stops at the feet (the jar excludes
+/// water and a bubble column from the look under), so a body standing in water keeps the water's
+/// own factor. One row: the player, a mob's turn and its idle ticks, a climb's surface and the
+/// crowd's stand-in all read it here, and the multiply that uses it is the call site's.
+#[inline(always)]
+pub fn speed_factor(here: &crate::Block, below: &crate::Block) -> f32 {
+    if !here.water_block && here.speed_factor as f64 == 1.0 { below.speed_factor } else { here.speed_factor }
+}
+
+/// `getBlockPosBelowThatAffectsMyMovement` = `Entity.getOnPos(0.500001f)` with no supporting block
+/// recorded: the cell the body's own `y` sits over, which is the one `Block.getFriction` and the
+/// speed factor's look under read.
+#[inline(always)]
+pub fn below_cell(position: Vec3) -> crate::BlockPos {
+    crate::world::block_pos(Vec3::new(position.x, position.y - 0.500001, position.z))
 }
 
 /// `Entity.getInputVector`: the input, normalised past length 1, scaled by the

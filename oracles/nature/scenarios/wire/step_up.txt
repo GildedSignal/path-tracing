@@ -1,0 +1,10 @@
+# A wire that steps up onto a stone block to reach the wire on top of it: `east=up`, and the
+# wire above the stone reaches back down and is straightened to east=side,west=side.
+box -3 -2 -3 18 15 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:stone
+set 7 1 8 minecraft:redstone_wire
+set 8 2 8 minecraft:redstone_wire
+at 1 set 6 1 8 minecraft:redstone_wire

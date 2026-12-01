@@ -1,0 +1,8 @@
+# A wire that was a dot and stays one: the stone above fires a full shape recompute, and a wire
+# with no connection at all keeps `none` on all four sides instead of taking the straight-line fill.
+box -3 -2 -3 18 15 18
+ticks 10
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:redstone_wire
+at 1 set 8 2 8 minecraft:stone

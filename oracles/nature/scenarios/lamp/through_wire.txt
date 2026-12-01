@@ -1,0 +1,10 @@
+# The lamp meets the wire: the wire carries the lever's fifteen, and the lamp hears the wire's own
+# power write. Two mechanisms, one lamp.
+box -3 -2 -3 18 15 18
+ticks 20
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:redstone_lamp[lit=false]
+fill 6 1 8 7 1 8 minecraft:redstone_wire
+at 1 set 5 1 8 minecraft:lever[face=floor,facing=east,powered=true]
+at 12 set 5 1 8 minecraft:lever[face=floor,facing=east,powered=false]

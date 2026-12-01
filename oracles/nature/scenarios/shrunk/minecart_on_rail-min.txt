@@ -1,0 +1,6 @@
+# minecart_on_rail-min: the smallest world that still parts where minecart_on_rail.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED summon minecart: no law row in the judge yet
+# source: 19 lines, 270 cells; here: 3 lines, 0 cells
+box -3 -2 -3 18 15 18
+ticks 1
+at 0 summon minecraft:minecart 2.5 1 8.5 0.4 0 0 0

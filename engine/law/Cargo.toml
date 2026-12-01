@@ -5,11 +5,27 @@ edition = "2024"
 
 [features]
 solve-counters = []
+# The player's movement: defects `SimWorld` never runs. The recorder and the flights judge them,
+# and the world's corpus is blind to all five (recall 0 of 5).
 mutant-axis-tie = []
 mutant-step-up = []
 mutant-edge-backoff = []
 mutant-ceiling = []
 mutant-fluid-wall-above = []
+# The world's mechanics: one planted defect each, the set `oracles/nature/recall.sh` judges (the
+# marker above names the block).
+mutant-fluid-tick-delay = []
+mutant-fluid-drop-off = []
+mutant-falling-drag = []
+mutant-body-friction = []
+mutant-scheduled-delay = []
+mutant-neighbor-order = []
+mutant-piston-push-limit = []
+mutant-repeater-delay = []
+mutant-wire-decay = []
+mutant-anvil-roll-skip = []
+mutant-water-draw = []
+mutant-piston-contact-le = []
 
 [[example]]
 name = "fluid-flow-oracle"

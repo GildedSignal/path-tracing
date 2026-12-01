@@ -1,0 +1,13 @@
+# repeater/lock_lifts: a claim the repeater family makes, judged by nature.
+# A repeater held still by a powered diode on its side — the `LOCKED` bit the side diode writes —
+# and the turn it owes once that diode lets go.
+box -3 -2 -3 18 15 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:repeater[delay=1,facing=west,locked=false,powered=false]
+set 9 1 8 minecraft:redstone_lamp[lit=false]
+set 8 1 7 minecraft:repeater[delay=1,facing=north,locked=false,powered=false]
+at 1 set 8 1 6 minecraft:redstone_block
+at 4 set 7 1 8 minecraft:redstone_block
+at 10 set 8 1 6 minecraft:air

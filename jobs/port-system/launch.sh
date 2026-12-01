@@ -18,6 +18,9 @@ run_lane() {
   local id=$1 wt=$2 out=$3 end=$(( $(date +%s) + minutes * 60 )) n=0 prompt="$3/prompt.md" cont=()
   printf 'The model provider failed in the middle of your run; nothing is lost. Check `git log` on your branch and\nyour claimed queue task, then carry on with your lane file to its gate. Your report is still due before time runs out.\n' > "$out/continue.md"
   # LANE_CONTINUE=1 relaunches a lane that died: it picks up its own last session instead of starting over.
+  [ -n "${LANE_NOTE:-}" ] && printf "
+%s
+" "$LANE_NOTE" >> "$out/continue.md"
   [ -n "${LANE_CONTINUE:-}" ] && { cont=(--continue); prompt="$out/continue.md"; }
   while :; do
     local left=$(( end - $(date +%s) )); [ "$left" -gt 120 ] || break

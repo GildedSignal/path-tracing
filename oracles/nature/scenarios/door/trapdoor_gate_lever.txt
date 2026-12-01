@@ -1,0 +1,15 @@
+# trapdoor_gate_lever: the door's two cousins, each on its own lever and its own row in the same
+# world — an oak trapdoor in the floor and an oak fence gate standing up. Both take `open` and
+# `powered` from the signal beside them, and both come back when it goes.
+box -3 -2 -3 18 15 18
+ticks 14
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 4 1 8 minecraft:oak_trapdoor[facing=north,half=bottom,open=false]
+set 3 1 8 minecraft:lever[face=floor,facing=east]
+set 12 1 8 minecraft:oak_fence_gate[facing=north,open=false]
+set 13 1 8 minecraft:lever[face=floor,facing=west]
+at 2 set 3 1 8 minecraft:lever[face=floor,facing=east,powered=true]
+at 2 set 13 1 8 minecraft:lever[face=floor,facing=west,powered=true]
+at 9 set 3 1 8 minecraft:lever[face=floor,facing=east,powered=false]
+at 9 set 13 1 8 minecraft:lever[face=floor,facing=west,powered=false]

@@ -1,0 +1,6 @@
+# suspicious_sand_h1-min: the smallest world that still parts where suspicious_sand_h1.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:air law=unchanged
+# source: 5 lines, 257 cells; here: 3 lines, 1 cells
+box -3 -2 -3 18 4 18
+ticks 2
+at 0 set 8 2 8 minecraft:suspicious_sand

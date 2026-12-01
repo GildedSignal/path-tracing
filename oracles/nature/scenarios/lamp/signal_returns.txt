@@ -1,0 +1,10 @@
+# The turn the lamp owes is not a promise it is still dark: the signal comes back while the turn is
+# pending, and the turn finds the signal there and leaves the lamp lit.
+box -3 -2 -3 18 15 18
+ticks 20
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:redstone_lamp[lit=false]
+at 1 set 9 1 8 minecraft:lever[face=floor,facing=east,powered=true]
+at 5 set 9 1 8 minecraft:lever[face=floor,facing=east,powered=false]
+at 7 set 9 1 8 minecraft:lever[face=floor,facing=east,powered=true]
