@@ -1,4 +1,4 @@
-port-6: tasks closed 0 of claimed 1; PASS 202 -> 206; ratchet ok; law +209 -1 lines; family b1 (the item entity) claimed and its four scenarios pass; returned: afb57cf0a70e (54 scenarios): the item entity is in the law now, but the group needs three rows, not a fix — the body's lateral collision (the item's move reads only the floor plane, so a wall parts at once), the falling block's landing drop (a carried block that cannot place leaves an item), and lava destroying items.
+port-6: tasks closed 0 of claimed 1; PASS 202 -> 206; ratchet ok; law +249 -6 lines; family b1 (the item entity) claimed and its four scenarios pass; returned: afb57cf0a70e (54 scenarios) and 118e3a1b70ae (4): items exist and are judged now, but the body still needs its lateral collision (the move reads only a floor plane, so a wall parts at once) and lava destroying items; the sand drops are down to a 7e-4 slide after the landing.
 
 # This run: the item entity, judged
 
@@ -37,14 +37,24 @@ Judged by `oracles/nature/scenarios/item/`: `item_drop_rest` (the plain drop, fa
 is what decides), `item_in_water` (the drop meets a fluid). All four `PASS`; the ratchet is green
 and nothing that passed fell.
 
-**Returned, with the three rows it still needs** (the task now says what is missing instead of
-"needs an item"): the item's **lateral collision** — the row moves against a floor plane, so
-box_01 parts at tick 2 where a wall stops the body, while seats, ice and water are exact; the
-**falling block's landing drop** — `FallingBlockEntity` leaves the carried block as an item when it
-cannot place, which is `sand_onto_slab` and `box_01-min`; **lava destroying items**
-(`Entity.lavaHurt`). Also unmodelled and named: merging, pickup and despawn are rows `items.rs`
-already carries, but no scenario in this family can produce two bodies at one cell or a player, and
-6000 ticks is a scenario nobody should pay for.
+**Returned, with the rows it still needs** (the tasks now say what is missing instead of "needs an
+item"): the item's **lateral collision** — the row moves against a floor plane, so box_01 parts at
+tick 2 where a wall stops the body, while open ground, ice and water are exact; and **lava destroying
+items** (`Entity.lavaHurt`). Also unmodelled and named: merging, pickup and despawn are rows
+`items.rs` already carries, but no scenario in this family can produce two bodies at one cell or a
+player, and 6000 ticks is a scenario nobody should pay for.
+
+## The second producer: a falling block's drop
+
+`FallingBlockEntity.tick` 741/784 leaves the carried block where the body stands when the landing
+refuses it — `Entity.spawnAtLocation`, not `Block.popResource`: the position is the body's own, the
+level's random is not asked, and the new body takes one more unseeded source. That is
+`sand_onto_slab` / `_rail` / `_torch` (`118e3a1b70ae`), which parted with "item: nature has it, the
+law never made it" and now agree to the bit until tick 39, where they part 7e-4 into the slide.
+Two rows fell out of measuring it: a body created during a tick's entity phase waits for the next
+tick (its first tick is not the pass already walking), and **every** body's own random is one
+unseeded source at its creation — a falling block takes the scenario's next seed even where the law
+draws nothing from it, or the item it drops gets the first body's velocity.
 
 ---
 
