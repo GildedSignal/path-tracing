@@ -51,15 +51,17 @@ struct Row {
     step: BlockPos,
     opposite: Direction,
     axis: Axis,
+    /// `Direction.getClockWise`: the horizontal quarter-turn, and `self` on the vertical axis.
+    clockwise: Direction,
 }
 
 const ROW: [Row; 6] = [
-    Row { id: Direction::Down, step: [0, -1, 0], opposite: Direction::Up, axis: Axis::Y },
-    Row { id: Direction::Up, step: [0, 1, 0], opposite: Direction::Down, axis: Axis::Y },
-    Row { id: Direction::North, step: [0, 0, -1], opposite: Direction::South, axis: Axis::Z },
-    Row { id: Direction::South, step: [0, 0, 1], opposite: Direction::North, axis: Axis::Z },
-    Row { id: Direction::West, step: [-1, 0, 0], opposite: Direction::East, axis: Axis::X },
-    Row { id: Direction::East, step: [1, 0, 0], opposite: Direction::West, axis: Axis::X },
+    Row { id: Direction::Down, step: [0, -1, 0], opposite: Direction::Up, axis: Axis::Y, clockwise: Direction::Down },
+    Row { id: Direction::Up, step: [0, 1, 0], opposite: Direction::Down, axis: Axis::Y, clockwise: Direction::Up },
+    Row { id: Direction::North, step: [0, 0, -1], opposite: Direction::South, axis: Axis::Z, clockwise: Direction::East },
+    Row { id: Direction::South, step: [0, 0, 1], opposite: Direction::North, axis: Axis::Z, clockwise: Direction::West },
+    Row { id: Direction::West, step: [-1, 0, 0], opposite: Direction::East, axis: Axis::X, clockwise: Direction::North },
+    Row { id: Direction::East, step: [1, 0, 0], opposite: Direction::West, axis: Axis::X, clockwise: Direction::South },
 ];
 
 impl Direction {
@@ -109,6 +111,14 @@ impl Direction {
     #[inline]
     pub const fn axis(self) -> Axis {
         self.row().axis
+    }
+
+    /// `Direction.getClockWise`: North→East→South→West→North, and the vertical axis unchanged.
+    /// A block that reads the two cells beside it along this quarter-turn (`FenceGateBlock`'s
+    /// `IN_WALL`) asks the row, never a hand-written table of its own.
+    #[inline]
+    pub const fn clockwise(self) -> Direction {
+        self.row().clockwise
     }
 
     /// Sign along `self.axis()`: `+1` for Up/South/East, `-1` for Down/North/West.

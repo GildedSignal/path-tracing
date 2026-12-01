@@ -1624,6 +1624,25 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         }
                     }
+                    CellState::FenceGate { facing, .. } => {
+                        // `FenceGateBlock.updateShape @0-82`: only a change along the gate's own
+                        // quarter-turn (`FACING.getClockWise().getAxis()`, the two cells its fence
+                        // line runs through) rewrites `IN_WALL`, and it reads both of them --
+                        // `isWall(neighbour) || isWall(pos.relative(direction.getOpposite()))`.
+                        // Any other direction is `HorizontalDirectionalBlock`'s: the state stands.
+                        if direction.axis() == facing.clockwise().axis() {
+                            let far = direction.opposite().relative_by(pos, 1);
+                            let in_wall = self.cell(neighbor_pos).is_wall() || self.cell(far).is_wall();
+                            let next = cell.with_bool("in_wall", in_wall);
+                            let action = neighbor::decide_update_or_destroy(
+                                next != cell,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                    }
                     CellState::Fluid { kind, cell: fcell } => {
                         let nf_source = self
                             .cell(neighbor_pos)
@@ -3546,7 +3565,14 @@ impl<'a, W: World> SimWorld<'a, W> {
             RedstoneEvent::ScheduleWaterTick { pos, delay } => {
                 self.schedule_fluid_tick(pos, FluidTickKind::Water, delay);
             }
-            _ => {}
+            RedstoneEvent::Sound { class, .. } => {
+                // The toggle's pitch, `level.getRandom().nextFloat() * 0.1F + 0.9F` for a door,
+                // a trapdoor and a gate: one draw of the level's own random, spent only when the
+                // open state moved (that is what made the sound).
+                if class.pitch_draws() {
+                    self.random.next_float();
+                }
+            }
         }
     }
     pub fn sensor_input(

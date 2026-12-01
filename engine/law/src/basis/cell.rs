@@ -631,6 +631,12 @@ impl StateId {
         self.rules().redstone_conductor.expect("redstone conductor needs a world context")
     }
 
+    /// `BlockState.is(BlockTags.WALLS)`: every wall the jar registers is named `*_wall` and the
+    /// tag holds nothing else, so the name is the row (as `survive_rule` reads its classes).
+    pub fn is_wall(self) -> bool {
+        self.block().name().ends_with("_wall")
+    }
+
     pub fn is_sturdy(self, face: Direction) -> bool {
         self.rules().sturdy_faces.expect("sturdy face needs a world context") & (1 << face as u8) != 0
     }

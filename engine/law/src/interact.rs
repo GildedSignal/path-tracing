@@ -294,6 +294,19 @@ pub enum OpenableClass {
     Lever,
 }
 
+impl OpenableClass {
+    /// The toggle sound's pitch is the caller's: `DoorBlock`, `TrapDoorBlock` and
+    /// `FenceGateBlock` pass `level.getRandom().nextFloat() * 0.1F + 0.9F`, so a toggle that
+    /// moves `open` spends one draw of the **level's** random, and `LeverBlock` passes a
+    /// constant (`0.5F`/`0.6F`) and spends none. The three carry `getRandom` and `nextFloat` in
+    /// the jar's class; the lever carries `nextFloat` for another caller and no `getRandom`.
+    /// `nature/scenarios/door/` prices it: the trace's `L` row parts by one step at the tick a
+    /// door opens, not at the tick it is only re-powered.
+    pub const fn pitch_draws(self) -> bool {
+        !matches!(self, OpenableClass::Lever)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RedstoneEvent {
     SetBlock {
@@ -308,7 +321,9 @@ pub enum RedstoneEvent {
         source_id: BlockId,
     },
     /// `open` is the state's own field under the class's name: `OPEN` for a door, trapdoor
-    /// or gate, `ACTIVATED` for a lever. The event logs only; `apply_redstone_event` ignores it.
+    /// or gate, `ACTIVATED` for a lever. `apply_redstone_event` spends the level's random on
+    /// the class's pitch ([`OpenableClass::pitch_draws`]) and nothing else; the sound itself
+    /// leaves no output the trace carries.
     Sound {
         pos: BlockPos,
         class: OpenableClass,
@@ -817,6 +832,18 @@ mod part6_tests {
         assert_eq!(ev, vec![
             RedstoneEvent::SetBlock { pos: [6, 64, 0], flags: 2, open: Some(true), powered: true, waterlogged: None },
         ]);
+    }
+
+    #[test]
+    fn the_toggle_sound_prices_the_levels_random() {
+        // The pitch the class passes: `level.getRandom().nextFloat() * 0.1F + 0.9F` for the three
+        // blocks, a constant for the lever. Nature's trace of `door/` prices the draw: the `L` row
+        // parts by exactly one step at the tick a door, a trapdoor or a gate moves, and a door that
+        // is only re-powered (built open, a signal arrives) spends nothing at that tick.
+        assert!(OpenableClass::Door.pitch_draws());
+        assert!(OpenableClass::TrapDoor.pitch_draws());
+        assert!(OpenableClass::FenceGate.pitch_draws());
+        assert!(!OpenableClass::Lever.pitch_draws());
     }
 }
 
