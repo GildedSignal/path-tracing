@@ -94,7 +94,8 @@ impl AffineBody {
     /// drag), the vertical `vy` × the vertical drag; `friction` is 1 off the ground.
     #[inline(always)]
     pub fn friction_drag(&self, v: Vec3, vy: f64, friction: f32) -> Vec3 {
-        let h = (friction * self.air_drag) as f64;
+        // `mutant-body-friction`: the friction of the block under the body is dropped.
+        let h = if cfg!(feature = "mutant-body-friction") { self.air_drag as f64 } else { (friction * self.air_drag) as f64 };
         Vec3::new(v.x * h, vy * self.drag_y as f64, v.z * h)
     }
 

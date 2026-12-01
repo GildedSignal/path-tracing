@@ -66,7 +66,7 @@ impl FlowKind {
     #[inline]
     pub const fn drop_off(self) -> u8 {
         match self {
-            Self::Water => 1,
+            Self::Water => if cfg!(feature = "mutant-fluid-drop-off") { 2 } else { 1 },
             Self::Lava { fast } => if fast { 1 } else { 2 },
         }
     }
@@ -75,7 +75,7 @@ impl FlowKind {
     #[inline]
     pub const fn tick_delay(self) -> u8 {
         match self {
-            Self::Water => 5,
+            Self::Water => if cfg!(feature = "mutant-fluid-tick-delay") { 6 } else { 5 },
             Self::Lava { fast } => if fast { 10 } else { 30 },
         }
     }

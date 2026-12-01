@@ -114,7 +114,8 @@ pub const CRAFTER: Delay = (4, TickPriority::Normal);
 /// `RepeaterBlock.getDelay` (`@0-15`): `DELAY * 2` game ticks (setting `1..=4` → `2..=8`).
 #[inline]
 pub const fn repeater_game_delay(delay_setting: i32) -> i32 {
-    delay_setting * 2
+    // `mutant-repeater-delay`: one game tick longer than the setting says.
+    delay_setting * 2 + if cfg!(feature = "mutant-repeater-delay") { 1 } else { 0 }
 }
 
 /// `DiodeBlock.checkTickOnNeighbor`'s priority (`@56..88`): `prioritize` beats `powered` beats the
