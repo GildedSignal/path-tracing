@@ -35,7 +35,7 @@ Before your time runs out, or when your gate passes, write your one-line report 
 EOF
   echo "launch: $id ($file) in $wt"
   "$vibe" --workdir "$(cygpath -w "$wt")" --prompt-file "$(cygpath -w "$out/prompt.md")" \
-    --model "$model" --thinking max --approval-policy auto-approve \
+    --model "$model" --thinking max --approval-policy auto-approve --trust \
     --time-limit "$((minutes * 60))" --output-dir "$(cygpath -w "$out")" > "$out/log.txt" 2>&1 &
   echo $! > "$out/pid"
 done
