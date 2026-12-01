@@ -1,0 +1,9 @@
+# The plain case: a redstone wire laid where nothing can hold it up drops the dust it carries
+# (RedStoneWireBlock.neighborChanged 44-56), and the item falls to the stone floor and rests there.
+# The wire is the smallest producer of an item in the game; the drop is the item's whole spawn:
+# three level-random jitters for the position, then the body's own random for its yaw and motion.
+box 0 -2 0 16 10 16
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 3 8 minecraft:redstone_wire

@@ -102,6 +102,7 @@ anvil_roll_h9_s7.txt PASS
 anvil_roll_h9_s8.txt PASS
 anvil_roll_h9_s9.txt PASS
 beside_lava.txt PASS
+beside_water.txt PASS
 boat_drop.txt PASS
 boat_on_water.txt PASS
 box_01-min.txt FAIL
@@ -149,6 +150,7 @@ brush_high.txt PASS
 brush_into_water.txt PASS
 brush_onto_slab.txt PASS
 brush_plain.txt PASS
+carried_and_head.txt PASS
 chain_of_three.txt PASS
 chipped_anvil_h1.txt PASS
 chipped_anvil_h16.txt PASS
@@ -178,6 +180,7 @@ cows_crammed.txt FAIL
 door_by_button.txt REFUSED
 door_through_wire.txt PASS
 dot_stays.txt PASS
+drop_mid_move.txt PASS
 fire_outside.txt PASS
 floor_hopper_stays.txt PASS
 follows_lever.txt PASS
@@ -195,8 +198,12 @@ gravel_through_water_column.txt PASS
 infinite_source.txt PASS
 inside_obstructed.txt PASS
 into_wire.txt PASS
+item_drop_ice.txt PASS
+item_drop_rest.txt PASS
+item_in_water.txt PASS
 item_on_ice-min.txt REFUSED
 item_on_ice.txt REFUSED
+item_two_drops.txt PASS
 lava_against_doors.txt FAIL
 lava_breaks_flowers.txt FAIL
 lava_channel.txt PASS
@@ -236,6 +243,7 @@ piston_rand_two_pistons.txt PASS
 piston_rand_zero_tick.txt PASS
 powder_red_source.txt PASS
 powder_white_pool.txt PASS
+pull_sand_under_head.txt PASS
 push_1.txt PASS
 push_11.txt PASS
 push_12.txt PASS
@@ -254,6 +262,7 @@ repeater_delay_1.txt PASS
 repeater_delay_2.txt PASS
 repeater_delay_3.txt PASS
 repeater_delay_4.txt PASS
+repeater_locked.txt PASS
 sand_deep_water_column.txt PASS
 sand_grid_25.txt PASS
 sand_h1.txt PASS
@@ -263,6 +272,7 @@ sand_h40.txt PASS
 sand_h5.txt PASS
 sand_onto_falling_sand.txt PASS
 sand_onto_fence.txt PASS
+sand_onto_rail-min-min.txt FAIL
 sand_onto_rail-min.txt FAIL
 sand_onto_rail.txt FAIL
 sand_onto_slab.txt FAIL
