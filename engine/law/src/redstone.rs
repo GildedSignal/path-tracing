@@ -13,6 +13,7 @@
 //! | `observer_arms`, `observer_tick` | `clock` | a pulse: arm at `OBSERVER`, off at `OBSERVER` |
 //! | `dispenser_neighbor_changed` | `clock` + `cell` | `DISPENSER`; the quasi-connectivity read |
 //! | `torch` | `clock` + `cell` | toggle `2`, window `8 in 60`, restart `160`; the blanked face |
+//! | `lamp_edge` | `cell` + `clock` | the darkening owes `4`; the lighting is the same tick, no turn |
 //! | `comparator` | `cell` + `clock` | the analog read; `COMPARATOR`'s priority |
 //! | `comparator::output_signal` | `cell` | a *level* carried where a repeater carries a bit |
 //! | `comparator::neighbor_schedule` | `clock` | a queue entry keyed on the level, `COMPARATOR`'s row |
@@ -110,6 +111,28 @@ pub const TORCH: Delay = (2, TickPriority::Normal);
 pub const TORCH_RESTART: Delay = (160, TickPriority::Normal);
 /// `CrafterBlock.neighborChanged` @39-46: `scheduleTick(pos, this, 4)` — no priority, so `NORMAL`.
 pub const CRAFTER: Delay = (4, TickPriority::Normal);
+/// `RedstoneLampBlock.neighborChanged` @38-42: a lit lamp that lost its signal owes `+4 NORMAL`.
+pub const LAMP: Delay = (4, TickPriority::Normal);
+
+/// What a **redstone lamp** owes when a neighbour changes, as `[field][input]`: it is [`owes`] read
+/// once — a dark lamp that hears a signal is lit **in that tick** (`neighborChanged` @48-61,
+/// `setBlock(…, 2)`, no turn), a lit one that lost it owes [`LAMP`]'s turn (@33-45), and agreement
+/// owes nothing. `tick` (@0-41) is the same row read once more, and only the dark half of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LampEdge {
+    Light,
+    Darken,
+    NoChange,
+}
+
+#[inline]
+pub const fn lamp_edge(lit: bool, signal: bool) -> LampEdge {
+    match (owes(lit, signal), lit) {
+        (false, _) => LampEdge::NoChange,
+        (true, false) => LampEdge::Light,
+        (true, true) => LampEdge::Darken,
+    }
+}
 
 /// `RepeaterBlock.getDelay` (`@0-15`): `DELAY * 2` game ticks (setting `1..=4` → `2..=8`).
 #[inline]

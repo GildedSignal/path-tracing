@@ -142,6 +142,7 @@ box_37.txt FAIL
 box_38.txt FAIL
 box_39.txt FAIL
 box_40.txt FAIL
+chain_of_three.txt PASS
 chipped_anvil_h1.txt PASS
 chipped_anvil_h16.txt PASS
 chipped_anvil_h2.txt PASS
@@ -165,6 +166,7 @@ gravel_h40.txt PASS
 gravel_h5.txt PASS
 gravel_through_water_column.txt FAIL
 infinite_source.txt PASS
+into_wire.txt PASS
 item_on_ice.txt REFUSED
 lava_against_doors.txt FAIL
 lava_breaks_flowers.txt FAIL
@@ -181,6 +183,7 @@ lever_wire_15.txt PASS
 minecart_on_rail.txt REFUSED
 observer_clock.txt PASS
 obsidian_blocks.txt PASS
+parallel_diode.txt PASS
 pearl_throw.txt FAIL
 pig_drop_3.txt FAIL
 pig_fling.txt FAIL
@@ -197,10 +200,10 @@ red_sand_h16.txt PASS
 red_sand_h2.txt PASS
 red_sand_h40.txt PASS
 red_sand_h5.txt PASS
-repeater_delay_1.txt FAIL
-repeater_delay_2.txt FAIL
-repeater_delay_3.txt FAIL
-repeater_delay_4.txt FAIL
+repeater_delay_1.txt PASS
+repeater_delay_2.txt PASS
+repeater_delay_3.txt PASS
+repeater_delay_4.txt PASS
 sand_grid_25.txt PASS
 sand_h1.txt PASS
 sand_h16.txt PASS
@@ -213,6 +216,7 @@ sand_onto_rail.txt FAIL
 sand_onto_slab.txt FAIL
 sand_onto_torch.txt FAIL
 sand_tower_10.txt PASS
+short_pulse.txt PASS
 slime_honey_split.txt PASS
 slime_structure.txt PASS
 smoke.txt FAIL

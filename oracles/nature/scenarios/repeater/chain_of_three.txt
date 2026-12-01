@@ -1,0 +1,13 @@
+# repeater/chain_of_three: a claim the repeater family makes, judged by nature.
+# Three repeaters in a row, each its own delay: the delays add, and each turn lands on the one
+# behind it before the calendar drains.
+box -3 -2 -3 18 15 18
+ticks 60
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 4 1 8 minecraft:repeater[delay=1,facing=west,locked=false,powered=false]
+set 5 1 8 minecraft:repeater[delay=2,facing=west,locked=false,powered=false]
+set 6 1 8 minecraft:repeater[delay=3,facing=west,locked=false,powered=false]
+set 7 1 8 minecraft:redstone_lamp[lit=false]
+at 1 set 3 1 8 minecraft:redstone_block
+at 30 set 3 1 8 minecraft:air

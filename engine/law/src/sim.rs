@@ -260,6 +260,8 @@ pub enum BlockTickKind {
     Dispenser,
     /// `RedstoneTorchBlock` and its wall form.
     Torch,
+    /// `RedstoneLampBlock`: a lamp follows its signal, and its darkening is a turn.
+    Lamp,
 }
 
 /// The blocks that owe a **scheduled turn**, and which machine each one owes: the jar's
@@ -279,6 +281,7 @@ impl BlockTickKind {
             "observer" => Self::Observer,
             "dispenser" | "dropper" => Self::Dispenser,
             "redstone_torch" | "redstone_wall_torch" => Self::Torch,
+            "redstone_lamp" => Self::Lamp,
             "tripwire_hook" => Self::TripwireHook,
             "tripwire" => Self::TripwireWire,
             "scaffolding" => Self::Scaffolding,
@@ -350,6 +353,7 @@ impl Machine {
             Machine::Block(BlockTickKind::Observer) => 8,
             Machine::Block(BlockTickKind::Dispenser) => 9,
             Machine::Block(BlockTickKind::Torch) => 10,
+            Machine::Block(BlockTickKind::Lamp) => 11,
             Machine::Fluid(FluidTickKind::Water) => 8,
             Machine::Fluid(FluidTickKind::Lava) => 9,
         }
@@ -2557,7 +2561,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             | BlockTickKind::Comparator
             | BlockTickKind::Observer
             | BlockTickKind::Dispenser
-            | BlockTickKind::Torch => self.run_device_tick(pos, kind, cell),
+            | BlockTickKind::Torch
+            | BlockTickKind::Lamp => self.run_device_tick(pos, kind, cell),
             BlockTickKind::FallingBlock => {
                 if !matches!(cell.kind(), CellState::Falling(_)) {
                     return;
@@ -2625,6 +2630,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             BlockTickKind::Observer => scheduled::observer(cell),
             BlockTickKind::Dispenser => scheduled::dispenser(cell),
+            BlockTickKind::Lamp => scheduled::lamp(cell, self.has_neighbor_signal(pos)),
             BlockTickKind::Torch => {
                 let real = self.game_time;
                 let signal = self.has_neighbor_signal(pos);
@@ -2714,23 +2720,31 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     /// `DiodeBlock.isLocked`: a powered diode on either side of the `FACING` axis holds the field
-    /// still — the repeater's own read. A comparator's `sideInputDiodesOnly` is `false`, so its
-    /// lock also counts a solid neighbour's direct signal; that half is the same missing
-    /// read-through as [`Self::comparator_side`]'s.
+    /// still — the repeater's own read, made of the rule the law already carries for it:
+    /// `SignalGetter.getControlInputSignal(…, diodesOnly)` on each side cell, which is `isDiode`,
+    /// then `DiodeBlock.getDirectSignal` = `getSignal` — the diode's `15` on **its own `FACING`**
+    /// face, and `0` on every other, which is why a powered diode lying *parallel* beside a repeater
+    /// does not lock it. A comparator's `sideInputDiodesOnly` is `false`, so its lock also counts a
+    /// solid neighbour's direct signal; that half is the same missing read-through as
+    /// [`Self::comparator_side`]'s.
     fn diode_locked(&self, pos: BlockPos, cell: StateId) -> bool {
         let facing = cell.direction("facing");
-        let is_diode = |p: BlockPos| {
-            matches!(
-                BlockTickKind::of(self.cell(p).block()),
-                Some(BlockTickKind::Repeater | BlockTickKind::Comparator)
-            )
-        };
         Direction::HORIZONTAL
             .into_iter()
             .filter(|side| *side != facing && *side != facing.opposite())
             .any(|side| {
                 let at = side.relative(pos);
-                is_diode(at) && self.cell(at).get("powered") == Some("true")
+                let side_cell = self.cell(at);
+                match BlockTickKind::of(side_cell.block()) {
+                    Some(BlockTickKind::Repeater | BlockTickKind::Comparator) => {
+                        let direct = self.device_signal(at, side_cell, side).unwrap_or(0);
+                        crate::redstone::control_input(
+                            crate::redstone::Control::Diode(i32::from(direct)),
+                            true,
+                        ) > 0
+                    }
+                    _ => false,
+                }
             })
     }
 
@@ -2807,6 +2821,24 @@ impl<'a, W: World> SimWorld<'a, W> {
                 ) =>
             {
                 Some((crate::redstone::TORCH.0 as u32, crate::redstone::TORCH.1))
+            }
+            // A lamp follows its signal (`redstone::lamp_edge`, the row its turn reads again): it is
+            // lit **in the tick that hears the signal** (`neighborChanged @48-61`, a write with no
+            // turn behind it), and a lit lamp that lost it owes `LAMP`'s turn — never an immediate
+            // darkening, which is the one thing a lamp and a torch do differently.
+            BlockTickKind::Lamp => {
+                let lit = cell.get("lit") == Some("true");
+                match crate::redstone::lamp_edge(lit, self.has_neighbor_signal(pos)) {
+                    crate::redstone::LampEdge::Light => {
+                        let on = cell.with_bool("lit", true);
+                        self.apply_set_cell(queue.as_deref_mut(), pos, on, update_flags::CLIENTS, update_flags::DEFAULT_LIMIT);
+                        None
+                    }
+                    crate::redstone::LampEdge::Darken => {
+                        Some((crate::redstone::LAMP.0.max(0) as u32, crate::redstone::LAMP.1))
+                    }
+                    crate::redstone::LampEdge::NoChange => None,
+                }
             }
             _ => None,
         };
