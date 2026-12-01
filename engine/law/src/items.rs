@@ -664,8 +664,10 @@ pub const WIRE_DROP: &str = "minecraft:redstone";
 /// A block's loot table where it is one of itself: one stack, no draw, no fortune. This is the row
 /// `Block.updateOrDestroy`'s air branch pays -- `Level.destroyBlock(pos, true, null, recusion)` ->
 /// `Block.dropResources` -> `Block.popResource` -- for every cell a shape event pops. A wall form
-/// and a floor form share the item the jar's own tables name (`wall_torch` -> `torch`).
-pub fn cell_loot(name: &str) -> Option<&'static str> {
+/// and a floor form share the item the jar's own tables name (`wall_torch` -> `torch`); a flower's
+/// table is the block it names (`blocks/dandelion.json`: one roll, one entry, `survives_explosion`,
+/// no draw).
+pub fn cell_loot(name: &'static str) -> Option<&'static str> {
     Some(match name {
         "torch" | "wall_torch" => "minecraft:torch",
         "redstone_torch" | "redstone_wall_torch" => "minecraft:redstone_torch",
@@ -676,6 +678,7 @@ pub fn cell_loot(name: &str) -> Option<&'static str> {
         "stone_pressure_plate" => "minecraft:stone_pressure_plate",
         "tripwire_hook" => "minecraft:tripwire_hook",
         "redstone_wire" => WIRE_DROP,
+        n if crate::basis::cell::is_flower(n) => n,
         _ => return None,
     })
 }

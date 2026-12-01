@@ -91,7 +91,22 @@ pub enum SurviveRule {
     FloorSturdy,
     /// Requires a sturdy face on the attachment side.
     Attached,
+    /// `VegetationBlock.canSurvive`: `mayPlaceOn` asks `BlockTags.SUPPORTS_VEGETATION` of the cell
+    /// below — dirt, farmland, moss, not stone.
+    Vegetation,
 }
+
+/// The jar's `FlowerBlock`s that keep `mayPlaceOn`: the one flower family whose survival rule is
+/// `#supports_vegetation`. `CactusFlowerBlock` asks for a cactus and `WitherRoseBlock` for anything,
+/// so both stand outside the row; `EyeblossomBlock` is a `FlowerBlock`. Their loot table is the
+/// flower itself (`data/minecraft/loot_table/blocks/<name>.json`), so the drop reads the same list.
+pub const FLOWERS: [&str; 16] = [
+    "dandelion", "golden_dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "red_tulip",
+    "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy", "cornflower", "lily_of_the_valley",
+    "torchflower", "closed_eyeblossom", "open_eyeblossom",
+];
+
+pub fn is_flower(name: &str) -> bool { FLOWERS.contains(&name) }
 
 pub fn models() -> &'static Models {
     static MODELS: OnceLock<Models> = OnceLock::new();
@@ -464,6 +479,11 @@ pub trait WorldMut {
         if matches!(state.kind(), CellState::RedstoneWire { .. }) {
             return crate::neighbor::wire_can_survive_on(sturdy, self.cell(under).block().name() == "hopper");
         }
+        // `VegetationBlock.canSurvive` asks the tag, not sturdiness: dirt and farmland hold a flower
+        // up, a slab and a stone do not.
+        if state.survive_rule() == SurviveRule::Vegetation {
+            return crate::neighbor::supports_vegetation(self.cell(under).block().name());
+        }
         sturdy
     }
     /// `LevelTicks.hasScheduledTick`: a tick of `block` is pending at `pos`.
@@ -637,9 +657,14 @@ impl StateId {
             "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
             "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
             | "tripwire_hook" | "ladder" => SurviveRule::Attached,
+            n if is_flower(n) => SurviveRule::Vegetation,
             _ => SurviveRule::Always,
         }
     }
+
+    /// `VegetationBlock.updateShape` asks `canSurvive` on **every** change, the one shape rule with
+    /// no face to read; a stand reads the face that holds it up.
+    pub fn survives_any_change(self) -> bool { self.survive_rule() == SurviveRule::Vegetation }
 
     /// The one face a cell's `updateShape` reads. `Block.updateShape` asks a block whether it can
     /// still stand on the face that holds it, and only when that face is the change:
@@ -649,8 +674,7 @@ impl StateId {
     pub fn survive_support(self) -> Option<Direction> {
         match self.survive_rule() {
             SurviveRule::Always => None,
-            SurviveRule::FloorSturdy => Some(Direction::Down),
-            SurviveRule::Attached => Some(match self.kind() {
+            SurviveRule::FloorSturdy | SurviveRule::Vegetation => Some(Direction::Down),            SurviveRule::Attached => Some(match self.kind() {
                 CellState::Lever(lever) => lever.connected_direction().opposite(),
                 CellState::Button(button) => button.connected_direction().opposite(),
                 CellState::TripwireHook(hook) => hook.facing.opposite(),
@@ -662,7 +686,6 @@ impl StateId {
     /// `BlockTags.FENCES`, read off the name: every fence the jar has is a `FenceBlock`
     /// (`nether_brick_fence` included), and `FenceGateBlock` is not one.
     pub fn is_fence(self) -> bool { self.block().name().ends_with("_fence") }
-
     /// `FenceBlock.updateShape`: a fence's four sides are state, and a **horizontal** change writes
     /// the one it names -- `connectsTo(neighbourState, isSideSolid, direction)`:
     ///
