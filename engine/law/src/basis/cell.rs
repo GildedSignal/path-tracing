@@ -270,6 +270,22 @@ impl StateId {
         let s = &models().states[self.block().0 as usize];
         digit(&s.properties, (self.0 - s.first) as usize, name)
     }
+    /// The state as the jar's `BlockStateParser.serialize` writes it: `minecraft:water[level=0]`,
+    /// properties sorted by name (the jar's `StateDefinition` keeps them in a sorted map).
+    pub fn describe(self) -> String {
+        let s = &models().states[self.block().0 as usize];
+        let mut props: Vec<&str> = s.properties.iter().map(|(p, _)| *p).collect();
+        props.sort_unstable();
+        let mut out = models().names[self.block().0 as usize].to_owned();
+        if !props.is_empty() {
+            let local = (self.0 - s.first) as usize;
+            let kv: Vec<String> = props.iter().map(|p| format!("{p}={}", digit(&s.properties, local, p).unwrap_or("?"))).collect();
+            out.push('[');
+            out.push_str(&kv.join(","));
+            out.push(']');
+        }
+        out
+    }
     /// The model row; a refused state (a non-local shape) has none.
     pub fn model(self) -> Option<ModelId> {
         Some(models().state_model[self.0 as usize]).filter(|&m| m != NO_MODEL).map(ModelId)

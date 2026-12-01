@@ -1,0 +1,358 @@
+//! The judge: the law plays a scenario that nature already played, and says where it first parts.
+//!
+//! usage: `judge <scenario.txt> <nature.trace> [--print]`
+//!
+//! Nature's trace comes from `oracles/nature/run.sh` (the 26.2 server, driven in lockstep). The
+//! law plays the same scenario on `sim::SimWorld` and writes the same lines; the two are compared
+//! stream by stream: the cells by `(tick, cell)`, each entity by its type and the order it
+//! appeared in among its type. The verdict names the first tick and field each stream parts at,
+//! or `PASS`. A scenario the law cannot express (an op or an entity it has no row for) is
+//! `REFUSED` with the reason: never skipped, never guessed.
+
+use std::collections::{BTreeMap, HashMap};
+use std::process::ExitCode;
+
+use law::basis::cell::{lookup, StateId};
+use law::sim::SimWorld;
+use law::{BlockPos, BoxWorld, Vec3};
+
+struct Scenario {
+    name: String,
+    box_lo: BlockPos,
+    box_hi: BlockPos,
+    ticks: i64,
+    build: Vec<Vec<String>>,
+    at: BTreeMap<i64, Vec<Vec<String>>>,
+}
+
+fn parse_scenario(path: &str) -> Scenario {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
+    let mut s = Scenario { name, box_lo: [0; 3], box_hi: [0; 3], ticks: 0, build: vec![], at: BTreeMap::new() };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let w: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        let n = |i: usize| w[i].parse::<i32>().unwrap();
+        match w[0].as_str() {
+            "box" => {
+                s.box_lo = [n(1), n(2), n(3)];
+                s.box_hi = [n(4), n(5), n(6)];
+            }
+            "ticks" => s.ticks = w[1].parse().unwrap(),
+            "seed" => {}
+            "at" => s.at.entry(w[1].parse().unwrap()).or_default().push(w[2..].to_vec()),
+            _ => s.build.push(w),
+        }
+    }
+    s
+}
+
+/// `minecraft:water[level=0]` → the law's state, or the reason it has none.
+fn state(text: &str) -> Result<StateId, String> {
+    let (name, props) = match text.split_once('[') {
+        Some((n, rest)) => (n, rest.trim_end_matches(']')),
+        None => (text, ""),
+    };
+    let name = if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") };
+    let kv: Vec<(&str, &str)> = props.split(',').filter(|p| !p.is_empty()).filter_map(|p| p.split_once('=')).collect();
+    lookup(&name, |p| kv.iter().find(|(k, _)| *k == p).map(|(_, v)| *v))
+}
+
+fn hex(x: f64) -> String {
+    format!("{:016x}", x.to_bits())
+}
+
+/// The jar's flat preset under every scenario: bedrock, two dirt, grass.
+fn flat(world: &mut SimWorld<'_, BoxWorld>, lo: BlockPos, hi: BlockPos) -> Result<(), String> {
+    let layers = [(-64, "minecraft:bedrock"), (-63, "minecraft:dirt"), (-62, "minecraft:dirt"), (-61, "minecraft:grass_block[snowy=false]")];
+    for (y, s) in layers {
+        let id = state(s)?;
+        for x in lo[0] - 16..=hi[0] + 16 {
+            for z in lo[2] - 16..=hi[2] + 16 {
+                world.set_cell_raw([x, y, z], id);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An entity the law holds, by the vector it lives in.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    Falling(usize),
+    Living(usize),
+}
+
+struct Law<'a> {
+    world: SimWorld<'a, BoxWorld>,
+    entities: Vec<(&'static str, Held)>,
+    falling_seen: usize,
+}
+
+impl<'a> Law<'a> {
+    fn op(&mut self, w: &[String], flags: i32) -> Result<(), String> {
+        let n = |i: usize| w[i].parse::<i32>().map_err(|e| format!("{}: {e}", w[i]));
+        let f = |i: usize| w[i].parse::<f64>().map_err(|e| format!("{}: {e}", w[i]));
+        match w[0].as_str() {
+            "set" => {
+                let id = state(&w[4])?;
+                self.put([n(1)?, n(2)?, n(3)?], id, flags);
+            }
+            "fill" => {
+                let id = state(&w[7])?;
+                for x in n(1)?..=n(4)? {
+                    for y in n(2)?..=n(5)? {
+                        for z in n(3)?..=n(6)? {
+                            self.put([x, y, z], id, flags);
+                        }
+                    }
+                }
+            }
+            "summon" => {
+                let kind = w[1].trim_start_matches("minecraft:");
+                let (width, height, eye) = match kind {
+                    "cow" => (0.9f32, 1.4f32, 1.3f32),
+                    "zombie" => (0.6, 1.95, 1.74),
+                    "pig" => (0.9, 0.9, 0.765),
+                    other => return Err(format!("summon {other}: no law row in the judge yet")),
+                };
+                let mut e = law::sim::SimLivingEntity::default();
+                e.position = Vec3::new(f(2)?, f(3)?, f(4)?);
+                e.velocity = Vec3::new(f(5)?, f(6)?, f(7)?);
+                e.width = width;
+                e.height = height;
+                e.eye_height = eye;
+                e.on_ground = false; // a summoned body has not touched anything yet (Entity.onGround starts false)
+                e.yaw = if w.len() > 8 { w[8].parse::<f32>().map_err(|e| e.to_string())? } else { 0.0 };
+                let idx = self.world.spawn_living(e);
+                self.entities.push((leak(kind), Held::Living(idx)));
+            }
+            other => return Err(format!("op {other}: the judge cannot play it on the law yet")),
+        }
+        Ok(())
+    }
+
+    fn put(&mut self, pos: BlockPos, id: StateId, flags: i32) {
+        if flags == 3 {
+            self.world.set_cell_with_flags(pos, id, 3);
+        } else {
+            self.world.set_cell_raw(pos, id);
+        }
+    }
+
+    /// New falling blocks appear in the law's vector; they join the appearance order.
+    fn adopt(&mut self) {
+        while self.falling_seen < self.world.falling_blocks.len() {
+            self.entities.push(("falling_block", Held::Falling(self.falling_seen)));
+            self.falling_seen += 1;
+        }
+    }
+
+    fn entity_line(&self, t: i64, n: usize) -> String {
+        let (kind, held) = self.entities[n];
+        let (p, v, yaw, ground, removed) = match held {
+            Held::Falling(i) => {
+                let e = &self.world.falling_blocks[i];
+                (e.pos, e.vel, 0f32, e.on_ground, e.removed)
+            }
+            Held::Living(i) => {
+                let e = &self.world.living_entities[i];
+                (e.position, e.velocity, e.yaw, e.on_ground, !e.alive)
+            }
+        };
+        format!(
+            "E {t} {n} {kind} {} {} {} {} {} {} {:08x} {} {}",
+            hex(p.x), hex(p.y), hex(p.z), hex(v.x), hex(v.y), hex(v.z), yaw.to_bits(), ground as u8, removed as u8
+        )
+    }
+}
+
+fn leak(s: &str) -> &'static str {
+    Box::leak(s.to_owned().into_boxed_str())
+}
+
+/// Plays the scenario on the law; the trace in nature's format, or the refusal.
+fn play(s: &Scenario, start_time: i64) -> Result<Vec<String>, String> {
+    let base = BoxWorld::default();
+    let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0 };
+    law.world.game_time = start_time;
+    flat(&mut law.world, s.box_lo, s.box_hi)?;
+    for w in &s.build {
+        law.op(w, 2 | 16 | 32)?;
+    }
+    let mut out = vec![format!("S {} {start_time}", s.name)];
+    let mut seen: HashMap<BlockPos, StateId> = HashMap::new();
+    for x in s.box_lo[0]..=s.box_hi[0] {
+        for y in s.box_lo[1]..=s.box_hi[1] {
+            for z in s.box_lo[2]..=s.box_hi[2] {
+                seen.insert([x, y, z], law.world.cell([x, y, z]));
+            }
+        }
+    }
+    let mut cells: Vec<BlockPos> = seen.keys().copied().collect();
+    cells.sort_by_key(|p| (p[0], p[1], p[2]));
+    for t in 0..=s.ticks {
+        if let Some(ops) = s.at.get(&t) {
+            for w in ops {
+                law.op(w, 3)?;
+            }
+        }
+        if t > 0 {
+            law.world.step_tick();
+        }
+        law.adopt();
+        for p in &cells {
+            let now = law.world.cell(*p);
+            if seen[p] != now {
+                out.push(format!("B {t} {} {} {} {}", p[0], p[1], p[2], now.describe()));
+                seen.insert(*p, now);
+            }
+        }
+        for n in 0..law.entities.len() {
+            out.push(law.entity_line(t, n));
+        }
+    }
+    out.push(format!("Z {}", s.name));
+    Ok(out)
+}
+
+/// One scenario's lines from a trace that may hold many.
+fn nature_lines(trace: &str, name: &str) -> Option<(i64, Vec<String>)> {
+    let mut lines = trace.lines();
+    let head = lines.find(|l| l.starts_with("S ") && l.split_whitespace().nth(1) == Some(name))?;
+    let start: i64 = head.split_whitespace().nth(2)?.parse().ok()?;
+    let body = lines.take_while(|l| !l.starts_with("Z ")).map(str::to_owned).collect();
+    Some((start, body))
+}
+
+/// Cells as `(tick, x, y, z) → state`; entities as `(type, order within type) → [(tick, fields)]`.
+type Cells = BTreeMap<(i64, i32, i32, i32), String>;
+type Bodies = BTreeMap<(String, usize), Vec<(i64, Vec<String>)>>;
+
+fn split(lines: &[String]) -> (Cells, Bodies) {
+    let mut cells = Cells::new();
+    let mut bodies = Bodies::new();
+    let mut order: HashMap<String, (String, usize)> = HashMap::new(); // global index -> (type, within)
+    let mut per_type: HashMap<String, usize> = HashMap::new();
+    for l in lines {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        match w.first() {
+            Some(&"B") => {
+                let p = |i: usize| w[i].parse::<i32>().unwrap();
+                cells.insert((w[1].parse().unwrap(), p(2), p(3), p(4)), w[5].to_owned());
+            }
+            Some(&"E") => {
+                let key = order.entry(w[2].to_owned()).or_insert_with(|| {
+                    let c = per_type.entry(w[3].to_owned()).or_default();
+                    *c += 1;
+                    (w[3].to_owned(), *c - 1)
+                });
+                bodies.entry(key.clone()).or_default().push((w[1].parse().unwrap(), w[4..].iter().map(|s| s.to_string()).collect()));
+            }
+            _ => {}
+        }
+    }
+    (cells, bodies)
+}
+
+const FIELDS: [&str; 9] = ["x", "y", "z", "vx", "vy", "vz", "yaw", "on_ground", "removed"];
+
+fn f64_of(h: &str) -> f64 {
+    f64::from_bits(u64::from_str_radix(h, 16).unwrap_or(0))
+}
+
+/// The verdict lines; empty means the law and nature agree on every line.
+fn compare(nature: &[String], law: &[String]) -> Vec<String> {
+    let (nc, nb) = split(nature);
+    let (lc, lb) = split(law);
+    let mut out = vec![];
+    // Cells: the first tick where the two sets of changes differ.
+    let ticks: std::collections::BTreeSet<i64> = nc.keys().chain(lc.keys()).map(|k| k.0).collect();
+    for t in ticks {
+        let a: BTreeMap<_, _> = nc.range((t, i32::MIN, i32::MIN, i32::MIN)..=(t, i32::MAX, i32::MAX, i32::MAX)).collect();
+        let b: BTreeMap<_, _> = lc.range((t, i32::MIN, i32::MIN, i32::MIN)..=(t, i32::MAX, i32::MAX, i32::MAX)).collect();
+        if a != b {
+            let mut diffs = vec![];
+            for k in a.keys().chain(b.keys()).collect::<std::collections::BTreeSet<_>>() {
+                let (x, y) = (a.get(k), b.get(k));
+                if x != y {
+                    diffs.push(format!("({},{},{}) nature={} law={}", k.1, k.2, k.3,
+                        x.map_or("unchanged", |s| s.as_str()), y.map_or("unchanged", |s| s.as_str())));
+                }
+            }
+            let n = diffs.len();
+            diffs.truncate(4);
+            out.push(format!("cells part at tick {t}: {n} cells, first {}", diffs.join("; ")));
+            break;
+        }
+    }
+    for key in nb.keys().chain(lb.keys()).collect::<std::collections::BTreeSet<_>>() {
+        let name = format!("{}#{}", key.0, key.1);
+        match (nb.get(key), lb.get(key)) {
+            (Some(_), None) => out.push(format!("{name}: nature has it, the law never made it")),
+            (None, Some(_)) => out.push(format!("{name}: the law made it, nature never did")),
+            (Some(a), Some(b)) => {
+                let ma: BTreeMap<i64, &Vec<String>> = a.iter().map(|(t, f)| (*t, f)).collect();
+                let mb: BTreeMap<i64, &Vec<String>> = b.iter().map(|(t, f)| (*t, f)).collect();
+                for (t, fa) in &ma {
+                    let Some(fb) = mb.get(t) else {
+                        out.push(format!("{name}: tick {t} nature has it, the law has not"));
+                        break;
+                    };
+                    if let Some(i) = (0..FIELDS.len()).find(|&i| fa.get(i) != fb.get(i)) {
+                        let shown = |v: &Vec<String>| match i {
+                            0..=5 => format!("{} ({})", f64_of(&v[i]), v[i]),
+                            _ => v[i].clone(),
+                        };
+                        out.push(format!("{name}: parts at tick {t} on {}: nature {} law {}", FIELDS[i], shown(fa), shown(fb)));
+                        break;
+                    }
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 3 {
+        eprintln!("usage: judge <scenario.txt> <nature.trace> [--print]");
+        return ExitCode::from(2);
+    }
+    let s = parse_scenario(&args[1]);
+    let trace = std::fs::read_to_string(&args[2]).expect("nature trace");
+    let Some((start, nature)) = nature_lines(&trace, &s.name) else {
+        println!("{} NO-NATURE (the trace holds no run of it)", s.name);
+        return ExitCode::from(1);
+    };
+    match play(&s, start) {
+        Err(reason) => {
+            println!("{} REFUSED {reason}", s.name);
+            ExitCode::from(3)
+        }
+        Ok(law) => {
+            if args.iter().any(|a| a == "--print") {
+                for l in &law {
+                    eprintln!("{l}");
+                }
+            }
+            let body: Vec<String> = law[1..law.len() - 1].to_vec();
+            let verdict = compare(&nature, &body);
+            if verdict.is_empty() {
+                println!("{} PASS ({} lines)", s.name, nature.len());
+                ExitCode::SUCCESS
+            } else {
+                println!("{} FAIL", s.name);
+                for v in verdict {
+                    println!("  {v}");
+                }
+                ExitCode::from(1)
+            }
+        }
+    }
+}

@@ -34,6 +34,7 @@ A clear goal, in one line under the prompt's title, the conditions, the gate (a 
 | a launch succeeds | a watcher wakes the integrator when the job ends | `PostToolUse` hook (async, wakes the model) |
 | a commit touches `map/` | 40 KB cap, no history wording, links resolve | `.git/hooks/pre-commit` (`scripts/install-hooks.sh`) |
 | a commit touches `engine/` | it touches `map/` or carries `Map: unchanged, because …` | `.git/hooks/commit-msg` |
+| a law module is called ported | nature plays its scenarios and `judge` finds no parting, or names the first one | `oracles/nature`, `engine/law/src/bin/judge.rs` |
 | a commit touches `engine/law` | the port's two lines print, and a rung that falls with no note, or a module deleted with no `reduced` row naming what absorbed it, refuses the commit | `.git/hooks/commit-msg`, `scripts/port.sh --staged` |
 | a push | refused if it carries his private email or an Antigravity log | `.git/hooks/pre-push` |
 | a meter passes 80% | it is reported | `scripts/meters.ps1 -WatchAt 80` |

@@ -69,10 +69,7 @@ The long-term target is an AI body and swarm substrate across every dimension of
   - **Warm command latency (`engine/plan/tests/real_time.rs`, 60 new goals each, one living store):** median <!-- meter:real-time:median.standing -->19.60 µs<!-- /meter --> standing / <!-- meter:real-time:median.moving -->19.10 µs<!-- /meter --> moving, <!-- meter:real-time:median.repeat -->7.80 µs<!-- /meter --> asked again, on <!-- meter:real-time:standing.allocated -->0 B<!-- /meter --> allocated and <!-- meter:real-time:standing.law_ticks -->0<!-- /meter --> law ticks; the same goal again pays <!-- meter:real-time:repeat.allocated -->0 B<!-- /meter --> and <!-- meter:real-time:repeat.law_ticks -->0<!-- /meter --> law ticks; the first command on a ground the store has never seen pays <!-- meter:real-time:first -->182.00 µs<!-- /meter --> and <!-- meter:real-time:first.allocated -->11,603 B<!-- /meter -->. Floor `~1–10 µs`. <!-- proposal -->
   - **Resident stick mod (`engine/native` + `bot/`):** flies open ground up to `46` blocks; `NeedsJoints` on fences/stairs, air-lag inspection, and direct word execution in the client are the active bottlenecks on `main`.
 - **The law, measured (`scripts/yardstick.sh`):**
-  <!-- yardstick -->
-law 45807 lines with the tests (23270 code, 22537 test), 126 files; judged 4036 of 27179 (14.8%); witnesses 12215 rows in 98 tables, floor 12215, 66 count-protected
-  <!-- /yardstick -->
-  Every ported state is pinned by bit-exact `server-26.2.jar` rows ([`tests/jar.rs`](engine/law/tests/jar.rs)), replayed against recordings, and flown in his game.
+  `bash scripts/yardstick.sh` prints the law's size and judged fraction; [`oracles/nature`](oracles/nature/README.md) judges the law against the server, scenario by scenario.
 - **Active order of work:** uncover the generators the port writes out by hand — `scale` (one base under gated factors), the settle cascade after an edit, quantities with capacity — so the law shrinks, new words and cycles surface, and a batch of bots fits a GPU; then wire them into `solve` slice by slice, and scale to `10⁴` lazy bots and `(max, +)` building.
 
 ---
