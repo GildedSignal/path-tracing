@@ -1,0 +1,7 @@
+# end_arena-min: the smallest world that still parts where end_arena.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED arena: the law has no EnderDragonFight, no dragon, no crystals and no exit portal
+# source: 5 lines, 0 cells; here: 4 lines, 0 cells
+dim the_end
+arena
+box -8 40 -8 8 100 8
+ticks 1
