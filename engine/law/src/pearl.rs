@@ -110,6 +110,12 @@ pub struct PearlState {
     pub tick_count: i32,
     pub fall_distance: f64,
     pub in_water: bool,
+    /// `Entity.getYRot`, `yRotO`'s partner: `Projectile.updateRotation` lerps it from the shot's
+    /// `y_rot` (a summon's `snapTo` writes the same pair), and `Entity.onGround` is set by the move.
+    /// The row is not wired into the body's tick yet, so the two carry where the body was made.
+    pub yaw: f32,
+    pub yaw_old: f32,
+    pub on_ground: bool,
 }
 
 impl PearlState {
@@ -117,6 +123,14 @@ impl PearlState {
     /// remaining fields are their zero.
     pub fn new(pos: Vec3, vel: Vec3) -> Self {
         Self { pos, old_pos: pos, vel, ..Self::default() }
+    }
+
+    /// `Entity.snapTo(x, y, z, yRot, xRot)` for the yaw pair: a body placed with a rotation holds it
+    /// in both the current and the previous tick's, which is what the lerp reads.
+    pub fn snapped_to(mut self, yaw: f32) -> Self {
+        self.yaw = yaw;
+        self.yaw_old = yaw;
+        self
     }
 }
 

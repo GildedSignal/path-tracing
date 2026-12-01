@@ -1086,6 +1086,14 @@ pub const KINDS: [(&str, &Row); 86] = [
     ("minecraft:zombified_piglin", &ZOMBIFIED_PIGLIN),
 ];
 
+/// The row a kind's body is, by the name `EntityTypes` registers it under (`minecraft:` optional):
+/// the box, the eye and the goals, and the name as the table spells it, which is the name the body
+/// carries. `None` is a kind outside `KINDS`: no row, so nothing to build.
+pub fn row(kind: &str) -> Option<(&'static str, &'static Row)> {
+    let want = kind.strip_prefix("minecraft:").unwrap_or(kind);
+    KINDS.iter().find(|(name, _)| name.strip_prefix("minecraft:").unwrap_or(name) == want).copied()
+}
+
 /// A body a mob can perceive. `Mob.isWithinMeleeAttackRange` reads the target's box; the sight line
 /// runs eye to eye.
 #[derive(Clone, Copy, Debug, PartialEq)]
