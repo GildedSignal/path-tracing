@@ -192,6 +192,7 @@ final class ResidentRunner {
         }
         long[] answer = null;
         if (pending != null) {
+            ResidentSource.syncLoaded(mc);
             ResidentSource.difficulty(mc);
             long received = NativeChannel.clock()[0];
             StateBits.Observation observation = PlayerSnapshot.observed(mc);
@@ -288,10 +289,10 @@ final class ResidentRunner {
         }
         // 1 = WORD_PLAN; 4 = KIT_PLAN, the same with [a, a × 10 action words] between the inputs and the hull.
         if (answer[0] != 1 && answer[0] != 4) { activeGoal = null; refuse(mc,answer); return; }
-        if (answer.length < 9 || answer[5] != requestedRevision || ResidentSource.lawRevision != requestedLawRevision) {
-            // The world changed while thinking (a chunk arriving is enough): think again from where the body is.
-            if (retryActive(mc)) { Bot.reply(mc, "Replanning: the world changed while thinking."); return; }
-            activeGoal = null; Bot.reply(mc, "Stopped: the world kept changing while thinking."); return;
+        if (answer.length < 9 || ResidentSource.lawRevision != requestedLawRevision) {
+            // Only a real law-changing edit while thinking invalidates the request; new chunk receipts never do.
+            if (retryActive(mc)) { Bot.reply(mc, "Replanning after a world edit while thinking."); return; }
+            activeGoal = null; Bot.reply(mc, "Stopped: world edits kept invalidating while thinking."); return;
         }
         int count = Math.toIntExact(answer[7]), n = Math.toIntExact(answer[8]);
         int inputsEnd = 9+n+count*3, kits = answer[0] == 4 && answer.length > inputsEnd ? Math.toIntExact(answer[inputsEnd]) : 0;

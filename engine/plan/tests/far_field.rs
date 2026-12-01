@@ -176,3 +176,167 @@ fn far_field_local_section_edit_invalidation() {
     verify_plan_replay(&start, goal, &source2, &p2);
     assert!(p2.ticks > p1.ticks, "rerouted bridge ({}) should be longer than straight bridge ({})", p2.ticks, p1.ticks);
 }
+
+#[test]
+fn long_500b_complex_terrain_with_bridges_solves_streaming() {
+    let air = world::model(&world::BlockState { name: "minecraft:air".into(), properties: Vec::new() }).unwrap().clone();
+    let stone = Block::full();
+    let min = [-4, -8, -4];
+    let max = [516, 16, 28];
+    let mut solids = HashSet::new();
+    fill(&mut solids, [0, 0, 0], [508, 0, 24]);
+    for seg in (24..488).step_by(32) {
+        for x in seg..seg + 6 {
+            for z in 0..=24 {
+                solids.remove(&[x, 0, z]);
+            }
+            let bz = if (seg / 32) % 2 == 0 { 4 } else { 20 };
+            solids.insert([x, 0, bz]);
+        }
+        let gap_z: i32 = if (seg / 32) % 2 == 0 { 18 } else { 6 };
+        for z in 0i32..=24 {
+            if (z - gap_z).abs() > 1 {
+                fill(&mut solids, [seg + 14, 1, z], [seg + 14, 2, z]);
+            }
+        }
+    }
+    let w = BlockSetWorld { air, stone, min, max, solids };
+    let source = GeneratorSuperflatSource::from_world(&w, (min, max), [2, 0, 12]).unwrap();
+    let mut start = plan::settle(&plan::Still(&source), [2.5, 1.0, 12.5], 0).unwrap();
+    start.saturation = 20.0;
+    let goal = Goal { face: Some(Face::Up), ..Goal::of([502, 0, 12]) };
+
+    let store = GeneratorStore::default();
+    let mut codec = Interner::default();
+    let t0 = Instant::now();
+    let step1 = solve_step(&start, goal, Kit::BareLegs, &source, &store, &mut codec, u64::MAX);
+    let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(matches!(step1.outcome, PlanOutcome::Prefix(_)), "expected streaming Prefix on 500b course: {:?}", step1.outcome);
+    if !cfg!(debug_assertions) {
+        assert!(first_ms < 50.0, "500b cold first move took {first_ms:.2} ms (exceeded 50 ms tick ceiling)");
+    }
+
+    let full = solve(&start, goal, Kit::BareLegs, &source, &store, &mut codec, u64::MAX);
+    let PlanOutcome::Ready(p) = full.outcome else {
+        panic!("500b solve failed: {:?} {:?}", full.outcome, full.explanation);
+    };
+    verify_plan_replay(&start, goal, &source, &p);
+    assert_eq!(store.far_field_builds(), 1, "500b single goal should reuse one GoalField build across streaming windows");
+}
+
+struct FrontierWrapper {
+    inner: GeneratorSuperflatSource,
+    max_loaded_x: i32,
+}
+
+impl World for FrontierWrapper {
+    fn block(&self, p: BlockPos) -> &Block { self.inner.block(p) }
+    fn difficulty(&self) -> u8 { self.inner.difficulty() }
+    fn known_block(&self, p: BlockPos) -> Result<&Block, &str> {
+        if p[0] <= self.max_loaded_x {
+            self.inner.known_block(p)
+        } else {
+            Err("unloaded chunk past frontier")
+        }
+    }
+    fn uniform(&self, lo: BlockPos, hi: BlockPos) -> Option<&Block> {
+        if hi[0] <= self.max_loaded_x {
+            self.inner.uniform(lo, hi)
+        } else {
+            None
+        }
+    }
+    fn loaded(&self, p: BlockPos) -> bool {
+        p[0] <= self.max_loaded_x && self.inner.loaded(p)
+    }
+    fn has_fluid(&self) -> bool { self.inner.has_fluid() }
+    fn has_inside_effects(&self) -> bool { self.inner.has_inside_effects() }
+}
+
+impl law::codec::proof::Source for FrontierWrapper {
+    fn cell(&self, t: u64, p: BlockPos, m: u8) -> Result<law::codec::Canonical, law::codec::proof::Refusal> {
+        if p[0] > self.max_loaded_x {
+            return Err(law::codec::proof::Refusal::Loaded);
+        }
+        self.inner.cell(t, p, m)
+    }
+    fn environment(&self, t: u64, q: &law::footprint::EnvironmentRead) -> Result<law::codec::Canonical, law::codec::proof::Refusal> {
+        self.inner.environment(t, q)
+    }
+}
+
+impl plan::source::CorridorSource for FrontierWrapper {
+    fn support_cell(&self, s: &law::PlayerState) -> BlockPos { self.inner.support_cell(s) }
+    fn floor_y(&self, s: &law::PlayerState) -> i32 { self.inner.floor_y(s) }
+    fn provenance(&self) -> [u8; 32] { self.inner.provenance() }
+    fn bounds_box(&self) -> Option<(BlockPos, BlockPos)> { Some(([-4, -8, -4], [self.max_loaded_x, 12, 24])) }
+    fn entry_label(&self, codec: &mut Interner, s: &law::PlayerState) -> Result<law::codec::LabelId, law::codec::proof::Refusal> {
+        self.inner.entry_label(codec, s)
+    }
+    fn corridor_query(&self, codec: &mut Interner, label: law::codec::LabelId, min: BlockPos, max: BlockPos) -> plan::source::CorridorResult {
+        if max[0] > self.max_loaded_x {
+            return plan::source::CorridorResult::Unknown(law::codec::proof::Refusal::Loaded);
+        }
+        self.inner.corridor_query(codec, label, min, max)
+    }
+}
+
+#[test]
+fn unloaded_frontier_navigates_around_obstacle() {
+    let air = world::model(&world::BlockState { name: "minecraft:air".into(), properties: Vec::new() }).unwrap().clone();
+    let stone = Block::full();
+    let min = [-4, -8, -4];
+    let max = [96, 12, 24];
+    let mut solids = HashSet::new();
+    fill(&mut solids, [0, 0, 0], [92, 0, 20]);
+    // 2-high barrier directly between start (z=10) and destination, forcing a detour around z=18 before frontier x=47.
+    fill(&mut solids, [14, 1, 0], [14, 2, 16]);
+    let w = BlockSetWorld { air, stone, min, max, solids };
+    let inner = GeneratorSuperflatSource::from_world(&w, (min, max), [2, 0, 10]).unwrap();
+    let start = plan::settle(&plan::Still(&inner), [2.5, 1.0, 10.5], 0).unwrap();
+    let wrapped = FrontierWrapper { inner, max_loaded_x: 47 };
+    let far_goal = Goal { face: Some(Face::Up), ..Goal::of([90, 0, 10]) };
+    let store = GeneratorStore::default();
+    let mut codec = Interner::default();
+    let step = solve_step(&start, far_goal, Kit::BareLegs, &wrapped, &store, &mut codec, u64::MAX);
+    match step.outcome {
+        PlanOutcome::Prefix(pref) => {
+            assert!(pref.observation.is_some(), "frontier Prefix must carry observation frontier cell");
+            let end_pos = pref.plan.end.position;
+            assert!(end_pos.x > 10.0, "bot must actually advance toward frontier past x=10, got x={}", end_pos.x);
+        }
+        other => panic!("expected frontier Prefix around obstacle instead of stalling: {other:?}"),
+    }
+}
+
+#[test]
+fn monotonic_chunk_loads_never_wipe_far_cache() {
+    let air = world::model(&world::BlockState { name: "minecraft:air".into(), properties: Vec::new() }).unwrap().clone();
+    let stone = Block::full();
+    let min = [-8, -8, -8];
+    let max = [192, 16, 20];
+    let mut solids = HashSet::new();
+    fill(&mut solids, [0, 0, -4], [184, 0, 12]);
+    // Barrier within the first 16b corridor prefix so `solve_step` constructs `GoalField` once (`far_builds == 1`).
+    fill(&mut solids, [12, 1, -2], [12, 2, 10]);
+    let w = BlockSetWorld { air, stone, min, max, solids };
+    let world_src = GeneratorSuperflatSource::from_world(&w, (min, max), [2, 0, 2]).unwrap();
+    let start = plan::settle(&plan::Still(&world_src), [2.5, 1.0, 2.5], 0).unwrap();
+    let goal = Goal { face: Some(Face::Up), ..Goal::of([180, 0, 2]) };
+    let store = GeneratorStore::default();
+    let mut codec = Interner::default();
+    let step1 = solve_step(&start, goal, Kit::BareLegs, &world_src, &store, &mut codec, u64::MAX);
+    assert!(matches!(step1.outcome, PlanOutcome::Prefix(_)));
+    let builds_before = store.far_field_builds();
+    assert_eq!(builds_before, 1);
+    let secs_before = store.cached_far_sections();
+    assert!(secs_before > 0);
+
+    for i in 0..100 {
+        store.on_far_section_loaded([20 + (i % 10), 0, (i / 10) - 5]);
+    }
+    assert_eq!(store.cached_far_sections(), secs_before, "monotonic chunk loads must not wipe cached sections");
+    let step2 = solve_step(&start, goal, Kit::BareLegs, &world_src, &store, &mut codec, u64::MAX);
+    assert!(matches!(step2.outcome, PlanOutcome::Prefix(_)));
+    assert_eq!(store.far_field_builds(), builds_before, "re-query after monotonic chunk loads must not wipe/rebuild loaded GoalField");
+}

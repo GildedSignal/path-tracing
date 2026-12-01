@@ -398,13 +398,16 @@ pub fn defect_sig(world: &impl World, s: &PlayerState, goal: Goal) -> DefectSig 
                     oy + dy,
                     oz + df * fwd[1] + dr * right[1],
                 ];
-                let tag = match world.known_block(p) {
-                    Ok(b) => cell_legs_tag(world.loaded(p), b, rot),
-                    Err(_) => 0xdead_beef_cafe_0001,
+                let (tag, fam_tag) = match world.known_block(p) {
+                    Ok(b) => {
+                        let loaded = world.loaded(p);
+                        (cell_legs_tag(loaded, b, rot), crate::hyper_seam::family_class_tag(b, loaded))
+                    }
+                    Err(_) => (0xdead_beef_cafe_0001, 0xdead_beef_cafe_0001),
                 };
                 fine = fnv(fine, tag);
                 if (0..=3).contains(&df) && dr == 0 && (-1..=1).contains(&dy) {
-                    coarse = fnv(coarse, tag);
+                    coarse = fnv(coarse, fam_tag);
                 }
             }
         }
@@ -602,6 +605,7 @@ pub struct WordStore {
     effect_index: HashMap<EffectKey, Vec<WordId>>,
     zipf_head: HashMap<EntryClass, Vec<WordId>>,
     routes: HashMap<Goal, Vec<CachedRoute>>,
+    dirty: bool,
 }
 
 impl WordStore {
@@ -858,6 +862,7 @@ impl WordStore {
                 w.successes = w.successes.saturating_add(1);
             }
             w.ticks_spent = w.ticks_spent.saturating_add(ticks);
+            self.dirty = true;
         }
     }
 
@@ -914,6 +919,7 @@ impl WordStore {
             self.rebuild_indexes(&[], &[cid], &[]);
             self.work.words_total = self.words.len() as u64;
             self.work.compounds_total = self.words.iter().filter(|w| matches!(w.body, WordBody::Compound(_))).count() as u64;
+            self.dirty = true;
             return;
         }
 
@@ -964,21 +970,25 @@ impl WordStore {
         self.rebuild_indexes(steps, &seq, &fine_only);
         self.work.words_total = self.words.len() as u64;
         self.work.compounds_total = self.words.iter().filter(|w| matches!(w.body, WordBody::Compound(_))).count() as u64;
+        self.dirty = true;
+    }
+
+    fn flatten_atomic_ids(&self, id: WordId, out: &mut Vec<WordId>) {
+        let mut stack = vec![id];
+        while let Some(child) = stack.pop() {
+            match &self.words[child.0].body {
+                WordBody::Compound(parts) => stack.extend(parts.iter().rev().copied()),
+                WordBody::Atomic { .. } => out.push(child),
+            }
+        }
     }
 
     /// Keep the child words. Intern by the atomic sequence so equivalent parenthesizations
     /// still share the same word and its observed entry and exit.
     fn intern(&mut self, parts: &[WordId]) -> WordId {
         let mut flat = Vec::new();
-        let mut stack = Vec::new();
         for &id in parts {
-            stack.push(id);
-            while let Some(child) = stack.pop() {
-                match &self.words[child.0].body {
-                    WordBody::Compound(parts) => stack.extend(parts.iter().rev().copied()),
-                    WordBody::Atomic { .. } => flat.push(child),
-                }
-            }
+            self.flatten_atomic_ids(id, &mut flat);
         }
         if let Some(&cid) = self.by_compound.get(&flat) {
             let w = &mut self.words[cid.0];
@@ -1123,5 +1133,270 @@ impl WordStore {
                 }
             }
         }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn word_count(&self) -> usize {
+        self.words.len()
+    }
+
+    pub fn clear_routes(&mut self) -> usize {
+        self.environment_event()
+    }
+
+    pub fn save_to_disk(&mut self, path: &std::path::Path) -> Result<(), String> {
+        const MAGIC: &[u8; 8] = b"PTVS0001";
+        let mut buf = Vec::with_capacity(self.words.len() * 96 + 64);
+        buf.extend_from_slice(MAGIC);
+        buf.extend_from_slice(&law::LAW_HASH);
+        buf.extend_from_slice(&(self.words.len() as u32).to_le_bytes());
+        for w in &self.words {
+            buf.push(u8::from(w.entry.on_ground));
+            buf.push(w.entry.pose);
+            buf.push(w.entry.speed_band);
+            buf.push(w.entry.vy_sign as u8);
+            buf.push(u8::from(w.entry.sprint_ok));
+            buf.push(u8::from(w.entry.on_climbable));
+            buf.push(u8::from(w.entry.in_fluid));
+            buf.push(u8::from(w.exit.on_ground));
+            buf.push(w.exit.pose);
+            buf.push(w.exit.speed_band);
+            buf.push(w.exit.vy_sign as u8);
+            buf.push(u8::from(w.exit.sprint_ok));
+            buf.push(u8::from(w.exit.on_climbable));
+            buf.push(u8::from(w.exit.in_fluid));
+            buf.extend_from_slice(&w.defect_fine.to_le_bytes());
+            buf.extend_from_slice(&w.defect_coarse.to_le_bytes());
+            buf.extend_from_slice(&w.delta_along.to_le_bytes());
+            buf.push(w.delta_y as u8);
+            buf.extend_from_slice(&w.ticks_min.to_le_bytes());
+            buf.extend_from_slice(&w.ticks_max.to_le_bytes());
+            buf.push(u8::from(w.self_chains));
+            buf.push(u8::from(w.clicks));
+            buf.extend_from_slice(&w.hits.to_le_bytes());
+            buf.extend_from_slice(&w.ticks_served.to_le_bytes());
+            buf.extend_from_slice(&w.tries.to_le_bytes());
+            buf.extend_from_slice(&w.successes.to_le_bytes());
+            buf.extend_from_slice(&w.ticks_spent.to_le_bytes());
+            match &w.body {
+                WordBody::Atomic { program, aim, max_ticks } => {
+                    buf.push(0);
+                    buf.extend_from_slice(&program.to_le_bytes());
+                    buf.extend_from_slice(&max_ticks.to_le_bytes());
+                    match aim {
+                        AimRule::GoalOffset(d) => {
+                            buf.push(0);
+                            buf.extend_from_slice(&d.to_le_bytes());
+                        }
+                        AimRule::RelativeCardinal(k) => {
+                            buf.push(1);
+                            buf.push(*k);
+                        }
+                        AimRule::Click(kt) => {
+                            buf.push(2);
+                            let v = match kt.verb {
+                                KitVerb::Interact => 0,
+                                KitVerb::Break => 1,
+                                KitVerb::Place => 2,
+                                KitVerb::BucketWater => 3,
+                                KitVerb::BucketPowderSnow => 4,
+                                KitVerb::BucketPickup => 5,
+                            };
+                            buf.push(v);
+                            buf.push(kt.fwd as u8);
+                            buf.push(kt.up as u8);
+                            buf.push(kt.right as u8);
+                            buf.push(u8::from(kt.restore));
+                            buf.extend_from_slice(&kt.yaw.to_le_bytes());
+                        }
+                    }
+                }
+                WordBody::Compound(parts) => {
+                    buf.push(1);
+                    buf.extend_from_slice(&(parts.len() as u32).to_le_bytes());
+                    for p in parts {
+                        buf.extend_from_slice(&(p.0 as u32).to_le_bytes());
+                    }
+                }
+            }
+        }
+        buf.extend_from_slice(&(self.pair_counts.len() as u32).to_le_bytes());
+        for (&(a, b), &cnt) in &self.pair_counts {
+            buf.extend_from_slice(&(a.0 as u32).to_le_bytes());
+            buf.extend_from_slice(&(b.0 as u32).to_le_bytes());
+            buf.extend_from_slice(&cnt.to_le_bytes());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("vocab dir: {e}"))?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, &buf).map_err(|e| format!("vocab write: {e}"))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("vocab rename: {e}"))?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub fn load_from_disk(path: &std::path::Path) -> Result<Self, String> {
+        const MAGIC: &[u8; 8] = b"PTVS0001";
+        let bytes = std::fs::read(path).map_err(|e| format!("vocab read: {e}"))?;
+        if bytes.len() < 44 {
+            return Err("vocab truncated".into());
+        }
+        if &bytes[..8] != MAGIC {
+            return Err("vocab magic mismatch".into());
+        }
+        if &bytes[8..40] != &law::LAW_HASH {
+            return Err("vocab law_hash mismatch".into());
+        }
+        let mut at = 40usize;
+        let read_u8 = |b: &[u8], at: &mut usize| -> Result<u8, String> {
+            let v = *b.get(*at).ok_or("eof")?;
+            *at += 1;
+            Ok(v)
+        };
+        let read_u16 = |b: &[u8], at: &mut usize| -> Result<u16, String> {
+            if *at + 2 > b.len() { return Err("eof".into()); }
+            let v = u16::from_le_bytes([b[*at], b[*at + 1]]);
+            *at += 2;
+            Ok(v)
+        };
+        let read_u32 = |b: &[u8], at: &mut usize| -> Result<u32, String> {
+            if *at + 4 > b.len() { return Err("eof".into()); }
+            let v = u32::from_le_bytes(b[*at..*at + 4].try_into().unwrap());
+            *at += 4;
+            Ok(v)
+        };
+        let read_u64 = |b: &[u8], at: &mut usize| -> Result<u64, String> {
+            if *at + 8 > b.len() { return Err("eof".into()); }
+            let v = u64::from_le_bytes(b[*at..*at + 8].try_into().unwrap());
+            *at += 8;
+            Ok(v)
+        };
+        let count = read_u32(&bytes, &mut at)? as usize;
+        let mut ws = Self::default();
+        ws.words.reserve(count);
+        for idx in 0..count {
+            let read_entry = |b: &[u8], at: &mut usize| -> Result<EntryClass, String> {
+                Ok(EntryClass {
+                    on_ground: read_u8(b, at)? != 0,
+                    pose: read_u8(b, at)?,
+                    speed_band: read_u8(b, at)?,
+                    vy_sign: read_u8(b, at)? as i8,
+                    sprint_ok: read_u8(b, at)? != 0,
+                    on_climbable: read_u8(b, at)? != 0,
+                    in_fluid: read_u8(b, at)? != 0,
+                })
+            };
+            let entry = read_entry(&bytes, &mut at)?;
+            let exit = read_entry(&bytes, &mut at)?;
+            let defect_fine = read_u64(&bytes, &mut at)?;
+            let defect_coarse = read_u64(&bytes, &mut at)?;
+            let delta_along = f32::from_bits(read_u32(&bytes, &mut at)?);
+            let delta_y = read_u8(&bytes, &mut at)? as i8;
+            let ticks_min = read_u32(&bytes, &mut at)?;
+            let ticks_max = read_u32(&bytes, &mut at)?;
+            let self_chains = read_u8(&bytes, &mut at)? != 0;
+            let clicks = read_u8(&bytes, &mut at)? != 0;
+            let hits = read_u64(&bytes, &mut at)?;
+            let ticks_served = read_u64(&bytes, &mut at)?;
+            let tries = read_u64(&bytes, &mut at)?;
+            let successes = read_u64(&bytes, &mut at)?;
+            let ticks_spent = read_u64(&bytes, &mut at)?;
+            let kind = read_u8(&bytes, &mut at)?;
+            let body = if kind == 0 {
+                let program = read_u16(&bytes, &mut at)?;
+                let max_ticks = read_u16(&bytes, &mut at)?;
+                let ak = read_u8(&bytes, &mut at)?;
+                let aim = match ak {
+                    0 => AimRule::GoalOffset(read_u16(&bytes, &mut at)? as i16),
+                    1 => AimRule::RelativeCardinal(read_u8(&bytes, &mut at)?),
+                    2 => {
+                        let v = match read_u8(&bytes, &mut at)? {
+                            0 => KitVerb::Interact,
+                            1 => KitVerb::Break,
+                            2 => KitVerb::Place,
+                            3 => KitVerb::BucketWater,
+                            4 => KitVerb::BucketPowderSnow,
+                            5 => KitVerb::BucketPickup,
+                            _ => return Err("bad kit verb".into()),
+                        };
+                        let fwd = read_u8(&bytes, &mut at)? as i8;
+                        let up = read_u8(&bytes, &mut at)? as i8;
+                        let right = read_u8(&bytes, &mut at)? as i8;
+                        let restore = read_u8(&bytes, &mut at)? != 0;
+                        let yaw = read_u16(&bytes, &mut at)? as i16;
+                        AimRule::Click(KitTemplate { verb: v, fwd, up, right, restore, yaw })
+                    }
+                    _ => return Err("bad aim kind".into()),
+                };
+                WordBody::Atomic { program, aim, max_ticks }
+            } else if kind == 1 {
+                let plen = read_u32(&bytes, &mut at)? as usize;
+                let mut parts = Vec::with_capacity(plen);
+                for _ in 0..plen {
+                    let pid = read_u32(&bytes, &mut at)? as usize;
+                    if pid >= idx {
+                        return Err("forward compound ref".into());
+                    }
+                    parts.push(WordId(pid));
+                }
+                WordBody::Compound(parts)
+            } else {
+                return Err("bad word kind".into());
+            };
+            ws.words.push(Word {
+                id: WordId(idx),
+                entry,
+                exit,
+                defect_fine,
+                defect_coarse,
+                body,
+                delta_along,
+                delta_y,
+                ticks_min,
+                ticks_max,
+                self_chains,
+                clicks,
+                hits,
+                ticks_served,
+                tries,
+                successes,
+                ticks_spent,
+            });
+        }
+        let pc_len = read_u32(&bytes, &mut at)? as usize;
+        for _ in 0..pc_len {
+            let a = read_u32(&bytes, &mut at)? as usize;
+            let b = read_u32(&bytes, &mut at)? as usize;
+            let c = read_u32(&bytes, &mut at)?;
+            if a < count && b < count {
+                ws.pair_counts.insert((WordId(a), WordId(b)), c);
+            }
+        }
+        // Reconstruct lookup indices cleanly from loaded words.
+        let mut all_ids = Vec::with_capacity(count);
+        for i in 0..count {
+            let w = &ws.words[i];
+            let wid = WordId(i);
+            all_ids.push(wid);
+            match &w.body {
+                WordBody::Atomic { program, aim, .. } => {
+                    ws.by_atomic.insert((w.entry, w.defect_coarse, *program, *aim), wid);
+                }
+                WordBody::Compound(_) => {
+                    let mut flat = Vec::new();
+                    ws.flatten_atomic_ids(wid, &mut flat);
+                    ws.by_compound.insert(flat, wid);
+                }
+            }
+        }
+        ws.rebuild_indexes(&[], &all_ids, &[]);
+        ws.work.words_total = ws.words.len() as u64;
+        ws.work.compounds_total = ws.words.iter().filter(|w| matches!(w.body, WordBody::Compound(_))).count() as u64;
+        ws.dirty = false;
+        Ok(ws)
     }
 }

@@ -5,9 +5,12 @@ edition = "2024"
 
 [features]
 solve-counters = ["law/solve-counters"]
+gpu = ["dep:gpu"]
 
 [dependencies]
 law = { path = "../law" }
 words = { path = "../words" }
 world = { path = "../world" }
+hyper = { path = "../hyper" }
+gpu = { path = "../gpu", optional = true }
 

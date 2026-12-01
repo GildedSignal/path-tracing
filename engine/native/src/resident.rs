@@ -1,7 +1,7 @@
 //! R0 worker. Existing F search only; no zone/store/search implementation here.
 use std::{collections::BTreeMap, sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}, mpsc}};
 use law::{Block, BlockPos, PlayerState, World, basis::cell::StateId, sim::WorldDelta};
-use plan::Goal;
+use plan::{Goal, source::CorridorSource};
 use crate::kit_wire;
 
 pub const READY: u64 = 0;
@@ -39,6 +39,8 @@ struct Source {
     law_revision: u64,
     difficulty: u8,
     regeneration: Option<bool>,
+    min_section_y: Option<i32>,
+    max_section_y: Option<i32>,
     // One versioned palette per received section; fine state bytes are retained.
     sections: BTreeMap<BlockPos, Section>,
     error: Option<String>,
@@ -276,8 +278,13 @@ fn delta(source: &mut Source, data: &[u64]) -> Result<(),String> {
         let difficulty = u8::try_from(c.word()?).map_err(|_| "difficulty")?;
         let regeneration = match c.word()? { 0 => Some(false), 1 => Some(true), 2 => None, _ => return Err("regeneration flag".into()) };
         if difficulty > 3 { return Err("difficulty range".into()); }
+        let (min_section_y, max_section_y) = if c.at + 2 == data.len() {
+            (Some(c.word()? as i32), Some(c.word()? as i32))
+        } else {
+            (None, None)
+        };
         if c.at != data.len() { return Err("trailing delta words".into()); }
-        *source = Source { session, revision, difficulty, regeneration, ..Source::default() };
+        *source = Source { session, revision, difficulty, regeneration, min_section_y, max_section_y, ..Source::default() };
         world::model_table(); // Parse once at world join, on this worker.
     } else {
         if source.session != session || revision <= source.revision { return Err("stale source session/revision".into()); }
@@ -294,9 +301,19 @@ fn delta(source: &mut Source, data: &[u64]) -> Result<(),String> {
                 if count == 0 || count > data.len()-c.at { return Err("palette length".into()); }
                 let mut palette = Vec::new();
                 for _ in 0..count { let name = c.text()?; let answer = model(&name); palette.push((name,answer)); }
-                let mut indices = Vec::with_capacity(4096);
-                for _ in 0..4096 { let i = usize::try_from(c.word()?).map_err(|_| "palette index")?; if i >= count { return Err("palette index".into()); } indices.push(i); }
+                let remaining = data.len() - c.at;
+                let indices = if count == 1 && remaining == 1 {
+                    let i = usize::try_from(c.word()?).map_err(|_| "palette index")?;
+                    if i >= count { return Err("palette index".into()); }
+                    vec![i; 4096]
+                } else {
+                    let mut v = Vec::with_capacity(4096);
+                    for _ in 0..4096 { let i = usize::try_from(c.word()?).map_err(|_| "palette index")?; if i >= count { return Err("palette index".into()); } v.push(i); }
+                    v
+                };
                 if c.at != data.len() { return Err("trailing delta words".into()); }
+                source.min_section_y = Some(source.min_section_y.map_or(p[1], |m| m.min(p[1])));
+                source.max_section_y = Some(source.max_section_y.map_or(p[1], |m| m.max(p[1])));
                 source.sections.insert(p, Section::new(palette, indices));
             }
             2 => {
@@ -337,9 +354,12 @@ fn resident() -> &'static Resident {
         let version = Arc::new(AtomicU64::new(0)); let law_revision = Arc::new(AtomicU64::new(0));
         let (v, r) = (version.clone(), law_revision.clone());
         std::thread::Builder::new().name("pathtracing-F".into()).spawn(move || {
-            // One living store for the bot's whole session: a gait learned once is never relearned (S230).
+            // One persistent living store across respawns and restarts: never lobotomize learned vocabulary.
             let mut source = Source::default();
-            let mut store = plan::store::GeneratorStore::default();
+            let store = plan::store::GeneratorStore::default();
+            if let Some(path) = plan::store::GeneratorStore::default_vocab_path() {
+                store.load_vocab_from_disk(&path);
+            }
             let mut codec = law::codec::Interner::default();
             let mut active_cont: Option<ActiveContinuation> = None;
             let mut idle_consolidate = false;
@@ -376,8 +396,7 @@ fn resident() -> &'static Resident {
                             }
                             source.law_revision = law_rev;
                             if reset {
-                                store = plan::store::GeneratorStore::default();
-                                codec = law::codec::Interner::default();
+                                store.reset_world_keep_vocab();
                                 active_cont = None;
                                 idle_consolidate = false;
                                 idle_sections.clear();
@@ -393,7 +412,9 @@ fn resident() -> &'static Resident {
                                     if kind == 1 && idle_sections.len() < 256 && !idle_sections.contains(&sec) {
                                         idle_sections.push(sec);
                                     }
-                                    if kind != 2 || law_changed {
+                                    if kind == 1 && !law_changed {
+                                        store.on_far_section_loaded(sec);
+                                    } else if law_changed || kind == 3 {
                                         store.invalidate_far_section(sec);
                                     }
                                     if store.words.borrow().has_certificates() {
@@ -448,6 +469,9 @@ fn resident() -> &'static Resident {
                     }
                 } else if idle_consolidate {
                     store.consolidate_idle();
+                    if let Some(path) = plan::store::GeneratorStore::default_vocab_path() {
+                        store.save_vocab_to_disk(&path);
+                    }
                     idle_consolidate = false;
                 } else if let Some(prov) = last_provenance {
                     let req_ver = v.load(Ordering::Acquire);
@@ -668,8 +692,14 @@ impl plan::source::CorridorSource for ResidentCorridor<'_> {
                 None => return CorridorResult::Unknown(Refusal::Schema),
             }
         }
-        let halo_min = min.map(|v| v.saturating_sub(1));
-        let halo_max = max.map(|v| v.saturating_add(1));
+        let mut halo_min = min.map(|v| v.saturating_sub(1));
+        let mut halo_max = max.map(|v| v.saturating_add(1));
+        if let Some(min_sy) = self.source.min_section_y {
+            halo_min[1] = halo_min[1].max(min_sy * 16);
+        }
+        if let Some(max_sy) = self.source.max_section_y {
+            halo_max[1] = halo_max[1].min(max_sy * 16 + 15);
+        }
         if !self.reaches(halo_min) || !self.reaches(halo_max) { return CorridorResult::Unknown(Refusal::Coverage); }
         let inside = |p: BlockPos| (0..3).all(|i| min[i] <= p[i] && p[i] <= max[i]);
         let floor_bytes = match [LegsRole::Support02, LegsRole::Support05, LegsRole::BodyFeet, LegsRole::Inside].into_iter().map(|r| codec::legs_bytes(self.floor_block, true, r)).collect::<Result<Vec<_>, _>>() {
@@ -815,7 +845,7 @@ fn plan_step_with_prov(source: &Source, store: &plan::store::GeneratorStore, cod
     let goal = target.cell;
     let entered = crate::qpc().0 as u64;
     if let Some(why) = &source.error { return (refusal(requested,format!("source publication failed: {why}")), None, None); }
-    if meta.len() < 7 || meta[0] != source.session || meta[5] != source.revision { return (refusal(requested,"observation/source session or revision mismatch"), None, None); }
+    if meta.len() < 7 || meta[0] != source.session || meta[5] > source.revision { return (refusal(requested,"observation/source session or revision mismatch"), None, None); }
     if meta[6] as usize != meta.len()-7 || meta[6] == 0 || meta[7..].iter().any(|&v|v>255) { return (refusal(requested,"missing/invalid body-kit context"), None, None); }
     if meta[2] != 0 { return (refusal(requested,"unsupported input phase"), None, None); }
     let carried = kit_wire::read(&meta[7..]);
@@ -890,12 +920,32 @@ fn advance_continuation(
     if version.load(Ordering::Acquire) != cont.requested {
         return None;
     }
-    let (found, eval_goal, more, observation) = match result.outcome {
+    let (mut found, eval_goal, more, observation) = match result.outcome {
         plan::PlanOutcome::Ready(plan) => (plan, cont.final_goal, false, None),
         plan::PlanOutcome::Prefix(pref) => (pref.plan, pref.target, pref.observation.is_none(), pref.observation),
         plan::PlanOutcome::NeedsObservation { cell } => return Some((observation_packet(source, cont.requested, cell), false)),
         other => return Some((refusal(cont.requested, format!("next part: {other:?} {}", result.explanation.unwrap_or_default())), false)),
     };
+    if matches!(cont.carried.kit, plan::Kit::BareLegs) && found.words.len() >= 2 {
+        let slice: Vec<plan::WordStep> = found.words.iter().cloned().collect();
+        if let Some((wiggled_steps, wiggled_ticks)) = plan::optimize_suffix(
+            &corridor,
+            &cont.state,
+            eval_goal,
+            &slice,
+            found.label,
+            corridor.provenance(),
+            2,
+        ) {
+            if wiggled_ticks < found.ticks {
+                found.ticks = wiggled_ticks;
+                if let Some(last) = wiggled_steps.last() {
+                    found.end = last.end.clone();
+                }
+                found.words = wiggled_steps.into_iter().collect();
+            }
+        }
+    }
     let programs = words::tiny_programs();
     let (inputs, mut actions) = inputs(source, &programs, &cont.state, &found.words, eval_goal, found.ticks, &cont.carried).ok()?;
     for chunk in actions.chunks_exact_mut(kit_wire::ACTION_WORDS) {
@@ -1328,5 +1378,73 @@ mod tests {
             }
         }
         assert_eq!(places, break_ends.len(), "every broken planks cell is restored");
+    }
+
+    #[test]
+    fn phase1_uniform_sections_clamped_halo_monotonic_revision_and_vocab_survival() {
+        use plan::source::CorridorSource;
+        let mut source = Source::default();
+        // Join packet carrying minSectionY = 0, maxSectionY = 1.
+        delta(&mut source, &[0, 9, 1, 0, 2, 0u64, 1u64]).unwrap();
+        assert_eq!(source.min_section_y, Some(0));
+        assert_eq!(source.max_section_y, Some(1));
+
+        // Compact uniform stone section at sy = 0 (only 1 payload word) and uniform air at sy = 1.
+        let mut stone_sec = vec![1, 9, 2, 0, 0, 0, 1];
+        text(&mut stone_sec, "minecraft:stone");
+        stone_sec.push(0);
+        delta(&mut source, &stone_sec).unwrap();
+        let mut air_sec = vec![1, 9, 3, 0, 1, 0, 1];
+        text(&mut air_sec, "minecraft:air");
+        air_sec.push(0);
+        delta(&mut source, &air_sec).unwrap();
+        // Top of stone is y = 15, feet at y = 16; halo below min[1]=15 reaches y=14 (inside sy=0),
+        // also test corridor_query with min[1]=0 (at world bottom y=0 -> halo_min[1]=-1 clamps to 0!).
+        let corridor = ResidentCorridor::new(&source, [4, 0, 4], ([0, 0, 0], [15, 31, 15])).unwrap();
+        let mut codec = law::codec::Interner::default();
+        let state_floor = PlayerState {
+            t: 10, position: law::Vec3::new(4.5, 16.0, 4.5), on_ground: true,
+            main_supporting_block: Some([4, 15, 4]), ..PlayerState::default()
+        };
+        let label = corridor.entry_label(&mut codec, &state_floor).unwrap();
+        let res = corridor.corridor_query(&mut codec, label, [2, 0, 2], [10, 2, 10]);
+        assert!(!matches!(res, plan::source::CorridorResult::Unknown(law::codec::proof::Refusal::Coverage)), "vertical halo must clamp to min_section_y: {res:?}");
+
+        // Monotonic chunk arrival advancing source.revision from 2 to 3 never invalidates request with meta[5]=2.
+        let meta_old_rev = vec![9, 1, 0, 0, 0, 2, 2, 123, 125];
+        let ans = plan(
+            &source,
+            &plan::store::GeneratorStore::default(),
+            &mut codec,
+            Request { state: state_floor, meta: meta_old_rev, goal: Goal::of([10, 15, 4]), issue: 1, version: 5 },
+            &AtomicU64::new(5),
+            &AtomicU64::new(0),
+        );
+        assert_ne!(ans[0], REFUSAL, "{}", String::from_utf8_lossy(&ans[4..].iter().map(|&b| b as u8).collect::<Vec<_>>()));
+
+        // Vocabulary survives reset_world_keep_vocab() + disk save/load.
+        let store = plan::store::GeneratorStore::default();
+        store.words.borrow_mut().promote_route(&[plan::word_store::ObservedStep {
+            program: 0,
+            aim: plan::word_store::AimRule::GoalOffset(0),
+            ticks: 12,
+            entry: plan::word_store::EntryClass::of(&PlayerState::default()),
+            exit: plan::word_store::EntryClass::of(&PlayerState::default()),
+            defect_fine: 77,
+            defect_coarse: 88,
+            delta_along: 3.5,
+            delta_y: 0,
+        }]);
+        assert_eq!(store.words.borrow().word_count(), 1);
+        store.reset_world_keep_vocab();
+        assert_eq!(store.words.borrow().word_count(), 1);
+
+        let tmp = std::env::temp_dir().join("pt_phase1_vocab_test.bin");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(store.save_vocab_to_disk(&tmp));
+        let store2 = plan::store::GeneratorStore::default();
+        assert!(store2.load_vocab_from_disk(&tmp));
+        assert_eq!(store2.words.borrow().word_count(), 1);
+        let _ = std::fs::remove_file(&tmp);
     }
 }

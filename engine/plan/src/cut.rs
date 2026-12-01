@@ -91,6 +91,83 @@ impl Span {
     }
 }
 
+fn slice_word_step(
+    w: &crate::solve::WordStep,
+    c: u32,
+    floor: i32,
+    from: &law::PlayerState,
+    hull: &mut Aabb,
+    keep: bool,
+) -> (Motion, Option<crate::solve::WordStep>, u32, bool) {
+    let span = w.events.span.as_ref().unwrap();
+    let rows = span.rows();
+    let n = span.periods();
+    let complete = c >= n && (span.start.phase as u32 + span.ticks).is_multiple_of(rows.len() as u32);
+    let take = if complete { span.ticks } else { c.min(n) * rows.len() as u32 - span.start.phase as u32 };
+    let m = span.sample(take, hull);
+    let mut step = None;
+    if keep && take > 0 {
+        let mut s = w.clone();
+        if take != w.ticks {
+            let mut end = StateAt::shared(rows.last().unwrap().after.clone());
+            end.t = m.t;
+            end.position = m.p;
+            end.velocity = m.v;
+            end.yaw = lattice::yaw(span.yaw);
+            end.movement = Some(m.wanted);
+            end.main_supporting_block = Some([m.p.x.floor() as i32, floor, m.p.z.floor() as i32]);
+            end.health = from.health;
+            end.food_level = from.food_level;
+            end.exhaustion = from.exhaustion;
+            end.saturation = from.saturation;
+            end.food_tick_timer = from.food_tick_timer;
+            s.end = end;
+            s.expected_end_t = m.t;
+            s.ticks = take;
+            let partial = s.events.span.as_mut().unwrap();
+            partial.ticks = take;
+            if span.count > 1 {
+                s.args.count = c.min(n);
+                partial.count = s.args.count;
+            }
+        }
+        step = Some(s);
+    }
+    (m, step, n, complete)
+}
+
+/// Slice a certified `Crossing` word list back to `keep_periods` complete gait cycles.
+pub(crate) fn trim_words(
+    words_in: &[WordStep],
+    from: &law::PlayerState,
+    floor: i32,
+    mut c: u32,
+) -> (List<WordStep, 12>, law::PlayerState) {
+    let mut words = List::new();
+    let mut hull = Aabb { min: from.position, max: from.position };
+    let mut end_state = from.clone();
+    for w in words_in {
+        if c == 0 {
+            break;
+        }
+        let (_, step, n, complete) = slice_word_step(w, c, floor, from, &mut hull, true);
+        if let Some(s) = step {
+            end_state = s.end.materialize();
+            words.push(s);
+        }
+        c = c.saturating_sub(n);
+        if !complete {
+            break;
+        }
+    }
+    (words, end_state)
+}
+
+/// Total complete periods spanned by a `Crossing` word list.
+pub(crate) fn total_periods(words: &[WordStep]) -> u32 {
+    words.iter().filter_map(|w| w.events.span.as_ref().map(Span::periods)).sum()
+}
+
 impl Crossing<'_> {
     fn checkpoint(&self, mut c: u32, keep: bool) -> (Motion, Cells, Cells, f64, List<WordStep, 12>) {
         let mut words = List::new();
@@ -110,36 +187,10 @@ impl Crossing<'_> {
             rows = span.rows();
             yaw = span.yaw;
             if c == 0 { break; }
-            let n = span.periods();
-            let complete = c >= n && (span.start.phase as u32 + span.ticks).is_multiple_of(rows.len() as u32);
-            let take = if complete { span.ticks } else { c.min(n) * rows.len() as u32 - span.start.phase as u32 };
-            m = span.sample(take, &mut hull);
-            if keep && take > 0 {
-                let mut step = w.clone();
-                if take != w.ticks {
-                    let mut end = StateAt::shared(rows.last().unwrap().after.clone());
-                    end.t = m.t;
-                    end.position = m.p;
-                    end.velocity = m.v;
-                    end.yaw = lattice::yaw(yaw);
-                    end.movement = Some(m.wanted);
-                    end.main_supporting_block = Some([m.p.x.floor() as i32, floor, m.p.z.floor() as i32]);
-                    end.health = self.from.health;
-                    end.food_level = self.from.food_level;
-                    end.exhaustion = self.from.exhaustion;
-                    end.saturation = self.from.saturation;
-                    end.food_tick_timer = self.from.food_tick_timer;
-                    step.end = end;
-                    step.expected_end_t = m.t;
-                    step.ticks = take;
-                    let partial = step.events.span.as_mut().unwrap();
-                    partial.ticks = take;
-                    if span.count > 1 {
-                        step.args.count = c.min(n);
-                        partial.count = step.args.count;
-                    }
-                }
-                words.push(step);
+            let (next_m, step, n, complete) = slice_word_step(w, c, floor, self.from, &mut hull, keep);
+            m = next_m;
+            if let Some(s) = step {
+                words.push(s);
             }
             c = c.saturating_sub(n);
             if !complete { break; }

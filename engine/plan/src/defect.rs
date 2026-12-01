@@ -19,6 +19,7 @@ use crate::{
     Goal, cut, joint,
     inline::List,
     kit::{FieldEdit, HandStep, KitCounts, KitOp, KitView, ObligationLedger, cell_box, digest_edits},
+    medium::{GoalField, Landing},
     solve::{Stage, ThinkingCosts, WordEvents, WordStep, extend_corridor},
     source::{CorridorProof, CorridorSource, ObservedWorld},
     state_view::StateAt,
@@ -243,14 +244,6 @@ impl TopoCache {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Landing {
-    yaw: u16,
-    dist: f64,
-    dy: i32,
-    gap: bool,
-}
-
 impl TopoField {
     /// No field: every query is unknown and the search falls back on its distance bound.
     fn empty() -> Self {
@@ -263,19 +256,21 @@ impl TopoField {
         let fx = from.position.x.floor() as i32;
         let fy = from.position.y.floor() as i32;
         let fz = from.position.z.floor() as i32;
+        let hdist = (fx - goal.cell[0]).abs().max((fz - goal.cell[2]).abs());
+        let xz_pad = if kit.is_some() { 16 } else { (hdist / 2 + 5).clamp(6, 14) };
         // Downward the field reaches as far as the body can fall and live: the law's safe fall
         // plus its health, and without end under a kit that resets falls.
         let cushioned = kit.is_some_and(|kv| kv.makes(FieldEdit::Cushion, kv.spec.counts()));
         let depth = if cushioned { i32::MAX } else { (from.profile.safe_fall_distance + f64::from(from.health)).ceil() as i32 };
         let min = [
-            fx.min(goal.cell[0]).saturating_sub(20).max(min[0]),
+            fx.min(goal.cell[0]).saturating_sub(xz_pad).max(min[0]),
             fy.min(goal.cell[1]).saturating_sub(depth).max(min[1]),
-            fz.min(goal.cell[2]).saturating_sub(20).max(min[2]),
+            fz.min(goal.cell[2]).saturating_sub(xz_pad).max(min[2]),
         ];
         let max = [
-            fx.max(goal.cell[0]).saturating_add(20).min(max[0]),
+            fx.max(goal.cell[0]).saturating_add(xz_pad).min(max[0]),
             fy.max(goal.cell[1]).saturating_add(8).min(max[1]),
-            fz.max(goal.cell[2]).saturating_add(20).min(max[2]),
+            fz.max(goal.cell[2]).saturating_add(xz_pad).min(max[2]),
         ];
         (min, max)
     }
@@ -410,7 +405,7 @@ impl TopoField {
         let mut pops = 0usize;
         while let Some(Reverse((bits, e, cur, rc))) = heap.pop() {
             let cur_d = f32::from_bits(bits);
-            if pops >= 40_000 || (stop_at_from && from_settled_d.is_some_and(|fd| cur_d > fd + 25.0)) {
+            if pops >= 25_000 || (stop_at_from && from_settled_d.is_some_and(|fd| cur_d > fd + 20.0)) {
                 break;
             }
             let Some(ci) = field.idx(cur) else { continue };
@@ -993,6 +988,7 @@ fn exec_atomic_raw<W: World>(
     hand: Option<Hand<'_>>,
     restore_obs: &[BlockPos],
     kit_edge_stop: bool,
+    require_ground: bool,
     arrival: u64,
     mut ledger: Option<&mut ObligationLedger>,
     drop_wait_ticks: u32,
@@ -1033,6 +1029,7 @@ fn exec_atomic_raw<W: World>(
     let mut ticks = 0u32;
     let mut hit_goal = false;
     let mut any_drop_collected = false;
+    let mut wall_grind_ticks = 0u8;
 
     for tick in 1..=cap {
         let prev_box = s.bounding_box();
@@ -1066,7 +1063,8 @@ fn exec_atomic_raw<W: World>(
         if collected_now {
             any_drop_collected = true;
         }
-        if goal.reached_in(world, prev_box, &s) && grid_missing.is_none_or(|g| g.check().is_ok()) {
+        let grounded_ok = !require_ground || s.on_ground || s.in_water || s.on_climbable;
+        if grounded_ok && goal.reached_in(world, prev_box, &s) && grid_missing.is_none_or(|g| g.check().is_ok()) {
             hit_goal = true;
             break;
         }
@@ -1171,6 +1169,21 @@ fn exec_atomic_raw<W: World>(
             return AtomicOutcome::Failed;
         }
 
+        if !holding_for_drop
+            && !s.on_climbable
+            && program_id != words::program::P_BRAKE
+            && s.horizontal_collision
+            && s.position.minus(prev_pos).horizontal_sqr() < 0.0025
+            && (s.position.y - prev_pos.y).abs() < 1e-4
+        {
+            wall_grind_ticks = wall_grind_ticks.saturating_add(1);
+            if wall_grind_ticks >= 4 && !goal.reached_in(world, prev_box, &s) {
+                return AtomicOutcome::Failed;
+            }
+        } else {
+            wall_grind_ticks = 0;
+        }
+
         let braked = !holding_for_drop && program_id == words::program::P_BRAKE && Goal::settled(&s);
         if landed || stepped || hit_wall || stalled || stuck_on_ground || support_ends || medium_changed || opening_cleared || kit_window || braked {
             break;
@@ -1236,7 +1249,25 @@ fn try_tail_extend<S: CorridorSource>(
     if words.is_empty() {
         return None;
     }
-    Some(words.into_iter().collect())
+    let programs = words::tiny_programs();
+    let obs = ObservedWorld::new(source);
+    let mut sim = state.clone();
+    let mut touched_tick = None;
+    for w in &words {
+        let prog = &programs[w.program as usize];
+        for elapsed in 0..w.ticks {
+            let prev = sim.bounding_box();
+            let (_, inp) = prog.select(&obs, &sim, elapsed, w.args)?;
+            obs.reset_missing();
+            if law::try_tick(&mut sim, &obs, &inp).is_err() || obs.check().is_err() || sim.health <= 0.0 {
+                return None;
+            }
+            if goal.reached_in(&obs, prev, &sim) && obs.check().is_ok() {
+                touched_tick.get_or_insert(sim.t);
+            }
+        }
+    }
+    (touched_tick == Some(sim.t)).then(|| words.into_iter().collect())
 }
 
 fn exec_word_chain<S: CorridorSource, W: World>(
@@ -1277,6 +1308,7 @@ fn exec_word_chain<S: CorridorSource, W: World>(
             hand,
             &[],
             false,
+            false,
             0,
             None,
             0,
@@ -1305,17 +1337,76 @@ fn euclid_h(s: &PlayerState, goal: Goal) -> u64 {
     ((horiz / 0.28).max(dy_up * 7.5) + dy_up * 2.5 + dy_dn * 1.5).ceil() as u64
 }
 
+#[derive(Clone, Copy)]
+enum ActiveField<'a> {
+    Topo(&'a TopoField),
+    Far(&'a GoalField, f32),
+}
+
+impl<'a> ActiveField<'a> {
+    #[inline]
+    fn query(&self, s: &PlayerState, goal: Goal) -> f32 {
+        match *self {
+            Self::Topo(t) => t.query(s),
+            Self::Far(f, goal_far_d) => {
+                let d_s = f.local_dist(s);
+                if !d_s.is_finite() {
+                    return f32::INFINITY;
+                }
+                let euclid = euclid_h(s, goal) as f32;
+                if d_s >= goal_far_d {
+                    (d_s - goal_far_d).max(euclid)
+                } else {
+                    euclid + (goal_far_d - d_s) * 0.5
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn query_with_edits(&self, s: &PlayerState, goal: Goal, edits: &[(BlockPos, StateId)], ledger: &ObligationLedger) -> f32 {
+        match *self {
+            Self::Topo(t) => t.query_with_edits(s, edits, ledger),
+            Self::Far(_, _) => if edits.is_empty() && ledger.open.is_empty() { self.query(s, goal) } else { f32::INFINITY },
+        }
+    }
+
+    #[inline]
+    fn landing(&self, world: &impl World, s: &PlayerState) -> Option<Landing> {
+        match *self {
+            Self::Topo(t) => t.landing(world, s),
+            Self::Far(f, _) => f.local_landing(s),
+        }
+    }
+
+    #[inline]
+    fn is_non_empty(&self) -> bool {
+        match *self {
+            Self::Topo(t) => !t.dist.is_empty(),
+            Self::Far(_, _) => true,
+        }
+    }
+
+    #[inline]
+    fn as_topo(&self) -> Option<&'a TopoField> {
+        match *self {
+            Self::Topo(t) => Some(t),
+            Self::Far(_, _) => None,
+        }
+    }
+}
+
 #[inline]
 fn priority_key_topo(
     arrival: u64,
     s: &PlayerState,
     goal: Goal,
-    topo: &TopoField,
+    field: ActiveField<'_>,
     edits: &[(BlockPos, StateId)],
     ledger: &ObligationLedger,
     kit: Option<&KitView>,
 ) -> u64 {
-    let d = topo.query_with_edits(s, edits, ledger);
+    let d = field.query_with_edits(s, goal, edits, ledger);
     let mut key = arrival as f64 + if d < f32::INFINITY { f64::from(d) * 1.35 } else { 500.0 + euclid_h(s, goal) as f64 };
     if let Some(kv) = kit {
         if !ledger.open.is_empty() {
@@ -1325,7 +1416,7 @@ fn priority_key_topo(
     key.ceil() as u64
 }
 
-fn candidate_aims(s: &PlayerState, goal: Goal, rot: u8, direct_blocked: bool, landing: Option<Landing>) -> List<AimRule, 12> {
+fn candidate_aims(s: &PlayerState, goal: Goal, rot: u8, direct_blocked: bool, landing: Option<Landing>, kit_check_fast: bool) -> List<AimRule, 12> {
     const CORE: [AimRule; 8] = [
         AimRule::GoalOffset(0),
         AimRule::RelativeCardinal(0),
@@ -1358,12 +1449,22 @@ fn candidate_aims(s: &PlayerState, goal: Goal, rot: u8, direct_blocked: bool, la
         push_unique(AimRule::GoalOffset(delta));
         push_unique(AimRule::GoalOffset(delta.wrapping_add(4096)));
         push_unique(AimRule::GoalOffset(delta.wrapping_sub(4096)));
+        if far_from_goal {
+            push_unique(AimRule::GoalOffset(delta.wrapping_add(8192)));
+            push_unique(AimRule::GoalOffset(delta.wrapping_sub(8192)));
+        }
     }
-    let tight = direct_blocked || far_from_goal || landing.is_none_or(|l| l.gap || l.dist <= 3.0);
-    for &rule in &CORE[..if tight { 8 } else { 6 }] {
+    let core_limit = if far_from_goal && kit_check_fast {
+        2
+    } else if direct_blocked || far_from_goal || landing.is_none_or(|l| l.gap || l.dist <= 3.0) {
+        8
+    } else {
+        6
+    };
+    for &rule in &CORE[..core_limit] {
         push_unique(rule);
     }
-    if direct_blocked || far_from_goal {
+    if (!far_from_goal && direct_blocked) || (!kit_check_fast && (direct_blocked || far_from_goal)) || landing.is_none() {
         for &rule in &ESCAPE {
             push_unique(rule);
         }
@@ -1395,10 +1496,10 @@ fn programs_for<W: World>(world: &W, s: &PlayerState, goal: Goal, landing: Optio
     } else if sprint_ok {
         out.push(P_FSG);
         out.push(P_FS);
-        if tight {
+        if tight || goal.settle {
             out.push(P_FG);
         }
-        if direct_blocked || on_ledge || goal.settle {
+        if direct_blocked || on_ledge || goal.settle || landing.is_none_or(|l| l.gap || l.dy > 0) {
             out.push(P_F);
         }
     } else {
@@ -1524,7 +1625,7 @@ fn carried(node: &ArenaNode, goal: Goal) -> (u16, u16) {
 
 struct PhaseB<'a> {
     goal: Goal,
-    topo: &'a TopoField,
+    field: ActiveField<'a>,
     kit: Option<&'a KitView>,
     arena: Vec<ArenaNode>,
     best_bucket: HashMap<Bucket, u64>,
@@ -1563,7 +1664,7 @@ impl PhaseB<'_> {
         }
         let b = Bucket::of(&end, ehash, ledger.open.len() as u16, counts.blocks > 0, ledger.pending_drops());
         if self.best_bucket.get(&b).is_some_and(|&prev| prev <= arr) { return false; }
-        let p = priority_key_topo(arr, &end, self.goal, self.topo, &edits, &ledger, self.kit);
+        let p = priority_key_topo(arr, &end, self.goal, self.field, &edits, &ledger, self.kit);
         let nid = self.arena.len();
         self.arena.push(ArenaNode {
             state: end, arrival: arr, depth, prefix_len: self.arena[parent].prefix_len, parent: Some(parent),
@@ -1663,7 +1764,7 @@ fn exec_kit_chain<S: World>(
             let sig = defect_sig(grid, &s, goal);
             let next_aim = seq.get(si + 1).map(|&(_, a, _)| a);
             let drop_wait = node.ledger.wait_ticks_here(&s, node.arrival).unwrap_or(0);
-            match exec_atomic_raw(&*delta, Some(grid), programs, &s, goal, prog, aim, u32::from(max_t), bounds, label, provenance, sig, Some(Hand { kv, counts: node.counts, field: None, next_aim }), &restore_obs, kv.makes(FieldEdit::Floor, node.counts), node.arrival, Some(&mut node.ledger), drop_wait, raw_ticks) {
+            match exec_atomic_raw(&*delta, Some(grid), programs, &s, goal, prog, aim, u32::from(max_t), bounds, label, provenance, sig, Some(Hand { kv, counts: node.counts, field: None, next_aim }), &restore_obs, kv.makes(FieldEdit::Floor, node.counts), false, node.arrival, Some(&mut node.ledger), drop_wait, raw_ticks) {
                 AtomicOutcome::Failed => return None,
                 AtomicOutcome::Stopped { end, step, hit_goal, obs } => (end, step, obs, hit_goal),
             }
@@ -1685,6 +1786,7 @@ fn exec_kit_chain<S: World>(
 
 /// Cross the defect: Phase A proposes from generalized `WordStore` in microseconds;
 /// Phase B learns raw only on miss; Phase C certifies ONLY the single winner.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn solve_defect<S: CorridorSource>(
     from: &PlayerState,
     goal: Goal,
@@ -1695,6 +1797,9 @@ pub(super) fn solve_defect<S: CorridorSource>(
     codec: &mut Interner,
     kit: Option<&KitView>,
     kit_key: u64,
+    far: Option<&GoalField>,
+    is_horizon: bool,
+    deadline: std::time::Instant,
     stages: &mut List<Stage, 16>,
     thinking: &mut ThinkingCosts,
 ) -> Result<(Vec<WordStep>, Vec<ObservedStep>), (usize, String)> {
@@ -1705,6 +1810,8 @@ pub(super) fn solve_defect<S: CorridorSource>(
     let provenance = source.provenance();
     let init_counts = kit.map_or(KitCounts::default(), |k| k.spec.counts());
     let restore_required = kit.is_some_and(|k| k.spec.restore_required);
+    let require_ground = is_horizon && goal.face == Some(crate::Face::Up);
+    let grounded_end = |s: &PlayerState| !require_ground || s.on_ground || s.in_water || s.on_climbable;
 
     let mut seeds: Vec<ArenaNode> = win.prefixes.into_iter().map(|pref| {
         let arrival: u64 = pref.iter().map(|w| u64::from(w.ticks)).sum();
@@ -1721,8 +1828,6 @@ pub(super) fn solve_defect<S: CorridorSource>(
     // Phase A: propose from the WordStore only, no learning: raw try_tick on the observed world;
     // with a kit, on its delta, each click instantiated from its frame-relative template.
     let mut best: Option<(u64, usize, Vec<WordStep>, Vec<ObservedStep>)> = None;
-    // A route stitched from guessed words (coarse or regime-head, not this defect's own) leaves
-    // the bracket open: its T is not known to be the site's, so learning still runs under it.
     let mut refine = false;
     let mut prop_ticks = 0u64;
     let has_words = store.words.borrow().work.words_total > 0;
@@ -1733,7 +1838,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
         let mut guessed: Vec<bool> = Vec::new();
         let mut outcomes: Vec<(WordId, bool, u64)> = Vec::new();
         let mut best_bucket: HashMap<Bucket, u64> = HashMap::new();
-        let mut delta = WorldDelta::new(&grid);
+        let mut delta = kit.map(|_| WorldDelta::new(&grid));
         let lb = |s: &PlayerState| u64::from(kit.map_or_else(|| goal.lower_bound(s), |kv| kv.cone.lower_bound(s, goal)));
         let clear = |n: &ArenaNode| !restore_required || n.ledger.open.is_empty();
         let bucket = |n: &ArenaNode| Bucket::of(&n.state, digest_edits(&n.edits), n.ledger.open.len() as u16, n.counts.blocks > 0, n.ledger.pending_drops());
@@ -1775,11 +1880,16 @@ pub(super) fn solve_defect<S: CorridorSource>(
             best_bucket.insert(b, arena[idx].arrival);
             pops += 1;
 
-            delta.rollback(0);
-            for &(p, id) in &arena[idx].edits { delta.set(p, id); }
             let state = &arena[idx].state;
             grid.reset_missing();
-            if clear(&arena[idx]) && goal.reached_in(&delta, state.bounding_box(), state) && grid.check().is_ok() {
+            let hit_goal_here = if let Some(d) = delta.as_mut() {
+                d.rollback(0);
+                for &(p, id) in &arena[idx].edits { d.set(p, id); }
+                clear(&arena[idx]) && goal.reached_in(d, state.bounding_box(), state) && grid.check().is_ok()
+            } else {
+                clear(&arena[idx]) && goal.reached_in(&grid, state.bounding_box(), state) && grid.check().is_ok()
+            };
+            if hit_goal_here {
                 let (pl, steps, obs) = reconstruct(&arena, idx, Vec::new(), Vec::new());
                 best = Some((arena[idx].arrival, pl, steps, obs));
                 refine = guessed[idx];
@@ -1823,17 +1933,17 @@ pub(super) fn solve_defect<S: CorridorSource>(
                     counts: arena[idx].counts,
                     ledger: arena[idx].ledger.clone(),
                 };
-                if kit.is_some() {
-                    delta.rollback(0);
+                if let Some(d) = delta.as_mut() {
+                    d.rollback(0);
                     for &(ep, es) in &arena[idx].edits {
-                        delta.set(ep, es);
+                        d.set(ep, es);
                     }
                 }
                 for rep in 0..max_repeats {
                     let prev_h = euclid_h(&child.state, goal);
-                    let hit = match kit {
-                        Some(kv) => exec_kit_chain(&mut delta, &grid, &ws, &programs, kv, &mut child, goal, wid, bounds, label, provenance, &mut prop_ticks),
-                        None => {
+                    let hit = match (kit, delta.as_mut()) {
+                        (Some(kv), Some(d)) => exec_kit_chain(d, &grid, &ws, &programs, kv, &mut child, goal, wid, bounds, label, provenance, &mut prop_ticks),
+                        _ => {
                             let cur_sig = if rep == 0 { sig } else { defect_sig(&grid, &child.state, goal) };
                             exec_word_chain(&grid, Some(&grid), &ws, &programs, &child.state, goal, wid, bounds, label, provenance, cur_sig, None, &mut prop_ticks)
                                 .map(|(ex, st_list, ob_list, hit)| {
@@ -1850,7 +1960,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
                     if child.depth > MAX_STEPS || child.arrival >= best.as_ref().map_or(u64::MAX, |b| b.0) {
                         break;
                     }
-                    if hit {
+                    if hit && grounded_end(&child.state) {
                         let (pl, full_s, full_o) = reconstruct(&arena, idx, child.edge_steps.clone(), child.edge_obs.clone());
                         proposal_hits += 1;
                         progressed = true;
@@ -1860,15 +1970,18 @@ pub(super) fn solve_defect<S: CorridorSource>(
                     }
                     if child.edits.is_empty() && clear(&child) {
                         if let Some(tail) = try_tail_extend(&child.state, goal, source, store, codec) {
-                            let tot = child.arrival.saturating_add(tail.iter().map(|w| u64::from(w.ticks)).sum());
-                            if tot < best.as_ref().map_or(u64::MAX, |b| b.0) {
-                                let mut chain_steps = child.edge_steps.clone();
-                                chain_steps.extend(tail);
-                                let (pl, full_s, full_o) = reconstruct(&arena, idx, chain_steps, child.edge_obs.clone());
-                                proposal_hits += 1;
-                                progressed = true;
-                                best = Some((tot, pl, full_s, full_o));
-                                refine = child_guessed;
+                            let tail_ok = !require_ground || tail.last().is_some_and(|w| grounded_end(&w.end.materialize()));
+                            if tail_ok {
+                                let tot = child.arrival.saturating_add(tail.iter().map(|w| u64::from(w.ticks)).sum());
+                                if tot < best.as_ref().map_or(u64::MAX, |b| b.0) {
+                                    let mut chain_steps = child.edge_steps.clone();
+                                    chain_steps.extend(tail);
+                                    let (pl, full_s, full_o) = reconstruct(&arena, idx, chain_steps, child.edge_obs.clone());
+                                    proposal_hits += 1;
+                                    progressed = true;
+                                    best = Some((tot, pl, full_s, full_o));
+                                    refine = child_guessed;
+                                }
                             }
                             break;
                         }
@@ -1909,203 +2022,317 @@ pub(super) fn solve_defect<S: CorridorSource>(
         }
     }
 
-    // Keep an exact movement witness as an incumbent while comparing the
-    // other actions the kit makes possible.
-    if best.is_none() {
-        if let Ok(gait) = store.gait(label, source, from, SPRINT_JUMP) {
-            let proof = CorridorProof { label, min: win.first, max: win.first, version: provenance };
-            for seed in &seeds {
-                if let Some(join) = joint::jump(&grid, &seed.state, goal, gait.phases.len(), &proof, &mut joint_ticks) {
-                    let ticks = seed.arrival + join.ticks;
-                    if best.as_ref().is_none_or(|b| ticks < b.0) {
-                        let mut steps = seed.edge_steps.clone();
-                        let prefix_len = steps.len();
-                        steps.extend(join.steps);
-                        best = Some((ticks, prefix_len, steps, join.observations));
+    let mut retry_seeds: Option<Vec<ArenaNode>> = None;
+    for allow_far in [true, false] {
+        if !allow_far && (best.is_some() || kit.is_some() || far.is_none()) {
+            break;
+        }
+        let pass_seeds = if allow_far {
+            if far.is_some() && kit.is_none() && best.is_none() {
+                retry_seeds = Some(seeds.iter().map(|s| ArenaNode {
+                    state: s.state.clone(),
+                    arrival: s.arrival,
+                    depth: s.depth,
+                    prefix_len: s.prefix_len,
+                    parent: s.parent,
+                    edge_steps: s.edge_steps.clone(),
+                    edge_obs: s.edge_obs.clone(),
+                    edits: s.edits.clone(),
+                    counts: s.counts,
+                    ledger: s.ledger.clone(),
+                }).collect());
+            }
+            std::mem::take(&mut seeds)
+        } else {
+            retry_seeds.take().unwrap_or_default()
+        };
+        if !(best.is_none() || refine) {
+            break;
+        }
+        let use_far = allow_far && kit.is_none() && far.is_some_and(|f| f.local_dist(from).is_finite());
+        let topo_holder: Option<Arc<TopoField>> = if use_far {
+            None
+        } else {
+            Some(Legs::of(store, label, source, from).map_or_else(
+                || Arc::new(TopoField::empty()),
+                |legs| TopoField::get_or_build(store, provenance, kit_key, &grid, bounds, from, goal, kit, legs),
+            ))
+        };
+        let active_field: ActiveField<'_> = match (&topo_holder, far) {
+            (None, Some(f)) => {
+                let gd = f.cell_dist(goal.cell);
+                ActiveField::Far(f, if gd.is_finite() { gd } else { 0.0 })
+            }
+            (Some(t), _) => ActiveField::Topo(t),
+            (None, None) => unreachable!(),
+        };
+
+        let all_seeds_unreachable = active_field.is_non_empty() && pass_seeds.iter().all(|n| active_field.query(&n.state, goal).is_infinite());
+        let seed_landing = active_field.landing(&grid, from);
+        grid.reset_missing();
+
+        if best.is_none() && (!all_seeds_unreachable || !is_horizon || !allow_far) {
+            let goal_yaw = AimRule::GoalOffset(0).resolve(from, goal, 0);
+            let bad_turn = seed_landing.is_some_and(|l| (l.yaw.wrapping_sub(goal_yaw) as i16).unsigned_abs() > 13_653);
+            if !bad_turn {
+                if let Ok(gait) = store.gait(label, source, from, SPRINT_JUMP) {
+                    let proof = CorridorProof { label, min: win.first, max: win.first, version: provenance };
+                    let jump_cap = if is_horizon { 1_500u64 } else { 24_000u64 };
+                    for seed in &pass_seeds {
+                        let rem = jump_cap.saturating_sub(joint_ticks);
+                        if rem == 0 {
+                            break;
+                        }
+                        if let Some(join) = joint::jump(&grid, &seed.state, goal, gait.phases.len(), &proof, require_ground, rem, &mut joint_ticks) {
+                            let ticks = seed.arrival + join.ticks;
+                            if best.as_ref().is_none_or(|b| ticks < b.0) {
+                                let mut steps = seed.edge_steps.clone();
+                                let prefix_len = steps.len();
+                                steps.extend(join.steps);
+                                best = Some((ticks, prefix_len, steps, join.observations));
+                            }
+                        }
+                    }
+                    prop_ticks += joint_ticks;
+                    if joint_ticks > 0 {
+                        stages.push(Stage::Joint { witness_ticks: best.as_ref().map(|candidate| candidate.0), law_ticks: joint_ticks });
+                    }
+                    if best.is_some() {
+                        refine = kit.is_some_and(|kv| kv.spec.verb_mask() & !crate::kit::VERB_INTERACT != 0);
                     }
                 }
             }
-            prop_ticks += joint_ticks;
-            if joint_ticks > 0 {
-                stages.push(Stage::Joint { witness_ticks: best.as_ref().map(|candidate| candidate.0), law_ticks: joint_ticks });
-            }
-            if best.is_some() {
-                refine = kit.is_some_and(|kv| kv.spec.verb_mask() & !crate::kit::VERB_INTERACT != 0);
-            }
-        }
-    }
-
-    // Phase B opens when a witness is absent or leaves alternatives unresolved.
-    // A witness supplies the T to beat.
-    if best.is_none() || refine {
-        let topo = Legs::of(store, label, source, from).map_or_else(
-            || Arc::new(TopoField::empty()),
-            |legs| TopoField::get_or_build(store, provenance, kit_key, &grid, bounds, from, goal, kit, legs),
-        );
-        let has_guess = best.is_some();
-        let all_seeds_unreachable = !topo.dist.is_empty() && seeds.iter().all(|n| topo.query(&n.state).is_infinite());
-        let field_ticks = seeds.iter().map(|n| topo.query(&n.state)).filter(|d| d.is_finite()).fold(0.0f32, f32::max) as u64;
-        let tight_guess = has_guess && field_ticks > 0 && best.as_ref().is_some_and(|b| b.0 <= (field_ticks as f64 * 1.15).ceil() as u64 + 2);
-        let incumbent_at = tight_guess.then_some(0);
-        let mut pb = PhaseB {
-            goal, topo: &topo, kit, arena: Vec::with_capacity(2048),
-            best_bucket: HashMap::with_capacity(2048), heap: BinaryHeap::new(), best: &mut best, incumbent_at,
-        };
-        for s in seeds {
-            let idx = pb.arena.len();
-            let p = priority_key_topo(s.arrival, &s.state, goal, &topo, &s.edits, &s.ledger, kit);
-            pb.heap.push(Reverse((p, u64::MAX - s.arrival, idx)));
-            pb.arena.push(s);
         }
 
-        let base_cap = (96_000u64 + (win.exceptions as u64).min(80) * 1_800)
-            .max(field_ticks.saturating_mul(1_200))
-            .min(480_000);
-        let cold_cap = if all_seeds_unreachable {
-            base_cap.min(8_000)
-        } else if has_guess && !tight_guess {
-            base_cap.min(field_ticks.saturating_mul(260).clamp(12_000, 36_000))
-        } else {
-            base_cap
-        };
-        let word_budget = cold_cap / 5;
-        let mut phase_b_word_ticks = 0u64;
-        let mut delta = WorldDelta::new(&grid);
-        let has_words_b = store.words.borrow().work.words_total > 0;
+        if best.is_none() || refine {
+            let has_guess = best.is_some();
+            let field_ticks = pass_seeds.iter().map(|n| active_field.query(&n.state, goal)).filter(|d| d.is_finite()).fold(0.0f32, f32::max) as u64;
+            let tight_guess = has_guess && field_ticks > 0 && best.as_ref().is_some_and(|b| b.0 <= (field_ticks as f64 * 1.15).ceil() as u64 + 2);
+            let incumbent_at = tight_guess.then_some(0);
+            let mut pb = PhaseB {
+                goal, field: active_field, kit, arena: Vec::with_capacity(2048),
+                best_bucket: HashMap::with_capacity(2048), heap: BinaryHeap::new(), best: &mut best, incumbent_at,
+            };
+            for s in pass_seeds {
+                let idx = pb.arena.len();
+                let p = priority_key_topo(s.arrival, &s.state, goal, active_field, &s.edits, &s.ledger, kit);
+                pb.heap.push(Reverse((p, u64::MAX - s.arrival, idx)));
+                pb.arena.push(s);
+            }
 
-        while let Some(Reverse((_, _, idx))) = pb.heap.pop() {
-            let polish = if tight_guess && pb.incumbent_at == Some(0) { 3_500 } else { 4_500 };
-            if raw_learn_ticks >= cold_cap || pb.incumbent_at.is_some_and(|t| raw_learn_ticks >= t.saturating_add(polish)) || crate::supersede::superseded() {
-                break;
-            }
-            let ub = pb.best.as_ref().map_or(u64::MAX, |b| b.0);
-            let node_lb = kit.map_or_else(
-                || u64::from(goal.lower_bound(&pb.arena[idx].state)),
-                |kv| u64::from(kv.cone.lower_bound(&pb.arena[idx].state, goal))
-                    .max(if restore_required { u64::from(pb.arena[idx].ledger.open_debt_lb(&pb.arena[idx].state, goal, pb.arena[idx].arrival, &kv.cone)) } else { 0 }),
-            );
-            if pb.arena[idx].arrival.saturating_add(node_lb) >= ub || pb.arena[idx].depth >= MAX_STEPS {
-                continue;
-            }
-            let node_ehash = digest_edits(&pb.arena[idx].edits);
-            let b = Bucket::of(&pb.arena[idx].state, node_ehash, pb.arena[idx].ledger.open.len() as u16, pb.arena[idx].counts.blocks > 0, pb.arena[idx].ledger.pending_drops());
-            if pb.best_bucket.get(&b).is_some_and(|&prev| prev <= pb.arena[idx].arrival) {
-                continue;
-            }
-            pb.best_bucket.insert(b, pb.arena[idx].arrival);
+            let base_cap = (96_000u64 + (win.exceptions as u64).min(80) * 1_800)
+                .max(field_ticks.saturating_mul(1_200))
+                .min(240_000);
+            let cold_cap = if all_seeds_unreachable {
+                base_cap.min(8_000)
+            } else if !allow_far {
+                base_cap.min(60_000)
+            } else if is_horizon {
+                base_cap.min(24_000)
+            } else if has_guess && !tight_guess {
+                base_cap.min(field_ticks.saturating_mul(260).clamp(12_000, 36_000))
+            } else if kit.is_none() {
+                base_cap.min(120_000)
+            } else {
+                base_cap
+            };
+            let pass_deadline = if allow_far {
+                deadline
+            } else {
+                std::time::Instant::now() + std::time::Duration::from_millis(30)
+            };
+            let word_budget = cold_cap / 5;
+            let mut phase_b_word_ticks = 0u64;
+            let mut delta = kit.map(|_| WorldDelta::new(&grid));
+            let has_words_b = store.words.borrow().work.words_total > 0;
 
-            delta.rollback(0);
-            for &(ep, es) in &pb.arena[idx].edits {
-                delta.set(ep, es);
-            }
-            let state = &pb.arena[idx].state;
-            grid.reset_missing();
-            if (!restore_required || pb.arena[idx].ledger.open.is_empty()) && goal.reached_in(&delta, state.bounding_box(), state) && grid.check().is_ok() {
-                if pb.arena[idx].arrival < ub {
-                    let (pl, steps, obs) = reconstruct(&pb.arena, idx, Vec::new(), Vec::new());
-                    *pb.best = Some((pb.arena[idx].arrival, pl, steps, obs));
-                    pb.incumbent_at.get_or_insert(raw_learn_ticks);
+            while let Some(Reverse((_, _, idx))) = pb.heap.pop() {
+                let at_field_lb = pb.best.as_ref().is_some_and(|b| field_ticks > 0 && b.0 <= field_ticks.saturating_add(4));
+                let polish = if at_field_lb && kit.is_none() {
+                    0
+                } else if tight_guess && pb.incumbent_at == Some(0) {
+                    if kit.is_none() { 600 } else { 3_500 }
+                } else if kit.is_none() {
+                    1_600
+                } else {
+                    4_500
+                };
+                let past_deadline = (pb.best.is_some() || (!use_far && is_horizon && raw_learn_ticks >= 4_000))
+                    && std::time::Instant::now() >= pass_deadline;
+                if raw_learn_ticks >= cold_cap
+                    || pb.incumbent_at.is_some_and(|t| raw_learn_ticks >= t.saturating_add(polish))
+                    || past_deadline
+                    || crate::supersede::superseded()
+                {
+                    break;
                 }
-                continue;
-            }
+                let ub = pb.best.as_ref().map_or(u64::MAX, |b| b.0);
+                let node_lb = kit.map_or_else(
+                    || u64::from(goal.lower_bound(&pb.arena[idx].state)),
+                    |kv| u64::from(kv.cone.lower_bound(&pb.arena[idx].state, goal))
+                        .max(if restore_required { u64::from(pb.arena[idx].ledger.open_debt_lb(&pb.arena[idx].state, goal, pb.arena[idx].arrival, &kv.cone)) } else { 0 }),
+                );
+                if pb.arena[idx].arrival.saturating_add(node_lb) >= ub || pb.arena[idx].depth >= MAX_STEPS {
+                    continue;
+                }
+                let node_ehash = digest_edits(&pb.arena[idx].edits);
+                let b = Bucket::of(&pb.arena[idx].state, node_ehash, pb.arena[idx].ledger.open.len() as u16, pb.arena[idx].counts.blocks > 0, pb.arena[idx].ledger.pending_drops());
+                if pb.best_bucket.get(&b).is_some_and(|&prev| prev <= pb.arena[idx].arrival) {
+                    continue;
+                }
+                pb.best_bucket.insert(b, pb.arena[idx].arrival);
 
-            if pb.arena[idx].edits.is_empty() && (!restore_required || pb.arena[idx].ledger.open.is_empty()) {
-                if let Some(tail) = try_tail_extend(&pb.arena[idx].state, goal, source, store, codec) {
-                    let tot = pb.arena[idx].arrival.saturating_add(tail.iter().map(|w| u64::from(w.ticks)).sum::<u64>());
-                    if tot < ub {
-                        let (pl, steps, obs) = reconstruct(&pb.arena, idx, tail, Vec::new());
-                        *pb.best = Some((tot, pl, steps, obs));
+                let state = &pb.arena[idx].state;
+                grid.reset_missing();
+                let grounded_here = !require_ground || state.on_ground || state.in_water || state.on_climbable;
+                let goal_hit_here = if let Some(d) = delta.as_mut() {
+                    d.rollback(0);
+                    for &(ep, es) in &pb.arena[idx].edits {
+                        d.set(ep, es);
+                    }
+                    grounded_here && (!restore_required || pb.arena[idx].ledger.open.is_empty()) && goal.reached_in(d, state.bounding_box(), state) && grid.check().is_ok()
+                } else {
+                    grounded_here && (!restore_required || pb.arena[idx].ledger.open.is_empty()) && goal.reached_in(&grid, state.bounding_box(), state) && grid.check().is_ok()
+                };
+                if goal_hit_here {
+                    if pb.arena[idx].arrival < ub {
+                        let (pl, steps, obs) = reconstruct(&pb.arena, idx, Vec::new(), Vec::new());
+                        *pb.best = Some((pb.arena[idx].arrival, pl, steps, obs));
                         pb.incumbent_at.get_or_insert(raw_learn_ticks);
                     }
+                    continue;
                 }
-            }
 
-            if let Some(kv) = kit {
-                let mut hands = kv.closures(&delta, &grid, &pb.arena[idx].state, goal, pb.arena[idx].arrival, &pb.arena[idx].ledger);
-                hands.extend(topo.hands(kv, &delta, &grid, &pb.arena[idx], goal));
-                for h in hands {
-                    if push_hand(&mut delta, &grid, &programs, kv, h, idx, bounds, label, provenance, &mut pb, &mut raw_learn_ticks) {
-                        break;
+                if pb.arena[idx].edits.is_empty() && (!restore_required || pb.arena[idx].ledger.open.is_empty()) {
+                    if let Some(tail) = try_tail_extend(&pb.arena[idx].state, goal, source, store, codec) {
+                        let tail_ok = !require_ground || tail.last().is_some_and(|w| grounded_end(&w.end.materialize()));
+                        if tail_ok {
+                            let tot = pb.arena[idx].arrival.saturating_add(tail.iter().map(|w| u64::from(w.ticks)).sum::<u64>());
+                            if tot < ub {
+                                let (pl, steps, obs) = reconstruct(&pb.arena, idx, tail, Vec::new());
+                                *pb.best = Some((tot, pl, steps, obs));
+                                pb.incumbent_at.get_or_insert(raw_learn_ticks);
+                            }
+                        }
                     }
                 }
-            }
 
-            let state_here = pb.arena[idx].state.clone();
-            let arr_here = pb.arena[idx].arrival;
-            let depth_here = pb.arena[idx].depth;
-            let cur_edits = pb.arena[idx].edits.clone();
-            let cur_counts = pb.arena[idx].counts;
-            let cur_ledger = pb.arena[idx].ledger.clone();
-            let hand = kit.map(|kv| Hand { kv, counts: cur_counts, field: Some(&topo), next_aim: None });
-            let ledger_clear = !restore_required || cur_ledger.open.is_empty();
-
-            let sig = if has_words_b && phase_b_word_ticks < word_budget && cur_edits.is_empty() {
-                let sig = defect_sig(&grid, &state_here, goal);
-                let wids = store.words.borrow().propose_local(sig, EntryClass::of(&state_here));
-                for wid in wids {
-                    if raw_learn_ticks >= cold_cap || phase_b_word_ticks >= word_budget { break; }
-                    let ws = store.words.borrow();
-                    let reps = if ws.word(wid).self_chains { 4 } else { 1 };
-                    let (mut cur_s, mut cur_steps, mut cur_obs, mut cur_arr, mut cur_depth) =
-                        (state_here.clone(), Vec::new(), Vec::new(), arr_here, depth_here);
-                    for rep in 0..reps {
-                        let cur_sig = if rep == 0 { sig } else { defect_sig(&grid, &cur_s, goal) };
-                        let mut word_ticks = 0u64;
-                        let chain = exec_word_chain(&grid, Some(&grid), &ws, &programs, &cur_s, goal, wid, bounds, label, provenance, cur_sig, hand, &mut word_ticks);
-                        raw_learn_ticks += word_ticks;
-                        phase_b_word_ticks += word_ticks;
-                        let Some((ex, st_list, ob_list, hit)) = chain else { break };
-                        cur_arr = cur_arr.saturating_add(st_list.iter().map(|w| u64::from(w.ticks)).sum());
-                        cur_depth += st_list.len();
-                        cur_steps.extend(st_list);
-                        cur_obs.extend(ob_list);
-                        cur_s = ex;
-                        if cur_depth > MAX_STEPS
-                            || pb.push_or_win(cur_s.clone(), cur_arr, cur_depth, idx, cur_steps.clone(), cur_obs.clone(), cur_edits.clone(), cur_counts, cur_ledger.clone(), node_ehash, hit, ledger_clear, raw_learn_ticks)
-                        {
+                if let (Some(kv), Some(d), Some(topo)) = (kit, delta.as_mut(), active_field.as_topo()) {
+                    let mut hands = kv.closures(d, &grid, &pb.arena[idx].state, goal, pb.arena[idx].arrival, &pb.arena[idx].ledger);
+                    hands.extend(topo.hands(kv, d, &grid, &pb.arena[idx], goal));
+                    for h in hands {
+                        if push_hand(d, &grid, &programs, kv, h, idx, bounds, label, provenance, &mut pb, &mut raw_learn_ticks) {
                             break;
                         }
                     }
                 }
-                sig
-            } else {
-                DefectSig { fine: 0, coarse: 0, rot: approach_frame(&state_here, goal).0 }
-            };
 
-            let (gx, gz) = dir_to_goal(&state_here, goal);
-            let restore_obs: Vec<BlockPos> = if restore_required { cur_ledger.open.iter().map(|o| o.pos).collect() } else { Vec::new() };
-            let eye_here = law::interact::get_eye_position(state_here.position, state_here.pose.eye_height());
-            let has_far_open_ob = restore_obs.iter().any(|&op| !law::interact::is_within_block_interaction_range(eye_here, 4.4, op, 0.0));
-            let direct_blocked = state_here.horizontal_collision || !can_clear_probe(&delta, &state_here, gx, gz, 0.75) || state_here.velocity.horizontal_sqr() < 0.01 || has_far_open_ob;
-            let landing = topo.landing(&delta, &state_here);
-            grid.reset_missing();
-            let drop_wait = if restore_required { cur_ledger.wait_ticks_here(&state_here, arr_here).unwrap_or(0) } else { 0 };
-            let aims = candidate_aims(&state_here, goal, sig.rot, direct_blocked, landing);
-            let progs = programs_for(&delta, &state_here, goal, landing, direct_blocked, drop_wait > 0);
-            let sprint_ok = sprint_allowed(&state_here);
-            let kit_edge_stop = kit.is_some_and(|kv| kv.makes(FieldEdit::Floor, cur_counts));
+                let state_here = pb.arena[idx].state.clone();
+                let arr_here = pb.arena[idx].arrival;
+                let depth_here = pb.arena[idx].depth;
+                let cur_edits = pb.arena[idx].edits.clone();
+                let cur_counts = pb.arena[idx].counts;
+                let cur_ledger = pb.arena[idx].ledger.clone();
+                let hand = kit.map(|kv| Hand { kv, counts: cur_counts, field: active_field.as_topo(), next_aim: None });
+                let ledger_clear = !restore_required || cur_ledger.open.is_empty();
 
-            let mut expanded = 0usize;
-            for (progs_slice, max_t, secondary) in [(&progs[..], 96u32, false), (SECONDARY_STRAFE, 48u32, true)] {
-                if secondary && expanded > 0 { break; }
-                for &prog in progs_slice {
-                    let wait_for_drop_prog = drop_wait > 0 && prog == words::program::P_BRAKE;
-                    let aim_cap = if wait_for_drop_prog {
-                        1
-                    } else if secondary {
-                        aims.len().min(4)
-                    } else if prog == P_FSG || prog == P_FS || prog == P_FSJ || !sprint_ok {
-                        aims.len()
-                    } else {
-                        aims.len().min(5)
-                    };
-                    for &aim in &aims[..aim_cap] {
-                        if raw_learn_ticks >= cold_cap { break; }
-                        let mut next_ledger = cur_ledger.clone();
-                        let ledger_arg = (restore_required && !next_ledger.open.is_empty()).then_some(&mut next_ledger);
-                        if let AtomicOutcome::Stopped { end, step, hit_goal, obs } = exec_atomic_raw(&delta, Some(&grid), &programs, &state_here, goal, prog, aim, max_t, bounds, label, provenance, sig, hand, &restore_obs, kit_edge_stop, arr_here, ledger_arg, if wait_for_drop_prog { drop_wait } else { 0 }, &mut raw_learn_ticks) {
-                            expanded += usize::from(!secondary);
-                            pb.push_or_win(end, arr_here.saturating_add(u64::from(step.ticks)), depth_here + 1, idx, vec![step], vec![obs], cur_edits.clone(), cur_counts, next_ledger, node_ehash, hit_goal, ledger_clear, raw_learn_ticks);
+                let sig = if has_words_b && phase_b_word_ticks < word_budget && cur_edits.is_empty() {
+                    let sig = defect_sig(&grid, &state_here, goal);
+                    let wids = store.words.borrow().propose_local(sig, EntryClass::of(&state_here));
+                    for wid in wids {
+                        if raw_learn_ticks >= cold_cap || phase_b_word_ticks >= word_budget { break; }
+                        let ws = store.words.borrow();
+                        let reps = if ws.word(wid).self_chains { 4 } else { 1 };
+                        let (mut cur_s, mut cur_steps, mut cur_obs, mut cur_arr, mut cur_depth) =
+                            (state_here.clone(), Vec::new(), Vec::new(), arr_here, depth_here);
+                        for rep in 0..reps {
+                            let cur_sig = if rep == 0 { sig } else { defect_sig(&grid, &cur_s, goal) };
+                            let mut word_ticks = 0u64;
+                            let chain = exec_word_chain(&grid, Some(&grid), &ws, &programs, &cur_s, goal, wid, bounds, label, provenance, cur_sig, hand, &mut word_ticks);
+                            raw_learn_ticks += word_ticks;
+                            phase_b_word_ticks += word_ticks;
+                            let Some((ex, st_list, ob_list, hit)) = chain else { break };
+                            cur_arr = cur_arr.saturating_add(st_list.iter().map(|w| u64::from(w.ticks)).sum());
+                            cur_depth += st_list.len();
+                            cur_steps.extend(st_list);
+                            cur_obs.extend(ob_list);
+                            cur_s = ex;
+                            if cur_depth > MAX_STEPS
+                                || pb.push_or_win(cur_s.clone(), cur_arr, cur_depth, idx, cur_steps.clone(), cur_obs.clone(), cur_edits.clone(), cur_counts, cur_ledger.clone(), node_ehash, hit && (!require_ground || cur_s.on_ground || cur_s.in_water || cur_s.on_climbable), ledger_clear, raw_learn_ticks)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    sig
+                } else {
+                    DefectSig { fine: 0, coarse: 0, rot: approach_frame(&state_here, goal).0 }
+                };
+
+                let (gx, gz) = dir_to_goal(&state_here, goal);
+                let restore_obs: Vec<BlockPos> = if restore_required { cur_ledger.open.iter().map(|o| o.pos).collect() } else { Vec::new() };
+                let eye_here = law::interact::get_eye_position(state_here.position, state_here.pose.eye_height());
+                let has_far_open_ob = restore_obs.iter().any(|&op| !law::interact::is_within_block_interaction_range(eye_here, 4.4, op, 0.0));
+                let landing = active_field.landing(&grid, &state_here);
+                grid.reset_missing();
+                let drop_wait = if restore_required { cur_ledger.wait_ticks_here(&state_here, arr_here).unwrap_or(0) } else { 0 };
+                let sprint_ok = sprint_allowed(&state_here);
+                let kit_edge_stop = kit.is_some_and(|kv| kv.makes(FieldEdit::Floor, cur_counts));
+
+                if let Some(d) = delta.as_ref() {
+                    let direct_blocked = state_here.horizontal_collision || !can_clear_probe(d, &state_here, gx, gz, 0.75) || state_here.velocity.horizontal_sqr() < 0.01 || has_far_open_ob;
+                    let aims = candidate_aims(&state_here, goal, sig.rot, direct_blocked, landing, false);
+                    let progs = programs_for(d, &state_here, goal, landing, direct_blocked, drop_wait > 0);
+                    let mut expanded = 0usize;
+                    for (progs_slice, max_t, secondary) in [(&progs[..], 96u32, false), (SECONDARY_STRAFE, 48u32, true)] {
+                        if secondary && expanded > 0 { break; }
+                        for &prog in progs_slice {
+                            let wait_for_drop_prog = drop_wait > 0 && prog == words::program::P_BRAKE;
+                            let aim_cap = if wait_for_drop_prog {
+                                1
+                            } else if secondary {
+                                aims.len().min(4)
+                            } else if prog == P_FSG || prog == P_FS || prog == P_FSJ || !sprint_ok {
+                                aims.len()
+                            } else {
+                                aims.len().min(5)
+                            };
+                            for &aim in &aims[..aim_cap] {
+                                if raw_learn_ticks >= cold_cap { break; }
+                                let mut next_ledger = cur_ledger.clone();
+                                let ledger_arg = (restore_required && !next_ledger.open.is_empty()).then_some(&mut next_ledger);
+                                if let AtomicOutcome::Stopped { end, step, hit_goal, obs } = exec_atomic_raw(d, Some(&grid), &programs, &state_here, goal, prog, aim, max_t, bounds, label, provenance, sig, hand, &restore_obs, kit_edge_stop, require_ground, arr_here, ledger_arg, if wait_for_drop_prog { drop_wait } else { 0 }, &mut raw_learn_ticks) {
+                                    expanded += usize::from(!secondary);
+                                    pb.push_or_win(end, arr_here.saturating_add(u64::from(step.ticks)), depth_here + 1, idx, vec![step], vec![obs], cur_edits.clone(), cur_counts, next_ledger, node_ehash, hit_goal, ledger_clear, raw_learn_ticks);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let direct_blocked = state_here.horizontal_collision || !can_clear_probe(&grid, &state_here, gx, gz, 0.75) || state_here.velocity.horizontal_sqr() < 0.01 || has_far_open_ob;
+                    let aims = candidate_aims(&state_here, goal, sig.rot, direct_blocked, landing, true);
+                    let progs = programs_for(&grid, &state_here, goal, landing, direct_blocked, drop_wait > 0);
+                    let mut expanded = 0usize;
+                    for (progs_slice, max_t, secondary) in [(&progs[..], 96u32, false), (SECONDARY_STRAFE, 48u32, true)] {
+                        if secondary && expanded > 0 { break; }
+                        for &prog in progs_slice {
+                            let wait_for_drop_prog = drop_wait > 0 && prog == words::program::P_BRAKE;
+                            let aim_cap = if wait_for_drop_prog {
+                                1
+                            } else if secondary {
+                                aims.len().min(4)
+                            } else if prog == P_FSG || prog == P_FS || prog == P_FSJ || !sprint_ok {
+                                aims.len()
+                            } else {
+                                aims.len().min(5)
+                            };
+                            for &aim in &aims[..aim_cap] {
+                                if raw_learn_ticks >= cold_cap { break; }
+                                if let AtomicOutcome::Stopped { end, step, hit_goal, obs } = exec_atomic_raw(&grid, Some(&grid), &programs, &state_here, goal, prog, aim, max_t, bounds, label, provenance, sig, hand, &restore_obs, kit_edge_stop, require_ground, arr_here, None, 0, &mut raw_learn_ticks) {
+                                    expanded += usize::from(!secondary);
+                                    pb.push_or_win(end, arr_here.saturating_add(u64::from(step.ticks)), depth_here + 1, idx, vec![step], vec![obs], cur_edits.clone(), cur_counts, cur_ledger.clone(), node_ehash, hit_goal, ledger_clear, raw_learn_ticks);
+                                }
+                            }
                         }
                     }
                 }

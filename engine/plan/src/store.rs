@@ -105,6 +105,40 @@ pub struct GeneratorStore {
 }
 impl GeneratorStore {
     pub fn preparation_ticks(&self) -> u64 { self.ticks.get() }
+    pub fn reset_world_keep_vocab(&self) {
+        self.far.borrow_mut().clear();
+        self.topo.borrow_mut().clear();
+        self.words.borrow_mut().environment_event();
+    }
+    pub fn default_vocab_path() -> Option<std::path::PathBuf> {
+        if let Ok(p) = std::env::var("PATHTRACING_VOCAB_PATH") {
+            if !p.is_empty() {
+                return Some(std::path::PathBuf::from(p));
+            }
+        }
+        if cfg!(test) {
+            None
+        } else {
+            Some(std::path::PathBuf::from("D:/path-tracing-store/vocab-v1.bin"))
+        }
+    }
+    pub fn load_vocab_from_disk(&self, path: &std::path::Path) -> bool {
+        let Ok(loaded) = crate::word_store::WordStore::load_from_disk(path) else {
+            return false;
+        };
+        *self.words.borrow_mut() = loaded;
+        true
+    }
+    pub fn save_vocab_to_disk(&self, path: &std::path::Path) -> bool {
+        let mut ws = self.words.borrow_mut();
+        if !ws.is_dirty() {
+            return true;
+        }
+        ws.save_to_disk(path).is_ok()
+    }
+    pub fn on_far_section_loaded(&self, sec: BlockPos) {
+        self.far.borrow_mut().on_section_loaded(sec);
+    }
     pub fn invalidate_far_section(&self, sec: BlockPos) {
         self.far.borrow_mut().invalidate_section(sec);
         self.topo.borrow_mut().invalidate_section(sec);

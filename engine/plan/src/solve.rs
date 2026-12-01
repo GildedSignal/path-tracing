@@ -350,8 +350,12 @@ pub fn solve<S: CorridorSource>(
     let mut total_ticks = pref.plan.ticks;
     let mut cur_state = pref.plan.end.materialize();
     let mut all_stages = first.stages;
+    let start_dist = (from.position.x - to.center().x).hypot(from.position.z - to.center().z);
+    let max_windows = ((start_dist / 6.0) as usize).clamp(128, 2048);
+    let mut stagnant = 0u8;
 
-    for _ in 0..128 {
+    for _ in 0..max_windows {
+        let prev_pos = cur_state.position;
         let step = solve_step(&cur_state, to, kit, source, store, codec, deadline_ticks);
         for st in step.stages {
             if all_stages.len() < 16 {
@@ -393,6 +397,15 @@ pub fn solve<S: CorridorSource>(
                 thinking.bearing_ns += np.plan.thinking.bearing_ns;
                 thinking.inverse_ns += np.plan.thinking.inverse_ns;
                 thinking.output_ns += np.plan.thinking.output_ns;
+                let moved = (cur_state.position.x - prev_pos.x).hypot(cur_state.position.z - prev_pos.z);
+                if moved < 0.25 && (cur_state.position.y - prev_pos.y).abs() < 0.25 {
+                    stagnant = stagnant.saturating_add(1);
+                    if stagnant >= 4 {
+                        break;
+                    }
+                } else {
+                    stagnant = 0;
+                }
             }
             other => {
                 return SolveResult { outcome: other, stages: all_stages, explanation: last_note };
@@ -428,11 +441,11 @@ pub fn solve_step<S: CorridorSource>(
         Kit::Carried(spec) => spec.restore_required,
     };
     let mut stages = crate::list![Stage::Bracket, Stage::ClosedCheck];
-    let lb_u32 = match &kit_view {
+    let geom_lb = match &kit_view {
         None => to.lower_bound(from),
         Some(kv) => kv.cone.lower_bound(from, to),
     };
-    let bracket = Bracket { lb: u64::from(lb_u32), ub: None };
+    let mut bracket = Bracket { lb: u64::from(geom_lb), ub: None };
     let clock = std::time::Instant::now();
     let mut note: Option<String> = None;
     let work = (|| -> Result<PlanOutcome, String> {
@@ -444,12 +457,22 @@ pub fn solve_step<S: CorridorSource>(
             to.reached(from, from)
         };
         let mut known = if at_goal { None } else { store.words.borrow().witnessed_route(from, to, kit_key, source) };
+        if !at_goal && known.is_none() && kit_view.is_none() {
+            let hub_lb = store.far.borrow_mut().query_hub_lb(
+                source.provenance(),
+                [from.position.x.floor() as i32, from.position.y.floor() as i32, from.position.z.floor() as i32],
+                to.cell,
+                2.81,
+            );
+            bracket.lb = u64::from(crate::hyper_seam::light_cone_lower_bound(from, to, kit_view.as_ref(), hub_lb));
+        }
         let label = match known.as_ref().and_then(|(route, _)| route.words.first()) {
             Some(word) => word.certificate.label,
             None => source.entry_label(codec, from).map_err(|e| format!("entry label: {e:?}"))?,
         };
         let mut thinking = ThinkingCosts::default();
         let mut horizon_target: Option<(Goal, u64)> = None;
+        let mut frontier_obs: Option<BlockPos> = None;
         if !at_goal && known.is_none() {
             let proposal = store.words.borrow().suffix_proposal(from, to, kit_key);
             if let Some((proposal, first)) = proposal {
@@ -507,7 +530,7 @@ pub fn solve_step<S: CorridorSource>(
             // The input stage recomputes crouching from the previous shift flag and clearance.
             // A standing body that released shift at a stop can still carry the last tick's flag.
             let constrained_pose = from.shift_key_down || from.pose != law::Pose::Standing;
-            let cut_outcome = if from.in_water || from.in_lava || constrained_pose || (to.settle && observation.is_none()) {
+            let cut_outcome = if from.in_water || from.in_lava || constrained_pose {
                 Ok(defect_window())
             } else {
                 (|| -> Result<cut::Cut, String> {
@@ -547,6 +570,37 @@ pub fn solve_step<S: CorridorSource>(
                 Ok(c) => c,
                 Err(_) => defect_window(),
             };
+            let cut_outcome = match cut_outcome {
+                cut::Cut::Clear(words) if to.settle && observation.is_none() => {
+                    match crate::joint::settle_clear_corridor(
+                        source, codec, label, from, to, &words, kit_key, restore_required, store,
+                    ) {
+                        Ok((route, _tail)) => {
+                            stages.extend([Stage::Cut, Stage::Compose]);
+                            thinking.output_ns = std::time::Instant::now().elapsed().as_nanos();
+                            return Ok(PlanOutcome::Ready(Plan {
+                                ticks: route.ticks,
+                                words: route.words,
+                                end: route.end,
+                                bracket: Bracket { lb: bracket.lb, ub: Some(route.ticks) },
+                                label,
+                                deadline: deadline_ticks,
+                                lattice_cost: Default::default(),
+                                thinking,
+                            }));
+                        }
+                        Err(trimmed_pref) => {
+                            let prefixes = trimmed_pref.map(|p| vec![p]).unwrap_or_default();
+                            let anchor = prefixes.first().and_then(|p| p.last()).map_or_else(|| from.clone(), |w| w.end.materialize());
+                            let ap = [anchor.position.x.floor() as i32, anchor.position.y.floor() as i32, anchor.position.z.floor() as i32];
+                            let lo = [ap[0].min(to.cell[0]) - 2, ap[1].min(to.cell[1]) - 4, ap[2].min(to.cell[2]) - 2];
+                            let hi = [ap[0].max(to.cell[0]) + 2, ap[1].max(to.cell[1]) + 4, ap[2].max(to.cell[2]) + 2];
+                            cut::Cut::Defect(cut::Window { first: ap, observation: None, exceptions: 1, bounds: (lo, hi), prefixes })
+                        }
+                    }
+                }
+                other => other,
+            };
             let time = std::time::Instant::now();
             match cut_outcome {
                 cut::Cut::Clear(mut words) => {
@@ -564,6 +618,7 @@ pub fn solve_step<S: CorridorSource>(
                 cut::Cut::Unknown(r) => return Ok(observation.map_or(PlanOutcome::Unknown(r), |cell| PlanOutcome::NeedsObservation { cell })),
                 cut::Cut::Defect(win) => {
                     stages.push(Stage::Cut);
+                    let mut pre_frontier_route: Option<(Vec<WordStep>, Vec<crate::word_store::ObservedStep>, Goal, u64)> = None;
                     if let Some(cell) = win.observation.filter(|_| observation.is_some()) {
                         let mut ticks = 0;
                         let programs = words::tiny_programs();
@@ -589,128 +644,196 @@ pub fn solve_step<S: CorridorSource>(
                             }
                         }
                         store.words.borrow_mut().work.law_ticks += ticks;
-                        return Ok(PlanOutcome::NeedsObservation { cell });
+                        // Walk around obstacles toward the unloaded frontier using GoalField::Frontier
+                        // instead of stalling immediately on NeedsObservation.
+                        let far = crate::medium::GoalField::get_or_build_frontier(store, source, label, from, to, kit_view.as_ref(), kit_key);
+                        let obs_anchor = win.prefixes.first().and_then(|p| p.last()).map_or_else(|| from.clone(), |w| w.end.materialize());
+                        let f_cands = far.next_horizons(&obs_anchor, to, 18.0);
+                        for (mid, est) in f_cands {
+                            let fx = from.position.x.floor() as i32;
+                            let fy = from.position.y.floor() as i32;
+                            let fz = from.position.z.floor() as i32;
+                            let ap = [obs_anchor.position.x.floor() as i32, obs_anchor.position.y.floor() as i32, obs_anchor.position.z.floor() as i32];
+                            let f_win = cut::Window {
+                                first: win.first,
+                                observation: win.observation,
+                                exceptions: win.exceptions,
+                                bounds: (
+                                    [fx.min(ap[0]).min(mid.cell[0]) - 2, fy.min(ap[1]).min(mid.cell[1]) - 4, fz.min(ap[2]).min(mid.cell[2]) - 2],
+                                    [fx.max(ap[0]).max(mid.cell[0]) + 2, fy.max(ap[1]).max(mid.cell[1]) + 4, fz.max(ap[2]).max(mid.cell[2]) + 2],
+                                ),
+                                prefixes: win.prefixes.clone(),
+                            };
+                            let dl = std::time::Instant::now() + std::time::Duration::from_millis(18);
+                            if let Ok((steps, obs)) = defect::solve_defect(
+                                from, mid, label, f_win, source, store, codec, kit_view.as_ref(), kit_key,
+                                Some(far.as_ref()), true, dl, &mut stages, &mut thinking,
+                            ) {
+                                frontier_obs = far.frontier_cell().or(Some(cell));
+                                pre_frontier_route = Some((steps, obs, mid, est));
+                                break;
+                            }
+                        }
+                        if pre_frontier_route.is_none() {
+                            return Ok(PlanOutcome::NeedsObservation { cell: far.frontier_cell().unwrap_or(cell) });
+                        }
+                    } else if let Some(cell) = observation {
+                        let far = crate::medium::GoalField::get_or_build_frontier(store, source, label, from, to, kit_view.as_ref(), kit_key);
+                        let obs_anchor = win.prefixes.first().and_then(|p| p.last()).map_or_else(|| from.clone(), |w| w.end.materialize());
+                        let f_cands = far.next_horizons(&obs_anchor, to, 18.0);
+                        for (mid, est) in f_cands {
+                            let dl = std::time::Instant::now() + std::time::Duration::from_millis(18);
+                            if let Ok((steps, obs)) = defect::solve_defect(
+                                from, mid, label, win.clone(), source, store, codec, kit_view.as_ref(), kit_key,
+                                Some(far.as_ref()), true, dl, &mut stages, &mut thinking,
+                            ) {
+                                frontier_obs = far.frontier_cell().or(Some(cell));
+                                pre_frontier_route = Some((steps, obs, mid, est));
+                                break;
+                            }
+                        }
+                        if pre_frontier_route.is_none() {
+                            return Ok(PlanOutcome::NeedsObservation { cell: far.frontier_cell().unwrap_or(cell) });
+                        }
                     }
-                    if let Some(cell) = observation { return Ok(PlanOutcome::NeedsObservation { cell }); }
+
                     let first_pos = win.first;
                     let exceptions = win.exceptions;
-                    // Fast-path: if a long clear sprint-jump prefix lands >= 36 ticks before the defect and far from `to`, emit immediately.
-                    let pref_ticks: u32 = win.prefixes.first().map_or(0, |p| p.iter().map(|w| w.ticks).sum());
-                    if pref_ticks >= 36 {
-                        if let Some(first_pref) = win.prefixes.first() {
-                            if let Some(last_w) = first_pref.last() {
-                                if last_w.program == SPRINT_JUMP && last_w.ticks >= 12 {
-                                    let end_state = last_w.end.materialize();
-                                    let rem_dist = (end_state.position.x - to.center().x).hypot(end_state.position.z - to.center().z);
-                                    if end_state.on_ground && rem_dist > 20.0 {
-                                        let sup = end_state.main_supporting_block.unwrap_or([
-                                            end_state.position.x.floor() as i32,
-                                            end_state.position.y.floor() as i32 - 1,
-                                            end_state.position.z.floor() as i32,
-                                        ]);
-                                        let mid = Goal { face: Some(crate::Face::Up), ..Goal::of(sup) };
-                                        let est_rem = to.lower_bound(&end_state) as u64;
-                                        stages.push(Stage::Compose);
-                                        let mut route = crate::word_store::compose_chain(from, mid, first_pref.clone(), &mut store.words.borrow_mut().work);
-                                        route.ticks = u64::from(pref_ticks);
-                                        return Ok(PlanOutcome::Prefix(Box::new(PrefixPlan {
-                                            plan: Plan {
-                                                ticks: route.ticks,
-                                                words: route.words,
-                                                end: route.end,
-                                                bracket: Bracket { lb: bracket.lb, ub: None },
-                                                label,
-                                                deadline: deadline_ticks,
-                                                lattice_cost: Default::default(),
-                                                thinking,
-                                            },
-                                            target: mid,
-                                            final_goal: to,
-                                            remaining_est_ticks: est_rem,
-                                            observation: None,
-                                        })));
+                    let (raw_steps, obs, active_goal, rem_est) = if let Some((steps, obs, mid, est)) = pre_frontier_route {
+                        (steps, obs, mid, est)
+                    } else {
+                        // Fast-path: if a long clear sprint-jump prefix lands >= 36 ticks before the defect and far from `to`, emit immediately.
+                        let pref_ticks: u32 = win.prefixes.first().map_or(0, |p| p.iter().map(|w| w.ticks).sum());
+                        if pref_ticks >= 36 {
+                            if let Some(first_pref) = win.prefixes.first() {
+                                if let Some(last_w) = first_pref.last() {
+                                    if last_w.program == SPRINT_JUMP && last_w.ticks >= 12 {
+                                        let end_state = last_w.end.materialize();
+                                        let rem_dist = (end_state.position.x - to.center().x).hypot(end_state.position.z - to.center().z);
+                                        if end_state.on_ground && rem_dist > 20.0 {
+                                            let sup = end_state.main_supporting_block.unwrap_or([
+                                                end_state.position.x.floor() as i32,
+                                                end_state.position.y.floor() as i32 - 1,
+                                                end_state.position.z.floor() as i32,
+                                            ]);
+                                            let mid = Goal { face: Some(crate::Face::Up), ..Goal::of(sup) };
+                                            let est_rem = to.lower_bound(&end_state) as u64;
+                                            stages.push(Stage::Compose);
+                                            let mut route = crate::word_store::compose_chain(from, mid, first_pref.clone(), &mut store.words.borrow_mut().work);
+                                            route.ticks = u64::from(pref_ticks);
+                                            return Ok(PlanOutcome::Prefix(Box::new(PrefixPlan {
+                                                plan: Plan {
+                                                    ticks: route.ticks,
+                                                    words: route.words,
+                                                    end: route.end,
+                                                    bracket: Bracket { lb: bracket.lb, ub: None },
+                                                    label,
+                                                    deadline: deadline_ticks,
+                                                    lattice_cost: Default::default(),
+                                                    thinking,
+                                                },
+                                                target: mid,
+                                                final_goal: to,
+                                                remaining_est_ticks: est_rem,
+                                                observation: None,
+                                            })));
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    let horiz_dist = (from.position.x - to.center().x).hypot(from.position.z - to.center().z);
-                    let est_vol = {
-                        let mut lo = [
-                            from.position.x.floor().min(to.cell[0] as f64) as i32 - 20,
-                            from.position.y.floor().min(to.cell[1] as f64) as i32 - 24,
-                            from.position.z.floor().min(to.cell[2] as f64) as i32 - 20,
-                        ];
-                        let mut hi = [
-                            from.position.x.floor().max(to.cell[0] as f64) as i32 + 20,
-                            from.position.y.floor().max(to.cell[1] as f64) as i32 + 8,
-                            from.position.z.floor().max(to.cell[2] as f64) as i32 + 20,
-                        ];
-                        if let Some((bmin, bmax)) = source.bounds_box() {
-                            for a in 0..3 {
-                                lo[a] = lo[a].max(bmin[a]);
-                                hi[a] = hi[a].min(bmax[a]);
-                            }
-                        }
-                        let dx = (hi[0] - lo[0] + 1).max(1) as usize;
-                        let dy = (hi[1] - lo[1] + 1).max(1) as usize;
-                        let dz = (hi[2] - lo[2] + 1).max(1) as usize;
-                        dx.saturating_mul(dy).saturating_mul(dz)
-                    };
-                    let trim_win = |anchor: &PlayerState, mid: Goal, w: cut::Window| -> cut::Window {
-                        let fx = from.position.x.floor() as i32;
-                        let fy = from.position.y.floor() as i32;
-                        let fz = from.position.z.floor() as i32;
-                        let ap = [anchor.position.x.floor() as i32, anchor.position.y.floor() as i32, anchor.position.z.floor() as i32];
-                        cut::Window {
-                            first: w.first,
-                            observation: w.observation,
-                            exceptions: w.exceptions,
-                            bounds: (
-                                [fx.min(ap[0]).min(mid.cell[0]) - 2, fy.min(ap[1]).min(mid.cell[1]) - 4, fz.min(ap[2]).min(mid.cell[2]) - 2],
-                                [fx.max(ap[0]).max(mid.cell[0]) + 2, fy.max(ap[1]).max(mid.cell[1]) + 4, fz.max(ap[2]).max(mid.cell[2]) + 2],
-                            ),
-                            prefixes: w.prefixes,
-                        }
-                    };
-                    let mut active_goal = to;
-                    let mut active_win = win.clone();
-                    let mut rem_est = 0u64;
-                    let mut far_cache = None;
-                    let anchor = win.prefixes.first().and_then(|p| p.last()).map_or_else(|| from.clone(), |w| w.end.materialize());
-                    if horiz_dist > 26.0 || est_vol > 96_000 {
-                        let far = crate::far_field::FarField::get_or_build(store, source, label, from, to, kit_view.as_ref(), kit_key);
-                        if let Some((mid, est)) = far.next_horizon(&anchor, to, 20.0) {
-                            active_goal = mid;
-                            rem_est = est;
-                            active_win = trim_win(&anchor, mid, win.clone());
-                        }
-                        far_cache = Some(far);
-                    }
-
-                    let defect_res = match defect::solve_defect(from, active_goal, label, active_win, source, store, codec, kit_view.as_ref(), kit_key, &mut stages, &mut thinking) {
-                        Ok(res) => Ok(res),
-                        Err((ex_count, why)) => {
-                            if active_goal != to {
-                                if let Some((mid2, est2)) = far_cache.as_ref().and_then(|f| f.next_horizon(&anchor, to, 12.0)).filter(|&(m, _)| m != active_goal) {
-                                    active_goal = mid2;
-                                    rem_est = est2;
-                                    defect::solve_defect(from, active_goal, label, trim_win(&anchor, mid2, win), source, store, codec, kit_view.as_ref(), kit_key, &mut stages, &mut thinking)
-                                } else {
-                                    Err((ex_count, why))
+                        let horiz_dist = (from.position.x - to.center().x).hypot(from.position.z - to.center().z);
+                        let est_vol = {
+                            let mut lo = [
+                                from.position.x.floor().min(to.cell[0] as f64) as i32 - 20,
+                                from.position.y.floor().min(to.cell[1] as f64) as i32 - 24,
+                                from.position.z.floor().min(to.cell[2] as f64) as i32 - 20,
+                            ];
+                            let mut hi = [
+                                from.position.x.floor().max(to.cell[0] as f64) as i32 + 20,
+                                from.position.y.floor().max(to.cell[1] as f64) as i32 + 8,
+                                from.position.z.floor().max(to.cell[2] as f64) as i32 + 20,
+                            ];
+                            if let Some((bmin, bmax)) = source.bounds_box() {
+                                for a in 0..3 {
+                                    lo[a] = lo[a].max(bmin[a]);
+                                    hi[a] = hi[a].min(bmax[a]);
                                 }
-                            } else {
-                                Err((ex_count, why))
+                            }
+                            let dx = (hi[0] - lo[0] + 1).max(1) as usize;
+                            let dy = (hi[1] - lo[1] + 1).max(1) as usize;
+                            let dz = (hi[2] - lo[2] + 1).max(1) as usize;
+                            dx.saturating_mul(dy).saturating_mul(dz)
+                        };
+                        let trim_win = |anchor: &PlayerState, mid: Goal, w: &cut::Window| -> cut::Window {
+                            let fx = from.position.x.floor() as i32;
+                            let fy = from.position.y.floor() as i32;
+                            let fz = from.position.z.floor() as i32;
+                            let ap = [anchor.position.x.floor() as i32, anchor.position.y.floor() as i32, anchor.position.z.floor() as i32];
+                            cut::Window {
+                                first: w.first,
+                                observation: w.observation,
+                                exceptions: w.exceptions,
+                                bounds: (
+                                    [fx.min(ap[0]).min(mid.cell[0]) - 2, fy.min(ap[1]).min(mid.cell[1]) - 4, fz.min(ap[2]).min(mid.cell[2]) - 2],
+                                    [fx.max(ap[0]).max(mid.cell[0]) + 2, fy.max(ap[1]).max(mid.cell[1]) + 4, fz.max(ap[2]).max(mid.cell[2]) + 2],
+                                ),
+                                prefixes: w.prefixes.clone(),
+                            }
+                        };
+                        let mut active_goal = to;
+                        let mut rem_est = 0u64;
+                        let mut far_cache = crate::medium::GoalField::find_cached(store, source.provenance(), to, kit_key, from);
+                        let anchor = win.prefixes.first().and_then(|p| p.last()).map_or_else(|| from.clone(), |w| w.end.materialize());
+                        let mut last_err = None;
+                        let mut found_horizon = None;
+                        let mut no_horizon_candidates = true;
+                        if horiz_dist > 26.0 || est_vol > 96_000 {
+                            let far = far_cache.take().unwrap_or_else(|| {
+                                crate::medium::GoalField::get_or_build(store, source, label, from, to, kit_view.as_ref(), kit_key)
+                            });
+                            let candidates = far.next_horizons(&anchor, to, 18.0);
+                            no_horizon_candidates = candidates.is_empty();
+                            for (mid, est) in candidates {
+                                let dl = std::time::Instant::now() + std::time::Duration::from_millis(24);
+                                match defect::solve_defect(
+                                    from, mid, label, trim_win(&anchor, mid, &win), source, store, codec,
+                                    kit_view.as_ref(), kit_key, Some(far.as_ref()), true, dl, &mut stages, &mut thinking,
+                                ) {
+                                    Ok((steps, obs)) => {
+                                        active_goal = mid;
+                                        rem_est = est;
+                                        found_horizon = Some((steps, obs));
+                                        break;
+                                    }
+                                    Err(err) => { last_err = Some(err); }
+                                }
+                            }
+                            far_cache = Some(far);
+                        }
+                        let mut solved = found_horizon;
+                        if solved.is_none() && (far_cache.is_none() || horiz_dist <= 32.0 || no_horizon_candidates) {
+                            let local_ms = if kit_view.is_some() { 150 } else { 40 };
+                            let dl = std::time::Instant::now() + std::time::Duration::from_millis(local_ms);
+                            match defect::solve_defect(
+                                from, to, label, win, source, store, codec,
+                                kit_view.as_ref(), kit_key, far_cache.as_deref(), false, dl, &mut stages, &mut thinking,
+                            ) {
+                                Ok((steps, obs)) => {
+                                    active_goal = to;
+                                    rem_est = 0;
+                                    solved = Some((steps, obs));
+                                }
+                                Err(err) => { last_err = Some(err); }
                             }
                         }
-                    };
-                    let (raw_steps, obs) = match defect_res {
-                        Ok(res) => res,
-                        Err((ex_count, why)) => {
+                        let Some((raw_steps, obs)) = solved else {
+                            let (ex_count, why) = last_err.unwrap_or((exceptions, "horizon unreachable".into()));
                             note = Some(why);
                             return Ok(PlanOutcome::NeedsJoints { exception: first_pos, exceptions: ex_count, bracket });
-                        }
+                        };
+                        (raw_steps, obs, active_goal, rem_est)
                     };
                     let mut cert_ticks = 0u64;
                     let programs = words::tiny_programs();
@@ -737,7 +860,7 @@ pub fn solve_step<S: CorridorSource>(
                             ws.file_route_for_kit(from, to, kit_key, cached);
                         }
                     }
-                    if active_goal != to {
+                    if active_goal != to || frontier_obs.is_some() {
                         horizon_target = Some((active_goal, rem_est));
                     }
                     stages.push(Stage::Compose);
@@ -761,7 +884,7 @@ pub fn solve_step<S: CorridorSource>(
                 target: mid,
                 final_goal: to,
                 remaining_est_ticks: rem_est,
-                observation: None,
+                observation: frontier_obs,
             })));
         }
         Ok(PlanOutcome::Ready(Plan {

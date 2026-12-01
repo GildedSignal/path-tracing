@@ -126,7 +126,7 @@ abstract class ClientPacketListenerMixin {
 
     @Inject(method = "handleRespawn", at = @At("RETURN"))
     private void ptRespawn(ClientboundRespawnPacket packet, CallbackInfo ci) {
-        if (System.getProperty("pathtracing.role","").equals("bot")) ResidentSource.resetWorld();
+        ResidentSource.resetWorld();
         LandingClientTrace.unexpected("ClientboundRespawnPacket");
     }
 

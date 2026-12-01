@@ -52,6 +52,8 @@ dependencies = [
 name = "plan"
 version = "0.1.0"
 dependencies = [
+ "gpu",
+ "hyper",
  "law",
  "words",
  "world",
