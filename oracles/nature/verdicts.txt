@@ -169,6 +169,7 @@ cow_onto_hay.txt FAIL
 cow_onto_slime.txt FAIL
 cows_crammed.txt FAIL
 door_by_button.txt REFUSED
+door_through_wire.txt PASS
 dot_stays.txt PASS
 fire_outside.txt PASS
 floor_hopper_stays.txt PASS
@@ -199,6 +200,7 @@ lava_onto_water_source.txt PASS
 lava_removed.txt PASS
 lava_source_flat.txt PASS
 lava_staircase.txt PASS
+lever_door.txt PASS
 lever_wire_15.txt PASS
 light_frame.txt PASS
 light_wide.txt PASS
@@ -269,7 +271,9 @@ torch_and_lamp-min.txt PASS
 torch_and_lamp.txt PASS
 torch_clock-min.txt PASS
 torch_clock.txt PASS
+trapdoor_gate_lever.txt PASS
 up_under_sand.txt FAIL
+upper_half_lever.txt PASS
 water_against_doors.txt FAIL
 water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt FAIL

@@ -3484,7 +3484,14 @@ impl<'a, W: World> SimWorld<'a, W> {
             RedstoneEvent::ScheduleWaterTick { pos, delay } => {
                 self.schedule_fluid_tick(pos, FluidTickKind::Water, delay);
             }
-            _ => {}
+            RedstoneEvent::Sound { class, .. } => {
+                // A door, trapdoor or gate pays one `nextFloat` for its sound's pitch, taken even
+                // though nothing hears it: the trace reads the level's random, so the draw is the
+                // observable part of the sound.
+                if interact::sound_draws(class) {
+                    self.random.next_float();
+                }
+            }
         }
     }
     pub fn sensor_input(
