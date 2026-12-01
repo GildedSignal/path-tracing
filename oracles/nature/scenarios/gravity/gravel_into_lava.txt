@@ -1,0 +1,8 @@
+# Gravel meets the other fluid: a pool of lava. Lava is a fluid the landing branch must not read
+# either, and it is a different cell entirely, so a law that tests "any fluid" parts here.
+box -3 -2 -3 18 14 18
+ticks 60
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 4 1 4 12 3 12 minecraft:lava
+at 0 set 8 12 8 minecraft:gravel

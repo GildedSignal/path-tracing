@@ -4071,6 +4071,7 @@ fn jar_world_sim() {
             CellState::Empty => "air".to_owned(),
             CellState::Plain => match cell.block().name() {
                 name @ ("stone" | "cobblestone" | "obsidian" | "torch") => name.to_owned(),
+                name if name.ends_with("_concrete") => name.to_owned(),
                 "slime_block" => "slime".to_owned(),
                 "honey_block" => "honey".to_owned(),
                 _ => "solid".to_owned(),
@@ -4472,12 +4473,8 @@ fn jar_world_sim() {
                 assert_eq!(anvil_tag, row[9], "D t={t} anvil block");
             }
             assert_eq!(sim_block_tag(&sim, d3_torch), row[10], "D t={t} torch");
-            let d4_tag = sim_block_tag(&sim, d4_water);
-            if row[11] == "white_concrete" {
-                assert_eq!(d4_tag, "stone", "D t={t} concrete solidified");
-            } else {
-                assert_eq!(d4_tag, row[11], "D t={t} concrete water");
-            }
+            // The row is the jar's: a powder solidifies into its own colour in the water cell.
+            assert_eq!(sim_block_tag(&sim, d4_water), row[11], "D t={t} concrete water");
         }
     }
 

@@ -1,0 +1,9 @@
+# The same row in another colour, onto a single source: red powder landing on one water source block
+# becomes `red_concrete` in the powder's own cell. A stand-in block, or a colour the law guesses,
+# parts here and nowhere in the white pool.
+box -3 -2 -3 18 12 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:water
+at 0 set 8 9 8 minecraft:red_concrete_powder

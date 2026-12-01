@@ -7,6 +7,7 @@
 //! - `lab/results/local-20261114-1226-1-0-port-falling-block-landing-place/dossier.md`
 
 use crate::basis::body::{Order, ITEM};
+use crate::basis::cell::FallingKind;
 use crate::neighbor::update_flags;
 use crate::{math, Vec3};
 
@@ -100,6 +101,22 @@ pub const fn is_free(is_air: bool, is_fire: bool, is_liquid: bool, can_be_replac
     is_air || is_fire || is_liquid || can_be_replaced
 }
 
+/// `BrushableBlock.tick 28-67`: a suspicious block falls like sand and `disableDrop` means it leaves
+/// no item behind. Nothing brushable ever comes to rest: nature's `suspicious_sand_h*` has the
+/// entity gone on the tick its box reaches the floor, no cell written where it fell, no item born.
+/// The landing gate is where that shows — the carried state cannot survive the landing.
+#[inline]
+pub const fn breaks_on_landing(kind: FallingKind) -> bool {
+    matches!(kind, FallingKind::Brushable)
+}
+
+/// `ConcretePowderBlock` solidifies into its own colour: its name with `_powder` dropped
+/// (`white_concrete_powder` → `white_concrete`).
+#[inline]
+pub fn concrete_of(powder: &str) -> &str {
+    powder.strip_suffix("_powder").unwrap_or(powder)
+}
+
 /// `FallingBlockEntity.tick @263-280`: velocity is damped before checking landing predicates.
 #[inline]
 pub fn damp_landing_velocity(vel: Vec3) -> Vec3 {
@@ -110,6 +127,7 @@ pub fn damp_landing_velocity(vel: Vec3) -> Vec3 {
 #[derive(Clone, Copy, Debug)]
 pub struct LandingContext {
     pub on_ground: bool,
+    /// The entity's own cell holds water: one half of the jar's `bl2`, `in_water && concrete`.
     pub in_water: bool,
     pub landing_is_moving_piston: bool,
     pub cancel_drop: bool,
@@ -126,7 +144,7 @@ pub struct LandingContext {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LandingOutcome {
-    /// Neither `onGround` nor `inWater` (`@250 -> 800`): stays airborne to timeout check / drag.
+    /// Neither `onGround` nor `bl2` (`@242-253 -> 800`): stays airborne to timeout check / drag.
     Airborne,
     /// Landing cell is `MOVING_PISTON` (`@285 -> 797`): survives to drag without placement or drop.
     SurviveMovingPiston,
@@ -144,7 +162,9 @@ pub enum LandingOutcome {
 
 /// Exact `FallingBlockEntity.tick @241-797` grounded placement decision gate (claims C2–C7).
 pub const fn resolve_landing(ctx: LandingContext) -> LandingOutcome {
-    if !ctx.on_ground && !ctx.in_water {
+    // `@242-253`: the branch is the entity being on the ground, or `bl2` — concrete powder whose own
+    // cell holds water. Water alone never lands a fall: a block dropped into a lake keeps its flight.
+    if !ctx.on_ground && !(ctx.in_water && ctx.is_concrete_powder) {
         return LandingOutcome::Airborne;
     }
     if ctx.landing_is_moving_piston {
@@ -244,6 +264,26 @@ mod tests {
             }),
             LandingOutcome::Placed { flags: 3, waterlogged: false }
         );
+        // Water alone lands nothing: a block dropped into a lake keeps its flight.
+        assert_eq!(
+            resolve_landing(LandingContext { on_ground: false, in_water: true, ..eligible }),
+            LandingOutcome::Airborne
+        );
+        // A brushable is destroyed where it lands and drops nothing: the gate refuses it and
+        // `disableDrop` leaves the refuse without a drop.
+        assert_eq!(
+            resolve_landing(LandingContext {
+                carried_can_survive: false,
+                drop_item: false,
+                ..eligible
+            }),
+            LandingOutcome::PreconditionRefuse { spawn_drop: false }
+        );
+        // A powder solidifies into its own colour, not a stand-in.
+        assert_eq!(concrete_of("white_concrete_powder"), "white_concrete");
+        assert_eq!(concrete_of("red_concrete_powder"), "red_concrete");
+        assert!(breaks_on_landing(FallingKind::Brushable));
+        assert!(!breaks_on_landing(FallingKind::Sand));
         // Moving piston survival + setBlock rejection retry vs discard
         assert_eq!(
             resolve_landing(LandingContext { landing_is_moving_piston: true, ..eligible }),

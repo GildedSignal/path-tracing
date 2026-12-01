@@ -1,0 +1,9 @@
+# Brushable meets a block that is not a full cube: suspicious sand onto a bottom slab. The entity
+# rests on the slab's top and its own cell is the slab's, so the landing gate is asked a different
+# question than over air.
+box -3 -2 -3 18 12 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:stone_slab[type=bottom]
+at 0 set 8 8 8 minecraft:suspicious_sand

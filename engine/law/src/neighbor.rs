@@ -11,6 +11,7 @@
 //! | what a `setBlock` does | `cell` | [`decide_update_or_destroy`] + the [`NeighborQueue`] cap |
 //! | the wire's power | `cell` (a bounded field) | [`redstone_wire_target_strength`]: 15, weaken one |
 //! | the wire's reads | `cell`'s reacts-to column | [`redstone_wire_side_signal`]: three offsets |
+//! | the wire's shape | `cell` (four enum fields) | [`wire_connecting_side`]: six reads a side, [`wire_connection_state`]: the one straight fill |
 //! | a door's toggle | `cell` (an openable row) | [`powered_toggle_on_signal`], flag `CLIENTS` |
 //! | a ladder's pop | `cell::SurviveRule::Attached` | `facing` -- **not here**; `WorldMut::can_survive` |
 //!
@@ -130,14 +131,19 @@ impl Direction {
 
 /// `NeighborUpdater.UPDATE_ORDER` (neighbor block updates): `{WEST, EAST, DOWN, UP, NORTH, SOUTH}`.
 /// Differs from both `Direction::ALL` and `UPDATE_SHAPE_ORDER`.
-pub const UPDATE_ORDER: [Direction; 6] = [
-    Direction::West,
-    Direction::East,
-    Direction::Down,
-    Direction::Up,
-    Direction::North,
-    Direction::South,
-];
+pub const UPDATE_ORDER: [Direction; 6] = if cfg!(feature = "mutant-neighbor-order") {
+    // `mutant-neighbor-order`: East before West, the two directions transposed.
+    [Direction::East, Direction::West, Direction::Down, Direction::Up, Direction::North, Direction::South]
+} else {
+    [
+        Direction::West,
+        Direction::East,
+        Direction::Down,
+        Direction::Up,
+        Direction::North,
+        Direction::South,
+    ]
+};
 
 /// `BlockBehaviour.UPDATE_SHAPE_ORDER` (neighbor shape updates): `{WEST, EAST, NORTH, SOUTH, DOWN, UP}`.
 pub const UPDATE_SHAPE_ORDER: [Direction; 6] = [
@@ -362,7 +368,9 @@ impl<B: Copy> NeighborQueue<B> {
 #[inline]
 pub fn redstone_wire_target_strength(block_signal: u8, incoming_wire_signals: [u8; 4]) -> u8 {
     let max_wire = incoming_wire_signals.into_iter().max().unwrap_or(0);
-    block_signal.max(max_wire.saturating_sub(1)).min(15)
+    // `mutant-wire-decay`: a wire weakens its neighbour's power by two, not one.
+    let decay = if cfg!(feature = "mutant-wire-decay") { 2 } else { 1 };
+    block_signal.max(max_wire.saturating_sub(decay)).min(15)
 }
 
 /// `RedstoneWireEvaluator.getIncomingWireSignal` for one horizontal direction:
@@ -388,6 +396,175 @@ pub fn redstone_wire_side_signal(
         return 0;
     }
     down_wire_power.unwrap_or(0)
+}
+
+/// `RedstoneSide`: what a wire's `NORTH`/`EAST`/`SOUTH`/`WEST` property says about that direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RedstoneSide {
+    #[default]
+    None,
+    /// Meets the neighbour flat (or steps down behind it).
+    Side,
+    /// Steps up onto the neighbour's sturdy top.
+    Up,
+}
+
+impl RedstoneSide {
+    /// `RedstoneSide.isConnected()`.
+    #[inline]
+    pub const fn is_connected(self) -> bool {
+        !matches!(self, RedstoneSide::None)
+    }
+
+    /// The property value the state carries.
+    #[inline]
+    pub const fn property(self) -> &'static str {
+        match self {
+            RedstoneSide::None => "none",
+            RedstoneSide::Side => "side",
+            RedstoneSide::Up => "up",
+        }
+    }
+}
+
+/// A wire's four sides in `Direction.Plane.HORIZONTAL` order: north, east, south, west.
+pub type WireShape = [RedstoneSide; 4];
+
+/// Where a horizontal direction sits in [`WireShape`].
+#[inline]
+pub fn horizontal_index(dir: Direction) -> usize {
+    match dir {
+        Direction::North => 0,
+        Direction::East => 1,
+        Direction::South => 2,
+        Direction::West => 3,
+        Direction::Down | Direction::Up => unreachable!("a wire's shape has horizontal sides only"),
+    }
+}
+
+/// What `RedStoneWireBlock.getConnectingSide` reads of one horizontal direction. Six answers, each
+/// a column of the world's reads: the neighbour, the cell above it and the cell below it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WireSide {
+    /// `shouldConnectTo(state, direction)`: a wire, a repeater on its axis, an observer's face, or
+    /// any other signal source.
+    pub connects: bool,
+    /// `state.isRedstoneConductor(level, pos)`.
+    pub conductor: bool,
+    /// `shouldConnectTo(state.above())`: a wire above the neighbour.
+    pub wire_above: bool,
+    /// `state.getBlock() instanceof TrapDoorBlock || canSurviveOn(state)`.
+    pub can_stand: bool,
+    /// `state.isFaceSturdy(level, pos, direction.getOpposite())`: a sturdy face towards the wire.
+    pub face_sturdy: bool,
+    /// `shouldConnectTo(state.below())`: a wire under the neighbour.
+    pub wire_below: bool,
+}
+
+/// `RedStoneWireBlock.getConnectingSide`: `up` when the wire steps onto the neighbour's top, `side`
+/// when it meets the neighbour flat or reaches a wire under it, `none` otherwise. `can_stand` and
+/// `face_sturdy` are two reads of the same neighbour and both must say yes to a step up.
+#[inline]
+pub const fn wire_connecting_side(read: WireSide, above_is_not_conductor: bool) -> RedstoneSide {
+    if above_is_not_conductor && read.can_stand && read.wire_above {
+        return if read.face_sturdy {
+            RedstoneSide::Up
+        } else {
+            RedstoneSide::Side
+        };
+    }
+    if read.connects || (!read.conductor && read.wire_below) {
+        RedstoneSide::Side
+    } else {
+        RedstoneSide::None
+    }
+}
+
+/// `RedStoneWireBlock.getConnectionState`: the four sides read fresh, then the straight-line fill —
+/// a side with nothing on it takes one when the two perpendicular sides are both empty — except
+/// that a wire that was a dot in an empty neighbourhood stays one (`was_dot`).
+pub fn wire_connection_state(
+    reads: [WireSide; 4],
+    above_is_not_conductor: bool,
+    was_dot: bool,
+) -> WireShape {
+    let mut sides = reads.map(|read| wire_connecting_side(read, above_is_not_conductor));
+    if was_dot && wire_is_dot(sides) {
+        return sides;
+    }
+    let connected = sides.map(RedstoneSide::is_connected);
+    let north_south_empty = !connected[0] && !connected[2];
+    let east_west_empty = !connected[1] && !connected[3];
+    if !connected[3] && north_south_empty {
+        sides[3] = RedstoneSide::Side;
+    }
+    if !connected[1] && north_south_empty {
+        sides[1] = RedstoneSide::Side;
+    }
+    if !connected[0] && east_west_empty {
+        sides[0] = RedstoneSide::Side;
+    }
+    if !connected[2] && east_west_empty {
+        sides[2] = RedstoneSide::Side;
+    }
+    sides
+}
+
+/// `RedStoneWireBlock.isDot`: no side connected, a wire with nothing to reach.
+#[inline]
+pub fn wire_is_dot(sides: WireShape) -> bool {
+    !sides.iter().any(|side| side.is_connected())
+}
+
+/// `RedStoneWireBlock.isCross`: all four sides connected.
+#[inline]
+pub fn wire_is_cross(sides: WireShape) -> bool {
+    sides.iter().all(|side| side.is_connected())
+}
+
+/// `RedStoneWireBlock.updateShape`'s horizontal arm: a side whose connectedness did not move keeps
+/// the wire's other three sides; a side that moved — on a wire that is not already a cross —
+/// rebuilds all four from `crossState`, i.e. reads them fresh with no dot to hold the fill out.
+#[inline]
+pub fn wire_after_side_change(
+    current: WireShape,
+    dir: Direction,
+    side: RedstoneSide,
+    rebuilt: WireShape,
+) -> WireShape {
+    let index = horizontal_index(dir);
+    if side.is_connected() == current[index].is_connected() && !wire_is_cross(current) {
+        let mut next = current;
+        next[index] = side;
+        next
+    } else {
+        rebuilt
+    }
+}
+
+/// `RedStoneWireBlock.shouldConnectTo(state, direction)`: a wire reaches a wire anywhere, a
+/// repeater only along its axis, an observer only on the face it looks out of, and another signal
+/// source on every face but the one `direction == None` asks about (the jar's one-argument call,
+/// which is a wire only).
+#[inline]
+pub fn wire_should_connect_to(
+    block: &str,
+    facing: Option<Direction>,
+    is_signal_source: bool,
+    direction: Option<Direction>,
+) -> bool {
+    match block {
+        "redstone_wire" => true,
+        "repeater" => facing.is_some_and(|f| matches!(direction, Some(d) if d == f || d == f.opposite())),
+        "observer" => facing.is_some() && direction == facing,
+        _ => is_signal_source && direction.is_some(),
+    }
+}
+
+/// `RedStoneWireBlock.canSurviveOn`: a sturdy top face, or a hopper (whose funnel top is not one).
+#[inline]
+pub const fn wire_can_survive_on(sturdy_top: bool, is_hopper: bool) -> bool {
+    sturdy_top || is_hopper
 }
 
 /// `DoorBlock` / `TrapDoorBlock` / `FenceGateBlock` `neighborChanged`:
@@ -653,5 +830,89 @@ mod tests {
         );
         assert!(cap_stats.overflowed);
         assert_eq!(cap_stats.first_skipped_pos, Some([11, 11, 11]));
+    }
+
+    /// The wire's own reads, hand-written: each side is one [`WireSide`], and what the jar makes of
+    /// them is `RedStoneWireBlock.getConnectingSide` + `getConnectionState`.
+    #[test]
+    fn wire_shape_reads_the_four_sides_and_fills_the_straight() {
+        use RedstoneSide::{None as No, Side, Up};
+        let wire = WireSide { connects: true, ..WireSide::default() };
+        let nothing = WireSide::default();
+        // A conductor with a wire above it, on a wire that has nothing above: the wire steps up.
+        let step_up = WireSide { conductor: true, wire_above: true, can_stand: true, face_sturdy: true, ..WireSide::default() };
+        assert_eq!(wire_connecting_side(step_up, true), Up);
+        // The same conductor with a trapdoor's non-sturdy face: the side is flat, not a step.
+        assert_eq!(wire_connecting_side(WireSide { face_sturdy: false, ..step_up }, true), Side);
+        // A conductor with a wire over the *wire* itself (`above_is_not_conductor == false`): no step.
+        assert_eq!(wire_connecting_side(step_up, false), No);
+        // A non-conductor with a wire under it: the step down.
+        let step_down = WireSide { wire_below: true, ..WireSide::default() };
+        assert_eq!(wire_connecting_side(step_down, true), Side);
+        assert_eq!(wire_connecting_side(WireSide { conductor: true, wire_below: true, ..WireSide::default() }, true), No);
+        assert_eq!(wire_connecting_side(wire, true), Side);
+        assert_eq!(wire_connecting_side(nothing, true), No);
+
+        // One connection east and an empty north-south: the fill gives the wire the side opposite
+        // it, so a wire with a single connection is a line and never an L.
+        let mut east = [nothing; 4];
+        east[1] = wire;
+        assert_eq!(wire_connection_state(east, true, false), [No, Side, No, Side]);
+        // A corner keeps its corner: both perpendicular pairs are non-empty, so nothing is filled in.
+        let mut corner = [nothing; 4];
+        corner[1] = wire;
+        corner[2] = wire;
+        assert_eq!(wire_connection_state(corner, true, false), [No, Side, Side, No]);
+        // A cross stays a cross: every perpendicular pair has something on it.
+        let mut cross = [nothing; 4];
+        cross[0] = wire;
+        cross[1] = wire;
+        cross[2] = wire;
+        cross[3] = wire;
+        assert_eq!(wire_connection_state(cross, true, false), [Side; 4]);
+        // An empty neighbourhood with no dot to hold it is a cross, not nothing: that is what
+        // `updateShape` builds from `crossState` when a side goes, and why the wire does not
+        // collapse to a dot one side at a time.
+        assert_eq!(wire_connection_state([nothing; 4], true, false), [Side; 4]);
+        // A wire that was a dot stays a dot: the fill does not invent a cross from nothing.
+        assert_eq!(wire_connection_state([nothing; 4], true, true), [No; 4]);
+        // …but a dot with one connection does take the fill (it is no longer a dot).
+        assert_eq!(wire_connection_state(east, true, true), [No, Side, No, Side]);
+        assert!(wire_is_dot([No; 4]));
+        assert!(wire_is_cross([Side; 4]));
+        assert!(!wire_is_cross([Side, Side, Side, No]));
+
+        // `updateShape` on a horizontal neighbour: the connectedness did not move, so the other
+        // three sides stand and this one becomes what the read said (here `up` over `side`).
+        let current = [No, Side, No, No];
+        assert_eq!(wire_after_side_change(current, Direction::East, Up, [Side; 4]), [No, Up, No, No]);
+        // The connectedness moved (east goes), so all four are rebuilt, fill included.
+        assert_eq!(wire_after_side_change(current, Direction::East, No, [Side, No, No, Side]), [Side, No, No, Side]);
+        // A cross always rebuilds: a cross has sides that no single change explains.
+        assert_eq!(wire_after_side_change([Side; 4], Direction::East, Side, [No; 4]), [No; 4]);
+    }
+
+    /// `shouldConnectTo` reaches along a repeater's axis and an observer's face, and a signal source
+    /// in every direction — but the jar's one-argument call (no direction) is a wire only.
+    #[test]
+    fn wire_should_connect_to_the_axis_the_face_and_the_source() {
+        let east = Some(Direction::East);
+        let west = Some(Direction::West);
+        let north = Some(Direction::North);
+        assert!(wire_should_connect_to("redstone_wire", None, false, None));
+        assert!(wire_should_connect_to("redstone_wire", None, false, north));
+        assert!(wire_should_connect_to("repeater", east, false, east));
+        assert!(wire_should_connect_to("repeater", east, false, west));
+        assert!(!wire_should_connect_to("repeater", east, false, north));
+        assert!(!wire_should_connect_to("repeater", east, false, None));
+        assert!(wire_should_connect_to("observer", east, false, east));
+        assert!(!wire_should_connect_to("observer", east, false, west));
+        assert!(!wire_should_connect_to("observer", east, false, None));
+        assert!(wire_should_connect_to("redstone_torch", None, true, north));
+        assert!(!wire_should_connect_to("redstone_torch", None, true, None));
+        assert!(!wire_should_connect_to("stone", None, false, north));
+        assert!(wire_can_survive_on(true, false));
+        assert!(wire_can_survive_on(false, true));
+        assert!(!wire_can_survive_on(false, false));
     }
 }

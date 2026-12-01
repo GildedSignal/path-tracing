@@ -9,10 +9,30 @@
 mod walk;
 
 use law::falling::{
-    self, AnvilStage, ANVIL_HURT, ANVIL_MAX_DAMAGE, ANVIL_PER_DISTANCE, DELAY_AFTER_PLACE,
-    INERT_HURT,
+    self, AnvilStage, LandingContext, LandingOutcome, ANVIL_HURT, ANVIL_MAX_DAMAGE,
+    ANVIL_PER_DISTANCE, DELAY_AFTER_PLACE, INERT_HURT,
 };
 use law::Vec3;
+
+/// A landing that would place if the ground were under it and nothing disagreed: the row's input
+/// unless the row says otherwise.
+fn gate_base() -> LandingContext {
+    LandingContext {
+        on_ground: false,
+        in_water: false,
+        landing_is_moving_piston: false,
+        cancel_drop: false,
+        landing_can_be_replaced: true,
+        carried_can_survive: true,
+        below_is_free: false,
+        is_concrete_powder: false,
+        carried_has_waterlogged: false,
+        landing_fluid_is_water: false,
+        drop_item: true,
+        entity_drops_gamerule: true,
+        set_block_succeeded: true,
+    }
+}
 
 fn number(field: &str) -> i32 {
     field.parse().unwrap_or_else(|_| panic!("falling row field {field:?} is not a number"))
@@ -50,7 +70,7 @@ fn provenance(token: &str, row: &str) {
 #[test]
 fn falling_kind_rows_hold() {
     let mut rows = 0usize;
-    let mut kinds = [0usize; 10];
+    let mut kinds = [0usize; 12];
     for row in walk::rows!("data/falling_kind.tsv", kinds) {
         let f = row.fields();
         let at = format!("{row:?}");
@@ -143,10 +163,33 @@ fn falling_kind_rows_hold() {
                     "{at}"
                 );
             }
+            // GATE <on ground> <concrete> <in water> <lands>
+            //
+            // The landing branch is entered by the ground, or by `bl2`: concrete powder whose own
+            // cell holds water. Water alone never lands a fall (`tick @242-253`).
+            "GATE" => {
+                kinds[10] += 1;
+                let ctx = LandingContext {
+                    on_ground: flag(f[1]),
+                    is_concrete_powder: flag(f[2]),
+                    in_water: flag(f[3]),
+                    ..gate_base()
+                };
+                assert_eq!(
+                    falling::resolve_landing(ctx) != LandingOutcome::Airborne,
+                    flag(f[4]),
+                    "{at}"
+                );
+            }
+            // COLOR <powder> <concrete>
+            "COLOR" => {
+                kinds[11] += 1;
+                assert_eq!(falling::concrete_of(f[1]), f[2], "{at}");
+            }
             other => panic!("{at}: unknown row kind {other}"),
         }
     }
-    assert_eq!(rows, 36, "expected all 36 falling-kind rows executed");
+    assert_eq!(rows, 42, "expected all 42 falling-kind rows executed");
     assert!(kinds.iter().all(|&seen| seen > 0), "a row kind was never exercised: {kinds:?}");
 }
 

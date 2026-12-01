@@ -76,7 +76,7 @@ pub trait PistonWorld {
 
 /// `PistonStructureResolver.MAX_PUSH_DEPTH` and `bipush 12` comparisons:
 /// 12 pushed blocks succeed, 13 fail.
-pub const MAX_PUSH_DEPTH: usize = 12;
+pub const MAX_PUSH_DEPTH: usize = if cfg!(feature = "mutant-piston-push-limit") { 11 } else { 12 };
 
 /// Upper bound on destroyed frontier blocks per resolve (bounded by `<= 1 + 4 * MAX_PUSH_DEPTH`).
 pub const MAX_DESTROY_DEPTH: usize = 64;

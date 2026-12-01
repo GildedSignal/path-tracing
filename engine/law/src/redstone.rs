@@ -67,6 +67,11 @@ pub enum Control {
     Block,
 }
 
+/// `Blocks.REDSTONE_BLOCK.getSignal 0-9`: fifteen on every face, whatever feeds it, and the level its
+/// control query answers. One number, because the signal query and the control query are the same
+/// block's rule.
+pub const REDSTONE_BLOCK_SIGNAL: u8 = 15;
+
 /// `SignalGetter.getControlInputSignal` @0-92. `diodes_only` is the caller's
 /// `sideInputDiodesOnly` (`@0-3`): the repeater's lock reads diodes and nothing else, the
 /// comparator's side input reads every source — which is why a redstone block beside a repeater
@@ -76,7 +81,7 @@ pub const fn control_input(cell: Control, diodes_only: bool) -> i32 {
     match cell {
         Control::Diode(direct) => direct,
         _ if diodes_only => 0,
-        Control::RedstoneBlock => 15,
+        Control::RedstoneBlock => REDSTONE_BLOCK_SIGNAL as i32,
         Control::Wire(power) => power,
         Control::Source(direct) => direct,
         Control::Block => 0,
@@ -111,13 +116,14 @@ pub const TORCH: Delay = (2, TickPriority::Normal);
 pub const TORCH_RESTART: Delay = (160, TickPriority::Normal);
 /// `CrafterBlock.neighborChanged` @39-46: `scheduleTick(pos, this, 4)` — no priority, so `NORMAL`.
 pub const CRAFTER: Delay = (4, TickPriority::Normal);
-/// `RedstoneLampBlock.neighborChanged` @38-42: a lit lamp that lost its signal owes `+4 NORMAL`.
+/// `RedstoneLampBlock.neighborChanged @38-45`: a lit lamp that lost its signal is darkened by a
+/// turn 4 game ticks later, never by a write in the tick that hears it.
 pub const LAMP: Delay = (4, TickPriority::Normal);
 
-/// What a **redstone lamp** owes when a neighbour changes, as `[field][input]`: it is [`owes`] read
-/// once — a dark lamp that hears a signal is lit **in that tick** (`neighborChanged` @48-61,
-/// `setBlock(…, 2)`, no turn), a lit one that lost it owes [`LAMP`]'s turn (@33-45), and agreement
-/// owes nothing. `tick` (@0-41) is the same row read once more, and only the dark half of it.
+/// What a **redstone lamp** owes on hearing a neighbour (`RedstoneLampBlock.neighborChanged @8-64`):
+/// it follows `hasNeighborSignal` the only way a two-field row can — a dark lamp with a signal
+/// lights in the same tick, a lit lamp that lost it owes [`LAMP`]'s turn, and agreement owes
+/// nothing. `tick` is the same row read once more (`@0-40`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LampEdge {
     Light,
@@ -127,17 +133,18 @@ pub enum LampEdge {
 
 #[inline]
 pub const fn lamp_edge(lit: bool, signal: bool) -> LampEdge {
-    match (owes(lit, signal), lit) {
-        (false, _) => LampEdge::NoChange,
-        (true, false) => LampEdge::Light,
-        (true, true) => LampEdge::Darken,
+    match (lit, signal) {
+        (false, true) => LampEdge::Light,
+        (true, false) => LampEdge::Darken,
+        _ => LampEdge::NoChange,
     }
 }
 
 /// `RepeaterBlock.getDelay` (`@0-15`): `DELAY * 2` game ticks (setting `1..=4` → `2..=8`).
 #[inline]
 pub const fn repeater_game_delay(delay_setting: i32) -> i32 {
-    delay_setting * 2
+    // `mutant-repeater-delay`: one game tick longer than the setting says.
+    delay_setting * 2 + if cfg!(feature = "mutant-repeater-delay") { 1 } else { 0 }
 }
 
 /// `DiodeBlock.checkTickOnNeighbor`'s priority (`@56..88`): `prioritize` beats `powered` beats the

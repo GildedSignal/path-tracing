@@ -1,0 +1,23 @@
+# The long line: fifteen wires laid one at a time (each placement is a shape update on the wire
+# before it), then a source at the west end. The powers fall one per cell and the shapes must be
+# straight on every one of them.
+box -3 -2 -3 18 15 18
+ticks 20
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+at 1 set 1 1 8 minecraft:redstone_wire
+at 1 set 2 1 8 minecraft:redstone_wire
+at 1 set 3 1 8 minecraft:redstone_wire
+at 1 set 4 1 8 minecraft:redstone_wire
+at 1 set 5 1 8 minecraft:redstone_wire
+at 1 set 6 1 8 minecraft:redstone_wire
+at 1 set 7 1 8 minecraft:redstone_wire
+at 1 set 8 1 8 minecraft:redstone_wire
+at 1 set 9 1 8 minecraft:redstone_wire
+at 1 set 10 1 8 minecraft:redstone_wire
+at 1 set 11 1 8 minecraft:redstone_wire
+at 1 set 12 1 8 minecraft:redstone_wire
+at 1 set 13 1 8 minecraft:redstone_wire
+at 1 set 14 1 8 minecraft:redstone_wire
+at 1 set 15 1 8 minecraft:redstone_wire
+at 2 set 0 1 8 minecraft:lever[face=floor,facing=east,powered=true]
