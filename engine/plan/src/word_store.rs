@@ -578,6 +578,7 @@ impl WordStore {
         world: &impl World,
     ) -> Option<Route> {
         let list = self.routes.get(&goal)?;
+        if !goal.effect_available(world) { return None; }
         let mk = motion_key(start);
         let guard = Guard::of(start);
         let env = (world.difficulty(), world.natural_regeneration(), world.min_y(), world.fast_lava());

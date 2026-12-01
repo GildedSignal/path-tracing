@@ -349,9 +349,9 @@ mod tests {
         let start = crate::settle(&crate::Still(&source), [-1.5, 1.0, 0.5], 0).unwrap();
         for settle in [false, true] {
             let goal = Goal {
-                cell: [9, 0, 0],
                 face: Some(Face::Up),
                 settle,
+                ..Goal::of([9, 0, 0])
             };
             let answer = crate::solve(
                 &start,

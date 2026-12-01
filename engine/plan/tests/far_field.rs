@@ -84,7 +84,7 @@ fn thin_bridge_across_chasm_kill_test_13() {
     let source = GeneratorSuperflatSource::from_world(&w, (min, max), [2, 0, 2]).unwrap();
     let mut start = plan::settle(&plan::Still(&source), [2.5, 1.0, 2.5], 0).unwrap();
     start.saturation = 20.0;
-    let goal = Goal { cell: [80, 0, 2], face: Some(Face::Up), settle: false };
+    let goal = Goal { face: Some(Face::Up), ..Goal::of([80, 0, 2]) };
 
     let store = GeneratorStore::default();
     let mut codec = Interner::default();
@@ -123,7 +123,7 @@ fn long_parkour_streams_prefixes_and_solves_end_to_end() {
     let source = GeneratorSuperflatSource::from_world(&w, (min, max), [2, 0, 6]).unwrap();
     let mut start = plan::settle(&plan::Still(&source), [2.5, 1.0, 6.5], 0).unwrap();
     start.saturation = 20.0;
-    let goal = Goal { cell: [113, y, 7], face: Some(Face::Up), settle: false };
+    let goal = Goal { face: Some(Face::Up), ..Goal::of([113, y, 7]) };
 
     let store = GeneratorStore::default();
     let mut codec = Interner::default();
@@ -158,7 +158,7 @@ fn far_field_local_section_edit_invalidation() {
     let source1 = GeneratorSuperflatSource::from_world(&w1, (min, max), [2, 0, 4]).unwrap();
     let mut start = plan::settle(&plan::Still(&source1), [2.5, 1.0, 4.5], 0).unwrap();
     start.saturation = 20.0;
-    let goal = Goal { cell: [62, 0, 4], face: Some(Face::Up), settle: false };
+    let goal = Goal { face: Some(Face::Up), ..Goal::of([62, 0, 4]) };
     let store = GeneratorStore::default();
     let mut codec = Interner::default();
     let r1 = solve(&start, goal, Kit::BareLegs, &source1, &store, &mut codec, u64::MAX);

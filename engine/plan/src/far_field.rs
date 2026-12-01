@@ -186,8 +186,7 @@ impl SectionSummary {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct FarKey {
     pub provenance: [u8; 32],
-    pub goal_cell: BlockPos,
-    pub goal_face: Option<Face>,
+    pub goal: Goal,
     pub kit_key: u64,
 }
 
@@ -308,8 +307,7 @@ impl FarField {
         let provenance = source.provenance();
         let key = FarKey {
             provenance,
-            goal_cell: goal.cell,
-            goal_face: goal.face,
+            goal,
             kit_key,
         };
         if let Some(existing) = store.far.borrow().fields.get(&key) {
@@ -564,7 +562,7 @@ impl FarField {
             return None;
         }
         let target = if cn.solid_below {
-            Goal { cell: below(cn.rep), face: Some(Face::Up), settle: false }
+            Goal { face: Some(Face::Up), ..Goal::of(below(cn.rep)) }
         } else {
             Goal::of(cn.rep)
         };

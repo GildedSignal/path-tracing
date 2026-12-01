@@ -432,6 +432,10 @@ impl SensorPulse {
 }
 
 impl PressurePlateState {
+    pub fn activation_volume(pos: BlockPos) -> Aabb {
+        PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos))
+    }
+
     #[inline]
     pub const fn pressed_time(self) -> u32 {
         match self.kind {
@@ -455,7 +459,7 @@ impl PressurePlateState {
 
     /// `BasePressurePlateBlock.getEntityCount` (`@0-24`) + `PressurePlateBlock`/`WeightedPressurePlateBlock.getSignalStrength`.
     pub fn compute_signal_strength(self, pos: BlockPos, entities: &[TriggerEntity]) -> u8 {
-        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
+        let touch = Self::activation_volume(pos);
         let mobs_only = matches!(self.kind, PressurePlateKind::Binary { mobs_only: true });
         let count = entities
             .iter()

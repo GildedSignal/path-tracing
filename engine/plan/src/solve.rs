@@ -538,7 +538,7 @@ pub fn solve_step<S: CorridorSource>(
                                             end_state.position.y.floor() as i32 - 1,
                                             end_state.position.z.floor() as i32,
                                         ]);
-                                        let mid = Goal { cell: sup, face: Some(crate::Face::Up), settle: false };
+                                        let mid = Goal { face: Some(crate::Face::Up), ..Goal::of(sup) };
                                         let est_rem = to.lower_bound(&end_state) as u64;
                                         stages.push(Stage::Compose);
                                         let mut route = crate::word_store::compose_chain(from, mid, first_pref.clone(), &mut store.words.borrow_mut().work);

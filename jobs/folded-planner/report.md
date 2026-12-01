@@ -37,3 +37,19 @@ Raw evidence is in `D:/path-tracing-evidence/folded-planner/lava-20261130T160512
 The load fix lets the recorder capture a fresh flight from settled at `(0.5,52,-48.5)` on the copied map. The accepted sentence has 94 inputs. A motion packet arrives after 67 applied inputs. The first observed damage is a loss of one health at `(-11.264428756290469, 58.9375, -42.90965456395655)`. The bot replans and stops at `(-11.354614394139364,58.9375,-42.92206308434144)` with 19 health. No second sentence runs within the trial, and the server respawn remains at the start. The checkpoint plate is off at the final sample. The source of the health and motion change is open.
 
 The evidence is in the same rig under `checkpoint-flight.txt`, `capture/hops-bot-33016.tsv` and `clients/bot/pathtracing/recordings/checkpoint-settled.jsonl`. The isolated client and server are stopped after the capture.
+
+## What breaks the checkpoint sentence
+
+The earlier client control recording matches the law's position and velocity through applied input 67, when `core::step` requests cactus contact. The game debits one health point at that event. A separate 26.3 flight with Fabric's server damage callbacks confirms `cactus` and shows identical server velocity immediately before and after the hit. The jar includes cactus in `no_knockback`. It can still mark the player for a velocity update on an accepted hit.
+
+The runner's cancellation callback used to clear the active goal while attempting to resubmit it. Keeping the goal makes replanning issue a new request. An answer overtaken by a new observation is resubmitted from the latest state. A plate flight with the old six-interruption limit executes recoveries up to the last cactus and then stops. The runner now continues at a new interrupted state. It stops on a repeat of the same event, body state, world law revision and inventory revision within the command. The terminal contact probe applies the law's emitted damage request before calling a place settled.
+
+With the goal retained, three repeat commands from the successive resting states complete the passage at 20 health. The map sets respawn to `[-17,59,-39]`. One command with separate playback retries reaches the checkpoint's support block at `(-16.857909524456765,59,-39.264644574206635)` with 20 health. The body overlaps the block face and misses the inset plate volume. Respawn stays at the start. Clicking the plate now requests its activation set using the same volume and signal evaluator as the law.
+
+Evidence in `D:/path-tracing-evidence/folded-planner/checkpoint-20261201T104201Z` includes `server-prior.out`, `retry-flight.txt`, `single-flight.txt` and the matching control recordings in `clients/bot/pathtracing/recordings`. The damage probe is a diagnostic mod on the isolated server. The game map runs its original datapacks.
+
+With the pressure-plate goal and state-based restart, one `goto -17 59 -39 up` from the first-passage start applies 92 controls at 20 health. The bot finishes at `(-16.464528181952225,59,-38.861199688179305)`. The plate powers and the map sets respawn to `[-17,59,-39]`. The preceding 91-input proposal never plays because its start observation changes. The accepted sentence needs no motion replan in this run.
+
+A separate request to settle on the cactus from the original resting position returns `NeedsJoints`. The server still observes cactus contacts at that spot. The request ceases to count an already damaging position as arrival. A recovery word from that position stays open.
+
+The final witnesses are `effect-recovery-flight.txt`, `terminal-contact-flight.txt`, `capture/hops-bot-9724.tsv` and the `effect-recovery-checkpoint` and `cactus-terminal` control recordings in the same rig. The 26.3 native build passes the 23 existing planner, resident, face and far-field checks. The Java mod builds on 26.2 and 26.3. The rig shuts down after saving the witnesses.

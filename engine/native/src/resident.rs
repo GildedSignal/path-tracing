@@ -792,6 +792,11 @@ fn plan_step(source: &Source, store: &plan::store::GeneratorStore, codec: &mut l
 
 fn plan_step_with_prov(source: &Source, store: &plan::store::GeneratorStore, codec: &mut law::codec::Interner, request: Request, version: &AtomicU64, revision: &AtomicU64) -> (Vec<u64>, Option<ActiveContinuation>, Option<[u8; 32]>) {
     let Request { state, meta, goal: target, issue, version: requested } = request;
+    let target = if target.settle && source.state_id(target.cell).is_some_and(|id| matches!(id.kind(), law::basis::cell::CellState::PressurePlate(_))) {
+        Goal::activate_plate(target.cell)
+    } else {
+        target
+    };
     let goal = target.cell;
     let entered = crate::qpc().0 as u64;
     if let Some(why) = &source.error { return (refusal(requested,format!("source publication failed: {why}")), None, None); }
@@ -1121,7 +1126,7 @@ mod tests {
             food_level: 20, saturation: 5.0, health: 20.0, ..PlayerState::default()
         };
         water_req = plan(&source, &plan::store::GeneratorStore::default(), &mut law::codec::Interner::default(),
-            Request { state: land_start, meta, goal: Goal { cell: [8, 0, 6], face: Some(plan::Face::Up), settle: true }, issue: 6, version: 3 },
+            Request { state: land_start, meta, goal: Goal { face: Some(plan::Face::Up), settle: true, ..Goal::of([8, 0, 6]) }, issue: 6, version: 3 },
             &AtomicU64::new(3), &AtomicU64::new(1));
         assert_eq!(water_req[0], WORD_PLAN, "{}", String::from_utf8_lossy(&water_req[4..].iter().map(|&b| b as u8).collect::<Vec<_>>()));
 
@@ -1162,7 +1167,7 @@ mod tests {
             t: 100, position: law::Vec3::new(4.5, 1.0, 16.5), on_ground: true,
             main_supporting_block: Some([4, 0, 16]), food_level: 20, saturation: 5.0, health: 20.0, ..PlayerState::default()
         };
-        let target = Goal { cell: [72, 0, 16], face: Some(plan::Face::Up), settle: false };
+        let target = Goal { face: Some(plan::Face::Up), ..Goal::of([72, 0, 16]) };
         let body = crate::kit_wire::tests::body("minecraft:overworld", "survival", ["{}"; 9], "{}", 0);
         let mut meta = vec![7, 1, 0, 0, 0, 1, body.len() as u64];
         meta.extend(body);

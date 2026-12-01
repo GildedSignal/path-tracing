@@ -21,7 +21,25 @@ final class ResidentRunner {
     private static long thinkingSince, thinkingSaid;
     private static boolean executing;
     private static int scheduledTicks;
-    static void playbackEnded() { executing=false; actions.clear(); activeGoal=null; scheduledTicks=0; }
+    private record Interruption(String kind, long session, long revision, int inventory, long[] state) {
+        @Override public boolean equals(Object other) {
+            return other instanceof Interruption o && session == o.session && revision == o.revision && inventory == o.inventory
+                && kind.equals(o.kind) && Arrays.equals(state, o.state);
+        }
+        @Override public int hashCode() {
+            return 31 * java.util.Objects.hash(kind, session, revision, inventory) + Arrays.hashCode(state);
+        }
+    }
+    private static final java.util.Set<Interruption> interruptions = new java.util.HashSet<>();
+    static void playbackEnded() {
+        // A replan retires the inputs before asking for a new sentence to the same goal.
+        if (!executing) return;
+        executing = false;
+        actions.clear();
+        activeGoal = null;
+        scheduledTicks = 0;
+        interruptions.clear();
+    }
     // The plan's corridor in x and z, as the planner reads it: a block edit inside it can change the plan; new chunks cannot.
     private static int[] corridor = new int[4];
     // The plan's own edits: their echoes from the server are expected, every other edit stops the flight.
@@ -92,9 +110,9 @@ final class ResidentRunner {
         HopCapture.hop("observation-provenance-"+kind,version,issue,at,observation.provenance());
         // Only events that move the body stop playback; data echoes (entity data, attributes, health and food) are recorded above.
         if (executing && java.util.Set.of("explosion","motion","position","rotation").contains(kind)) {
-            if (retryActive(mc)) { TickInput.release(mc); Bot.reply(mc, "Replanning: moved by " + kind + " (" + retries + ")."); return; }
+            if (retryInterrupted(mc, kind, observation)) { Bot.reply(mc, "Replanning: moved by " + kind + " (" + retries + ")."); return; }
             cancel(mc); TickInput.release(mc);
-            Bot.reply(mc, "Stopped: moved by " + kind + " " + retries + " times; replanning did not hold.");
+            Bot.reply(mc, "Stopped: " + kind + " returned to the same observed state.");
         }
     }
     static void request(Minecraft mc, BlockPos goal, String face, long issuance) {
@@ -106,23 +124,30 @@ final class ResidentRunner {
             faceIndex = FACES.indexOf(face);
             if (faceIndex < 0) { cancel(mc); Bot.reply(mc,"Invalid goal face: " + face); return; }
         }
-        cancelInternal(mc); retries = 0;
+        cancelInternal(mc); retries = 0; interruptions.clear();
         activeGoal = goal.immutable(); activeFace = face; activeSettle = settle; activeIssue = issuance;
         pending = activeGoal; pendingFace = faceIndex; pendingSettle = settle; issue = issuance;
         if (NativeChannel.loadFailure() != null) {
             pending = null; activeGoal = null; Bot.reply(mc,"Native channel refused: " + NativeChannel.loadFailure());
         }
     }
-    private static boolean retryActive(Minecraft mc) {
-        if (activeGoal == null || retries >= 6) return false;
-        int faceIndex = activeFace == null ? -1 : FACES.indexOf(activeFace);
+    private static boolean retryInterrupted(Minecraft mc, String kind, StateBits.Observation observation) {
+        var bits = observation.bits();
+        var key = new Interruption(kind, ResidentSource.session, ResidentSource.lawRevision,
+            mc.player.getInventory().getTimesChanged(), Arrays.copyOfRange(bits, 1, bits.length));
+        if (!interruptions.add(key) || !retryActive(mc)) return false;
         retries++;
+        return true;
+    }
+    private static boolean retryActive(Minecraft mc) {
+        if (activeGoal == null) return false;
+        int faceIndex = activeFace == null ? -1 : FACES.indexOf(activeFace);
         cancelInternal(mc);
         pending = activeGoal; pendingFace = faceIndex; pendingSettle = activeSettle; issue = activeIssue;
         return true;
     }
     static void cancel(Minecraft mc) {
-        activeGoal = null; activeFace = null; activeSettle = false; retries = 0;
+        activeGoal = null; activeFace = null; activeSettle = false; retries = 0; interruptions.clear();
         cancelInternal(mc);
     }
     private static void cancelInternal(Minecraft mc) {
@@ -178,7 +203,7 @@ final class ResidentRunner {
                     int moreKits = app[0] == 6 && app.length > inEnd ? Math.toIntExact(app[inEnd]) : 0;
                     int hullAt = app[0] == 6 ? inEnd + 1 + moreKits * KitAction.WORDS : inEnd;
                     if (tickOffset != scheduledTicks || app.length != hullAt + 4) {
-                        if (retryActive(mc)) { Bot.reply(mc, "Replanning: a plan part did not line up (" + retries + ")."); return; }
+                        if (retryInterrupted(mc, "plan part", PlayerSnapshot.observed(mc))) { Bot.reply(mc, "Replanning: a plan part did not line up (" + retries + ")."); return; }
                         cancel(mc); TickInput.release(mc); Bot.reply(mc, "Stopped: plan parts kept not lining up."); return;
                     }
                     ArrayList<TickInput> more = new ArrayList<>(moreCount);
@@ -223,7 +248,7 @@ final class ResidentRunner {
         if (answer[0] != 1 && answer[0] != 4) { activeGoal = null; refuse(mc,answer); return; }
         if (answer.length < 9 || answer[5] != requestedRevision || ResidentSource.lawRevision != requestedLawRevision) {
             // The world changed while thinking (a chunk arriving is enough): think again from where the body is.
-            if (retryActive(mc)) { Bot.reply(mc, "Replanning: the world changed while thinking (" + retries + ")."); return; }
+            if (retryActive(mc)) { Bot.reply(mc, "Replanning: the world changed while thinking."); return; }
             activeGoal = null; Bot.reply(mc, "Stopped: the world kept changing while thinking."); return;
         }
         int count = Math.toIntExact(answer[7]), n = Math.toIntExact(answer[8]);

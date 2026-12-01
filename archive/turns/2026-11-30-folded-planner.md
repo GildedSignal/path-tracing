@@ -89,3 +89,13 @@ Anyway what are the next steps in your plan?
 "**Use those same joins for medium and long routes.**   " no don't goodhart just design the rest of algo like you're supposed to.
 
 also btw on its own branch deepseek is working on porting the game fully&#x20;
+
+---
+
+alright what's the plan from now on? 
+
+---
+
+just a heads up but opus will work in parallel of us so be careful, in it's own tree of course.
+
+proceed with your plan 
