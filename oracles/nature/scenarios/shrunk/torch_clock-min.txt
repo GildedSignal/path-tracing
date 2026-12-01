@@ -1,0 +1,11 @@
+# torch_clock-min: the smallest world that still parts where torch_clock.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:redstone_wire[east=side,north=up,power=#,south=none,west=none] law=minecraft:redstone_wire[east=none,north=none,power=#,south=none,west=none]
+# source: 10 lines, 262 cells; here: 8 lines, 7 cells
+box -3 -2 -3 18 15 18
+ticks 2
+fill 8 0 9 9 0 9 minecraft:stone
+set 8 1 8 minecraft:stone
+set 8 2 8 minecraft:redstone_wire
+set 9 1 8 minecraft:redstone_wall_torch[facing=east,lit=true]
+set 9 1 9 minecraft:redstone_wire
+set 8 1 9 minecraft:redstone_wire
