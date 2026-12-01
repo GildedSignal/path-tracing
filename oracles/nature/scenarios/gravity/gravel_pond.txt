@@ -1,0 +1,9 @@
+# A falling block meets water: gravel into a three-deep pond, down to the floor. The claim: water
+# never lands a fall (the jar's landing branch needs the ground, or powder whose own cell is water),
+# so the flight, the velocity and the landing cell are the dry ones.
+box -3 -2 -3 18 12 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 4 1 4 12 4 12 minecraft:water
+at 0 set 8 10 8 minecraft:gravel

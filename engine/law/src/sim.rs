@@ -285,9 +285,8 @@ impl BlockTickKind {
             _ if name.ends_with("_button") => Self::Button,
             _ if name.ends_with("_pressure_plate") => Self::PressurePlate,
             _ if name.ends_with("_concrete_powder") => Self::FallingBlock,
-            "sand" | "red_sand" | "gravel" | "anvil" | "chipped_anvil" | "damaged_anvil" => {
-                Self::FallingBlock
-            }
+            "sand" | "red_sand" | "gravel" | "suspicious_sand" | "suspicious_gravel" | "anvil"
+            | "chipped_anvil" | "damaged_anvil" => Self::FallingBlock,
             _ => return None,
         })
     }
@@ -2515,13 +2514,19 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn spawn_falling_block(&mut self, pos: BlockPos, cell: StateId) -> usize {
         let (x, y, z) = falling::spawn(pos[0], pos[1], pos[2]);
-        let (hurt, per_dist, max_dmg) = match cell.kind() {
+        let kind = cell.kind();
+        let (hurt, per_dist, max_dmg) = match kind {
             CellState::Falling(FallingKind::Anvil { .. }) => (
                 true,
                 falling::ANVIL_PER_DISTANCE,
                 falling::ANVIL_MAX_DAMAGE,
             ),
             _ => (false, 0.0, 0),
+        };
+        // `BrushableBlock.tick` calls `disableDrop` (`@62-64`): a suspicious block leaves no item.
+        let breaks = match kind {
+            CellState::Falling(k) => falling::breaks_on_landing(k),
+            _ => false,
         };
         let idx = self.falling_blocks.len();
         self.falling_blocks.push(FallingEntity {
@@ -2531,7 +2536,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             fall_distance: 0.0,
             on_ground: false,
             cell,
-            drop_item: true,
+            drop_item: !breaks,
             cancel_drop: false,
             hurt_entities: hurt,
             fall_damage_per_distance: per_dist,
@@ -2872,12 +2877,19 @@ impl<'a, W: World> SimWorld<'a, W> {
             fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
 
             let bpos = block_pos(fb.pos);
+            let breaks_on_landing = match fb.cell.kind() {
+                CellState::Falling(k) => falling::breaks_on_landing(k),
+                _ => false,
+            };
             let is_concrete_powder =
                 matches!(fb.cell.kind(), CellState::Falling(FallingKind::ConcretePowder));
             let in_water = self
                 .cell(bpos)
                 .fluid_info(self.fast_lava)
                 .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
+            // The jar's `bl2`: `isConcretePowder && the cell holds water`. Only that, or the ground,
+            // enters the landing branch (`tick @242-253`).
+            let powder_in_water = in_water && is_concrete_powder;
 
             // Entity.checkFallDamage (`(float) moved.y` cast before subtraction!)
             if !in_water && moved.y < 0.0 {
@@ -2955,7 +2967,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 ),
                 cancel_drop: fb.cancel_drop,
                 landing_can_be_replaced: landing_cell.is_air() || landing_cell.rules().can_be_replaced,
-                carried_can_survive: self.can_survive(bpos, fb.cell),
+                carried_can_survive: self.can_survive(bpos, fb.cell) && !breaks_on_landing,
                 below_is_free,
                 is_concrete_powder,
                 carried_has_waterlogged: fb.cell.is_waterlogged_container(),
@@ -2966,13 +2978,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                 entity_drops_gamerule: self.entity_drops,
                 set_block_succeeded: self.in_world_bounds(bpos),
             };
-            if fb.on_ground || in_water {
+            if fb.on_ground || powder_in_water {
                 fb.vel = falling::damp_landing_velocity(fb.vel);
             }
             match falling::resolve_landing(ctx) {
                 LandingOutcome::Placed { flags, waterlogged } => {
                     let mut placed = if solidify_powder {
-                        BlockId::of("stone").default_state()
+                        BlockId::of(falling::concrete_of(fb.cell.block().name())).default_state()
                     } else {
                         fb.cell.clone()
                     };
