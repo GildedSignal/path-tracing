@@ -11,12 +11,16 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 wt="D:/path-tracing-wt/integrate"
 if [ ! -d "$wt" ]; then git -C "$root" worktree add -q -B integrate "$wt" port/judge; fi
 cd "$wt" || exit 1
-git checkout -q integrate && git reset -q --hard port/judge
+git checkout -q integrate && git reset -q --hard "${INTEGRATE_FROM:-port/judge}"
 export PATH="/d/rust/cargo/bin:$PATH" RUSTUP_HOME=D:/rust/rustup CARGO_HOME=D:/rust/cargo
 for b in "$@"; do
   echo "== $b ($(git rev-list --count port/judge.."$b") commits)"
-  if ! git merge -q --no-ff --no-edit "$b" -m "merge $b" 2>/dev/null; then
-    echo "   CONFLICT: $(git diff --name-only --diff-filter=U | tr '\n' ' ')"; git merge --abort; continue
+  if ! git merge -q --no-ff --no-edit "$b" -m "merge $b" > /dev/null 2>&1; then
+    # The ratchet is the judge's output, recomputed below by --accept: its conflicts are never real.
+    git checkout -q --ours oracles/nature/verdicts.txt 2>/dev/null && git add oracles/nature/verdicts.txt
+    left=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+    if [ -n "$left" ]; then echo "   CONFLICT: $left"; git merge --abort; continue; fi
+    git commit -q --no-edit
   fi
   if ! bash oracles/nature/judge.sh --accept > /tmp/integrate-judge.txt 2>&1; then
     echo "   RATCHET REFUSED: $(grep -E '^FELL' /tmp/integrate-judge.txt | head -3 | tr '\n' ' ')"; git reset -q --hard HEAD~1; continue
