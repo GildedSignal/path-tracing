@@ -1,3 +1,67 @@
+port-6: tasks closed 0 of claimed 1; PASS 249 -> 293; ratchet ok; law +230 -63 lines (this branch's own, against port/judge; the merge itself is the integrator's rows); returned: 425305e25df9 (the 23 worlds that part first on a water level: the measured row is the order two fluid ticks run inside one tick, not the level arithmetic); merged port/judge twice, the second time for this report, and the gate holds on both.
+
+# This run: the merge the integrator lands, and the water level's row, measured
+
+`port/judge` moved twice while this branch held the integrator's previous rows (74d59882 for the
+fence and attach work, then 2def4e8f for the judge-player lane). Each merge met this lane in the
+same two files — `basis/cell.rs` and `sim.rs` — and in each the two lanes had written the same
+row twice. The merge keeps one of each:
+
+- **The loot table.** `cell_loot` and `loot` were two tables for one question. `loot(state)` is
+  the row and now carries port/judge's attachable cells (`wall_torch` -> `torch`, both redstone
+  torches, lever, both buttons, the pressure stone plate, the tripwire hook), and `cell_loot` is
+  gone. The first merge had quietly dropped `WIRE_DROP` — the branch failed to build, which is
+  how that loss was caught at all.
+- **The support.** `support_direction` is port/judge's `survive_support`; the floor set
+  (`SurviveRule::FloorIn`: `VegetationBlock.mayPlaceOn` asks the block, not its sturdiness) and
+  `reasks_survival_on` (a cell hears only the side it stands on) sit on it, beside the fence
+  connection table.
+- **The entity pass.** One field, port/judge's `entity_phase`, and the body's `first_tick`
+  computed from it; the `born`/`waits` pair is gone. Every destroy site asks `drop_loot`, so no
+  site can drop a different set.
+
+Judged on each merge, both times by the whole corpus: the first `PASS 283` (276 + this lane's 7,
+rose 7, fell 0), the second `PASS 293` (rose 0, fell 0). `cargo test --release` green both times, unit and integration tests.
+
+## The queue: the largest group is not one defect, and its biggest cluster is measured
+
+The claim moved the 80-world group to this lane. Its task file's signature is the bare word
+`FAIL` — the queue's own fallback, written when a parting never reached a signature — so the
+group is the corpus's leftovers, not one mechanism. 68 of its 80 worlds still fail, and the
+largest cluster inside it is 23 worlds whose **first** parting is a water level.
+
+Measured, on `box_09` (whose parting is one cell, tick 30, `(6,1,10)` `nature water[level=2]`
+against `law water[level=1]`), from the cached trace and the law's own:
+
+- nature writes `(6,1,9)` `water[level=8]` (fed from above) and `(6,1,10)` `water[level=2]` in
+  the same tick, the first line before the second;
+- the law wrote `(6,1,9)` `level=8` too, and then `(6,1,10)` `level=1`;
+- `level=2` is amount 6 is `7 - 1`: the cell that spread into `(6,1,10)` read `(6,1,9)` at
+  **level 1**, its value before that tick's own settle. `level=1` is amount 7 is `8 - 1`: the
+  law's spread read `(6,1,9)` after it had been settled.
+
+So `getNewLiquid` is not the row: its arithmetic (`drop_off`, the falling 8, the two-source
+conversion, the strongest side) reproduces both numbers from the right states, and the law's
+calendar already drains by the jar's `(triggerTick, priority, subTickOrder)`. What is missing is
+the **order in which those two ticks were enqueued**, and that is a change to the calendar's
+insertion order, not a constant to correct — a lane that makes it must hold the 283 that pass
+today. The task went back to the queue with that measurement in its release line.
+
+The rest of the group, named so the next claim starts from the parting and not from zero:
+
+- `anvil_onto_cow` (and `zombie_drop_3`, `pig_drop_3`, the `cmd_*` cows) part on the **mob's own
+  random at tick 1, 4 LCG steps fewer**: a cow's `baseTick` draw is not in the law at all. That
+  is family b2's build, and b2 is unheld on the frontier.
+- `box_01`, `box_05`, `box_14`, `box_20` part on the **level's random, 6 LCG steps more**: one
+  destroyed cell's loot drawn twice, or two bodies the jar merged into one stack
+  (`ItemEntity.tryToMerge`, still unmodelled).
+- five worlds part on an item's `x` or `vy` at one tick, after the drop itself agrees.
+
+## The lane
+
+Nothing was returned as a defect this run: the group went back with the row it needs named.
+This branch's own law delta is unchanged (+230 -63), because the run's work was the two merges;
+the queue holds 0 tasks for this lane and 2 of its earlier ones are `done`.
 port-6: tasks closed 1 of claimed 1; PASS 241 -> 249; ratchet ok; law +230 -63 lines; closed: 11abf8e29915 (the level's random was the missing drop — no scenario in the corpus carries that signature now); the item's move and the level's id counter are what was left of family b1 (the item entity); returned: nothing; what the group's remaining scenarios still need is named in the section below (fences, water levels, the fluid current on bodies, the piston's entity push, merging).
 
 # This run: the drop, the item's move, and the body's id — the item family's three remaining rows
