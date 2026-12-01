@@ -50,6 +50,15 @@ for my $b (qw(sand red_sand gravel anvil chipped_anvil white_concrete_powder sus
     emit('gravity', "${b}_h$h", head($h * 2 + 40, 1, $top + 2) . "at 0 set 8 $top 8 minecraft:$b\n");
   }
 }
+# The anvil's roll: `0.05 + 0.05 i` with `i` the fall in cells, so heights near ten are near even
+# odds, and each height across many seeds is a test of the random itself, not of the fall.
+# The seeds are wide: java.util.Random's first nextFloat is nearly the same (about 0.73) for every
+# small seed, so small seeds would never test the roll at all.
+for my $h (6 .. 13) { for my $s (1 .. 12) {
+  my $top = $h + 1;
+  my $seed; { use integer; $seed = (-7046029254386353131 * ($s * 1000 + $h)) & 4611686018427387903; }
+  emit('random', "anvil_roll_h${h}_s$s", head($h * 2 + 30, $seed, $top + 2) . "at 0 set 8 $top 8 minecraft:anvil\n");
+} }
 emit('gravity', 'sand_onto_torch', head(60, 1) . "set 8 1 8 minecraft:torch\nat 0 set 8 8 8 minecraft:sand\n");
 emit('gravity', 'sand_onto_slab', head(60, 1) . "set 8 1 8 minecraft:stone_slab[type=bottom]\nat 0 set 8 8 8 minecraft:sand\n");
 emit('gravity', 'sand_onto_fence', head(60, 1) . "set 8 1 8 minecraft:oak_fence\nat 0 set 8 8 8 minecraft:sand\n");

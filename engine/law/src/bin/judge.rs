@@ -21,6 +21,7 @@ struct Scenario {
     box_lo: BlockPos,
     box_hi: BlockPos,
     ticks: i64,
+    seed: i64,
     build: Vec<Vec<String>>,
     at: BTreeMap<i64, Vec<Vec<String>>>,
 }
@@ -28,7 +29,7 @@ struct Scenario {
 fn parse_scenario(path: &str) -> Scenario {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
-    let mut s = Scenario { name, box_lo: [0; 3], box_hi: [0; 3], ticks: 0, build: vec![], at: BTreeMap::new() };
+    let mut s = Scenario { name, box_lo: [0; 3], box_hi: [0; 3], ticks: 0, seed: 0, build: vec![], at: BTreeMap::new() };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -42,7 +43,7 @@ fn parse_scenario(path: &str) -> Scenario {
                 s.box_hi = [n(4), n(5), n(6)];
             }
             "ticks" => s.ticks = w[1].parse().unwrap(),
-            "seed" => {}
+            "seed" => s.seed = w[1].parse().unwrap(),
             "at" => s.at.entry(w[1].parse().unwrap()).or_default().push(w[2..].to_vec()),
             _ => s.build.push(w),
         }
@@ -202,10 +203,13 @@ fn leak(s: &str) -> &'static str {
 }
 
 /// Plays the scenario on the law; the trace in nature's format, or the refusal.
-fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32) -> Result<Vec<String>, String> {
+fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String, String), i64>) -> Result<Vec<String>, String> {
     let base = BoxWorld::default();
     let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0, ox, oz };
     law.world.game_time = start_time;
+    // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
+    law.world.set_seed(s.seed);
+    let mut seeded = 0usize;
     flat(&mut law.world, [s.box_lo[0] + ox, 0, s.box_lo[2] + oz], [s.box_hi[0] + ox, 0, s.box_hi[2] + oz])?;
     for w in &s.build {
         law.op(w, 2 | 16 | 32)?;
@@ -231,6 +235,21 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32) -> Result<Vec<String>, 
             law.world.step_tick();
         }
         law.adopt();
+        while seeded < law.entities.len() {
+            let (kind, held) = law.entities[seeded];
+            let line = law.entity_line(t, seeded);
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let birth = format!("t{t}@{},{},{}", f64_of(w[4]), f64_of(w[5]), f64_of(w[6]));
+            // JUDGE_NO_SEEDS: the negative control, the law with its default seeds; it must part where a roll decides.
+            if let Some(&seed) = seeds.get(&(kind.to_owned(), birth)).filter(|_| std::env::var_os("JUDGE_NO_SEEDS").is_none()) {
+                match held {
+                    Held::Falling(i) => law.world.falling_blocks[i].random.set_seed(seed),
+                    Held::Living(i) => law.world.living_entities[i].random.set_seed(seed),
+                    Held::Boat(_) | Held::Pearl(_) => {}
+                }
+            }
+            seeded += 1;
+        }
         for p in &cells {
             let now = law.world.cell(*p);
             if seen[p] != now {
@@ -362,7 +381,7 @@ fn main() -> ExitCode {
         println!("{} NO-NATURE (the trace holds no run of it)", s.name);
         return ExitCode::from(1);
     };
-    match play(&s, start, ox, oz) {
+    match play(&s, start, ox, oz, &nature_seeds(&nature)) {
         Err(reason) => {
             println!("{} REFUSED {reason}", s.name);
             ExitCode::from(3)
@@ -402,4 +421,27 @@ fn main() -> ExitCode {
             }
         }
     }
+}
+
+/// Nature's seeds: each `R t n seed` names the body nature seeded when it first listed it; its first
+/// `E` line gives its type and birth, the key the law finds its own body by.
+fn nature_seeds(nature: &[String]) -> HashMap<(String, String), i64> {
+    let mut seed_of: HashMap<String, i64> = HashMap::new();
+    let mut out = HashMap::new();
+    for l in nature {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        match w.first() {
+            Some(&"R") => {
+                seed_of.insert(w[2].to_owned(), u64::from_str_radix(w[3], 16).expect("a seed") as i64);
+            }
+            Some(&"E") => {
+                if let Some(seed) = seed_of.remove(w[2]) {
+                    let birth = format!("t{}@{},{},{}", w[1], f64_of(w[4]), f64_of(w[5]), f64_of(w[6]));
+                    out.insert((w[3].to_owned(), birth), seed);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }

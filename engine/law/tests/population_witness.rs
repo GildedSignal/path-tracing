@@ -138,7 +138,7 @@ fn population_witness() {
             "P_CROWD" => {
                 let mut me = ContactEntity::default();
                 let mut neighbors = vec![(ContactEntity::default(), false); num(f[2])];
-                let fired = push_entities(&mut me, &mut neighbors, num(f[1]), num(f[3]));
+                let fired = push_entities(&mut me, &mut neighbors, num(f[1]), || num(f[3]));
                 assert_eq!(fired.is_some(), f[4] == "1", "row {row}: cramming gate");
                 if let Some(damage) = fired { assert_eq!(damage.to_bits(), CRAMMING_DAMAGE.to_bits()); }
             }

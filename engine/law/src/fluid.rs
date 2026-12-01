@@ -81,10 +81,10 @@ impl FlowKind {
     }
 
     /// `LavaFluid.getSpreadDelay 55-89`: multiplies base delay by `4` with `P = 3/4`
-    /// (`next_int_4 != 0`) when both fluids are non-empty, neither is falling, and
+    /// (`next_int_4 != 0`, drawn only once the other conditions hold, as the jar's `&&` does) when both fluids are non-empty, neither is falling, and
     /// `new_cell.amount > old_cell.amount` (drain/rise case).
     #[inline]
-    pub const fn spread_delay(self, old_cell: Amount, new_cell: Amount, random_next_int_4: i32) -> u8 {
+    pub fn spread_delay(self, old_cell: Amount, new_cell: Amount, random_next_int_4: impl FnOnce() -> i32) -> u8 {
         let base = self.tick_delay();
         match self {
             Self::Water => base,
@@ -94,7 +94,7 @@ impl FlowKind {
                     && !old_cell.falling
                     && !new_cell.falling
                     && new_cell.amount > old_cell.amount
-                    && random_next_int_4 != 0
+                    && random_next_int_4() != 0
                 {
                     base * 4
                 } else {
@@ -248,10 +248,10 @@ mod tests {
         // `getSpreadDelay` x4 is gated on neither cell falling and on the growth; the falling cell
         // keeps the base delay, and a zero `next_int_4` keeps it too.
         assert_eq!(
-            FlowKind::Lava { fast: false }.spread_delay(flow(2), flow(4), 1),
+            FlowKind::Lava { fast: false }.spread_delay(flow(2), flow(4), || 1),
             120
         );
-        assert_eq!(FlowKind::Lava { fast: false }.spread_delay(flow(2), falling, 1), 30);
-        assert_eq!(FlowKind::Lava { fast: false }.spread_delay(flow(2), flow(4), 0), 30);
+        assert_eq!(FlowKind::Lava { fast: false }.spread_delay(flow(2), falling, || 1), 30);
+        assert_eq!(FlowKind::Lava { fast: false }.spread_delay(flow(2), flow(4), || 0), 30);
     }
 }

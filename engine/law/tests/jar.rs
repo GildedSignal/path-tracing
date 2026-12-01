@@ -4391,7 +4391,7 @@ fn jar_world_sim() {
         let d_rows: Vec<_> = rows.iter().filter(|r| r[0] == "D_FALL").collect();
         assert_eq!(d_rows.len(), 22);
         let mut sim = SimWorld::new(&base);
-        sim.set_rng_seed(0x9e37_79b9_7f4a_7c15);
+        sim.set_seed(0x9e37_79b9_7f4a_7c15u64 as i64);
         floor_stone(&mut sim, 190, -2, 206, 2, 64);
 
         let d1_sup = [192, 69, 0];

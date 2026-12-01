@@ -34,7 +34,8 @@ The pathfinding algorithm is being rethought in parallel; the law serves any pla
 | Player motion, collision, `16³` `StateId` spine, `WorldDelta` | `Flying` | bit-exact against the recorder; flown |
 | `solve`, `Word`/`WordStore`, `TopoField`, `NoRegen` `certify` | `Flying` | 17/17 bare-legs tracks, `generalize` green |
 | Kit edges in field (`kit.rs`, `kit_wire.rs`, `ResidentRunner`) | `Flying` live | 11/11 `track run` restored |
-| Nature and `judge` | `Sketch` | smoke scenario: cells and falling blocks agree; the cow parts at its first AI step |
+| Nature and `judge` | `Sketch` | deterministic (a counter, not the clock, seeds the jar's unseeded sources); the corpus by family, verdicts in [findings](../jobs/port-judge/findings.md) |
+| The random (`math::JavaRandom`, the jar's `LegacyRandomSource`) | `Flying` offline | every draw the jar offers, bit for bit against the jar's own rows, `consumeCount` as an O(log k) jump; `SimWorld` holds the level's random and each body's, drawn only where the jar draws; seeds are inputs (nature prints them); the mob's draws are still records |
 | `calendar::Wheel` and `SimWorld` (cells, fluid, mobs in one wheel) | `Flying` offline | zero wake-ups over 100,000 undisturbed ticks |
 | The world's laws (fluids, fire, growth, containers, redstone, sensors, portals, rails, boats, mounts, items, pearls, weather, light, mining, placing, explosions) | `Sketch` to `Flying` per file | jar rows per table; nature judges them next |
 | Server-owned outcomes (health, food, breaking, freeze, breath) | `Sketch` | `core::server_tick` holds the chain |

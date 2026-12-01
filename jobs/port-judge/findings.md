@@ -40,6 +40,11 @@ scenario names what `SimWorld` does not hold (minecarts, primed TNT, items) or t
    Boats agree (a boat dropped, a boat on water); **a pearl agrees except its yaw**, which the law's
    pearl does not carry.
 9. **Suspicious sand does not fall** in the law.
-10. **An anvil's chipping roll is not nature's** (`anvil_h16`): the law's random stream is not the
-    server's `RandomSource`; random mechanics need the jar's generators and its seeding.
+10. **The random (folded):** `SimWorld` drew from a xorshift (the level's, every tick a fluid
+    ticked) where the jar draws from a 48-bit LCG per level and per body, and only on its own branch.
+    The law now holds the jar's generator (`math::JavaRandom`, every draw bit for bit against
+    `oracles/nature/RandomOracle.java`'s rows, `consumeCount` as an O(log k) jump) at the jar's
+    places. The `random` family (96 anvils at near-even odds, wide seeds): nature chips 44, the law
+    with nature's seeds agrees on 96; the control, the law on its own seed, parts on exactly 44. Small
+    seeds never test a roll: `java.util.Random`'s first `nextFloat` is about 0.73 for every one.
 11. **Mob AI**: a cow's first stroll (`cow_drop_3`, tick 30) — the law's living body has no AI.

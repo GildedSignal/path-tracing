@@ -330,14 +330,15 @@ fn crammed(
 /// `neighbors` must be collected using the mover's **plain** bounding box (no inflate)
 /// via `pushable_by` in vanilla section order, committing each pair in order.
 /// Returns `Some(6.0f32)` (cramming damage) BEFORE the push loop when
-/// `max_entity_cramming > 0 && neighbors.len() >= max && random_next_int_4 == 0 && non_passengers >= max`.
+/// `max_entity_cramming > 0 && neighbors.len() >= max && random_next_int_4 == 0 && non_passengers >= max`. The roll is
+/// drawn only when the box is at the cap, as the jar's `&&` draws it.
 pub fn push_entities(
     this: &mut ContactEntity,
     neighbors: &mut [(ContactEntity, bool)],
     max_entity_cramming: i32,
-    random_next_int_4: i32,
+    random_next_int_4: impl FnOnce() -> i32,
 ) -> Option<f32> {
-    let cramming = crammed(max_entity_cramming, neighbors.len(), || random_next_int_4, || {
+    let cramming = crammed(max_entity_cramming, neighbors.len(), random_next_int_4, || {
         neighbors.iter().filter(|(e, _)| !e.is_passenger).count()
     });
     for (other, same_vehicle) in neighbors.iter_mut() {
@@ -941,7 +942,7 @@ mod crowd_witness {
                     (p, false)
                 })
                 .collect();
-            push_entities(this, &mut v, CRAMMING_DEFAULT_MAX, roll)
+            push_entities(this, &mut v, CRAMMING_DEFAULT_MAX, || roll)
         };
         assert_eq!(run(&mut this, 23, 0, 0), None);
         assert_eq!(run(&mut this, 24, 0, 0), Some(6.0));

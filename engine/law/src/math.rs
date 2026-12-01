@@ -163,6 +163,87 @@ impl JavaRandom {
         }
     }
 
+    /// `LegacyRandomSource.setSeed`: the scramble, and the gaussian's cache cleared
+    /// (`MarsagliaPolarGaussian.reset`).
+    pub fn set_seed(&mut self, seed: i64) {
+        *self = Self::new(seed);
+    }
+
+    /// `BitRandomSource.nextInt()`: `next(32)`.
+    pub fn next_int_any(&mut self) -> i32 {
+        self.next(32)
+    }
+
+    /// `BitRandomSource.nextLong`: `((long) next(32) << 32) + next(32)`.
+    pub fn next_long(&mut self) -> i64 {
+        ((self.next(32) as i64) << 32).wrapping_add(self.next(32) as i64)
+    }
+
+    /// `BitRandomSource.nextBoolean`: `next(1) != 0`.
+    pub fn next_boolean(&mut self) -> bool {
+        self.next(1) != 0
+    }
+
+    /// `RandomSource.nextInt(origin, bound)`: `origin + nextInt(bound - origin)`.
+    pub fn next_int_between(&mut self, origin: i32, bound: i32) -> i32 {
+        assert!(origin < bound, "bound - origin is non positive");
+        origin + self.next_int(bound - origin)
+    }
+
+    /// `RandomSource.nextIntBetweenInclusive(min, max)`: `nextInt(max - min + 1) + min`.
+    pub fn next_int_between_inclusive(&mut self, min: i32, max: i32) -> i32 {
+        self.next_int(max - min + 1) + min
+    }
+
+    /// `RandomSource.triangle(double, double)`: `center + spread * (nextDouble - nextDouble)`.
+    pub fn triangle(&mut self, center: f64, spread: f64) -> f64 {
+        let (a, b) = (self.next_double(), self.next_double());
+        crate::basis::body::triangle(center, spread, [a, b])
+    }
+
+    /// `RandomSource.triangle(float, float)`, in `f32`.
+    pub fn triangle_f32(&mut self, center: f32, spread: f32) -> f32 {
+        let (a, b) = (self.next_float(), self.next_float());
+        center + spread * (a - b)
+    }
+
+    /// `LegacyRandomSource.fork`: a new source seeded with this one's `nextLong`.
+    pub fn fork(&mut self) -> Self {
+        Self::new(self.next_long())
+    }
+
+    /// `RandomSource.consumeCount(k)`: `k` draws of `nextInt()`, i.e. `k` steps of the LCG, taken in
+    /// O(log k). One step is the affine map `s -> A s + C (mod 2^48)`; `k` steps are its `k`-th power,
+    /// composed by squaring, so a body's random can be carried across an idle stretch without
+    /// stepping it. The gaussian's cache is not a draw of `nextInt` and is left as it is.
+    pub fn consume_count(&mut self, k: u64) {
+        self.seed = Self::jump(k).apply(self.seed);
+    }
+
+    /// The affine map of `k` LCG steps.
+    pub fn jump(k: u64) -> LcgJump {
+        let mut acc = LcgJump::IDENTITY;
+        let mut step = LcgJump::STEP;
+        let mut k = k;
+        while k > 0 {
+            if k & 1 == 1 {
+                acc = step.after(acc);
+            }
+            step = step.after(step);
+            k >>= 1;
+        }
+        acc
+    }
+
+    /// The raw 48-bit state, and a source resumed from one: the random as data a certificate can
+    /// carry (`(state, count)` is the whole generator).
+    pub fn state(&self) -> u64 {
+        self.seed
+    }
+    pub fn from_state(state: u64) -> Self {
+        Self { seed: state & LCG_MASK, next_gaussian: 0.0, has_gaussian: false }
+    }
+
     /// MarsagliaPolarGaussian.nextGaussian 17-108.
     pub fn next_gaussian(&mut self) -> f64 {
         if self.has_gaussian {
@@ -182,6 +263,33 @@ impl JavaRandom {
         }
     }
 }
+const LCG_MASK: u64 = 0xFFFF_FFFF_FFFF;
+
+/// `s -> mul * s + add (mod 2^48)`: one or many steps of the LCG, as one affine map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LcgJump {
+    pub mul: u64,
+    pub add: u64,
+}
+
+impl LcgJump {
+    pub const IDENTITY: Self = Self { mul: 1, add: 0 };
+    /// `java.util.Random`'s step: `0x5DEECE66D`, `0xB`.
+    pub const STEP: Self = Self { mul: 0x5DEECE66D, add: 0xB };
+
+    /// `self` after `first`: `s -> self(first(s))`.
+    pub fn after(self, first: Self) -> Self {
+        Self {
+            mul: self.mul.wrapping_mul(first.mul) & LCG_MASK,
+            add: self.mul.wrapping_mul(first.add).wrapping_add(self.add) & LCG_MASK,
+        }
+    }
+
+    pub fn apply(self, s: u64) -> u64 {
+        self.mul.wrapping_mul(s).wrapping_add(self.add) & LCG_MASK
+    }
+}
+
 /// `Mth.fastInvSqrt(double) @0-41`.
 pub fn fast_inv_sqrt(x: f64) -> f64 {
     let half = 0.5 * x;

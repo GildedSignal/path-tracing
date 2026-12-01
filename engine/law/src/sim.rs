@@ -510,6 +510,9 @@ pub struct FallingEntity {
     pub fall_damage_per_distance: f32,
     pub fall_damage_max: i32,
     pub removed: bool,
+    /// The body's own random (`Entity.random`). The jar seeds it from `RandomSupport.generateUniqueSeed`,
+    /// a clock in the game, so the seed is an input: whoever knows it (nature's `R` line) sets it.
+    pub random: crate::math::JavaRandom,
 }
 
 impl FallingEntity {
@@ -587,6 +590,8 @@ pub struct SimLivingEntity {
     pub explosion_knockback_resistance: f64,
     pub supported_by_block: Option<BlockPos>,
     pub apply_gravity: bool,
+    /// The body's own random (`Entity.random`); its seed is an input, as a falling block's is.
+    pub random: crate::math::JavaRandom,
 }
 
 impl Default for SimLivingEntity {
@@ -620,6 +625,7 @@ impl Default for SimLivingEntity {
             explosion_knockback_resistance: 0.0,
             supported_by_block: None,
             apply_gravity: true,
+            random: crate::math::JavaRandom::new(0),
         }
     }
 }
@@ -780,7 +786,8 @@ pub struct SimWorld<'a, W: World> {
     /// `RedstoneTorchBlock`'s static `toggles`: one list of turn-offs per torch cell, which is the
     /// jar's own per-cell state (`redstone::torch::Toggles`) and not a field of the block.
     torch_toggles: HashMap<BlockPos, crate::redstone::torch::Toggles>,
-    rng_state: u64,
+    /// The level's own random (`Level.random`), the jar's 48-bit generator. A body has its own.
+    random: crate::math::JavaRandom,
 }
 
 impl<'a, W: World> SimWorld<'a, W> {
@@ -820,7 +827,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
             torch_toggles: HashMap::new(),
-            rng_state: 0x517c_c1b7_2722_0a95,
+            random: crate::math::JavaRandom::new(0),
         }
     }
 
@@ -830,25 +837,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         &self.world
     }
 
-    pub fn set_rng_seed(&mut self, seed: u64) {
-        self.rng_state = if seed == 0 { 1 } else { seed };
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.rng_state;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.rng_state = x;
-        x
-    }
-
-    fn next_int_4(&mut self) -> i32 {
-        (self.next_u64() >> 62) as i32 & 3
-    }
-
-    fn next_float(&mut self) -> f32 {
-        ((self.next_u64() >> 40) as f32) / ((1u32 << 24) as f32)
+    /// `Level.random.setSeed`: the level's random from a known seed. In the game the jar seeds it
+    /// from a clock, so the seed is an input; nature's judge prints it.
+    pub fn set_seed(&mut self, seed: i64) {
+        self.random.set_seed(seed);
     }
 
     /// The rule's view of the cell at `pos`: its canonical state, edited or the base's. A base
@@ -2033,8 +2025,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         if !fcell.source {
             let new_liquid = self.compute_new_liquid(pos, kind);
-            let r4 = self.next_int_4();
-            let delay = kind.spread_delay(fcell, new_liquid, r4) as u32;
+            // `LavaFluid.getSpreadDelay` draws `level.random.nextInt(4)` only when its other
+            // conditions hold; water never draws.
+            let random = &mut self.random;
+            let delay = kind.spread_delay(fcell, new_liquid, || random.next_int(4)) as u32;
             if new_liquid.amount == 0 {
                 fcell = FluidCell::EMPTY;
                 let air = StateId::AIR;
@@ -2538,6 +2532,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             fall_damage_per_distance: per_dist,
             fall_damage_max: max_dmg,
             removed: false,
+            random: crate::math::JavaRandom::new(0),
         });
         idx
     }
@@ -2902,7 +2897,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                             stage,
                         }) = fb.cell.kind()
                         {
-                            let r = self.next_float();
+                            // `FallingBlockEntity.causeFallDamage`: the body's own random.
+                            let r = fb.random.next_float();
                             if falling::anvil_degrades(cells, r) {
                                 let next_stage = stage.damage();
                                 if next_stage == AnvilStage::Broken {
@@ -3140,13 +3136,14 @@ impl<'a, W: World> SimWorld<'a, W> {
                 for &j in &neighbor_idx_scratch {
                     neighbor_pairs.push((contacts[j], false));
                 }
-                let rand4 = self.next_int_4();
                 let mut me = contacts[i];
+                // `LivingEntity.pushEntities`: the body's own random, drawn only at the cap.
+                let random = &mut self.living_entities[i].random;
                 if let Some(dmg) = crate::entity_contact::push_entities(
                     &mut me,
                     &mut neighbor_pairs,
                     max_cram,
-                    rand4,
+                    || random.next_int(4),
                 ) {
                     let e = &mut self.living_entities[i];
                     e.health = (e.health - dmg).max(0.0);
