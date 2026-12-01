@@ -1807,6 +1807,31 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
                         }
                     }
+                    _ if cell.is_wall() => {
+                        // `WallBlock.updateShape`: `DOWN` is the base's; `UP` rewrites the post
+                        // alone; a horizontal change rewrites the one side it names and then the
+                        // post, which reads the cell above. Waterlogged, it also pays the fluid's
+                        // tick whatever the change (`@0-29`).
+                        let neighbour = self.cell(neighbor_pos);
+                        let above = self.cell(Direction::Up.relative_by(pos, 1));
+                        if let Some(next) = cell.wall_shape_after(
+                            neighbour,
+                            direction,
+                            neighbour.face_full(direction.opposite()),
+                            above,
+                        ) {
+                            let action = neighbor::decide_update_or_destroy(
+                                next != cell,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                        if cell.get("waterlogged") == Some("true") {
+                            self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
+                        }
+                    }
                     _ => {
                         // `Block.updateShape` is the block's own read, and a block reads the one
                         // face that holds it up: a change anywhere else is not its business

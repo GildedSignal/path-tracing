@@ -1,0 +1,9 @@
+# wall_beside_stone: a full face the jar does not except joins a wall, so a stone arriving on the
+# east turns the side `low` just as a wall does. The extremes of the same term are the leaves
+# below (`cannotAttach` says no) and the air of the run above.
+box -3 -2 -1 18 8 12
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+at 2 set 9 1 8 minecraft:stone
