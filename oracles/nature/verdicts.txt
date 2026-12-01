@@ -147,6 +147,7 @@ brush_high.txt PASS
 brush_into_water.txt PASS
 brush_onto_slab.txt PASS
 brush_plain.txt PASS
+carried_and_head.txt PASS
 chipped_anvil_h1.txt PASS
 chipped_anvil_h16.txt PASS
 chipped_anvil_h2.txt PASS
@@ -169,6 +170,7 @@ cow_onto_slime.txt FAIL
 cows_crammed.txt FAIL
 door_by_button.txt REFUSED
 dot_stays.txt PASS
+drop_mid_move.txt PASS
 floor_hopper_stays.txt PASS
 follows_lever.txt PASS
 gravel_column.txt PASS
@@ -209,11 +211,12 @@ pig_fling.txt FAIL
 pig_into_water.txt FAIL
 powder_red_source.txt PASS
 powder_white_pool.txt PASS
-push_1.txt FAIL
-push_11.txt FAIL
-push_12.txt FAIL
+pull_sand_under_head.txt PASS
+push_1.txt PASS
+push_11.txt PASS
+push_12.txt PASS
 push_13.txt PASS
-push_2.txt FAIL
+push_2.txt PASS
 pushes_cow.txt FAIL
 pushes_torch_breaks.txt FAIL
 red_sand_h1.txt PASS
@@ -246,8 +249,8 @@ slime_structure.txt PASS
 smoke.txt FAIL
 source_beside_wire.txt PASS
 step_up.txt PASS
-sticky_pull.txt FAIL
-sticky_zero_tick.txt FAIL
+sticky_pull.txt PASS
+sticky_zero_tick.txt PASS
 suspicious_sand_h1-min.txt PASS
 suspicious_sand_h1.txt PASS
 suspicious_sand_h16.txt PASS
@@ -261,7 +264,7 @@ torch_and_lamp-min.txt PASS
 torch_and_lamp.txt PASS
 torch_clock-min.txt PASS
 torch_clock.txt PASS
-up_under_sand.txt FAIL
+up_under_sand.txt PASS
 water_against_doors.txt FAIL
 water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt FAIL
