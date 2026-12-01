@@ -1,0 +1,13 @@
+# `shouldConnectTo(state, direction)`: a wire meets a repeater on the repeater's axis — the wire in
+# front and the wire behind take a side; the wire beside it takes none and stays a dot.
+box -3 -2 -3 18 15 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:repeater[delay=1,facing=east,locked=false,powered=false]
+set 9 1 8 minecraft:redstone_wire
+set 7 1 8 minecraft:redstone_wire
+set 8 1 9 minecraft:redstone_wire
+at 1 set 9 2 8 minecraft:stone
+at 1 set 7 2 8 minecraft:stone
+at 1 set 8 2 9 minecraft:stone
