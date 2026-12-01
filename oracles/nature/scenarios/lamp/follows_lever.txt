@@ -1,0 +1,9 @@
+# A lamp beside a lever: it lights in the tick the lever is thrown and goes dark four ticks after
+# the lever is thrown back — the darkening is a turn, never a write in the tick that hears it.
+box -3 -2 -3 18 15 18
+ticks 20
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:redstone_lamp[lit=false]
+at 1 set 9 1 8 minecraft:lever[face=floor,facing=east,powered=true]
+at 12 set 9 1 8 minecraft:lever[face=floor,facing=east,powered=false]

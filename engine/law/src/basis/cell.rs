@@ -466,7 +466,14 @@ pub trait WorldMut {
                 _ => state.direction("facing").opposite(),
             },
         };
-        self.sturdy(support.relative(pos), support.opposite())
+        let under = support.relative(pos);
+        let sturdy = self.sturdy(under, support.opposite());
+        // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
+        // sturdy face, and a wire stood on one does not pop.
+        if matches!(state.kind(), CellState::RedstoneWire { .. }) {
+            return crate::neighbor::wire_can_survive_on(sturdy, self.cell(under).block().name() == "hopper");
+        }
+        sturdy
     }
     /// `LevelTicks.hasScheduledTick`: a tick of `block` is pending at `pos`.
     fn has_scheduled_tick(&self, _pos: BlockPos, _block: BlockId) -> bool {
