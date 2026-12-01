@@ -2412,7 +2412,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                                 self.set_cell_with_flags(
                                     head_pos,
                                     air,
-                                    set_block_flags::RETRACT_HEAD_TO_AIR,
+                                    set_block_flags::REMOVED_BLOCK,
                                 );
                             }
                             TriggerAction::FinalTick { position } => {
