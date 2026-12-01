@@ -63,6 +63,7 @@ if [ "$version" = 26.3 ]; then
   cp "$unsigned/data/minecraft/worldgen/world_preset/flat.json" "$pack/data/minecraft/worldgen/world_preset/flat_all_dimensions.json"
   # the pack's format is the jar's own data pack version; 26.x wants it as a range
   format=$(grep -o '"data_major"[^,}]*' "$unsigned/version.json" | grep -o '[0-9][0-9]*')
+  [ -n "$format" ] || { echo "run.sh: no data pack version in $unsigned/version.json" >&2; exit 2; }
   printf '{"pack":{"description":"nature: the 26.2 ground","min_format":%s,"max_format":%s}}\n' "$format" "$format" > "$pack/pack.mcmeta"
 fi
 "$jdk/java" -Xss4m -cp "$classes;$cp" "${NATURE_MAIN:-Nature}" "$work/world" "$@" 2> "$work/server.log"

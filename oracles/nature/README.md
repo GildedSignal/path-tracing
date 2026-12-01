@@ -1,11 +1,32 @@
 # Nature: the server judges the law
 
 `judge.sh [family]` is the one command (nature cached, the law built, every scenario judged, the ratchet
-against `verdicts.txt`); `nature.sh` caches traces by content; `run.sh <scenario>... > trace` plays scenarios on the real 26.2 server (`GameTestServer`, flat world,
+against `verdicts.txt`); `nature.sh` caches traces by content; `run.sh <scenario>... > trace` plays scenarios on the real server (`GameTestServer`, flat world,
 seed 0), driven in lockstep on one thread: `MinecraftServer.tickServer` is called directly, then the
 task queue and the chunk source are pumped, so nothing runs between two reads. Many scenarios run in
 one JVM, each in its own region. `judge <scenario> <trace>` (`engine/law/src/bin/judge.rs`) plays the
 same scenario on `law::sim::SimWorld` and names the first tick and field each stream parts at.
+
+`delta.sh` plays the corpus on both jars and names every scenario whose trace parts: the 26.2→26.3 audit,
+done by the machine instead of by reading. One line per scenario, `<family>/<name> same` or the first
+line the two traces part at, then `delta: <k> of <n> scenarios differ`. The `S` header is skipped: its
+game time is how many ticks the chunks took to settle on this machine, not what the scenario did.
+
+## Two jars
+
+`NATURE_VERSION=26.3` runs everything above on 26.3; 26.2 is the default. The version fixes the jar and
+its libraries (`run.sh`'s table, `NATURE_JAR` and `NATURE_LIBS` override either), and the jar's name is
+in nature's cache key, so the two versions never share a trace. 26.3 ships as a bundle: `run.sh` unpacks
+its server jar from `META-INF/versions/` and its libraries from `META-INF/libraries/` beside 26.2's
+extraction in `D:/path-tracing-target/nature-unsigned/`, removes the signature files as 26.2's
+extraction had them removed, and compiles the harness against each jar in its own directory. The random
+shadow is one file for both: `javap -p -c` prints the two jars' `RandomSupport` identically, so the
+seeds are seeded the same way.
+
+The ground is the scenario's, so it is made the same: 26.3's `GameTestServer` asks for the
+`flat_all_dimensions` world preset (bedrock and sandstone, top y=3, inside every scenario's box) where
+26.2's asks for `flat` (four layers, top y=-61, under it). A data pack in the world points that name at
+the preset both jars carry for `flat`, so a trace parts only where the rules do.
 
 A scenario is text, one op per line (`#` comments):
 
