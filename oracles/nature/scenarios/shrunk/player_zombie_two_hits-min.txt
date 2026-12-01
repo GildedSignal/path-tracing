@@ -1,0 +1,6 @@
+# player_zombie_two_hits-min: the smallest world that still parts where player_zombie_two_hits.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED op player: the law has no server player to place or drive yet
+# source: 10 lines, 256 cells; here: 3 lines, 0 cells
+box -2 -2 -2 17 12 17
+ticks 1
+at 0 player 8.5 1 8.5 0 0

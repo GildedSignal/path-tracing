@@ -1,0 +1,6 @@
+# end_crystal_arrow-min-min: the smallest world that still parts where end_crystal_arrow-min.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED summon end_crystal: no law body
+# source: 3 lines, 0 cells; here: 3 lines, 0 cells
+box -12 58 -12 12 74 12
+ticks 1
+summon minecraft:end_crystal 0.5 59 0.5 0 0 0

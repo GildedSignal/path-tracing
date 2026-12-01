@@ -1,0 +1,7 @@
+# cmd setblock, falling: a sand the command places in the air must fall on the game's own schedule,
+# so the command's flags reach `onPlace` the way a placement's do.
+box -3 -2 -3 18 12 18
+ticks 30
+seed -5120938765432109876
+fill 0 0 0 15 0 15 minecraft:stone
+at 2 cmd setblock ~x 9 ~z minecraft:sand

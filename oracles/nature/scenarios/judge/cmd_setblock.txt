@@ -1,0 +1,12 @@
+# cmd setblock: the cell the command writes, and the neighbour it wakes. A command can only name
+# the box's origin column (`~x`/`~z` are the origin, the harness's substitution), so the lamp sits
+# beside that column and the command places the power under it.
+box -3 -2 -3 18 8 18
+ticks 14
+seed 7801234598760234567
+fill 0 0 0 15 0 15 minecraft:stone
+set 0 1 0 minecraft:redstone_lamp[lit=false]
+# the command's own write: a redstone block on the origin column, above the lamp
+at 2 cmd setblock ~x 2 ~z minecraft:redstone_block
+# and its removal: the lamp goes dark because the command cleared the cell
+at 9 cmd setblock ~x 2 ~z minecraft:air

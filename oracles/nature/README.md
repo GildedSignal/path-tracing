@@ -54,6 +54,29 @@ A scenario is text, one op per line (`#` comments):
 | `move fwd strafe jump sneak sprint` | the player's input, held until changed: `fwd` and `strafe` -1, 0 or 1, the rest 0 or 1 |
 | `at T cmd …` | a server command at tick `T`; `~x` and `~z` stand for the origin |
 
+## What the judge plays of a command
+
+`at T cmd …` is the server's own command, `~x`/`~z` substituted and run with suppressed output, exactly as nature
+runs it. The judge parses the verbs the corpus and the frontier's families use and plays each as the law op the
+jar's command performs:
+
+| verb | what the law plays |
+|---|---|
+| `setblock`, `fill` | the cell write with `UPDATE_ALL`: the jar sets `UPDATE_CLIENTS\|UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS` and then calls `Level.updateNeighboursOnBlockSet`, which the law has no single entry for |
+| `summon` | the body by kind — a mob is its `mob::Row`'s box and eye, an `Item` tag names the stack, a `Motion` tag the velocity — at `Vec3Argument`'s center-corrected position, with the tags' `Rotation` or the zero the game's load leaves. The `Mob.finalizeSpawn` a command runs (the baby roll, the kind's spawn equipment, drawn from the level's random) has no row: the parting names it |
+| `kill` | a living body dies (its health spent), a plain entity is removed |
+| `damage` | the amount comes off the body's health; the jar's hurt chain — armour, effects, `invulnerableTime` — is not in the law's body yet |
+| `data merge entity` | `Motion`, `Pos` and `Health`: the tags the law's bodies have a field for |
+| `effect give`, `item replace` | played, and nothing is written: the law's bodies hold no effects and no equipment, so the game's `active_effects[…]` and `equipment.*` are counted as unjudged, never passed over |
+| `time set`, `weather` | played, and nothing is written: `SimWorld` holds no day time and no sky |
+
+Anything else is `REFUSED cmd <verb>: the judge cannot play it`, naming the verb. A target the judge cannot resolve is
+refused by name too: the selectors it reads are `@e` with `type=` and `limit=`, so a `@p`-family selector, or a `limit`
+that would have to choose among several matches, names what the law does not have (a server player, a distance sort).
+
+`~x` and `~z` are substituted as whole words, so a command can only name the box's origin column; a command that needs
+another column has no spelling until the harness takes an offset.
+
 ## The End's arena
 
 `arena` runs the scenario at the real main island, origin `0 0`, with the level's `EnderDragonFight` made
@@ -113,3 +136,43 @@ the tick, the path and both values; a path the law does not model is counted, pe
 prints the counts (`unjudged: Health 40, Fire 12`) - never a silent pass. That list is the frontier's
 (`jobs/port-system/frontier.md`).
 
+=======
+## Worlds by sampling (`worldgen.sh`)
+
+`judge.sh` judges what someone thought to write. `worldgen.sh <seed> <n>` writes `n` worlds from the
+seed alone and judges those: the generator is `worldgen.pl`, every world a pure function of
+`(seed, i)`, so the worlds are never kept in git (the seed regenerates them byte for byte). What
+survives shrinking is kept, one file per signature, in `scenarios/found/` - the only path this tool
+adds to the corpus.
+
+What is drawn is the game's own registry through the tables the law already holds: blocks from
+`engine/world/data/defaults.txt` and `states.tsv` (every state drawn is a state the table declares,
+a third of them "wild" - each property from its own value list), weighted by `rules.tsv`'s columns (a
+fluid, a signal source, a block entity, a push reaction) and by the registry names' own words
+(gravity, plants, shapes); entities are the kinds `judge.rs` plays - the living kinds it has rows
+for, the boats and rafts its item table names, the pearl. A world is one scene: a stone floor, a
+subject block, and the relations that make two mechanisms meet - a block above it (a falling block
+lands on it), a fluid beside it, a slippery floor with a body sliding across it, a redstone gadget (a
+piston whose column is exactly the twelve it may move, a repeater with a delay and a lever that
+switches mid-run, two sources reaching one wire line, an observer watching a piston, a piston whose
+head has a body where it goes), a summoned body (sometimes a pair), an edit at tick `T`. 2 to 12 ops,
+20 to 200 ticks, a wide seed.
+
+The worlds are judged from a root of the run's own on D:, `<out>/root`: copies of the harness scripts
+with an empty ratchet and a `corpus.pl` that writes nothing, and an `engine` junction to the
+worktree's. `judge.sh` and `recall.sh` therefore run unmodified over the generated worlds, and the
+copies are byte-identical, so nature's cache key is unchanged: a world's trace is the trace the
+worktree's judge would have paid for. `--recall` runs the mutants lane's control over these worlds
+instead of the hand corpus - the generator's own judge.
+
+`worldgen.sh` prints `worlds <n>; fail <f>; signatures <k> (new <j> not in the queue)` - a signature
+is `queue.sh signature`'s answer, called eight at a time and never copied - then the pass, inert,
+refused and no-nature counts, the digest of every world's text and the run's wall time. The new
+signatures are shrunk by `shrink.sh` (most-hit first) and seeded into the queue by `queue.sh seed`.
+
+- `WORLDGEN_DIR` moves the run's root (default `D:/path-tracing-target/worldgen`).
+- `WORLDGEN_SHRINK_MAX` caps the new signatures shrunk and kept in one run (default 8: a shrink is
+  about three minutes here).
+- `WORLDGEN_NATURE_JOBS` is how many nature JVMs trace at once (default 4; one JVM is one thread).
+- `WORLDGEN_SEED=0` seeds nothing, `WORLDGEN_KEEP=0` shrinks nothing: a measurement, not a
+  contribution.
