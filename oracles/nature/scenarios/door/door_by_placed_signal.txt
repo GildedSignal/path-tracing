@@ -1,0 +1,12 @@
+# door_by_placed_signal: the plain case. A closed oak door and a redstone block that arrives
+# beside its lower half: `DoorBlock.neighborChanged` reads `hasNeighborSignal`, which differs from
+# its `powered`, so both halves open in that tick (a door is one body in two cells -- `setOpen`
+# writes the pair). The block is removed at 15 and the door closes: the row is symmetric.
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_door[half=lower,facing=north]
+set 8 2 8 minecraft:oak_door[half=upper,facing=north]
+at 5 set 9 1 8 minecraft:redstone_block
+at 15 set 9 1 8 minecraft:air

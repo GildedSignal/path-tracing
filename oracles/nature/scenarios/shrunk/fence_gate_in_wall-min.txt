@@ -1,0 +1,7 @@
+# fence_gate_in_wall-min: the smallest world that still parts where fence_gate_in_wall.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:cobblestone_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=low] law=minecraft:cobblestone_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]
+# source: 6 lines, 258 cells; here: 4 lines, 2 cells
+box -3 -2 -3 18 15 18
+ticks 5
+set 8 1 8 minecraft:oak_fence_gate[facing=north,open=false]
+at 5 set 9 1 8 minecraft:cobblestone_wall

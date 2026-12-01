@@ -1,0 +1,10 @@
+# fence_gate_by_placed_signal: the third openable, and the one whose write order differs
+# (`FenceGateBlock` writes before the other two: `openable_events`' class row). A gate standing
+# on the floor takes the signal beside it, opens, and closes when the block goes.
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_fence_gate[facing=north,open=false]
+at 5 set 9 1 8 minecraft:redstone_block
+at 15 set 9 1 8 minecraft:air

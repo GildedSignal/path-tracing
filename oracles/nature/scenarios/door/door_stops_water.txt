@@ -1,0 +1,11 @@
+# door_stops_water: the openable meets the fluid. A water source beside a closed door: the door
+# is not replaceable, so the fluid takes the three cells it can and leaves the door's cell a
+# door, and the door's own state never moves -- a door is opened by a signal, not by what stands
+# beside it.
+box -3 -2 -3 18 15 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_door[half=lower,facing=north]
+set 8 2 8 minecraft:oak_door[half=upper,facing=north]
+at 0 set 9 1 8 minecraft:water

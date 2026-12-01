@@ -1,0 +1,13 @@
+# door_opened_by_hand_then_powered: the two properties are not one. The door is built open with
+# no signal -- what a hand does at the hinge -- and a signal arrives: `neighborChanged` writes
+# `powered` whether or not `open` moves, so the cell changes and the door stays open; when the
+# signal goes, the door closes, because `open` follows the signal it can no longer see. A law
+# that treated `open` as the signal's own state would have nothing to write at tick 5.
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_door[half=lower,facing=north,open=true,powered=false]
+set 8 2 8 minecraft:oak_door[half=upper,facing=north,open=true,powered=false]
+at 5 set 9 1 8 minecraft:redstone_block
+at 15 set 9 1 8 minecraft:air

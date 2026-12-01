@@ -1,0 +1,12 @@
+# door_out_of_reach: a signal two cells from the door, air between. `hasNeighborSignal` reads
+# six neighbours and a door is not a conductor, so nothing reaches it and it stays shut; the
+# block's arrival is the only change in the box. The control on the family: a door that opened
+# at a distance would look like a pass on every positive scenario and be wrong.
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_door[half=lower,facing=north]
+set 8 2 8 minecraft:oak_door[half=upper,facing=north]
+at 5 set 10 1 8 minecraft:redstone_block
+at 15 set 10 1 8 minecraft:air

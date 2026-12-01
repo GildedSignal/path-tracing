@@ -317,7 +317,9 @@ pub enum RedstoneEvent {
         source_id: BlockId,
     },
     /// `open` is the state's own field under the class's name: `OPEN` for a door, trapdoor
-    /// or gate, `ACTIVATED` for a lever. The event logs only; `apply_redstone_event` ignores it.
+    /// or gate, `ACTIVATED` for a lever. `apply_redstone_event` spends the level's random on
+    /// the class's pitch ([`sound_draws`]) and nothing else; the sound itself
+    /// leaves no output the trace carries.
     Sound {
         pos: BlockPos,
         class: OpenableClass,
@@ -826,6 +828,18 @@ mod part6_tests {
         assert_eq!(ev, vec![
             RedstoneEvent::SetBlock { pos: [6, 64, 0], flags: 2, open: Some(true), powered: true, waterlogged: None },
         ]);
+    }
+
+    #[test]
+    fn the_toggle_sound_prices_the_levels_random() {
+        // The pitch the class passes: `level.getRandom().nextFloat() * 0.1F + 0.9F` for the three
+        // blocks, a constant for the lever. Nature's trace of `door/` prices the draw: the `L` row
+        // parts by exactly one step at the tick a door, a trapdoor or a gate moves, and a door that
+        // is only re-powered (built open, a signal arrives) spends nothing at that tick.
+        assert!(sound_draws(OpenableClass::Door));
+        assert!(sound_draws(OpenableClass::TrapDoor));
+        assert!(sound_draws(OpenableClass::FenceGate));
+        assert!(!sound_draws(OpenableClass::Lever));
     }
 }
 

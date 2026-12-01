@@ -1,0 +1,14 @@
+# door_signal_moved_by_piston: the openable meets the piston. The redstone block that opens the
+# door arrives at 5; at 15 a torch powers a piston, which pushes the block one cell north into
+# air. Nothing is destroyed (a pushed block is no drop), so the box changes only in cells: the
+# piston's two, the block's old and new cells, and the door closing when its neighbour stops
+# reading a signal. Two mechanisms, one update order.
+box -3 -2 -3 18 15 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 7 1 9 minecraft:piston[facing=north,extended=false]
+set 8 1 8 minecraft:oak_door[half=lower,facing=north]
+set 8 2 8 minecraft:oak_door[half=upper,facing=north]
+at 5 set 7 1 8 minecraft:redstone_block
+at 15 set 7 1 10 minecraft:redstone_torch
