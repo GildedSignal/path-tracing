@@ -101,6 +101,7 @@ anvil_roll_h9_s6.txt PASS
 anvil_roll_h9_s7.txt PASS
 anvil_roll_h9_s8.txt PASS
 anvil_roll_h9_s9.txt PASS
+beside_lava.txt PASS
 boat_drop.txt PASS
 boat_on_water.txt PASS
 box_01-min.txt FAIL
@@ -175,9 +176,12 @@ cow_onto_slime.txt FAIL
 cow_under_anvil.txt FAIL
 cows_crammed.txt FAIL
 door_by_button.txt REFUSED
+door_through_wire.txt PASS
 dot_stays.txt PASS
+fire_outside.txt PASS
 floor_hopper_stays.txt PASS
 follows_lever.txt PASS
+frame_replaced.txt PASS
 gravel_column.txt PASS
 gravel_h1.txt PASS
 gravel_h16.txt PASS
@@ -189,6 +193,7 @@ gravel_pond.txt PASS
 gravel_through_water_column-min.txt PASS
 gravel_through_water_column.txt PASS
 infinite_source.txt PASS
+inside_obstructed.txt PASS
 into_wire.txt PASS
 item_on_ice-min.txt REFUSED
 item_on_ice.txt REFUSED
@@ -203,11 +208,16 @@ lava_onto_water_source.txt PASS
 lava_removed.txt PASS
 lava_source_flat.txt PASS
 lava_staircase.txt PASS
+lever_door.txt PASS
 lever_wire_15.txt PASS
+light_frame.txt PASS
+light_wide.txt PASS
+light_z_frame.txt PASS
 line_16.txt PASS
 lock_lifts.txt PASS
 minecart_on_rail-min.txt REFUSED
 minecart_on_rail.txt REFUSED
+no_frame_gap.txt PASS
 observer_clock.txt PASS
 obsidian_blocks.txt PASS
 parallel_diode.txt PASS
@@ -281,7 +291,9 @@ torch_and_lamp-min.txt PASS
 torch_and_lamp.txt PASS
 torch_clock-min.txt PASS
 torch_clock.txt PASS
+trapdoor_gate_lever.txt PASS
 up_under_sand.txt PASS
+upper_half_lever.txt PASS
 water_against_doors.txt FAIL
 water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt FAIL

@@ -13,11 +13,211 @@
 //!
 //! No rule lives here. A rule that moved here would be a rule the test world could no longer judge.
 
-use crate::basis::cell::{StateId, WorldMut};
+use crate::basis::cell::{BlockId, StateId, WorldMut};
 use crate::portal::{
     self, DimensionHeightBounds, FoundRectangle, PortalAxis, PortalTransit,
 };
 use crate::BlockPos;
+
+// ============================================================================
+// `PortalShape`: the frame a fire's cell stands in, and the inside it fills
+// ============================================================================
+
+/// `PortalShape`'s fields as the jar reads them: the axis the inside runs along, the direction the
+/// inside runs *toward* (`rightDir`, which the jar sets to WEST for axis X), the inside's low
+/// corner, its width and height, and how many of its cells already hold a portal block. `width` or
+/// `height` 0 is the jar's "no shape" (`isValid` refuses it); the counter is filled even when the
+/// height is refused, which is what `isComplete` reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub axis: PortalAxis,
+    pub right: [i32; 3],
+    pub bottom_left: BlockPos,
+    pub width: i32,
+    pub height: i32,
+    pub portal_blocks: i32,
+}
+
+
+
+fn step(p: BlockPos, dir: [i32; 3], n: i32) -> BlockPos {
+    [p[0] + dir[0] * n, p[1] + dir[1] * n, p[2] + dir[2] * n]
+}
+
+/// `PortalShape.rightDir`: WEST for axis X, SOUTH for axis Z.
+fn right_dir(axis: PortalAxis) -> [i32; 3] {
+    match axis {
+        PortalAxis::X => [-1, 0, 0],
+        PortalAxis::Z => [0, 0, 1],
+    }
+}
+
+/// `PortalShape.FRAME`: obsidian and nothing else.
+fn is_frame(state: StateId) -> bool {
+    state.block() == BlockId::of("obsidian")
+}
+
+/// `PortalShape.isEmpty`: air, the fire tag, or a portal block — the inside, which a fire may see
+/// half-filled.
+fn is_empty(state: StateId) -> bool {
+    let block = state.model_block();
+    block.air || matches!(state.block().name(), "fire" | "soul_fire" | "nether_portal")
+}
+
+impl Shape {
+    pub fn is_valid(&self) -> bool {
+        (2..=FRAME_LIMIT).contains(&self.width) && (3..=FRAME_LIMIT).contains(&self.height)
+    }
+
+    /// `PortalShape.isComplete`: a valid frame whose every inside cell holds a portal block.
+    pub fn is_complete(&self) -> bool {
+        self.is_valid() && self.portal_blocks == self.width * self.height
+    }
+}
+
+/// `PortalShape.getDistanceUntilEdgeAboveFrame`: how far the frame is along `dir`, walking only over
+/// inside cells that stand on the frame.
+fn distance_until_edge_above_frame(world: &impl WorldMut, pos: BlockPos, dir: [i32; 3]) -> i32 {
+    for i in 0..=FRAME_LIMIT {
+        let probe = step(pos, dir, i);
+        let state = world.cell(probe);
+        if is_empty(state) {
+            if !is_frame(world.cell([probe[0], probe[1] - 1, probe[2]])) {
+                return 0;
+            }
+        } else if is_frame(state) {
+            return i;
+        } else {
+            return 0;
+        }
+    }
+    0
+}
+
+/// `PortalShape.calculateBottomLeft`: the inside's low corner, after the search drops to the frame's
+/// row and walks to the inside cell farthest from the near side. `None` when no frame is within 21.
+fn calculate_bottom_left(world: &impl WorldMut, dir: [i32; 3], pos: BlockPos) -> Option<BlockPos> {
+    let min_y = world.dims().min_y;
+    let floor = min_y.max(pos[1] - FRAME_LIMIT);
+    let mut at = pos;
+    while at[1] > floor && is_empty(world.cell([at[0], at[1] - 1, at[2]])) {
+        at = [at[0], at[1] - 1, at[2]];
+    }
+    let opposite = [-dir[0], -dir[1], -dir[2]];
+    let until_edge = distance_until_edge_above_frame(world, at, opposite) - 1;
+    (until_edge >= 0).then(|| step(at, opposite, until_edge))
+}
+
+/// `PortalShape.calculateWidth`: 0 outside 2..=21.
+fn calculate_width(world: &impl WorldMut, bottom_left: BlockPos, dir: [i32; 3]) -> i32 {
+    let width = distance_until_edge_above_frame(world, bottom_left, dir);
+    if (2..=FRAME_LIMIT).contains(&width) { width } else { 0 }
+}
+
+/// `PortalShape.hasTopFrame`: the row above the inside is frame across its whole width.
+fn has_top_frame(world: &impl WorldMut, bottom_left: BlockPos, dir: [i32; 3], width: i32, height: i32) -> bool {
+    (0..width).all(|i| is_frame(world.cell(step(step(bottom_left, [0, 1, 0], height), dir, i))))
+}
+
+/// `PortalShape.getDistanceUntilTop`: up the inside, counting the portal blocks already in it.
+fn distance_until_top(world: &impl WorldMut, bottom_left: BlockPos, dir: [i32; 3], width: i32, portal_blocks: &mut i32) -> i32 {
+    for i in 0..FRAME_LIMIT {
+        let left = step(step(bottom_left, [0, 1, 0], i), dir, -1);
+        if !is_frame(world.cell(left)) {
+            return i;
+        }
+        let right = step(step(bottom_left, [0, 1, 0], i), dir, width);
+        if !is_frame(world.cell(right)) {
+            return i;
+        }
+        for j in 0..width {
+            let at = step(step(bottom_left, [0, 1, 0], i), dir, j);
+            let state = world.cell(at);
+            if !is_empty(state) {
+                return i;
+            }
+            if state.block() == BlockId::of("nether_portal") {
+                *portal_blocks += 1;
+            }
+        }
+    }
+    FRAME_LIMIT
+}
+
+/// `PortalShape.calculateHeight`: 0 outside 3..=21 or when the top row is open.
+fn calculate_height(world: &impl WorldMut, bottom_left: BlockPos, dir: [i32; 3], width: i32, portal_blocks: &mut i32) -> i32 {
+    let height = distance_until_top(world, bottom_left, dir, width, portal_blocks);
+    if !(3..=FRAME_LIMIT).contains(&height) || !has_top_frame(world, bottom_left, dir, width, height) {
+        0
+    } else {
+        height
+    }
+}
+
+/// `PortalShape.findAnyShape`: the frame around `pos` read along `axis`, refused as a zero shape.
+pub fn find_any_shape(world: &impl WorldMut, pos: BlockPos, axis: PortalAxis) -> Shape {
+    let right = right_dir(axis);
+    let none = Shape { axis, right, bottom_left: pos, width: 0, height: 0, portal_blocks: 0 };
+    let Some(bottom_left) = calculate_bottom_left(world, right, pos) else { return none };
+    let width = calculate_width(world, bottom_left, right);
+    if width == 0 {
+        return Shape { bottom_left, ..none };
+    }
+    let mut portal_blocks = 0;
+    let height = calculate_height(world, bottom_left, right, width, &mut portal_blocks);
+    Shape { axis, right, bottom_left, width, height, portal_blocks }
+}
+
+/// `PortalShape.findEmptyPortalShape`: an inside that is whole and holds no portal block yet, read
+/// along the asked axis and then, when that fails, along the other.
+pub fn find_empty_portal_shape(world: &impl WorldMut, pos: BlockPos, axis: PortalAxis) -> Option<Shape> {
+    let empty = |shape: Shape| (shape.is_valid() && shape.portal_blocks == 0).then_some(shape);
+    empty(find_any_shape(world, pos, axis)).or_else(|| empty(find_any_shape(world, pos, axis.other())))
+}
+
+/// The state every inside cell of the shape takes: `nether_portal` with the frame's axis.
+pub fn shape_state(shape: &Shape) -> StateId {
+    let axis = match shape.axis {
+        PortalAxis::X => "x",
+        PortalAxis::Z => "z",
+    };
+    StateId::of(BlockId::of("nether_portal"), &[("axis", axis)])
+}
+
+/// The inside's cells, `bottomLeft` to `bottomLeft + up·(height-1) + rightDir·(width-1)`, each axis
+/// between the two ends (`BlockPos.betweenClosed`).
+pub fn shape_cells(shape: &Shape) -> Vec<BlockPos> {
+    let top = step(shape.bottom_left, [0, 1, 0], shape.height - 1);
+    let far = step(shape.bottom_left, shape.right, shape.width - 1);
+    let lo = [shape.bottom_left[0].min(top[0]).min(far[0]), shape.bottom_left[1].min(top[1]).min(far[1]), shape.bottom_left[2].min(top[2]).min(far[2])];
+    let hi = [shape.bottom_left[0].max(top[0]).max(far[0]), shape.bottom_left[1].max(top[1]).max(far[1]), shape.bottom_left[2].max(top[2]).max(far[2])];
+    let mut cells = Vec::new();
+    for x in lo[0]..=hi[0] {
+        for y in lo[1]..=hi[1] {
+            for z in lo[2]..=hi[2] {
+                cells.push([x, y, z]);
+            }
+        }
+    }
+    cells
+}
+
+/// `PortalShape.createPortalBlocks`: every inside cell written with the frame's axis, flags `18`
+/// (`UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE`: no neighbour, no shape, no drop) — the fire's own cell
+/// among them, which is how the fire goes.
+pub fn create_blocks(world: &mut impl WorldMut, shape: &Shape) {
+    let state = shape_state(shape);
+    for at in shape_cells(shape) {
+        world.set_flags(at, state, 18);
+    }
+}
+
+/// `NetherPortalBlock.updateShape`'s answer for one portal cell: `false` where the cell is a portal
+/// whose frame no longer reads back whole, which is what makes the inside go.
+pub fn survives(world: &impl WorldMut, pos: BlockPos, axis: PortalAxis) -> bool {
+    find_any_shape(world, pos, axis).is_complete()
+}
+
 
 /// `Heightmap.Types.MOTION_BLOCKING`: the Y a column's blocks stop at — the first Y at or above the
 /// column's topmost cell that blocks motion or holds a fluid. `WorldMut::column_top`'s default is

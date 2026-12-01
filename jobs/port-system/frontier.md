@@ -13,10 +13,10 @@ fresh-world survival and 6B6T), kept where it serves completeness and re-ordered
 | surface | today | lane |
 |---|---|---|
 | blocks, entity motion, the randoms | yes | done |
-| entity state (health, hurt time, effects, fire, air, a mob's phase, food on a player) | no | `surface-state` |
+| entity state (health, hurt time, effects, fire, air, a mob's phase, food on a player) | yes: `N` lines; unjudged paths, most first: `Age`, `fall_distance`, `Time`, `PickupDelay`, `Fire` | done |
 | a player that acts (use, attack, eat, equip, block) | no | `surface-player` |
 | the End and the Nether as the scenario's level | no | `surface-dim` |
-| 26.3 beside 26.2 | no | `nature-26.3` |
+| 26.3 beside 26.2 | yes: `delta.sh`; the corpus parts in one scenario, `chaos/box_38` | done |
 
 ## Order
 

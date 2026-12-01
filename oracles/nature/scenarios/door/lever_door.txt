@@ -1,0 +1,13 @@
+# door_lever: the plain case — a floor lever beside an oak door, thrown on at tick 2 and off again
+# at tick 8. `DoorBlock.neighborChanged` reads `hasNeighborSignal` and writes the door's `open` (and
+# `powered`) on **both** halves; the upper half is the one that would be missed by a rule that reads
+# only the cell it stands in.
+box -3 -2 -3 18 15 18
+ticks 14
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:oak_door[half=lower,facing=north]
+set 8 2 8 minecraft:oak_door[half=upper,facing=north]
+set 9 1 8 minecraft:lever[face=floor,facing=west]
+at 2 set 9 1 8 minecraft:lever[face=floor,facing=west,powered=true]
+at 8 set 9 1 8 minecraft:lever[face=floor,facing=west,powered=false]
