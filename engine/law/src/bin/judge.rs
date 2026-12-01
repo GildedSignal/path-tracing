@@ -75,6 +75,76 @@ fn hex(x: f64) -> String {
     format!("{:016x}", x.to_bits())
 }
 
+/// The flags `/setblock` and `/fill` write their cells with. The jar sets `UPDATE_CLIENTS |
+/// UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS` (`2|256`) and then calls `Level.updateNeighboursOnBlockSet`
+/// on every cell it changed; the law has one entry for a cell write, so the judge plays the
+/// placement's `UPDATE_ALL` (`3`) — the same neighbour and shape work, in the placement's order — and
+/// the game names any parting the difference makes.
+const CMD_FLAGS: i32 = 3;
+
+/// One tag out of a command's `{...}`, by name, as written. The scan counts braces, so a nested
+/// compound's own keys are never mistaken for the outer one's; the value runs to the comma or the
+/// brace that closes it, brackets and braces of its own included.
+fn nbt_field<'a>(nbt: &'a str, name: &str) -> Option<&'a str> {
+    let b = nbt.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0i32;
+    while i < b.len() {
+        match b[i] {
+            b'{' | b'[' => { depth += 1; i += 1; continue; }
+            b'}' | b']' => { depth -= 1; i += 1; continue; }
+            _ => {}
+        }
+        if depth == 1 && b[i..].starts_with(name.as_bytes()) && b.get(i + name.len()) == Some(&b':') {
+            let fresh = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+            if fresh {
+                let mut j = i + name.len() + 1;
+                while j < b.len() && (b[j] as char).is_ascii_whitespace() {
+                    j += 1;
+                }
+                let start = j;
+                let mut inner = 0i32;
+                while j < b.len() {
+                    match b[j] {
+                        b'{' | b'[' => inner += 1,
+                        b'}' | b']' if inner == 0 => break,
+                        b'}' | b']' => inner -= 1,
+                        b',' if inner == 0 => break,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                return Some(&nbt[..][start..j]);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// A number as the game's own parser reads it: the suffix is the tag's width, not part of the value
+/// (`0.3d`, `1b`, `64L`, `360f`).
+fn nbt_number(text: &str) -> Option<f64> {
+    text.trim().trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse().ok()
+}
+
+/// A list tag's numbers: `[0.3d,0.2d,0.1d]` is three, `[]` is none.
+fn nbt_numbers(text: &str) -> Vec<f64> {
+    text.trim().trim_start_matches('[').trim_end_matches(']').split(',').filter_map(nbt_number).collect()
+}
+
+fn nbt_vec(nbt: &str, name: &str) -> Option<Vec3> {
+    let n = nbt_numbers(nbt_field(nbt, name)?);
+    (n.len() == 3).then(|| Vec3::new(n[0], n[1], n[2]))
+}
+
+/// The stack a `summon minecraft:item … {Item:{id:"minecraft:stone",count:1}}` carries: the law names
+/// a body by its stack, and the count is no field it has.
+fn nbt_stack(nbt: &str) -> Option<&'static str> {
+    let id = nbt_field(nbt_field(nbt, "Item")?, "id")?.trim_matches('"');
+    id.starts_with("minecraft:").then(|| leak(id))
+}
+
 /// The levels a scenario can name. The law plays the overworld's; a nether or an end scenario it plays as the
 /// box the scenario builds, without the overworld's flat preset under it.
 #[derive(Clone, Copy, PartialEq)]
@@ -143,34 +213,10 @@ impl<'a> Law<'a> {
                 let at = Vec3::new(f(2)? + self.ox as f64, f(3)?, f(4)? + self.oz as f64);
                 let motion = Vec3::new(f(5)?, f(6)?, f(7)?);
                 let yaw = if w.len() > 8 { w[8].parse::<f32>().map_err(|e| e.to_string())? } else { 0.0 };
-                if kind.ends_with("_boat") || kind.ends_with("_raft") {
-                    let i = self.world.spawn_boat(at, yaw);
-                    self.world.boats[i].body.boat.velocity = motion;
-                    self.entities.push((leak(kind), Held::Boat(i)));
-                    return Ok(());
-                }
-                if kind == "ender_pearl" {
-                    self.world.pearls.push(law::sim::SimPearl { state: law::pearl::PearlState::new(at, motion), owner_idx: None, removed: false });
-                    self.entities.push((leak(kind), Held::Pearl(self.world.pearls.len() - 1)));
-                    return Ok(());
-                }
-                let (width, height, eye) = match kind {
-                    "cow" => (0.9f32, 1.4f32, 1.3f32),
-                    "zombie" => (0.6, 1.95, 1.74),
-                    "pig" => (0.9, 0.9, 0.765),
-                    other => return Err(format!("summon {other}: no law row in the judge yet")),
-                };
-                let mut e = law::sim::SimLivingEntity::default();
-                e.position = at;
-                e.velocity = motion;
-                e.width = width;
-                e.height = height;
-                e.eye_height = eye;
-                e.on_ground = false; // a summoned body has not touched anything yet (Entity.onGround starts false)
-                e.yaw = yaw;
-                let idx = self.world.spawn_living(e);
-                self.entities.push((leak(kind), Held::Living(idx)));
+                self.summon_body(kind, at, motion, yaw, None)?;
             }
+            // The server command, played as the law ops the jar's command performs.
+            "cmd" => self.command(&w[1..])?,
             // A scenario's player and the verbs a client's packets reach: nature places one and plays
             // them; the law has no server player to place, so it is refused, never guessed at.
             "player" | "hold" | "select" | "use" | "use_on" | "release" | "attack" | "look" | "move" => {
@@ -179,6 +225,285 @@ impl<'a> Law<'a> {
             other => return Err(format!("op {other}: the judge cannot play it on the law yet")),
         }
         Ok(())
+    }
+
+    /// `summon <kind>`: the law's body for that kind, placed and moving as the command or the op
+    /// names it. A mob is its [`law::mob::Row`]'s box and eye (`SimLivingEntity::of_kind`, which
+    /// carries the kind, so a mob's tick reads its row from the body); a kind the law has no body for
+    /// is refused, naming it. `nbt` is the command's tag compound, empty for the op.
+    fn summon_body(
+        &mut self,
+        kind: &str,
+        at: Vec3,
+        motion: Vec3,
+        yaw: f32,
+        nbt: Option<&str>,
+    ) -> Result<usize, String> {
+        if kind.ends_with("_boat") || kind.ends_with("_raft") {
+            let i = self.world.spawn_boat(at, yaw);
+            self.world.boats[i].body.boat.velocity = motion;
+            return Ok(self.push(kind, Held::Boat(i)));
+        }
+        if kind == "ender_pearl" {
+            let state = law::pearl::PearlState::new(at, motion).snapped_to(yaw);
+            self.world.pearls.push(law::sim::SimPearl { state, owner_idx: None, removed: false });
+            return Ok(self.push(kind, Held::Pearl(self.world.pearls.len() - 1)));
+        }
+        if kind == "item" {
+            // The stack is the `Item` tag's, which is what the law names a body by: a command that
+            // summons an item without one has nothing for the law to carry.
+            let stack = nbt.and_then(|n| nbt_stack(n)).ok_or_else(|| {
+                format!("summon {kind}: the command names no item stack for the law's body")
+            })?;
+            let i = self.world.spawn_item_loaded(at, stack, Some(motion), Some(yaw));
+            let held = self.push(kind, Held::Item(i));
+            // The body the judge made is in the world's vector too, and `adopt` walks that vector
+            // for the drops the world makes: the count moves past it so it is listed once.
+            self.items_seen = self.world.items.len();
+            return Ok(held);
+        }
+        let mut e = law::sim::SimLivingEntity::of_kind(kind)
+            .ok_or_else(|| format!("summon {kind}: no law body"))?;
+        e.position = at;
+        e.velocity = motion;
+        e.yaw = yaw;
+        let idx = self.world.spawn_living(e);
+        Ok(self.push(kind, Held::Living(idx)))
+    }
+
+    fn push(&mut self, kind: &str, held: Held) -> usize {
+        self.entities.push((leak(kind), held));
+        self.entities.len() - 1
+    }
+
+    /// A scenario's `at T cmd ...`: the server command, played as the law op the jar's command
+    /// performs. `~x` and `~z` are the origin, substituted before the server parses the line, exactly
+    /// as nature substitutes them.
+    ///
+    /// Every verb the corpus and the frontier's families use is played; a verb the judge cannot play
+    /// is refused, naming it. A command whose effect the law has no field for is still played — the
+    /// law ignores it and the game judges what that cost: the path the game changed is the verdict's
+    /// unjudged list, never a silent pass.
+    fn command(&mut self, words: &[String]) -> Result<(), String> {
+        let text = words.join(" ").replace("~x", &self.ox.to_string()).replace("~z", &self.oz.to_string());
+        let w: Vec<&str> = text.split_whitespace().collect();
+        let Some(verb) = w.first().copied() else {
+            return Err("cmd: no verb".to_owned());
+        };
+        let arg = |i: usize| w.get(i).copied().unwrap_or("");
+        let n = |i: usize| arg(i).parse::<i32>().map_err(|e| format!("cmd {verb}: {}: {e}", arg(i)));
+        let d = |i: usize| arg(i).parse::<f64>().map_err(|e| format!("cmd {verb}: {}: {e}", arg(i)));
+        match verb {
+            "setblock" => {
+                if w.len() > 5 {
+                    return Err(format!("cmd setblock: mode {} the judge cannot play", arg(5)));
+                }
+                let id = state(arg(4))?;
+                self.put([n(1)?, n(2)?, n(3)?], id, CMD_FLAGS);
+            }
+            "fill" => {
+                if w.len() > 8 {
+                    return Err(format!("cmd fill: mode {} the judge cannot play", arg(8)));
+                }
+                let id = state(arg(7))?;
+                for x in n(1)?..=n(4)? {
+                    for y in n(2)?..=n(5)? {
+                        for z in n(3)?..=n(6)? {
+                            self.put([x, y, z], id, CMD_FLAGS);
+                        }
+                    }
+                }
+            }
+            // `SummonCommand`: the body's constructor draws, then `Entity.load`'s tags over it, then
+            // `snapTo` the command's position — `Vec3Argument`'s center-corrected one, so a whole
+            // number lands in the middle of its block in x and z and at the height it names — with
+            // the rotation the tags carry, or the zero the game's load leaves when they carry none.
+            "summon" => {
+                let kind = arg(1).trim_start_matches("minecraft:");
+                let at = Vec3::new(d(2)?.floor() + 0.5, d(3)?, d(4)?.floor() + 0.5);
+                let nbt = w.get(5).copied().filter(|t| t.starts_with('{'));
+                let motion = nbt.and_then(|t| nbt_vec(t, "Motion")).unwrap_or_default();
+                let yaw = nbt.and_then(|t| nbt_vec(t, "Rotation")).map_or(0.0, |r| r.x as f32);
+                self.summon_body(kind, at, motion, yaw, nbt)?;
+            }
+            "kill" => {
+                for i in self.targets(verb, w.get(1).copied())? {
+                    self.discard(i)?;
+                }
+            }
+            "damage" => {
+                let amount = d(2)? as f32;
+                for i in self.targets(verb, w.get(1).copied())? {
+                    self.hurt(i, amount, verb)?;
+                }
+            }
+            "data" => {
+                if arg(1) != "merge" || arg(2) != "entity" {
+                    return Err(format!("cmd data {}: the judge plays `data merge entity` only", arg(1)));
+                }
+                let nbt = arg(4);
+                for i in self.targets(verb, w.get(3).copied())? {
+                    self.merge(i, nbt);
+                }
+            }
+            // The effects the law's bodies have no field for: the command is played, the law holds
+            // nothing, and the game judges it (`active_effects[…].id` in the unjudged list).
+            "effect" => {
+                if arg(1) != "give" {
+                    return Err(format!("cmd effect {}: the judge plays `effect give` only", arg(1)));
+                }
+                self.targets(verb, w.get(2).copied())?;
+            }
+            // A body's equipment is no field of the law's either: played, judged by the game.
+            "item" => {
+                if arg(1) != "replace" || arg(2) != "entity" {
+                    return Err(format!("cmd item {}: the judge plays `item replace entity` only", arg(1)));
+                }
+                self.targets(verb, w.get(3).copied())?;
+            }
+            // `ServerLevel.setDayTime` writes a clock the law does not hold and the trace does not
+            // print; played, so a scenario that pairs it with a cell it reaches is judged on the cell.
+            "time" => {
+                if arg(1) != "set" {
+                    return Err(format!("cmd time {}: the judge plays `time set` only", arg(1)));
+                }
+                if arg(2).parse::<i64>().is_err() && !matches!(arg(2), "day" | "noon" | "night" | "midnight") {
+                    return Err(format!("cmd time set: {} the judge cannot read as a time", arg(2)));
+                }
+            }
+            // `ServerLevel.setWeatherParameters` writes the level's four sky numbers; `SimWorld` holds
+            // no sky, so the law's weather stays where it is and the game judges what the rain reaches.
+            "weather" => {
+                if !matches!(arg(1), "clear" | "rain" | "thunder") {
+                    return Err(format!("cmd weather: {} the judge cannot read as weather", arg(1)));
+                }
+                if !arg(2).is_empty() && arg(2).parse::<i32>().is_err() {
+                    return Err(format!("cmd weather: duration {} the judge cannot read", arg(2)));
+                }
+            }
+            other => return Err(format!("cmd {other}: the judge cannot play it")),
+        }
+        Ok(())
+    }
+
+    /// The bodies a command's target names, by the list the judge holds: `@e` with an optional
+    /// `type=` and `limit=`. A selector that names a player (`@p`, `@a`, `@r`, `@s`, `@n`, a name)
+    /// names no body the law holds — a server player is refused, never guessed at — and so is a
+    /// `limit` that would have to choose among several matches: the game picks the nearest to the
+    /// command's source, and the law does not compute that distance.
+    fn targets(&self, verb: &str, selector: Option<&str>) -> Result<Vec<usize>, String> {
+        let Some(selector) = selector else {
+            return Err(format!("cmd {verb}: no target the law can read"));
+        };
+        let (base, args) = match selector.split_once('[') {
+            Some((b, rest)) => (b, rest.trim_end_matches(']')),
+            None => (selector, ""),
+        };
+        if base != "@e" {
+            return Err(format!("cmd {verb}: {selector} names no body the law holds (no server player)"));
+        }
+        let mut kind: Option<&str> = None;
+        let mut limit: Option<usize> = None;
+        for a in args.split(',').filter(|a| !a.is_empty()) {
+            let Some((key, value)) = a.split_once('=') else {
+                return Err(format!("cmd {verb}: selector {a}: the judge cannot read it"));
+            };
+            match key {
+                "type" => kind = Some(value.trim_start_matches("minecraft:")),
+                "limit" => limit = value.parse().ok(),
+                other => return Err(format!("cmd {verb}: selector {other} the judge cannot read")),
+            }
+        }
+        let found: Vec<usize> = self
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, (k, _))| kind.map_or(true, |want| *k == want))
+            .map(|(i, _)| i)
+            .collect();
+        if let Some(limit) = limit {
+            if found.len() > limit {
+                return Err(format!(
+                    "cmd {verb}: {selector} names {} bodies, and the law cannot sort them by distance",
+                    found.len()
+                ));
+            }
+        }
+        Ok(found)
+    }
+
+    /// `KillCommand` for one body: a living body dies (`Entity.kill` is `hurt(genericKill,
+    /// Float.MAX_VALUE)`, so its health is spent), and a plain entity is discarded
+    /// (`Entity.kill` is `remove(KILLED)`). The game keeps listing a dying body for its death ticks,
+    /// which is why the law's death and its removal are two fields.
+    fn discard(&mut self, i: usize) -> Result<(), String> {
+        match self.entities[i].1 {
+            Held::Falling(i) => self.world.falling_blocks[i].removed = true,
+            Held::Living(i) => {
+                let e = &mut self.world.living_entities[i];
+                e.health = 0.0;
+                e.alive = false;
+            }
+            Held::Boat(i) => self.world.boats[i].removed = true,
+            Held::Pearl(i) => self.world.pearls[i].removed = true,
+            Held::Item(i) => self.world.items[i].removed = true,
+        }
+        Ok(())
+    }
+
+    /// `DamageCommand`: `LivingEntity.hurtServer(level, source, amount)`. The chain that turns an
+    /// amount into a health delta — armour, effects, `invulnerableTime`, the higher-hit override — is
+    /// another module's row, and the law's body does not carry its inputs yet, so the judge writes the
+    /// amount the command names. The game holds the law to it wherever the law reports `Health`, which
+    /// is the negative control today: what this parts on is the frontier's.
+    fn hurt(&mut self, i: usize, amount: f32, verb: &str) -> Result<(), String> {
+        let Held::Living(body) = self.entities[i].1 else {
+            return Err(format!("cmd {verb}: {} is not a living body", self.entities[i].0));
+        };
+        let e = &mut self.world.living_entities[body];
+        e.health = (e.health - amount).max(0.0);
+        e.alive = e.health > 0.0;
+        Ok(())
+    }
+
+    /// `data merge entity <target> <nbt>`: the tags the law's body has a field for are written —
+    /// `Motion` and `Pos` on any body, `Health` on a living one. The law holds no NBT, so a tag it has
+    /// no field for is dropped and the game names what it did.
+    fn merge(&mut self, i: usize, nbt: &str) {
+        let motion = nbt_vec(nbt, "Motion");
+        let pos = nbt_vec(nbt, "Pos");
+        let health = nbt_field(nbt, "Health").and_then(|v| nbt_number(v));
+        match self.entities[i].1 {
+            Held::Falling(b) => {
+                let e = &mut self.world.falling_blocks[b];
+                if let Some(m) = motion { e.vel = m; }
+                if let Some(p) = pos { e.pos = p; }
+            }
+            Held::Living(b) => {
+                let e = &mut self.world.living_entities[b];
+                if let Some(m) = motion { e.velocity = m; }
+                if let Some(p) = pos { e.position = p; }
+                if let Some(h) = health {
+                    e.health = h as f32;
+                    e.alive = e.health > 0.0;
+                }
+            }
+            Held::Boat(b) => {
+                let e = &mut self.world.boats[b].body.boat;
+                if let Some(m) = motion { e.velocity = m; }
+                if let Some(p) = pos { e.position = p; }
+            }
+            Held::Pearl(b) => {
+                let e = &mut self.world.pearls[b].state;
+                if let Some(m) = motion { e.vel = m; }
+                if let Some(p) = pos { e.pos = p; }
+            }
+            Held::Item(b) => {
+                let e = &mut self.world.items[b].body;
+                if let Some(m) = motion { e.velocity = m; }
+                if let Some(p) = pos { e.position = p; }
+            }
+        }
     }
 
     fn put(&mut self, pos: BlockPos, id: StateId, flags: i32) {
@@ -205,11 +530,11 @@ impl<'a> Law<'a> {
         let (p, v, yaw, ground, removed, random) = match held {
             Held::Falling(i) => {
                 let e = &self.world.falling_blocks[i];
-                (e.pos, e.vel, 0f32, e.on_ground, e.removed, format!("{:x}", e.random.state()))
+                (e.pos, e.vel, e.yaw, e.on_ground, e.removed, format!("{:x}", e.random.state()))
             }
             Held::Living(i) => {
                 let e = &self.world.living_entities[i];
-                (e.position, e.velocity, e.yaw, e.on_ground, !e.alive, format!("{:x}", e.random.state()))
+                (e.position, e.velocity, e.yaw, e.on_ground, e.removed, format!("{:x}", e.random.state()))
             }
             Held::Boat(i) => {
                 let b = &self.world.boats[i];
@@ -217,7 +542,7 @@ impl<'a> Law<'a> {
             }
             Held::Pearl(i) => {
                 let p = &self.world.pearls[i];
-                (p.state.pos, p.state.vel, 0f32, false, p.removed, "-".to_owned())
+                (p.state.pos, p.state.vel, p.state.yaw, p.state.on_ground, p.removed, "-".to_owned())
             }
             Held::Item(i) => {
                 let e = &self.world.items[i];
