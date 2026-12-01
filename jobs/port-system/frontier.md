@@ -14,8 +14,8 @@ fresh-world survival and 6B6T), kept where it serves completeness and re-ordered
 |---|---|---|
 | blocks, entity motion, the randoms | yes | done |
 | entity state (health, hurt time, effects, fire, air, a mob's phase, food on a player) | no | `surface-state` |
-| a player that acts (use, attack, eat, equip, block) | no | `surface-player`, after `surface-state` |
-| the End and the Nether as the scenario's level | no | `surface-dim`, after `surface-state` |
+| a player that acts (use, attack, eat, equip, block) | no | `surface-player` |
+| the End and the Nether as the scenario's level | no | `surface-dim` |
 | 26.3 beside 26.2 | no | `nature-26.3` |
 
 ## Order
