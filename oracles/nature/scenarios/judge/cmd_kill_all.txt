@@ -1,0 +1,9 @@
+# cmd kill, every body the selector names: `@e[type=…]` with no limit is a set, and the game discards
+# each of them where it stands. Two stacks, so the two bodies cannot merge into one on the floor.
+box -3 -2 -3 18 10 18
+ticks 24
+seed -717171717171717171
+fill 0 0 0 15 0 15 minecraft:stone
+at 1 cmd summon minecraft:item ~x 4 ~z {Item:{id:"minecraft:stone",count:1}}
+at 1 cmd summon minecraft:item ~x 6 ~z {Item:{id:"minecraft:dirt",count:1}}
+at 12 cmd kill @e[type=minecraft:item]

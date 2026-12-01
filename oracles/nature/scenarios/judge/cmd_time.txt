@@ -1,0 +1,9 @@
+# cmd time set: the clock the command moves is the sky's, and a daylight detector is the one cell the
+# trace prints its reading in: at night the detector's power drops. The law holds no day time, so the
+# detector's cell is where this verdict must part until the sky is in the world.
+box -3 -2 -3 18 8 18
+ticks 12
+seed 909090909090909091
+fill 0 0 0 15 0 15 minecraft:stone
+set 0 1 0 minecraft:daylight_detector[inverted=false,power=15]
+at 2 cmd time set night
