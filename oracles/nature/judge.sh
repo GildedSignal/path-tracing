@@ -36,7 +36,7 @@ CARGO_TARGET_DIR="$target" cargo build -q --release --manifest-path "$root/engin
 "$target/release/judge.exe" --batch "$work/list.txt" > "$work/verdicts.txt" || true
 # The ratchet: the baseline's PASS rows must stay PASS.
 base="$here/verdicts.txt"; touch "$base"
-awk 'FILENAME == ARGV[1] { if ($0 !~ /^ /) was[$1] = $2; next }
+awk '{ sub(/$/, "") } FILENAME == ARGV[1] { if ($0 !~ /^ /) was[$1] = $2; next }
      /^ / { next }
      { now = $2; old = was[$1]
        if (old == "PASS" && now != "PASS") { fell++; print "FELL   " $0 }
@@ -48,7 +48,7 @@ echo "verdicts: $work/verdicts.txt (partings indented under each FAIL)"
 if [ $ok = 0 ] && [ $rebase = 0 ]; then echo "judge: a scenario that passed no longer does; the ratchet refuses" >&2; exit 1; fi
 if [ $accept = 1 ]; then
   # Merge: judged rows replace their old rows, the rest of the baseline stays.
-  awk 'FILENAME == ARGV[1] { if ($0 !~ /^ /) now[$1] = $1 " " $2; next } ($1 in now) { print now[$1]; delete now[$1]; next } { print }
+  awk '{ sub(/$/, "") } FILENAME == ARGV[1] { if ($0 !~ /^ /) now[$1] = $1 " " $2; next } ($1 in now) { print now[$1]; delete now[$1]; next } { print }
        END { for (k in now) print now[k] }' "$work/verdicts.txt" "$base" | sort > "$base.new"
   mv "$base.new" "$base"; echo "judge: baseline updated ($(grep -c ' PASS' "$base") PASS)"
 fi
