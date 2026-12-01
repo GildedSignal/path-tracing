@@ -1,0 +1,8 @@
+# cmd_time-min: the smallest world that still parts where cmd_time.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:daylight_detector[inverted=false,power=#] law=unchanged
+# source: 6 lines, 257 cells; here: 5 lines, 1 cells
+box -3 -2 -3 18 8 18
+ticks 11
+seed 909090909090909091
+set 0 1 0 minecraft:daylight_detector[inverted=false,power=15]
+at 2 cmd time set night
