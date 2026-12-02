@@ -200,6 +200,9 @@ cow_onto_hay.txt FAIL
 cow_onto_slime.txt FAIL
 cow_under_anvil.txt FAIL
 cows_crammed.txt FAIL
+damage_drown.txt PASS
+damage_in_fire.txt FAIL
+damage_in_lava.txt FAIL
 door_by_button.txt PASS
 door_by_placed_signal.txt PASS
 door_by_signal_above_upper_half.txt PASS
