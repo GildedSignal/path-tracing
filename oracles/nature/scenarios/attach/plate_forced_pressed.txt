@@ -1,0 +1,9 @@
+# A polished blackstone plate written `powered=true` in mid-air: `Block.onPlace` is nothing for a
+# plate, so nothing ever arms it -- the jar's `checkPressed` is the only `scheduleTick`, and no body
+# is here to press it. The field stands for good, and the stone arriving far away at tick 1 is what
+# keeps this world from being inert: the claim is the plate's cell, never touched.
+box -3 -2 -3 18 10 18
+ticks 25
+seed 1
+set 8 3 8 minecraft:polished_blackstone_pressure_plate[powered=true]
+at 1 set 14 5 14 minecraft:stone

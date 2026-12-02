@@ -1,0 +1,10 @@
+# A second mechanism meeting the drop: a piston pushing a cell whose push reaction is DESTROY
+# breaks it while the head moves, and the broken cell drops what it carries like any other
+# destroy. The torch is the smallest such cell.
+box -3 -2 -3 18 8 18
+ticks 20
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+set 2 1 8 minecraft:piston[facing=east,extended=false]
+set 3 1 8 minecraft:torch
+at 1 set 1 1 8 minecraft:redstone_block

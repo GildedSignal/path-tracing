@@ -1,0 +1,10 @@
+# A cell placed where nothing holds it up, with a neighbour that is just as unsupported: the build
+# writes both with flags `2|16|32` (no neighbour or shape updates), so nothing a player does can
+# make them meet. What the game does at the placement itself is the whole question — the wire is
+# laid first here, the torch second, so only a wire's own placement can reach the torch.
+box -3 -2 -3 18 8 18
+ticks 20
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 3 8 minecraft:redstone_wire
+set 7 3 8 minecraft:torch
