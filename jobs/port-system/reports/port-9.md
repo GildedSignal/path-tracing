@@ -1,71 +1,38 @@
-port-9: tasks closed 0 of claimed 3; PASS 286 -> 289; ratchet ok; law +70 -52 lines; returned: 425305e25df9 (the item body and the mob tick, b1/port-2 and b2/port-4), 2ab9cbbb66f2 (the drop missing at tick 10, b1), 26cdf34d919e (a body the judge adopts after the world removed it, judge.rs's own row, port-7 returned it once before me).
+port-9: tasks closed 1 of claimed 5; PASS 289 -> 323; ratchet ok; law +7 -1 lines; returned: 797a9f844680 (the item body's own move, build b1 held by port-2).
 
-# This run: a torch asks the centre column, not a full face
+# This run: a fluid's sides are written in the EnumMap's order, not the plane's
 
-The queue's largest group was a junkyard: `425305e25df9` is 80 rows under the signature `FAIL`,
-because the run that seeded it printed no partings. Its three defects are the item body (b1,
-port-2), the mob tick (b2, port-4) and the pearl's yaw (the judge's own row, b4). Released with
-that line, twice.
-
-So I took the two groups whose defect is a law row and not a build: `2ab9cbbb66f2` (box_01,
-box_20: "the level's random took 6 LCG steps **more** than nature") and, first, its own world.
-box_01's first parting was two partings at one tick: the level's random six draws ahead **and**
-the cell (6,6,3) turned to air where nature kept a torch on a fence post.
+The queue's water group (`9e16a04d7aa9`, ten chaos boxes, "nature=unchanged `law=water[level=#]`")
+would not shrink to anything I could read by hand, so I let the shrinker do it: 268 lines to 9.
+Its smallest world was a stone floor, a water source, and a sand column falling into the flow.
 
 ## The row
 
-`BaseTorchBlock.canSurvive` is `Block.canSupportCenter`, which is `SupportType.CENTER`: the
-support's *support shape* must cover a 2×2 column standing 10/16 deep against the face
-(`SupportType$2`'s `Block.column(2, 0, 10)`, mirrored onto the face by `VoxelShape.calculateFace`
-— read out of the 26.2 jar with a disassembler, never guessed). Every other survival rule the law
-carries asks `isFaceSturdy`, the full face: I read `WallTorchBlock`, `LadderBlock.canAttachTo`,
-`TripWireHookBlock`, `RedStoneWireBlock.canSurviveOn` (full + the hopper) and
-`BasePressurePlateBlock.canSurvive` (`canSupportRigidBlock` **or** `canSupportCenter`) to be sure
-the torch is the only CENTER reader among the cells the law watches.
+`FlowingFluid.spreadToSides` walks the map `getSpread` filled, and that map is a `Maps.newEnumMap(Direction.class)`
+(`getSpread 0-231`): the four writes land in `Direction`'s *ordinal* order — north, south, west, east —
+not the plane's north, east, south, west. The order is state: every write schedules the target's fluid
+tick, the calendar fires a tick's cells in insertion order, and so two cells due on the same tick settle
+in one order in nature and the other in the law. In the shrunken world the pool's east arm chain
+`(7,1,9) -> (7,1,10) -> (7,1,11)` settled in increasing levels in the law at tick 20 and in the right
+levels in nature. One loop, eight lines, `[0, 2, 3, 1]` over `Direction::HORIZONTAL`.
 
-The law answered that ask with the full-face bit, so it popped a torch on a post, on a wall, on a
-pane — and paid the torch's loot table's six draws the jar never pays, which is the whole of the
-level's-random parting in box_01. `StateId::supports_center` is the read (`is_sturdy`, or the
-cell's own shape covers the column through `VoxelShape::covers`, exact on the jar's own grid),
-`StateId::support_center` names the cells that ask it: the four standing torches, which also gain
-their `survive_rule` row (`soul_torch` and `copper_torch` were unwatched).
+Judged by six scenarios in `scenarios/fluid/`: a source falling onto a pool, a gravel column beside the
+flow, sand landing in the flow at a level-1 and a level-2 cell, the two-source meeting, and the
+shrinker's own witness (`scenarios/shrunk/box_21-min.txt`). The four probe scenarios that found nothing
+stay in the corpus under their names: a scenario that passed may not be deleted (the ratchet reads it
+as a fall), which is why they read `probe_*`.
 
-Judged by four scenarios in `scenarios/attach/`: a torch on a fence post and on a wall asked by a
-neighbour's place (both stand), a torch on a bottom slab asked by the water that waterlogs it (it
-goes — `canSupportCenter` fails a slab's half), and box_01's own cascade, water on lava beside a
-post. Three PASS; `torch_on_wall_beside_place` fails on a **different** row, now named: the wall
-never turns its own side when a stone is placed beside it (`cobblestone_wall[east=low]` in nature,
-`east=none` in the law) — the shape site's wall arm, which lane port-3 reports it holds.
-
-box_01's first parting moved from the torch (tick 5, six draws more) to the next mechanism (tick
-10, six draws **fewer**: a drop nature makes and the law does not — the loot table and the item
-body, b1). That is the group returned, not closed.
-
-## The second row: a sensor is armed by its press, never by a write
-
-The queue had nothing else a law row could close, so I read the smallest failing world nobody had
-claimed and did not need a body: `w7-10-min`, three lines, one `set` of
-`polished_blackstone_pressure_plate[powered=true]` over air. Nature writes no cell in it for twenty
-ticks; the law wrote `powered=false` at tick 20 — the plate's row's `press`, so the law had armed a
-sensor's turn from the *write*. The jar arms nothing there: `BasePressurePlateBlock` and
-`ButtonBlock` carry no `onPlace` (`BlockBehaviour.onPlace` is one empty method, read out of the 26.2
-jar), and `checkPressed`, reached from `entityInside` or the button's `use`, is what schedules
-`getPressedTime()`. `on_place`'s sensor arm and its two helpers (`schedule_sensor`, `sensor_owed`)
-go; the four press paths already schedule their own turn, and the corpus says so: nothing fell.
-
-`scheduler.rs`'s sensor test said a write owes a tick; it now says what the jar says (a write arms
-nothing, the block's own use owes the row's tick), and passes.
-
-**For the shrinker's lane:** both w7-10 scenarios are now `INERT`, and they always were — nature
-changes no cell in that world, so the shrinker kept a smallest witness that proves nothing. A
-shrunk world whose *nature* trace carries no `B` line is not a witness; refusing one would have
-sent this defect to the plate's real world instead.
+The same fix closed three open queue groups whose representative the shrinker had already cut down:
+`ad6340def8ff` (box_24-min), `1b47f147576b` (box_39-min), `718fb96ce91a` (box_40-min, lava meeting
+water on a redstone wire). All four group representatives now PASS; the ten chaos boxes of the water
+group no longer part on water at all and their first parting has moved on to the falling block and the
+item body.
 
 ## What I could not take, and why
 
-Every open family on the frontier is held or blocked: `family-0` and `family-1` went to port-13
-and port-8 while I read, `family-2` (food) and `family-3` (a bed's explosion) both need the law's
-player, which `judge-player` is building, `family-4` (an End crystal) needs a `summon` row in
-`judge.rs` (the integrator's file), and `family-5` (the dragon) is refused by the judge's own
-`arena` row before the law is asked. The rest of the open queue is b1's item bodies, b2's mob
-draws, b3's TNT and the minecart, the player, and one judge-side row (`26cdf34d919e`, released).
+`26cdf34d919e` is the judge's own row (three lanes have said so: `judge.rs`'s adopt). `7b7e4935d663`,
+`0ccc5ec619cd`, `5ce89fa02bbc`, `f963b14a748f`, `897621f116e8` are b2's mob draws (port-4) and
+`4e7ce7f032e9`, `6d7c3d40760e`, `10172fdafb7e`, `797a9f844680` are b1's item body (port-2); the player
+rows are judge-player's and `29d0a6974666` is the dragon's arena (family 5, refused by the judge).
+`503c7819e4f9` (a daylight detector's power at night) needs the level's day time, which the law does not
+hold — a family of its own, not a row.
