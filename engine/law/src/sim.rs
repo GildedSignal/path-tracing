@@ -2644,8 +2644,14 @@ impl<'a, W: World> SimWorld<'a, W> {
                 },
             );
 
-            for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
+            // `spreadToSides` walks the map `getSpread` filled, and that map is an `EnumMap`: the
+            // writes land in `Direction`'s ordinal order, **not** the plane's. North, south, west,
+            // east is the jar's order and the order is state — every write schedules the cell's
+            // turn, and the calendar keeps insertion order, so the same-tick chain differs if the
+            // sides are written north, east, south, west.
+            for i in [0usize, 2, 3, 1] {
                 if (mask & (1 << i)) != 0 {
+                    let dir = Direction::HORIZONTAL[i];
                     let np = dir.relative_by(pos, 1);
                     self.spread_fluid_to(np, dir, kind, side_targets[i]);
                 }

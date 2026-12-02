@@ -1,0 +1,9 @@
+# water_beside_falling_gravel: a water source on a stone floor, two cells from a gravel column that
+# falls into the water's path. The gravel sinks past the flowing levels, lands on the floor and the
+# water that was in its cell is displaced; `canPassThroughWall` asks the shapes on both faces.
+box -3 -2 -3 18 10 18
+ticks 60
+seed 21
+fill 0 0 0 15 0 15 minecraft:stone
+set 7 1 7 minecraft:water
+set 9 7 7 minecraft:gravel

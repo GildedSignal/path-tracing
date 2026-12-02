@@ -1,0 +1,10 @@
+# water_falling_source_over_pool: a source in the air above a source on the floor. The upper source
+# falls as a column and its pool meets the lower source's pool; where the two waters touch, two
+# source neighbours and a solid floor make the meeting cell a source (`getNewLiquid 126-284`), the
+# bigger pool of box_21 shrunk to two cells.
+box -3 -2 -3 18 10 18
+ticks 60
+seed 21
+fill 0 0 0 15 0 15 minecraft:stone
+set 7 1 7 minecraft:water
+set 7 6 8 minecraft:water

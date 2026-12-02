@@ -1,0 +1,10 @@
+# probe: r13 c10 of box_21
+box -3 -2 -3 18 10 18
+ticks 100
+seed 21
+fill 0 0 0 15 0 15 minecraft:stone
+set 6 7 9 minecraft:gravel
+set 7 1 7 minecraft:water
+set 7 6 8 minecraft:water
+set 7 7 3 minecraft:oak_fence
+set 7 7 9 minecraft:sand
