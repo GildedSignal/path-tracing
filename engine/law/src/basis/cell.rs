@@ -89,22 +89,15 @@ pub enum SurviveRule {
     Always,
     /// Requires a sturdy UP face below.
     FloorSturdy,
+    /// Requires the block below to be one of these: `VegetationBlock.mayPlaceOn` asks the floor's
+    /// **identity** (`BlockTags.SUPPORTS_VEGETATION`, `data/minecraft/tags/block/supports_vegetation.json`
+    /// over `substrate_overworld` and `farmland`), not its sturdiness — a flower stands on dirt and
+    /// pops off stone, though both hold a face. The family also re-reads that soil on **any** shape
+    /// change (`VegetationBlock.updateShape` asks `canSurvive` whatever direction the change came
+    /// from), where a torch reads only its floor.
+    FloorIn(&'static [&'static str]),
     /// Requires a sturdy face on the attachment side.
     Attached,
-    /// `VegetationBlock`: stands on a cell in `BlockTags.SUPPORTS_VEGETATION`, and re-reads that
-    /// soil on **any** shape change — `VegetationBlock.updateShape` asks `canSurvive` whatever
-    /// direction the change came from, where a torch reads only its floor.
-    Soil,
-}
-
-/// `BlockTags.SUPPORTS_VEGETATION` (26.2), read from the jar's own tag files
-/// (`data/minecraft/tags/block/supports_vegetation.json`): `#substrate_overworld` and farmland.
-pub fn supports_vegetation(name: &str) -> bool {
-    matches!(
-        name,
-        "dirt" | "coarse_dirt" | "rooted_dirt" | "mud" | "muddy_mangrove_roots" | "moss_block"
-            | "pale_moss_block" | "grass_block" | "podzol" | "mycelium" | "farmland"
-    )
 }
 
 /// The `VegetationBlock` family by name: `FlowerBlock`, `BushBlock` (`ShortGrassBlock`,
@@ -125,6 +118,22 @@ pub fn vegetation(name: &str) -> bool {
             | "large_fern" | "sunflower" | "lilac" | "rose_bush" | "peony" | "pitcher_plant"
     )
 }
+
+/// `BlockTags.SUPPORTS_VEGETATION` in 26.2: `substrate_overworld` (`#dirt`, `#mud`, `#moss_blocks`,
+/// `#grass_blocks`) and farmland, which is eleven blocks.
+pub const SUPPORTS_VEGETATION: &[&str] = &[
+    "dirt",
+    "coarse_dirt",
+    "rooted_dirt",
+    "mud",
+    "muddy_mangrove_roots",
+    "moss_block",
+    "pale_moss_block",
+    "grass_block",
+    "podzol",
+    "mycelium",
+    "farmland",
+];
 
 pub fn models() -> &'static Models {
     static MODELS: OnceLock<Models> = OnceLock::new();
@@ -490,17 +499,16 @@ pub trait WorldMut {
     fn sturdy(&self, pos: BlockPos, face: Direction) -> bool { self.cell(pos).is_sturdy(face) }
     fn can_survive(&self, pos: BlockPos, state: StateId) -> bool {
         let Some(support) = state.survive_support() else { return true };
+        // A floor set is not sturdiness: `VegetationBlock.mayPlaceOn` asks the block's identity.
+        if let SurviveRule::FloorIn(admissible) = state.survive_rule() {
+            return admissible.contains(&self.cell(support.relative(pos)).block().name());
+        }
         let under = support.relative(pos);
         let sturdy = self.sturdy(under, support.opposite());
         // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
         // sturdy face, and a wire stood on one does not pop.
         if matches!(state.kind(), CellState::RedstoneWire { .. }) {
             return crate::neighbor::wire_can_survive_on(sturdy, self.cell(under).block().name() == "hopper");
-        }
-        // `VegetationBlock.canSurvive`: the soil is a tag, not a face — dirt and its kin hold a
-        // flower up where a stone face never does.
-        if state.survive_rule() == SurviveRule::Soil {
-            return supports_vegetation(self.cell(under).block().name());
         }
         sturdy
     }
@@ -675,16 +683,9 @@ impl StateId {
             "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
             "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
             | "tripwire_hook" | "ladder" => SurviveRule::Attached,
-            name if vegetation(name) => SurviveRule::Soil,
+            name if vegetation(name) => SurviveRule::FloorIn(SUPPORTS_VEGETATION),
             _ => SurviveRule::Always,
         }
-    }
-
-    /// Does this cell re-read its survival on **every** shape change, not only the one on the face
-    /// that holds it up? `VegetationBlock.updateShape` does: the jar's shape order hands it every
-    /// direction's change and it asks `canSurvive` at each. A torch asks only when its floor moved.
-    pub fn asks_on_any_change(self) -> bool {
-        self.survive_rule() == SurviveRule::Soil
     }
 
     /// The one face a cell's `updateShape` reads. `Block.updateShape` asks a block whether it can
@@ -695,7 +696,7 @@ impl StateId {
     pub fn survive_support(self) -> Option<Direction> {
         match self.survive_rule() {
             SurviveRule::Always => None,
-            SurviveRule::FloorSturdy | SurviveRule::Soil => Some(Direction::Down),
+            SurviveRule::FloorSturdy | SurviveRule::FloorIn(_) => Some(Direction::Down),
             SurviveRule::Attached => Some(match self.kind() {
                 CellState::Lever(lever) => lever.connected_direction().opposite(),
                 CellState::Button(button) => button.connected_direction().opposite(),
@@ -705,43 +706,97 @@ impl StateId {
         }
     }
 
+    /// Whether a neighbour change on `changed`'s side re-asks this cell's survival. The jar's
+    /// `updateShape` tests the side it stands on and ignores every other one — a floor torch hears
+    /// only the cell below it, a ladder only its wall — so a cell does not pop because something
+    /// happened beside it. `VegetationBlock.updateShape` is the exception: it re-asks wherever the
+    /// change comes from.
+    pub fn reasks_survival_on(self, changed: Direction) -> bool {
+        match self.survive_rule() {
+            SurviveRule::Always => false,
+            SurviveRule::FloorIn(_) => true,
+            _ => self.survive_support() == Some(changed),
+        }
+    }
+
     /// `BlockTags.FENCES`, read off the name: every fence the jar has is a `FenceBlock`
     /// (`nether_brick_fence` included), and `FenceGateBlock` is not one.
     pub fn is_fence(self) -> bool { self.block().name().ends_with("_fence") }
 
-    /// `FenceBlock.updateShape`: a fence's four sides are state, and a **horizontal** change writes
-    /// the one it names -- `connectsTo(neighbourState, isSideSolid, direction)`:
+    /// `IronBarsBlock`: the one shape class whose sides attach to bars and to walls alike, read off
+    /// the name (`iron_bars`, and whatever bars a later jar adds).
+    pub fn is_bars(self) -> bool { self.block().name().ends_with("_bars") }
+
+    /// `FenceBlock.updateShape` and `IronBarsBlock.updateShape`: a fence's and a bar's four sides are
+    /// state, and a **horizontal** change writes the one it names -- `connectsTo`, which the two
+    /// classes spell with two arms that are not the same:
     ///
-    /// - `isSameFence`: another fence of the same family (`BlockTags.WOODEN_FENCES`, which
+    /// - a fence: another fence of the same family (`BlockTags.WOODEN_FENCES`, which
     ///   `nether_brick_fence` is not in) -- a fence carries no side-solid face, so nothing else
-    ///   holds two fences together;
-    /// - a `FenceGateBlock` that sits **across** the change: a gate's `facing` is the way through
-    ///   it, so the fences beside a gate share no axis with that facing. Nature writes the side
-    ///   true for a gate turned across the change and leaves it alone for one turned along it
-    ///   (`scenarios/connect/fence_beside_gate_across` and `fence_beside_fence_gate`);
-    /// - a side-solid neighbour the jar does not except from connection (`Block.cannotAttach`:
+    ///   holds two fences together -- or a `FenceGateBlock` that sits **across** the change: a gate's
+    ///   `facing` is the way through it, so the fences beside a gate share no axis with that facing;
+    /// - a bar (`IronBarsBlock.attachsTo`): another bar, or a `BlockTags.WALLS` cell, and no gate;
+    /// - both: a side-solid neighbour the jar does not except from connection (`Block.cannotAttach`:
     ///   leaves, a barrier, a pumpkin, a melon, a jack o'lantern).
     ///
-    /// `None` when this cell is no fence or the change is not horizontal, which leaves the state
+    /// `None` when this cell is neither and the change is not horizontal, which leaves the state
     /// alone.
-    pub fn fence_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
-        if !self.is_fence() || !direction.is_horizontal() {
+    pub fn cross_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
+        let bars = self.is_bars();
+        if !(self.is_fence() || bars) || !direction.is_horizontal() {
             return None;
         }
         let other = neighbour.block().name();
-        let same_fence = neighbour.is_fence()
-            && (other == "nether_brick_fence") == (self.block().name() == "nether_brick_fence");
+        let same_class = if bars {
+            neighbour.is_bars() || neighbour.is_wall()
+        } else {
+            let same_fence = neighbour.is_fence()
+                && (other == "nether_brick_fence") == (self.block().name() == "nether_brick_fence");
+            let gate = match neighbour.kind() {
+                CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
+                _ => false,
+            };
+            same_fence || gate
+        };
+        let except = other.ends_with("_leaves")
+            || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
+        Some(same_class || (!except && side_sturdy))
+    }
+
+    /// `WallBlock.connectsTo` through `WallBlock.sideUpdate`: a wall's side is state, and a horizontal
+    /// change rewrites the one side it names. The side connects to
+    ///
+    /// - another wall (`BlockTags.WALLS`, which the name reads);
+    /// - an `IronBarsBlock` (iron bars and the panes);
+    /// - a `FenceGateBlock` that sits **across** the change, by the same axis rule a fence reads;
+    /// - any other neighbour the jar does not except from connection
+    ///   (`Block.cannotAttach`: leaves, a barrier, a pumpkin, a melon, a jack o'lantern), when its
+    ///   face toward the wall is solid — `neighbour.isFaceSturdy(level, pos, side.getOpposite())`.
+    ///
+    /// The value is `low`: nature answered `low` for a wall and for a full block beside one
+    /// (`scenarios/connect/wall_beside_wall` and `wall_beside_stone`). `makeWallState`'s `tall`
+    /// (`isCovered(TEST_SHAPES_WALL[side], neighbour.getCollisionShape(...).getFaceShape(DOWN))`)
+    /// is a gap: no scenario has answered `tall` yet, so a kind that earns it would part here.
+    ///
+    /// `None` when nothing about the side moves, which leaves the state alone.
+    pub fn wall_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
+        if !self.is_wall() || !direction.is_horizontal() {
+            return None;
+        }
+        let other = neighbour.block().name();
         let gate = match neighbour.kind() {
             CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
             _ => false,
         };
+        let bars = other == "iron_bars" || other.ends_with("_pane");
         let except = other.ends_with("_leaves")
             || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
-        Some(same_fence || gate || (!except && side_sturdy))
+        let connects = neighbour.is_wall() || bars || gate || (!except && side_sturdy);
+        let now = matches!(self.get(DIRECTION[direction as usize]), Some("low") | Some("tall"));
+        (connects != now).then_some(connects)
     }
 
-    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {
-        match self.kind() {
+    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {        match self.kind() {
             CellState::Fluid { kind, cell } => {
                 let kind = if matches!(kind, FlowKind::Lava { .. }) { FlowKind::Lava { fast: fast_lava } } else { kind };
                 Some((kind, cell))

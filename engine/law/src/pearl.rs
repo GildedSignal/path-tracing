@@ -110,9 +110,10 @@ pub struct PearlState {
     pub tick_count: i32,
     pub fall_distance: f64,
     pub in_water: bool,
-    /// `Entity.getYRot`, `yRotO`'s partner: `Projectile.updateRotation` lerps it from the shot's
-    /// `y_rot` (a summon's `snapTo` writes the same pair), and `Entity.onGround` is set by the move.
-    /// The row is not wired into the body's tick yet, so the two carry where the body was made.
+    /// `Entity.getYRot`, `yRotO`'s partner: `Projectile.updateRotation` lerps it a fifth of the way
+    /// to the motion's facing each tick, from the shot's `y_rot` (a summon's `snapTo` writes the same
+    /// pair), and `Entity.onGround` is set by the move. The pitch the same row writes has no field:
+    /// the trace's `E` row carries the yaw alone.
     pub yaw: f32,
     pub yaw_old: f32,
     pub on_ground: bool,
@@ -246,12 +247,17 @@ pub fn pearl_tick(
     owner_teleportable: bool,
 ) -> Option<PearlLanding> {
     pearl.old_pos = pearl.pos;
+    pearl.yaw_old = pearl.yaw;
     pearl.tick_count += 1;
     use crate::basis::body::{Medium, Order, THROWABLE};
     let (hit, endpoint) = THROWABLE.advance(Order::GravityDragMove, &mut pearl.vel, Medium::Steady(pearl.in_water), 1.0, |delta| {
         trace_motion(world, pearl.pos, delta, pearl.tick_count, (PEARL_WIDTH, PEARL_HEIGHT), entities)
     });
     pearl.pos = endpoint;
+    // `ThrowableProjectile.tick @53-58`: `setPos` onto the hit point or the moved one, then
+    // `updateRotation`, which reads the gravity and drag this tick left. The pitch has no field.
+    let (yaw, _pitch) = crate::basis::body::facing(pearl.vel);
+    pearl.yaw = crate::basis::body::lerp_rotation(pearl.yaw_old, yaw);
 
     if hit != PearlHit::Miss && owner_teleportable {
         Some(PearlLanding {

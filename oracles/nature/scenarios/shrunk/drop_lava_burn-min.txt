@@ -1,0 +1,9 @@
+# drop_lava_burn-min: the smallest world that still parts where drop_lava_burn.txt does (oracles/nature/shrink.sh)
+# signature: FAIL item: its random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 6 lines, 258 cells; here: 6 lines, 258 cells
+box -3 -2 -3 18 8 18
+ticks 30
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:dandelion
+at 0 set 7 1 8 minecraft:lava

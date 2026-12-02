@@ -1,0 +1,7 @@
+# a second `player` op moves the body: a teleport is the one thing that moves a scenario's player
+box -2 -2 -2 17 12 17
+ticks 30
+seed 6789012345678901231
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 10 player 8.5 1 2.5 90 0
