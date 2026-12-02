@@ -1679,11 +1679,27 @@ fn jump_gate(world: &impl World, m: &mut Mob) -> bool {
 /// `LivingEntity.travelInAir` through `handleRelativeFrictionAndCalculateMovement`: the acceleration
 /// of the medium, the input vector, the sweep, the block's speed factor, the drag.
 fn travel(world: &impl World, m: &mut Mob) {
+    // `LivingEntity.travel`'s medium: a body in lava travels in the fluid, everything else in air.
+    if let Some(shallow) = lava_medium(world, m) {
+        travel_in_lava(world, m, shallow);
+        return;
+    }
     let below = body::below_cell(m.position);
     let f = if m.on_ground { math::modified_friction(world.block(below).friction, 1.0) } else { 1.0 };
     // getFrictionInfluencedSpeed, in f32 as the jar computes it.
     let speed = if !m.on_ground { 0.02f32 } else if f as f64 > 0.6 { m.speed * (0.21600002f32 / (f * f * f)) } else { m.speed };
     m.velocity = m.velocity.plus(body::input_vector(Vec3::new(m.sideways as f64, 0.0, m.forward as f64), speed, m.y_rot));
+    move_self(world, m);
+    // getBlockSpeedFactor: the cell at the feet, or the one under them when that one is neutral.
+    let factor = body::speed_factor(world.block(block_pos(m.position)), world.block(below));
+    if factor != 1.0 { m.velocity = m.velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64)); }
+    m.velocity = body::LIVING.after_move(m.velocity, f, |v| v.y -= 0.08);   // Attributes.GRAVITY
+}
+
+/// `Entity.move(MoverType.SELF, ...)`: the sweep of the wanted motion, the move, then
+/// `restituteMovementAfterCollisions`' answer and the contact flags. `move` never writes the
+/// velocity; the caller's drag is what reads the clipped axes.
+fn move_self(world: &impl World, m: &mut Mob) {
     let wanted = m.velocity;
     let bounds = m.box_of();
     let moved = Moved::new(wanted, sweep::collide(world, bounds, CollisionContext::empty(bounds.min.y), wanted, || m.on_ground, m.row.step));
@@ -1693,10 +1709,59 @@ fn travel(world: &impl World, m: &mut Mob) {
     moved.restitute(&mut m.velocity, 0.0, 0.0, || (0.0, 1.0));
     m.horizontal_collision = moved.horizontal();
     m.on_ground = moved.below();
-    // getBlockSpeedFactor: the cell at the feet, or the one under them when that one is neutral.
-    let factor = body::speed_factor(world.block(block_pos(m.position)), world.block(below));
-    if factor != 1.0 { m.velocity = m.velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64)); }
-    m.velocity = body::LIVING.after_move(m.velocity, f, |v| v.y -= 0.08);   // Attributes.GRAVITY
+}
+
+/// `LivingEntity.travelInLava 30-105`: `moveRelative(0.02f, input)`'s own acceleration, the sweep,
+/// then the medium's drag and sink ([`body::lava_drag`]). `jumpOutOfFluid` — the `0.3` lift a body
+/// wedged against a wall takes so it can climb out — is not landed: it needs `Entity.isFree`, and no
+/// scenario has a body pinned in lava yet.
+fn travel_in_lava(world: &impl World, m: &mut Mob, shallow: bool) {
+    let falling = m.velocity.y <= 0.0;
+    let input = body::input_vector(Vec3::new(m.sideways as f64, 0.0, m.forward as f64), 0.02f32, m.y_rot);
+    m.velocity = m.velocity.plus(input);
+    move_self(world, m);
+    m.velocity = body::lava_drag(m.velocity, 0.08, falling, shallow);     // Attributes.GRAVITY
+}
+
+/// `LivingEntity.travel`'s medium question: `shouldTravelInFluid` asks `isInLava` (the box stands in
+/// lava at all) and hands `travelInLava` the depth, whose threshold is `isInShallowFluid`'s
+/// `getFluidJumpThreshold`: `getEyeHeight() < 0.4 ? 0.0 : 0.4`. `None` is a body out of lava, which
+/// travels in air. Water's arm waits for the same row's other half, which no landed scenario parts on
+/// yet: every water scenario's first parting is the mob tick's draws, not its motion.
+fn lava_medium(world: &impl World, m: &Mob) -> Option<bool> {
+    let height = fluid_height(world, m.box_of(), crate::FluidKind::Lava);
+    if height <= 0.0 {
+        return None;
+    }
+    let threshold = if m.row.eye < 0.4 { 0.0 } else { 0.4 };
+    Some(height <= threshold)
+}
+
+/// `Entity.updateFluidHeightAndDoFluidPushing` for one fluid: the tallest column of `kind` a box
+/// stands in, measured above the box's floor, over the cells the box overlaps (`floor` of each low
+/// side up to `ceil` of each high side, less one). A cell whose surface is under the box's floor
+/// contributes nothing; `0.0` is a box that touches none of the fluid.
+fn fluid_height(world: &impl World, bounds: Aabb, kind: crate::FluidKind) -> f64 {
+    let floor = |v: f64| v.floor() as i32;
+    let ceil = |v: f64| v.ceil() as i32;
+    let (lo, hi) = (bounds.min, bounds.max);
+    let mut height = 0.0f64;
+    for x in floor(lo.x)..ceil(hi.x) {
+        for y in floor(lo.y)..ceil(hi.y) {
+            for z in floor(lo.z)..ceil(hi.z) {
+                let cell = world.block([x, y, z]).fluid;
+                if cell.kind != kind {
+                    continue;
+                }
+                let surface = y as f64 + cell.surface_height(world, [x, y, z]) as f64;
+                if surface < lo.y {
+                    continue;
+                }
+                height = height.max(surface - lo.y);
+            }
+        }
+    }
+    height
 }
 
 // ============================================================================

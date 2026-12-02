@@ -1,0 +1,6 @@
+# a player standing still on stone for 100 ticks: gravity, the ground under it, and no drift
+box -2 -2 -2 17 12 17
+ticks 100
+seed 1234567890123456789
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0

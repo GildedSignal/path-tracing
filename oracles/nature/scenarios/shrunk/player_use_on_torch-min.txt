@@ -1,0 +1,6 @@
+# player_use_on_torch-min: the smallest world that still parts where player_use_on_torch.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED use_on: no law entry 
+# source: 10 lines, 256 cells; here: 3 lines, 0 cells
+box -2 -2 -2 17 12 17
+ticks 2
+at 2 use_on 9 0 9 up main
