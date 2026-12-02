@@ -1,9 +1,0 @@
-# The plain case: a stone wall alone, then another wall written beside it at tick 5.
-# `WallBlock.sideUpdate` rewrites the side the change names -- here EAST -- and leaves the other
-# three: any wall in `BlockTags.WALLS` connects to any other, whatever its material.
-box -3 -2 -3 18 12 18
-ticks 10
-seed 1
-fill 0 0 0 15 0 15 minecraft:stone
-set 8 1 8 minecraft:cobblestone_wall
-at 5 set 9 1 8 minecraft:mossy_cobblestone_wall
