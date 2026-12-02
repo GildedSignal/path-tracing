@@ -757,6 +757,70 @@ impl SimLivingEntity {
 
 }
 
+/// One stack a client put in a slot: the item as the law names it (`minecraft:bread`) and its
+/// count. The law holds no component data, so a stack is its item and its amount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stack {
+    pub item: &'static str,
+    pub count: i32,
+}
+
+/// The scenario's player: the law's own body ([`crate::PlayerState`], the bit-exact body the bot
+/// flies with), the input its connection delivers for each tick, and the slots a client fills.
+///
+/// A server player is not in the level's entity list in the jar — `PlayerList` holds it and its
+/// game tick is the one its connection makes (`ServerGamePacketListenerImpl.tick` →
+/// `ServerPlayer.doTick`) — so [`SimWorld::step_tick`] ticks it after the entity phase, which is
+/// where the bot's planner ticks it too: one mechanism, both callers.
+#[derive(Clone, Debug)]
+pub struct SimPlayer {
+    pub state: crate::PlayerState,
+    /// The input the connection last delivered and holds until it delivers another.
+    pub input: crate::Input,
+    /// The slots a client filled (`hold`), by the jar's index: 0-8 the hotbar, 9-35 storage,
+    /// 36-39 the armour, 40 the offhand.
+    pub slots: std::collections::BTreeMap<usize, Stack>,
+    /// `Inventory.getSelectedSlot`: the hotbar slot the held item comes from.
+    pub selected: usize,
+    /// `Entity.isRemoved`.
+    pub removed: bool,
+    /// `Entity.random`, seeded from the trace's `R` line as every other body's is.
+    pub random: crate::math::JavaRandom,
+    /// The rule the body's tick refused, by name. The law's own body stops there rather than run
+    /// half a tick, and the judge prints the name instead of guessing the rest.
+    pub refused: Option<String>,
+}
+
+impl Default for SimPlayer {
+    fn default() -> Self {
+        Self {
+            state: crate::PlayerState::default(),
+            input: crate::Input::default(),
+            slots: std::collections::BTreeMap::new(),
+            selected: 0,
+            removed: false,
+            random: crate::math::JavaRandom::new(0),
+            refused: None,
+        }
+    }
+}
+
+impl SimPlayer {
+    /// `Player`'s constructor's placement: the body at the position a scenario names, facing what
+    /// it names. `snapTo` writes the rotation, so the input carries it too (the tick's first cause
+    /// is the input's rotation).
+    pub fn at(position: Vec3, yaw: f32, pitch: f32) -> Self {
+        let input = crate::Input { yaw, pitch, ..Default::default() };
+        Self { state: crate::PlayerState { position, yaw, pitch, ..Default::default() }, input, ..Self::default() }
+    }
+
+    /// The slots the inventory holds, in the order `Inventory.save` writes them (slot index),
+    /// indexed from 0 as the trace's `Inventory[i]` paths are.
+    pub fn inventory(&self) -> Vec<(usize, Stack)> {
+        self.slots.iter().filter(|(_, s)| s.count > 0).map(|(slot, s)| (*slot, *s)).collect()
+    }
+}
+
 /// Summary returned by [`SimWorld::step_tick`] for one full Mojang 26.2 server tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorldTick {
@@ -867,6 +931,9 @@ pub struct SimWorld<'a, W: World> {
     /// The scenario's seed, which the seed clock counts from (`CLOCK` starts there).
     seed: i64,
     pub living_entities: Vec<SimLivingEntity>,
+    /// The scenario's one server player: the law's own body, driven by an input a tick. `None` in a
+    /// world a bot only plans in.
+    pub player: Option<SimPlayer>,
     pub pressure_plate_positions: BTreeSet<BlockPos>,
     pub tripwire_positions: BTreeSet<BlockPos>,
     crowd_index: SpatialCrowdIndex,
@@ -921,6 +988,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             unseeded: 0,
             seed: 0,
             living_entities: Vec::new(),
+            player: None,
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
@@ -4047,6 +4115,24 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
 
+    /// The player's own game tick, where its connection makes it: the movement tick and then
+    /// `ServerPlayer.doTick`'s server-owned chain, as one [`crate::core::server_tick`]. The body
+    /// holds the rule it refused by name and stops there; a removed body does not tick.
+    ///
+    /// The input is the connection's, not the level's: `move` and `look` write it, the tick reads
+    /// it, and the bot's planner writes the same field. One mechanism for both.
+    fn tick_player(&mut self) {
+        let Some(player) = self.player.as_mut() else { return };
+        if player.removed || player.refused.is_some() {
+            return;
+        }
+        let input = player.input;
+        match crate::core::server_tick(&mut player.state, &self.world, &input) {
+            Ok(_) => {}
+            Err(crate::core::Refusal(rule)) => player.refused = Some(rule),
+        }
+    }
+
     fn trigger_entities(&self) -> Vec<TriggerEntity> {
         self.living_entities.iter().filter(|entity| entity.alive)
             .map(SimLivingEntity::as_trigger_entity).collect()
@@ -4169,6 +4255,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         // Phase 5: BlockEntities (moving pistons)
         let block_entities_ticked = self.tick_block_entities();
         self.ticking = false;
+
+        // The player's own game tick, after the level's: its connection makes it, not the level's
+        // entity loop (a server player is in `PlayerList`, not in the level's list).
+        self.tick_player();
 
         WorldTick {
             game_time: gt,
