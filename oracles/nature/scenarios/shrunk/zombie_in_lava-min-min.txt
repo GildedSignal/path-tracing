@@ -1,0 +1,6 @@
+# zombie_in_lava-min-min: the smallest world that still parts where zombie_in_lava-min.txt does (oracles/nature/shrink.sh)
+# signature: FAIL zombie: its random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 4 lines, 1 cells; here: 3 lines, 0 cells
+box -3 -2 -3 18 8 18
+ticks 1
+at 0 summon minecraft:zombie 8.5 1 8.5 0 0 0 0
