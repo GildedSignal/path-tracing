@@ -25,6 +25,13 @@ $bought" > /dev/null 2>&1; then
     if [ -n "$left" ]; then echo "   CONFLICT: $left"; git merge --abort; continue; fi
     if ! git commit -q --no-edit > /tmp/integrate-commit.txt 2>&1; then echo "   COMMIT REFUSED: $(tail -1 /tmp/integrate-commit.txt)"; git merge --abort; continue; fi
   fi
+  # The goal is the fewest generators: a merge that grows the law (outside the judge) is refused unless the
+  # integrator declared what it buys (LAW_BUDGET=<lines>, a row on a named generator). Folds shrink it.
+  grown=$(git diff --numstat HEAD~1 HEAD -- engine/law/src ':!engine/law/src/bin' | awk '{ n += $1 - $2 } END { print n + 0 }')
+  echo "   law $grown lines"
+  if [ "$grown" -gt "${LAW_BUDGET:-0}" ]; then
+    echo "   GROWTH REFUSED: the law grew $grown lines over a budget of ${LAW_BUDGET:-0}"; git reset -q --hard HEAD~1; continue
+  fi
   if ! bash oracles/nature/judge.sh --accept > /tmp/integrate-judge.txt 2>&1; then
     echo "   RATCHET REFUSED: $(grep -E '^FELL' /tmp/integrate-judge.txt | head -3 | tr '\n' ' ')"; git reset -q --hard HEAD~1; continue
   fi

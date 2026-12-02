@@ -26,8 +26,9 @@ Labour is cheap and verification is the bottleneck: a lane that ports a mechanis
 
 ## The order
 
-1. **The army**, by the census, what the bot meets first first; merges gated by the ratchet; a fold sweep by the strongest model every twenty silos; the scheduler and generator proposals ([generators](../jobs/port-judge/generators.md)) handed out as folds.
-2. **The judge keeps widening** as lanes need it: items, primed TNT, minecarts and mob AI in the law runner; the state a command writes the law has no field for (effects, equipment, the sky); scheduled ticks and block events in the trace; the derived and transcribed tables judged against nature.
+1. **The folds, before any more army:** the yarn prints 48 silos and 0 reduced, and the army grew the law in modules, not rows. Three folds by the strongest model, each judged and each shrinking the law: every body one row of `body` ([fold-bodies](../jobs/fold-bodies/prompt.md)), the random and each body's AI one draw schedule ([fold-random](../jobs/fold-random/prompt.md)), fluids, wire power and light one tropical closure ([fold-closure](../jobs/fold-closure/prompt.md)). A merge that grows the law outside the judge is refused unless it names the generator it is a row of (`integrate.sh`'s `LAW_BUDGET`). The wish list is rows on these: the Dragon is a body with the sweep off, a 24-node graph and a phase table; its parts are linked boxes; a crystal's heal is the health row.
+2. **The army** after the folds, by the census, on the rows they leave.
+3. **The judge keeps widening** as lanes need it: items, primed TNT, minecarts and mob AI in the law runner; the state a command writes the law has no field for (effects, equipment, the sky); scheduled ticks and block events in the trace; the derived and transcribed tables judged against nature.
 
 The pathfinding algorithm is being rethought in parallel; the law serves any planner.
 
