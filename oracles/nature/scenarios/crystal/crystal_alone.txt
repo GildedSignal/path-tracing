@@ -1,0 +1,10 @@
+# The plain case: a crystal keeps the place its summon gave it — and the floor under it going away is
+# what wakes the trace up (a scenario nature does not change after tick 0 is INERT, never a proof).
+# `EndCrystal.tick` counts `time`, applies the blocks it stands in and asks the fight; it never runs
+# `move`, so there is no gravity and no landing, and `onGround` stays the false `Entity`'s constructor
+# leaves. A body that obeyed `Entity`'s motion would be a block lower by tick 7.
+box -8 0 -8 8 12 8
+ticks 20
+set 0 1 0 minecraft:stone
+summon minecraft:end_crystal 0.5 2.0 0.5 0 0 0
+at 6 set 0 1 0 minecraft:air

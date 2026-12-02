@@ -1,0 +1,12 @@
+# loot_flowers_water: the plain case — water falls onto a flower standing on dirt; the flower goes
+# and its loot table is paid where it stood (`WaterFluid.beforeDestroyingBlock` =
+# `Block.dropResources`): one stack of one dandelion, three jitter doubles from the level's random,
+# six LCG steps. The flow then walks along the row, one drop per flower.
+box -3 -2 -3 6 8 6
+ticks 30
+seed 3953665521670261466
+fill 0 0 0 3 0 3 minecraft:dirt
+set 0 1 0 minecraft:dandelion
+set 1 1 0 minecraft:dandelion
+set 2 1 0 minecraft:dandelion
+at 0 set 1 2 0 minecraft:water

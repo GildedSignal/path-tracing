@@ -1,0 +1,11 @@
+# wall_arm_under_stone: the arm a wall writes is `low` or `tall` by what covers it above
+# (`makeWallState` asks `isCovered` of the cell above's DOWN face). A stone over the wall's own cell
+# is a full face, so the arm the arriving wall draws goes `tall` -- and with the arms' line still
+# one-sided, the post stays.
+box -3 -2 -1 18 8 12
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+set 8 2 8 minecraft:stone
+at 2 set 9 1 8 minecraft:cobblestone_wall

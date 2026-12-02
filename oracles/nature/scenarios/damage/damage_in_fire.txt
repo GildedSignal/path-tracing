@@ -1,0 +1,9 @@
+# A player standing in a fire block: one damage a hit, windowed, and the eight ticks of fire the
+# cell sets behind it. The fire may go out on its own, which is the block trace's business; the
+# parting this row is for is the player's own `Health`.
+box -2 -2 -2 17 12 17
+ticks 60
+seed 3953665521670261468
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:fire
+at 0 player 8.5 1 8.5 0 0

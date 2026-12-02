@@ -1,0 +1,9 @@
+# fall: an anvil from twenty-four cells, the longest fall the box holds, and the extreme of the same
+# recurrence: `fall_distance` reaches the largest value the corpus carries. The anvil is the one
+# falling block that hurts what it lands on, so its row is the only one with `HurtEntities 1`,
+# `FallHurtAmount 2.0` and a `FallHurtMax` it reads: every other kind carries zeroes there.
+box -3 -2 -3 18 26 18
+ticks 60
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 set 8 24 8 minecraft:anvil[facing=north]

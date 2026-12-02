@@ -1,0 +1,10 @@
+# fall: the hook is one body's. A gravel hangs in a web while a sand falls into the floor
+# beside it: the multiplier a cell writes goes onto the body it met (`Entity.stuckSpeedMultiplier`),
+# so the two bodies' flights are each their own and a state the level shares would part here.
+box -3 -2 -3 18 22 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 4 10 8 4 10 8 minecraft:cobweb
+at 0 set 4 20 8 minecraft:gravel
+at 0 set 11 14 8 minecraft:sand

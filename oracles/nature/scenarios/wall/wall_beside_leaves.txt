@@ -1,0 +1,9 @@
+# wall_beside_leaves: `Block.isExceptionForConnection` -- the face is full, the block is not one a
+# wall joins. The wall's east stays `none`, so the leaves are the row's own negative case and the
+# stone beside it is the positive one.
+box -3 -2 -1 18 8 12
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+at 2 set 9 1 8 minecraft:oak_leaves[persistent=true]

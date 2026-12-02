@@ -51,6 +51,19 @@ pub fn fall_damage(cells: i32, per_distance: f32, max: i32) -> f32 {
 /// scheduled-tick queue (`onPlace @0-9`, `updateShape @0-30`).
 pub const DELAY_AFTER_PLACE: i32 = 2;
 
+/// `Entity.move`'s fall reset, which runs before the move: a body that already carries a fall
+/// distance and moves at least a block (length squared `>= 1.0`) looks `min(|movement|, 8)` cells
+/// ahead for a cell that stops a fall — a water cell or a block the jar's `fall_damage_resetting`
+/// row names — and starts its distance again from zero. A slower body looks at nothing, however deep
+/// the water it is in.
+pub fn resets_fall_ahead(from: Vec3, movement: Vec3, reaches: impl FnMut(crate::BlockPos) -> bool) -> bool {
+    if movement.length_sqr() < 1.0 {
+        return false;
+    }
+    let reach = movement.length_sqr().sqrt().min(8.0);
+    crate::basis::ray::cells(from, from.plus(movement.normalize().scale(reach)), reaches)
+}
+
 /// `FallingBlockEntity.fall` leaves `hurtEntities` `false` (`-…`); only two classes call
 /// `setHurtsEntities`, and this is the row of each: an anvil hurts `2.0f` a cell to `40`, a
 /// stalactite hurts its own height rule (see [`stalactite_hurt`]) to the same `40`, and every other
@@ -62,6 +75,9 @@ pub const INERT_HURT: Option<(f32, i32)> = None;
 
 pub const ANVIL_PER_DISTANCE: f32 = 2.0;
 pub const ANVIL_MAX_DAMAGE: i32 = 40;
+/// `FallingBlockEntity`'s `fallDamageMax` field as its constructor leaves it: forty for every kind,
+/// an anvil's `setHurtsEntities` naming the same number. A sand that hurts nothing still carries it.
+pub const FALL_HURT_MAX: i32 = 40;
 
 /// `SpeleothemBlock.spawnFallingStalactite 34-65`: `max(1 + break_y - tip_y, 6)` per block, max 40.
 #[inline]

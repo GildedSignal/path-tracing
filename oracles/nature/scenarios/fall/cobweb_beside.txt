@@ -1,0 +1,10 @@
+# fall: the hook's negative: a web in the cell *beside* the body's column. `Entity.checkInsideBlocks`
+# reads the box the move ended in, deflated by `1e-5`; a gravel's box is 0.98 wide, so a body dropped
+# into the middle of a cell never reaches the cell next to it. The flight must be the plain one, and
+# the web is judged as a cell, not as a hook.
+box -3 -2 -3 18 22 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 9 10 8 9 10 8 minecraft:cobweb
+at 0 set 8 20 8 minecraft:gravel
