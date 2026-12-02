@@ -1,0 +1,7 @@
+# a hunger effect with no verb: the game's food bar drains, and the law's effect book is empty
+box -2 -2 -2 17 12 17
+ticks 120
+seed 8901234567890123457
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 0 cmd effect give @p minecraft:hunger 5 199 true
