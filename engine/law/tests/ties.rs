@@ -44,6 +44,12 @@ use law::items::{
 use law::ticks::TickPriority;
 use law::{BlockPos, Vec3};
 
+/// The witness's world for `items::tick`'s move: one plane under a body resting exactly on it, so a
+/// downward move stops where the body stands and a horizontal or upward one is left alone.
+fn floor(_at: Vec3, wanted: Vec3) -> Vec3 {
+    Vec3::new(wanted.x, if wanted.y < 0.0 { 0.0 } else { wanted.y }, wanted.z)
+}
+
 /// A 64-bit LCG, the deterministic stand-in for a shuffle: no dependency, no wall clock, and every
 /// run of the test draws the same orders.
 fn shuffle(order: &mut [usize], seed: u64) {
@@ -163,11 +169,6 @@ impl Kind for Edge {
 /// The body's cell, and the plane it rests on.
 const CELL: BlockPos = [3, 64, 5];
 const GROUND: f64 = 64.0;
-/// The world's one collision shape, as `Entity.move` hands a move back: the delta stops at the plane
-/// where it would cross it going down, and runs unchanged where it would not.
-fn plane(at: Vec3, y: f64) -> impl FnOnce(Vec3) -> Vec3 {
-    move |wanted| if at.y + wanted.y <= y && wanted.y <= 0.0 { Vec3::new(wanted.x, y - at.y, wanted.z) } else { wanted }
-}
 /// Stone's `Block.getFriction()`.
 const STONE: f32 = 0.6;
 /// `ItemEntity.<init>` / `drop_origin`: every dropped stack carries this pickup delay.
@@ -276,8 +277,7 @@ impl Facts {
         let born = self.born();
         for (step, slot) in cycle.iter_mut().enumerate() {
             *slot = body;
-            let at = body.position;
-            items::tick(&mut body, born + step as i32 + 1, Fluid::None, STONE, 0.0, plane(at, self.ground));
+            items::tick(&mut body, born + step as i32 + 1, Fluid::None, STONE, floor);
         }
         Phase { facts: *self, cycle }
     }
@@ -392,8 +392,7 @@ fn one_machine_two_orders() {
     let mut dense = facts.body;
     for t in 1..=LIFETIME as u64 {
         let now = t as i32;
-        let at = dense.position;
-        let events = items::tick(&mut dense, now, Fluid::None, STONE, 0.0, plane(at, GROUND));
+        let events = items::tick(&mut dense, now, Fluid::None, STONE, floor);
 
         // The four crossings: what the law reported this tick against what the schedule the
         // certificate read says is due. Three of them replace a field the body used to carry —

@@ -165,6 +165,27 @@ impl AffineBody {
     }
 }
 
+/// `LivingEntity.travelInLava 30-105`: the medium's own drag and sink, after the move. Deep lava
+/// scales the whole velocity by `0.5`; shallow lava scales `(0.5, 0.8f, 0.5)` and then takes
+/// `getFluidFallingAdjustedMovement`'s vertical (`y - gravity / 16`, or `-0.003` flat when the fall
+/// already sits at that fixed point). Either way the vertical then loses `gravity / 4` — a body in
+/// lava sinks a quarter as fast as it falls, which is why one resting in a pool holds `vy` at
+/// `-0.02` and not at the air's `-0.0784`. No mob in the law sprints, so the jar's `isSprinting`
+/// gate on the falling adjustment is not a parameter here.
+#[inline]
+pub fn lava_drag(v: Vec3, gravity: f64, falling: bool, shallow: bool) -> Vec3 {
+    let adjusted = |y: f64| {
+        if falling && (y - 0.005).abs() >= 0.003 && (y - gravity / 16.0).abs() < 0.003 { -0.003 }
+        else { y - gravity / 16.0 }
+    };
+    let sunk = if shallow {
+        Vec3::new(v.x * 0.5, adjusted(v.y * (0.8f32 as f64)), v.z * 0.5)
+    } else {
+        v.scale(0.5)
+    };
+    if gravity == 0.0 { sunk } else { sunk.plus(Vec3::new(0.0, -gravity / 4.0, 0.0)) }
+}
+
 /// `Entity.getBlockSpeedFactor` over the two cells the jar reads: the one at the body's feet, and
 /// the one below it when the feet's is neutral. A water cell stops at the feet (the jar excludes
 /// water and a bubble column from the look under), so a body standing in water keeps the water's
@@ -270,10 +291,21 @@ pub fn spread(inaccuracy: f32, draws: [f64; 6]) -> Vec3 {
 #[inline]
 pub fn shoot(direction: Vec3, power: f32, spread: Vec3) -> Vec3 { direction.normalize().plus(spread).scale(power as f64) }
 
-/// `Projectile.shoot @25-88`: the facing `(yRot, xRot)` of a shot velocity, through `Mth.atan2`.
+/// `Projectile.shoot @25-88` and `Projectile.updateRotation`: the facing `(yRot, xRot)` of a
+/// velocity, through `Mth.atan2` times the jar's `57.2957763671875d` — `180.0f / (float)Math.PI`
+/// as a widened float, not the quotient's own double.
 pub fn facing(v: Vec3) -> (f32, f32) {
-    let deg = (180.0f32 / (std::f64::consts::PI as f32)) as f64;
+    let deg = 57.295_776_367_187_5f64;
     ((crate::math::atan2(v.x, v.z) * deg) as f32, (crate::math::atan2(v.y, v.horizontal_sqr().sqrt()) * deg) as f32)
+}
+
+/// `Projectile.lerpRotation`: a fifth of the way from the previous tick's facing to the target,
+/// the target first brought within half a turn of it (the jar's two loops, in that order).
+pub fn lerp_rotation(old: f32, target: f32) -> f32 {
+    let mut from = old;
+    while target - from < -180.0 { from -= 360.0; }
+    while target - from >= 180.0 { from += 360.0; }
+    from + 0.2 * (target - from)
 }
 
 /// `Projectile.shootFromRotation @0-113`: the shot along the aim (the roll offsets the

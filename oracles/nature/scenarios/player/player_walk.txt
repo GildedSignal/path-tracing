@@ -1,0 +1,7 @@
+# a player walking forward for 40 ticks: the law's movement, bit for bit, and the food clock it moves
+box -2 -2 -2 17 12 17
+ticks 40
+seed 2345678901234567891
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 1 move 1 0 0 0 0
