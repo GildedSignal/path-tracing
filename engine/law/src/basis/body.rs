@@ -291,10 +291,21 @@ pub fn spread(inaccuracy: f32, draws: [f64; 6]) -> Vec3 {
 #[inline]
 pub fn shoot(direction: Vec3, power: f32, spread: Vec3) -> Vec3 { direction.normalize().plus(spread).scale(power as f64) }
 
-/// `Projectile.shoot @25-88`: the facing `(yRot, xRot)` of a shot velocity, through `Mth.atan2`.
+/// `Projectile.shoot @25-88` and `Projectile.updateRotation`: the facing `(yRot, xRot)` of a
+/// velocity, through `Mth.atan2` times the jar's `57.2957763671875d` — `180.0f / (float)Math.PI`
+/// as a widened float, not the quotient's own double.
 pub fn facing(v: Vec3) -> (f32, f32) {
-    let deg = (180.0f32 / (std::f64::consts::PI as f32)) as f64;
+    let deg = 57.295_776_367_187_5f64;
     ((crate::math::atan2(v.x, v.z) * deg) as f32, (crate::math::atan2(v.y, v.horizontal_sqr().sqrt()) * deg) as f32)
+}
+
+/// `Projectile.lerpRotation`: a fifth of the way from the previous tick's facing to the target,
+/// the target first brought within half a turn of it (the jar's two loops, in that order).
+pub fn lerp_rotation(old: f32, target: f32) -> f32 {
+    let mut from = old;
+    while target - from < -180.0 { from -= 360.0; }
+    while target - from >= 180.0 { from += 360.0; }
+    from + 0.2 * (target - from)
 }
 
 /// `Projectile.shootFromRotation @0-113`: the shot along the aim (the roll offsets the
