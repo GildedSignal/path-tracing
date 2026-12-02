@@ -1,58 +1,55 @@
-port-5: tasks closed 2 of claimed 2 (4f7e6e11a737, the wall beside a gate; 052b6e2e0e96, the plate a `set` pressed); PASS 276 -> 289 on the lane and 299 on the merge (port/judge brought the rest), rose 13, fell 0, two rows FAIL -> INERT; ratchet ok; law +175 -13 lines; `cargo test --release` green on the merge; returned: 797a9f844680 (the item body's lateral motion, a family this lane is not porting); b3's next step is now the law's: the judge summons TNT and refuses it for `no law body`, so a primed TNT body in `SimWorld` with its fuse in the wheel is the first piece, then the minecart's body; the End crystal is still refused (`no law row in the judge yet`).
+port-5: tasks closed 0 of claimed 13 (every one returned with the build, lane or file it needed); PASS 299 -> 318 (rose 19, fell 0), ratchet ok; law +675 -133 (the merge's lines, and one shape block where port/judge read two); family 1 claimed: its environment half now judged, `damage_drown` PASS, `damage_in_fire` and `damage_in_lava` name one shared draw in the hurt path plus the fire block's own age tick; b3 still waits on the judge's `summon` arm (b4).
 
 ## This session in the order it happened
 
-1. **The gate was already green** on the branch the queue left me: `judge.sh` over 375
-   scenarios, PASS 276 REFUSED 21 FAIL 78, rose 0, fell 0.
-2. **Build b3's step 0 is still the judge's**, unchanged from the last session: `Held` in
-   `engine/law/src/bin/judge.rs` has no TNT and no minecart and its `summon` arm refuses both, and
-   `judge.rs` is in the recipe's *Never* list. So b3 waits on the integrator; the wall work below
-   is the next thing the queue's control showed (`4f7e6e11a737`, two scenarios, one mechanism).
-3. **The wall's own row** — `WallBlock.updateShape` had no law at all (`jobs/yarn-ball/coverage.md`
-   named it: "the wall's own connection is a gap"). It is the fence's row plus three terms, read
-   off 26.2's bytecode:
+1. **The merge waited for a hand.** `port/judge` had 38 commits and both lanes had ported the
+   fence/bars/wall shape block twice: mine reads `fence_side_after`, `bars_side_after` and
+   `wall_shape_after` through `gate_across` and `cannot_attach`, with `tall` arms and a post;
+   port/judge's `cross_side_after` folds the fence and the bars into one arm that writes `low` and
+   nothing else. Mine is the successor, so the merge keeps it and keeps port/judge's own new rows
+   (`SurviveRule::FloorIn`, `SUPPORTS_VEGETATION`, `reasks_survival_on` — a flower stands on dirt
+   and pops off stone). Three scenarios had two homes (mine in `bars/` and `wall/`, the connect
+   lane's in `connect/`): the name is the baseline's key, so the connect lane's copies stayed and
+   mine went. Gate on the merge: PASS 299 -> 317, fell 0; `cargo test --release` green.
 
-   | jar method | what the law now reads |
+2. **The queue has nothing a port lane can close.** Thirteen claims, thirteen returns, each with
+   the thing it waits on: the mob tick (b2, port-4), the item body (b1, port-2), fluid and the
+   pearl (family 0, port-13), the judge's verbs (`attack`, `use`, `use_on`, `damage`, `effect`,
+   `time set`, `summon end_crystal`, the arena, and the body it adopts after the world removed it),
+   the harness's pinned player (`player_walk`, `player_fall`: a server player's position is its
+   client's), and the effect book (`player_hunger`: the hunger effect's `0.005*(amplifier+1)` a
+   tick with no field to land in). Two chaoses (`box_07`, `box_37`) are a body the judge adopts and
+   two draws at a landing with no small scenario to name either.
+
+3. **Family 1, claimed: `damage received`.** Its mitigation half (armour, toughness, protection,
+   the window, the higher-hit override) needs the judge's `damage` arm to call `core::hurt` — today
+   it writes `state.health` straight, and the law's chain sits unread. Its *environment* half needs
+   nothing: `core::server_tick` runs `env_damage::ask` itself, so a scenario can hurt a player with
+   the world. Four rows, three kept:
+
+   | row | nature's answer |
    |---|---|
-   | `WallBlock.connectsTo` | any wall (`#walls`, any family), a full face `cannotAttach` does not except, `IronBarsBlock` (bars and panes), a fence gate across the change |
-   | `makeWallState` | `low`, or `tall` where the cell above's DOWN face covers the arm |
-   | `shouldRaisePost` | a wall above that keeps its post, a lone cell, an uneven junction, a straight run of `tall` arms, and otherwise the above cell covering the post's square (`WALL_POST_OVERRIDE` or a full face) |
-
-   The gate rule and the exception list moved to `gate_across` and `cannot_attach`, which the
-   fence and the wall now both read; `IronBarsBlock.attachsTo` is the wall's row without the gate,
-   so the panes got their side row in the same shape (`bars_side_after`).
-
-4. **Judged** by `oracles/nature/scenarios/wall/` (seven) and `scenarios/bars/` (three):
-   `fence_gate_in_wall` and `fence_gate_in_wall-min` rose from FAIL (the queue's task, closed), and
-   `wall_beside_bars` named the panes' row, which is the second commit.
-
-5. **The queue's next shape row: a sensor is not armed by a write** (`052b6e2e0e96`,
-   `w7-10-min`). A `polished_blackstone_pressure_plate[powered=true]` set in the air stayed
-   unchanged in nature forever and fell in the law at tick 20: `on_place` armed the row's crossing
-   on any write, so a scenario's `set` looked like a press. `PressurePlateBlock`, `ButtonBlock`,
-   `TripwireBlock` and `TripwireHookBlock` have no `onPlace` -- their tick is `checkPressed`'s, at
-   `scheduleTick(pos, this, getPressedTime())` -- so the arm moved to `sensor_input`, where the
-   rule that presses writes the field, and `on_place` no longer arms a sensor. Judged by the two
-   `w7-10` worlds: both go FAIL -> INERT (nature moves nothing, and now the law does not either).
-   My own `sensor_set_pressed` (a plate, a button and a tripwire hook written pressed, 40 ticks)
-   reached INERT in the same run and was dropped rather than kept as a row that proves nothing.
+   | `damage_drown` | **PASS** over 420 ticks: the air clock, the two a window, and the food the hurt costs are the law's already |
+   | `damage_in_fire` | the level's random one draw short at tick 1; the fire block `age=1` at tick 31 where the law leaves the cell still; the in-fire hit's 0.1 exhaustion landing one hit late |
+   | `damage_in_lava` | the player's random one draw short at tick 1 — the **same** draw `player_totem_lethal` is short of, so the queue's signature groups them: one draw in the hurt path, not the lava's |
+   | `damage_cactus` | dropped: its first parting is the player's `y` (nature pins the body, the law's push-out moves it), which is the harness's, not a law row |
 
 ## Leads, found and not taken
 
-- **A press that is not a write.** The release a body's press owes is unjudged: the only scenario
-  that puts a body on a plate (`pig` in the plate's cell) parts first on the pig's own random
-  (`0ccc5ec619cd`, b2's mob tick), so `sensor_input`'s arm is exercised by no row yet. A body with
-  no AI in the cell -- an item or an arrow on a wooden plate -- is the scenario to write.
-
-- **A partial cover over an arm.** `makeWallState` asks `isCovered(above's DOWN face,
-  TEST_SHAPES_WALL[side])`, whose test strip is 2 wide and runs to 9/16 -- so a wall standing on a
-  wall's own arm goes `tall` and a stair's step over an arm can go `low`. The law reads the whole
-  face (`sturdy_faces`' DOWN bit, `SupportType.FULL`), which is exact for a full block, a slab or a
-  stair's bottom and wrong only where the above shape is narrower than the strip. `wall_above_arm`
-  is the scenario that would settle it.
-- **The post's own square.** `isCovered(aboveDown, TEST_SHAPE_POST)` is a 2x2 post test; the law
-  reads a full face, so a `moving_piston` above (a mask the jar will not answer without a world)
-  reads as no post. Nothing judges it today.
-- **`getStateForPlacement`** of a wall reads `connectsTo` for its four sides the way `updateShape`
-  does; `place.rs` still writes the default state, so a wall placed by the bot has no arms until a
-  neighbour changes. Nothing in the corpus places a wall through a player yet.
+- **One draw in the hurt path.** `damage_in_lava` and `player_totem_lethal` both take one LCG step
+  fewer than nature on the body's own random at the tick it is hurt, so one call in the jar's hurt
+  chain draws once and the law draws none. `LivingEntity.getVoicePitch` is two (`nextFloat` twice),
+  so it is not the hurt sound's pitch alone; the seed and the state after the step are in nature's
+  cache, and the replay against `math::JavaRandom` names the call. Three rows close together.
+- **The fire block's own age.** A `set` fire cell in nature ages at tick 31 and the law's never
+  schedules the tick: `FireBlock.tick`'s `AGE` bump and whatever scheduled it from a `set` (no
+  `onPlace`, so it is not the placement).
+- **`Effect` still has no home in the law's body.** Four returned tasks and `player_hunger` all end
+  at the same wall: `active_effects[…]` is unjudged because nothing holds one. It is b4's `effect
+  give` and family 7's book.
+- **`HurtTime` and `Fire` are unjudged paths that would catch what these rows only infer.** Both
+  are in the law (`s.hurt_time`'s row, `s.fire`) and neither is printed by the judge's `state_of`.
+- **The wall's partial cover.** `makeWallState`'s `tall` asks `isCovered(above's DOWN face,
+  TEST_SHAPES_WALL[side])`, a 2-wide strip to 9/16; the law reads the whole face. `wall_above_arm`
+  is still the scenario that would settle it, and `getStateForPlacement` of a wall still writes the
+  default state in `place.rs`.
