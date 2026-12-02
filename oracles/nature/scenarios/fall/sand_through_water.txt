@@ -1,0 +1,9 @@
+# fall: sand dropped into a column of water. The fluid is not what the body lands on, so the fall
+# distance it carries is read through the whole column, and the water's own cells are judged beside
+# the body's state: the mechanism meets the fluid it falls through.
+box -3 -2 -3 18 22 18
+ticks 60
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 8 1 8 8 12 8 minecraft:water
+at 0 set 8 20 8 minecraft:sand

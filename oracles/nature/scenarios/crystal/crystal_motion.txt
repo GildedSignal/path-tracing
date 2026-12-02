@@ -1,0 +1,10 @@
+# The extreme: a crystal summoned with a velocity keeps every bit of it and none of it moves the body.
+# There is no tick that would spend it, so the `E` row's motion is the summon's, unchanged, while the
+# stone the crystal stands on is taken away under it: a body that ran `Entity`'s motion would long since
+# be off the box, and one with gravity would be a block lower.
+box -8 0 -8 8 12 8
+ticks 20
+set 0 1 0 minecraft:stone
+set 4 1 4 minecraft:stone
+summon minecraft:end_crystal 0.5 2.0 0.5 0.25 0.5 -0.125
+at 6 set 0 1 0 minecraft:air

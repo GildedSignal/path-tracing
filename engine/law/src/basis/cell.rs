@@ -723,80 +723,117 @@ impl StateId {
     /// (`nether_brick_fence` included), and `FenceGateBlock` is not one.
     pub fn is_fence(self) -> bool { self.block().name().ends_with("_fence") }
 
-    /// `IronBarsBlock`: the one shape class whose sides attach to bars and to walls alike, read off
-    /// the name (`iron_bars`, and whatever bars a later jar adds).
-    pub fn is_bars(self) -> bool { self.block().name().ends_with("_bars") }
-
-    /// `FenceBlock.updateShape` and `IronBarsBlock.updateShape`: a fence's and a bar's four sides are
-    /// state, and a **horizontal** change writes the one it names -- `connectsTo`, which the two
-    /// classes spell with two arms that are not the same:
+    /// `FenceBlock.updateShape`: a fence's four sides are state, and a **horizontal** change writes
+    /// the one it names -- `connectsTo(neighbourState, isSideSolid, direction)`:
     ///
-    /// - a fence: another fence of the same family (`BlockTags.WOODEN_FENCES`, which
+    /// - `isSameFence`: another fence of the same family (`BlockTags.WOODEN_FENCES`, which
     ///   `nether_brick_fence` is not in) -- a fence carries no side-solid face, so nothing else
-    ///   holds two fences together -- or a `FenceGateBlock` that sits **across** the change: a gate's
-    ///   `facing` is the way through it, so the fences beside a gate share no axis with that facing;
-    /// - a bar (`IronBarsBlock.attachsTo`): another bar, or a `BlockTags.WALLS` cell, and no gate;
-    /// - both: a side-solid neighbour the jar does not except from connection (`Block.cannotAttach`:
+    ///   holds two fences together;
+    /// - a `FenceGateBlock` that sits **across** the change: a gate's `facing` is the way through
+    ///   it, so the fences beside a gate share no axis with that facing. Nature writes the side
+    ///   true for a gate turned across the change and leaves it alone for one turned along it
+    ///   (`scenarios/connect/fence_beside_gate_across` and `fence_beside_fence_gate`);
+    /// - a side-solid neighbour the jar does not except from connection (`Block.cannotAttach`:
     ///   leaves, a barrier, a pumpkin, a melon, a jack o'lantern).
     ///
-    /// `None` when this cell is neither and the change is not horizontal, which leaves the state
+    /// `None` when this cell is no fence or the change is not horizontal, which leaves the state
     /// alone.
-    pub fn cross_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
-        let bars = self.is_bars();
-        if !(self.is_fence() || bars) || !direction.is_horizontal() {
+    pub fn fence_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
+        if !self.is_fence() || !direction.is_horizontal() {
             return None;
         }
         let other = neighbour.block().name();
-        let same_class = if bars {
-            neighbour.is_bars() || neighbour.is_wall()
-        } else {
-            let same_fence = neighbour.is_fence()
-                && (other == "nether_brick_fence") == (self.block().name() == "nether_brick_fence");
-            let gate = match neighbour.kind() {
-                CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
-                _ => false,
+        let same_fence = neighbour.is_fence()
+            && (other == "nether_brick_fence") == (self.block().name() == "nether_brick_fence");
+        Some(same_fence || gate_across(neighbour, direction) || (!cannot_attach(other) && side_sturdy))
+    }
+
+    /// `IronBarsBlock`, read off the name: `iron_bars`, the copper bars, and every `*_pane`
+    /// (`StainedGlassPaneBlock` is an `IronBarsBlock` too).
+    pub fn is_bars(self) -> bool {
+        let name = self.block().name();
+        name.ends_with("bars") || name.ends_with("_pane")
+    }
+
+    /// `WallBlock.connectsTo(neighbour, faceFullSquare, direction)`: another wall of **any**
+    /// family (`BlockState.is(BlockTags.WALLS)`, which also carries the fence beside it), a full
+    /// face the jar does not except, `IronBarsBlock` (the bars and every pane), and the fence
+    /// gate rule above. The wall reads `direction.getOpposite()` where the fence reads
+    /// `direction`; both compare axes, so the gate arm is the fence's own (`gate_across`).
+    pub fn wall_connects(neighbour: Self, direction: Direction, full_face: bool) -> bool {
+        neighbour.is_wall()
+            || (!cannot_attach(neighbour.block().name()) && full_face)
+            || neighbour.is_bars()
+            || gate_across(neighbour, direction)
+    }
+
+    /// `IronBarsBlock.updateShape`: a pane's four sides are state as a fence's are, and a
+    /// horizontal change writes the one it names -- `attachsTo(neighbourState,
+    /// neighbourState.isFaceSturdy(level, neighbourPos, direction.getOpposite()))`: a full face
+    /// the jar does not except, any other bars or pane, and a wall. A fence gate is not one of
+    /// them, so the pane's row is the wall's without the gate.
+    pub fn bars_side_after(self, neighbour: Self, direction: Direction, full_face: bool) -> Option<bool> {
+        if !self.is_bars() || !direction.is_horizontal() {
+            return None;
+        }
+        Some((!cannot_attach(neighbour.block().name()) && full_face) || neighbour.is_bars() || neighbour.is_wall())
+    }
+
+    /// `WallBlock.updateShape`: `DOWN` is the base's, and a wall stands on nothing (`@34-60`);
+    /// `UP` is `topUpdate`, which rewrites the post alone; any other change rewrites the one side
+    /// it names -- the other three are the state's own (`isConnected`) -- and then the post.
+    ///
+    /// The arm a side writes is `LOW` unless the cell above covers it: `makeWallState` asks
+    /// `isCovered(above's DOWN face, TEST_SHAPES_WALL[side])`, and the law's test is the whole
+    /// face (`sturdy_faces`' DOWN bit, `SupportType.FULL`), so an arm under a full block goes
+    /// `TALL` and an arm under nothing, or under a shape narrower than the arm's strip, stays
+    /// `LOW`. A partial cover (`wall_above_arm`, a wall's arms over an arm) is a lead.
+    pub fn wall_shape_after(self, neighbour: Self, direction: Direction, full_face: bool, above: Self) -> Option<Self> {
+        if !self.is_wall() || direction == Direction::Down {
+            return None;
+        }
+        let mut next = self;
+        if direction.is_horizontal() {
+            let side = match Self::wall_connects(neighbour, direction, full_face) {
+                false => "none",
+                true if above.face_full(Direction::Down) => "tall",
+                true => "low",
             };
-            same_fence || gate
-        };
-        let except = other.ends_with("_leaves")
-            || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
-        Some(same_class || (!except && side_sturdy))
-    }
-
-    /// `WallBlock.connectsTo` through `WallBlock.sideUpdate`: a wall's side is state, and a horizontal
-    /// change rewrites the one side it names. The side connects to
-    ///
-    /// - another wall (`BlockTags.WALLS`, which the name reads);
-    /// - an `IronBarsBlock` (iron bars and the panes);
-    /// - a `FenceGateBlock` that sits **across** the change, by the same axis rule a fence reads;
-    /// - any other neighbour the jar does not except from connection
-    ///   (`Block.cannotAttach`: leaves, a barrier, a pumpkin, a melon, a jack o'lantern), when its
-    ///   face toward the wall is solid — `neighbour.isFaceSturdy(level, pos, side.getOpposite())`.
-    ///
-    /// The value is `low`: nature answered `low` for a wall and for a full block beside one
-    /// (`scenarios/connect/wall_beside_wall` and `wall_beside_stone`). `makeWallState`'s `tall`
-    /// (`isCovered(TEST_SHAPES_WALL[side], neighbour.getCollisionShape(...).getFaceShape(DOWN))`)
-    /// is a gap: no scenario has answered `tall` yet, so a kind that earns it would part here.
-    ///
-    /// `None` when nothing about the side moves, which leaves the state alone.
-    pub fn wall_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
-        if !self.is_wall() || !direction.is_horizontal() {
-            return None;
+            next = next.with(DIRECTION[direction as usize], side);
         }
-        let other = neighbour.block().name();
-        let gate = match neighbour.kind() {
-            CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
-            _ => false,
-        };
-        let bars = other == "iron_bars" || other.ends_with("_pane");
-        let except = other.ends_with("_leaves")
-            || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
-        let connects = neighbour.is_wall() || bars || gate || (!except && side_sturdy);
-        let now = matches!(self.get(DIRECTION[direction as usize]), Some("low") | Some("tall"));
-        (connects != now).then_some(connects)
+        Some(next.with_bool("up", next.wall_raises_post(above)))
     }
 
-    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {        match self.kind() {
+    /// `WallBlock.shouldRaisePost`: a wall above that still carries its own post keeps this one's
+    /// (`UP` pairs), so does a cell with no arms at all and an uneven junction (an end, a corner,
+    /// a T); a straight run of `TALL` arms drops it; otherwise the cell above decides by covering
+    /// the post's own square (`TEST_SHAPE_POST`), which the law reads as a full face or one of
+    /// `BlockTags.WALL_POST_OVERRIDE`'s blocks.
+    fn wall_raises_post(self, above: Self) -> bool {
+        if above.is_wall() && above.get("up") == Some("true") {
+            return true;
+        }
+        let side = |name: &str| self.get(name) != Some("none");
+        let (n, e, s, w) = (side("north"), side("east"), side("south"), side("west"));
+        if (!n && !e && !s && !w) || n != s || e != w {
+            return true;
+        }
+        let tall = |name: &str| self.get(name) == Some("tall");
+        if tall("north") && tall("south") || tall("east") && tall("west") {
+            return false;
+        }
+        above.face_full(Direction::Down) || wall_post_override(above.block().name())
+    }
+
+    /// `BlockState.isFaceSturdy(level, pos, face)` (`SupportType.FULL`) from the jar's row: a state
+    /// whose mask the jar would not answer without a world (`moving_piston`, a shulker box) has no
+    /// full face, which is what the shape site asks of a neighbour.
+    pub fn face_full(self, face: Direction) -> bool {
+        self.rules().sturdy_faces.is_some_and(|mask| mask & (1 << face as u8) != 0)
+    }
+
+    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {
+        match self.kind() {
             CellState::Fluid { kind, cell } => {
                 let kind = if matches!(kind, FlowKind::Lava { .. }) { FlowKind::Lava { fast: fast_lava } } else { kind };
                 Some((kind, cell))
@@ -837,4 +874,30 @@ impl StateId {
             kind: self.piston_kind(),
         }
     }
+}
+
+/// `FenceGateBlock.connectsToDirection(state, side)`: a gate read from the side a fence or a wall
+/// stands on. Its `facing` is the way through it, so a gate **across** the change connects and one
+/// turned along it does not (nature, `scenarios/connect/fence_beside_gate_across`).
+fn gate_across(neighbour: StateId, direction: Direction) -> bool {
+    match neighbour.kind() {
+        CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
+        _ => false,
+    }
+}
+
+/// `Block.isExceptionForConnection` (`cannotAttach`): the blocks a fence or a wall never joins,
+/// whatever face they present.
+fn cannot_attach(name: &str) -> bool {
+    name.ends_with("_leaves")
+        || matches!(name, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin")
+}
+
+/// `BlockTags.WALL_POST_OVERRIDE`, read off the names: the tag holds four torches, `tripwire`,
+/// `cactus_flower`, and everything in `#signs`, `#banners` and `#pressure_plates`.
+fn wall_post_override(name: &str) -> bool {
+    matches!(name, "torch" | "soul_torch" | "redstone_torch" | "copper_torch" | "tripwire" | "cactus_flower")
+        || name.ends_with("_sign")
+        || name.ends_with("_banner")
+        || name.ends_with("_pressure_plate")
 }

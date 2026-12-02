@@ -1,0 +1,10 @@
+# wall_beside_gate_along: the other half of the gate's rule. A gate turned along the change (facing
+# east, the change running east) does not connect to the wall beside it: the wall's east stays
+# `none` and the gate's `in_wall` stays false. A law that read any gate as a wall would pass the
+# scenario above and part here.
+box -3 -2 -1 18 8 12
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+at 3 set 9 1 8 minecraft:oak_fence_gate[facing=east]

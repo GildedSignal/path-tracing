@@ -1,0 +1,11 @@
+# wall_straight_run: the post the state carries is not a placement fact. A wall that becomes a
+# straight run drops it -- `shouldRaisePost` keeps `up` for a lone cell and an uneven junction, and
+# gives it up for a run with arms on both sides whose opposite sides agree -- so the middle wall of
+# a line written one cell at a time reads `up=false` from the third placement on.
+box -3 -2 -1 18 8 12
+ticks 8
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+at 2 set 8 1 8 minecraft:mossy_cobblestone_wall
+at 3 set 9 1 8 minecraft:mossy_cobblestone_wall
+at 4 set 7 1 8 minecraft:mossy_cobblestone_wall

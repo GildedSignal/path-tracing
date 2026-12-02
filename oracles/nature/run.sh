@@ -66,4 +66,5 @@ if [ "$version" = 26.3 ]; then
   [ -n "$format" ] || { echo "run.sh: no data pack version in $unsigned/version.json" >&2; exit 2; }
   printf '{"pack":{"description":"nature: the 26.2 ground","min_format":%s,"max_format":%s}}\n' "$format" "$format" > "$pack/pack.mcmeta"
 fi
-"$jdk/java" -Xss4m -cp "$classes;$cp" "${NATURE_MAIN:-Nature}" "$work/world" "$@" 2> "$work/server.log"
+# a heap cap: twelve lanes of uncapped servers (8 GB each by default) froze the machine
+"$jdk/java" -Xss4m ${NATURE_JAVA_OPTS:--Xmx2g} -cp "$classes;$cp" "${NATURE_MAIN:-Nature}" "$work/world" "$@" 2> "$work/server.log"
