@@ -506,8 +506,10 @@ pub struct TickEvents {
     pub pickup_opened: bool,
 }
 
-/// One ItemEntity.tick on open ground; `ground` is the y of the support plane
-/// (`None` = free fall), `friction` the support block's `Block.getFriction()`.
+/// One ItemEntity.tick; the move is the world's sweep (`Entity.collide` through
+/// `sweep::moved`, `move_body` handed the box's position and the velocity at the move boundary),
+/// so a body stops against a wall, rests on a shape that is not a full cell, and climbs nothing —
+/// a cell's top face is where it rests, whatever the cell holds.
 ///
 /// Order (tick offsets): pickup delay 19-43, fluid float or gravity 75-135, move + collide 221-264
 /// (rest skip 221-253: on ground, horizontal speed^2 <= 1e-5 and (tickCount+id)%4 != 0 skips BOTH
@@ -517,9 +519,14 @@ pub struct TickEvents {
 ///
 /// Collision response follows `Entity.move` -> `restituteMovementAfterCollisions`: for a non-living
 /// body on a block with `getBounceRestitution() == 0` (stone, ice, dirt) the collided axis is zeroed,
-/// so the bounce branch is dead on plain ground; bouncy blocks multiply the axis by
-/// `max(0, restitution * 0.8)` instead of zeroing it.
-pub fn tick(body: &mut ItemBody, now: i32, fluid: Fluid, ground: Option<f64>, friction: f32, bounce_restitution: f32) -> TickEvents {
+/// so the bounce branch is dead on plain ground.
+pub fn tick(
+    body: &mut ItemBody,
+    now: i32,
+    fluid: Fluid,
+    friction: f32,
+    move_body: impl FnOnce(Vec3, Vec3) -> Vec3,
+) -> TickEvents {
     // The four crossings are read from the schedule the item carries, not counted down here:
     // no `tickCount += 1`, no `pickup_delay -= 1`, no `age += 1`, and the gait and merge come
     // from the arithmetic progression rather than a modulo of a counter maintained per tick.
@@ -545,19 +552,10 @@ pub fn tick(body: &mut ItemBody, now: i32, fluid: Fluid, ground: Option<f64>, fr
         || h2 > REST_HORIZ_SPEED_SQR
         || gait;
     if move_runs {
-        body.position = body.position.plus(body.velocity);
-        if let Some(g) = ground {
-            if body.position.y <= g && body.velocity.y <= 0.0 {
-                body.position.y = g;
-                let bounciness = if bounce_restitution <= 0.0 { 0.0 } else { (bounce_restitution * 0.8) as f64 };
-                body.velocity.y = -body.velocity.y * bounciness; // restituteMovementAfterCollisions
-                body.on_ground = true;
-            } else if body.position.y > g {
-                body.on_ground = false;
-            }
-        } else {
-            body.on_ground = false;
-        }
+        let wanted = body.velocity;
+        let at = body.position;
+        let m = crate::basis::body::settle(&mut body.position, &mut body.velocity, move_body(at, wanted));
+        body.on_ground = m.below();
         body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, if body.on_ground { friction } else { 1.0 });
         if body.on_ground && body.velocity.y < 0.0 {
             body.velocity.y *= -0.5;
@@ -643,45 +641,74 @@ pub fn carried_drop_position(at: Vec3) -> Vec3 {
 pub const WIDTH: f32 = 0.25;
 pub const HEIGHT: f32 = 0.25;
 
-/// The redstone wire's loot table (`data/minecraft/loot_table/blocks/redstone_wire.json`): one
-/// `minecraft:redstone`, no draw, no fortune. `RedStoneWireBlock.neighborChanged` 44-56 drops it
-/// where the wire stood and removes the wire.
-pub const WIRE_DROP: &str = "minecraft:redstone";
+/// `Entity.makeBoundingBox` at the body's position: the box is `WIDTH` wide and `HEIGHT` tall and
+/// its position is the bottom centre, which is what the sweep moves.
+pub fn aabb(position: Vec3) -> crate::Aabb {
+    let half = (WIDTH / 2.0) as f64;
+    let height = HEIGHT as f64;
+    crate::Aabb::ordered(
+        position.x - half,
+        position.y,
+        position.z - half,
+        position.x + half,
+        position.y + height,
+        position.z + half,
+    )
+}
 
-/// A block's loot table where it is one of itself: one stack, no draw, no fortune. This is the row
-/// `Block.updateOrDestroy`'s air branch pays -- `Level.destroyBlock(pos, true, null, recusion)` ->
-/// `Block.dropResources` -> `Block.popResource` -- for every cell a shape event pops. A wall form
-/// and a floor form share the item the jar's own tables name (`wall_torch` -> `torch`).
-pub fn cell_loot(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "torch" | "wall_torch" => "minecraft:torch",
-        "redstone_torch" | "redstone_wall_torch" => "minecraft:redstone_torch",
-        "lever" => "minecraft:lever",
-        "stone_button" => "minecraft:stone_button",
-        "oak_button" => "minecraft:oak_button",
-        "ladder" => "minecraft:ladder",
-        "stone_pressure_plate" => "minecraft:stone_pressure_plate",
-        "tripwire_hook" => "minecraft:tripwire_hook",
-        "redstone_wire" => WIRE_DROP,
-        // A flower's table is one of itself (`data/minecraft/loot_table/blocks/<name>.json`,
+/// `Block.dropResources(BlockState, LevelAccessor, BlockPos, BlockEntity)`: what a cell leaves
+/// behind when something destroys it. The row is the block's loot table
+/// (`data/minecraft/loot_table/blocks/<block>.json`, 26.2) read the way this call reads it: no
+/// tool, no luck, no explosion — so `survives_explosion` is true, a silk-touch branch is not taken,
+/// and a pool's one item is dropped once. Every row here is one of those tables, verbatim:
+/// `torch` → torch, `dandelion` → dandelion, `ladder` → ladder, `oak_sign` → oak_sign,
+/// `oak_fence`/`oak_planks`/`slime_block`/`sand`/`red_sand`/`white_concrete_powder` → themselves,
+/// `stone` → cobblestone, `redstone_wire` → redstone.
+///
+/// No row means the law does not model that table yet and the cell leaves nothing: a table that
+/// draws (gravel's 0.1 flint), one that asks for a tool (glass, ice: silk touch only), or one the
+/// corpus has never destroyed. Widening this row is the drop-side surface (`mining`): the jar's
+/// 1389 block tables are data, and the generator that would read them is not written.
+pub fn loot(state: crate::basis::cell::StateId) -> &'static [&'static str] {
+    match state.block().name() {
+        // A wall form and a floor form share the item the jar's own tables name
+        // (`wall_torch` -> `torch`), so the shape event's air branch pays the same row.
+        "torch" | "wall_torch" => &["minecraft:torch"],
+        "redstone_torch" | "redstone_wall_torch" => &["minecraft:redstone_torch"],
+        "dandelion" => &["minecraft:dandelion"],
+        // Every flower's table is one of itself (`data/minecraft/loot_table/blocks/<name>.json`,
         // `survives_explosion`, one item, no draw), so a plant that pops leaves its flower behind
         // -- the row `water_breaks_flowers` and `flower_soil_gone` ask for.
-        "dandelion" => "minecraft:dandelion",
-        "poppy" => "minecraft:poppy",
-        "blue_orchid" => "minecraft:blue_orchid",
-        "allium" => "minecraft:allium",
-        "azure_bluet" => "minecraft:azure_bluet",
-        "red_tulip" => "minecraft:red_tulip",
-        "orange_tulip" => "minecraft:orange_tulip",
-        "white_tulip" => "minecraft:white_tulip",
-        "pink_tulip" => "minecraft:pink_tulip",
-        "oxeye_daisy" => "minecraft:oxeye_daisy",
-        "cornflower" => "minecraft:cornflower",
-        "lily_of_the_valley" => "minecraft:lily_of_the_valley",
-        "wither_rose" => "minecraft:wither_rose",
-        "torchflower" => "minecraft:torchflower",
-        _ => return None,
-    })
+        "poppy" => &["minecraft:poppy"],
+        "blue_orchid" => &["minecraft:blue_orchid"],
+        "allium" => &["minecraft:allium"],
+        "azure_bluet" => &["minecraft:azure_bluet"],
+        "red_tulip" => &["minecraft:red_tulip"],
+        "orange_tulip" => &["minecraft:orange_tulip"],
+        "white_tulip" => &["minecraft:white_tulip"],
+        "pink_tulip" => &["minecraft:pink_tulip"],
+        "oxeye_daisy" => &["minecraft:oxeye_daisy"],
+        "cornflower" => &["minecraft:cornflower"],
+        "lily_of_the_valley" => &["minecraft:lily_of_the_valley"],
+        "wither_rose" => &["minecraft:wither_rose"],
+        "torchflower" => &["minecraft:torchflower"],
+        "ladder" => &["minecraft:ladder"],
+        "lever" => &["minecraft:lever"],
+        "stone_button" => &["minecraft:stone_button"],
+        "oak_button" => &["minecraft:oak_button"],
+        "stone_pressure_plate" => &["minecraft:stone_pressure_plate"],
+        "tripwire_hook" => &["minecraft:tripwire_hook"],
+        "oak_sign" => &["minecraft:oak_sign"],
+        "oak_fence" => &["minecraft:oak_fence"],
+        "oak_planks" => &["minecraft:oak_planks"],
+        "slime_block" => &["minecraft:slime_block"],
+        "sand" => &["minecraft:sand"],
+        "red_sand" => &["minecraft:red_sand"],
+        "white_concrete_powder" => &["minecraft:white_concrete_powder"],
+        "stone" => &["minecraft:cobblestone"],
+        "redstone_wire" => &["minecraft:redstone"],
+        _ => &[],
+    }
 }
 
 /// `RandomSupport.SEED_UNIQUIFIER.updateAndGet(x -> x * 1181783497276652981L)`: the multiplicand the
@@ -1056,6 +1083,15 @@ mod item_entity_tests {
     fn bits_f(x: f32) -> u32 { x.to_bits() }
     fn bits_d(x: f64) -> u64 { x.to_bits() }
 
+    /// The world these rows replay: one plane under the body, at the height its witness reports its
+    /// support. `None` is the open air the water row floats in.
+    fn plane(ground: Option<f64>, at: Vec3, wanted: Vec3) -> Vec3 {
+        match ground {
+            Some(g) if wanted.y < 0.0 && at.y + wanted.y <= g => wanted.with(crate::Axis::Y, g - at.y),
+            _ => wanted,
+        }
+    }
+
     // Harness run local-20261122-145224-30192-1-0: harness-output.txt.
     #[test]
     fn constants_match_jar() {
@@ -1085,12 +1121,12 @@ mod item_entity_tests {
             (0x3FA006DE1ECE7435, 0xBFA7D96498C40D11, 0x3FB5F8CC417D9185),
         ];
         for (t, e) in expect.iter().enumerate() {
-            tick(&mut body, t as i32 + 1, Fluid::None, Some(64.0), 0.6, 0.0);
+            tick(&mut body, t as i32 + 1, Fluid::None, 0.6, |at, wanted| plane(Some(64.0), at, wanted));
             assert_eq!((bits_d(body.velocity.x), bits_d(body.velocity.y), bits_d(body.velocity.z)), *e, "tick {}", t + 1);
         }
         // run to t24: the item has landed and rests at y = 64 exactly (restitution clamps to ground)
         for at in 7..=24 {
-            tick(&mut body, at, Fluid::None, Some(64.0), 0.6, 0.0);
+            tick(&mut body, at, Fluid::None, 0.6, |at, wanted| plane(Some(64.0), at, wanted));
         }
         assert_eq!(bits_d(body.position.y), 0x4050000000000000);
     }
@@ -1104,7 +1140,7 @@ mod item_entity_tests {
             (0x3FA8D64D8B2E9CCDu64, 0xBFBDFAEBCDB95AAF, 0xBFA8D64D8B2E9CCD),
             (0x3FA818D35E513B87, 0xBFBD414F689B74C6, 0xBFA818D35E513B87),
         ].into_iter().enumerate() {
-            tick(&mut b, at as i32 + 1, Fluid::Water, None, 0.6, 0.0);
+            tick(&mut b, at as i32 + 1, Fluid::Water, 0.6, |at, wanted| plane(None, at, wanted));
             assert_eq!((bits_d(b.velocity.x), bits_d(b.velocity.y), bits_d(b.velocity.z)), (ex, ey, ez));
         }
     }

@@ -1,0 +1,8 @@
+# box_24-min: the smallest world that still parts where box_24.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:water[level=#] law=minecraft:water[level=#]
+# source: 280 lines, 532 cells; here: 5 lines, 258 cells
+box -3 -2 -3 18 10 18
+ticks 47
+fill 0 0 0 15 0 15 minecraft:stone
+set 5 6 9 minecraft:lava
+set 5 8 8 minecraft:water
