@@ -173,12 +173,8 @@ set_rep() {  # <task file> <name> <why>: one representative line, under the sign
   done < "$f"
   printf '%s\n' "${out[@]}" > "$f.new" && mv "$f.new" "$f"
 }
-note() {  # <task file> <text>: one returned line, at the end
-  local f="$1" l
-  local -a out=()
-  while IFS= read -r l; do case "$l" in "returned: "*) continue;; esac; out+=("$l"); done < "$f"
-  out+=("$2")
-  printf '%s\n' "${out[@]}" > "$f.new" && mv "$f.new" "$f"
+note() {  # <task file> <text>: one more returned line; claim reads them, so a lane is not handed back what it returned
+  printf '%s\n' "$2" >> "$1"
 }
 
 # The member with the fewest lines: a lane's world is no bigger than it has to be.
@@ -201,8 +197,9 @@ smallest() {  # <task file>: the smallest member in $best_member and $best_lines
 }
 
 # The shrinker, when its lane has landed it here. `seed` asks it for one scenario per new group.
-shrink_tool() {
+shrink_tool() {  # SHRINK=none: representatives are the smallest members
   local f
+  [ "${SHRINK:-}" = none ] && return 1
   for f in "${SHRINK:-}" "$here/shrink.sh"; do
     [ -n "$f" ] && [ -f "$f" ] && { printf '%s' "$f"; return 0; }
   done
@@ -331,14 +328,16 @@ case "${1:-list}" in
          $2 == "PASS" || $2 == "INERT" || $2 == "NO-NATURE" { next }
          NF < 3 { print "queue: " $1 " " $2 " carries no parting (a judge run writes one); skipped" > "/dev/stderr"; next }
          { rest = $0; sub(/^[^ \t]+[ \t]+[^ \t]+[ \t]+/, "", rest); print $1 "\t" $2 "\t" rest }' "$vf" > "$rows"
-    new=0; grown=0; kept=0
+    new=0; grown=0; kept=0; gone=0
+    declare -A seen=()
     while IFS=$'\t' read -r name word rest; do
       signature_of "$name" "$word $rest"
       norm="$sig_norm"; tag="$sig_tag"
       key=$(printf '%s %s' "$norm" "$tag" | sha256sum)
       key=${key:0:12}
+      seen[$key]=1
       if [ -e "$q"/claimed/"$key".task.* ] || [ -e "$q"/done/"$key".task.* ]; then kept=$((kept + 1)); continue; fi
-      if [ "$tag" = "[block=? entity=?]" ] && find_group_by_parting "$norm" >/dev/null; then kept=$((kept + 1)); continue; fi
+      if [ "$tag" = "[block=? entity=?]" ] && g=$(find_group_by_parting "$norm"); then g=$(basename "$g"); seen[${g%%.task*}]=1; kept=$((kept + 1)); continue; fi
       f="$q/open/$key.task"
       if [ ! -f "$f" ]; then f=$(adopt_v0_group "$norm" "$tag" "$key") || f="$q/open/$key.task"; fi
       if [ ! -f "$f" ] && v0_held "$norm"; then kept=$((kept + 1)); continue; fi
@@ -358,8 +357,20 @@ case "${1:-list}" in
       shrink_rep "$f" "$name" || true
     done < "$rows"
     rm -f "$rows"
+    # an open task no current row names is a defect that is gone (ported, or the judge plays it now): retired
+    # (only from a run over the whole corpus: a family's run names too little to retire anything)
+    whole=$(grep -c '^[^ #]' "$here/verdicts.txt"); ran=$(grep -c '^[^ #]' "$vf")
+    [ $((ran * 10)) -ge $((whole * 9)) ] || { echo "queue: $vf holds $ran rows of $whole; nothing retired" >&2; }
+    for f in "$q"/open/*.task; do
+      [ $((ran * 10)) -ge $((whole * 9)) ] || break
+      [ -f "$f" ] || continue
+      key=$(basename "$f" .task)
+      [ -n "${seen[$key]+set}" ] && continue
+      note "$f" "returned: seed, no row of $vf names it any more"
+      mv "$f" "$q/done/$key.task.stale" && gone=$((gone + 1))
+    done
     unlock
-    echo "queue: seeded $new new groups, $grown new scenarios in old groups, $kept already queued"
+    echo "queue: seeded $new new groups, $grown new scenarios in old groups, $kept already queued, $gone gone"
     if ! shrink_tool >/dev/null; then
       if git -C "$root" cat-file -e "port/judge:oracles/nature/shrink.sh" 2>/dev/null; then
         echo "queue: the shrinker is on port/judge, not in this worktree: representatives are the smallest members"
@@ -370,6 +381,7 @@ case "${1:-list}" in
     lane="${2:?usage: queue.sh claim <lane>}"
     for f in $(ls -S "$q"/open/*.task 2>/dev/null); do
       key=$(basename "$f" .task)
+      grep -q "^returned: lane $lane[ ,]" "$f" && continue   # this lane returned it
       trytake "$key" || continue
       t="$q/claimed/$key.task.$lane"
       if mv "$f" "$t" 2>/dev/null; then

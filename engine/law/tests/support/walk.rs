@@ -220,3 +220,10 @@ macro_rules! rows {
 }
 
 pub(crate) use rows;
+
+/// The witness's world for `items::tick`'s move, which is the caller's: one plane under a body that
+/// rests exactly on it. A downward move stops where the body stands; a horizontal or upward one is
+/// left alone. Every item witness here rests on its support, so this is the whole world it needs.
+pub fn floor(_at: law::Vec3, wanted: law::Vec3) -> law::Vec3 {
+    law::Vec3::new(wanted.x, if wanted.y < 0.0 { 0.0 } else { wanted.y }, wanted.z)
+}

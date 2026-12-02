@@ -1,0 +1,10 @@
+# A wall beside a full block, arriving after it: `WallBlock.connectsTo`'s second arm is
+# `!isExceptionForConnection(neighbour) && neighbour.isFaceSturdy(level, pos, side.getOpposite())`,
+# so a stone arriving on the wall's east asks that wall for the side and nature answers with the
+# value `makeWallState` gives a full neighbour. A law with no wall row leaves it `none`.
+box -3 -2 -3 18 10 18
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+at 1 set 9 1 8 minecraft:stone

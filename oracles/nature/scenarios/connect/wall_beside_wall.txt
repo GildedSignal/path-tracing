@@ -1,0 +1,9 @@
+# Two walls in a row: the second arrives at tick 1 and the first's east side is the `updateShape`
+# that reads it. `makeWallState`'s TALL comes from `isCovered(own panel, neighbour's down face)`, so
+# the value written is the one a same-shaped neighbour earns, not LOW by default.
+box -3 -2 -3 18 10 18
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+at 1 set 9 1 8 minecraft:cobblestone_wall
