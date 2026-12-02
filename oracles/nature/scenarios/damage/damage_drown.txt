@@ -1,0 +1,11 @@
+# A player sealed under water: `LivingEntity.baseTick`'s air section runs the three hundred down
+# and then `drownDamage` takes two a window. The water is walled in, so the cells stand still and
+# the parting is the player's own `Health`.
+box -2 -2 -2 17 12 17
+ticks 420
+seed 3953665521670261467
+fill 0 0 0 15 0 15 minecraft:stone
+fill 7 1 7 9 3 9 minecraft:stone
+set 8 1 8 minecraft:water
+set 8 2 8 minecraft:water
+at 0 player 8.5 1 8.5 0 0

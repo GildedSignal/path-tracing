@@ -1,0 +1,9 @@
+# bars_beside_bars: two panes are one line -- `attachsTo`'s `IronBarsBlock` term, which a full-face
+# test would never give (a pane's collision is thin). The pane arriving on the east turns the west
+# pane's side true.
+box -3 -2 -1 18 8 12
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:iron_bars
+at 2 set 9 1 8 minecraft:iron_bars

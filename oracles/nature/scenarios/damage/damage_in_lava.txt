@@ -1,0 +1,11 @@
+# A player sealed in a lava cell: `Entity.baseTick`'s `lavaHurt` is four damage a hit, and
+# `LivingEntity.hurtServer`'s window is what spaces the hits. The lava is walled in, so no fluid
+# level moves and the parting is the player's own `Health`.
+box -2 -2 -2 17 12 17
+ticks 60
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+fill 7 1 7 9 3 9 minecraft:stone
+set 8 1 8 minecraft:lava
+set 8 2 8 minecraft:lava
+at 0 player 8.5 1 8.5 0 0

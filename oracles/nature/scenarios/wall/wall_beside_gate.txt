@@ -1,0 +1,10 @@
+# wall_beside_gate: the wall's row and the gate's meet on one edge. The gate arrives facing south,
+# across the change, so the wall's east side turns `low` (`FenceGateBlock.connectsToDirection`), and
+# the same edge is the gate's quarter-turn, so its `in_wall` turns true
+# (`isWall(neighbour) || isWall(pos.relative(direction.getOpposite()))`). One placement, two cells.
+box -3 -2 -1 18 8 12
+ticks 6
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobblestone_wall
+at 3 set 9 1 8 minecraft:oak_fence_gate[facing=south]

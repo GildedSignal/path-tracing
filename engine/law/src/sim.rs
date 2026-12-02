@@ -1540,18 +1540,12 @@ impl<'a, W: World> SimWorld<'a, W> {
         // `TRIGGERED` would immediately hear itself and arm again. The crossing's rule is the one
         // that just ran, so the placement rule is for a *new* block and nothing else.
         //
-        // A **sensor**'s tick is idempotent — the row names one tick per field — so its arm runs on a
-        // write of the same block, which is what a press or a fall is. A *new* block arms nothing:
-        // `Block.onPlace` is nothing for a plate, a button and a wire, so a build that writes
-        // `powered=true` directly (a `set`, a piston's finish) leaves the field standing with no
-        // turn behind it, and the cell changes only when its own face is asked.
+        // A **sensor** is not this list's: its row's next turn is armed by the rule that presses it
+        // (`Self::sensor_input`, where the jar's `checkPressed` schedules), because a write is not a
+        // press — `PressurePlateBlock` and `ButtonBlock` have no `onPlace`, so a cell written
+        // pressed owes nothing and never falls (`scenarios/found/w7-10-min`).
         let cell = *new_cell;
-        let same_block = old_cell.block() == cell.block();
-        if let Some((row, pressed)) = sensor_owed(cell) {
-            if same_block {
-                self.schedule_sensor(pos, row, pressed);
-            }
-        } else if !same_block {
+        if old_cell.block() != cell.block() {
             if let Some(kind) = BlockTickKind::of(cell.block()) {
                 if matches!(
                     kind,
@@ -1906,12 +1900,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         }
                     }
-                    _ if cell.is_fence() || cell.is_bars() => {
-                        // `FenceBlock.updateShape`'s and `IronBarsBlock.updateShape`'s horizontal
-                        // arm: the change rewrites the one side it names, and the side is the
-                        // block's own `connectsTo` row (`cell`).
+                    _ if cell.is_fence() => {
+                        // `FenceBlock.updateShape`: a horizontal change rewrites the one side it
+                        // names, and the side is the block's own `connectsTo` row (`cell`).
                         let neighbour = self.cell(neighbor_pos);
-                        if let Some(side) = cell.cross_side_after(
+                        if let Some(side) = cell.fence_side_after(
                             neighbour,
                             direction,
                             neighbour.is_sturdy(direction.opposite()),
@@ -1928,23 +1921,51 @@ impl<'a, W: World> SimWorld<'a, W> {
                         }
                     }
                     _ if cell.is_wall() => {
-                        // `WallBlock.updateShape` -> `sideUpdate`: a horizontal change rewrites the
-                        // one side it names, and the side is the wall's own `connectsTo` row (`cell`).
+                        // `WallBlock.updateShape`: `DOWN` is the base's; `UP` rewrites the post
+                        // alone; a horizontal change rewrites the one side it names and then the
+                        // post, which reads the cell above. Waterlogged, it also pays the fluid's
+                        // tick whatever the change (`@0-29`).
                         let neighbour = self.cell(neighbor_pos);
-                        if let Some(side) = cell.wall_side_after(
+                        let above = self.cell(Direction::Up.relative_by(pos, 1));
+                        if let Some(next) = cell.wall_shape_after(
                             neighbour,
                             direction,
-                            neighbour.is_sturdy(direction.opposite()),
+                            neighbour.face_full(direction.opposite()),
+                            above,
                         ) {
-                            let next = cell.with(DIRECTION[direction as usize], if side { "low" } else { "none" });
-                            let changed = next != cell;
                             let action = neighbor::decide_update_or_destroy(
-                                changed,
+                                next != cell,
                                 false,
                                 flags,
                                 recursion_left,
                             );
                             self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                        if cell.get("waterlogged") == Some("true") {
+                            self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
+                        }
+                    }
+                    _ if cell.is_bars() => {
+                        // `IronBarsBlock.updateShape`: a horizontal change writes the one side it
+                        // names (`attachsTo`), any other change is the base's; waterlogged, the
+                        // fluid's tick is paid whatever the change (`@0-34`).
+                        let neighbour = self.cell(neighbor_pos);
+                        if let Some(side) = cell.bars_side_after(
+                            neighbour,
+                            direction,
+                            neighbour.face_full(direction.opposite()),
+                        ) {
+                            let next = cell.with_bool(DIRECTION[direction as usize], side);
+                            let action = neighbor::decide_update_or_destroy(
+                                next != cell,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                        if cell.get("waterlogged") == Some("true") {
+                            self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
                         }
                     }
                     _ => {
@@ -4102,7 +4123,17 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn sensor_input(
         &mut self, pos: BlockPos, input: SensorInput<'_>,
     ) -> (Option<ButtonUseResult>, Vec<CellEvent>) {
-        self.rule(None, |sim, events| world_hooks::sensor_events(sim.cell(pos), pos, input, events))
+        let (out, events) =
+            self.rule(None, |sim, events| world_hooks::sensor_events(sim.cell(pos), pos, input, events));
+        // `BasePressurePlateBlock.checkPressed` and `ButtonBlock.checkPressed` arm the row's next
+        // turn where the **press** is made, and only there: a field this rule wrote is a press, so
+        // the cell owes its `press` or its `release`; a cell nothing pressed owes nothing.
+        if !events.is_empty() {
+            if let Some((row, pressed)) = sensor_owed(self.cell(pos)) {
+                self.schedule_sensor(pos, row, pressed);
+            }
+        }
+        (out, events)
     }
 
     /// A rule's run: it holds the sim as its world, and the events it emits *are* its writes —

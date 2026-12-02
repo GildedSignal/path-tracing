@@ -101,6 +101,8 @@ anvil_roll_h9_s6.txt PASS
 anvil_roll_h9_s7.txt PASS
 anvil_roll_h9_s8.txt PASS
 anvil_roll_h9_s9.txt PASS
+bars_beside_bars.txt PASS
+bars_beside_gate.txt PASS
 bars_beside_stone.txt PASS
 bars_meet_bars.txt PASS
 beside_lava.txt PASS
@@ -131,6 +133,7 @@ box_20.txt FAIL
 box_21.txt FAIL
 box_22.txt FAIL
 box_23.txt FAIL
+box_24-min.txt FAIL
 box_24.txt FAIL
 box_25.txt FAIL
 box_26.txt FAIL
@@ -146,7 +149,9 @@ box_35.txt FAIL
 box_36.txt FAIL
 box_37.txt FAIL
 box_38.txt FAIL
+box_39-min.txt FAIL
 box_39.txt FAIL
+box_40-min.txt FAIL
 box_40.txt FAIL
 brush_high.txt PASS
 brush_into_water.txt PASS
@@ -172,7 +177,7 @@ cmd_setblock.txt PASS
 cmd_setblock_sand.txt PASS
 cmd_summon.txt PASS
 cmd_summon_mob.txt FAIL
-cmd_time-min.txt FAIL
+cmd_time-min.txt INERT
 cmd_time.txt FAIL
 cmd_weather.txt FAIL
 comparator_subtract-min.txt PASS
@@ -195,6 +200,9 @@ cow_onto_hay.txt FAIL
 cow_onto_slime.txt FAIL
 cow_under_anvil.txt FAIL
 cows_crammed.txt FAIL
+damage_drown.txt PASS
+damage_in_fire.txt FAIL
+damage_in_lava.txt FAIL
 door_by_button.txt PASS
 door_by_placed_signal.txt PASS
 door_by_signal_above_upper_half.txt PASS
@@ -205,8 +213,10 @@ door_signal_moved_by_piston.txt PASS
 door_stops_water.txt PASS
 door_through_wire.txt PASS
 dot_stays.txt PASS
+drop_lava_burn-min.txt FAIL
 drop_lava_burn.txt FAIL
 drop_mid_move.txt PASS
+drop_piston_torch-min.txt FAIL
 drop_piston_torch.txt FAIL
 drop_torch_then_wire.txt PASS
 drop_unsupported_torch.txt PASS
@@ -305,6 +315,7 @@ player_eat_bread-min.txt PASS
 player_eat_bread.txt REFUSED
 player_fall.txt FAIL
 player_hold.txt PASS
+player_hunger-min.txt FAIL
 player_hunger.txt FAIL
 player_look.txt PASS
 player_pearl_throw.txt REFUSED
@@ -312,8 +323,11 @@ player_shield_arrow-min.txt PASS
 player_shield_arrow.txt REFUSED
 player_stand.txt PASS
 player_teleport.txt PASS
+player_totem_lethal-min.txt FAIL
 player_totem_lethal.txt FAIL
+player_use_on_torch-min.txt REFUSED
 player_use_on_torch.txt REFUSED
+player_walk-min.txt FAIL
 player_walk.txt FAIL
 player_zombie_two_hits-min.txt PASS
 player_zombie_two_hits.txt REFUSED
@@ -389,8 +403,14 @@ up_under_sand.txt PASS
 upper_half_lever.txt PASS
 w7-10-min-min.txt INERT
 w7-10-min.txt INERT
+wall_arm_under_stone.txt PASS
+wall_beside_bars.txt PASS
+wall_beside_gate.txt PASS
+wall_beside_gate_along.txt PASS
+wall_beside_leaves.txt PASS
 wall_beside_stone.txt PASS
 wall_beside_wall.txt PASS
+wall_straight_run.txt PASS
 water_against_doors.txt FAIL
 water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt FAIL
@@ -415,6 +435,7 @@ white_concrete_powder_h5.txt PASS
 zombie_drop_3-min.txt FAIL
 zombie_drop_3.txt FAIL
 zombie_fling.txt FAIL
+zombie_in_lava-min-min.txt FAIL
 zombie_in_lava-min.txt FAIL
 zombie_in_lava.txt FAIL
 zombie_into_water.txt FAIL
