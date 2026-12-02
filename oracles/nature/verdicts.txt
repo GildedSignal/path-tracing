@@ -101,6 +101,8 @@ anvil_roll_h9_s6.txt PASS
 anvil_roll_h9_s7.txt PASS
 anvil_roll_h9_s8.txt PASS
 anvil_roll_h9_s9.txt PASS
+bars_beside_stone.txt PASS
+bars_meet_bars.txt PASS
 beside_lava.txt PASS
 beside_water.txt PASS
 boat_drop.txt PASS
@@ -284,8 +286,9 @@ obsidian_blocks.txt PASS
 overworld_anchor.txt PASS
 overworld_anchor_wide.txt PASS
 parallel_diode.txt PASS
-pearl_throw-min.txt FAIL
+pearl_throw-min.txt PASS
 pearl_throw.txt FAIL
+pearl_yaw_wrap.txt PASS
 pig_drop_3-min.txt FAIL
 pig_drop_3.txt FAIL
 pig_fling.txt FAIL
@@ -297,6 +300,7 @@ piston_rand_retract_empty.txt PASS
 piston_rand_sticky_pull.txt PASS
 piston_rand_two_pistons.txt PASS
 piston_rand_zero_tick.txt PASS
+plate_forced_pressed.txt PASS
 player_eat_bread-min.txt PASS
 player_eat_bread.txt REFUSED
 player_fall.txt FAIL
@@ -383,8 +387,8 @@ trapdoor_gate_lever.txt PASS
 up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
-w7-10-min-min.txt FAIL
-w7-10-min.txt FAIL
+w7-10-min-min.txt INERT
+w7-10-min.txt INERT
 wall_beside_stone.txt PASS
 wall_beside_wall.txt PASS
 water_against_doors.txt FAIL
