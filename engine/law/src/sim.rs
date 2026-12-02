@@ -1838,6 +1838,33 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
                         }
                     }
+                    _ if cell.is_bars() => {
+                        // `IronBarsBlock.updateShape`: a horizontal change writes the one side it
+                        // names, from `attachsTo`; a change above or below leaves the state alone.
+                        if cell.get("waterlogged") == Some("true") {
+                            self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
+                        }
+                        if direction.is_horizontal() {
+                            let np = direction.relative_by(pos, 1);
+                            let neighbour = self.cell(np);
+                            let name = neighbour.block().name();
+                            let side = crate::basis::cell::bars_attaches_to(
+                                neighbour.is_bars(),
+                                neighbour.is_wall(),
+                                crate::basis::cell::cannot_attach(name),
+                                neighbour.has_sturdy_face(direction.opposite()),
+                            );
+                            let next = cell.with_bool(DIRECTION[direction as usize], side);
+                            let changed = next != cell;
+                            let action = neighbor::decide_update_or_destroy(
+                                changed,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                    }
                     _ if cell.is_wall() => {
                         // `WallBlock.updateShape`: DOWN is the base's read (nothing), UP re-reads
                         // the sides against the new cell above, a horizontal change asks
@@ -1917,7 +1944,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         );
         crate::basis::cell::wall_connects_to(crate::basis::cell::WallNeighbour {
             is_wall: neighbour.is_wall(),
-            is_bars: name.ends_with("_bars"),
+            is_bars: neighbour.is_bars(),
             gate_across,
             cannot_attach: crate::basis::cell::cannot_attach(name),
             face_sturdy: neighbour.has_sturdy_face(dir.opposite()),

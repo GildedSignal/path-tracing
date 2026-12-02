@@ -215,6 +215,12 @@ pub const fn wall_connects_to(neighbour: WallNeighbour) -> bool {
         || neighbour.gate_across
 }
 
+/// `IronBarsBlock.attachsTo(state, isSideSolid)`: a sturdy face the jar does not except, another
+/// `IronBarsBlock` (a bars or a pane), or a wall. A fence and a gate are none of those.
+pub const fn bars_attaches_to(is_bars: bool, is_wall: bool, cannot_attach: bool, face_sturdy: bool) -> bool {
+    (!cannot_attach && face_sturdy) || is_bars || is_wall
+}
+
 /// `WallBlock.updateSides` (`makeWallState`) and `shouldRaisePost`: the four sides and the post,
 /// from the four `connectsTo` answers and the cell above's DOWN face. `connected[i]` is
 /// `WallBlock.connectsTo` for the side the change names and the cell's own `side[i] != none` for the
@@ -778,6 +784,14 @@ impl StateId {
     /// tag holds nothing else, so the name is the row (as `survive_rule` reads its classes).
     pub fn is_wall(self) -> bool {
         self.block().name().ends_with("_wall")
+    }
+
+    /// `state.getBlock() instanceof IronBarsBlock`, read by name the way `is_wall` reads its tag:
+    /// a `*_bars` (`iron_bars`, the copper ones) or a `*_pane` -- `PaneBlock` extends
+    /// `IronBarsBlock`, so a glass pane attaches to the bars and the wall alike (`iron_bars_line`).
+    pub fn is_bars(self) -> bool {
+        let name = self.block().name();
+        name.ends_with("_bars") || name.ends_with("_pane")
     }
 
     pub fn is_sturdy(self, face: Direction) -> bool {

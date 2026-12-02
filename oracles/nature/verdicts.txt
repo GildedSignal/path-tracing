@@ -238,6 +238,8 @@ gravel_through_water_column.txt PASS
 infinite_source.txt PASS
 inside_obstructed.txt PASS
 into_wire.txt PASS
+iron_bars_beside_wall.txt PASS
+iron_bars_line.txt PASS
 iron_door_by_placed_signal.txt PASS
 item_drop_ice.txt PASS
 item_drop_rest.txt PASS

@@ -1,0 +1,13 @@
+# iron_bars_line: two bars side by side join each other (an `IronBarsBlock` is its own `attachsTo`
+# answer), and a bars beside a glass pane does not: the pane is neither a sturdy face, a wall, nor
+# a bars. The change that asks them is a stone laid on each bars' far side.
+box -3 -2 -3 18 15 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:iron_bars
+set 9 1 8 minecraft:waxed_copper_bars
+set 8 1 10 minecraft:iron_bars
+set 9 1 10 minecraft:glass_pane
+at 2 set 7 1 8 minecraft:stone
+at 4 set 7 1 10 minecraft:stone

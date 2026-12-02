@@ -1,0 +1,13 @@
+# iron_bars_beside_wall: `IronBarsBlock.attachsTo` is a sturdy face the jar does not except, or
+# another `IronBarsBlock`, or a wall -- and nothing else. A bars joins both the stone and the wall
+# it is laid between, where the same bars beside a fence gate keeps that side false.
+box -3 -2 -3 18 15 18
+ticks 12
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:iron_bars
+set 9 1 8 minecraft:cobblestone_wall
+set 8 1 10 minecraft:iron_bars
+set 9 1 10 minecraft:oak_fence_gate[facing=north,open=false]
+at 2 set 7 1 8 minecraft:stone
+at 4 set 7 1 10 minecraft:stone
