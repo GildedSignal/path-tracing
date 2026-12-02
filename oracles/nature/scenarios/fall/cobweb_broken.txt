@@ -1,0 +1,10 @@
+# fall: the hook ends. A sand is held in a web from the tick its box reaches it, and the web is
+# broken while it hangs there: the multiplier the cell wrote is already spent, so the body falls
+# again from the rest it was held at, and lands on the floor below.
+box -3 -2 -3 18 22 18
+ticks 60
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 8 10 8 8 10 8 minecraft:cobweb
+at 0 set 8 20 8 minecraft:sand
+at 30 set 8 10 8 minecraft:air

@@ -1,0 +1,10 @@
+# fall: a gravel dropped twenty cells past a cobweb. The web is not what the body lands on - it has no
+# collision for a falling block - so the flight through the column is the plain one; what changes is
+# the cell the body's box reaches: `applyEffectsFromBlocks` hooks it, a web takes its move to a
+# twentieth and ends the fall, and the tick the hook lands on is what the flight's own state carries.
+box -3 -2 -3 18 22 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 8 10 8 8 10 8 minecraft:cobweb
+at 0 set 8 20 8 minecraft:gravel
