@@ -1,0 +1,11 @@
+# Two crystals, where the body meets the world's numbering: `EndCrystal`'s constructor spends one draw
+# of the body's own random (`time = random.nextInt(100000)`), so which id and which seed each body gets
+# is the only thing that tells the two apart in a trace — nature seeds each at first sight (`R`) and
+# prints the state every tick. The stone one of them stands on goes away at tick 6, which both keeps the
+# scenario awake and states the claim again for a second body.
+box -8 0 -8 8 12 8
+ticks 20
+set 0 1 0 minecraft:stone
+summon minecraft:end_crystal 0.5 2.0 0.5 0 0 0
+summon minecraft:end_crystal -3.5 3.0 1.5 0.25 0.5 -0.125
+at 6 set 0 1 0 minecraft:air
