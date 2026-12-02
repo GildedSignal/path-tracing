@@ -340,3 +340,35 @@ fn monotonic_chunk_loads_never_wipe_far_cache() {
     assert!(matches!(step2.outcome, PlanOutcome::Prefix(_)));
     assert_eq!(store.far_field_builds(), builds_before, "re-query after monotonic chunk loads must not wipe/rebuild loaded GoalField");
 }
+
+#[test]
+fn far_field_four_block_and_step_up_parkour() {
+    let air = world::model(&world::BlockState { name: "minecraft:air".into(), properties: Vec::new() }).unwrap().clone();
+    let stone = Block::full();
+    let min = [-4, -8, -6];
+    let max = [56, 16, 8];
+    let mut solids = HashSet::new();
+    // 2x2 islands separated by 4-block flat jumps (dx=5) and 3-block +1 step-up jumps (dx=4, dy=+1).
+    fill(&mut solids, [0, 0, 0], [3, 0, 2]);
+    fill(&mut solids, [8, 0, 0], [9, 0, 2]);     // 4-block air gap (3 -> 8, delta=5)
+    fill(&mut solids, [13, 1, 0], [14, 1, 2]);   // 3-block air gap +1 up (9 -> 13, delta=4, dy=+1)
+    fill(&mut solids, [19, 1, 0], [20, 1, 2]);   // 4-block air gap (14 -> 19, delta=5)
+    fill(&mut solids, [24, 2, 0], [25, 2, 2]);   // 3-block air gap +1 up (20 -> 24, delta=4, dy=+1)
+    fill(&mut solids, [30, 2, 0], [31, 2, 2]);   // 4-block air gap
+    fill(&mut solids, [36, 2, 0], [42, 2, 2]);   // landing runway
+    let w = BlockSetWorld { air, stone, min, max, solids };
+    let source = GeneratorSuperflatSource::from_world(&w, (min, max), [2, 0, 1]).unwrap();
+    let mut start = plan::settle(&plan::Still(&source), [1.5, 1.0, 1.5], 0).unwrap();
+    start.saturation = 20.0;
+    let goal = Goal { face: Some(Face::Up), ..Goal::of([40, 2, 1]) };
+    let store = GeneratorStore::default();
+    let mut codec = Interner::default();
+    let step = solve_step(&start, goal, Kit::BareLegs, &source, &store, &mut codec, u64::MAX);
+    assert!(
+        matches!(step.outcome, PlanOutcome::Prefix(_) | PlanOutcome::Ready(_)),
+        "4-block flat & 3-block +1 far parkour must find GoalField horizon without falling back: {:?}",
+        step.outcome
+    );
+    assert_eq!(store.far_field_builds(), 1);
+    assert_eq!(store.topo_cache_builds(), 0);
+}

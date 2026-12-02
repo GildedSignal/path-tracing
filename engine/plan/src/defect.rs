@@ -885,19 +885,18 @@ fn reconstruct(arena: &[ArenaNode], leaf: usize, extra_steps: Vec<WordStep>, ext
 }
 
 fn bounds_aabb<S: CorridorSource>(source: &S, from: &PlayerState, goal: Goal, win: &cut::Window) -> Aabb {
+    let pad = (((from.position.x - f64::from(goal.cell[0])).hypot(from.position.z - f64::from(goal.cell[2])) * 0.75).ceil() as i32).clamp(10, 20);
     let (mut lo, mut hi) = (
-        [from.position.x.floor() as i32 - 20, from.position.y.floor() as i32 - 8, from.position.z.floor() as i32 - 20],
-        [from.position.x.floor() as i32 + 20, from.position.y.floor() as i32 + 20, from.position.z.floor() as i32 + 20],
+        [from.position.x.floor() as i32 - pad, from.position.y.floor() as i32 - 12, from.position.z.floor() as i32 - pad],
+        [from.position.x.floor() as i32 + pad, from.position.y.floor() as i32 + 16, from.position.z.floor() as i32 + pad],
     );
     for p in [goal.cell, win.first, win.bounds.0, win.bounds.1] {
-        for a in [0, 2] { lo[a] = lo[a].min(p[a] - 20); hi[a] = hi[a].max(p[a] + 20); }
-        lo[1] = lo[1].min(p[1] - 6);
-        hi[1] = hi[1].max(p[1] + 12);
+        for a in [0, 2] { lo[a] = lo[a].min(p[a] - pad); hi[a] = hi[a].max(p[a] + pad); }
+        lo[1] = lo[1].min(p[1] - 12);
+        hi[1] = hi[1].max(p[1] + 16);
     }
     if let Some((bmin, bmax)) = source.bounds_box() {
-        for a in [0, 2] { lo[a] = lo[a].max(bmin[a]); hi[a] = hi[a].min(bmax[a]); }
-        lo[1] = bmin[1];
-        hi[1] = bmax[1];
+        for a in 0..3 { lo[a] = lo[a].max(bmin[a]); hi[a] = hi[a].min(bmax[a]); }
     }
     Aabb::new(f64::from(lo[0]), f64::from(lo[1]), f64::from(lo[2]), f64::from(hi[0]) + 1.0, f64::from(hi[1]) + 1.0, f64::from(hi[2]) + 1.0)
 }
@@ -1166,7 +1165,27 @@ fn exec_atomic_raw<W: World>(
             && s.position.y < start.position.y - 4.0 && s.position.y < goal.zone().min.y - 2.0
             && !hand.is_some_and(|h| h.kv.makes(FieldEdit::Cushion, h.counts))
         {
-            return AtomicOutcome::Failed;
+            let fx = s.position.x.floor() as i32;
+            let fy = s.position.y.floor() as i32;
+            let fz = s.position.z.floor() as i32;
+            let mut has_cushion = false;
+            for y in ((fy - 8)..=fy).rev() {
+                if let Ok(b) = world.known_block([fx, y, fz]) {
+                    if b.slime || b.bounce != 0.0 || b.fluid.kind == FluidKind::Water {
+                        has_cushion = true;
+                        break;
+                    }
+                    if !b.never_collides() {
+                        break;
+                    }
+                } else {
+                    if let Some(gm) = grid_missing { gm.reset_missing(); }
+                    break;
+                }
+            }
+            if !has_cushion {
+                return AtomicOutcome::Failed;
+            }
         }
 
         if !holding_for_drop
@@ -1416,7 +1435,7 @@ fn priority_key_topo(
     key.ceil() as u64
 }
 
-fn candidate_aims(s: &PlayerState, goal: Goal, rot: u8, direct_blocked: bool, landing: Option<Landing>, kit_check_fast: bool) -> List<AimRule, 12> {
+fn candidate_aims(s: &PlayerState, goal: Goal, rot: u8, direct_blocked: bool, landing: Option<Landing>, _kit_check_fast: bool) -> List<AimRule, 12> {
     const CORE: [AimRule; 8] = [
         AimRule::GoalOffset(0),
         AimRule::RelativeCardinal(0),
@@ -1454,9 +1473,7 @@ fn candidate_aims(s: &PlayerState, goal: Goal, rot: u8, direct_blocked: bool, la
             push_unique(AimRule::GoalOffset(delta.wrapping_sub(8192)));
         }
     }
-    let core_limit = if far_from_goal && kit_check_fast {
-        2
-    } else if direct_blocked || far_from_goal || landing.is_none_or(|l| l.gap || l.dist <= 3.0) {
+    let core_limit = if direct_blocked || far_from_goal || landing.is_none_or(|l| l.gap || l.dist <= 3.0) {
         8
     } else {
         6
@@ -1464,7 +1481,7 @@ fn candidate_aims(s: &PlayerState, goal: Goal, rot: u8, direct_blocked: bool, la
     for &rule in &CORE[..core_limit] {
         push_unique(rule);
     }
-    if (!far_from_goal && direct_blocked) || (!kit_check_fast && (direct_blocked || far_from_goal)) || landing.is_none() {
+    if direct_blocked || far_from_goal || landing.is_none() {
         for &rule in &ESCAPE {
             push_unique(rule);
         }
@@ -2073,7 +2090,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
 
         if best.is_none() && (!all_seeds_unreachable || !is_horizon || !allow_far) {
             let goal_yaw = AimRule::GoalOffset(0).resolve(from, goal, 0);
-            let bad_turn = seed_landing.is_some_and(|l| (l.yaw.wrapping_sub(goal_yaw) as i16).unsigned_abs() > 13_653);
+            let bad_turn = !all_seeds_unreachable && seed_landing.is_some_and(|l| (l.yaw.wrapping_sub(goal_yaw) as i16).unsigned_abs() > 13_653);
             if !bad_turn {
                 if let Ok(gait) = store.gait(label, source, from, SPRINT_JUMP) {
                     let proof = CorridorProof { label, min: win.first, max: win.first, version: provenance };
@@ -2123,8 +2140,8 @@ pub(super) fn solve_defect<S: CorridorSource>(
             let base_cap = (96_000u64 + (win.exceptions as u64).min(80) * 1_800)
                 .max(field_ticks.saturating_mul(1_200))
                 .min(240_000);
-            let cold_cap = if all_seeds_unreachable {
-                base_cap.min(8_000)
+            let cold_cap = if all_seeds_unreachable || (kit.is_none() && !active_field.is_non_empty()) {
+                base_cap.min(24_000)
             } else if !allow_far {
                 base_cap.min(60_000)
             } else if is_horizon {
@@ -2141,6 +2158,7 @@ pub(super) fn solve_defect<S: CorridorSource>(
             } else {
                 std::time::Instant::now() + std::time::Duration::from_millis(30)
             };
+            let hard_deadline = pass_deadline + std::time::Duration::from_millis(if is_horizon { 25 } else { 80 });
             let word_budget = cold_cap / 5;
             let mut phase_b_word_ticks = 0u64;
             let mut delta = kit.map(|_| WorldDelta::new(&grid));
@@ -2157,8 +2175,10 @@ pub(super) fn solve_defect<S: CorridorSource>(
                 } else {
                     4_500
                 };
-                let past_deadline = (pb.best.is_some() || (!use_far && is_horizon && raw_learn_ticks >= 4_000))
-                    && std::time::Instant::now() >= pass_deadline;
+                let now = std::time::Instant::now();
+                let past_deadline = (pb.best.is_some() && now >= pass_deadline)
+                    || (!use_far && is_horizon && raw_learn_ticks >= 4_000 && now >= pass_deadline)
+                    || (kit.is_none() && !is_horizon && raw_learn_ticks >= 16_000 && now >= hard_deadline);
                 if raw_learn_ticks >= cold_cap
                     || pb.incumbent_at.is_some_and(|t| raw_learn_ticks >= t.saturating_add(polish))
                     || past_deadline

@@ -39,3 +39,25 @@
 > /plan create an implementation plan for how to fix the algo that cannot not be followed unless we gather better evidence
 
 > proceed with the plan
+
+> allow me to test on minecraft with the bot on spiral right now
+
+> i see no window
+
+> you lunch it that's your job
+
+> it doesn't even work
+
+> ok i tested the bot, it is faster and goes a bit longer but still underwhelming, analyse the failures it regressed at the slime jump too
+
+> so those are easy fixes due to minor bugs rather than the implementation is bad or is there symptoms of something deeper?
+>
+> "candidate_aims, bad_turn, wall_grind_ticks, cold_cap=240k):" what even are those things? don't say we when i never talked about those bandaids.
+>
+> "Local parkour (PhaseB) is still coarse-yaw open-loop search, not a dynamical trajectory solver." help me understand the issue in terms of principles and dynamics but also constraints and the scale at which things happen.
+>
+>  "The far-field graph (medium.rs) is hand-coded static geometry instead of state-aware reachability from law." seriously? why is that even the case, i think things that are too big make you lazy. all the things you talk about are things already known and said to be bad. 
+>
+> yeah learning is just bad i'll need to think about it.
+>
+> ok so for now solve the easy bugs then we'll discuss the rest

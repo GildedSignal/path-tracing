@@ -489,7 +489,6 @@ pub(super) fn jump<W: World>(
         return best;
     }
     let mut best: Option<Join> = None;
-    let mut empty_yaw_streak = 0u32;
     for yaw in headings(from, goal) {
         if *work >= work_limit || crate::supersede::superseded() || best.as_ref().is_some_and(|b| b.ticks <= tight_bound) {
             break;
@@ -502,7 +501,6 @@ pub(super) fn jump<W: World>(
         };
         let launch = Input { jump: true, ..run };
         let mut entry = from.clone();
-        let mut saw_arc_for_yaw = false;
         for _ in 0..gait_period {
             if *work >= work_limit || crate::supersede::superseded() || best.as_ref().is_some_and(|b| b.ticks <= tight_bound) {
                 break;
@@ -517,7 +515,6 @@ pub(super) fn jump<W: World>(
             }
             if entry.no_jump_delay <= 1 {
                 if let Some((contact, reached)) = arc(world, &entry, goal, launch, limit, require_ground, work) {
-                    saw_arc_for_yaw = true;
                     let mut left = limit.saturating_sub(contact.t - entry.t);
                     let mut tail = reached.then(Join::new);
                     if !reached {
@@ -549,14 +546,6 @@ pub(super) fn jump<W: World>(
             {
                 break;
             }
-        }
-        if !saw_arc_for_yaw {
-            empty_yaw_streak += 1;
-            if empty_yaw_streak >= 3 && best.is_none() {
-                break;
-            }
-        } else {
-            empty_yaw_streak = 0;
         }
     }
     best

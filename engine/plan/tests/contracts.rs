@@ -1,7 +1,7 @@
 //! Hard Performance & Architecture Contracts (`C1`–`C6`).
 //! Any violation fails this suite in `--release` and reports raw distributions.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::Instant,
 };
 use law::{Block, BlockPos, World, codec::Interner};
@@ -419,4 +419,66 @@ fn c6_frontier_navigation_past_obstacle_to_unloaded_edge() {
         }
         other => panic!("C6 frontier obstacle failed: {other:?}"),
     }
+}
+
+struct BlockMapWorld {
+    air: Block,
+    min: BlockPos,
+    max: BlockPos,
+    blocks: HashMap<BlockPos, Block>,
+}
+
+impl World for BlockMapWorld {
+    fn block(&self, p: BlockPos) -> &Block {
+        self.blocks.get(&p).unwrap_or(&self.air)
+    }
+    fn difficulty(&self) -> u8 { 0 }
+    fn known_block(&self, p: BlockPos) -> Result<&Block, &str> {
+        if (0..3).all(|i| p[i] >= self.min[i] && p[i] <= self.max[i]) {
+            Ok(self.block(p))
+        } else {
+            Err("outside bounds")
+        }
+    }
+    fn loaded(&self, p: BlockPos) -> bool {
+        (0..3).all(|i| p[i] >= self.min[i] && p[i] <= self.max[i])
+    }
+    fn has_fluid(&self) -> bool { false }
+    fn has_inside_effects(&self) -> bool { false }
+}
+
+#[test]
+fn c7_slime_drop_and_rebound_off_axis() {
+    let air = world::model(&world::BlockState { name: "minecraft:air".into(), properties: Vec::new() }).unwrap().clone();
+    let stone = Block::full();
+    let slime = world::model(&world::BlockState { name: "minecraft:slime_block".into(), properties: Vec::new() }).unwrap().clone();
+    let min = [-20, -10, -12];
+    let max = [8, 8, 8];
+    let mut blocks = HashMap::new();
+    // Takeoff platform at y=0, 2x2 slime pad 5 blocks below at (-7..=-6, -5, -3..=-2), landing at y=-2.
+    for z in -1..=1 {
+        for x in -2..=0 {
+            blocks.insert([x, 0, z], stone.clone());
+        }
+    }
+    for z in -3..=-2 {
+        for x in -7..=-6 {
+            blocks.insert([x, -5, z], slime.clone());
+        }
+    }
+    for z in -4..=-1 {
+        for x in -12..=-9 {
+            blocks.insert([x, -2, z], stone.clone());
+        }
+    }
+    let w = BlockMapWorld { air, min, max, blocks };
+    let src = GeneratorSuperflatSource::from_world(&w, (min, max), [-1, 0, 0]).unwrap();
+    let mut start = plan::settle(&plan::Still(&src), [-0.5, 1.0, 0.5], 0).unwrap();
+    start.saturation = 20.0;
+    let goal = Goal { face: Some(Face::Up), ..Goal::of([-10, -2, -2]) };
+    let answer = solve(&start, goal, Kit::BareLegs, &src, &GeneratorStore::default(), &mut Interner::default(), u64::MAX);
+    let PlanOutcome::Ready(plan) = answer.outcome else {
+        panic!("C7 off-axis 5b slime drop+rebound failed: {:?}", answer.outcome);
+    };
+    verify_plan_replay(&start, goal, &src, &plan);
 }

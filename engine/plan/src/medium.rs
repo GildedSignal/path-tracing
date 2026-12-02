@@ -536,8 +536,8 @@ impl SectionMedium {
             let un = &nodes[ui];
             let utx = ((un.rep[0] - lo[0]) / 4).clamp(0, 3);
             let utz = ((un.rep[2] - lo[2]) / 4).clamp(0, 3);
-            for dtz in -1i32..=1 {
-                for dtx in -1i32..=1 {
+            for dtz in -2i32..=2 {
+                for dtx in -2i32..=2 {
                     let (vx, vz) = (utx + dtx, utz + dtz);
                     if !(0..4).contains(&vx) || !(0..4).contains(&vz) {
                         continue;
@@ -547,6 +547,14 @@ impl SectionMedium {
                             continue;
                         }
                         let vn = &nodes[vi];
+                        if (dtx.abs() == 2 || dtz.abs() == 2) && un.rep[1] == vn.rep[1] {
+                            let mid = [(un.rep[0] + vn.rep[0]) / 2, un.rep[1], (un.rep[2] + vn.rep[2]) / 2];
+                            let mid_sup = has_step_support(&safe, mid);
+                            safe.reset_missing();
+                            if mid_sup {
+                                continue;
+                            }
+                        }
                         if let Some(edge) = compute_portal_edge(&safe, un, vn, 16.0) {
                             raw_edges.push(LocalEdge {
                                 from: ui as u16,
@@ -611,9 +619,11 @@ fn compute_portal_edge(
     }
     let (dx, ux, vx) = axis_gap(un.min[0], un.max[0], vn.min[0], vn.max[0]);
     let (dz, uz, vz) = axis_gap(un.min[2], un.max[2], vn.min[2], vn.max[2]);
-    let h_gap = (dx as f32).hypot(dz as f32);
-    let max_reach = if dy > 0 { 3.1 } else if dy == 0 { 4.2 } else { 4.2 + (-dy).min(4) as f32 * 0.4 };
-    if h_gap > max_reach {
+    let gx = (dx - 1).max(0);
+    let gz = (dz - 1).max(0);
+    let air_gap = (gx as f32).hypot(gz as f32);
+    let max_air = if dy > 0 { 3.1 } else if dy == 0 { 4.1 } else { 4.1 + (-dy).min(4) as f32 * 0.4 };
+    if air_gap > max_air {
         return None;
     }
     let h_dist = (vcx - ucx).hypot(vcz - ucz).max(0.5);
@@ -670,16 +680,25 @@ fn compute_portal_edge(
         return None;
     }
 
-    // Air gap / parkour jump (`h_gap > 1`): check takeoff/landing jump apex clearance.
+    // Air gap / parkour jump (`h_gap > 1`): check takeoff/landing jump apex clearance, headhitter level, or 1-block neo swing.
     let uc = [ux, un.rep[1], uz];
     let vc = [vx, vn.rep[1], vz];
     let apex_y = uc[1].max(vc[1]) + 1;
-    let mid = [(uc[0] + vc[0]) / 2, apex_y, (uc[2] + vc[2]) / 2];
-    safe.reset_missing();
-    let ok1 = way_clear(safe, [uc[0], apex_y, uc[2]], mid) && safe.check().is_ok();
-    safe.reset_missing();
-    let ok2 = way_clear(safe, mid, [vc[0], apex_y, vc[2]]) && safe.check().is_ok();
-    if !ok1 || !ok2 {
+    let base_y = uc[1].max(vc[1]);
+    let mid_x = (uc[0] + vc[0]) / 2;
+    let mid_z = (uc[2] + vc[2]) / 2;
+    let try_arc = |my: i32, ox: i32, oz: i32| {
+        let mid = [mid_x + ox, my, mid_z + oz];
+        safe.reset_missing();
+        let ok1 = way_clear(safe, [uc[0], my, uc[2]], mid) && safe.check().is_ok();
+        safe.reset_missing();
+        let ok2 = way_clear(safe, mid, [vc[0], my, vc[2]]) && safe.check().is_ok();
+        ok1 && ok2
+    };
+    let ok = try_arc(apex_y, 0, 0)
+        || try_arc(base_y, 0, 0)
+        || (dy <= 0 && air_gap <= 2.5 && (try_arc(apex_y, 1, 0) || try_arc(apex_y, -1, 0) || try_arc(apex_y, 0, 1) || try_arc(apex_y, 0, -1)));
+    if !ok {
         return None;
     }
     Some((h_dist, dy_i8, if dy < -1 { FarEdgeKind::Drop } else { FarEdgeKind::Jump }))
@@ -1354,7 +1373,7 @@ impl GoalField {
                 let base = h_dist * legs.h + if dy > 0 { legs.up } else { legs.down * ((-dy).max(0) as f32) };
                 match kind {
                     FarEdgeKind::Walk => Some((base, false)),
-                    FarEdgeKind::Jump => Some((base + 1.5, false)),
+                    FarEdgeKind::Jump => Some((base + 6.0, false)),
                     FarEdgeKind::Drop => Some((base + 0.5, false)),
                     FarEdgeKind::Clearable { from: uc, to: vc } => {
                         let kv = kit?;
