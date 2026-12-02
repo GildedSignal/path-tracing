@@ -295,6 +295,9 @@ light_wide.txt PASS
 light_z_frame.txt PASS
 line_16.txt PASS
 lock_lifts.txt PASS
+loot_flowers_lava.txt PASS
+loot_flowers_water.txt FAIL
+loot_torch_piston.txt FAIL
 minecart_on_rail-min.txt REFUSED
 minecart_on_rail.txt REFUSED
 nether_bed.txt REFUSED
