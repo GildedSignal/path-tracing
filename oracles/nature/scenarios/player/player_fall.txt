@@ -1,0 +1,6 @@
+# a player falling seven blocks onto stone: gravity, the landing, the fall distance and the damage
+box -2 -2 -2 17 12 17
+ticks 40
+seed 3456789012345678907
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 8 8.5 0 0

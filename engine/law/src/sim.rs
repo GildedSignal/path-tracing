@@ -757,6 +757,70 @@ impl SimLivingEntity {
 
 }
 
+/// One stack a client put in a slot: the item as the law names it (`minecraft:bread`) and its
+/// count. The law holds no component data, so a stack is its item and its amount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stack {
+    pub item: &'static str,
+    pub count: i32,
+}
+
+/// The scenario's player: the law's own body ([`crate::PlayerState`], the bit-exact body the bot
+/// flies with), the input its connection delivers for each tick, and the slots a client fills.
+///
+/// A server player is not in the level's entity list in the jar — `PlayerList` holds it and its
+/// game tick is the one its connection makes (`ServerGamePacketListenerImpl.tick` →
+/// `ServerPlayer.doTick`) — so [`SimWorld::step_tick`] ticks it after the entity phase, which is
+/// where the bot's planner ticks it too: one mechanism, both callers.
+#[derive(Clone, Debug)]
+pub struct SimPlayer {
+    pub state: crate::PlayerState,
+    /// The input the connection last delivered and holds until it delivers another.
+    pub input: crate::Input,
+    /// The slots a client filled (`hold`), by the jar's index: 0-8 the hotbar, 9-35 storage,
+    /// 36-39 the armour, 40 the offhand.
+    pub slots: std::collections::BTreeMap<usize, Stack>,
+    /// `Inventory.getSelectedSlot`: the hotbar slot the held item comes from.
+    pub selected: usize,
+    /// `Entity.isRemoved`.
+    pub removed: bool,
+    /// `Entity.random`, seeded from the trace's `R` line as every other body's is.
+    pub random: crate::math::JavaRandom,
+    /// The rule the body's tick refused, by name. The law's own body stops there rather than run
+    /// half a tick, and the judge prints the name instead of guessing the rest.
+    pub refused: Option<String>,
+}
+
+impl Default for SimPlayer {
+    fn default() -> Self {
+        Self {
+            state: crate::PlayerState::default(),
+            input: crate::Input::default(),
+            slots: std::collections::BTreeMap::new(),
+            selected: 0,
+            removed: false,
+            random: crate::math::JavaRandom::new(0),
+            refused: None,
+        }
+    }
+}
+
+impl SimPlayer {
+    /// `Player`'s constructor's placement: the body at the position a scenario names, facing what
+    /// it names. `snapTo` writes the rotation, so the input carries it too (the tick's first cause
+    /// is the input's rotation).
+    pub fn at(position: Vec3, yaw: f32, pitch: f32) -> Self {
+        let input = crate::Input { yaw, pitch, ..Default::default() };
+        Self { state: crate::PlayerState { position, yaw, pitch, ..Default::default() }, input, ..Self::default() }
+    }
+
+    /// The slots the inventory holds, in the order `Inventory.save` writes them (slot index),
+    /// indexed from 0 as the trace's `Inventory[i]` paths are.
+    pub fn inventory(&self) -> Vec<(usize, Stack)> {
+        self.slots.iter().filter(|(_, s)| s.count > 0).map(|(slot, s)| (*slot, *s)).collect()
+    }
+}
+
 /// Summary returned by [`SimWorld::step_tick`] for one full Mojang 26.2 server tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorldTick {
@@ -867,6 +931,9 @@ pub struct SimWorld<'a, W: World> {
     /// The scenario's seed, which the seed clock counts from (`CLOCK` starts there).
     seed: i64,
     pub living_entities: Vec<SimLivingEntity>,
+    /// The scenario's one server player: the law's own body, driven by an input a tick. `None` in a
+    /// world a bot only plans in.
+    pub player: Option<SimPlayer>,
     pub pressure_plate_positions: BTreeSet<BlockPos>,
     pub tripwire_positions: BTreeSet<BlockPos>,
     crowd_index: SpatialCrowdIndex,
@@ -921,6 +988,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             unseeded: 0,
             seed: 0,
             living_entities: Vec::new(),
+            player: None,
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
@@ -1472,12 +1540,18 @@ impl<'a, W: World> SimWorld<'a, W> {
         // `TRIGGERED` would immediately hear itself and arm again. The crossing's rule is the one
         // that just ran, so the placement rule is for a *new* block and nothing else.
         //
-        // A **sensor**'s tick is idempotent — the row names one tick per field — so its arm runs on
-        // any write, which is what a press is.
+        // A **sensor**'s tick is idempotent — the row names one tick per field — so its arm runs on a
+        // write of the same block, which is what a press or a fall is. A *new* block arms nothing:
+        // `Block.onPlace` is nothing for a plate, a button and a wire, so a build that writes
+        // `powered=true` directly (a `set`, a piston's finish) leaves the field standing with no
+        // turn behind it, and the cell changes only when its own face is asked.
         let cell = *new_cell;
+        let same_block = old_cell.block() == cell.block();
         if let Some((row, pressed)) = sensor_owed(cell) {
-            self.schedule_sensor(pos, row, pressed);
-        } else if old_cell.block() != cell.block() {
+            if same_block {
+                self.schedule_sensor(pos, row, pressed);
+            }
+        } else if !same_block {
             if let Some(kind) = BlockTickKind::of(cell.block()) {
                 if matches!(
                     kind,
@@ -1832,16 +1906,37 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         }
                     }
-                    _ if cell.is_fence() => {
-                        // `FenceBlock.updateShape`: a horizontal change rewrites the one side it
-                        // names, and the side is the block's own `connectsTo` row (`cell`).
+                    _ if cell.is_fence() || cell.is_bars() => {
+                        // `FenceBlock.updateShape`'s and `IronBarsBlock.updateShape`'s horizontal
+                        // arm: the change rewrites the one side it names, and the side is the
+                        // block's own `connectsTo` row (`cell`).
                         let neighbour = self.cell(neighbor_pos);
-                        if let Some(side) = cell.fence_side_after(
+                        if let Some(side) = cell.cross_side_after(
                             neighbour,
                             direction,
                             neighbour.is_sturdy(direction.opposite()),
                         ) {
                             let next = cell.with_bool(DIRECTION[direction as usize], side);
+                            let changed = next != cell;
+                            let action = neighbor::decide_update_or_destroy(
+                                changed,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                    }
+                    _ if cell.is_wall() => {
+                        // `WallBlock.updateShape` -> `sideUpdate`: a horizontal change rewrites the
+                        // one side it names, and the side is the wall's own `connectsTo` row (`cell`).
+                        let neighbour = self.cell(neighbor_pos);
+                        if let Some(side) = cell.wall_side_after(
+                            neighbour,
+                            direction,
+                            neighbour.is_sturdy(direction.opposite()),
+                        ) {
+                            let next = cell.with(DIRECTION[direction as usize], if side { "low" } else { "none" });
                             let changed = next != cell;
                             let action = neighbor::decide_update_or_destroy(
                                 changed,
@@ -2886,6 +2981,34 @@ impl<'a, W: World> SimWorld<'a, W> {
         collide_with_shapes(wanted, body, &self.collect_world_collisions(body.expand(wanted), ctx))
     }
 
+    /// `Entity.updateFluidHeightAndDoFluidPushing` for one fluid: the tallest column of `kind` a
+    /// body's box stands in, above the box's floor, over the cells the box overlaps (`floor` of each
+    /// low side up to `ceil` of each high side, less one). A cell whose surface is under the floor
+    /// contributes nothing; `0.0` is a box that touches none of the fluid.
+    fn fluid_height(&self, body: Aabb, kind: FluidKind) -> f64 {
+        let floor = |v: f64| v.floor() as i32;
+        let ceil = |v: f64| v.ceil() as i32;
+        let (lo, hi) = (body.min, body.max);
+        let mut height = 0.0f64;
+        for x in floor(lo.x)..ceil(hi.x) {
+            for y in floor(lo.y)..ceil(hi.y) {
+                for z in floor(lo.z)..ceil(hi.z) {
+                    let fluid = self.cell([x, y, z]).model_block().fluid;
+                    if fluid.kind != kind {
+                        continue;
+                    }
+                    // `FluidState.getHeight`: the fluid's own surface, or the whole cell when the
+                    // column continues above it.
+                    let surface = y as f64 + fluid.surface_height(&self.world, [x, y, z]) as f64;
+                    if surface >= lo.y {
+                        height = height.max(surface - lo.y);
+                    }
+                }
+            }
+        }
+        height
+    }
+
     fn collect_world_collisions(&self, bounds: Aabb, ctx: CollisionContext) -> Vec<VoxelShape> {
         let mut shapes = self.world.collisions(bounds, ctx);
         for entry in self.moving_pistons.values() {
@@ -3849,21 +3972,37 @@ impl<'a, W: World> SimWorld<'a, W> {
                     // before the move, from the ground it stood on at the tick's start.
                     let under = self.cell(below).model_block();
                     let friction = if was_on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
+                    // `LivingEntity.travel`'s medium: a body in lava travels in the fluid
+                    // (`travelInLava`), everything else in air. The depth is the box's own
+                    // (`getFluidHeight`), and `isInShallowFluid`'s line is `getFluidJumpThreshold`:
+                    // `getEyeHeight() < 0.4 ? 0.0 : 0.4`. Water's arm is the same question with the
+                    // other fluid and is not landed: no scenario parts on a living body's motion in
+                    // water first, so nothing would judge it.
+                    let lava = self.fluid_height(bounds, FluidKind::Lava);
+                    let shallow = lava <= if e.eye_height < 0.4 { 0.0 } else { 0.4 };
+                    let falling = e.velocity.y <= 0.0;
                     let moved = self.swept_move(bounds, wanted, e.fall_distance);
                     let mut position = e.position;
                     let mut velocity = e.velocity;
                     let on_ground = crate::basis::body::settle(&mut position, &mut velocity, moved).below();
-                    // getBlockSpeedFactor, read after the move: the cell the body moved into, or
-                    // the one under it when that one is neutral, then the drag and gravity.
-                    let factor = crate::basis::body::speed_factor(
-                        self.cell(crate::world::block_pos(position)).model_block(),
-                        self.cell(crate::basis::body::below_cell(position)).model_block(),
-                    );
                     let row = crate::basis::body::LIVING;
-                    if factor != 1.0 {
-                        velocity = velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64));
-                    }
-                    let velocity = row.after_move(velocity, friction, |v| v.y -= row.gravity);
+                    let velocity = if lava > 0.0 {
+                        // `travelInLava`: `moveRelative(0.02F)`'s input is zero (this body carries no
+                        // `MoveControl` row yet), the sweep is the move above, and what is left is the
+                        // medium's own drag and sink -- no `getBlockSpeedFactor` in this arm.
+                        crate::basis::body::lava_drag(velocity, row.gravity, falling, shallow)
+                    } else {
+                        // getBlockSpeedFactor, read after the move: the cell the body moved into, or
+                        // the one under it when that one is neutral, then the drag and gravity.
+                        let factor = crate::basis::body::speed_factor(
+                            self.cell(crate::world::block_pos(position)).model_block(),
+                            self.cell(crate::basis::body::below_cell(position)).model_block(),
+                        );
+                        if factor != 1.0 {
+                            velocity = velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64));
+                        }
+                        row.after_move(velocity, friction, |v| v.y -= row.gravity)
+                    };
                     let em = &mut self.living_entities[i];
                     em.position = position;
                     em.velocity = velocity;
@@ -4047,6 +4186,24 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
 
+    /// The player's own game tick, where its connection makes it: the movement tick and then
+    /// `ServerPlayer.doTick`'s server-owned chain, as one [`crate::core::server_tick`]. The body
+    /// holds the rule it refused by name and stops there; a removed body does not tick.
+    ///
+    /// The input is the connection's, not the level's: `move` and `look` write it, the tick reads
+    /// it, and the bot's planner writes the same field. One mechanism for both.
+    fn tick_player(&mut self) {
+        let Some(player) = self.player.as_mut() else { return };
+        if player.removed || player.refused.is_some() {
+            return;
+        }
+        let input = player.input;
+        match crate::core::server_tick(&mut player.state, &self.world, &input) {
+            Ok(_) => {}
+            Err(crate::core::Refusal(rule)) => player.refused = Some(rule),
+        }
+    }
+
     fn trigger_entities(&self) -> Vec<TriggerEntity> {
         self.living_entities.iter().filter(|entity| entity.alive)
             .map(SimLivingEntity::as_trigger_entity).collect()
@@ -4169,6 +4326,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         // Phase 5: BlockEntities (moving pistons)
         let block_entities_ticked = self.tick_block_entities();
         self.ticking = false;
+
+        // The player's own game tick, after the level's: its connection makes it, not the level's
+        // entity loop (a server player is in `PlayerList`, not in the level's list).
+        self.tick_player();
 
         WorldTick {
             game_time: gt,
