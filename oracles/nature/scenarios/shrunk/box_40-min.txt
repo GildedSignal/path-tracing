@@ -1,0 +1,11 @@
+# box_40-min: the smallest world that still parts where box_40.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:cobblestone law=unchanged
+# source: 272 lines, 524 cells; here: 8 lines, 261 cells
+box -3 -2 -3 18 10 18
+ticks 100
+fill 0 0 0 15 0 15 minecraft:stone
+set 2 2 12 minecraft:water
+set 3 1 12 minecraft:glass
+set 4 2 12 minecraft:lava
+set 4 4 11 minecraft:gravel
+set 6 7 11 minecraft:water

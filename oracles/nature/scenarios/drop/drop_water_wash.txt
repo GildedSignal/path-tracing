@@ -1,0 +1,9 @@
+# Water meeting a flower: the fluid's write into a cell it may replace destroys what was there
+# first (`FlowingFluid.spreadTo` -> `beforeDestroyingBlock`), and water's answer is
+# `Block.dropResources` (WaterFluid), so the dandelion leaves its own item.
+box -3 -2 -3 18 8 18
+ticks 40
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:dandelion
+at 0 set 7 1 8 minecraft:water

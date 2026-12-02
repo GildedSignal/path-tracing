@@ -1,0 +1,7 @@
+# player_walk-min: the smallest world that still parts where player_walk.txt does (oracles/nature/shrink.sh)
+# signature: FAIL player: parts at tick # on z: nature #  law # 
+# source: 6 lines, 256 cells; here: 4 lines, 0 cells
+box -2 -2 -2 17 12 17
+ticks 1
+at 0 player 8.5 1 8.5 0 0
+at 1 move 1 0 0 0 0
