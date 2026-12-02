@@ -1202,6 +1202,9 @@ pub struct Mob {
     pub look_time: i32,
     /// `Entity.isRemoved`.
     pub removed: bool,
+    /// `Entity.fallDistance`: the blocks the body has fallen since the ground last ended it. A drop of
+    /// more than three blocks lands as damage, and the hurt sound's pitch draws — see [`travel`].
+    pub fall_distance: f64,
     /// `Entity.random`: the body's own source, which `Mob.baseTick` and the goal selector both draw
     /// from. The one random a mob has; a witness may hand the AI a record instead ([`Draws`]).
     pub random: crate::math::JavaRandom,
@@ -1214,7 +1217,7 @@ impl Mob {
             speed: 0.0, forward: 0.0, sideways: 0.0, jumping: false, no_jump_delay: 0, tick_count: 0, game_time: 0, id,
             no_action_time: 0, route: Vec::new(), running: None, wanted: None, target: None,
             ticks_until_next_attack: 0, last_can_use_check: 0, attack_time: -1, see_time: 0, speed_modifier: 0.0,
-            ambient_sound_time: -AMBIENT_INTERVAL, look_time: -1, removed: false,
+            ambient_sound_time: -AMBIENT_INTERVAL, look_time: -1, removed: false, fall_distance: 0.0,
             random: crate::math::JavaRandom::new(0),
         }
     }
@@ -1378,7 +1381,7 @@ impl Mob {
         };
         move_control(world, self, steer);                            // MoveControl.tick, JumpControl.tick
         out.jumped = jump_gate(world, self);                         // LivingEntity.aiStep: the jump
-        travel(world, self);                                        // LivingEntity.aiStep: travelInAir
+        travel(world, self, draws);                                  // LivingEntity.aiStep: travelInAir
         out
     }
 }
@@ -1532,8 +1535,10 @@ fn solid(world: &impl World, cell: BlockPos) -> bool {
 /// cell is the test here; ice and slime — `noOcclusion`, full collision — read as ground where the
 /// jar refuses them, which is the parting `cow_on_ice` keeps.
 fn stable_destination(world: &impl World, cell: BlockPos) -> bool {
-    let below = [cell[0], cell[1] - 1, cell[2]];
-    !world.block(below).air && world.collision_shape(below, CollisionContext::empty(below[1] as f64)).is_block()
+    // The block's own shape, not a context's: `isSolidRender` asks the state, and the only thing the
+    // law's `Block` says about that is the cube it fills.
+    let block = world.block([cell[0], cell[1] - 1, cell[2]]);
+    !block.air && block.shape.is_block()
 }
 
 
@@ -1875,8 +1880,9 @@ fn jump_gate(world: &impl World, m: &mut Mob) -> bool {
 }
 
 /// `LivingEntity.travelInAir` through `handleRelativeFrictionAndCalculateMovement`: the acceleration
-/// of the medium, the input vector, the sweep, the block's speed factor, the drag.
-fn travel(world: &impl World, m: &mut Mob) {
+/// of the medium, the input vector, the sweep, the block's speed factor, the drag — and `Entity.move`'s
+/// tail, the fall it took and the ground that ends it.
+fn travel(world: &impl World, m: &mut Mob, draws: &mut impl Source) {
     let below = body::below_cell(m.position);
     let f = if m.on_ground { math::modified_friction(world.block(below).friction, 1.0) } else { 1.0 };
     // getFrictionInfluencedSpeed, in f32 as the jar computes it.
@@ -1891,6 +1897,18 @@ fn travel(world: &impl World, m: &mut Mob) {
     moved.restitute(&mut m.velocity, 0.0, 0.0, || (0.0, 1.0));
     m.horizontal_collision = moved.horizontal();
     m.on_ground = moved.below();
+    // Entity.checkFallDamage: the drop the sweep just took is the fall's, and the ground ends it.
+    // `!isInWater()`'s guard is the scar: `wasTouchingWater` is not a field of the law's body yet, so a
+    // body that falls into water accrues a fall the jar would not count.
+    if moved.moved.y < 0.0 { m.fall_distance -= moved.moved.y; }
+    if m.on_ground && m.fall_distance > 0.0 {
+        // LivingEntity.checkFallDamage into causeFallDamage: a drop past the safe three blocks deals at
+        // least one point, and the hurt sound's pitch is `(nextFloat - nextFloat) * 0.2 + 1.0`. The
+        // pitch is the sound's and the law plays none, but the two draws are the body's own and a
+        // witness holding its random sees them, which is where `cow_onto_hay` and `smoke` part.
+        if m.fall_distance > 3.0 { let _ = draws.next_float() - draws.next_float(); }
+        m.fall_distance = 0.0;
+    }
     // getBlockSpeedFactor: the cell at the feet, or the one under them when that one is neutral.
     let factor = body::speed_factor(world.block(block_pos(m.position)), world.block(below));
     if factor != 1.0 { m.velocity = m.velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64)); }

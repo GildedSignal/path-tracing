@@ -214,9 +214,15 @@ fn a_zombies_hunt_fires_on_its_own_ticks() {
 /// between two turns be [`mob::Mob::idle`] — a carried tick **is** the tick.
 #[test]
 fn a_world_that_turns_a_mob_is_the_mob_ticked_every_tick() {
-    // The cow's first AI turn starts a walk to a point two blocks along +x; every later draw is a
-    // miss, so the walk is the whole of the window.
-    let mut record: Vec<Draw> = vec![Draw::Int(0), Draw::Float(0.5), Draw::Int(12), Draw::Int(7), Draw::Int(10)];
+    // The cow's first AI turn starts a walk ten blocks along +x, so the walk is the whole of the
+    // window and no gate below it is asked again. The ten attempts are drawn whatever the cells hold,
+    // so the other nine land on the body's own cell and never beat the first.
+    let mut record: Vec<Draw> = vec![Draw::Int(0), Draw::Float(0.5), Draw::Int(20), Draw::Int(7), Draw::Int(10)];
+    record.extend(std::iter::repeat_n([Draw::Int(10), Draw::Int(7), Draw::Int(10)], 9).flatten());
+    // The look gate is asked on every AI turn the walk runs through — the selector does not stop at
+    // the first goal that starts, and `LookAtPlayerGoal`'s LOOK is not the stroll's MOVE — so a turn
+    // whose walk is running spends one draw, and the walk's own start turn spends it too.
+    for _ in 0..80 { record.push(Draw::Float(0.5)); }
     // Once the walk is over the gates are asked again: the wander's interval and the two look gates.
     for _ in 0..256 { record.extend([Draw::Int(1), Draw::Float(0.5), Draw::Float(0.5)]); }
 
