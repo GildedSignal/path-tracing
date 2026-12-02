@@ -525,6 +525,9 @@ pub struct FallingEntity {
     pub time: i32,
     pub fall_distance: f64,
     pub on_ground: bool,
+    /// `Entity.stuckSpeedMultiplier`: the cell a body is held in (a web, powder snow, a berry bush)
+    /// leaves its multiplier here, and the next move is cut by it and spends it.
+    pub stuck: Vec3,
     pub cell: StateId,
     pub drop_item: bool,
     pub cancel_drop: bool,
@@ -691,7 +694,24 @@ impl SimLivingEntity {
     /// box and the eye the kind's [`crate::mob::Row`] holds, `Entity.onGround` false (nothing has
     /// touched it), the body alive at its default health, and the kind carried. `None` is a kind the
     /// law has no row for.
+    ///
+    /// A kind [`crate::crystal`] holds a row for is a body with no tick of its own: the box its
+    /// `sized(w, h)` gives, and nothing that moves it — its `tick` never runs `move`, so it has no
+    /// gravity and its velocity is a field the trace keeps unchanged, and `pushEntities` passes
+    /// through it.
     pub fn of_kind(kind: &str) -> Option<Self> {
+        if let Some(row) = crate::crystal::row(kind) {
+            return Some(Self {
+                kind: row.name,
+                width: row.width,
+                height: row.height,
+                eye_height: row.eye,
+                on_ground: false,
+                apply_gravity: false,
+                pushable: false,
+                ..Self::default()
+            });
+        }
         let (name, row) = crate::mob::row(kind)?;
         Some(Self {
             kind: name,
@@ -1461,7 +1481,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             return false;
         }
         if drop_resources {
-            self.drop_loot(pos, old);
+            self.drop_cell_loot(pos);
         }
         let replacement = match old.fluid_info(self.fast_lava) {
             Some((FlowKind::Water, _)) => {
@@ -1471,14 +1491,6 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         self.set_cell_with_flags(pos, replacement, update_flags::ALL);
         true
-    }
-
-    /// `Block.dropResources`: the cell's loot row, one item body per stack, where the cell stands.
-    /// Every destroy site asks this one row, so no site can drop a different set.
-    fn drop_loot(&mut self, pos: BlockPos, cell: StateId) {
-        for stack in crate::items::loot(cell) {
-            self.pop_item(pos, stack);
-        }
     }
 
     fn on_remove(
@@ -1540,18 +1552,12 @@ impl<'a, W: World> SimWorld<'a, W> {
         // `TRIGGERED` would immediately hear itself and arm again. The crossing's rule is the one
         // that just ran, so the placement rule is for a *new* block and nothing else.
         //
-        // A **sensor**'s tick is idempotent — the row names one tick per field — so its arm runs on a
-        // write of the same block, which is what a press or a fall is. A *new* block arms nothing:
-        // `Block.onPlace` is nothing for a plate, a button and a wire, so a build that writes
-        // `powered=true` directly (a `set`, a piston's finish) leaves the field standing with no
-        // turn behind it, and the cell changes only when its own face is asked.
+        // A **sensor** is not this list's: its row's next turn is armed by the rule that presses it
+        // (`Self::sensor_input`, where the jar's `checkPressed` schedules), because a write is not a
+        // press — `PressurePlateBlock` and `ButtonBlock` have no `onPlace`, so a cell written
+        // pressed owes nothing and never falls (`scenarios/found/w7-10-min`).
         let cell = *new_cell;
-        let same_block = old_cell.block() == cell.block();
-        if let Some((row, pressed)) = sensor_owed(cell) {
-            if same_block {
-                self.schedule_sensor(pos, row, pressed);
-            }
-        } else if !same_block {
+        if old_cell.block() != cell.block() {
             if let Some(kind) = BlockTickKind::of(cell.block()) {
                 if matches!(
                     kind,
@@ -1657,7 +1663,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         if !self.can_survive(pos, cell) {
                             // `RedStoneWireBlock.neighborChanged` 44-56: the wire drops its loot
                             // table where it stands and is removed. Both, in that order.
-                            self.drop_loot(pos, cell);
+                            self.drop_cell_loot(pos);
                             let air = StateId::AIR;
                             self.apply_set_cell(
                                 Some(queue),
@@ -1906,12 +1912,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
                         }
                     }
-                    _ if cell.is_fence() || cell.is_bars() => {
-                        // `FenceBlock.updateShape`'s and `IronBarsBlock.updateShape`'s horizontal
-                        // arm: the change rewrites the one side it names, and the side is the
-                        // block's own `connectsTo` row (`cell`).
+                    _ if cell.is_fence() => {
+                        // `FenceBlock.updateShape`: a horizontal change rewrites the one side it
+                        // names, and the side is the block's own `connectsTo` row (`cell`).
                         let neighbour = self.cell(neighbor_pos);
-                        if let Some(side) = cell.cross_side_after(
+                        if let Some(side) = cell.fence_side_after(
                             neighbour,
                             direction,
                             neighbour.is_sturdy(direction.opposite()),
@@ -1928,21 +1933,51 @@ impl<'a, W: World> SimWorld<'a, W> {
                         }
                     }
                     _ if cell.is_wall() => {
-                        // `WallBlock.updateShape`: DOWN is the base's read (nothing), UP re-reads
-                        // the sides against the new cell above, a horizontal change asks
-                        // `connectsTo` of the one side it names -- and all three re-read the post.
-                        if cell.get("waterlogged") == Some("true") {
-                            self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
-                        }
-                        if let Some(next) = self.wall_shape_after(pos, cell, direction) {
-                            let changed = next != cell;
+                        // `WallBlock.updateShape`: `DOWN` is the base's; `UP` rewrites the post
+                        // alone; a horizontal change rewrites the one side it names and then the
+                        // post, which reads the cell above. Waterlogged, it also pays the fluid's
+                        // tick whatever the change (`@0-29`).
+                        let neighbour = self.cell(neighbor_pos);
+                        let above = self.cell(Direction::Up.relative_by(pos, 1));
+                        if let Some(next) = cell.wall_shape_after(
+                            neighbour,
+                            direction,
+                            neighbour.face_full(direction.opposite()),
+                            above,
+                        ) {
                             let action = neighbor::decide_update_or_destroy(
-                                changed,
+                                next != cell,
                                 false,
                                 flags,
                                 recursion_left,
                             );
                             self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                        if cell.get("waterlogged") == Some("true") {
+                            self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
+                        }
+                    }
+                    _ if cell.is_bars() => {
+                        // `IronBarsBlock.updateShape`: a horizontal change writes the one side it
+                        // names (`attachsTo`), any other change is the base's; waterlogged, the
+                        // fluid's tick is paid whatever the change (`@0-34`).
+                        let neighbour = self.cell(neighbor_pos);
+                        if let Some(side) = cell.bars_side_after(
+                            neighbour,
+                            direction,
+                            neighbour.face_full(direction.opposite()),
+                        ) {
+                            let next = cell.with_bool(DIRECTION[direction as usize], side);
+                            let action = neighbor::decide_update_or_destroy(
+                                next != cell,
+                                false,
+                                flags,
+                                recursion_left,
+                            );
+                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                        }
+                        if cell.get("waterlogged") == Some("true") {
+                            self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
                         }
                     }
                     _ => {
@@ -1961,52 +1996,8 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    /// `WallBlock.updateShape`'s two computing arms: a horizontal change asks
-    /// `connectsTo` of the side it names and keeps the other three, a change above re-reads all
-    /// four against the new cell above, and either one re-reads the post. `None` for the DOWN
-    /// change, which the base's shape rule answers with the state it was given.
-    fn wall_shape_after(&self, pos: BlockPos, cell: StateId, direction: Direction) -> Option<StateId> {
-        if direction == Direction::Down {
-            return None;
-        }
-        let current = cell.wall_sides();
-        let connected: [bool; 4] = std::array::from_fn(|i| {
-            let dir = Direction::HORIZONTAL[i];
-            if dir == direction {
-                self.wall_connects(pos, dir)
-            } else {
-                current[i] != crate::basis::cell::WallSide::None
-            }
-        });
-        let above = self.cell(Direction::Up.relative_by(pos, 1)).above_cover();
-        let (sides, up) = crate::basis::cell::wall_after(connected, above);
-        let mut next = cell;
-        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-            next = next.with(DIRECTION[dir as usize], sides[i].name());
-        }
-        Some(next.with_bool("up", up))
-    }
-
-    /// `WallBlock.connectsTo(neighbourState, neighbourState.isFaceSturdy(level, neighbourPos,
-    /// face), face)`: the face is the one towards the wall (`sideUpdate`'s `direction.getOpposite()`).
-    fn wall_connects(&self, pos: BlockPos, dir: Direction) -> bool {
-        let np = dir.relative_by(pos, 1);
-        let neighbour = self.cell(np);
-        let name = neighbour.block().name();
-        let gate_across = matches!(
-            neighbour.kind(),
-            CellState::FenceGate { facing, .. } if facing.axis() == dir.clockwise().axis()
-        );
-        crate::basis::cell::wall_connects_to(crate::basis::cell::WallNeighbour {
-            is_wall: neighbour.is_wall(),
-            is_bars: neighbour.is_bars(),
-            gate_across,
-            cannot_attach: crate::basis::cell::cannot_attach(name),
-            face_sturdy: neighbour.has_sturdy_face(dir.opposite()),
-        })
-    }
-
-
+    /// The shape site's commonest row, spelled three times in it: the cell that a changed
+    /// neighbour no longer holds goes.
     fn destroy_on_shape(
         &mut self,
         queue: Option<&mut NeighborQueue<BlockId>>,
@@ -2034,7 +2025,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 // `Block.updateOrDestroy` hands the drop question to `Level.destroyBlock`, which
                 // drops the cell's loot where it stands before the cell goes.
                 if drop_resources {
-                    self.drop_loot(pos, self.cell(pos));
+                    self.drop_cell_loot(pos);
                 }
                 let air = StateId::AIR;
                 self.apply_set_cell(queue, pos, air, update_flags::ALL, recursion_left);
@@ -2553,12 +2544,12 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
             SpreadWrite::ReplaceFluid { .. } => {
-                // `FlowingFluid.spreadTo`: a cell that is not air is destroyed before the write,
-                // and the two fluids answer `beforeDestroyingBlock` differently — water drops the
-                // cell's loot (`WaterFluid.beforeDestroyingBlock` is `Block.dropResources`), lava
-                // only fizzes (`LavaFluid.beforeDestroyingBlock`), so it leaves nothing.
+                // `FlowingFluid.spreadTo` 37-64: a target that is not air is destroyed before the
+                // fluid's legacy state takes the cell, and the destroy is
+                // `beforeDestroyingBlock` — water's `Block.dropResources` (the block's loot table,
+                // paid where it stood), lava's `fizz`, which is a level event and pays nothing.
                 if !target_cell.is_air() && matches!(kind, FlowKind::Water) {
-                    self.drop_loot(pos, target_cell);
+                    self.drop_cell_loot(pos);
                 }
                 let next = self.fluid_cell_from_kind(kind, new_fluid);
                 self.set_cell_with_flags(pos, next, update_flags::ALL);
@@ -2880,11 +2871,13 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         let mut notifications = Vec::with_capacity(to_push.len() + to_destroy.len());
 
-        // Destroy frontier blocks first (reverse order). `PistonBaseBlock`'s loop drops each one's
-        // resources where it stands (`Block.dropResources`, before the air write with flags 18).
+        // Destroy frontier blocks first (reverse order). `PistonBaseBlock.moveBlocks` 190-335 pays
+        // each one's loot table where it stood (`Block.dropResources`, the same rows a shape's
+        // destroy pays) and only then writes the air with flags 18 — no neighbour update, the shape
+        // update is the whole of its notice.
         for &dpos in to_destroy.iter().rev() {
             let old = self.cell(dpos);
-            self.drop_loot(dpos, old);
+            self.drop_cell_loot(dpos);
             let air = StateId::AIR;
             self.set_cell_with_flags(dpos, air, set_block_flags::DESTROYED_TO_AIR);
             notifications.push((dpos, old.block()));
@@ -3148,16 +3141,21 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.take_entity_id();
         let (x, y, z) = falling::spawn(pos[0], pos[1], pos[2]);
         let kind = cell.kind();
+        // `FallingBlockEntity`'s hurt row: the max is the field's own default for every kind (40), and
+        // only the row that hurts (`setHurtsEntities`) writes a per-distance amount; `hurt_entities`
+        // false is what makes a sand harmless, not a zeroed max.
         let (hurt, per_dist, max_dmg) = match kind {
             CellState::Falling(FallingKind::Anvil { .. }) => (
                 true,
                 falling::ANVIL_PER_DISTANCE,
-                falling::ANVIL_MAX_DAMAGE,
+                falling::FALL_HURT_MAX,
             ),
-            _ => (false, 0.0, 0),
+            _ => (false, 0.0, falling::FALL_HURT_MAX),
         };
-        // `BrushableBlock.tick` calls `disableDrop` (`@62-64`): a suspicious block leaves no item.
-        let breaks = match kind {
+        // `BrushableBlock.tick` calls `disableDrop` (`@62-64`): a brushable block's body cancels the
+        // drop it would leave where it lands. The jar's two flags are separate - `dropItem` stays
+        // true as the constructor leaves it, `cancelDrop` is the one the call writes.
+        let cancel_drop = match kind {
             CellState::Falling(k) => falling::breaks_on_landing(k),
             _ => false,
         };
@@ -3173,9 +3171,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             time: 0,
             fall_distance: 0.0,
             on_ground: false,
+            stuck: Vec3::default(),
             cell,
-            drop_item: !breaks,
-            cancel_drop: false,
+            drop_item: true,
+            cancel_drop,
             hurt_entities: hurt,
             fall_damage_per_distance: per_dist,
             fall_damage_max: max_dmg,
@@ -3560,7 +3559,15 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `xo, yo, zo`: where the tick began, the near end of the clip `@154-195` takes.
             let from = fb.pos;
             let bounds = fb.aabb();
-            let wanted = fb.vel;
+            // `Entity.move` opens with the multiplier the last tick's hook left: the move is cut by it
+            // and the body's own velocity is spent (`setDeltaMovement(Vec3::ZERO)`).
+            let held_by = (fb.stuck.length_sqr() > 1.0e-7).then(|| std::mem::take(&mut fb.stuck));
+            let wanted = crate::climb::held(held_by, fb.vel, &mut fb.vel);
+            // `Entity.move` resets a fall in flight before it moves: the look ahead finds a cell that
+            // stops a fall, and the distance starts again from this tick's own move.
+            if fb.fall_distance != 0.0 && falling::resets_fall_ahead(from, wanted, |pos| self.ends_fall(pos)) {
+                fb.fall_distance = 0.0;
+            }
             let moved = self.swept_move(bounds, wanted, fb.fall_distance);
             fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
 
@@ -3634,6 +3641,24 @@ impl<'a, W: World> SimWorld<'a, W> {
                         }
                     }
                 }
+                fb.fall_distance = 0.0;
+            }
+
+            // `FallingBlockEntity.tick`'s `applyEffectsFromBlocks`, after the move `Entity.move`
+            // ends with `checkFallDamage`: `Entity.checkInsideBlocks` reads the box the move ended
+            // in, deflated by `1e-5`, and every cell that box covers hooks the body it meets. A web
+            // takes the move to a twentieth and clears the fall the tick just accumulated
+            // (`Entity.makeStuckInBlock` writes `fallDistance = 0` and the cell's multiplier into
+            // `stuckSpeedMultiplier`), and that multiplier cuts the *next* move and is spent there
+            // (`Entity.move`), which is why the body only comes to rest a tick later.
+            let bb = fb.aabb().deflate(1.0e-5);
+            let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
+            let hooked = (lo[2]..=hi[2])
+                .flat_map(|z| (lo[1]..=hi[1]).map(move |y| (y, z)))
+                .flat_map(|(y, z)| (lo[0]..=hi[0]).map(move |x| [x, y, z]))
+                .find_map(|pos| crate::climb::Surface::keep_of(&self.cell(pos).model_block(), false));
+            if let Some(keep) = hooked {
+                fb.stuck = keep;
                 fb.fall_distance = 0.0;
             }
 
@@ -3726,6 +3751,16 @@ impl<'a, W: World> SimWorld<'a, W> {
         ticked
     }
 
+    /// `ClipContext.Block.FALLDAMAGE_RESETTING` with water beside it: a cell a fall ends in — a water
+    /// cell, or a block whose row says it stops one (cobweb, powder snow, a berry bush, scaffolding).
+    fn ends_fall(&self, pos: BlockPos) -> bool {
+        let cell = self.cell(pos);
+        cell.model_block().resets_fall_distance
+            || cell
+                .fluid_info(self.fast_lava)
+                .is_some_and(|(k, _)| matches!(k, FlowKind::Water))
+    }
+
     /// `FallingBlockEntity.tick @154-239`: `level.clip(xo,yo,zo → position(), COLLIDER,
     /// SOURCE_ONLY)`, and the cell it hit when that cell holds water. Only a concrete powder asks,
     /// and only above one block a tick (`@133-151`); the cell it names is the one its landing is
@@ -3804,6 +3839,23 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn pop_item(&mut self, pos: BlockPos, stack: &'static str) -> usize {
         let at = crate::items::pop_resource_position(&mut self.random, pos);
         self.spawn_item(at, stack)
+    }
+
+    /// `Block.dropResources(state, level, pos, null)`: the block's loot table where it stands, paid
+    /// the way `sim`'s own cell release pays it — one `Block.popResource` per stack the table makes,
+    /// in the table's order, each taking the level's six jitter LCG steps. The row is the jar's own
+    /// table (`items::cell_loot`, generated by `engine/world/tools/loot.pl`); a block with no row
+    /// drops nothing.
+    pub fn drop_cell_loot(&mut self, pos: BlockPos) -> usize {
+        let name = self.cell(pos).block().name();
+        let Some((stacks, items)) = crate::items::cell_loot(name) else {
+            return 0;
+        };
+        let item = items.split('|').next().expect("a loot row names its item");
+        for _ in 0..stacks {
+            self.pop_item(pos, item);
+        }
+        stacks as usize
     }
 
     /// `Entity.spawnAtLocation(ItemStack)` for one stack: the body appears where the body that
@@ -4144,7 +4196,17 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn sensor_input(
         &mut self, pos: BlockPos, input: SensorInput<'_>,
     ) -> (Option<ButtonUseResult>, Vec<CellEvent>) {
-        self.rule(None, |sim, events| world_hooks::sensor_events(sim.cell(pos), pos, input, events))
+        let (out, events) =
+            self.rule(None, |sim, events| world_hooks::sensor_events(sim.cell(pos), pos, input, events));
+        // `BasePressurePlateBlock.checkPressed` and `ButtonBlock.checkPressed` arm the row's next
+        // turn where the **press** is made, and only there: a field this rule wrote is a press, so
+        // the cell owes its `press` or its `release`; a cell nothing pressed owes nothing.
+        if !events.is_empty() {
+            if let Some((row, pressed)) = sensor_owed(self.cell(pos)) {
+                self.schedule_sensor(pos, row, pressed);
+            }
+        }
+        (out, events)
     }
 
     /// A rule's run: it holds the sim as its world, and the events it emits *are* its writes —

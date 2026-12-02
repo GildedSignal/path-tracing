@@ -577,6 +577,20 @@ pub const fn wire_can_survive_on(sturdy_top: bool, is_hopper: bool) -> bool {
     sturdy_top || is_hopper
 }
 
+/// `BlockTags.SUPPORTS_VEGETATION` (`data/minecraft/tags/block/supports_vegetation.json`:
+/// `#minecraft:substrate_overworld` plus farmland), and `#substrate_overworld` is `#dirt`, `#mud`,
+/// `#moss_blocks` and `#grass_blocks` — eleven blocks, transcribed here as the tags close over them.
+/// `VegetationBlock.canSurvive` asks it of the cell below (`mayPlaceOn`), which is why a flower on
+/// stone goes when a neighbour changes and a flower on dirt stays.
+pub const SUPPORTS_VEGETATION: [&str; 11] = [
+    "dirt", "coarse_dirt", "rooted_dirt", "farmland", "mud", "muddy_mangrove_roots",
+    "moss_block", "pale_moss_block", "grass_block", "podzol", "mycelium",
+];
+
+/// `VegetationBlock.canSurvive` over the cell below's name.
+#[inline]
+pub fn supports_vegetation(name: &str) -> bool { SUPPORTS_VEGETATION.contains(&name) }
+
 /// `DoorBlock` / `TrapDoorBlock` / `FenceGateBlock` `neighborChanged`:
 /// toggles `(powered, open)` to `has_neighbor_signal` via `setBlock(..., update_flags::CLIENTS)` (flag 2)
 /// whenever `has_neighbor_signal != current_powered`.

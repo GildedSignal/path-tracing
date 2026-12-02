@@ -93,6 +93,7 @@ pub mod state_reads;
 pub mod ticks;
 
 pub mod boat;
+pub mod crystal;
 mod dismount;
 pub mod elytra;
 pub mod interact;

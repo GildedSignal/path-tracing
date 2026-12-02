@@ -98,144 +98,6 @@ pub enum SurviveRule {
     Attached,
 }
 
-/// The `VegetationBlock`s whose whole shape rule is the jar's own: `FlowerBlock`,
-/// `SaplingBlock`, `TallGrassBlock`, `BushBlock`, `FireflyBushBlock`, `SweetBerryBushBlock` and
-/// `FlowerBedBlock` neither override `mayPlaceOn` (so `canSurvive` is the tag below them) nor
-/// `canSurvive`. The row is the name because the class is not in a cell: `DoublePlantBlock` and
-/// `LeafLitterBlock` override `canSurvive`, `DryVegetationBlock` overrides `mayPlaceOn`, and
-/// `MushroomBlock`, `CropBlock`, `NetherRootsBlock`, `NetherWartBlock`, `LilyPadBlock`,
-/// `SeagrassBlock`, `SeaPickleBlock`, `AttachedStemBlock`, `StemBlock`, `AzaleaBlock` and
-/// `CactusFlowerBlock` each read a floor of their own — none of them is this rule.
-pub fn is_vegetation(name: &str) -> bool {
-    matches!(
-        name,
-        "dandelion" | "golden_dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet"
-            | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy"
-            | "cornflower" | "lily_of_the_valley" | "torchflower" | "wither_rose"
-            | "closed_eyeblossom" | "open_eyeblossom" | "short_grass" | "fern" | "bush"
-            | "firefly_bush" | "sweet_berry_bush" | "pink_petals"
-    ) || name.ends_with("_sapling")
-}
-
-/// `BlockTags.FENCES`, read off the name: every fence the jar has is a `FenceBlock`
-/// (`nether_brick_fence` included), and `FenceGateBlock` is not one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WallSide {
-    None,
-    Low,
-    Tall,
-}
-
-impl WallSide {
-    pub const fn name(self) -> &'static str {
-        match self {
-            WallSide::None => "none",
-            WallSide::Low => "low",
-            WallSide::Tall => "tall",
-        }
-    }
-
-    pub fn of(name: &str) -> Self {
-        match name {
-            "low" => WallSide::Low,
-            "tall" => WallSide::Tall,
-            _ => WallSide::None,
-        }
-    }
-}
-
-/// `WallBlock.TEST_SHAPES_WALL`'s four arms (in `Direction::HORIZONTAL` order: north, east, south,
-/// west): the cell above a wall makes that arm **tall** where its DOWN face covers the arm's own
-/// rectangle.
-pub const WALL_ARM_RECTS: [([f64; 2], [f64; 2]); 4] = [
-    ([7.0 / 16.0, 9.0 / 16.0], [0.0, 9.0 / 16.0]),
-    ([7.0 / 16.0, 1.0], [7.0 / 16.0, 9.0 / 16.0]),
-    ([7.0 / 16.0, 9.0 / 16.0], [7.0 / 16.0, 1.0]),
-    ([0.0, 9.0 / 16.0], [7.0 / 16.0, 9.0 / 16.0]),
-];
-
-/// `WallBlock.TEST_SHAPE_POST`: the 2×2 column a post is raised through.
-pub const WALL_POST_RECT: ([f64; 2], [f64; 2]) = ([7.0 / 16.0, 9.0 / 16.0], [7.0 / 16.0, 9.0 / 16.0]);
-
-/// `Block.cannotAttach`: the neighbours a fence and a wall refuse to join even where the face is
-/// sturdy. One list, read by the fence's row and the wall's.
-pub fn cannot_attach(name: &str) -> bool {
-    name.ends_with("_leaves")
-        || matches!(name, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin")
-}
-
-/// `BlockTags.WALL_POST_OVERRIDE`: what raises a wall's post whatever its shape (`#signs`,
-/// `#banners`, `#pressure_plates`, the four torches, a tripwire, a cactus flower).
-pub fn wall_post_override(name: &str) -> bool {
-    name.ends_with("_sign")
-        || name.ends_with("_banner")
-        || name.ends_with("_pressure_plate")
-        || name.ends_with("_torch")
-        || matches!(name, "tripwire" | "cactus_flower")
-}
-
-/// The cell above a wall, as `updateSides`/`shouldRaisePost` read its DOWN face.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct AboveCover {
-    /// Covers each `WALL_ARM_RECTS` rectangle, `Direction::HORIZONTAL` order.
-    pub side: [bool; 4],
-    /// Covers `WALL_POST_RECT`, or is in `WALL_POST_OVERRIDE`.
-    pub post: bool,
-    /// `aboveState.getBlock() instanceof WallBlock && aboveState.getValue(UP)`.
-    pub wall_up: bool,
-}
-
-/// A wall's neighbour, as `WallBlock.connectsTo` reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WallNeighbour {
-    pub is_wall: bool,
-    pub is_bars: bool,
-    /// `FenceGateBlock.connectsToDirection`: the gate is turned across the change.
-    pub gate_across: bool,
-    pub cannot_attach: bool,
-    pub face_sturdy: bool,
-}
-
-/// `WallBlock.connectsTo(state, isSideSolid, direction)`: another wall, iron bars, a fence gate
-/// turned across the change, or any sturdy face the jar does not except from connection.
-pub const fn wall_connects_to(neighbour: WallNeighbour) -> bool {
-    neighbour.is_wall
-        || (!neighbour.cannot_attach && neighbour.face_sturdy)
-        || neighbour.is_bars
-        || neighbour.gate_across
-}
-
-/// `IronBarsBlock.attachsTo(state, isSideSolid)`: a sturdy face the jar does not except, another
-/// `IronBarsBlock` (a bars or a pane), or a wall. A fence and a gate are none of those.
-pub const fn bars_attaches_to(is_bars: bool, is_wall: bool, cannot_attach: bool, face_sturdy: bool) -> bool {
-    (!cannot_attach && face_sturdy) || is_bars || is_wall
-}
-
-/// `WallBlock.updateSides` (`makeWallState`) and `shouldRaisePost`: the four sides and the post,
-/// from the four `connectsTo` answers and the cell above's DOWN face. `connected[i]` is
-/// `WallBlock.connectsTo` for the side the change names and the cell's own `side[i] != none` for the
-/// rest, which is what `sideUpdate` and `topUpdate` hand in. `makeWallState` is `none` where the
-/// side does not connect and `tall` where the cell above covers the arm -- a wall beside a wall
-/// above is tall, one beside a gate is low.
-pub fn wall_after(connected: [bool; 4], above: AboveCover) -> ([WallSide; 4], bool) {
-    let side: [WallSide; 4] = std::array::from_fn(|i| match (connected[i], above.side[i]) {
-        (false, _) => WallSide::None,
-        (true, true) => WallSide::Tall,
-        (true, false) => WallSide::Low,
-    });
-    let none: [bool; 4] = std::array::from_fn(|i| side[i] == WallSide::None);
-    let [north_is_none, east_is_none, south_is_none, west_is_none] = none;
-    // `shouldRaisePost`'s first flag: a lone wall, or one that lost its grip on both sides of
-    // either axis, stands a post; a wall carrying an arm on each side of both axes does not.
-    let raised = (north_is_none && east_is_none && south_is_none && west_is_none)
-        || north_is_none != south_is_none
-        || west_is_none != east_is_none;
-    // A wall whose two tall pairs face each other carries the post down, not up.
-    let carried = (side[0] == WallSide::Tall && side[2] == WallSide::Tall)
-        || (side[1] == WallSide::Tall && side[3] == WallSide::Tall);
-    (side, above.wall_up || raised || (!carried && above.post))
-}
-
 /// `BlockTags.SUPPORTS_VEGETATION` in 26.2: `substrate_overworld` (`#dirt`, `#mud`, `#moss_blocks`,
 /// `#grass_blocks`) and farmland, which is eleven blocks.
 pub const SUPPORTS_VEGETATION: &[&str] = &[
@@ -791,22 +653,23 @@ impl StateId {
         self.block().name().ends_with("_wall")
     }
 
-    /// `state.getBlock() instanceof IronBarsBlock`, read by name the way `is_wall` reads its tag:
-    /// a `*_bars` (`iron_bars`, the copper ones) or a `*_pane` -- `PaneBlock` extends
     pub fn is_sturdy(self, face: Direction) -> bool {
         self.rules().sturdy_faces.expect("sturdy face needs a world context") & (1 << face as u8) != 0
     }
 
     pub fn survive_rule(self) -> SurviveRule {
-        let name = self.block().name();
-        match name {
+        match self.block().name() {
             "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
             // `FlowerBlock` declares neither `mayPlaceOn` nor `canSurvive`: the whole family is
-            // `VegetationBlock`'s tag question, and so is every other `VegetationBlock` subclass
-            // that overrides neither (`is_vegetation`, which names the classes).
+            // `VegetationBlock`'s tag question. The rest of `VegetationBlock`'s subclasses (grass,
+            // ferns, saplings, berry bushes) override one or the other and are not named yet.
+            "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip"
+            | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower"
+            | "lily_of_the_valley" | "torchflower" | "wither_rose" => {
+                SurviveRule::FloorIn(SUPPORTS_VEGETATION)
+            }
             "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
             | "tripwire_hook" | "ladder" => SurviveRule::Attached,
-            _ if is_vegetation(name) => SurviveRule::FloorIn(SUPPORTS_VEGETATION),
             _ => SurviveRule::Always,
         }
     }
@@ -846,88 +709,117 @@ impl StateId {
     /// (`nether_brick_fence` included), and `FenceGateBlock` is not one.
     pub fn is_fence(self) -> bool { self.block().name().ends_with("_fence") }
 
-    /// `IronBarsBlock`, the one shape class whose sides attach to bars and to walls alike, read off
-    /// the name: a `*_bars` (`iron_bars`, the copper ones) or a `*_pane` — `PaneBlock` extends
-    /// `IronBarsBlock`, so a glass pane attaches to a bars and to a wall like any other.
-    pub fn is_bars(self) -> bool {
-        let name = self.block().name();
-        name.ends_with("_bars") || name.ends_with("_pane")
-    }
-
-    /// `FenceBlock.updateShape` and `IronBarsBlock.updateShape`: a fence's and a bar's four sides are
-    /// state, and a **horizontal** change writes the one it names -- `connectsTo`, which the two
-    /// classes spell with two arms that are not the same:
+    /// `FenceBlock.updateShape`: a fence's four sides are state, and a **horizontal** change writes
+    /// the one it names -- `connectsTo(neighbourState, isSideSolid, direction)`:
     ///
-    /// - a fence: another fence of the same family (`BlockTags.WOODEN_FENCES`, which
+    /// - `isSameFence`: another fence of the same family (`BlockTags.WOODEN_FENCES`, which
     ///   `nether_brick_fence` is not in) -- a fence carries no side-solid face, so nothing else
-    ///   holds two fences together -- or a `FenceGateBlock` that sits **across** the change: a gate's
-    ///   `facing` is the way through it, so the fences beside a gate share no axis with that facing;
-    /// - a bar (`IronBarsBlock.attachsTo`): another bar, or a `BlockTags.WALLS` cell, and no gate;
-    /// - both: a side-solid neighbour the jar does not except from connection (`Block.cannotAttach`:
+    ///   holds two fences together;
+    /// - a `FenceGateBlock` that sits **across** the change: a gate's `facing` is the way through
+    ///   it, so the fences beside a gate share no axis with that facing. Nature writes the side
+    ///   true for a gate turned across the change and leaves it alone for one turned along it
+    ///   (`scenarios/connect/fence_beside_gate_across` and `fence_beside_fence_gate`);
+    /// - a side-solid neighbour the jar does not except from connection (`Block.cannotAttach`:
     ///   leaves, a barrier, a pumpkin, a melon, a jack o'lantern).
     ///
-    /// `None` when this cell is neither and the change is not horizontal, which leaves the state
+    /// `None` when this cell is no fence or the change is not horizontal, which leaves the state
     /// alone.
-    pub fn cross_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
-        let bars = self.is_bars();
-        if !(self.is_fence() || bars) || !direction.is_horizontal() {
+    pub fn fence_side_after(self, neighbour: Self, direction: Direction, side_sturdy: bool) -> Option<bool> {
+        if !self.is_fence() || !direction.is_horizontal() {
             return None;
         }
         let other = neighbour.block().name();
-        let same_class = if bars {
-            neighbour.is_bars() || neighbour.is_wall()
-        } else {
-            let same_fence = neighbour.is_fence()
-                && (other == "nether_brick_fence") == (self.block().name() == "nether_brick_fence");
-            let gate = match neighbour.kind() {
-                CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
-                _ => false,
+        let same_fence = neighbour.is_fence()
+            && (other == "nether_brick_fence") == (self.block().name() == "nether_brick_fence");
+        Some(same_fence || gate_across(neighbour, direction) || (!cannot_attach(other) && side_sturdy))
+    }
+
+    /// `IronBarsBlock`, read off the name: `iron_bars`, the copper bars, and every `*_pane`
+    /// (`StainedGlassPaneBlock` is an `IronBarsBlock` too).
+    pub fn is_bars(self) -> bool {
+        let name = self.block().name();
+        name.ends_with("bars") || name.ends_with("_pane")
+    }
+
+    /// `WallBlock.connectsTo(neighbour, faceFullSquare, direction)`: another wall of **any**
+    /// family (`BlockState.is(BlockTags.WALLS)`, which also carries the fence beside it), a full
+    /// face the jar does not except, `IronBarsBlock` (the bars and every pane), and the fence
+    /// gate rule above. The wall reads `direction.getOpposite()` where the fence reads
+    /// `direction`; both compare axes, so the gate arm is the fence's own (`gate_across`).
+    pub fn wall_connects(neighbour: Self, direction: Direction, full_face: bool) -> bool {
+        neighbour.is_wall()
+            || (!cannot_attach(neighbour.block().name()) && full_face)
+            || neighbour.is_bars()
+            || gate_across(neighbour, direction)
+    }
+
+    /// `IronBarsBlock.updateShape`: a pane's four sides are state as a fence's are, and a
+    /// horizontal change writes the one it names -- `attachsTo(neighbourState,
+    /// neighbourState.isFaceSturdy(level, neighbourPos, direction.getOpposite()))`: a full face
+    /// the jar does not except, any other bars or pane, and a wall. A fence gate is not one of
+    /// them, so the pane's row is the wall's without the gate.
+    pub fn bars_side_after(self, neighbour: Self, direction: Direction, full_face: bool) -> Option<bool> {
+        if !self.is_bars() || !direction.is_horizontal() {
+            return None;
+        }
+        Some((!cannot_attach(neighbour.block().name()) && full_face) || neighbour.is_bars() || neighbour.is_wall())
+    }
+
+    /// `WallBlock.updateShape`: `DOWN` is the base's, and a wall stands on nothing (`@34-60`);
+    /// `UP` is `topUpdate`, which rewrites the post alone; any other change rewrites the one side
+    /// it names -- the other three are the state's own (`isConnected`) -- and then the post.
+    ///
+    /// The arm a side writes is `LOW` unless the cell above covers it: `makeWallState` asks
+    /// `isCovered(above's DOWN face, TEST_SHAPES_WALL[side])`, and the law's test is the whole
+    /// face (`sturdy_faces`' DOWN bit, `SupportType.FULL`), so an arm under a full block goes
+    /// `TALL` and an arm under nothing, or under a shape narrower than the arm's strip, stays
+    /// `LOW`. A partial cover (`wall_above_arm`, a wall's arms over an arm) is a lead.
+    pub fn wall_shape_after(self, neighbour: Self, direction: Direction, full_face: bool, above: Self) -> Option<Self> {
+        if !self.is_wall() || direction == Direction::Down {
+            return None;
+        }
+        let mut next = self;
+        if direction.is_horizontal() {
+            let side = match Self::wall_connects(neighbour, direction, full_face) {
+                false => "none",
+                true if above.face_full(Direction::Down) => "tall",
+                true => "low",
             };
-            same_fence || gate
-        };
-        let except = other.ends_with("_leaves")
-            || matches!(other, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
-        Some(same_class || (!except && side_sturdy))
+            next = next.with(DIRECTION[direction as usize], side);
+        }
+        Some(next.with_bool("up", next.wall_raises_post(above)))
     }
 
-    /// The wall's own sides in `Direction::HORIZONTAL` order (north, east, south, west).
-    pub fn wall_sides(self) -> [WallSide; 4] {
-        std::array::from_fn(|i| WallSide::of(self.get(DIRECTION[Direction::HORIZONTAL[i] as usize]).unwrap_or("none")))
+    /// `WallBlock.shouldRaisePost`: a wall above that still carries its own post keeps this one's
+    /// (`UP` pairs), so does a cell with no arms at all and an uneven junction (an end, a corner,
+    /// a T); a straight run of `TALL` arms drops it; otherwise the cell above decides by covering
+    /// the post's own square (`TEST_SHAPE_POST`), which the law reads as a full face or one of
+    /// `BlockTags.WALL_POST_OVERRIDE`'s blocks.
+    fn wall_raises_post(self, above: Self) -> bool {
+        if above.is_wall() && above.get("up") == Some("true") {
+            return true;
+        }
+        let side = |name: &str| self.get(name) != Some("none");
+        let (n, e, s, w) = (side("north"), side("east"), side("south"), side("west"));
+        if (!n && !e && !s && !w) || n != s || e != w {
+            return true;
+        }
+        let tall = |name: &str| self.get(name) == Some("tall");
+        if tall("north") && tall("south") || tall("east") && tall("west") {
+            return false;
+        }
+        above.face_full(Direction::Down) || wall_post_override(above.block().name())
     }
 
-    /// The cell above a wall, as `WallBlock.updateSides`/`shouldRaisePost` read its DOWN face: the
-    /// four `TEST_SHAPES_WALL` arms and the `TEST_SHAPE_POST` column. A wall above covers an arm
-    /// with the arm of its own; anything else covers what its collision shape's bottom face does
-    /// (a full block, a slab, a torch's post); a block in `BlockTags.WALL_POST_OVERRIDE` raises
-    /// the post whatever its shape.
-    pub fn above_cover(self) -> AboveCover {
-        if self.is_wall() {
-            let sides = self.wall_sides();
-            let up = self.get("up") == Some("true");
-            return AboveCover { side: std::array::from_fn(|i| sides[i] != WallSide::None), post: up, wall_up: up };
-        }
-        if self.is_air() {
-            return AboveCover::default();
-        }
-        let shape = &self.model_block().shape;
-        AboveCover {
-            side: std::array::from_fn(|i| {
-                let (x, z) = WALL_ARM_RECTS[i];
-                shape.bottom_covers(x, z)
-            }),
-            post: wall_post_override(self.block().name())
-                || shape.bottom_covers(WALL_POST_RECT.0, WALL_POST_RECT.1),
-            wall_up: false,
-        }
-    }
-
-    /// A cell's sturdy face, without the table's assertion: a face whose getter needs a world has
-    /// no measured row, and the law answers "not sturdy" rather than stopping the batch.
-    pub fn has_sturdy_face(self, face: Direction) -> bool {
+    /// `BlockState.isFaceSturdy(level, pos, face)` (`SupportType.FULL`) from the jar's row: a state
+    /// whose mask the jar would not answer without a world (`moving_piston`, a shulker box) has no
+    /// full face, which is what the shape site asks of a neighbour.
+    pub fn face_full(self, face: Direction) -> bool {
         self.rules().sturdy_faces.is_some_and(|mask| mask & (1 << face as u8) != 0)
     }
 
-    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {        match self.kind() {
+    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {
+        match self.kind() {
             CellState::Fluid { kind, cell } => {
                 let kind = if matches!(kind, FlowKind::Lava { .. }) { FlowKind::Lava { fast: fast_lava } } else { kind };
                 Some((kind, cell))
@@ -968,4 +860,30 @@ impl StateId {
             kind: self.piston_kind(),
         }
     }
+}
+
+/// `FenceGateBlock.connectsToDirection(state, side)`: a gate read from the side a fence or a wall
+/// stands on. Its `facing` is the way through it, so a gate **across** the change connects and one
+/// turned along it does not (nature, `scenarios/connect/fence_beside_gate_across`).
+fn gate_across(neighbour: StateId, direction: Direction) -> bool {
+    match neighbour.kind() {
+        CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
+        _ => false,
+    }
+}
+
+/// `Block.isExceptionForConnection` (`cannotAttach`): the blocks a fence or a wall never joins,
+/// whatever face they present.
+fn cannot_attach(name: &str) -> bool {
+    name.ends_with("_leaves")
+        || matches!(name, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin")
+}
+
+/// `BlockTags.WALL_POST_OVERRIDE`, read off the names: the tag holds four torches, `tripwire`,
+/// `cactus_flower`, and everything in `#signs`, `#banners` and `#pressure_plates`.
+fn wall_post_override(name: &str) -> bool {
+    matches!(name, "torch" | "soul_torch" | "redstone_torch" | "copper_torch" | "tripwire" | "cactus_flower")
+        || name.ends_with("_sign")
+        || name.ends_with("_banner")
+        || name.ends_with("_pressure_plate")
 }

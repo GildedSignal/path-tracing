@@ -1,0 +1,10 @@
+# loot_torch_piston: the mechanism meets the piston — `PistonBaseBlock.moveBlocks` pays each cell it
+# destroys with `Block.dropResources` before it writes air (flags 18), so a pushed torch leaves one
+# torch where it stood: six LCG steps on the level's random, and a body that then falls and rests.
+box -3 -2 -3 6 8 6
+ticks 30
+seed 3953665521670261466
+fill 0 0 0 3 0 3 minecraft:stone
+set 0 1 0 minecraft:piston[facing=east,extended=false]
+set 1 1 0 minecraft:torch
+at 1 set -1 1 0 minecraft:redstone_block

@@ -10,7 +10,7 @@
 //!
 //! Three devices are wired end to end: a **repeater line** (the delayed tick, the hold, the cell in
 //! front re-reading itself), a **repeating torch** (one predicate against an inverted input, the
-//! burn-out window, the restart) and a **sensor on a wall** (one change computed at the write and
+//! burn-out window, the restart) and a **sensor on a wall** (one change computed at the press and
 //! never re-read). Each one's numbers are the rows' — `redstone`'s delays and `sensors`' press — and
 //! no test here states a tick of its own.
 
@@ -198,18 +198,16 @@ fn a_sensor_placed_on_a_wall_schedules_its_first_change_once_and_never_polls() {
     let wall: BlockPos = [16, Y, 0];
     let button: BlockPos = [17, Y, 0];
     sim.set_cell_raw(wall, BlockId::of("stone").default_state());
-    // Placed already pressed: a cell whose field stands owes the tick that ends it.
+    // Placed unpowered: a cell nothing pressed owes nothing, whatever a later write says.
     sim.set_cell_raw(
         button,
         StateId::of(BlockId::of("oak_button"), &[("face", "wall"), ("facing", "west"), ("powered", "false")]),
     );
     assert_eq!(sim.calendar().len(), 0, "an idle wall sensor owes nothing");
 
-    let pressed = StateId::of(
-        BlockId::of("oak_button"),
-        &[("face", "wall"), ("facing", "west"), ("powered", "true")],
-    );
-    sim.set_cell_with_flags(button, pressed, update_flags::ALL);
+    // The press is the rule's, not a write's: `ButtonBlock.checkPressed` is what schedules, and the
+    // class has no `onPlace` to arm a state written pressed (nature, `scenarios/found/w7-10-min`).
+    sim.sensor_input(button, law::world_hooks::SensorInput::Use);
 
     let row = law::sensors::row("button_wood").expect("the wooden button's row");
     let handle = sim

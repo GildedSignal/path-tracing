@@ -656,70 +656,36 @@ pub fn aabb(position: Vec3) -> crate::Aabb {
     )
 }
 
-/// `Block.dropResources(BlockState, LevelAccessor, BlockPos, BlockEntity)`: what a cell leaves
-/// behind when something destroys it. The row is the block's loot table
-/// (`data/minecraft/loot_table/blocks/<block>.json`, 26.2) read the way this call reads it: no
-/// tool, no luck, no explosion — so `survives_explosion` is true, a silk-touch branch is not taken,
-/// and a pool's one item is dropped once. Every row here is one of those tables, verbatim:
-/// `torch` → torch, `dandelion` → dandelion, `ladder` → ladder, `oak_sign` → oak_sign,
-/// `oak_fence`/`oak_planks`/`slime_block`/`sand`/`red_sand`/`white_concrete_powder` → themselves,
-/// `stone` → cobblestone, `redstone_wire` → redstone.
+/// The jar's block loot tables, as `engine/world/tools/loot.pl` writes them: one row per block,
+/// `<block> <stacks> <items>`.
+pub const LOOT_TABLES: &str = include_str!(concat!(env!("PATHTRACING_DATA_DIR"), "/loot.tsv"));
+
+/// One block's row: `Block.dropResources` with no tool and no explosion pays `stacks` stacks, and
+/// each of them draws the level's three jitter doubles (`pop_resource_position`) before it is
+/// spawned -- an empty stack draws too. `items` names the candidates, `|`-joined: which one is drawn
+/// by the table's own stream (`RandomSequences`), never by the level's, so it is `Item.id`, unjudged,
+/// and the drop takes the first.
 ///
-/// No row means the law does not model that table yet and the cell leaves nothing: a table that
-/// draws (gravel's 0.1 flint), one that asks for a tool (glass, ice: silk touch only), or one the
-/// corpus has never destroyed. Widening this row is the drop-side surface (`mining`): the jar's
-/// 1389 block tables are data, and the generator that would read them is not written.
-pub fn loot(state: crate::basis::cell::StateId) -> &'static [&'static str] {
-    match state.block().name() {
-        // A wall form and a floor form share the item the jar's own tables name
-        // (`wall_torch` -> `torch`), so the shape event's air branch pays the same row.
-        "torch" | "wall_torch" => &["minecraft:torch"],
-        "redstone_torch" | "redstone_wall_torch" => &["minecraft:redstone_torch"],
-        "dandelion" => &["minecraft:dandelion"],
-        // The flowers' and the saplings' tables are one of themselves (`flower_*` and `sapling_*`
-        // share a table per item), which is what a field whose floor is wrong drops when the first
-        // neighbour change pops it (`water_breaks_flowers`).
-        "golden_dandelion" => &["minecraft:golden_dandelion"],
-        "poppy" => &["minecraft:poppy"],
-        "blue_orchid" => &["minecraft:blue_orchid"],
-        "allium" => &["minecraft:allium"],
-        "azure_bluet" => &["minecraft:azure_bluet"],
-        "red_tulip" => &["minecraft:red_tulip"],
-        "orange_tulip" => &["minecraft:orange_tulip"],
-        "white_tulip" => &["minecraft:white_tulip"],
-        "pink_tulip" => &["minecraft:pink_tulip"],
-        "oxeye_daisy" => &["minecraft:oxeye_daisy"],
-        "cornflower" => &["minecraft:cornflower"],
-        "lily_of_the_valley" => &["minecraft:lily_of_the_valley"],
-        "torchflower" => &["minecraft:torchflower"],
-        "wither_rose" => &["minecraft:wither_rose"],
-        "closed_eyeblossom" => &["minecraft:closed_eyeblossom"],
-        "open_eyeblossom" => &["minecraft:open_eyeblossom"],
-        "oak_sapling" => &["minecraft:oak_sapling"],
-        "birch_sapling" => &["minecraft:birch_sapling"],
-        "spruce_sapling" => &["minecraft:spruce_sapling"],
-        "jungle_sapling" => &["minecraft:jungle_sapling"],
-        "acacia_sapling" => &["minecraft:acacia_sapling"],
-        "dark_oak_sapling" => &["minecraft:dark_oak_sapling"],
-        "cherry_sapling" => &["minecraft:cherry_sapling"],
-        "pale_oak_sapling" => &["minecraft:pale_oak_sapling"],
-        "ladder" => &["minecraft:ladder"],
-        "lever" => &["minecraft:lever"],
-        "stone_button" => &["minecraft:stone_button"],
-        "oak_button" => &["minecraft:oak_button"],
-        "stone_pressure_plate" => &["minecraft:stone_pressure_plate"],
-        "tripwire_hook" => &["minecraft:tripwire_hook"],
-        "oak_sign" => &["minecraft:oak_sign"],
-        "oak_fence" => &["minecraft:oak_fence"],
-        "oak_planks" => &["minecraft:oak_planks"],
-        "slime_block" => &["minecraft:slime_block"],
-        "sand" => &["minecraft:sand"],
-        "red_sand" => &["minecraft:red_sand"],
-        "white_concrete_powder" => &["minecraft:white_concrete_powder"],
-        "stone" => &["minecraft:cobblestone"],
-        "redstone_wire" => &["minecraft:redstone"],
-        _ => &[],
+/// A block with no row is a block no table pays: the jar has no `loot_table/blocks` file for it
+/// (`air`, `water`, `lava`) or its table is one of the `# ?` rows the generator names as unmodelled.
+/// A row of `0` is a claim that nothing drops -- glass and ice for a bare hand.
+pub fn cell_loot(name: &str) -> Option<(u8, &'static str)> {
+    let name = name.trim_start_matches("minecraft:");
+    for line in LOOT_TABLES.lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let (Some(block), Some(stacks), Some(items)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if block.trim_start_matches("minecraft:") != name {
+            continue;
+        }
+        let stacks: u8 = stacks.parse().expect("a loot row's stack count");
+        return (stacks > 0).then_some((stacks, items));
     }
+    None
 }
 
 /// `RandomSupport.SEED_UNIQUIFIER.updateAndGet(x -> x * 1181783497276652981L)`: the multiplicand the

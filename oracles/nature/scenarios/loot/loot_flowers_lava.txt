@@ -1,0 +1,11 @@
+# loot_flowers_lava: the same flowers, the other fluid — lava's `beforeDestroyingBlock` is `fizz`,
+# a level event, not `Block.dropResources`: the flower the lava reaches is destroyed with no stack
+# and no draw of its own, so the level's random moves only where the fire it leaves behind moves it.
+box -3 -2 -3 6 8 6
+ticks 120
+seed 3953665521670261466
+fill 0 0 0 3 0 3 minecraft:dirt
+set 0 1 0 minecraft:dandelion
+set 1 1 0 minecraft:dandelion
+set 2 1 0 minecraft:dandelion
+at 0 set 1 2 0 minecraft:lava

@@ -12,6 +12,8 @@ vibe="${LANE_VIBE:-D:/path-tracing-deps/vibe/bin/vibe.exe}"
 model="${LANE_MODEL:-deepseek-v4-1-flash-1017}"
 minutes="${LANE_MINUTES:-180}"
 base="${LANE_BASE:-port/judge}"
+# twelve lanes building on sixteen threads with uncapped servers froze the machine: four jobs a lane
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 # One lane's run. A provider fault (a 502, a Cloudflare page) ends a Vibe run as infrastructure_failure; the
 # lane is not done, so it continues its own session (--continue, same folder) after a pause, until its deadline.
 run_lane() {

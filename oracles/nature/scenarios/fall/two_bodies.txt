@@ -1,0 +1,10 @@
+# fall: two bodies at once, an anvil and a gravel from different heights, landing on the same floor at
+# different ticks. Their state is compared per body, so this is the pair case: `Time` and
+# `fall_distance` are each body's own (a counter the level shares would part here), while the two
+# rows' hurt fields differ.
+box -3 -2 -3 18 20 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 set 4 18 8 minecraft:anvil[facing=west]
+at 0 set 11 11 8 minecraft:gravel
