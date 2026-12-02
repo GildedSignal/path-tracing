@@ -177,7 +177,7 @@ cmd_setblock.txt PASS
 cmd_setblock_sand.txt PASS
 cmd_summon.txt PASS
 cmd_summon_mob.txt FAIL
-cmd_time-min.txt INERT
+cmd_time-min.txt FAIL
 cmd_time.txt FAIL
 cmd_weather.txt FAIL
 comparator_subtract-min.txt PASS
