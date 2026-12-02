@@ -729,6 +729,8 @@ impl<'a> Law<'a> {
             Held::Item(i) => !self.world.items[i].removed,
             Held::Boat(i) => !self.world.boats[i].removed,
             Held::Pearl(i) => !self.world.pearls[i].removed,
+            // The scenario's player is never removed: it is the level's body for the whole run.
+            Held::Player => true,
         };
         if !listed {
             return vec![];
