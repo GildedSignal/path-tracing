@@ -1,0 +1,9 @@
+# drop_piston_torch-min: the smallest world that still parts where drop_piston_torch.txt does (oracles/nature/shrink.sh)
+# signature: FAIL item: the law made it, nature never did
+# source: 7 lines, 259 cells; here: 6 lines, 3 cells
+box -3 -2 -3 18 8 18
+ticks 1
+seed 3953665521670261466
+set 2 1 8 minecraft:piston[facing=east,extended=false]
+set 3 1 8 minecraft:torch
+at 1 set 1 1 8 minecraft:redstone_block

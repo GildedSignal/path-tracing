@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::process::ExitCode;
 
 use law::basis::cell::{lookup, StateId};
-use law::sim::SimWorld;
+use law::sim::{SimPlayer, SimWorld};
 use law::{BlockPos, BoxWorld, Vec3};
 
 struct Scenario {
@@ -176,6 +176,8 @@ enum Held {
     Boat(usize),
     Pearl(usize),
     Item(usize),
+    /// The scenario's one server player: the law's own body in `SimWorld`.
+    Player,
 }
 
 struct Law<'a> {
@@ -217,14 +219,118 @@ impl<'a> Law<'a> {
             }
             // The server command, played as the law ops the jar's command performs.
             "cmd" => self.command(&w[1..])?,
-            // A scenario's player and the verbs a client's packets reach: nature places one and plays
-            // them; the law has no server player to place, so it is refused, never guessed at.
-            "player" | "hold" | "select" | "use" | "use_on" | "release" | "attack" | "look" | "move" => {
-                return Err(format!("op {}: the law has no server player to place or drive yet", w[0]));
-            }
+            // A scenario's player and the verbs a client's packets reach: nature places one and
+            // plays them; the law's body is the bit-exact one the bot flies with, driven by one
+            // input a tick. A verb the law has no entry for is refused by name, never guessed at.
+            "player" => self.place_player(w)?,
+            "move" => self.move_input(w)?,
+            "look" => self.look(w)?,
+            "hold" => self.hold(w)?,
+            "select" => self.select(w)?,
+            // The verbs whose mechanism is a port lane's: each names the law's entry it waits for,
+            // so the refusal is the queue's next task and not a hole.
+            "use" => return Err("use: no law entry (ServerPlayerGameMode.useItem and the item's own use)".into()),
+            "use_on" => return Err("use_on: no law entry (ServerPlayerGameMode.useItemOn and the block's own use)".into()),
+            "release" => return Err("release: no law entry (the law's body holds no use in progress)".into()),
+            "attack" => return Err("attack: no law entry (Player.attack and the hurt chain that follows it)".into()),
             other => return Err(format!("op {other}: the judge cannot play it on the law yet")),
         }
         Ok(())
+    }
+
+    /// `player x y z [yaw pitch]`: the scenario's one server player, the law's own body, at
+    /// nature's position and seed. The first one is made (`PlayerList.placeNewPlayer`); a second
+    /// `player` moves it, which is `snapTo` and nothing else.
+    fn place_player(&mut self, w: &[String]) -> Result<(), String> {
+        let f = |i: usize, d: f64| match w.get(i) {
+            Some(v) => v.parse::<f64>().map_err(|e| format!("{v}: {e}")),
+            None => Ok(d),
+        };
+        let at = Vec3::new(f(1, 0.0)? + self.ox as f64, f(2, 0.0)?, f(3, 0.0)? + self.oz as f64);
+        let (yaw, pitch) = (f(4, 0.0)? as f32, f(5, 0.0)? as f32);
+        match self.world.player.as_mut() {
+            Some(p) => {
+                p.state.position = at;
+                p.state.yaw = yaw;
+                p.state.pitch = pitch;
+                p.input.yaw = yaw;
+                p.input.pitch = pitch;
+            }
+            None => {
+                self.world.player = Some(SimPlayer::at(at, yaw, pitch));
+                self.push("player", Held::Player);
+            }
+        }
+        Ok(())
+    }
+
+    /// `move fwd strafe jump sneak sprint`: `ServerboundPlayerInputPacket` reaches
+    /// `setLastClientInput` and `setShiftKeyDown`, a sprint change is its own packet reaching
+    /// `setSprinting`, and the law's one [`law::Input`] carries all of it — the same field the
+    /// bot's planner writes. `fwd` and `strafe` are -1, 0 or 1; the rest 0 or 1.
+    fn move_input(&mut self, w: &[String]) -> Result<(), String> {
+        let n = |i: usize| match w.get(i) {
+            Some(v) => v.parse::<i32>().map_err(|e| format!("{v}: {e}")),
+            None => Ok(0),
+        };
+        let (fwd, strafe) = (n(1)?, n(2)?);
+        let (jump, sneak, sprint) = (n(3)? != 0, n(4)? != 0, n(5)? != 0);
+        let p = self.player_mut(w[0].as_str())?;
+        p.input.forward = fwd > 0;
+        p.input.back = fwd < 0;
+        p.input.left = strafe < 0;
+        p.input.right = strafe > 0;
+        p.input.jump = jump;
+        p.input.sneak = sneak;
+        p.input.sprint = sprint;
+        Ok(())
+    }
+
+    /// `look yaw pitch`: `absSnapRotationTo` writes the body's rotation, and the input's too — the
+    /// tick's first cause is the input's rotation, so a look that did not reach the input would be
+    /// undone by the next tick.
+    fn look(&mut self, w: &[String]) -> Result<(), String> {
+        let (yaw, pitch) = (w[1].parse::<f32>().map_err(|e| e.to_string())?, w[2].parse::<f32>().map_err(|e| e.to_string())?);
+        let p = self.player_mut(w[0].as_str())?;
+        p.state.yaw = yaw;
+        p.state.pitch = pitch;
+        p.input.yaw = yaw;
+        p.input.pitch = pitch;
+        Ok(())
+    }
+
+    /// `hold slot item [count]`: `Inventory.setItem(slot, new ItemStack(item, count))` — the stack a
+    /// client puts in a slot, which is the only way a player's inventory changes in a scenario.
+    fn hold(&mut self, w: &[String]) -> Result<(), String> {
+        let slot = w[1].parse::<usize>().map_err(|e| format!("{}: {e}", w[1]))?;
+        let item = leak(&if w[2].contains(':') { w[2].clone() } else { format!("minecraft:{}", w[2]) });
+        let count = match w.get(3) {
+            Some(v) => v.parse::<i32>().map_err(|e| format!("{v}: {e}"))?,
+            None => 1,
+        };
+        let p = self.player_mut(w[0].as_str())?;
+        if count > 0 {
+            p.slots.insert(slot, law::sim::Stack { item, count });
+        } else {
+            p.slots.remove(&slot);
+        }
+        Ok(())
+    }
+
+    /// `select slot`: `ServerboundSetCarriedItemPacket` — a new selection stops the main hand's use
+    /// and moves the held slot. The law holds no use in progress (its entries are a port lane's), so
+    /// the selection is what it writes.
+    fn select(&mut self, w: &[String]) -> Result<(), String> {
+        let slot = w[1].parse::<usize>().map_err(|e| format!("{}: {e}", w[1]))?;
+        let p = self.player_mut(w[0].as_str())?;
+        p.selected = slot;
+        Ok(())
+    }
+
+    /// The scenario's player, named by the op that asked for it when there is none: every verb
+    /// needs the body the `player` op places, exactly as nature's ops do.
+    fn player_mut(&mut self, op: &str) -> Result<&mut law::sim::SimPlayer, String> {
+        self.world.player.as_mut().ok_or_else(|| format!("{op}: no player (a scenario's `player` comes first)"))
     }
 
     /// `summon <kind>`: the law's body for that kind, placed and moving as the command or the op
@@ -394,10 +500,10 @@ impl<'a> Law<'a> {
     }
 
     /// The bodies a command's target names, by the list the judge holds: `@e` with an optional
-    /// `type=` and `limit=`. A selector that names a player (`@p`, `@a`, `@r`, `@s`, `@n`, a name)
-    /// names no body the law holds — a server player is refused, never guessed at — and so is a
-    /// `limit` that would have to choose among several matches: the game picks the nearest to the
-    /// command's source, and the law does not compute that distance.
+    /// `type=` and `limit=`, and `@p`/`@a` for the scenario's one player — the law holds it as a
+    /// body, so it is no longer a selector with nothing behind it. `@p` sorts by distance, which the
+    /// law does not compute: one match is no sort, more than one is refused by name. `@r`, `@n`,
+    /// `@s` and a name name no body: refused by name too.
     fn targets(&self, verb: &str, selector: Option<&str>) -> Result<Vec<usize>, String> {
         let Some(selector) = selector else {
             return Err(format!("cmd {verb}: no target the law can read"));
@@ -406,8 +512,8 @@ impl<'a> Law<'a> {
             Some((b, rest)) => (b, rest.trim_end_matches(']')),
             None => (selector, ""),
         };
-        if base != "@e" {
-            return Err(format!("cmd {verb}: {selector} names no body the law holds (no server player)"));
+        if !matches!(base, "@e" | "@p" | "@a") {
+            return Err(format!("cmd {verb}: {selector} names no body the law holds (no distance sort, no name lookup)"));
         }
         let mut kind: Option<&str> = None;
         let mut limit: Option<usize> = None;
@@ -421,6 +527,12 @@ impl<'a> Law<'a> {
                 other => return Err(format!("cmd {verb}: selector {other} the judge cannot read")),
             }
         }
+        // A player selector names the players and nothing else; `@e` names every body the law holds,
+        // players included, which is what the jar's own `@e` does.
+        let kind = match base {
+            "@e" => kind,
+            _ => Some("player"),
+        };
         let found: Vec<usize> = self
             .entities
             .iter()
@@ -435,6 +547,9 @@ impl<'a> Law<'a> {
                     found.len()
                 ));
             }
+        }
+        if base == "@p" && found.len() > 1 {
+            return Err(format!("cmd {verb}: {selector} names {} players, and the law cannot sort them by distance", found.len()));
         }
         Ok(found)
     }
@@ -454,6 +569,11 @@ impl<'a> Law<'a> {
             Held::Boat(i) => self.world.boats[i].removed = true,
             Held::Pearl(i) => self.world.pearls[i].removed = true,
             Held::Item(i) => self.world.items[i].removed = true,
+            // `Entity.kill` on a player is `hurt(genericKill, Float.MAX_VALUE)`: the health is spent
+            // and the body stays listed for its death ticks, as a mob's does.
+            Held::Player => {
+                if let Some(p) = self.world.player.as_mut() { p.state.health = 0.0; }
+            }
         }
         Ok(())
     }
@@ -464,12 +584,18 @@ impl<'a> Law<'a> {
     /// amount the command names. The game holds the law to it wherever the law reports `Health`, which
     /// is the negative control today: what this parts on is the frontier's.
     fn hurt(&mut self, i: usize, amount: f32, verb: &str) -> Result<(), String> {
-        let Held::Living(body) = self.entities[i].1 else {
-            return Err(format!("cmd {verb}: {} is not a living body", self.entities[i].0));
-        };
-        let e = &mut self.world.living_entities[body];
-        e.health = (e.health - amount).max(0.0);
-        e.alive = e.health > 0.0;
+        match self.entities[i].1 {
+            Held::Living(body) => {
+                let e = &mut self.world.living_entities[body];
+                e.health = (e.health - amount).max(0.0);
+                e.alive = e.health > 0.0;
+            }
+            Held::Player => {
+                let p = self.world.player.as_mut().expect("a placed player");
+                p.state.health = (p.state.health - amount).max(0.0);
+            }
+            _ => return Err(format!("cmd {verb}: {} is not a living body", self.entities[i].0)),
+        }
         Ok(())
     }
 
@@ -509,6 +635,12 @@ impl<'a> Law<'a> {
                 let e = &mut self.world.items[b].body;
                 if let Some(m) = motion { e.velocity = m; }
                 if let Some(p) = pos { e.position = p; }
+            }
+            Held::Player => {
+                let p = self.world.player.as_mut().expect("a placed player");
+                if let Some(m) = motion { p.state.velocity = m; }
+                if let Some(pos) = pos { p.state.position = pos; }
+                if let Some(h) = health { p.state.health = h as f32; }
             }
         }
     }
@@ -557,6 +689,13 @@ impl<'a> Law<'a> {
             Held::Item(i) => {
                 let e = &self.world.items[i];
                 (e.body.position, e.body.velocity, e.yaw, e.body.on_ground, e.removed, format!("{:x}", e.random.state()))
+            }
+            // The player's own body: `PlayerState` carries the position, velocity, rotation, ground
+            // flag and the body's random, and the tick writes them all.
+            Held::Player => {
+                let p = self.world.player.as_ref().expect("a placed player");
+                let s = &p.state;
+                (s.position, s.velocity, s.yaw, s.on_ground, p.removed, format!("{:x}", p.random.state()))
             }
         };
         format!(
@@ -614,6 +753,7 @@ impl<'a> Law<'a> {
                 }
                 paths
             }
+            (_, Held::Player) => player_state(self.world.player.as_ref().expect("a placed player")),
             _ => vec![],
         }
     }
@@ -625,9 +765,8 @@ fn float_text(f: f32) -> String {
     if s.contains('.') || s.contains('e') { s } else { format!("{s}.0") }
 }
 
-/// Java's `Double.toString` spelling: the game's `fall_distance` is a `float` field it serializes and
-/// prints as a double, so the law's value is widened from the `f32` it is stored in and printed the
-/// same way.
+/// `Double.toString`'s spelling for the paths the game writes as doubles (`fall_distance`): the
+/// game's field is a `float` it widens, so the law's value is widened from the `f32` it stores.
 fn double_text(d: f64) -> String {
     let s = format!("{d:?}");
     if s.contains('.') || s.contains('e') { s } else { format!("{s}.0") }
@@ -661,6 +800,36 @@ fn state_properties(cell: StateId) -> Vec<(String, String)> {
             (k.to_owned(), value)
         })
         .collect()
+}
+
+/// The player's state as the game serializes it, for the paths the law's body models: its health,
+/// its breath, the food bar `FoodData.tick` keeps, the fall distance it walks off, and the slots a
+/// client filled. Every name is the game's own (`saveWithoutId`'s), so the comparison holds the law
+/// to what nature printed under the same name.
+///
+/// `Fire` is not here: the game writes the player's fire grace (`-20`, every server tick) and the
+/// law's row for it (`player::apply_effects_fire_tail`) has no caller, so the path is counted as
+/// unjudged — the frontier's list — rather than claimed and failed on every player scenario.
+fn player_state(p: &law::sim::SimPlayer) -> Vec<(&'static str, String)> {
+    let s = &p.state;
+    let mut out: Vec<(&'static str, String)> = vec![
+        ("Health", float_text(s.health)),
+        ("Air", s.air.to_string()),
+        ("foodLevel", s.food_level.to_string()),
+        ("foodSaturationLevel", float_text(s.saturation)),
+        ("foodExhaustionLevel", float_text(s.exhaustion)),
+        ("foodTickTimer", s.food_tick_timer.to_string()),
+        ("fall_distance", double_text(s.fall_distance)),
+        ("SelectedItemSlot", p.selected.to_string()),
+    ];
+    // `Inventory.save` writes the stacks it holds in slot order, and an index is a position in
+    // that list, not a slot number: the slot's own number prints as `Slot`.
+    for (i, (slot, stack)) in p.inventory().into_iter().enumerate() {
+        out.push((leak(&format!("Inventory[{i}].Slot")), slot.to_string()));
+        out.push((leak(&format!("Inventory[{i}].count")), stack.count.to_string()));
+        out.push((leak(&format!("Inventory[{i}].id")), stack.item.to_owned()));
+    }
+    out
 }
 
 fn leak(s: &str) -> &'static str {
@@ -713,6 +882,11 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
         if t > 0 {
             law.world.step_tick();
         }
+        // A rule the law's body refused by name: the scenario cannot be played past it, so the
+        // verdict names the rule instead of a parting nobody can act on.
+        if let Some(rule) = law.world.player.as_ref().and_then(|p| p.refused.clone()) {
+            return Err(format!("player: {rule}"));
+        }
         law.adopt();
         while seeded < law.entities.len() {
             let (kind, held) = law.entities[seeded];
@@ -727,6 +901,9 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
                     Held::Item(i) => law.world.items[i].random.set_seed(seed),
                     Held::Boat(_) => {}
                     Held::Pearl(i) => law.world.pearls[i].random.set_seed(seed),
+                    Held::Player => {
+                        if let Some(p) = law.world.player.as_mut() { p.random.set_seed(seed); }
+                    }
                 }
             }
             seeded += 1;

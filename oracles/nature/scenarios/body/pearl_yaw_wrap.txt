@@ -1,0 +1,6 @@
+# pearl_yaw_wrap: `Projectile.lerpRotation`'s turn-around. A pearl summoned at yaw 170 whose motion
+# faces -171.47 (vx -0.18, vz -1.2): the target is more than half a turn away, so the jar's loop moves
+# the old yaw a whole turn first and the body then carries a yaw below -180 (-186.29 at tick 1).
+box -3 -2 -3 12 20 12
+ticks 6
+at 0 summon minecraft:ender_pearl 2.5 8 8.5 -0.18 0.5 -1.2 170

@@ -58,7 +58,7 @@ fn observe_rest(kind: &str, id: i32, now: i32, pickup_delay: i32, age: i32, wind
     };
     let mut seen = Vec::new();
     for step in 1..=window {
-        let events = items::tick(&mut body, now + step, Fluid::None, Some(64.0), 0.6, 0.0);
+        let events = items::tick(&mut body, now + step, Fluid::None, 0.6, walk::floor);
         let hit = match kind {
             "gait" => events.moved,
             "merge" => events.try_merge,
