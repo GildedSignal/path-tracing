@@ -4,6 +4,7 @@ anvil_h16.txt PASS
 anvil_h2.txt PASS
 anvil_h40.txt PASS
 anvil_h5.txt PASS
+anvil_long_drop.txt PASS
 anvil_onto_cow.txt FAIL
 anvil_roll_h10_s1.txt PASS
 anvil_roll_h10_s10.txt PASS
@@ -177,9 +178,13 @@ cmd_setblock.txt PASS
 cmd_setblock_sand.txt PASS
 cmd_summon.txt PASS
 cmd_summon_mob.txt FAIL
-cmd_time-min.txt FAIL
+cmd_time-min.txt INERT
 cmd_time.txt FAIL
 cmd_weather.txt FAIL
+cobweb_beside.txt PASS
+cobweb_broken.txt PASS
+cobweb_in_the_path.txt PASS
+cobweb_two_bodies.txt PASS
 comparator_subtract-min.txt PASS
 comparator_subtract.txt PASS
 concrete_powder_beside_flowing_water.txt PASS
@@ -254,6 +259,7 @@ gravel_h40.txt PASS
 gravel_h5.txt PASS
 gravel_into_lava.txt PASS
 gravel_pond.txt PASS
+gravel_short_drop.txt PASS
 gravel_through_water_column-min.txt PASS
 gravel_through_water_column.txt PASS
 infinite_source.txt PASS
@@ -370,6 +376,7 @@ sand_onto_rail-min.txt PASS
 sand_onto_rail.txt PASS
 sand_onto_slab.txt PASS
 sand_onto_torch.txt PASS
+sand_through_water.txt PASS
 sand_tower_10.txt PASS
 short_pulse.txt PASS
 signal_returns.txt PASS
@@ -401,6 +408,7 @@ torch_floor_gone.txt PASS
 torch_side_change.txt PASS
 trapdoor_by_placed_signal.txt PASS
 trapdoor_gate_lever.txt PASS
+two_bodies.txt PASS
 up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS

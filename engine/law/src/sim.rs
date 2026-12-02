@@ -525,6 +525,9 @@ pub struct FallingEntity {
     pub time: i32,
     pub fall_distance: f64,
     pub on_ground: bool,
+    /// `Entity.stuckSpeedMultiplier`: the cell a body is held in (a web, powder snow, a berry bush)
+    /// leaves its multiplier here, and the next move is cut by it and spends it.
+    pub stuck: Vec3,
     pub cell: StateId,
     pub drop_item: bool,
     pub cancel_drop: bool,
@@ -3144,16 +3147,21 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.take_entity_id();
         let (x, y, z) = falling::spawn(pos[0], pos[1], pos[2]);
         let kind = cell.kind();
+        // `FallingBlockEntity`'s hurt row: the max is the field's own default for every kind (40), and
+        // only the row that hurts (`setHurtsEntities`) writes a per-distance amount; `hurt_entities`
+        // false is what makes a sand harmless, not a zeroed max.
         let (hurt, per_dist, max_dmg) = match kind {
             CellState::Falling(FallingKind::Anvil { .. }) => (
                 true,
                 falling::ANVIL_PER_DISTANCE,
-                falling::ANVIL_MAX_DAMAGE,
+                falling::FALL_HURT_MAX,
             ),
-            _ => (false, 0.0, 0),
+            _ => (false, 0.0, falling::FALL_HURT_MAX),
         };
-        // `BrushableBlock.tick` calls `disableDrop` (`@62-64`): a suspicious block leaves no item.
-        let breaks = match kind {
+        // `BrushableBlock.tick` calls `disableDrop` (`@62-64`): a brushable block's body cancels the
+        // drop it would leave where it lands. The jar's two flags are separate - `dropItem` stays
+        // true as the constructor leaves it, `cancelDrop` is the one the call writes.
+        let cancel_drop = match kind {
             CellState::Falling(k) => falling::breaks_on_landing(k),
             _ => false,
         };
@@ -3169,9 +3177,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             time: 0,
             fall_distance: 0.0,
             on_ground: false,
+            stuck: Vec3::default(),
             cell,
-            drop_item: !breaks,
-            cancel_drop: false,
+            drop_item: true,
+            cancel_drop,
             hurt_entities: hurt,
             fall_damage_per_distance: per_dist,
             fall_damage_max: max_dmg,
@@ -3556,7 +3565,15 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `xo, yo, zo`: where the tick began, the near end of the clip `@154-195` takes.
             let from = fb.pos;
             let bounds = fb.aabb();
-            let wanted = fb.vel;
+            // `Entity.move` opens with the multiplier the last tick's hook left: the move is cut by it
+            // and the body's own velocity is spent (`setDeltaMovement(Vec3::ZERO)`).
+            let held_by = (fb.stuck.length_sqr() > 1.0e-7).then(|| std::mem::take(&mut fb.stuck));
+            let wanted = crate::climb::held(held_by, fb.vel, &mut fb.vel);
+            // `Entity.move` resets a fall in flight before it moves: the look ahead finds a cell that
+            // stops a fall, and the distance starts again from this tick's own move.
+            if fb.fall_distance != 0.0 && falling::resets_fall_ahead(from, wanted, |pos| self.ends_fall(pos)) {
+                fb.fall_distance = 0.0;
+            }
             let moved = self.swept_move(bounds, wanted, fb.fall_distance);
             fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
 
@@ -3630,6 +3647,24 @@ impl<'a, W: World> SimWorld<'a, W> {
                         }
                     }
                 }
+                fb.fall_distance = 0.0;
+            }
+
+            // `FallingBlockEntity.tick`'s `applyEffectsFromBlocks`, after the move `Entity.move`
+            // ends with `checkFallDamage`: `Entity.checkInsideBlocks` reads the box the move ended
+            // in, deflated by `1e-5`, and every cell that box covers hooks the body it meets. A web
+            // takes the move to a twentieth and clears the fall the tick just accumulated
+            // (`Entity.makeStuckInBlock` writes `fallDistance = 0` and the cell's multiplier into
+            // `stuckSpeedMultiplier`), and that multiplier cuts the *next* move and is spent there
+            // (`Entity.move`), which is why the body only comes to rest a tick later.
+            let bb = fb.aabb().deflate(1.0e-5);
+            let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
+            let hooked = (lo[2]..=hi[2])
+                .flat_map(|z| (lo[1]..=hi[1]).map(move |y| (y, z)))
+                .flat_map(|(y, z)| (lo[0]..=hi[0]).map(move |x| [x, y, z]))
+                .find_map(|pos| crate::climb::Surface::keep_of(&self.cell(pos).model_block(), false));
+            if let Some(keep) = hooked {
+                fb.stuck = keep;
                 fb.fall_distance = 0.0;
             }
 
@@ -3720,6 +3755,16 @@ impl<'a, W: World> SimWorld<'a, W> {
             self.falling_blocks[i] = fb;
         }
         ticked
+    }
+
+    /// `ClipContext.Block.FALLDAMAGE_RESETTING` with water beside it: a cell a fall ends in — a water
+    /// cell, or a block whose row says it stops one (cobweb, powder snow, a berry bush, scaffolding).
+    fn ends_fall(&self, pos: BlockPos) -> bool {
+        let cell = self.cell(pos);
+        cell.model_block().resets_fall_distance
+            || cell
+                .fluid_info(self.fast_lava)
+                .is_some_and(|(k, _)| matches!(k, FlowKind::Water))
     }
 
     /// `FallingBlockEntity.tick @154-239`: `level.clip(xo,yo,zo → position(), COLLIDER,

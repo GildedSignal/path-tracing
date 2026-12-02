@@ -40,13 +40,21 @@ impl Surface {
             jump: if at.jump_factor == 1.0 { under.jump_factor } else { at.jump_factor },
             grip: at.climbable || at.open_trapdoor_facing.is_some_and(|f| below.ladder_facing == Some(f)),
             scaffold: at.scaffolding,
-            keep: at.stuck_multiplier.or(match at.inside {
-                Inside::Cobweb => Some(if weaving { Vec3::new(0.5, 0.25, 0.5) } else { Vec3::new(0.25, 0.05f32 as f64, 0.25) }),
-                Inside::PowderSnow => Some(Vec3::new(0.9f32 as f64, 1.5, 0.9f32 as f64)),
-                Inside::BerryBush { .. } => Some(Vec3::new(0.8f32 as f64, 0.75, 0.8f32 as f64)),
-                _ => None,
-            }),
+            keep: Self::keep_of(at, weaving),
         }
+    }
+
+    /// The cell's `getStuckSpeedMultiplier` / `entityInside` row: the one field of the row that reads
+    /// the cell a body is *in* and nothing beside it, so the hook a body's box meets
+    /// (`Entity.checkInsideBlocks`) asks for it without naming a neighbour.
+    #[inline(always)]
+    pub fn keep_of(at: &Block, weaving: bool) -> Option<Vec3> {
+        at.stuck_multiplier.or(match at.inside {
+            Inside::Cobweb => Some(if weaving { Vec3::new(0.5, 0.25, 0.5) } else { Vec3::new(0.25, 0.05f32 as f64, 0.25) }),
+            Inside::PowderSnow => Some(Vec3::new(0.9f32 as f64, 1.5, 0.9f32 as f64)),
+            Inside::BerryBush { .. } => Some(Vec3::new(0.8f32 as f64, 0.75, 0.8f32 as f64)),
+            _ => None,
+        })
     }
 
     /// The body row with the surface's friction in it: its horizontal drag already carries the
@@ -87,13 +95,26 @@ impl Surface {
     #[inline(always)]
     pub fn jump(&self, strength: f32, boost: f32) -> f32 { strength * 1.0f32 * self.jump + boost }
 
-    /// `Entity.move` inside a cell that holds the body: the delta it moves is scaled by the cell's
-    /// multiplier and the velocity it carried is spent.
+    /// `Entity.move`'s opening, the half of the hook `makeStuckInBlock` leaves for the *next* tick:
+    /// the multiplier a cell wrote onto the body (`stuckSpeedMultiplier`) cuts this move, and the
+    /// velocity the body carried is spent with it (`setDeltaMovement(Vec3::ZERO)`).
     #[inline(always)]
     pub fn stuck(&self, wanted: Vec3, v: &mut Vec3) -> Vec3 {
-        match self.keep {
-            Some(multiplier) => { *v = Vec3::default(); wanted.multiply(multiplier) }
-            None => wanted,
+        held(self.keep, wanted, v)
+    }
+}
+
+/// `Entity.move`'s opening: the multiplier a cell wrote onto the body last tick
+/// (`stuckSpeedMultiplier`, from `Entity.makeStuckInBlock`) cuts this move, and the velocity the
+/// body carried is spent with it (`setDeltaMovement(Vec3::ZERO)`). `None` is a body no cell held,
+/// which is every body outside a web, powder snow and a berry bush.
+#[inline(always)]
+pub fn held(multiplier: Option<Vec3>, wanted: Vec3, v: &mut Vec3) -> Vec3 {
+    match multiplier {
+        Some(m) => {
+            *v = Vec3::default();
+            wanted.multiply(m)
         }
+        None => wanted,
     }
 }
