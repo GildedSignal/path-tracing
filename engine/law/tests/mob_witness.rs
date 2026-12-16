@@ -16,7 +16,7 @@
 #[path = "support/record.rs"]
 mod record;
 use record::{Draw, Record};
-use law::mob::{self, Goal, Mob, Row, COW, KINDS, MOB_ATTACK, ZOMBIE};
+use law::mob::{self, Mob, Row, Rule, COW, KINDS, MOB_ATTACK, ZOMBIE};
 use law::{Block, BoxWorld, Vec3};
 
 fn f64_of(hex: &str) -> f64 { f64::from_bits(u64::from_str_radix(hex, 16).expect("f64 bits")) }
@@ -83,45 +83,46 @@ fn every_row_of_the_mob_table() {
             "goal" => {
                 let row = row_of(f[1]);
                 let index: usize = f[2].parse().expect("goal index");
-                let goal = *row.goals.get(index).unwrap_or_else(|| panic!("{} has no goal {}", f[1], f[2]));
+                let goal = row.goals.get(index).unwrap_or_else(|| panic!("{} has no goal {}", f[1], f[2])).rule;
                 match goal {
-                    Goal::Wander { speed_modifier, interval, xz, y } => {
+                    Rule::Stroll { speed_modifier, interval, xz, y } => {
                         assert_eq!(f[3], "wander", "{line}");
                         assert_eq!(f64_bits(speed_modifier), f[4], "{line}");
                         assert_eq!(interval.to_string(), f[5], "{line}");
                         assert_eq!(xz.to_string(), f[6], "{line}");
                         assert_eq!(y.to_string(), f[7], "{line}");
                     }
-                    Goal::Melee { speed_modifier } => {
+                    Rule::Melee { speed_modifier } => {
                         assert_eq!(f[3], "melee", "{line}");
                         assert_eq!(f64_bits(speed_modifier), f[4], "{line}");
                         assert_eq!(f[5], "-", "{line}");
                     }
                     // The goal that writes the body's velocity: its own vertical, the kind's.
-                    Goal::Leap { yd } => {
+                    Rule::Leap { yd } => {
                         assert_eq!(f[3], "leap", "{line}");
                         assert_eq!(f32_bits(yd), f[4], "{line}");
                         assert_eq!((f[5], f[6], f[7]), ("-", "-", "-"), "{line}");
                     }
                     // The goal that keeps a clock and spends a shot: its speed, its countdown, its
                     // reach. The shot's own numbers are the `shot` row below, from another member.
-                    Goal::Ranged { speed_modifier, interval, radius, .. } => {
+                    Rule::Ranged { speed_modifier, interval, radius, .. } => {
                         assert_eq!(f[3], "ranged", "{line}");
                         assert_eq!(f64_bits(speed_modifier), f[4], "{line}");
                         assert_eq!(interval.to_string(), f[5], "{line}");
                         assert_eq!(f32_bits(radius), f[6], "{line}");
                         assert_eq!(f[7], "-", "{line}");
                     }
+                    other => panic!("{line}: {other:?} is not a row's goal"),
                 }
             }
             // The numbers a kind's `performRangedAttack` hands `Projectile.shoot`.
             "shot" => {
                 let row = row_of(f[1]);
                 let index: usize = f[2].parse().expect("shot index");
-                match row.goals.get(index) {
-                    Some(Goal::Ranged { power, inaccuracy, .. }) => {
-                        assert_eq!(f32_bits(*power), f[3], "{line}");
-                        assert_eq!(f32_bits(*inaccuracy), f[4], "{line}");
+                match row.goals.get(index).map(|s| s.rule) {
+                    Some(Rule::Ranged { power, inaccuracy, .. }) => {
+                        assert_eq!(f32_bits(power), f[3], "{line}");
+                        assert_eq!(f32_bits(inaccuracy), f[4], "{line}");
                     }
                     other => panic!("{} has no ranged goal {index}: {other:?}", f[1]),
                 }
@@ -145,7 +146,7 @@ fn every_row_of_the_mob_table() {
             // `generateRandomDirection` widths, the attempts, and the target goal's own interval.
             "wander" => {
                 let value: i32 = f[2].parse().expect("a wander row carries an integer");
-                let (interval, xz, y) = match COW.goals.first() { Some(Goal::Wander { interval, xz, y, .. }) => (*interval, *xz, *y), _ => panic!("a cow wanders") };
+                let (interval, xz, y) = match COW.goals[0].rule { Rule::Stroll { interval, xz, y, .. } => (interval, xz, y), _ => panic!("a cow wanders") };
                 match f[1] {
                     "interval" => assert_eq!(interval, value),
                     "reduced_interval" => assert_eq!(law::basis::clock::reduced(interval), value),
@@ -191,7 +192,7 @@ fn every_row_of_the_mob_table() {
                 world.fill([-1024, first[1] - 8, -1024], [1024, first[1] - 8, 1024], stone().clone());
                 let values = record::point(0.5, first);
                 let mut draws = Record::new(&values);
-                let at = mob::wander_target(&world, Vec3::new(0.5, 0.0, 0.5), 10, 7, &mut draws).expect("a point");
+                let at = mob::stroll_point(&world, Vec3::new(0.5, 0.0, 0.5), 10, 7, false, &mut draws).expect("a point");
                 assert_eq!((f64_bits(at.x), f64_bits(at.y), f64_bits(at.z)), (f[4].to_string(), f[5].to_string(), f[6].to_string()), "{line}");
                 assert_eq!(draws.taken(), 31, "one float and ten candidates of three ints: {line}");
             }
@@ -210,19 +211,19 @@ fn the_draw_refuses_the_water_and_lifts_out_of_the_solid() {
     // The first candidate is the body's own cell, which is water: the draw keeps the next stable one.
     let values = record::point(0.5, [10, 7, 10]);
     let mut draws = Record::new(&values);
-    let at = mob::wander_target(&wet, Vec3::new(0.5, 0.0, 0.5), 10, 7, &mut draws).expect("a point");
+    let at = mob::stroll_point(&wet, Vec3::new(0.5, 0.0, 0.5), 10, 7, false, &mut draws).expect("a point");
     assert_eq!((at.x, at.y, at.z), (-9.5, -7.0, -9.5), "the second candidate");
     assert_eq!(draws.taken(), 31, "all ten attempts drawn, the first refused and the second kept");
     // One draw in a thousand takes the plain stroll, which does not care that the cell is wet.
     let values = record::point(0.0005, [10, 7, 10]);
     let mut draws = Record::new(&values);
-    assert_eq!(mob::wander_target(&wet, Vec3::new(0.5, 0.0, 0.5), 10, 7, &mut draws), Some(Vec3::new(0.5, 0.0, 0.5)));
+    assert_eq!(mob::stroll_point(&wet, Vec3::new(0.5, 0.0, 0.5), 10, 7, false, &mut draws), Some(Vec3::new(0.5, 0.0, 0.5)));
     // A drawn cell inside stone is lifted to the first cell above it that is not solid.
     let mut buried = ground();
     buried.fill([0, 2, 0], [0, 3, 0], stone().clone());
     let values = record::point(0.5, [10, 7, 10]);
     let mut draws = Record::new(&values);
-    assert_eq!(mob::wander_target(&buried, Vec3::new(0.5, 3.0, 0.5), 10, 7, &mut draws), Some(Vec3::new(0.5, 4.0, 0.5)));
+    assert_eq!(mob::stroll_point(&buried, Vec3::new(0.5, 3.0, 0.5), 10, 7, false, &mut draws), Some(Vec3::new(0.5, 4.0, 0.5)));
 }
 
 /// `LivingEntity.travelInAir`'s own identities on both kinds: the input vector through the sine
@@ -395,7 +396,7 @@ fn a_third_kind_is_a_row() {
         eye: 1.235,
         hit: None,
         attack_interval: 0,
-        goals: &[Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }],
+        goals: &[mob::slot(6, mob::MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
     };
     let world = ground();
     let mut sheep = Mob::new(&SHEEP, Vec3::new(0.5, 0.0, 0.5), 3);
@@ -488,7 +489,7 @@ fn the_leap_is_the_goals_band_and_numbers_on_the_bodys_own_velocity() {
     assert_eq!(m.velocity.y, (0.4f32 as f64 - law::basis::body::LIVING.gravity) * law::basis::body::LIVING.drag_y as f64, "gravity and the drag after the leap");
     assert!(!step.jumped, "a leap is not the jump gate");
     assert!(!m.on_ground, "and the body is airborne");
-    assert_eq!(m.running, Some(0), "`canContinueToUse` is `!onGround`, so it holds the goal");
+    assert!(m.running[0], "`canContinueToUse` is `!onGround`, so it holds the goal");
     // The band is the goal's — two to four blocks, on the squared distance — and it is read before
     // the draw: a body out of the band draws nothing, so the wander behind it takes the very same
     // zero and walks instead of leaping.

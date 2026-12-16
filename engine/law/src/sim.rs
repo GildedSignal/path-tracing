@@ -649,8 +649,8 @@ pub struct SimLivingEntity {
     pub apply_gravity: bool,
     /// The body's own random (`Entity.random`); its seed is an input, as a falling block's is.
     pub random: crate::math::JavaRandom,
-    /// The AI's schedule state, for a kind whose schedule is read ([`crate::mob::schedule`]).
-    pub mind: Option<crate::mob::Mind>,
+    /// The AI's body, for a kind whose schedule is read ([`crate::mob::schedule`]).
+    pub mind: Option<crate::mob::Mob>,
     /// `Entity.wasTouchingWater`: the splash is paid on the tick a body first finds itself in water.
     pub wet: bool,
 }
@@ -3821,7 +3821,7 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn spawn_living(&mut self, mut entity: SimLivingEntity) -> usize {
         let id = self.take_entity_id();
-        entity.mind = crate::mob::schedule(entity.kind).map(|_| crate::mob::Mind::new(id));
+        entity.mind = crate::mob::schedule(entity.kind).and(crate::mob::row(entity.kind)).map(|(_, row)| crate::mob::Mob::new(row, entity.position, id));
         let idx = self.living_entities.len();
         self.living_entities.push(entity);
         idx
@@ -4104,7 +4104,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     em.on_ground = on_ground;
                     // `Entity.doWaterSplashEffect`, after the move, on the tick a body that has a schedule
                     // first finds itself in water (never its first tick).
-                    if wet && !em.wet && em.mind.is_some_and(|m| m.tick_count > 1) { crate::items::water_splash_draws(&mut em.random, em.width); }
+                    if wet && !em.wet && em.mind.as_ref().is_some_and(|m| m.tick_count > 1) { crate::items::water_splash_draws(&mut em.random, em.width); }
                     em.wet = wet;
                 }
             }
@@ -4157,31 +4157,32 @@ impl<'a, W: World> SimWorld<'a, W> {
             let eye = block_pos(e.position.plus(Vec3::new(0.0, e.eye_height as f64, 0.0)));
             let sky = (eye[1] + 1..=self.max_y).all(|y| self.cell([eye[0], y, eye[2]]).model_block().air);
             let e = &mut self.living_entities[i];
-            if let (Some(mind), Some(schedule)) = (e.mind, crate::mob::schedule(e.kind)) { mind.burn(schedule, sky, &mut e.random); }
+            if let Some(schedule) = crate::mob::schedule(e.kind).filter(|_| e.mind.is_some()) { schedule.burn(sky, &mut e.random); }
         }
 
         self.crowd_index = crowd_idx;
         cram_events
     }
 
-    /// A living body's schedule up to its move ([`crate::mob::Mind::think`]): its senses read off this
+    /// A living body's schedule up to its move ([`crate::mob::Mob::think`]): its senses read off this
     /// world, its draws off its own random. True when the float's jump lands in water
     /// (`LivingEntity.aiStep`'s `jumpInLiquid`: in water, and off the ground or past the threshold).
     fn think(&mut self, i: usize) -> bool {
         let e = &self.living_entities[i];
-        let (Some(mut mind), Some(schedule), Some((_, row))) = (e.mind, crate::mob::schedule(e.kind), crate::mob::row(e.kind)) else { return false };
+        let (Some(_), Some(schedule)) = (&e.mind, crate::mob::schedule(e.kind)) else { return false };
         let water = self.fluid_height(e.aabb(), FluidKind::Water);
         let threshold = if e.eye_height < 0.4 { 0.0 } else { 0.4 };     // Entity.getFluidJumpThreshold
         let senses = crate::mob::Senses {
             in_water: water > 0.0,
             floats: water > threshold || self.fluid_height(e.aabb(), FluidKind::Lava) > 0.0,
             player: self.player.as_ref().map(|p| p.state.position.minus(e.position).length_sqr()),
-            follow: row.follow,
+            foes: &[],
         };
         let (at, on_ground) = (e.position, e.on_ground);
         let e = &mut self.living_entities[i];
-        let jump = mind.think(schedule, &self.world, at, senses, &mut e.random);
-        e.mind = Some(mind);
+        let mind = e.mind.as_mut().expect("a body with a schedule thinks");
+        (mind.position, mind.on_ground) = (at, on_ground);
+        let jump = mind.think(schedule, &self.world, senses, &mut e.random);
         jump && water > 0.0 && (!on_ground || water > threshold)
     }
 
