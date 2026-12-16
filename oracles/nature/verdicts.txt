@@ -227,8 +227,8 @@ door_signal_moved_by_piston.txt PASS
 door_stops_water.txt PASS
 door_through_wire.txt PASS
 dot_stays.txt PASS
-drop_lava_burn-min.txt FAIL
-drop_lava_burn.txt FAIL
+drop_lava_burn-min.txt PASS
+drop_lava_burn.txt PASS
 drop_mid_move.txt PASS
 drop_piston_torch-min.txt PASS
 drop_piston_torch.txt PASS
