@@ -79,6 +79,7 @@ pub const DATA_VERSION: i32 = match i32::from_str_radix(jar_table!("version.txt"
 pub const STATE_CENSUS: &str = jar_table!("census.tsv");
 pub const BLOCK_MODELS: &str = jar_table!("blocks.tsv");
 pub const BLOCK_HOOKS: &str = jar_table!("hooks.tsv");
+pub const BLOCK_BURN: &str = jar_table!("burn.tsv");
 pub const DEFAULT_STATES: &str = jar_table!("defaults.txt");
 pub const ITEM_USE_EFFECTS: &str = jar_table!("use-effects.tsv");
 
@@ -159,6 +160,8 @@ pub struct Models {
     state_model: Box<[u16]>,
     /// `HOOKS`, by block id: the three per-tick answers that change only the world.
     hooks: Box<[HookRow]>,
+    /// `FireBlock.bootStrap`, by block id: the odds a fire catches it and the odds it burns.
+    burn: Box<[(u16, u16)]>,
     pub blocks: Vec<Block>,
     pub offset_variants: Vec<Option<Box<[Block]>>>,
     pub reach: Vec<u8>,
@@ -323,7 +326,14 @@ pub fn models() -> &'static Models {
             assert_eq!(named, world, "hooks.tsv and the model row disagree about {name}");
         }
         let hooks = names.iter().map(|name| hook_rows.get(name).copied().unwrap_or_default()).collect::<Vec<_>>();
-        Models { names, rows, states, state_block: state_block.into(), state_model: state_model.into(), hooks: hooks.into(), blocks, offset_variants, reach, refusals, rules, state_rules: state_rules.into() }
+        // burn.tsv: a block, then the odds a fire catches it and the odds it burns. A block with no
+        // row is `(0, 0)`: `bootStrap` never named it, so stone refuses fire rather than resisting it.
+        let burn_rows: BTreeMap<_, _> = BLOCK_BURN.lines().filter(|line| !line.starts_with('#')).map(|line| {
+            let [block, ignite, burn] = line.split('\t').collect::<Vec<_>>()[..] else { panic!("generated burn row") };
+            (block, (ignite.parse().expect("generated ignite odds"), burn.parse().expect("generated burn odds")))
+        }).collect();
+        let burn = names.iter().map(|name| burn_rows.get(name).copied().unwrap_or((0, 0))).collect::<Vec<_>>();
+        Models { names, rows, states, state_block: state_block.into(), state_model: state_model.into(), hooks: hooks.into(), burn: burn.into(), blocks, offset_variants, reach, refusals, rules, state_rules: state_rules.into() }
     })
 }
 
@@ -355,6 +365,13 @@ impl BlockId {
 
     /// The block's three per-tick hook answers: a row, not a name match.
     pub fn hooks(self) -> HookRow { models().hooks[self.0 as usize] }
+
+    /// `FireBlock.getIgniteOdds` and `getBurnOdds` of the block: what a fire takes to catch and to
+    /// burn it, `(0, 0)` for a block `bootStrap` never named.
+    pub fn odds(self) -> (i32, i32) {
+        let (ignite, burn) = models().burn[self.0 as usize];
+        (i32::from(ignite), i32::from(burn))
+    }
 }
 
 impl Rules {

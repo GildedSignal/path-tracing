@@ -15,6 +15,7 @@ mod walk;
 
 use law::basis::cell::{BlockId, StateId};
 use law::fire;
+use law::basis::ray;
 use law::neighbor::Direction;
 use law::{Aabb, Inside, piston::PushReaction};
 
@@ -208,7 +209,8 @@ fn fire_rows() {
             // The spread's window and its scan: x outer, z middle, y inner, its own cell skipped.
             "SPREAD" => {
                 let (x0, x1, z0, z1, y0, y1, count) = (n(2), n(3), n(4), n(5), n(6), n(7), f[8].parse::<usize>().unwrap());
-                let cells: Vec<(i32, i32, i32)> = fire::spread_cells().collect();
+                let cells: Vec<(i32, i32, i32)> = ray::cells_in([x0, y0, z0], [x1, y1, z1])
+                    .filter(|&cell| cell != [0, 0, 0]).map(|[dx, dy, dz]| (dx, dy, dz)).collect();
                 assert_eq!(cells.len(), count, "row {line}: how many cells a fire offers itself to");
                 let (mut xs, mut ys, mut zs) = (vec![], vec![], vec![]);
                 for &(dx, dy, dz) in &cells {
@@ -277,9 +279,9 @@ fn fire_rows() {
             // The jar's own table: what a block takes to catch and to burn.
             "ODDS" => {
                 let block = BlockId::of(f[1]);
-                assert_eq!(fire::odds(block), (n(2), n(3)), "row {line}: {} in the jar's fire table", f[1]);
+                assert_eq!(block.odds(), (n(2), n(3)), "row {line}: {} in the jar's fire table", f[1]);
                 if block.name() != "fire" {
-                    assert_eq!(fire::odds(BlockId::of(f[1])), fire::odds(block), "row {line}: by name, not by id");
+                    assert_eq!(BlockId::of(f[1]).odds(), block.odds(), "row {line}: by name, not by id");
                 }
                 odds_rows += 1;
             }
