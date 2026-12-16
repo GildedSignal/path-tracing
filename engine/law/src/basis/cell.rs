@@ -78,12 +78,78 @@ pub const DATA_VERSION: i32 = match i32::from_str_radix(jar_table!("version.txt"
 };
 pub const STATE_CENSUS: &str = jar_table!("census.tsv");
 pub const BLOCK_MODELS: &str = jar_table!("blocks.tsv");
+pub const BLOCK_HOOKS: &str = jar_table!("hooks.tsv");
 pub const DEFAULT_STATES: &str = jar_table!("defaults.txt");
 pub const ITEM_USE_EFFECTS: &str = jar_table!("use-effects.tsv");
 
 /// A block's states: the first one's id, its default's index, each property's values in order
 /// (the first property is the most significant digit of a state's index).
 struct States { first: u16, default: u16, properties: Vec<(&'static str, Vec<&'static str>)> }
+
+/// The class whose body answers one of the three per-tick hooks (`Entity.move` asks `stepOn`,
+/// `checkFallDamage` `fallOn`, `checkInsideBlocks` `entityInside`), for the answers that change only
+/// the world. It is the jar's 41 bodies folded to the sixteen families that survive a row: a crop
+/// eaten by a ravager, a pad under a boat, a plate under a foot, an egg under a fall. The state's
+/// own `inside` and `step` columns answer every other hook, because those change the body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hook {
+    #[default]
+    None,
+    // `entityInside`
+    Crop,
+    PitcherCrop,
+    Eyeblossom,
+    LilyPad,
+    Frogspawn,
+    Hopper,
+    DetectorRail,
+    Button,
+    PressurePlate,
+    Tripwire,
+    BigDripleaf,
+    // `stepOn`
+    SculkSensor,
+    SculkShrieker,
+    RedStoneOre,
+    TurtleEgg,
+    // `fallOn`
+    Farmland,
+}
+
+impl Hook {
+    /// The answer a generated `hooks.tsv` cell holds, or `None` for the word the row leaves out.
+    fn of(text: &str) -> Self {
+        match text {
+            "none" => Hook::None,
+            "world:crop" => Hook::Crop,
+            "world:pitcher_crop" => Hook::PitcherCrop,
+            "world:eyeblossom" => Hook::Eyeblossom,
+            "world:lily_pad" => Hook::LilyPad,
+            "world:frogspawn" => Hook::Frogspawn,
+            "world:hopper" => Hook::Hopper,
+            "world:detector_rail" => Hook::DetectorRail,
+            "world:button" => Hook::Button,
+            "world:pressure_plate" => Hook::PressurePlate,
+            "world:tripwire" => Hook::Tripwire,
+            "world:big_dripleaf" => Hook::BigDripleaf,
+            "world:sculk_sensor" => Hook::SculkSensor,
+            "world:sculk_shrieker" => Hook::SculkShrieker,
+            "world:redstone_ore" => Hook::RedStoneOre,
+            "world:turtle_egg" => Hook::TurtleEgg,
+            "world:farmland" => Hook::Farmland,
+            other => panic!("generated hook answer {other}"),
+        }
+    }
+}
+
+/// A block's three hook answers: the row a rule reads instead of a name match.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HookRow {
+    pub inside: Hook,
+    pub step: Hook,
+    pub fall: Hook,
+}
+
 pub struct Models {
     names: Vec<&'static str>,
     rows: BTreeMap<&'static str, BlockId>,
@@ -91,6 +157,8 @@ pub struct Models {
     /// `STATE_TO_BLOCK` and `STATE_TO_MODEL`, by state id; a refused state has no model.
     state_block: Box<[BlockId]>,
     state_model: Box<[u16]>,
+    /// `HOOKS`, by block id: the three per-tick answers that change only the world.
+    hooks: Box<[HookRow]>,
     pub blocks: Vec<Block>,
     pub offset_variants: Vec<Option<Box<[Block]>>>,
     pub reach: Vec<u8>,
@@ -242,7 +310,20 @@ pub fn models() -> &'static Models {
             state_rules.resize(end, rule_rows[row]);
         }
         assert_eq!(state_rules.len(), state_block.len());
-        Models { names, rows, states, state_block: state_block.into(), state_model: state_model.into(), blocks, offset_variants, reach, refusals, rules, state_rules: state_rules.into() }
+        // hooks.tsv: a block, then its `entityInside`, `stepOn` and `fallOn` answers. The two tables
+        // are one table split in two: a block has a hook row exactly when its model row says one of
+        // its hooks changes the world (bit 12), so this asserts the pair, not the file.
+        let hook_rows: BTreeMap<_, _> = BLOCK_HOOKS.lines().filter(|line| !line.starts_with('#')).map(|line| {
+            let [block, inside, step, fall] = line.split('\t').collect::<Vec<_>>()[..] else { panic!("generated hook row") };
+            (block, HookRow { inside: Hook::of(inside), step: Hook::of(step), fall: Hook::of(fall) })
+        }).collect();
+        for (name, (_, ids)) in &tables {
+            let named = hook_rows.contains_key(name);
+            let world = ids.iter().any(|&id| blocks[id as usize].world_hook);
+            assert_eq!(named, world, "hooks.tsv and the model row disagree about {name}");
+        }
+        let hooks = names.iter().map(|name| hook_rows.get(name).copied().unwrap_or_default()).collect::<Vec<_>>();
+        Models { names, rows, states, state_block: state_block.into(), state_model: state_model.into(), hooks: hooks.into(), blocks, offset_variants, reach, refusals, rules, state_rules: state_rules.into() }
     })
 }
 
@@ -271,6 +352,9 @@ impl BlockId {
     }
 
     pub fn rules(self) -> Rules { self.default_state().rules() }
+
+    /// The block's three per-tick hook answers: a row, not a name match.
+    pub fn hooks(self) -> HookRow { models().hooks[self.0 as usize] }
 }
 
 impl Rules {
@@ -303,6 +387,8 @@ impl StateId {
         Self::parse(name, |p| properties.iter().find(|(k, _)| *k == p).map(|(_, v)| *v)).unwrap_or_else(|e| panic!("{name} {properties:?}: {e}"))
     }
     pub fn block(self) -> BlockId { models().state_block[self.0 as usize] }
+    /// The cell's three per-tick hook answers, read off its block's row.
+    pub fn hooks(self) -> HookRow { self.block().hooks() }
     pub fn rules(self) -> Rules {
         let m = models();
         m.rules[m.state_rules[self.0 as usize] as usize]

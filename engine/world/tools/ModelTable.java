@@ -31,8 +31,10 @@ public final class ModelTable {
     // The player-movement hooks the tick calls on a block (Entity.move: stepOn; Entity.checkFallDamage:
     // fallOn; Entity.checkInsideBlocks: entityInside), keyed by the class that implements each, with
     // what the law makes of it. Friction, speed, jump and bounce are getters read below; climbing is
-    // the CLIMBABLE tag. "world": the implementation only changes the world, never the player, this
-    // tick (26.2 bytecode). An implementation missing here refuses every state of its blocks.
+    // the CLIMBABLE tag. "world:<family>": the implementation only changes the world, never the player,
+    // this tick (26.2 bytecode), and `<family>` is the row `hooks.tsv` carries — the class whose body
+    // runs, so a rule reads a row instead of a name. An implementation missing here refuses every
+    // state of its blocks.
     static final Map<String,Map<Class<?>,String>> HOOKS = Map.of(
         "entityInside", Map.ofEntries(
             Map.entry(BlockBehaviour.class, "none"),
@@ -50,25 +52,25 @@ public final class ModelTable {
             Map.entry(EndGatewayBlock.class, "endPortal"),
             Map.entry(NetherPortalBlock.class, "netherPortal"),
             Map.entry(WitherRoseBlock.class, "witherRose"),
-            Map.entry(BigDripleafBlock.class, "world"),
-            Map.entry(BasePressurePlateBlock.class, "world"),
-            Map.entry(TripWireBlock.class, "world"),
-            Map.entry(ButtonBlock.class, "world"),
-            Map.entry(DetectorRailBlock.class, "world"),
-            Map.entry(CropBlock.class, "world"),
-            Map.entry(PitcherCropBlock.class, "world"),
-            Map.entry(EyeblossomBlock.class, "world"),
-            Map.entry(LilyPadBlock.class, "world"),
-            Map.entry(FrogspawnBlock.class, "world"),
-            Map.entry(HopperBlock.class, "world")),
+            Map.entry(BigDripleafBlock.class, "world:big_dripleaf"),
+            Map.entry(BasePressurePlateBlock.class, "world:pressure_plate"),
+            Map.entry(TripWireBlock.class, "world:tripwire"),
+            Map.entry(ButtonBlock.class, "world:button"),
+            Map.entry(DetectorRailBlock.class, "world:detector_rail"),
+            Map.entry(CropBlock.class, "world:crop"),
+            Map.entry(PitcherCropBlock.class, "world:pitcher_crop"),
+            Map.entry(EyeblossomBlock.class, "world:eyeblossom"),
+            Map.entry(LilyPadBlock.class, "world:lily_pad"),
+            Map.entry(FrogspawnBlock.class, "world:frogspawn"),
+            Map.entry(HopperBlock.class, "world:hopper")),
         "stepOn", Map.of(
             Block.class, "none",
             SlimeBlock.class, "none",
             MagmaBlock.class, "hotFloor",
-            SculkSensorBlock.class, "world",
-            SculkShriekerBlock.class, "world",
-            RedStoneOreBlock.class, "world",
-            TurtleEggBlock.class, "world"),
+            SculkSensorBlock.class, "world:sculk_sensor",
+            SculkShriekerBlock.class, "world:sculk_shrieker",
+            RedStoneOreBlock.class, "world:redstone_ore",
+            TurtleEggBlock.class, "world:turtle_egg"),
         "fallOn", Map.of(
             Block.class, "none",
             HayBlock.class, "none",
@@ -76,8 +78,8 @@ public final class ModelTable {
             BedBlock.class, "none",
             SlimeBlock.class, "none",
             PowderSnowBlock.class, "none",
-            FarmlandBlock.class, "world",
-            TurtleEggBlock.class, "world",
+            FarmlandBlock.class, "world:farmland",
+            TurtleEggBlock.class, "world:turtle_egg",
             PointedDripstoneBlock.class, "dripstone"));
     static final Map<String,Class<?>> HOOK_BASE = Map.of("entityInside",BlockBehaviour.class, "stepOn",Block.class, "fallOn",Block.class);
     static final BlockGetter LOCAL = new BlockGetter() {
@@ -157,7 +159,7 @@ public final class ModelTable {
     static String model(BlockState s) {
         Block b=s.getBlock();
         String inside=resolveEntityInside(s, b, hook(b,"entityInside")), step=hook(b,"stepOn"), fall=hook(b,"fallOn");
-        boolean world=inside.equals("world")||step.equals("world")||fall.equals("world");
+        // A "world:<family>" answer names the class whose body changes the world and not the player:\n        // the family is the row `hooks.tsv` carries, and only the fact that it is a world hook is a bit.\n        boolean world=inside.startsWith("world:")||step.startsWith("world:")||fall.startsWith("world:");
         var fluid=s.getFluidState();
         boolean isLava = fluid.getType().isSame(Fluids.LAVA);
         boolean isWater = fluid.getType().isSame(Fluids.WATER);
@@ -194,7 +196,7 @@ public final class ModelTable {
             fp(fallMult),Integer.toString(bits),Integer.toString(ladder),Integer.toString(trap),
             fluidKind,fluid.isEmpty()?"0":Integer.toString(fluid.getAmount()),
             fluid.isEmpty()?"false":fluid.getValue(FlowingFluid.FALLING).toString(),Boolean.toString(JarRules.blocksFluidFlow(s)),Integer.toString(faces),
-            inside.equals("world")?"none":inside, step.equals("hotFloor")?"hotFloor":"none",
+            inside.startsWith("world:")?"none":inside, step.equals("hotFloor")?"hotFloor":"none",
             shape(collision.get(0)),
             // PowderSnowBlock returns Shapes.block when the unbooted collision shape is empty (26.2 bytecode).
             shape(b instanceof PowderSnowBlock?Shapes.block():s.getEntityInsideCollisionShape(LOCAL,BlockPos.ZERO,null)),
@@ -320,6 +322,31 @@ public final class ModelTable {
         Files.write(out.resolve("cell_rule_index.tsv"),index);
     }
 
+    // hooks.tsv: the three per-tick hooks' answers that change only the world, one row per block,
+    // naming the class family whose body runs. A block with no row answers none of them in the world
+    // — the state's own `inside` and `step` columns answer the hooks that move the body — so this is
+    // the column the model row cannot carry: a family is a class, and a model is a shape.
+    static void writeHooks(Path out) throws Exception {
+        var lines=new ArrayList<String>(List.of(
+            "# the three per-tick hooks' answers that change only the world, one row per block: the class",
+            "# family whose body runs (`Entity.move` stepOn, `checkFallDamage` fallOn, `checkInsideBlocks`",
+            "# entityInside). A block with no row answers none of them in the world; the state's own inside",
+            "# and step columns answer the rest. Generated by tools/ModelTable.java from HOOKS.",
+            "# block\tentityInside\tstepOn\tfallOn"));
+        var rows=new TreeMap<String,String>();
+        for(Block b:BuiltInRegistries.BLOCK) {
+            String inside,step,fall;
+            try { inside=hook(b,"entityInside"); step=hook(b,"stepOn"); fall=hook(b,"fallOn"); }
+            catch (Refused r) { continue; } // a refused block has no row to carry the answer
+            if (!(inside.startsWith("world:")||step.startsWith("world:")||fall.startsWith("world:"))) continue;
+            // Registry order is not a file's order: a sorted table diffs by the block it names.
+            rows.put(BuiltInRegistries.BLOCK.getKey(b).toString(),inside+"\t"+step+"\t"+fall);
+        }
+        for (var entry:rows.entrySet()) lines.add(entry.getKey()+"\t"+entry.getValue());
+        Files.write(out,lines);
+        System.out.println(rows.size()+" blocks answer a hook only by changing the world");
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion(); Bootstrap.bootStrap();
         if (args[0].equals("--shapes")) { shapes(Path.of(args[1]),Arrays.copyOfRange(args,2,args.length)); return; }
@@ -379,6 +406,7 @@ public final class ModelTable {
         maps.forEach((m,i) -> mapLines.set(i,m));
         Files.write(Path.of(args[0],"maps.tsv"),mapLines);
         Files.write(Path.of(args[0],"models.tsv"),modelLines);
+        writeHooks(Path.of(args[0],"hooks.tsv"));
         var defaults=new TreeSet<String>();
         for(Block b:BuiltInRegistries.BLOCK) if(rows.containsKey(state(b.defaultBlockState()))) defaults.add(state(b.defaultBlockState()));
         Files.write(Path.of(args[0],"defaults.txt"),defaults);

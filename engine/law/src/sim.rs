@@ -3669,10 +3669,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             // A body that breaks what it meets: the cell's `entityInside` row for a falling block
             // (`FrogspawnBlock.entityInside`: the spawn is broken and drops nothing).
             for pos in cells {
-                let block_id = self.cell(pos).block();
-                if block_id.name() != "frogspawn" { continue; }
-                let hook = crate::block_hooks::NonPlayerHookBlock::Frogspawn { block_id };
-                let ask = crate::block_hooks::evaluate_entity_inside(hook, crate::block_hooks::HookEntityKind::FallingBlock, Default::default());
+                let state = self.cell(pos);
+                if state.hooks().inside != crate::basis::cell::Hook::Frogspawn { continue; }
+                let ask = crate::block_hooks::evaluate_entity_inside(state, crate::block_hooks::HookEntityKind::FallingBlock, Default::default());
                 if let crate::block_hooks::WorldHookAction::DestroyBlock { drop } = ask.action { self.destroy_block(pos, drop); }
             }
 
