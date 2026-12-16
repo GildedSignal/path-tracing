@@ -98,8 +98,7 @@ impl Direction {
     }
 
     pub(crate) fn vector(self, length: f64) -> crate::Vec3 {
-        let [x, y, z] = self.step();
-        crate::Vec3::new(x as f64 * length, y as f64 * length, z as f64 * length)
+        crate::Vec3::from_array(self.step().map(|s| s as f64 * length))
     }
 
     #[inline]
@@ -372,14 +371,17 @@ impl<B: Copy> NeighborQueue<B> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RedstoneSide {
     #[default]
-    None,
+    None = 0,
     /// Meets the neighbour flat (or steps down behind it).
-    Side,
+    Side = 1,
     /// Steps up onto the neighbour's sturdy top.
-    Up,
+    Up = 2,
 }
 
 impl RedstoneSide {
+    /// The property value the state carries, indexed by the data value as `Direction`'s rows are.
+    const NAMES: [&'static str; 3] = ["none", "side", "up"];
+
     /// `RedstoneSide.isConnected()`.
     #[inline]
     pub const fn is_connected(self) -> bool {
@@ -389,27 +391,18 @@ impl RedstoneSide {
     /// The property value the state carries.
     #[inline]
     pub const fn property(self) -> &'static str {
-        match self {
-            RedstoneSide::None => "none",
-            RedstoneSide::Side => "side",
-            RedstoneSide::Up => "up",
-        }
+        Self::NAMES[self as usize]
     }
 }
 
 /// A wire's four sides in `Direction.Plane.HORIZONTAL` order: north, east, south, west.
 pub type WireShape = [RedstoneSide; 4];
 
-/// Where a horizontal direction sits in [`WireShape`].
+/// Where a horizontal direction sits in [`WireShape`]: its place in [`Direction::HORIZONTAL`], so the
+/// wire's four sides and the plane's four directions are one order.
 #[inline]
 pub fn horizontal_index(dir: Direction) -> usize {
-    match dir {
-        Direction::North => 0,
-        Direction::East => 1,
-        Direction::South => 2,
-        Direction::West => 3,
-        Direction::Down | Direction::Up => unreachable!("a wire's shape has horizontal sides only"),
-    }
+    Direction::HORIZONTAL.iter().position(|&d| d == dir).expect("a wire's shape has horizontal sides only")
 }
 
 /// What `RedStoneWireBlock.getConnectingSide` reads of one horizontal direction. Six answers, each
@@ -462,20 +455,11 @@ pub fn wire_connection_state(
     if was_dot && wire_is_dot(sides) {
         return sides;
     }
+    // A side with nothing on it takes the straight fill when the two sides across it are empty:
+    // the wire is a line through that side, never an L.
     let connected = sides.map(RedstoneSide::is_connected);
-    let north_south_empty = !connected[0] && !connected[2];
-    let east_west_empty = !connected[1] && !connected[3];
-    if !connected[3] && north_south_empty {
-        sides[3] = RedstoneSide::Side;
-    }
-    if !connected[1] && north_south_empty {
-        sides[1] = RedstoneSide::Side;
-    }
-    if !connected[0] && east_west_empty {
-        sides[0] = RedstoneSide::Side;
-    }
-    if !connected[2] && east_west_empty {
-        sides[2] = RedstoneSide::Side;
+    for (i, side) in sides.iter_mut().enumerate() {
+        if !connected[i] && !connected[(i + 1) % 4] && !connected[(i + 3) % 4] { *side = RedstoneSide::Side; }
     }
     sides
 }

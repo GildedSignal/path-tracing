@@ -64,23 +64,19 @@ impl Vec3 {
         }
     }
 
+    /// The fields as an array, in `Axis`'s own order, so an axis is an index and not a match.
+    pub const fn as_array(self) -> [f64; 3] { [self.x, self.y, self.z] }
+
+    pub const fn from_array([x, y, z]: [f64; 3]) -> Self { Self { x, y, z } }
+
     // Vec3.get
-    pub fn get(self, axis: Axis) -> f64 {
-        match axis {
-            Axis::X => self.x,
-            Axis::Y => self.y,
-            Axis::Z => self.z
-        }
-    }
+    pub fn get(self, axis: Axis) -> f64 { self.as_array()[axis as usize] }
 
     // Vec3.with
-    pub const fn with(mut self, axis: Axis, value: f64) -> Self {
-        match axis {
-            Axis::X => self.x = value,
-            Axis::Y => self.y = value,
-            Axis::Z => self.z = value
-        }
-        self
+    pub const fn with(self, axis: Axis, value: f64) -> Self {
+        let mut a = self.as_array();
+        a[axis as usize] = value;
+        Self::from_array(a)
     }
 }
 
@@ -90,6 +86,9 @@ pub enum Axis {
     Y = 1,
     Z = 2
 }
+
+/// The three axes, in `Vec3`'s field order: `Axis as usize` indexes both.
+impl Axis { pub const ALL: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z]; }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Aabb {
@@ -132,7 +131,7 @@ impl Aabb {
     /// Shrinks one side per axis. As in the Java constructor, crossed ends are sorted.
     pub fn contract(self, delta: Vec3) -> Self {
         let (mut min, mut max) = (self.min, self.max);
-        for axis in [Axis::X, Axis::Y, Axis::Z] {
+        for axis in Axis::ALL {
             let d = delta.get(axis);
             if d < 0.0 {
                 min = min.with(axis, min.get(axis) - d);
@@ -143,19 +142,17 @@ impl Aabb {
         Self::new(min.x, min.y, min.z, max.x, max.y, max.z)
     }
 
-    pub(crate) fn hull(self, other: Self) -> Self {
-        Self::new(
-            self.min.x.min(other.min.x), self.min.y.min(other.min.y), self.min.z.min(other.min.z),
-            self.max.x.max(other.max.x), self.max.y.max(other.max.y), self.max.z.max(other.max.z),
-        )
+    /// Two boxes' corners combined axis by axis: [`Aabb::hull`] keeps the outer corner, [`Aabb::overlap`]
+    /// the inner one, so the six coordinates are written once for both.
+    fn corners<L: Fn(f64, f64) -> f64, H: Fn(f64, f64) -> f64>(self, other: Self, low: L, high: H) -> Self {
+        let ([a0, a1], [b0, b1]) = ([self.min.as_array(), self.max.as_array()], [other.min.as_array(), other.max.as_array()]);
+        let (lo, hi) = ([0, 1, 2].map(|i| low(a0[i], b0[i])), [0, 1, 2].map(|i| high(a1[i], b1[i])));
+        Self { min: Vec3::from_array(lo), max: Vec3::from_array(hi) }
     }
 
-    pub(crate) fn overlap(self, other: Self) -> Self {
-        Self {
-            min: Vec3::new(self.min.x.max(other.min.x), self.min.y.max(other.min.y), self.min.z.max(other.min.z)),
-            max: Vec3::new(self.max.x.min(other.max.x), self.max.y.min(other.max.y), self.max.z.min(other.max.z)),
-        }
-    }
+    pub(crate) fn hull(self, other: Self) -> Self { self.corners(other, f64::min, f64::max) }
+
+    pub(crate) fn overlap(self, other: Self) -> Self { self.corners(other, f64::max, f64::min) }
 
     // AABB.<init>
     pub fn new(x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> Self {
@@ -165,11 +162,8 @@ impl Aabb {
         }
     }
 
-    // EntityDimensions.makeBoundingBox
-    pub fn player(p: Vec3, height: f32) -> Self {
-        let r = (0.6f32 / 2.0f32) as f64;
-        Self::new(p.x - r, p.y, p.z - r, p.x + r, p.y + height as f64, p.z + r)
-    }
+    // EntityDimensions.makeBoundingBox: the player's width, standing on `p`.
+    pub fn player(p: Vec3, height: f32) -> Self { Self::from_bottom(p, 0.6, height) }
 
     pub(crate) fn from_bottom(p: Vec3, width: f32, height: f32) -> Self {
         let r = (width / 2.0f32) as f64;
@@ -184,12 +178,9 @@ impl Aabb {
         }
     }
 
-    // AABB.expandTowards
+    // AABB.expandTowards: the negative side out one way and the positive the other, axis by axis.
     pub fn expand(self, v: Vec3) -> Self {
-        Self {
-            min: self.min.plus(Vec3::new(v.x.min(0.0), v.y.min(0.0), v.z.min(0.0))),
-            max: self.max.plus(Vec3::new(v.x.max(0.0), v.y.max(0.0), v.z.max(0.0)))
-        }
+        Axis::ALL.into_iter().fold(self, |b, axis| b.expand_axis(axis, v.get(axis)))
     }
 
     // AABB.deflate
@@ -280,12 +271,19 @@ impl ShapeData {
     }
 }
 
+/// `DiscreteVoxelShape.getSize`: one cell between each pair of an axis' planes. The constructor and
+/// the grid ask it of the same planes, so the grid a shape reports and the cells it fills cannot
+/// come apart.
+fn sizes_of(coords: &[Vec<f64>; 3]) -> [usize; 3] {
+    std::array::from_fn(|a| coords[a].len().saturating_sub(1))
+}
+
 impl VoxelShape {
     // Shapes.create; Shapes.or; BitSetDiscreteVoxelShape
     pub fn boxes(boxes: &[Aabb]) -> Self {
         let mut coords: [Vec<f64>; 3] = std::array::from_fn(|_| Vec::new());
         for b in boxes {
-            for axis in [Axis::X, Axis::Y, Axis::Z] {
+            for axis in Axis::ALL {
                 coords[axis as usize].extend([b.min.get(axis), b.max.get(axis)]);
             }
         }
@@ -293,7 +291,7 @@ impl VoxelShape {
             c.sort_by(f64::total_cmp);
             c.dedup();
         }
-        let [nx, ny, nz] = std::array::from_fn(|a| coords[a].len().saturating_sub(1));
+        let [nx, ny, nz] = sizes_of(&coords);
         let mut full = Vec::with_capacity(nx * ny * nz);
         for x in 0..nx {
             for y in 0..ny {
@@ -310,7 +308,7 @@ impl VoxelShape {
 
     // DiscreteVoxelShape.getSize
     fn sizes(&self) -> [usize; 3] {
-        std::array::from_fn(|a| self.coords[a].len().saturating_sub(1))
+        sizes_of(&self.coords)
     }
 
     // VoxelShape.isEmpty
@@ -320,7 +318,7 @@ impl VoxelShape {
 
     // VoxelShape.move
     pub fn moved(&self, v: Vec3) -> Self {
-        let coords: [Vec<f64>;3] = std::array::from_fn(|a| self.coords[a].iter().map(|c| c + [v.x,v.y,v.z][a]).collect());
+        let coords: [Vec<f64>;3] = std::array::from_fn(|a| self.coords[a].iter().map(|c| c + v.as_array()[a]).collect());
         Self(std::sync::Arc::new(ShapeData::of(coords, self.full.clone())))
     }
 
@@ -410,7 +408,7 @@ impl<'a> ShapeView<'a> {
     pub(crate) fn shared(self)->SharedCollider { SharedCollider { shape:self.shape.clone(),offset:self.offset } }
     pub fn coord(self, axis: usize, index: usize) -> f64 {
         let c = self.shape.coords[axis][index];
-        match self.offset { Some(v) => c + [v.x,v.y,v.z][axis], None => c }
+        match self.offset { Some(v) => c + v.as_array()[axis], None => c }
     }
 
     pub(crate) fn find_index(self, axis: usize, value: f64) -> i32 {
@@ -438,31 +436,21 @@ impl<'a> ShapeView<'a> {
         let a = axis as usize;
         let u = (a + 1) % 3;
         let v = (a + 2) % 3;
-        let axes = [Axis::X, Axis::Y, Axis::Z];
         if self.shape.single {
             for side in [u,v] {
-                if b.min.get(axes[side])+1.0e-7 >= self.coord(side,1)
-                    || !(b.max.get(axes[side])-1.0e-7 >= self.coord(side,0)) {
+                if b.min.get(Axis::ALL[side])+1.0e-7 >= self.coord(side,1)
+                    || !(b.max.get(Axis::ALL[side])-1.0e-7 >= self.coord(side,0)) {
                     return distance;
                 }
             }
-            let delta=if distance>0.0 {
-                if b.max.get(axis)-1.0e-7 >= self.coord(a,0) {return distance;}
-                self.coord(a,0)-b.max.get(axis)
-            } else {
-                if !(b.min.get(axis)+1.0e-7 >= self.coord(a,1)) {return distance;}
-                self.coord(a,1)-b.min.get(axis)
-            };
-            if distance>0.0 {
-                if delta>=-1.0e-7 {if delta<distance {*outcome=crate::basis::sweep::Outcome::Clamp {plane:self.coord(a,0)};}distance=distance.min(delta);}
-            } else if delta<=1.0e-7 {if delta>distance {*outcome=crate::basis::sweep::Outcome::Clamp {plane:self.coord(a,1)};}distance=distance.max(delta);}
+            self.stop(&mut distance, 0, b, axis, outcome);
             return distance;
         }
         let sizes = self.sizes();
-        let lo_u = self.find_index(u, b.min.get(axes[u])+1.0e-7).max(0) as usize;
-        let hi_u = (self.find_index(u, b.max.get(axes[u])-1.0e-7)+1).min(sizes[u] as i32).max(0) as usize;
-        let lo_v = self.find_index(v, b.min.get(axes[v])+1.0e-7).max(0) as usize;
-        let hi_v = (self.find_index(v, b.max.get(axes[v])-1.0e-7)+1).min(sizes[v] as i32).max(0) as usize;
+        let lo_u = self.find_index(u, b.min.get(Axis::ALL[u])+1.0e-7).max(0) as usize;
+        let hi_u = (self.find_index(u, b.max.get(Axis::ALL[u])-1.0e-7)+1).min(sizes[u] as i32).max(0) as usize;
+        let lo_v = self.find_index(v, b.min.get(Axis::ALL[v])+1.0e-7).max(0) as usize;
+        let hi_v = (self.find_index(v, b.max.get(Axis::ALL[v])-1.0e-7)+1).min(sizes[v] as i32).max(0) as usize;
         let start = if distance > 0.0 {
             self.find_index(a, b.max.get(axis)-1.0e-7)+1
         } else {
@@ -477,20 +465,7 @@ impl<'a> ShapeView<'a> {
                     p[u] = j;
                     p[v] = k;
                     if self.is_full(p) {
-                        let delta = if distance > 0.0 {
-                            self.coord(a, i as usize) - b.max.get(axis)
-                        } else {
-                            self.coord(a, i as usize+1) - b.min.get(axis)
-                        };
-                        if distance > 0.0 {
-                            if delta >= -1.0e-7 {
-                                if delta<distance {*outcome=crate::basis::sweep::Outcome::Clamp {plane:self.coord(a,i as usize)};}
-                                distance = distance.min(delta);
-                            }
-                        } else if delta <= 1.0e-7 {
-                            if delta>distance {*outcome=crate::basis::sweep::Outcome::Clamp {plane:self.coord(a,i as usize+1)};}
-                                distance = distance.max(delta);
-                        }
+                        self.stop(&mut distance, i as usize, b, axis, outcome);
                         return distance;
                     }
                 }
@@ -504,13 +479,28 @@ impl<'a> ShapeView<'a> {
         distance
     }
 
+    /// `AABB.collide`'s landing on the cell `base` of the sweep's axis: the plane its face is short
+    /// of, that plane's distance from the face, and the clamp when the plane is nearer than what
+    /// the sweep has left. A box already past its plane leaves `distance` alone; the walk's index
+    /// search cannot hand one over, so only the single cell's fast path relies on that.
+    fn stop(&self, distance: &mut f64, base: usize, b: Aabb, axis: Axis, outcome: &mut crate::basis::sweep::Outcome) {
+        let forward = *distance > 0.0;
+        let (cell, face) = if forward { (base, b.max.get(axis)) } else { (base + 1, b.min.get(axis)) };
+        let plane = self.coord(axis as usize, cell);
+        let delta = plane - face;
+        let blocked = if forward { delta <= -1.0e-7 } else { delta > 1.0e-7 };
+        if blocked { return; }
+        let nearer = if forward { delta < *distance } else { delta > *distance };
+        if nearer { *outcome = crate::basis::sweep::Outcome::Clamp { plane }; }
+        *distance = if forward { distance.min(delta) } else { distance.max(delta) };
+    }
+
     // Shapes.joinIsNotEmpty; BooleanOp.AND
     pub fn intersects(self, bounds: Aabb) -> bool {
         if self.is_empty() {
             return false;
         }
-        let axes=[Axis::X, Axis::Y, Axis::Z];
-        let indices: [std::ops::Range<usize>; 3]=std::array::from_fn(|a| overlap_range(self, a, bounds.min.get(axes[a]), bounds.max.get(axes[a])));
+        let indices: [std::ops::Range<usize>; 3]=std::array::from_fn(|a| overlap_range(self, a, bounds.min.get(Axis::ALL[a]), bounds.max.get(Axis::ALL[a])));
         for x in indices[0].clone() {
             for y in indices[1].clone() {
                 for z in indices[2].clone() {
@@ -594,7 +584,7 @@ mod fast_path_tests {
                 Aabb::new(origin-0.6, -origin, origin+0.1, origin-1.0e-7, -origin+0.5, origin+0.7),
                 Aabb::new(origin+1.0-1.0e-7, -origin, origin+0.1, origin+1.6, -origin+0.5, origin+0.7),
                 Aabb::new(origin-0.6, -origin+0.5-1.0e-7, origin, origin-0.1, -origin+1.8, origin+0.6)];
-            for body in bodies { for axis in [Axis::X, Axis::Y, Axis::Z] {
+            for body in bodies { for axis in Axis::ALL {
                 for distance in [-4.0, -0.1, -1.0e-7, -1.0e-8, -0.0, 0.0, 1.0e-8, 1.0e-7, 0.1, 4.0] {
                     assert_eq!(shape.at(offset).collide(axis, body, distance).to_bits(),
                         general.at(offset).collide(axis, body, distance).to_bits(), "trial {trial} {axis:?} {body:?} {distance}");
@@ -664,11 +654,10 @@ mod known_disagreements {
 
     /// The `find_index` ranges `collide_report` uses, written as the predicate the fold would need.
     fn via_find_index(shape: ShapeView<'_>, bounds: Aabb) -> bool {
-        let axes = [Axis::X, Axis::Y, Axis::Z];
         let sizes = shape.shape.sizes();
         let ranges: [std::ops::Range<usize>; 3] = std::array::from_fn(|a| {
-            let lo = shape.find_index(a, bounds.min.get(axes[a]) + 1.0e-7).max(0) as usize;
-            let hi = (shape.find_index(a, bounds.max.get(axes[a]) - 1.0e-7) + 1)
+            let lo = shape.find_index(a, bounds.min.get(Axis::ALL[a]) + 1.0e-7).max(0) as usize;
+            let hi = (shape.find_index(a, bounds.max.get(Axis::ALL[a]) - 1.0e-7) + 1)
                 .clamp(0, sizes[a] as i32) as usize;
             lo..hi
         });
@@ -708,7 +697,7 @@ mod known_disagreements {
                 for i in 0..shape.coords[c].len() {
                     let plane = shape.coords[c][i];
                     for d in [0.0, 1.0e-7, -1.0e-7, 1.0e-8, -1.0e-8, 0.5, -0.5] {
-                        let axis = [Axis::X, Axis::Y, Axis::Z][c];
+                        let axis = Axis::ALL[c];
                         let mut b = Aabb::ordered(v[0], v[1], v[2], v[3], v[4], v[5]);
                         b.min = b.min.with(axis, plane + d - 0.25);
                         b.max = b.max.with(axis, plane + d + 0.75);

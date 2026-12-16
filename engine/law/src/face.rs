@@ -111,7 +111,7 @@ fn lanes(after: &Seen, world: &impl World, mut l: Lanes, axes: [bool; 3]) -> Opt
     let a = &after.state;
     let (wanted, moved) = after.effect.collision?;
     let from = l.position;
-    for (i, axis) in [crate::Axis::X, crate::Axis::Y, crate::Axis::Z].into_iter().enumerate() {
+    for (i, axis) in crate::Axis::ALL.into_iter().enumerate() {
         if !axes[i] { l.position = l.position.with(axis, a.position.get(axis)); continue; }
         if wanted.get(axis).to_bits() != moved.get(axis).to_bits() { return None; }
         if a.movement_this_tick.is_some() { l.position = l.position.with(axis, l.position.get(axis) + moved.get(axis)); }
@@ -147,10 +147,10 @@ fn jump(s: &mut PlayerState, world: &impl World, cycle: &[&Seen], axes: [bool; 3
         let (next, drained) = lanes(cycle[j], world, l, axes).expect("a certified phase");
         if next.position.x.abs() >= 29_999_000.0 || next.position.z.abs() >= 29_999_000.0 { cause = Cause::Border; break; }
         if drained && hungry(a, &next) { cause = Cause::Food; break; }
-        let (moved, to) = (Aabb::player(next.position, b.pose.height()), Aabb::player(next.position, a.pose.height()));
-        if let Err(cell) = corridor.admit(world, Aabb::player(l.position, b.pose.height()), to) { cause = Cause::Cell(cell); break; }
+        let (from, moved, to) = (Aabb::player(l.position, b.pose.height()), Aabb::player(next.position, b.pose.height()), Aabb::player(next.position, a.pose.height()));
+        if let Err(cell) = corridor.admit(world, from, to) { cause = Cause::Cell(cell); break; }
         world.observe_tick();
-        world.observe_sweep(Aabb::player(l.position, b.pose.height()), moved);
+        world.observe_sweep(from, moved);
         world.observe_sweep(moved, to);
         (l, k) = (next, k + 1);
     }
@@ -176,8 +176,7 @@ fn jump(s: &mut PlayerState, world: &impl World, cycle: &[&Seen], axes: [bool; 3
 struct Corridor<'w> { refs: Vec<(BlockPos, &'w Block, bool)>, axes: [bool; 3], context: CollisionContext, last: Option<(BlockPos, BlockPos)> }
 impl<'w> Corridor<'w> {
     fn admit(&mut self, world: &'w impl World, from: Aabb, to: Aabb) -> Result<(), BlockPos> {
-        let hull = Aabb::new(from.min.x.min(to.min.x), from.min.y.min(to.min.y), from.min.z.min(to.min.z),
-            from.max.x.max(to.max.x), from.max.y.max(to.max.y), from.max.z.max(to.max.z));
+        let hull = from.hull(to);
         let (lo, hi) = (block_pos(hull.min).map(|c| c - MARGIN), block_pos(hull.max).map(|c| c + MARGIN));
         if self.last == Some((lo, hi)) || self.axes == [false; 3] { return Ok(()); }
         let old = self.last.replace((lo, hi));
