@@ -1204,45 +1204,19 @@ impl Mob {
             || self.position.z + self.velocity.z != self.position.z
     }
 
-    /// The ticks between two of a mob's turns, for a body at rest on the ground: the counts, and the
-    /// body's own recurrence with its sweep's answer already known.
-    ///
-    /// This is [`travel`] specialised, not a second tick, and the claim that lets it skip the sweep
-    /// is the entry's own: [`moving`] says the wanted horizontal move is below the box's last bit,
-    /// so the clip returns it unchanged and the position is not touched; and the two cells the tick
-    /// reads — the ground's friction and its speed factor — are the entry's dependencies
-    /// ([`deps`]), so nothing can change them between two turns. What is left is
-    /// `getBlockSpeedFactor`'s multiply and `after_move`'s drag, in the jar's order, and the vertical
-    /// term `restitute` zeroes and gravity then re-makes.
-    ///
-    /// The witness that pins it is the grid: for stone, ice and soul sand, over a range of residual
-    /// velocities and tick counts, this is bit-identical to the ticks themselves. What a turned-over
-    /// mob does **not** cost the world between its turns is the AI: no goal selector, no sight ray,
-    /// no draw.
+    /// The ticks between two of a mob's turns, for a body at rest on the ground: the counts and
+    /// [`travel`] itself, with no AI (no goal selector, no sight ray, no draw). The sweep is skipped
+    /// inside [`move_self`] on [`moving`]'s own answer, so the schedule's predicate and the tick's are one.
     pub fn idle(&mut self, world: &impl World, ticks: i32) {
         debug_assert!(self.route.is_empty() && self.on_ground && !self.jumping, "idle is for a body at rest");
-        let below = body::below_cell(self.position);
-        let f = math::modified_friction(world.block(below).friction, 1.0);
-        let sf = body::speed_factor(world.block(block_pos(self.position)), world.block(below));
         self.jumping = false;                                        // MoveControl with no waypoint
         self.forward = 0.0;
         self.no_jump_delay = 0;                                      // the jump gate, no request
-        self.horizontal_collision = false;                           // the sweep's answer, unchanged
-        self.on_ground = true;
         for _ in 0..ticks {
             self.tick_count += 1;                                    // ServerLevel.tickNonPassenger
             self.game_time += 1;                                     // Level.tick
             self.no_action_time += 1;                                // Mob.serverAiStep
-            // `handleRelativeFrictionAndCalculateMovement` with the move's answer known: the input
-            // is the zero vector `getInputVector` returns for no input, the clip changes nothing
-            // (`restituteMovementAfterCollisions` zeroes the vertical term it clipped, and neither
-            // horizontal axis is a hit), the block's speed factor, then the drag.
-            self.velocity = self.velocity.plus(Vec3::default());
-            self.velocity.y = 0.0;
-            if sf != 1.0 {
-                self.velocity = self.velocity.multiply(Vec3::new(sf as f64, 1.0, sf as f64));
-            }
-            self.velocity = body::LIVING.after_move(self.velocity, f, |v| v.y -= 0.08);
+            travel(world, self, true);
         }
     }
 
@@ -1282,7 +1256,7 @@ impl Mob {
         };
         move_control(world, self, steer);                            // MoveControl.tick, JumpControl.tick
         out.jumped = jump_gate(world, self);                         // LivingEntity.aiStep: the jump
-        travel(world, self);                                        // LivingEntity.aiStep: travelInAir
+        travel(world, self, false);                                  // LivingEntity.aiStep: travelInAir
         out
     }
 }
@@ -1678,7 +1652,7 @@ fn jump_gate(world: &impl World, m: &mut Mob) -> bool {
 
 /// `LivingEntity.travelInAir` through `handleRelativeFrictionAndCalculateMovement`: the acceleration
 /// of the medium, the input vector, the sweep, the block's speed factor, the drag.
-fn travel(world: &impl World, m: &mut Mob) {
+fn travel(world: &impl World, m: &mut Mob, rest: bool) {
     // `LivingEntity.travel`'s medium: a body in lava travels in the fluid, everything else in air.
     if let Some(shallow) = lava_medium(world, m) {
         travel_in_lava(world, m, shallow);
@@ -1689,7 +1663,7 @@ fn travel(world: &impl World, m: &mut Mob) {
     // getFrictionInfluencedSpeed, in f32 as the jar computes it.
     let speed = if !m.on_ground { 0.02f32 } else if f as f64 > 0.6 { m.speed * (0.21600002f32 / (f * f * f)) } else { m.speed };
     m.velocity = m.velocity.plus(body::input_vector(Vec3::new(m.sideways as f64, 0.0, m.forward as f64), speed, m.y_rot));
-    move_self(world, m);
+    move_self(world, m, rest);
     // getBlockSpeedFactor: the cell at the feet, or the one under them when that one is neutral.
     let factor = body::speed_factor(world.block(block_pos(m.position)), world.block(below));
     if factor != 1.0 { m.velocity = m.velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64)); }
@@ -1699,10 +1673,17 @@ fn travel(world: &impl World, m: &mut Mob) {
 /// `Entity.move(MoverType.SELF, ...)`: the sweep of the wanted motion, the move, then
 /// `restituteMovementAfterCollisions`' answer and the contact flags. `move` never writes the
 /// velocity; the caller's drag is what reads the clipped axes.
-fn move_self(world: &impl World, m: &mut Mob) {
+fn move_self(world: &impl World, m: &mut Mob, rest: bool) {
     let wanted = m.velocity;
     let bounds = m.box_of();
-    let moved = Moved::new(wanted, sweep::collide(world, bounds, CollisionContext::empty(bounds.min.y), wanted, || m.on_ground, m.row.step));
+    // `rest`: the calendar holds the ground unchanged ([`Mob::idle`]) and the body has nowhere to be
+    // ([`Mob::moving`]), so the clip's answer is known without a sweep: the horizontal move is below
+    // the box's last bit and the vertical points at the ground it stands on.
+    let moved = if !rest || m.moving() || wanted.y > 0.0 {
+        Moved::new(wanted, sweep::collide(world, bounds, CollisionContext::empty(bounds.min.y), wanted, || m.on_ground, m.row.step))
+    } else {
+        Moved::new(wanted, Vec3::new(wanted.x, 0.0, wanted.z))
+    };
     if moved.applies() { m.position = m.position.plus(moved.moved); }
     // Entity.move's restituteMovementAfterCollisions: neither kind carries `Attributes.BOUNCINESS`,
     // so a hit axis stops here (a row with bounciness, or a slime, is a scar this does not take yet).
@@ -1719,7 +1700,7 @@ fn travel_in_lava(world: &impl World, m: &mut Mob, shallow: bool) {
     let falling = m.velocity.y <= 0.0;
     let input = body::input_vector(Vec3::new(m.sideways as f64, 0.0, m.forward as f64), 0.02f32, m.y_rot);
     m.velocity = m.velocity.plus(input);
-    move_self(world, m);
+    move_self(world, m, false);
     m.velocity = body::lava_drag(m.velocity, 0.08, falling, shallow);     // Attributes.GRAVITY
 }
 
