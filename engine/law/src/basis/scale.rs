@@ -10,6 +10,8 @@
 //! gives. `Order::Key` is the same sum in identifier order: deterministic, branch-light, and
 //! what a batch of bots or a GPU wants. The rows decide whether the scar can die.
 
+use std::ops::{Add, Div, Mul};
+
 /// `AttributeModifier.Operation`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -139,34 +141,20 @@ pub enum Step<S> {
     AddIfAbove { threshold: S, amount: S },
 }
 
-/// The two widths the law computes in; Java rounds each step in the width it was written.
-pub trait Scalar: Copy + PartialOrd {
-    fn add(self, other: Self) -> Self;
-    fn mul(self, other: Self) -> Self;
-    fn div(self, other: Self) -> Self;
-}
-
-impl Scalar for f32 {
-    fn add(self, other: Self) -> Self { self + other }
-    fn mul(self, other: Self) -> Self { self * other }
-    fn div(self, other: Self) -> Self { self / other }
-}
-
-impl Scalar for f64 {
-    fn add(self, other: Self) -> Self { self + other }
-    fn mul(self, other: Self) -> Self { self * other }
-    fn div(self, other: Self) -> Self { self / other }
-}
+/// The two widths the law computes in; Java rounds each step in the width it was written, so the width
+/// is the type and the three operators it was written with.
+pub trait Scalar: Copy + PartialOrd + Add<Output = Self> + Mul<Output = Self> + Div<Output = Self> {}
+impl<S: Copy + PartialOrd + Add<Output = S> + Mul<Output = S> + Div<Output = S>> Scalar for S {}
 
 /// Applies a written chain, one rounding per step, exactly as the Java source does.
 pub fn chain<S: Scalar>(value: S, steps: &[Step<S>]) -> S {
     let mut value = value;
     for step in steps {
         value = match *step {
-            Step::Add(amount) => value.add(amount),
-            Step::Mul(factor) => value.mul(factor),
-            Step::Div(divisor) => value.div(divisor),
-            Step::AddIfAbove { threshold, amount } if value > threshold => value.add(amount),
+            Step::Add(amount) => value + amount,
+            Step::Mul(factor) => value * factor,
+            Step::Div(divisor) => value / divisor,
+            Step::AddIfAbove { threshold, amount } if value > threshold => value + amount,
             Step::AddIfAbove { .. } => value,
         };
     }
