@@ -230,8 +230,8 @@ dot_stays.txt PASS
 drop_lava_burn-min.txt FAIL
 drop_lava_burn.txt FAIL
 drop_mid_move.txt PASS
-drop_piston_torch-min.txt FAIL
-drop_piston_torch.txt FAIL
+drop_piston_torch-min.txt PASS
+drop_piston_torch.txt PASS
 drop_torch_then_wire.txt PASS
 drop_unsupported_torch.txt PASS
 drop_water_wash.txt FAIL
@@ -305,7 +305,7 @@ lock_lifts.txt PASS
 loot_flowers_lava.txt PASS
 loot_flowers_water-min.txt FAIL
 loot_flowers_water.txt FAIL
-loot_torch_piston.txt FAIL
+loot_torch_piston.txt PASS
 minecart_on_rail-min.txt REFUSED
 minecart_on_rail.txt REFUSED
 nether_bed.txt REFUSED
@@ -364,7 +364,7 @@ push_13.txt PASS
 push_2.txt PASS
 pushes_cow-min.txt FAIL
 pushes_cow.txt FAIL
-pushes_torch_breaks.txt FAIL
+pushes_torch_breaks.txt PASS
 red_sand_h1.txt PASS
 red_sand_h16.txt PASS
 red_sand_h2.txt PASS
