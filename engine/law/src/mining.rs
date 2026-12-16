@@ -99,13 +99,11 @@ impl Default for MiningModifiers {
 /// gated factors, the efficiency gate reading the value the chain has reached.
 pub fn player_destroy_speed(modifiers: MiningModifiers) -> f32 {
     let haste = modifiers.haste_or_conduit_amp.map_or(1.0f32, |amp| 1.0f32 + ((amp + 1) as f32) * 0.2f32);
-    let fatigue = match modifiers.fatigue_amp {
-        None => 1.0f32,
-        Some(0) => 0.3f32,
-        Some(1) => 0.09f32,
-        Some(2) => 0.0027f32,
-        Some(_) => 8.1e-4f32,
-    };
+    // `MobEffects.DIG_SLOWDOWN`: 0.3, 0.09, 0.0027 by amplifier, then 8.1e-4; no effect is 1.0.
+    const FATIGUE: [f32; 3] = [0.3, 0.09, 0.0027];
+    let fatigue = modifiers.fatigue_amp.map_or(1.0, |amp| {
+        usize::try_from(amp).ok().and_then(|amp| FATIGUE.get(amp).copied()).unwrap_or(8.1e-4)
+    });
     let submerged = if modifiers.eye_in_water { modifiers.submerged_mining_speed as f32 } else { 1.0 };
     let grounded = if modifiers.on_ground { 1.0 } else { 5.0 };
     chain(modifiers.tool_base_speed, &[
@@ -274,11 +272,7 @@ pub fn handle_block_break_action(
             if !input.target_is_air && f >= 1.0f32 {
                 return BreakPacketOutcome::SurvivalStartInstaDestroy(input.pos);
             }
-            let reset_old_pos = if clock.is_destroying_block {
-                Some(clock.destroy_pos)
-            } else {
-                None
-            };
+            let reset_old_pos = clock.is_destroying_block.then_some(clock.destroy_pos);
             clock.destroy_progress_start = clock.game_ticks;
             clock.is_destroying_block = true;
             clock.destroy_pos = input.pos;
@@ -364,20 +358,17 @@ pub enum RemovedReplacement {
     WaterSource,
 }
 
-/// `Level.removeBlock(BlockPos, boolean isMoving)` (`@0-27`):
-/// replaces with `fluid.createLegacyBlock()` (`WaterSource` if waterlogged, else `Air`),
+impl RemovedReplacement {
+    /// `FluidState.createLegacyBlock()`: a cell holding water comes back as its source, else air.
+    pub const fn of(has_water: bool) -> Self {
+        if has_water { Self::WaterSource } else { Self::Air }
+    }
+}
+
+/// `Level.removeBlock(BlockPos, boolean isMoving)` (`@0-27`): `fluid.createLegacyBlock()`, and
 /// `flags = 3 | (if is_moving { 64 } else { 0 })`.
-pub const fn remove_block_write(
-    has_water_fluid: bool,
-    is_moving: bool,
-) -> (RemovedReplacement, u8) {
-    let replacement = if has_water_fluid {
-        RemovedReplacement::WaterSource
-    } else {
-        RemovedReplacement::Air
-    };
-    let flags = 3 | if is_moving { 64 } else { 0 };
-    (replacement, flags)
+pub const fn remove_block_write(has_water_fluid: bool, is_moving: bool) -> (RemovedReplacement, u8) {
+    (RemovedReplacement::of(has_water_fluid), 3 | if is_moving { 64 } else { 0 })
 }
 
 /// `Item.mineBlock` -> `ItemStack.hurtAndBreak` (`@356-385`, `@6-11`).
@@ -388,16 +379,9 @@ pub fn item_mine_block_durability_cost(
     is_client_side: bool,
     is_server_level: bool,
 ) -> i32 {
-    if has_tool_component
-        && !is_client_side
-        && block_destroy_speed != 0.0f32
-        && damage_per_block > 0
-        && is_server_level
-    {
-        damage_per_block
-    } else {
-        0
-    }
+    let wears = has_tool_component && !is_client_side && block_destroy_speed != 0.0f32
+        && damage_per_block > 0 && is_server_level;
+    if wears { damage_per_block } else { 0 }
 }
 
 /// Data-driven partner removal rule from the block table (`playerWillDestroy` overriders).
@@ -468,14 +452,15 @@ pub struct DestroyBlockResult {
 /// `ServerPlayerGameMode.destroyBlock` (`spgm-destroyBlock.txt` @0-273) mode-unified chain.
 pub fn destroy_block(input: DestroyBlockInput) -> DestroyBlockResult {
     let mut effects = Vec::new();
-    if !can_destroy_block(input.tool_can_destroy_in_creative, input.prevents_block_drops) {
-        return DestroyBlockResult { succeeded: false, exhaustion_added: 0.0, effects };
-    }
-    if input.is_game_master_block && !input.can_use_game_master_blocks {
-        effects.push(DestroySideEffect::SendBlockUpdate(input.pos, 3));
-        return DestroyBlockResult { succeeded: false, exhaustion_added: 0.0, effects };
-    }
-    if input.action_restricted {
+    // The three refusals in the order the packet meets them, and the write the one that hits makes.
+    let refusals = [
+        (!can_destroy_block(input.tool_can_destroy_in_creative, input.prevents_block_drops), None),
+        (input.is_game_master_block && !input.can_use_game_master_blocks,
+            Some(DestroySideEffect::SendBlockUpdate(input.pos, 3))),
+        (input.action_restricted, None),
+    ];
+    if let Some((_, write)) = refusals.into_iter().find(|(refused, _)| *refused) {
+        effects.extend(write);
         return DestroyBlockResult { succeeded: false, exhaustion_added: 0.0, effects };
     }
 
@@ -484,65 +469,39 @@ pub fn destroy_block(input: DestroyBlockInput) -> DestroyBlockResult {
         input.tool_correct_for_drops,
     );
 
-    if !input.is_client_side {
-        match input.partner_rule {
-            PartnerRemovalRule::None => {}
-            PartnerRemovalRule::BelowPartner {
-                is_upper,
-                partner_matches,
-                partner_has_water,
-                check_incorrect_tool,
-            } => {
-                let trigger = input.prevents_block_drops || (check_incorrect_tool && !can_harvest);
-                if trigger && is_upper && partner_matches {
-                    let partner_pos = [input.pos[0], input.pos[1] - 1, input.pos[2]];
-                    let repl = if partner_has_water {
-                        RemovedReplacement::WaterSource
-                    } else {
-                        RemovedReplacement::Air
-                    };
-                    effects.push(DestroySideEffect::SetBlock(partner_pos, repl, 35));
-                    effects.push(DestroySideEffect::LevelEvent2001(partner_pos));
-                }
-            }
-            PartnerRemovalRule::OffsetPartner {
-                is_foot,
-                partner_offset,
-                partner_matches,
-            } => {
-                if input.prevents_block_drops && is_foot && partner_matches {
-                    let partner_pos = [
-                        input.pos[0] + partner_offset[0],
-                        input.pos[1] + partner_offset[1],
-                        input.pos[2] + partner_offset[2],
-                    ];
-                    effects.push(DestroySideEffect::SetBlock(partner_pos, RemovedReplacement::Air, 35));
-                    effects.push(DestroySideEffect::LevelEvent2001(partner_pos));
-                }
-            }
-            PartnerRemovalRule::DestroyPartnerNoDrops {
-                partner_offset,
-                partner_matches,
-            } => {
-                if input.prevents_block_drops && partner_matches {
-                    let partner_pos = [
-                        input.pos[0] + partner_offset[0],
-                        input.pos[1] + partner_offset[1],
-                        input.pos[2] + partner_offset[2],
-                    ];
-                    effects.push(DestroySideEffect::DestroyBlockNoDrops(partner_pos));
-                }
-            }
+    // `playerWillDestroy`: the three overriders as one row each — the gate that fires it, the offset
+    // to the partner, and the write (`Some` a set with its level event, `None` a drop-less destroy).
+    let (gate, offset, removed) = match input.partner_rule {
+        PartnerRemovalRule::None => (false, [0; 3], None),
+        PartnerRemovalRule::BelowPartner { is_upper, partner_matches, partner_has_water, check_incorrect_tool } => (
+            (input.prevents_block_drops || (check_incorrect_tool && !can_harvest)) && is_upper && partner_matches,
+            [0, -1, 0],
+            Some(RemovedReplacement::of(partner_has_water)),
+        ),
+        PartnerRemovalRule::OffsetPartner { is_foot, partner_offset, partner_matches } => (
+            input.prevents_block_drops && is_foot && partner_matches, partner_offset, Some(RemovedReplacement::Air),
+        ),
+        PartnerRemovalRule::DestroyPartnerNoDrops { partner_offset, partner_matches } =>
+            (input.prevents_block_drops && partner_matches, partner_offset, None),
+    };
+    if let Some((offset, removed)) = (!input.is_client_side && gate).then_some((offset, removed)) {
+        let at = [input.pos[0] + offset[0], input.pos[1] + offset[1], input.pos[2] + offset[2]];
+        match removed {
+            Some(repl) => effects.extend([
+                DestroySideEffect::SetBlock(at, repl, 35),
+                DestroySideEffect::LevelEvent2001(at),
+            ]),
+            None => effects.push(DestroySideEffect::DestroyBlockNoDrops(at)),
         }
     }
 
-    // super.playerWillDestroy: particles + gameEvent
-    effects.push(DestroySideEffect::LevelEvent2001(input.pos));
-    effects.push(DestroySideEffect::GameEventBlockDestroy(input.pos));
-
-    // Level.removeBlock(pos, false)
+    // `super.playerWillDestroy`'s particles and gameEvent, then `Level.removeBlock(pos, false)`.
     let (repl, flags) = remove_block_write(input.has_water_fluid, false);
-    effects.push(DestroySideEffect::SetBlock(input.pos, repl, flags));
+    effects.extend([
+        DestroySideEffect::LevelEvent2001(input.pos),
+        DestroySideEffect::GameEventBlockDestroy(input.pos),
+        DestroySideEffect::SetBlock(input.pos, repl, flags),
+    ]);
 
     if input.prevents_block_drops {
         return DestroyBlockResult { succeeded: true, exhaustion_added: 0.0, effects };
@@ -555,25 +514,15 @@ pub fn destroy_block(input: DestroyBlockInput) -> DestroyBlockResult {
         input.is_client_side,
         input.is_server_level,
     );
-    if dur_cost > 0 {
-        effects.push(DestroySideEffect::DamageTool(dur_cost));
-    }
+    effects.extend((dur_cost > 0).then_some(DestroySideEffect::DamageTool(dur_cost)));
 
     let mut exhaustion_added = 0.0f32;
     if can_harvest {
-        if !input.invulnerable && !input.is_client_side {
-            exhaustion_added = BLOCK_DESTROY_EXHAUSTION;
-        }
-        if input.is_server_level {
-            effects.push(DestroySideEffect::DropResources(input.pos));
-        }
+        exhaustion_added = cause_food_exhaustion(0.0, BLOCK_DESTROY_EXHAUSTION, input.invulnerable, input.is_client_side);
+        effects.extend(input.is_server_level.then_some(DestroySideEffect::DropResources(input.pos)));
     }
 
-    DestroyBlockResult {
-        succeeded: true,
-        exhaustion_added,
-        effects,
-    }
+    DestroyBlockResult { succeeded: true, exhaustion_added, effects }
 }
 
 #[cfg(test)]
