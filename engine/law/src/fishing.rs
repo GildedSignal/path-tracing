@@ -88,9 +88,7 @@ pub fn tick(world: &impl crate::World, hook: &mut Hook) {
     if !hook.in_water && !hook.on_ground && !hook.holds_entity {
         HOOK.gravity(&mut hook.vel, false);                       // `add(0, -0.03, 0)` @615-628
     }
-    let bounds = hook.aabb();
-    let moved = crate::basis::sweep::moved(world, bounds, crate::CollisionContext::empty(bounds.min.y), hook.vel);
-    let settled = crate::basis::body::settle(&mut hook.pos, &mut hook.vel, moved);
+    let settled = crate::basis::body::moves(world, hook.aabb(), &mut hook.pos, &mut hook.vel);
     hook.on_ground = settled.below();
     if hook.state == State::Flying && (hook.on_ground || settled.horizontal()) {
         hook.vel = Vec3::default();                               // @650-679

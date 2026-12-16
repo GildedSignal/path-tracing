@@ -200,9 +200,7 @@ pub fn tick(
         orb.vel = orb.vel.plus(follow_pull(orb.pos, player));
     }
     let vertical = orb.vel.y;                                   // `d0 = getDeltaMovement().y`, @259-266
-    let moved = crate::basis::sweep::moved(world, bounds, context, orb.vel);
-    let settled = crate::basis::body::settle(&mut orb.pos, &mut orb.vel, moved);
-    orb.on_ground = settled.below();
+    orb.on_ground = crate::basis::body::moves(world, bounds, &mut orb.pos, &mut orb.vel).below();
     // `getBlockPosBelowThatAffectsMyMovement` is the cell half a block and a hair under the feet.
     let below = crate::block_pos(Vec3::new(orb.pos.x, orb.pos.y - 0.500001, orb.pos.z));
     let drag = ORB.whole_drag(orb.on_ground, world.block(below).friction);

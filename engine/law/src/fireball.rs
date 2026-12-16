@@ -3,18 +3,15 @@
 //! The body is a `body` row with no gravity and one self-acceleration: each tick the velocity gains
 //! `normalize(v) * accelerationPower` (`AbstractHurtingProjectile.applyInertia @110-131`), is scaled
 //! by the medium's inertia (`getInertia @0-5` `0.95f` in air, `getLiquidInertia @0-5` `0.8f` in
-//! water), and moves; there is no `move` sweep, so its contact is a ray and an entity sweep
-//! (`ProjectileUtil.getHitResultOnMoveVector @49-63`, `ClipContext.Block.COLLIDER`,
-//! `Fluid.NONE`, the target boxes inflated by `computeMargin`). A hit sets the position onto the hit
+//! water), and moves; there is no `move` sweep, so its contact is `body::trace`. A hit sets the position onto the hit
 //! point, and the subclass answers (`LargeFireball.onHit @0-72`, `SmallFireball.onHitEntity @0-89`,
 //! `onHitBlock @0-101`, `onHit @0-19`).
 //!
 //! Ported from `META-INF/versions/26.2/server-26.2.jar` with the rig's `javap`; every constant names
 //! the bytecode range that printed it.
 
-use crate::basis::body::{AffineBody, Order};
+use crate::basis::body::{trace, AffineBody, Hit, Order, Target};
 use crate::blast::{Blast, Source};
-use crate::pearl::{compute_margin, trace_motion, PearlEntityTarget, PearlHit};
 use crate::Vec3;
 
 /// `AbstractHurtingProjectile.INITAL_ACCELERATION_POWER` (`0.1d`, the jar's own spelling).
@@ -98,31 +95,18 @@ pub fn on_deflection(acceleration_power: f64, deflected: bool) -> f64 {
     if deflected { INITIAL_ACCELERATION_POWER } else { acceleration_power * DEFLECTION_SCALE }
 }
 
-/// What one tick of a fireball leaves. `Miss` is the jar's `HitResult.Type.MISS`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Hit {
-    Miss,
-    Block { location: Vec3 },
-    Entity { id: u64, location: Vec3 },
-}
-
 /// `AbstractHurtingProjectile.tick @0-152` to the hit: the acceleration along the body's own
 /// velocity, the medium's inertia, the move with the ray and the entity sweep, and the position set
 /// onto the hit point. The subclass's answer is [`burst`] and [`small`].
-pub fn tick(world: &impl crate::World, body: &mut FireballBody, kind: Kind, targets: &[PearlEntityTarget]) -> Hit {
+pub fn tick(world: &impl crate::World, body: &mut FireballBody, kind: Kind, targets: &[Target]) -> Hit {
     body.tick_count += 1;
     // `applyInertia @110-131`: `(v + normalize(v) * accelerationPower) * inertia`.
     let scaled = body.vel.plus(body.vel.normalize().scale(body.acceleration_power));
     body.vel = scaled;
     let moved = HURTING.advance(Order::GravityDragMove, &mut body.vel, crate::basis::body::Medium::Steady(body.in_water), 1.0, |delta| delta);
-    let from = body.pos;
-    let (hit, endpoint) = trace_motion(world, from, moved, body.tick_count, kind.size(), targets);
+    let (hit, endpoint) = trace(world, body.pos, moved, body.tick_count, kind.size(), targets);
     body.pos = endpoint;
-    match hit {
-        PearlHit::Miss => Hit::Miss,
-        PearlHit::Block { location } => Hit::Block { location },
-        PearlHit::Entity { id, location } => Hit::Entity { id, location },
-    }
+    hit
 }
 
 /// `LargeFireball.onHit @0-72`: a burst at the body's own position with the power its block carried,
@@ -169,11 +153,4 @@ pub fn small_ignite_then_hurt(existing_ticks: i32, hurt_landed: bool) -> i32 {
 #[inline]
 pub fn small_places_fire(owner_is_mob: bool, mob_griefing: bool, cell_is_empty: bool) -> bool {
     cell_is_empty && (!owner_is_mob || mob_griefing)
-}
-
-/// `ProjectileUtil.computeMargin`, one body's answer: the target box grows with the body's age, up
-/// to `0.3` (`@0-19`). Named here because a fireball's contact is this sweep and not a `move`.
-#[inline]
-pub fn margin(tick_count: i32) -> f32 {
-    compute_margin(tick_count)
 }

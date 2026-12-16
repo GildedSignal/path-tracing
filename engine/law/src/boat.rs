@@ -591,9 +591,8 @@ pub fn tick_body(
 
     // AbstractBoat.maxUpStep() == 0.0f: the sweep without step-up; Entity.move @546 ->
     // AbstractBoat.checkFallDamage @0-8 reads the velocity before restitution.
-    let moved = crate::basis::sweep::moved(world, boat_aabb(body.boat.position), CollisionContext::empty(body.boat.position.y), body.boat.velocity);
     body.last_yd = body.boat.velocity.y;
-    let m = crate::basis::body::settle(&mut body.boat.position, &mut body.boat.velocity, moved);
+    let m = crate::basis::body::moves(world, boat_aabb(body.boat.position), &mut body.boat.position, &mut body.boat.velocity);
     body.horizontal_collision = m.horizontal();
     body.on_ground = m.below();
     ejected

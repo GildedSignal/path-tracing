@@ -204,6 +204,42 @@ pub fn below_cell(position: Vec3) -> crate::BlockPos {
     crate::world::block_pos(Vec3::new(position.x, position.y - 0.500001, position.z))
 }
 
+/// A body the ray can meet (`ProjectileUtil.getHitResult`'s candidate): an id, its box, and
+/// whether it takes the hit at all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target { pub id: u64, pub aabb: crate::Aabb, pub can_hit: bool }
+
+/// What a projectile's move ended on. `Miss` is the jar's `HitResult.Type.MISS`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit { Miss, Block { location: Vec3 }, Entity { id: u64, location: Vec3 } }
+
+/// `ProjectileUtil.computeMargin` (`@0-19`): `Mth.clamp((tickCount - 2) / 20.0f, 0.0f, 0.3f)`.
+#[inline]
+pub fn margin(tick_count: i32) -> f32 {
+    crate::math::clamp_f32((tick_count - 2) as f32 / 20.0f32, 0.0f32, 0.3f32)
+}
+
+/// The move of a projectile, which nothing stops (`ProjectileUtil.getHitResultOnMoveVector @0-32` +
+/// `getHitResult @0-85`): `ClipContext.Block.COLLIDER` with `Fluid.NONE` down the segment, then the
+/// sweep over a box of the row's `size` grown by the delta and `1.0`, each target grown by
+/// [`margin`]; the nearest entity wins over the block. Answers the hit and where the body lands.
+pub fn trace(world: &impl crate::World, from: Vec3, delta: Vec3, tick_count: i32, size: (f32, f32), targets: &[Target]) -> (Hit, Vec3) {
+    let mut to = from.plus(delta);
+    let ctx = crate::CollisionContext::empty(from.y);
+    let ray = crate::basis::ray::clip(from, to, crate::basis::ray::ClipFluidMode::None, |pos| (world.collision_shape(pos, ctx), None, 0.0, false));
+    let mut hit = Hit::Miss;
+    if ray.is_hit() { to = ray.location(); hit = Hit::Block { location: to }; }
+    let sweep = crate::Aabb::from_bottom(from, size.0, size.1).expand(delta).deflate(-1.0);
+    let grow = margin(tick_count) as f64;
+    let (mut nearest, mut best) = (f64::MAX, None);
+    for t in targets.iter().filter(|t| t.can_hit && sweep.intersects(t.aabb)) {
+        let Some(location) = t.aabb.deflate(-grow).clip_or_inside(from, to) else { continue };
+        let distance = from.minus(location).length_sqr();
+        if distance < nearest { nearest = distance; best = Some((t.id, location)); }
+    }
+    match best { Some((id, location)) => (Hit::Entity { id, location }, location), None => (hit, to) }
+}
+
 /// `Entity.getInputVector`: the input, normalised past length 1, scaled by the
 /// acceleration and turned by the yaw through the sine table.
 pub fn input_vector(input: Vec3, acceleration: f32, yaw: f32) -> Vec3 {
@@ -262,6 +298,12 @@ pub fn settle(p: &mut Vec3, v: &mut Vec3, moved: Vec3) -> Moved {
     if m.applies() { *p = p.plus(moved); }
     m.restitute(v, 0.0, 0.0, || (0.0, 1.0));
     m
+}
+
+/// `Entity.move` whole for a body that is not living and has no step-up (`maxUpStep` 0): the sweep
+/// of `*v` from `bounds`, then [`settle`].
+pub fn moves(world: &impl crate::World, bounds: crate::Aabb, p: &mut Vec3, v: &mut Vec3) -> Moved {
+    settle(p, v, crate::basis::sweep::moved(world, bounds, crate::CollisionContext::empty(bounds.min.y), *v))
 }
 
 /// A body's first velocity and facing from an aim (`Projectile.shoot`).
