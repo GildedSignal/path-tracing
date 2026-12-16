@@ -55,6 +55,7 @@ fn observe_rest(kind: &str, id: i32, now: i32, pickup_delay: i32, age: i32, wind
         id,
         on_ground: true,
         rest: Rest::at_rest(now, id, pickup_delay, age),
+        ..ItemBody::default()
     };
     let mut seen = Vec::new();
     for step in 1..=window {

@@ -379,6 +379,9 @@ pub const FLUID_RISE_VELOCITY: f64 = 0.05999999865889549; // setFluidMovement 20
 pub const FLUID_RISE_ACCEL: f64 = 5.0E-4f32 as f64; // setFluidMovement 27-30
 pub const LAVA_DRAG: f64 = 0.95f32 as f64; // setUnderLavaMovement 1-4
 pub const REST_MOVE_MODULUS: i32 = 4; // tick 251: (tickCount + id) % 4
+pub const STACK_HEALTH: i32 = 5; // ItemEntity.health's initializer
+pub const LAVA_HURT: i32 = 4; // Entity.lavaHurt: damageSources().lava(), 4.0f
+pub const LAVA_SOUND_PERIOD: i32 = 10; // ItemEntity.shouldPlayLavaHurtSound: tickCount % 10 == 0
 
 /// Fluid the body is submerged in with height > `PICKUP_MIN_FLUID_HEIGHT` (caller resolves
 /// `isInWater`/`getFluidHeight`, ItemEntity.tick 75-135; water wins over lava).
@@ -439,13 +442,26 @@ impl Rest {
     pub fn is_despawn(&self, now: i32) -> bool { self.despawn_at == Some(now) }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct ItemBody {
     pub position: Vec3,
     pub velocity: Vec3,
     pub id: i32,
     pub on_ground: bool,
     pub rest: Rest,
+    /// `ItemEntity.health`: five, less [`LAVA_HURT`] a burn. The judge counts `Health` rather than
+    /// holding the law to it, but the stack's end is behaviour: at nothing the body is discarded.
+    pub health: i32,
+    /// `Entity.finalMovementsThisTick`: the segment the tick's block and fluid walk runs — the move
+    /// this tick made, or, on a tick the rest skip takes, the last move walked again
+    /// (`applyEffectsFromBlocksForLastMovements`). `None` until the body's first move.
+    pub walk: Option<(Vec3, Vec3)>,
+}
+
+impl Default for ItemBody {
+    fn default() -> Self {
+        Self { position: Vec3::default(), velocity: Vec3::default(), id: 0, on_ground: false, rest: Rest::default(), health: STACK_HEALTH, walk: None }
+    }
 }
 
 /// Events the tick produced (ItemEntity.tick 0-558). The last two report a poll rather than a
@@ -517,6 +533,9 @@ pub fn tick(
         if through { body.position = at.plus(wanted); } else {
             body.on_ground = crate::basis::body::settle(&mut body.position, &mut body.velocity, move_body(at, wanted)).below();
         }
+        // `Entity.move` hands `checkInsideBlocks` the segment it walked, `Movement(from, to)`; the
+        // walk is read after the move, so `to` is the position the body landed at.
+        body.walk = Some((at, body.position));
         body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, if body.on_ground { friction } else { 1.0 });
         if body.on_ground && body.velocity.y < 0.0 {
             body.velocity.y *= -0.5;
@@ -572,6 +591,26 @@ pub fn water_splash_draws(rng: &mut math::JavaRandom, width: f32) {
         let _x = rng.next_double();
         let _z = rng.next_double();
     }
+}
+
+/// `Entity.lavaHurt`, the one call a lava cell the tick's walk visited makes (`LavaFluid.entityInside`
+/// queues it with `runAfter(LAVA_IGNITE, …)`, so a body whose box crosses two lava cells is burnt
+/// twice): `ItemEntity.hurtServer` takes [`LAVA_HURT`] off the stack's health — no invulnerability
+/// window, no armour, truncating as the field's `(int)` cast does — and, once the stack's health is
+/// gone, discards the body. The burn's sound is `GENERIC_BURN` at `0.4`, pitch `2.0f + nextFloat()*0.4f`:
+/// `ItemEntity.shouldPlayLavaHurtSound` opens that gate when the health that just landed is nothing or
+/// on every tenth `tickCount`, and the pitch is the body's own draw, so the draws are the row.
+///
+/// The gates the law cannot trip, and where they would live: `isInvulnerableToBase` (no item it builds
+/// is invulnerable), `ItemStack.canBeHurtBy` (the law's stacks carry no `DAMAGE_RESISTANT` component,
+/// so `fireImmune` is `EntityType.ITEM`'s own false), and `isSilent` (no tag sets it). `lavaIgnite`
+/// beside it writes `Fire`, a path the law holds for no item and the judge counts, not claims.
+pub fn lava_hurt(body: &mut ItemBody, now: i32, rng: &mut math::JavaRandom) -> bool {
+    body.health = (body.health as f32 - LAVA_HURT as f32) as i32;
+    if body.health <= 0 || now % LAVA_SOUND_PERIOD == 0 {
+        let _pitch = 2.0f32 + rng.next_float() * 0.4f32;
+    }
+    body.health <= 0
 }
 
 /// `Block.popResource(Level, BlockPos, ItemStack)` 12-107: the body lands in the cell's middle,
