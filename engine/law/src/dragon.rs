@@ -8,8 +8,10 @@
 //! `noPhysics` (`EnderDragon.<init>@274`) makes `Entity.move` return at its first branch
 //! (`Entity@0-@58`): the body takes the whole delta, no clip is asked, all four collision flags stay
 //! false ([`move_no_physics`]). Read from the 26.2 jar's bytecode (`javap -p -c`); where this file and
-//! `survival-dragon-rows.md` part the jar wins: the stations stand at `max(73, heightmap + dy)` with
-//! `dy` 5, 15, 5 (the dossier reads 5, 10, 15), and the boss bar's UUID spends two `nextLong`s.
+//! `survival-dragon-rows.md` part the jar wins: the stations stand at `Math.max(73, height + dy)` with
+//! `dy` 5 on the twelve, `5 + 10` on the eight and 5 again on the four (`findClosestNode@17`, `@139`,
+//! `@198-@230`; the dossier reads `max(height, 5)`, `max(height, 10)`, `max(height, 15)`), and the boss
+//! bar's UUID spends two `nextLong`s.
 //!
 //! Not carried, named: `findPath`'s A* (`@0-@488`), whose tie-break is not witnessed, so the ring
 //! answers *which station next* and the path's own nodes wait for a scenario that parts on them; the
@@ -112,13 +114,13 @@ pub const TRANSITIONS: &[Step] = &[
     Step { from: Some(Phase::StrafePlayer), cause: Cause::TargetLost, to: Phase::HoldingPattern, site: "DragonStrafePlayerPhase.doServerTick@4" },
     Step { from: Some(Phase::StrafePlayer), cause: Cause::FiredFireball, to: Phase::HoldingPattern, site: "DragonStrafePlayerPhase.doServerTick@372-@628" },
     Step { from: Some(Phase::LandingApproach), cause: Cause::PathDone, to: Phase::Landing, site: "DragonLandingApproachPhase.findNewTarget@207: path null or walked" },
-    Step { from: Some(Phase::Landing), cause: Cause::ReachedPodium, to: Phase::SittingScanning, site: "DragonLandingPhase.doServerTick@59: distSqr < 1.0" },
+    Step { from: Some(Phase::Landing), cause: Cause::ReachedPodium, to: Phase::SittingScanning, site: "DragonLandingPhase.doServerTick@31-@93: distSqr < 1.0, resetFlameCount, scan" },
     Step { from: Some(Phase::SittingScanning), cause: Cause::ScanSawPlayer, to: Phase::SittingAttacking, site: "DragonSittingScanningPhase.doServerTick@48: seen after 25" },
     Step { from: Some(Phase::SittingScanning), cause: Cause::ScanIdle, to: Phase::Takeoff, site: "DragonSittingScanningPhase.doServerTick@363-@415: 100 ticks" },
     Step { from: Some(Phase::SittingScanning), cause: Cause::ScanIdleCharges, to: Phase::ChargingPlayer, site: "DragonSittingScanningPhase.doServerTick@418-@470: 100 ticks, a player within 150" },
     Step { from: Some(Phase::SittingAttacking), cause: Cause::RoarOver, to: Phase::SittingFlaming, site: "DragonSittingAttackingPhase.doServerTick@11: 40 ticks" },
-    Step { from: Some(Phase::SittingFlaming), cause: Cause::FlameOver, to: Phase::Takeoff, site: "DragonSittingFlamingPhase.doServerTick@20-@41: 200 ticks, four rounds" },
-    Step { from: Some(Phase::SittingFlaming), cause: Cause::FlameRoundsLeft, to: Phase::SittingScanning, site: "DragonSittingFlamingPhase.doServerTick@44-@54: 200 ticks, rounds left" },
+    Step { from: Some(Phase::SittingFlaming), cause: Cause::FlameOver, to: Phase::Takeoff, site: "DragonSittingFlamingPhase.doServerTick@10-@41: 200 ticks, four rounds" },
+    Step { from: Some(Phase::SittingFlaming), cause: Cause::FlameRoundsLeft, to: Phase::SittingScanning, site: "DragonSittingFlamingPhase.doServerTick@10-@17, @44-@54: 200 ticks, rounds left" },
     Step { from: Some(Phase::Takeoff), cause: Cause::LeftPodium, to: Phase::HoldingPattern, site: "DragonTakeoffPhase.doServerTick@26-@71: off the ten-block skirt" },
     Step { from: Some(Phase::ChargingPlayer), cause: Cause::ChargeOver, to: Phase::HoldingPattern, site: "DragonChargePlayerPhase.doServerTick@4-@49: no target, or 10 ticks" },
 ];
@@ -141,8 +143,10 @@ pub fn draws_strafe(rng: &mut JavaRandom, alive_crystals: usize, podium_dist_sqr
         && rng.next_int(alive_crystals as i32 + 2) == 0
 }
 
-/// The counters a phase's own `begin()` clears (`@0` of each class). `SittingFlaming` opens with *one*
-/// round already spent (`@10-@12`), so a landing that never ignited still has four to spend.
+/// The counters a phase's own `begin()` clears (`@0` of each class). `SittingFlaming` is the one that
+/// does not clear its count: `begin@5-@12` is `flameCount += 1` — a sitting spends a round on arrival —
+/// so the count runs across the visit's four trips through the flame, and only a landing that reaches
+/// the podium puts it back to zero ([`Clocks::reset_flame_count`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Clocks { pub scanning_time: i32, pub flame_ticks: i32, pub flame_count: i32, pub attacking_ticks: i32, pub time_since_charge: i32, pub first_tick: bool }
 
@@ -150,13 +154,16 @@ impl Clocks {
     pub fn begin(&mut self, phase: Phase) {
         match phase {
             Phase::SittingScanning => self.scanning_time = 0,
-            Phase::SittingFlaming => { self.flame_ticks = 0; self.flame_count = 1; }
+            Phase::SittingFlaming => { self.flame_ticks = 0; self.flame_count += 1; }
             Phase::SittingAttacking => self.attacking_ticks = 0,
             Phase::ChargingPlayer => self.time_since_charge = 0,
             Phase::Takeoff => self.first_tick = true,
             _ => {}
         }
     }
+    /// `DragonSittingFlamingPhase.resetFlameCount@0-@5`: `flameCount = 0`, asked by the landing as it
+    /// hands over to the scan (`DragonLandingPhase.doServerTick@64-@80`) — the only caller in the jar.
+    pub fn reset_flame_count(&mut self) { self.flame_count = 0; }
 }
 
 pub const ROAR_DURATION: i32 = 40;
@@ -176,8 +183,9 @@ pub const MIN_HURT: f32 = 0.01;
 // The twenty-four stations: `EnderDragon.findClosestNode @0-@490`.
 
 /// One ring: how many stations, at what radius, at what angle step (`2 * (-π + step * k)`), and how far
-/// above the heightmap. The jar increments the floor only on the middle ring, so the inner four stand at
-/// the outer twelve's floor, not five above it.
+/// above the heightmap. `findClosestNode@17` puts `5` in the local inside the loop's body, `@139` adds
+/// `10` on the eight alone (`i >= 12 && i < 20`), and the four's own branch (`@145-@196`) never touches
+/// it: the outer twelve and the inner four stand at one lift, the middle eight ten higher.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Band { pub count: usize, pub radius: f32, pub step: f32, pub dy: i32 }
 
@@ -200,7 +208,8 @@ fn ring(index: usize) -> (usize, &'static Band) {
     (base, &BANDS[i])
 }
 /// One station: `Mth.floor(radius * Mth.cos(2 * (-π + step * k)))`, its sine twin, and
-/// `max(73, heights(x, z) + dy)` — in `f32`, in the jar's order, `Mth.cos` through the sine table.
+/// `Math.max(73, height + dy)` (`findClosestNode@198-@230`) — the angle in `f32`, widened to the double
+/// `Mth.cos` takes (`@42 f2d`), read through the one sine table `math::cos` carries.
 pub fn station(index: usize, heights: impl Fn(i32, i32) -> i32) -> BlockPos {
     let (base, band) = ring(index);
     let angle = 2.0f32 * (-3.1415927f32 + band.step * (index - base) as f32);
@@ -350,15 +359,24 @@ pub fn move_no_physics(p: Vec3, delta: Vec3) -> (Vec3, Moved) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blow { Arrow, WindCharge, Other }
 
-/// `EnderDragon.hurt @0-@70`'s arithmetic, before the health row: a dying dragon takes nothing, a sitting
-/// one takes nothing from a projectile, every part but the head quarters the blow (`a / 4 + min(a, 1)`),
-/// and anything under [`MIN_HURT`] is refused.
-pub fn hurt(phase: Phase, part: usize, blow: Blow, amount: f32) -> Option<f32> {
+/// The blow's own account, for the gate `EnderDragon.hurt@70-@87` puts in front of the health row: the
+/// damage's causing entity is a `Player` (`@70-@77`, `instanceof`), or its type is in
+/// `#always_hurts_ender_dragons` (`@80-@87`), whose one entry in 26.2 is `#is_explosion`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attacker { Player, Explosion, Other }
+
+/// `EnderDragon.hurt @0-@87`, every refusal the health row answers to: a dying dragon takes nothing
+/// (`@0-@19`), a sitting one takes nothing from a projectile (`@20-@35`), every part but the head
+/// quarters the blow (`a / 4 + min(a, 1)`, `@37-@57`), anything under [`MIN_HURT`] is refused
+/// (`@59-@69`), and a blow that is neither a player's nor an explosion's does nothing either
+/// (`@70-@87`). The jar answers `true` from that last gate and `false` from the two refusals before it;
+/// both are `None` here, because what the health row is handed is the same nothing.
+pub fn hurt(phase: Phase, part: usize, blow: Blow, attacker: Attacker, amount: f32) -> Option<f32> {
     if phase == Phase::Dying || (phase.is_sitting() && blow != Blow::Other) {
         return None;
     }
     let amount = if part == HEAD { amount } else { amount / 4.0 + amount.min(1.0) };
-    (amount >= MIN_HURT).then_some(amount)
+    (amount >= MIN_HURT && attacker != Attacker::Other).then_some(amount)
 }
 
 /// `@119-@163`: a sitting dragon takes off once its seat has taken over a quarter of its health.
