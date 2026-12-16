@@ -25,7 +25,10 @@
 
 use law::basis::cell::{BlockId, StateId};
 use law::certificate::Class;
-use law::mob::{self, Cadence, Draw, COW, ZOMBIE};
+#[path = "support/record.rs"]
+mod record;
+use record::{Draw, Record};
+use law::mob::{self, Cadence, COW, ZOMBIE};
 use law::sim::{SimWorld, WorldTick};
 use law::{server_tick, BoxWorld, Input, PlayerState, Vec3, World};
 
@@ -89,7 +92,7 @@ fn bot_digest<W: World>(base: &W, ticks: usize, spawn_cow: bool) -> u64 {
     let mut sim = SimWorld::new(base);
     let mut bot = settled_bot();
     if spawn_cow {
-        sim.spawn(&COW, Vec3::new(4.5, 0.0, 4.5), 0, &STANDING);
+        sim.spawn(&COW, Vec3::new(4.5, 0.0, 4.5), 0, Record::new(&STANDING));
     }
     let input = walking();
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -113,7 +116,7 @@ fn bot_digest<W: World>(base: &W, ticks: usize, spawn_cow: bool) -> u64 {
 fn a_cow_beside_a_walking_bot_wakes_the_world_zero_times_until_its_turn_is_due() {
     let base = ground();
     let mut sim = SimWorld::new(&base);
-    let cow = sim.spawn(&COW, Vec3::new(4.5, 0.0, 4.5), 0, &STANDING);
+    let cow = sim.spawn(&COW, Vec3::new(4.5, 0.0, 4.5), 0, Record::new(&STANDING));
     // The bot is a body in the same world: `server_tick` reads the world's own cells, not a copy of
     // them, so the cow's ground and the bot's ground are one ground.
     let mut bot = settled_bot();
@@ -200,7 +203,7 @@ fn the_cow_and_the_bot_are_on_one_clock() {
     let mut sim = SimWorld::new(&base);
     let mut bot = settled_bot();
     let input = walking();
-    let cow = sim.spawn(&COW, Vec3::new(4.5, 0.0, 4.5), 0, &STANDING);
+    let cow = sim.spawn(&COW, Vec3::new(4.5, 0.0, 4.5), 0, Record::new(&STANDING));
     for tick in 1..=20 {
         let summary = sim.step_tick();
         server_tick(&mut bot, sim.world(), &input).expect("a walking body on stone is modeled");
@@ -217,7 +220,7 @@ fn the_cow_and_the_bot_are_on_one_clock() {
     // A zombie posed beside the same bot: the world holds a mob that reads the world the bot is in.
     let mut hunt = SimWorld::new(&base);
     let mut zombie = starting_zombie();
-    hunt.spawn(&ZOMBIE, Vec3::new(1.5, 0.0, 0.5), 1, &[Draw::Int(0), Draw::Int(0)]);
+    hunt.spawn(&ZOMBIE, Vec3::new(1.5, 0.0, 0.5), 1, Record::new(&[Draw::Int(0), Draw::Int(0)]));
     hunt.pose(mob::player_body(Vec3::new(1.5, 0.0, 0.5)));
     server_tick(&mut zombie, hunt.world(), &Input::default()).expect("a settled body is modeled");
     assert_eq!(hunt.calendar().wakes(), 0, "a pose is not an edit");
@@ -245,7 +248,7 @@ fn the_mob_column_is_read_when_it_holds_a_turn_and_not_before() {
     assert!(!sim.calendar().holds(Class::Mob), "a world with no mob holds no mob turn");
     assert_eq!(sim.calendar().consulted(), 2 * 8, "and so it reads the two columns it always read");
 
-    sim.spawn(&COW, Vec3::new(4.5, 0.0, 4.5), 0, &STANDING);
+    sim.spawn(&COW, Vec3::new(4.5, 0.0, 4.5), 0, Record::new(&STANDING));
     assert!(sim.calendar().holds(Class::Mob));
     let before = sim.calendar().consulted();
     let tick = sim.step_tick();
@@ -280,7 +283,7 @@ fn a_cow_reads_the_ground_a_bot_wrote() {
     /// rewritten by the bot, then `ticks` world ticks.
     fn walk<'a>(base: &'a BoxWorld, record: &'a [Draw], rewrite: Option<StateId>, ticks: usize) -> (SimWorld<'a, BoxWorld>, u32) {
         let mut sim = SimWorld::new(base);
-        let cow = sim.spawn(&COW, Vec3::new(4.5, 0.0, 4.5), 0, record);
+        let cow = sim.spawn(&COW, Vec3::new(4.5, 0.0, 4.5), 0, Record::new(record));
         let mut route = Vec::new();
         for _ in 0..2 {
             sim.step_tick();

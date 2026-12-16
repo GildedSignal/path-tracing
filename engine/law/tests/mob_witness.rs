@@ -13,7 +13,10 @@
 //! - **one mechanism**: both kinds, and a third one built here as a row, run through the same
 //!   `tick` with nothing but their rows differing.
 
-use law::mob::{self, Draw, Draws, Goal, Mob, Row, COW, KINDS, MOB_ATTACK, ZOMBIE};
+#[path = "support/record.rs"]
+mod record;
+use record::{Draw, Record};
+use law::mob::{self, Mob, Row, Rule, COW, KINDS, MOB_ATTACK, ZOMBIE};
 use law::{Block, BoxWorld, Vec3};
 
 fn f64_of(hex: &str) -> f64 { f64::from_bits(u64::from_str_radix(hex, 16).expect("f64 bits")) }
@@ -80,45 +83,46 @@ fn every_row_of_the_mob_table() {
             "goal" => {
                 let row = row_of(f[1]);
                 let index: usize = f[2].parse().expect("goal index");
-                let goal = *row.goals.get(index).unwrap_or_else(|| panic!("{} has no goal {}", f[1], f[2]));
+                let goal = row.goals.get(index).unwrap_or_else(|| panic!("{} has no goal {}", f[1], f[2])).rule;
                 match goal {
-                    Goal::Wander { speed_modifier, interval, xz, y } => {
+                    Rule::Stroll { speed_modifier, interval, xz, y } => {
                         assert_eq!(f[3], "wander", "{line}");
                         assert_eq!(f64_bits(speed_modifier), f[4], "{line}");
                         assert_eq!(interval.to_string(), f[5], "{line}");
                         assert_eq!(xz.to_string(), f[6], "{line}");
                         assert_eq!(y.to_string(), f[7], "{line}");
                     }
-                    Goal::Melee { speed_modifier } => {
+                    Rule::Melee { speed_modifier } => {
                         assert_eq!(f[3], "melee", "{line}");
                         assert_eq!(f64_bits(speed_modifier), f[4], "{line}");
                         assert_eq!(f[5], "-", "{line}");
                     }
                     // The goal that writes the body's velocity: its own vertical, the kind's.
-                    Goal::Leap { yd } => {
+                    Rule::Leap { yd } => {
                         assert_eq!(f[3], "leap", "{line}");
                         assert_eq!(f32_bits(yd), f[4], "{line}");
                         assert_eq!((f[5], f[6], f[7]), ("-", "-", "-"), "{line}");
                     }
                     // The goal that keeps a clock and spends a shot: its speed, its countdown, its
                     // reach. The shot's own numbers are the `shot` row below, from another member.
-                    Goal::Ranged { speed_modifier, interval, radius, .. } => {
+                    Rule::Ranged { speed_modifier, interval, radius, .. } => {
                         assert_eq!(f[3], "ranged", "{line}");
                         assert_eq!(f64_bits(speed_modifier), f[4], "{line}");
                         assert_eq!(interval.to_string(), f[5], "{line}");
                         assert_eq!(f32_bits(radius), f[6], "{line}");
                         assert_eq!(f[7], "-", "{line}");
                     }
+                    other => panic!("{line}: {other:?} is not a row's goal"),
                 }
             }
             // The numbers a kind's `performRangedAttack` hands `Projectile.shoot`.
             "shot" => {
                 let row = row_of(f[1]);
                 let index: usize = f[2].parse().expect("shot index");
-                match row.goals.get(index) {
-                    Some(Goal::Ranged { power, inaccuracy, .. }) => {
-                        assert_eq!(f32_bits(*power), f[3], "{line}");
-                        assert_eq!(f32_bits(*inaccuracy), f[4], "{line}");
+                match row.goals.get(index).map(|s| s.rule) {
+                    Some(Rule::Ranged { power, inaccuracy, .. }) => {
+                        assert_eq!(f32_bits(power), f[3], "{line}");
+                        assert_eq!(f32_bits(inaccuracy), f[4], "{line}");
                     }
                     other => panic!("{} has no ranged goal {index}: {other:?}", f[1]),
                 }
@@ -142,7 +146,7 @@ fn every_row_of_the_mob_table() {
             // `generateRandomDirection` widths, the attempts, and the target goal's own interval.
             "wander" => {
                 let value: i32 = f[2].parse().expect("a wander row carries an integer");
-                let (interval, xz, y) = match COW.goals.first() { Some(Goal::Wander { interval, xz, y, .. }) => (*interval, *xz, *y), _ => panic!("a cow wanders") };
+                let (interval, xz, y) = match COW.goals[0].rule { Rule::Stroll { interval, xz, y, .. } => (interval, xz, y), _ => panic!("a cow wanders") };
                 match f[1] {
                     "interval" => assert_eq!(interval, value),
                     "reduced_interval" => assert_eq!(law::basis::clock::reduced(interval), value),
@@ -180,14 +184,17 @@ fn every_row_of_the_mob_table() {
                 assert_eq!((i2 - 10).to_string(), f[6], "{line}");
             }
             // The drawn point for a body at (0.5, 0, 0.5) on clear ground: `BlockPos.containing` of
-            // the offset added to the body, then `Vec3.atBottomCenterOf`.
+            // the offset added to the body, then `Vec3.atBottomCenterOf`. A floor under the candidate keeps
+            // it stable (`GoalUtils.isNotStable`).
             "point" => {
-                let world = ground();
-                let values = [Draw::Float(0.5), Draw::Int(f[1].parse().unwrap()), Draw::Int(f[2].parse().unwrap()), Draw::Int(f[3].parse().unwrap())];
-                let mut draws = Draws::new(&values);
-                let at = mob::wander_target(&world, Vec3::new(0.5, 0.0, 0.5), 10, 7, &mut draws).expect("a point");
+                let first: [i32; 3] = [f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap()];
+                let mut world = ground();
+                world.fill([-1024, first[1] - 8, -1024], [1024, first[1] - 8, 1024], stone().clone());
+                let values = record::point(0.5, first);
+                let mut draws = Record::new(&values);
+                let at = mob::stroll_point(&world, Vec3::new(0.5, 0.0, 0.5), 10, 7, false, &mut draws).expect("a point");
                 assert_eq!((f64_bits(at.x), f64_bits(at.y), f64_bits(at.z)), (f[4].to_string(), f[5].to_string(), f[6].to_string()), "{line}");
-                assert_eq!(draws.taken(), 4, "one float and three ints: {line}");
+                assert_eq!(draws.taken(), 31, "one float and ten candidates of three ints: {line}");
             }
             kind => panic!("mob.tsv row kind {kind}"),
         }
@@ -200,22 +207,23 @@ fn every_row_of_the_mob_table() {
 fn the_draw_refuses_the_water_and_lifts_out_of_the_solid() {
     let mut wet = ground();
     wet.fill([0, 0, 0], [0, 0, 0], law::basis::cell::BlockId::of("water").default_state().model_block().clone());
-    // The first candidate is the body's own cell, which is water: the draw takes the next one.
-    let values = [Draw::Float(0.5), Draw::Int(10), Draw::Int(7), Draw::Int(10), Draw::Int(0), Draw::Int(0), Draw::Int(0)];
-    let mut draws = Draws::new(&values);
-    let at = mob::wander_target(&wet, Vec3::new(0.5, 0.0, 0.5), 10, 7, &mut draws).expect("a point");
+    wet.fill([-10, -8, -10], [-10, -8, -10], stone().clone());
+    // The first candidate is the body's own cell, which is water: the draw keeps the next stable one.
+    let values = record::point(0.5, [10, 7, 10]);
+    let mut draws = Record::new(&values);
+    let at = mob::stroll_point(&wet, Vec3::new(0.5, 0.0, 0.5), 10, 7, false, &mut draws).expect("a point");
     assert_eq!((at.x, at.y, at.z), (-9.5, -7.0, -9.5), "the second candidate");
-    assert_eq!(draws.taken(), 7, "two attempts, the first refused");
+    assert_eq!(draws.taken(), 31, "all ten attempts drawn, the first refused and the second kept");
     // One draw in a thousand takes the plain stroll, which does not care that the cell is wet.
-    let values = [Draw::Float(0.0005), Draw::Int(10), Draw::Int(7), Draw::Int(10)];
-    let mut draws = Draws::new(&values);
-    assert_eq!(mob::wander_target(&wet, Vec3::new(0.5, 0.0, 0.5), 10, 7, &mut draws), Some(Vec3::new(0.5, 0.0, 0.5)));
+    let values = record::point(0.0005, [10, 7, 10]);
+    let mut draws = Record::new(&values);
+    assert_eq!(mob::stroll_point(&wet, Vec3::new(0.5, 0.0, 0.5), 10, 7, false, &mut draws), Some(Vec3::new(0.5, 0.0, 0.5)));
     // A drawn cell inside stone is lifted to the first cell above it that is not solid.
     let mut buried = ground();
-    buried.fill([0, 3, 0], [0, 3, 0], stone().clone());
-    let values = [Draw::Float(0.5), Draw::Int(10), Draw::Int(7), Draw::Int(10)];
-    let mut draws = Draws::new(&values);
-    assert_eq!(mob::wander_target(&buried, Vec3::new(0.5, 3.0, 0.5), 10, 7, &mut draws), Some(Vec3::new(0.5, 4.0, 0.5)));
+    buried.fill([0, 2, 0], [0, 3, 0], stone().clone());
+    let values = record::point(0.5, [10, 7, 10]);
+    let mut draws = Record::new(&values);
+    assert_eq!(mob::stroll_point(&buried, Vec3::new(0.5, 3.0, 0.5), 10, 7, false, &mut draws), Some(Vec3::new(0.5, 4.0, 0.5)));
 }
 
 /// `LivingEntity.travelInAir`'s own identities on both kinds: the input vector through the sine
@@ -232,7 +240,7 @@ fn both_kinds_obey_the_travel_recurrence() {
         m.speed_modifier = 1.0;
         m.route = vec![[0.5, 0.0, 10_000.5]];             // the route a caller gives for a point, out past
                                                           // forty ticks of the fastest row's gait
-        let mut draws = Draws::new(&[Draw::Int(1); 256]);
+        let mut draws = Record::new(&[Draw::Int(1); 256]);
         let f = law::math::modified_friction(stone().friction, 1.0);
         let g = (f * law::basis::body::LIVING.air_drag) as f64;
         let acceleration = (row.speed as f32) * (0.21600002f32 / (f * f * f));   // getFrictionInfluencedSpeed
@@ -266,7 +274,7 @@ fn the_gait_each_row_buys() {
         m.on_ground = true;
         m.speed_modifier = 1.0;
         m.route = vec![[0.5, 0.0, 10_000.5]];
-        let mut draws = Draws::new(&[Draw::Int(1); 256]);
+        let mut draws = Record::new(&[Draw::Int(1); 256]);
         for _ in 0..200 { m.tick(&world, &[], &mut draws); }
         let start = m.position.z;
         m.tick(&world, &[], &mut draws);
@@ -284,8 +292,9 @@ fn the_wander_fires_on_the_jars_interval() {
     // id 0: the AI runs on tick 1 and every even tick after it. Six interval draws of one, then a
     // zero and the point.
     let mut values: Vec<Draw> = vec![Draw::Int(1); 6];
-    values.extend([Draw::Int(0), Draw::Float(0.5), Draw::Int(10), Draw::Int(7), Draw::Int(10)]);
-    let mut draws = Draws::new(&values);
+    values.push(Draw::Int(0));
+    values.extend(record::point(0.5, [10, 7, 10]));
+    let mut draws = Record::new(&values);
     let mut ai_ticks = 0;
     for tick in 1..=12 {
         let ran = tick % 2 == 0 || tick <= 1;
@@ -300,7 +309,7 @@ fn the_wander_fires_on_the_jars_interval() {
         }
     }
     assert_eq!(ai_ticks, 7, "tick 1 and the even ticks of twelve");
-    assert_eq!(draws.taken(), 7 + 4, "one interval draw an AI tick, then the point's four");
+    assert_eq!(draws.taken(), 7 + 31, "one interval draw an AI tick, then the point's float and ten candidates");
     assert!(m.route.is_empty(), "the route is the caller's: `Step::drawn` says where it goes");
 }
 
@@ -329,7 +338,7 @@ fn the_zombie_hits_on_its_interval_and_the_cow_never() {
     let mut m = Mob::new(&ZOMBIE, Vec3::new(0.5, 0.0, 0.5), 0);
     m.game_time = 100;                                    // a mob that spawned long after tick 0
     let foe = [mob::player_body(Vec3::new(1.5, 0.0, 0.5))];
-    let mut draws = Draws::new(&[Draw::Int(0); 64]);
+    let mut draws = Record::new(&[Draw::Int(0); 64]);
     let mut hits = Vec::new();
     for tick in 0..61 {
         m.route = vec![[1.5, 0.0, 0.5]];                  // the caller keeps the route current
@@ -346,7 +355,7 @@ fn the_zombie_hits_on_its_interval_and_the_cow_never() {
     let mut far = Mob::new(&ZOMBIE, Vec3::new(0.5, 0.0, 0.5), 0);
     far.game_time = 100;
     let beyond = [mob::player_body(Vec3::new(2.5, 0.0, 0.5))];
-    let mut draws = Draws::new(&[Draw::Int(0); 64]);
+    let mut draws = Record::new(&[Draw::Int(0); 64]);
     let gap = mob::default_attack_reach() + 0.6;            // reach plus the two half-widths
     let mut first = None;
     for tick in 0..40 {
@@ -364,7 +373,7 @@ fn the_zombie_hits_on_its_interval_and_the_cow_never() {
     // The cow: the same ground, the same body standing next to it, no hit and no target.
     let mut cow = Mob::new(&COW, Vec3::new(0.5, 0.0, 0.5), 0);
     cow.game_time = 100;
-    let mut draws = Draws::new(&[Draw::Int(1); 256]);
+    let mut draws = Record::new(&[Draw::Int(1); 256]);
     for tick in 0..100 {
         cow.route = vec![[1.5, 0.0, 0.5]];
         assert!(cow.tick(&world, &foe, &mut draws).hit.is_none(), "a cow lands nothing at {tick}");
@@ -387,14 +396,14 @@ fn a_third_kind_is_a_row() {
         eye: 1.235,
         hit: None,
         attack_interval: 0,
-        goals: &[Goal::Wander { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }],
+        goals: &[mob::slot(6, mob::MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
     };
     let world = ground();
     let mut sheep = Mob::new(&SHEEP, Vec3::new(0.5, 0.0, 0.5), 3);
     sheep.on_ground = true;
     sheep.route = vec![[0.5, 0.0, 10.5]];
     sheep.speed_modifier = 1.0;                     // the caller steers at the goal's modifier
-    let mut draws = Draws::new(&[Draw::Int(1); 256]);
+    let mut draws = Record::new(&[Draw::Int(1); 256]);
     for _ in 0..20 { assert!(sheep.tick(&world, &[], &mut draws).hit.is_none()); }
     assert!(sheep.position.z > 0.5, "the sheep walked its row's speed");
     // Only the numbers matter: the same box and the zombie's speed walks as a row that says so.
@@ -404,7 +413,7 @@ fn a_third_kind_is_a_row() {
     (a.on_ground, b.on_ground) = (true, true);
     (a.speed_modifier, b.speed_modifier) = (1.0, 1.0);
     (a.route, b.route) = (vec![[0.5, 0.0, 10.5]], vec![[0.5, 0.0, 10.5]]);
-    for _ in 0..20 { a.tick(&world, &[], &mut Draws::new(&[Draw::Int(1); 4])); b.tick(&world, &[], &mut Draws::new(&[Draw::Int(1); 4])); }
+    for _ in 0..20 { a.tick(&world, &[], &mut Record::new(&[Draw::Int(1); 4])); b.tick(&world, &[], &mut Record::new(&[Draw::Int(1); 4])); }
     assert!(b.position.z < a.position.z, "the faster row goes further on the same body");
 }
 
@@ -420,7 +429,7 @@ fn a_cow_walks_and_the_jump_stays_in_the_row() {
     // AI tick 1 draws a point five blocks along +x; every later draw is a miss, so one walk.
     let mut values: Vec<Draw> = vec![Draw::Int(0), Draw::Float(0.5), Draw::Int(15), Draw::Int(7), Draw::Int(10)];
     values.extend(vec![Draw::Int(1); 400]);
-    let mut draws = Draws::new(&values);
+    let mut draws = Record::new(&values);
     let mut jumps = 0;
     let mut hits = 0;
     for _ in 0..400 {
@@ -437,7 +446,7 @@ fn a_cow_walks_and_the_jump_stays_in_the_row() {
     (up.on_ground, up.velocity) = (true, resting);
     up.speed_modifier = 1.0;
     up.route = vec![[0.5, 1.5, 0.5]];                   // a waypoint above a step
-    let mut draws = Draws::new(&[Draw::Int(1); 8]);
+    let mut draws = Record::new(&[Draw::Int(1); 8]);
     assert!(up.tick(&world, &[], &mut draws).jumped, "the same body lifts when the steer asks");
     assert_eq!(up.velocity.y, (0.42f32 as f64 - law::basis::body::LIVING.gravity) * law::basis::body::LIVING.drag_y as f64, "jumpFromGround and the drag");
 }
@@ -448,7 +457,7 @@ fn a_cow_walks_and_the_jump_stays_in_the_row() {
 fn a_missing_draw_is_a_refusal() {
     let world = ground();
     let mut m = Mob::new(&COW, Vec3::new(0.5, 0.0, 0.5), 0);
-    let mut draws = Draws::new(&[Draw::Int(0)]);
+    let mut draws = Record::new(&[Draw::Int(0)]);
     m.tick(&world, &[], &mut draws);
 }
 
@@ -467,7 +476,7 @@ fn the_leap_is_the_goals_band_and_numbers_on_the_bodys_own_velocity() {
     let mut m = Mob::new(spider, Vec3::new(0.5, 0.0, 0.5), 0);
     (m.on_ground, m.velocity) = (true, resting.plus(Vec3::new(0.05, 0.0, 0.0)));
     let foe = [at(3.5)];                                    // three blocks: nine squared, in the band
-    let mut draws = Draws::new(&[Draw::Int(0); 8]);
+    let mut draws = Record::new(&[Draw::Int(0); 8]);
     let step = m.tick(&world, &foe, &mut draws);
     assert_eq!(step.goal, Some(0), "the leap is the spider's first goal");
     assert_eq!(draws.taken(), 1, "one draw in `reduced(5)`, and no other goal asked");
@@ -480,33 +489,33 @@ fn the_leap_is_the_goals_band_and_numbers_on_the_bodys_own_velocity() {
     assert_eq!(m.velocity.y, (0.4f32 as f64 - law::basis::body::LIVING.gravity) * law::basis::body::LIVING.drag_y as f64, "gravity and the drag after the leap");
     assert!(!step.jumped, "a leap is not the jump gate");
     assert!(!m.on_ground, "and the body is airborne");
-    assert_eq!(m.running, Some(0), "`canContinueToUse` is `!onGround`, so it holds the goal");
+    assert!(m.running[0], "`canContinueToUse` is `!onGround`, so it holds the goal");
     // The band is the goal's — two to four blocks, on the squared distance — and it is read before
     // the draw: a body out of the band draws nothing, so the wander behind it takes the very same
     // zero and walks instead of leaping.
     for x in [1.9, 4.6] {
         let mut m = Mob::new(spider, Vec3::new(0.5, 0.0, 0.5), 0);
         (m.on_ground, m.velocity) = (true, resting);
-        let mut draws = Draws::new(&[Draw::Int(0), Draw::Float(0.5), Draw::Int(10), Draw::Int(7), Draw::Int(10)]);
+        let mut draws = Record::new(&[&[Draw::Int(0)][..], &record::point(0.5, [10, 7, 10])].concat());
         let step = m.tick(&world, &[at(x)], &mut draws);
         assert_eq!(step.goal, Some(1), "{x} is outside the band, so the wander takes the turn");
-        assert_eq!(draws.taken(), 5, "{x}: the leap drew nothing, and the wander drew its point");
+        assert_eq!(draws.taken(), 32, "{x}: the leap drew nothing, and the wander drew its point");
         assert_eq!(m.position.y, 0.0, "{x}: and nothing left the floor");
     }
     // In the air, and on a non-zero draw, nothing leaps.
     let mut air = Mob::new(spider, Vec3::new(0.5, 0.0, 0.5), 0);
     air.on_ground = false;
-    let mut air_draws = Draws::new(&[Draw::Int(0), Draw::Float(0.5), Draw::Int(10), Draw::Int(7), Draw::Int(10)]);
+    let mut air_draws = Record::new(&[&[Draw::Int(0)][..], &record::point(0.5, [10, 7, 10])].concat());
     assert_ne!(air.tick(&world, &foe, &mut air_draws).goal, Some(0), "a body in the air cannot leap");
     let mut missed = Mob::new(spider, Vec3::new(0.5, 0.0, 0.5), 0);
     (missed.on_ground, missed.velocity) = (true, resting);
-    let mut missed_draws = Draws::new(&[Draw::Int(1); 8]);
+    let mut missed_draws = Record::new(&[Draw::Int(1); 8]);
     assert!(missed.tick(&world, &foe, &mut missed_draws).goal.is_none(), "one draw in three leaps");
     assert_eq!(missed_draws.taken(), 2, "the leap drew and missed, and the wander missed behind it");
     // A cow, beside the same body, for a hundred ticks: the floor holds it.
     let mut cow = Mob::new(&COW, Vec3::new(0.5, 0.0, 0.5), 0);
     (cow.on_ground, cow.velocity) = (true, resting);
-    let mut draws = Draws::new(&[Draw::Int(1); 256]);
+    let mut draws = Record::new(&[Draw::Int(1); 256]);
     for tick in 0..100 {
         assert!(!cow.tick(&world, &foe, &mut draws).jumped, "a cow lifts at {tick}");
         assert_eq!(cow.position.y, 0.0, "a cow leaves the floor at {tick}");
@@ -528,7 +537,7 @@ fn the_llama_looses_a_shot_on_its_clock_through_the_bodys_shot() {
     let mut m = Mob::new(llama, Vec3::new(0.5, 0.0, 0.5), 0);
     m.on_ground = true;
     m.velocity = Vec3::new(0.0, (0.0 - law::basis::body::LIVING.gravity) * law::basis::body::LIVING.drag_y as f64, 0.0);
-    let mut draws = Draws::new(&values);
+    let mut draws = Record::new(&values);
     let mut ticks = Vec::new();
     let mut shots = Vec::new();
     for tick in 1..=90 {
@@ -558,7 +567,7 @@ fn the_llama_looses_a_shot_on_its_clock_through_the_bodys_shot() {
     let mut blocked = Mob::new(llama, Vec3::new(0.5, 0.0, 0.5), 0);
     blocked.on_ground = true;
     blocked.target = Some(0);
-    let mut draws = Draws::new(&values);
+    let mut draws = Record::new(&values);
     for tick in 1..=90 {
         assert!(blocked.tick(&walled, &foe, &mut draws).shot.is_none(), "a shot through a wall at {tick}");
     }

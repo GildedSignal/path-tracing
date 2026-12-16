@@ -32,7 +32,7 @@ cat	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are 
 cave_spider	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 chicken	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 cod	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-cow	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+cow	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::GRAZER over its own JavaRandom (random/cow_idle_400, cow_drop_3-min)
 creaking	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 creeper	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 dolphin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
@@ -65,7 +65,7 @@ panda	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows ar
 parched	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 parrot	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 phantom	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-pig	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+pig	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::GRAZER over its own JavaRandom (pig_drop_3-min)
 piglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 piglin_brute	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 pillager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
@@ -77,7 +77,7 @@ salmon	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows a
 sheep	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 shulker	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 silverfish	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-skeleton	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+skeleton	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::SKELETON_SCHEDULE over its own JavaRandom (skeleton_in_daylight-min)
 skeleton_horse	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 slime	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 sniffer	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
@@ -99,7 +99,7 @@ entity:wither	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the
 wither_skeleton	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 wolf	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 zoglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-zombie	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+zombie	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::ZOMBIE_SCHEDULE over its own JavaRandom (zombie_drop_3-min)
 zombie_horse	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 zombie_nautilus	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 zombie_villager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
@@ -244,8 +244,8 @@ health_boost	row	table:attributes.tsv#row_walk	a row of the attribute table
 haste	row	table:attributes.tsv#row_walk	a row of the attribute table
 mining_fatigue	row	table:attributes.tsv#row_walk	a row of the attribute table
 regeneration	row	table:regen.tsv#judge	a row of the regeneration table
-poison	silo	module:engine/law/src/effects.rs::period_certificate	why-not-a-row: a periodic effect is a period and a damage, and the book is its own. folds when clock carries a period and a per-tick damage as rows
-effect:wither	silo	module:engine/law/src/effects.rs::period_certificate	why-not-a-row: as poison, at another damage and a kill. folds with poison
+poison	row	module:engine/law/src/basis/clock.rs::in_phase	a row of clock: it fires in_phase(duration, interval(25, amplifier)), and the fire is a hurt of one
+effect:wither	row	module:engine/law/src/basis/clock.rs::in_phase	as poison, at interval(40, amplifier)
 hunger	row	table:movement_wired.tsv#env_damage_witness	a row of the movement table: an exhaustion adder
 fire_resistance	silo	module:engine/law/src/core.rs::apply_server_resource_event	why-not-a-row: the effect book holds flags the tick reads, and the flag table is not yet a row. folds when the body's guards become rows of one table
 water_breathing	silo	module:engine/law/src/breath.rs::effects_refill_air_supply	why-not-a-row: the air clock asks the effect book directly. folds when the effect book is a row the clock reads
@@ -288,6 +288,7 @@ TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a 
 # unplaced: engine/law/src/cooking.rs — its mechanism is placed by table:cooking.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/decoration.rs — its mechanism is placed by table:decoration.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/dismount.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/effects.rs — the effect book the tick reads; its periodic fires are rows of clock (poison, effect:wither), so the module carries the book, not a mechanism
 # unplaced: engine/law/src/elytra.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/entity_contact.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/env_damage.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
@@ -389,6 +390,7 @@ TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a 
 # unplaced: engine/law/tests/data/player_elytra_damage.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/population.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/projectiles_redstone.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/random.tsv — the generator's own recording (math::JavaRandom against the jar's LegacyRandomSource, random_witness): a generator the law is built from, not a census row
 # unplaced: engine/law/tests/data/rays.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/shapes.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/sprint.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet

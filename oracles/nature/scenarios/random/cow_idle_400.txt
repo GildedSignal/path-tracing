@@ -1,0 +1,11 @@
+# A cow alone on stone for 400 ticks: idle is a schedule over its random. Every tick `Mob.baseTick`
+# draws the ambient sound's nextInt(1000); every AI turn (odd ticks, id 1) the stroll's nextInt(60),
+# the look's and the look-around's nextFloat, in `registerGoals` order. Seed 2 keeps the stroll's gate
+# shut until `noActionTime` reaches 100 and closes it without a draw, so the body never moves and
+# what is judged is the random, tick by tick: the schedule's draws, its look-arounds (each a
+# nextDouble and a nextInt(20), and their MOVE|LOOK lock) and its sounds (two nextFloat a call).
+box -3 -2 -3 18 6 18
+ticks 400
+seed 2
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:cow 8.5 1 8.5 0 0 0 0

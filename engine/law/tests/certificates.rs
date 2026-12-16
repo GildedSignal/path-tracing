@@ -145,7 +145,7 @@ fn observe_fires(duration: i32, amplifier: i32, base: i32) -> Vec<i32> {
     let mut left = duration;
     let mut offset = 0;
     while left >= 1 {
-        if effects::period_fires(left, amplifier, base) {
+        if law::basis::clock::in_phase(left, effects::interval(base, amplifier)) {
             offsets.push(offset);
         }
         left -= 1;
@@ -221,7 +221,7 @@ fn an_effect_period_fires_on_its_schedule_to_the_end() {
     assert_eq!(periods, 7, "period rows read");
 }
 
-/// `player.rs` names the wither period at base 40 through `period_fires`; the row that drives it
+/// `player.rs` names the wither period at base 40 through `clock::in_phase`; the row that drives it
 /// is the same schedule, so the two entry points cannot drift.
 #[test]
 fn the_within_effect_period_is_the_same_schedule_as_the_effects_row() {
@@ -229,7 +229,7 @@ fn the_within_effect_period_is_the_same_schedule_as_the_effects_row() {
         for amplifier in [0, 1, 2] {
             assert_eq!(
                 law::player::wither_should_apply_effect_tick(duration, amplifier),
-                effects::period_fires(duration, amplifier, law::player::WITHER_DAMAGE_BASE_INTERVAL),
+                law::basis::clock::in_phase(duration, effects::interval(law::player::WITHER_DAMAGE_BASE_INTERVAL, amplifier)),
                 "duration={duration} amp={amplifier}",
             );
         }
