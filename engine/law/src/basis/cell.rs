@@ -478,7 +478,7 @@ impl ModelId {
     pub fn block_at(self, p: crate::BlockPos) -> &'static Block {
         let m = models();
         if let Some(variants) = &m.offset_variants[self.0 as usize] {
-            let l = crate::block_hooks::get_seed(p[0], 0, p[2]);
+            let l = get_seed(p[0], 0, p[2]);
             return &variants[(((l & 15) as usize) << 4) | (((l >> 8) & 15) as usize)];
         }
         &m.blocks[self.0 as usize]

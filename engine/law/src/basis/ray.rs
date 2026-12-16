@@ -16,7 +16,8 @@ pub fn cells_in(lo: [i32; 3], hi: [i32; 3]) -> impl Iterator<Item = [i32; 3]> {
 }
 
 /// The walk shared by both DDAs: the cells after `block_pos(start)` that the segment
-/// `start + movement·t`, `t ≤ 1`, enters, in order. False when `visit` stopped it.#[inline(always)]
+/// `start + movement·t`, `t ≤ 1`, enters, in order. False when `visit` stopped it.
+#[inline(always)]
 fn walk(start: Vec3, movement: Vec3, mut visit: impl FnMut(BlockPos) -> bool) -> bool {
     let mut cell = block_pos(start);
     let d = [movement.x, movement.y, movement.z];
