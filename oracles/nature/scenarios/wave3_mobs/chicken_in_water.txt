@@ -1,0 +1,10 @@
+# A chicken in a three-by-three pool, thirty ticks. In water the float's goal lifts the body: past
+# `getFluidJumpThreshold` the game adds 0.04 to the vertical speed, so the first tick's `y` is 1.04
+# where the law's body stands at 1.0, and the lift stacks while the body stays wet. The parting is the
+# float, before the schedule's draws.
+box 0 -2 0 15 8 15
+ticks 30
+seed 3311289958128187541
+fill 0 0 0 15 0 15 minecraft:stone
+fill 6 1 6 8 2 8 minecraft:water
+at 0 summon minecraft:chicken 7.5 1 7.5 0 0 0 0

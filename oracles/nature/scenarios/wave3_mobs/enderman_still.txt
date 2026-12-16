@@ -1,0 +1,8 @@
+# An enderman alone on stone, twenty ticks: a 0.6 x 2.9 body with a 64-block follow range. Its tick is
+# its own — the stare that freezes it, the block it takes and puts back — and none of those rows is in
+# the law, which holds its body and no schedule: the parting is its random.
+box 0 -2 0 15 8 15
+ticks 20
+seed 8791307713506600339
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:enderman 7.5 1 7.5 0 0 0 0

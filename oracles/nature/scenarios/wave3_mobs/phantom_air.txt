@@ -1,0 +1,8 @@
+# A phantom five blocks over the floor, thirty ticks. It flies: its own tick gives it a yaw and a
+# sideways speed at the first step, so the game's body drifts while the law's only falls. The parting is
+# `x` — 0.0017 of a block on — because the position is read before the velocity that carried it.
+box 0 -2 0 15 10 15
+ticks 30
+seed 5519238420164483477
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:phantom 7.5 5 7.5 0 0 0 0

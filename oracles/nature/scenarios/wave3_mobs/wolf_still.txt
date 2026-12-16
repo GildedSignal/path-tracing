@@ -1,0 +1,10 @@
+# A wolf alone on stone, twenty ticks: a passive body's idle is its schedule. Every tick the game draws
+# the ambient sound's `nextInt(1000)`; every AI turn the stroll's gate and the looks'. The law holds the
+# kind's row — its 0.6 x 0.85 box, its 0.68 eye, the goals' numbers — and no schedule for it, so its
+# body stands still and draws nothing: the parting is the body's random, a few LCG steps short of the
+# game's at the first tick.
+box 0 -2 0 15 6 15
+ticks 20
+seed 8127394051883343751
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:wolf 7.5 1 7.5 0 0 0 0

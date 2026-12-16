@@ -1,0 +1,10 @@
+# A wolf and a sheep two blocks apart on stone, twenty ticks: two kinds in one world. The law spawns
+# both rows in the order the ops name them, each with its own random, and holds no schedule for either
+# kind, so the verdict names two bodies' draws — the sheep's stream and the wolf's, which the game
+# advances by different amounts on the same tick.
+box 0 -2 0 15 6 15
+ticks 20
+seed 8893118305772140621
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:wolf 6.5 1 7.5 0 0 0 0
+at 0 summon minecraft:sheep 8.5 1 7.5 0 0 0 0

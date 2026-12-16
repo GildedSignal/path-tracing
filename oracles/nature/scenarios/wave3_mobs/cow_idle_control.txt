@@ -1,0 +1,8 @@
+# The family's control: a cow on the same stone floor for thirty ticks. The law holds a cow's schedule
+# (`GRAZER`), so this world judges clean — the box, the seed and the floor the rest of the family uses,
+# with a kind the law models. The family's partings are its kinds, not the shape of its worlds.
+box 0 -2 0 15 6 15
+ticks 30
+seed 8127394051883343751
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:cow 7.5 1 7.5 0 0 0 0

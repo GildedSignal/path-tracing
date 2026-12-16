@@ -1,0 +1,8 @@
+# An iron golem alone on stone, twenty ticks: a 1.4 x 2.7 body at a hundred health, the heaviest kind of
+# the family. It is a `MISC` registration like the villager, so the law's `KINDS` has no row for it and
+# the summon is refused by name; what this world holds is the place the row will stand at.
+box 0 -2 0 15 8 15
+ticks 20
+seed 3301774929338534529
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:iron_golem 7.5 1 7.5 0 0 0 0
