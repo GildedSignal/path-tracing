@@ -4,12 +4,18 @@
 // Executed against the 26.2 server jar in
 // lab/results/local-20261122-145218-28368-1-0-port-air-drowning-and-breath.
 
+use crate::basis::clock;
+
 /// Entity.getMaxAirSupply — sipush 300; Entity's constructor defines air to this.
 pub const MAX_AIR_SUPPLY: i32 = 300;
 /// LivingEntity.baseTick offset 327 — hurtServer(damageSources().drown(), 2.0F).
 pub const DROWN_DAMAGE: f32 = 2.0;
 /// LivingEntity.increaseAirSupply — Math.min(air + 4, getMaxAirSupply()).
 pub const REFILL_PER_TICK: i32 = 4;
+/// The refill as the clock's crossing: four a tick, landing on the maximum, which is
+/// `increaseAirSupply`'s `min(air + 4, 300)` with the bound as the landing. It fires nothing — a
+/// refill has no effect — so only its value is read.
+const REFILL: clock::Crossing<i32> = clock::Crossing { step: REFILL_PER_TICK, at: MAX_AIR_SUPPLY, land: MAX_AIR_SUPPLY };
 
 /// The three effects the breath gates read (MobEffectUtil).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -34,29 +40,11 @@ pub fn effects_refill_air_supply(effects: &BreathEffects) -> bool {
     !(effects.breath_of_the_nautilus && !effects.water_breathing && !effects.conduit_power)
 }
 
-/// LivingEntity.decreaseAirSupply. `oxygen_bonus` is the OXYGEN_BONUS attribute value;
-/// Respiration level L contributes L.0 (enchantment/respiration.json: linear, base 1.0,
-/// per_level_above_first 1.0, add_value, head slot). The draw happens only when the
-/// bonus is positive, exactly as the bytecode orders it.
-pub fn decrease_air_supply(air: i32, oxygen_bonus: f64, random: &mut crate::math::JavaRandom) -> i32 {
-    if oxygen_bonus > 0.0 && random.next_double() >= 1.0 / (oxygen_bonus + 1.0) {
-        air
-    } else {
-        air - 1
-    }
-}
-
-/// LivingEntity.increaseAirSupply: Math.min(air + 4, maxAir). Works from negative air.
-pub fn increase_air_supply(air: i32) -> i32 {
-    (air + REFILL_PER_TICK).min(MAX_AIR_SUPPLY)
-}
-
-/// One drown hit: the jar resets air to 0, broadcasts entity event 67, then applies
-/// hurtServer(drown, 2.0F) — baseTick offsets 306..331.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DrownHit {
-    pub damage: f32,
-}
+/// The air clock's crossing fired this tick: `LivingEntity.baseTick`'s drown, which resets air to 0,
+/// broadcasts entity event 67 and then hurts (offsets 306..331). What the hurt costs is the Drown
+/// row's (`env_damage::RATES`), the one place its amount is stated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Drown;
 
 /// One server tick of the breath section of LivingEntity.baseTick, after Entity.baseTick
 /// (fire, fluid trackers) and before aiStep/travel — breath judges the pre-move position.
@@ -66,6 +54,13 @@ pub struct DrownHit {
 /// branch is `LivingEntity.decreaseAirSupply` gated by CAN_BREATHE_UNDER_WATER, the three water
 /// breathing effects and creative; the refill branch is `increaseAirSupply` (min(air + 4, 300)),
 /// gated by `shouldEffectsRefillAirsupply` only while the eye is in water.
+///
+/// Both branches are one read of `basis::clock`: the loss steps `clock::AIR` (a tick is −1, −20 is
+/// the drown and 0 the reset the jar does on it), the refill steps [`REFILL`] to its pin.
+/// `oxygen_bonus` is the OXYGEN_BONUS attribute, and it is the loss's step: Respiration's draw
+/// passes when `nextDouble() >= 1 / (bonus + 1)` and costs no air, and at bonus 0 no draw happens at
+/// all, exactly as the bytecode orders it (enchantment/respiration.json: linear, base 1.0,
+/// per_level_above_first 1.0, add_value, head slot).
 ///
 /// `eye_in_water`: Entity.isEyeInFluid(FluidTags.WATER) — the fluid trackers hold it when
 /// the eye point sits inside the fluid column at its own block X/Z, waterlogged blocks
@@ -84,15 +79,14 @@ pub fn tick_air(
     player_invulnerable: bool,
     can_breathe_underwater: bool,
     random: &mut crate::math::JavaRandom,
-) -> (i32, Option<DrownHit>) {
+) -> (i32, Option<Drown>) {
     let in_water = eye_in_water && !eye_in_bubble_column;
+    let (mut air, mut drown) = (air, None);
     if in_water && !can_breathe_underwater && !has_water_breathing(effects) && !player_invulnerable {
-        let (mut air, step) = (air, decrease_air_supply(air, oxygen_bonus, random) - air);
-        let drowns = crate::basis::clock::Crossing { step, ..crate::basis::clock::AIR }.tick(&mut air);
-        (air, drowns.then_some(DrownHit { damage: DROWN_DAMAGE }))
+        let passed = oxygen_bonus > 0.0 && random.next_double() >= 1.0 / (oxygen_bonus + 1.0);
+        drown = clock::Crossing { step: if passed { 0 } else { -1 }, ..clock::AIR }.tick(&mut air).then_some(Drown);
     } else if air < MAX_AIR_SUPPLY && (!in_water || effects_refill_air_supply(effects)) {
-        (increase_air_supply(air), None)
-    } else {
-        (air, None)
+        REFILL.tick(&mut air);
     }
+    (air, drown)
 }
