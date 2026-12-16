@@ -649,6 +649,10 @@ pub struct SimLivingEntity {
     pub apply_gravity: bool,
     /// The body's own random (`Entity.random`); its seed is an input, as a falling block's is.
     pub random: crate::math::JavaRandom,
+    /// The AI's schedule state, for a kind whose schedule is read ([`crate::mob::schedule`]).
+    pub mind: Option<crate::mob::Mind>,
+    /// `Entity.wasTouchingWater`: the splash is paid on the tick a body first finds itself in water.
+    pub wet: bool,
 }
 
 impl Default for SimLivingEntity {
@@ -685,6 +689,8 @@ impl Default for SimLivingEntity {
             supported_by_block: None,
             apply_gravity: true,
             random: crate::math::JavaRandom::new(0),
+            mind: None,
+            wet: false,
         }
     }
 }
@@ -922,8 +928,8 @@ pub struct SimWorld<'a, W: World> {
     turn_scratch: Vec<Crossing<Turn>>,
     /// The world's mobs, in the order they were spawned: the column's own state, beside the cells'.
     mobs: Vec<crate::mob::Mob>,
-    /// The draws each mob will take, in the order its AI asks. A record that runs out is a refusal.
-    mob_draws: Vec<crate::mob::Draws<'a>>,
+    /// Each mob's own random, which its AI draws from.
+    mob_draws: Vec<Box<dyn crate::math::RandomSource + 'a>>,
     /// The bodies a mob can perceive: `Sensing`'s entries, in the caller's order.
     mob_posed: Vec<crate::mob::Body>,
     /// One handle per mob: its turn's slot on the one calendar, for the whole of its life.
@@ -1210,8 +1216,8 @@ impl<'a, W: World> SimWorld<'a, W> {
     // The world's mobs
     // ------------------------------------------------------------------------
 
-    /// A mob in the world, with the draws it will take, in the order the AI takes them. A record
-    /// that runs out is a refusal, never a guess: the world holds the record, not a source.
+    /// A mob in the world, with the random its AI draws from (`math::JavaRandom`, seeded as nature
+    /// seeds the body).
     ///
     /// The mob is placed on the **world's own calendar**, in the mob column, so from here on its
     /// turns are the same tick's turns as the cells' — one clock, one wheel, one `step_tick`.
@@ -1220,11 +1226,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         row: &'static crate::mob::Row,
         position: Vec3,
         id: i32,
-        draws: &'a [crate::mob::Draw],
+        random: impl crate::math::RandomSource + 'a,
     ) -> u32 {
         let slot = self.mobs.len() as u32;
         self.mobs.push(crate::mob::Mob::new(row, position, id));
-        self.mob_draws.push(crate::mob::Draws::new(draws));
+        self.mob_draws.push(Box::new(random));
         self.mob_last.push(self.game_time.max(0) as u64);
         let facts = self.mob_facts(slot);
         let handle = self.calendar.place(turn_entry(&TurnFacts::Mob(facts)));
@@ -1255,11 +1261,6 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn steer(&mut self, slot: u32, route: Vec<[f64; 3]>) {
         self.mobs[slot as usize].route = route;
         self.renew_mob(slot);
-    }
-
-    /// The draws this mob has taken: the cadence's own price, read off the record.
-    pub fn draws_taken(&self, slot: u32) -> usize {
-        self.mob_draws[slot as usize].taken()
     }
 
     /// What the mob turns of the last tick did: the causes, the blows, the points the goals drew and
@@ -1311,7 +1312,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             if gap > 1 {
                 mobs[i].idle(&*world, (gap - 1) as i32);
             }
-            let step = mobs[i].tick(&*world, mob_posed, &mut mob_draws[i]);
+            let step = mobs[i].tick(&*world, mob_posed, &mut *mob_draws[i]);
             if let Some((body, hit)) = step.hit {
                 mob_log.hits.push((i, body, hit));
             }
@@ -3818,8 +3819,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         idx
     }
 
-    pub fn spawn_living(&mut self, entity: SimLivingEntity) -> usize {
-        self.take_entity_id();
+    pub fn spawn_living(&mut self, mut entity: SimLivingEntity) -> usize {
+        let id = self.take_entity_id();
+        entity.mind = crate::mob::schedule(entity.kind).map(|_| crate::mob::Mind::new(id));
         let idx = self.living_entities.len();
         self.living_entities.push(entity);
         idx
@@ -4075,10 +4077,11 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         for i in 0..living_len {
             {
-                let e = &self.living_entities[i];
-                if !e.alive || e.spectator {
+                if !self.living_entities[i].alive || self.living_entities[i].spectator {
                     continue;
                 }
+                let jump = self.think(i);
+                let e = &self.living_entities[i];
                 if !e.no_physics && e.apply_gravity {
                     let bounds = e.aabb();
                     // `LivingEntity.travelInAir` reads the friction of the block under the body
@@ -4089,14 +4092,20 @@ impl<'a, W: World> SimWorld<'a, W> {
                     // the move and the drag are the body's.
                     let lava = crate::basis::body::lava_medium(self.fluid_height(bounds, FluidKind::Lava), e.eye_height);
                     let (mut position, mut velocity, fall) = (e.position, e.velocity, e.fall_distance);
+                    if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
                     let on_ground = crate::basis::body::travel(&mut position, &mut velocity, lava, friction,
                         |w| self.swept_move(bounds, w, fall),
                         |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
                     ).below();
+                    let wet = self.fluid_height(Aabb::from_bottom(position, e.width, e.height), FluidKind::Water) > 0.0;
                     let em = &mut self.living_entities[i];
                     em.position = position;
                     em.velocity = velocity;
                     em.on_ground = on_ground;
+                    // `Entity.doWaterSplashEffect`, after the move, on the tick a body that has a schedule
+                    // first finds itself in water (never its first tick).
+                    if wet && !em.wet && em.mind.is_some_and(|m| m.tick_count > 1) { crate::items::water_splash_draws(&mut em.random, em.width); }
+                    em.wet = wet;
                 }
             }
 
@@ -4142,10 +4151,38 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                 }
             }
+            // `Mob.aiStep`'s `burnUndead`, after the move and the push: the overworld's day is the
+            // only sky a scenario has, so the open column over the eye is the light it reads.
+            let e = &self.living_entities[i];
+            let eye = block_pos(e.position.plus(Vec3::new(0.0, e.eye_height as f64, 0.0)));
+            let sky = (eye[1] + 1..=self.max_y).all(|y| self.cell([eye[0], y, eye[2]]).model_block().air);
+            let e = &mut self.living_entities[i];
+            if let (Some(mind), Some(schedule)) = (e.mind, crate::mob::schedule(e.kind)) { mind.burn(schedule, sky, &mut e.random); }
         }
 
         self.crowd_index = crowd_idx;
         cram_events
+    }
+
+    /// A living body's schedule up to its move ([`crate::mob::Mind::think`]): its senses read off this
+    /// world, its draws off its own random. True when the float's jump lands in water
+    /// (`LivingEntity.aiStep`'s `jumpInLiquid`: in water, and off the ground or past the threshold).
+    fn think(&mut self, i: usize) -> bool {
+        let e = &self.living_entities[i];
+        let (Some(mut mind), Some(schedule), Some((_, row))) = (e.mind, crate::mob::schedule(e.kind), crate::mob::row(e.kind)) else { return false };
+        let water = self.fluid_height(e.aabb(), FluidKind::Water);
+        let threshold = if e.eye_height < 0.4 { 0.0 } else { 0.4 };     // Entity.getFluidJumpThreshold
+        let senses = crate::mob::Senses {
+            in_water: water > 0.0,
+            floats: water > threshold || self.fluid_height(e.aabb(), FluidKind::Lava) > 0.0,
+            player: self.player.as_ref().map(|p| p.state.position.minus(e.position).length_sqr()),
+            follow: row.follow,
+        };
+        let (at, on_ground) = (e.position, e.on_ground);
+        let e = &mut self.living_entities[i];
+        let jump = mind.think(schedule, &self.world, at, senses, &mut e.random);
+        e.mind = Some(mind);
+        jump && water > 0.0 && (!on_ground || water > threshold)
     }
 
     // ------------------------------------------------------------------------

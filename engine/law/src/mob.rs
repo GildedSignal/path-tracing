@@ -8,9 +8,9 @@
 //! jump gate, then `LivingEntity.travelInAir`. Nothing in the tick asks what kind the body is, so a
 //! third kind is a third `Row`: its numbers, its box, and the goals its `registerGoals` holds.
 //!
-//! The draws are **inputs**. `Draws` is what the game's `RandomSource` returned, recorded, the way
-//! `body::launch` takes a shot's six draws: the interval's one draw, the wander's four, the target
-//! goal's one in five. A record that runs out is a refusal, never a guess.
+//! The draws come from the body's own `RandomSource` (`math::JavaRandom`, seeded as nature seeds it),
+//! and what a kind draws a tick is its [`Schedule`]: the goals in insertion order, each one's gate,
+//! start and flags, run by one interpreter ([`Mind`]).
 //!
 //! What the module does not own is the **route**. `PathNavigation` searches for a path, and the
 //! planner already answers that question for its own body: `Step::drawn` hands a goal's point out,
@@ -65,6 +65,7 @@ use crate::certificate::{
 use crate::core::Hit;
 use crate::ticks::TickPriority;
 use crate::world::BlockPos;
+use crate::math::RandomSource;
 use crate::{block_pos, math, Aabb, CollisionContext, Vec3, World};
 
 /// `Entity.tickCount` parity: `Mob.serverAiStep` is asked when `(tickCount + id)` is even, and on
@@ -1220,7 +1221,7 @@ impl Mob {
     }
 
     /// One tick, in `Mob.serverAiStep`'s order.
-    pub fn tick(&mut self, world: &impl World, foes: &[Body], draws: &mut Draws) -> Step {
+    pub fn tick(&mut self, world: &impl World, foes: &[Body], draws: &mut (impl RandomSource + ?Sized)) -> Step {
         self.tick_count += 1;                                        // ServerLevel.tickNonPassenger
         self.game_time += 1;                                         // Level.tick
         self.no_action_time += 1;                                    // Mob.serverAiStep
@@ -1271,73 +1272,263 @@ pub enum Steer {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The draws.
+// The schedule: a body's AI per tick is a table of draws.
 
-/// One recorded draw: what the game's `RandomSource` gave.
+/// `Goal.Flag`, as bits: what a started goal locks against the goals after it.
+pub const MOVE: u8 = 1;
+pub const LOOK: u8 = 2;
+pub const JUMP: u8 = 4;
+pub const TARGET: u8 = 8;
+
+/// One goal as `GoalSelector` holds it: its priority, the flags it locks, and the rule of its draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Draw { Int(i32), Float(f32), Double(f64) }
+pub struct Slot { pub priority: u8, pub flags: u8, pub rule: Rule }
 
-/// The draws, in the order the AI takes them, taken once each. The record is the input: a run that
-/// needs a draw the record does not have is a refusal, never a guess.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Draws<'a> { values: &'a [Draw], at: usize }
+/// What a goal draws: the gate in its `canUse`, what its `start` takes, and what holds it running.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rule {
+    /// `FloatGoal`: held while the body is in water past `getFluidJumpThreshold`; its tick, every
+    /// tick, asks the jump on `nextFloat() < 0.8f`.
+    Float,
+    /// `WaterAvoidingRandomStrollGoal`: a hundred ticks of no action close it, then one draw in
+    /// `reduced(interval)`, then the point ([`stroll_point`]). Held while a path is walked.
+    Stroll { interval: i32 },
+    /// `LookAtPlayerGoal`: `nextFloat() < 0.02f`, then a player within `range`; `start` draws
+    /// `40 + nextInt(40)` look ticks.
+    Look { range: f64 },
+    /// `RandomLookAroundGoal`: `nextFloat() < 0.02f`; `start` draws the angle (`nextDouble`) and
+    /// `20 + nextInt(20)` look ticks, held while they last.
+    LookAround,
+    /// `NearestAttackableTargetGoal`: one draw in `reduced(10)`, then a body of its kind within the
+    /// follow range — a player when `player`, and otherwise a kind the law holds no body of.
+    Hunt { player: bool },
+    /// `RemoveBlockGoal` over `MoveToBlockGoal` (a zombie's turtle egg): its wait counts down on its
+    /// turns, and spent it finds no block and redraws `reduced(200 + nextInt(200))`.
+    Seek,
+}
 
-impl<'a> Draws<'a> {
-    pub const fn new(values: &'a [Draw]) -> Self { Self { values, at: 0 } }
-    pub const fn taken(&self) -> usize { self.at }
+/// A kind's schedule: `getAmbientSoundInterval` (`Mob` 80, `Animal` 120), whether it burns in
+/// daylight (`EntityTypeTags.BURN_IN_DAYLIGHT`, `Mob.aiStep`'s `burnUndead`), and its two selectors
+/// in the order `registerGoals` added them. `GoalSelector.availableGoals` is a `LinkedHashSet`, so
+/// the walk is insertion order and a priority only decides who may replace whom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Schedule { pub ambient: i32, pub burns: bool, pub targets: &'static [Slot], pub goals: &'static [Slot] }
 
-    #[inline]
-    fn next(&mut self, want: &str) -> Draw {
-        let Some(&draw) = self.values.get(self.at) else {
-            panic!("mob: the AI asked for draw {} ({want}) and the record ends at {}", self.at, self.values.len())
-        };
-        self.at += 1;
-        draw
+const fn slot(priority: u8, flags: u8, rule: Rule) -> Slot { Slot { priority, flags, rule } }
+
+/// `AbstractCow.registerGoals`: float 0, stroll 5, look 6, look around 7. `Pig.registerGoals` holds
+/// the same four one priority on (0, 6, 7, 8), which replaces nobody differently. Panic, breed,
+/// tempt and follow-parent draw nothing until a hurt, a partner, a held food or a parent holds them,
+/// and the law's bodies have none of the four.
+pub const GRAZER: Schedule = Schedule { ambient: 120, burns: false, targets: &[], goals: &[
+    slot(0, JUMP, Rule::Float),
+    slot(5, MOVE, Rule::Stroll { interval: 120 }),
+    slot(6, LOOK, Rule::Look { range: 6.0 }),
+    slot(7, MOVE | LOOK, Rule::LookAround),
+]};
+
+/// `Zombie.registerGoals` then `addBehaviourGoals`: the turtle egg 4, look 8, look around 8, then the
+/// attack 2 and the village walk 6 (no draw before a target or a village) and the stroll 7. Its
+/// targets: hurt-by 1 (no draw), then players 2, villagers 3, golems 3 and baby turtles 5.
+pub const ZOMBIE_SCHEDULE: Schedule = Schedule { ambient: 80, burns: true,
+    targets: &[
+        slot(2, TARGET, Rule::Hunt { player: true }),
+        slot(3, TARGET, Rule::Hunt { player: false }),
+        slot(3, TARGET, Rule::Hunt { player: false }),
+        slot(5, TARGET, Rule::Hunt { player: false }),
+    ],
+    goals: &[
+        slot(4, MOVE | JUMP, Rule::Seek),
+        slot(8, LOOK, Rule::Look { range: 8.0 }),
+        slot(8, MOVE | LOOK, Rule::LookAround),
+        slot(7, MOVE, Rule::Stroll { interval: 120 }),
+    ],
+};
+
+/// `AbstractSkeleton.registerGoals`: restrict-sun 2, flee-sun 3 and avoid-wolf 3 (no draw before a
+/// fire or a wolf), the stroll 5, look 6, look around 6; the bow goal `reassessWeaponGoal` adds draws
+/// nothing without a target. Its targets: hurt-by 1, then players 2, golems 3 and baby turtles 3.
+pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, burns: true,
+    targets: &[
+        slot(2, TARGET, Rule::Hunt { player: true }),
+        slot(3, TARGET, Rule::Hunt { player: false }),
+        slot(3, TARGET, Rule::Hunt { player: false }),
+    ],
+    goals: &[
+        slot(5, MOVE, Rule::Stroll { interval: 120 }),
+        slot(6, LOOK, Rule::Look { range: 8.0 }),
+        slot(6, MOVE | LOOK, Rule::LookAround),
+    ],
+};
+
+/// The kinds whose schedule is read from the jar and measured against nature, by `EntityTypes` name.
+pub fn schedule(kind: &str) -> Option<&'static Schedule> {
+    let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
+    match kind {
+        "cow" | "pig" => Some(&GRAZER),
+        "zombie" => Some(&ZOMBIE_SCHEDULE),
+        "skeleton" => Some(&SKELETON_SCHEDULE),
+        _ => None,
+    }
+}
+
+/// What a body's AI reads of the world on a tick, taken before its move.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Senses {
+    /// `Entity.isInWater`.
+    pub in_water: bool,
+    /// `FloatGoal.canUse`: in water past `getFluidJumpThreshold`.
+    pub floats: bool,
+    /// The squared distance to the world's player, if it has one.
+    pub player: Option<f64>,
+    /// `Attributes.FOLLOW_RANGE`, which a target goal looks to.
+    pub follow: f64,
+}
+
+/// The goals the schedule can hold: a selector's slots, the target selector's first.
+const SLOTS: usize = 8;
+
+/// A body's AI as the schedule keeps it: `Entity.tickCount` and `getId` (the parity), `Mob`'s
+/// `ambientSoundTime`, `noActionTime`, and per slot whether it runs and its own count (a look's
+/// ticks, a seek's wait).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mind {
+    pub tick_count: i32,
+    pub id: i32,
+    pub ambient: i32,
+    pub no_action: i32,
+    running: [bool; SLOTS],
+    count: [i32; SLOTS],
+}
+
+impl Mind {
+    pub fn new(id: i32) -> Self { Self { id, ..Self::default() } }
+
+    /// One tick up to the move: `Mob.baseTick`'s ambient sound, then `Mob.serverAiStep` — the
+    /// no-action count, both selectors whole on the AI's parity and only their every-tick goals off
+    /// it. Returns whether `JumpControl` was asked to jump.
+    pub fn think<R: RandomSource + ?Sized>(&mut self, s: &Schedule, world: &impl World, at: Vec3, senses: Senses, r: &mut R) -> bool {
+        self.tick_count += 1;
+        let time = self.ambient;
+        self.ambient += 1;
+        if r.next_int(1000) < time {
+            self.ambient = -s.ambient;          // resetAmbientSoundTime, then getVoicePitch's two
+            r.next_float();
+            r.next_float();
+        }
+        self.no_action += 1;
+        let whole = ai_turn(self.tick_count, self.id);
+        let mut jump = false;
+        for (base, slots) in [(0, s.targets), (s.targets.len(), s.goals)] {
+            if whole { self.select(base, slots, world, at, senses, r); }
+            for (i, slot) in slots.iter().enumerate() {
+                // GoalSelector.tickRunningGoals: off the parity only a goal that asks every tick.
+                if self.running[base + i] && (whole || matches!(slot.rule, Rule::Float | Rule::Look { .. } | Rule::LookAround)) {
+                    match slot.rule {
+                        Rule::Float => jump |= r.next_float() < 0.8f32,
+                        Rule::Look { .. } | Rule::LookAround => self.count[base + i] -= 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        jump
     }
 
-    /// `RandomSource.nextInt(bound)`: a recorded value in `0..bound`.
-    pub fn next_int(&mut self, bound: i32) -> i32 {
-        match self.next("nextInt") {
-            Draw::Int(v) if v >= 0 && v < bound => v,
-            other => panic!("mob: nextInt({bound}) recorded {other:?}, which is not a draw in range"),
+    /// `Mob.aiStep`'s `burnUndead` after the move: in daylight under the sky (`isSunBurnTick`'s
+    /// `getLightLevelDependentMagicValue() > 0.5f`) a burning kind draws its `nextFloat` whatever
+    /// else holds. What the roll lights is the fire's row, which the law's body does not carry.
+    pub fn burn<R: RandomSource + ?Sized>(&self, s: &Schedule, sky: bool, r: &mut R) {
+        if s.burns && sky { r.next_float(); }
+    }
+
+    /// `GoalSelector.tick` over one selector: stop what cannot continue, then start, in insertion
+    /// order, each goal whose flags it may take and whose `canUse` holds.
+    fn select<R: RandomSource + ?Sized>(&mut self, base: usize, slots: &[Slot], world: &impl World, at: Vec3, senses: Senses, r: &mut R) {
+        for (i, slot) in slots.iter().enumerate() {
+            if self.running[base + i] && !self.continues(base + i, slot.rule, senses) { self.running[base + i] = false; }
+        }
+        for (i, slot) in slots.iter().enumerate() {
+            let running = self.running;
+            let held = |j: usize| running[base + j] && slots[j].flags & slot.flags != 0;
+            // goalCanBeReplacedForAllFlags: every holder of a shared flag has a larger priority.
+            if self.running[base + i] || (0..slots.len()).any(|j| held(j) && slots[j].priority <= slot.priority) { continue; }
+            if !self.can_use(base + i, slot.rule, world, at, senses, r) { continue; }
+            for j in 0..slots.len() { if held(j) { self.running[base + j] = false; } }
+            self.running[base + i] = true;
+            match slot.rule {
+                Rule::Look { .. } => self.count[base + i] = 40 + r.next_int(40),
+                Rule::LookAround => { r.next_double(); self.count[base + i] = 20 + r.next_int(20); }
+                _ => {}
+            }
         }
     }
 
-    /// `RandomSource.nextFloat`.
-    pub fn next_float(&mut self) -> f32 {
-        match self.next("nextFloat") {
-            Draw::Float(v) if (0.0..1.0).contains(&v) => v,
-            other => panic!("mob: nextFloat recorded {other:?}, which is not a draw in [0, 1)"),
+    fn can_use<R: RandomSource + ?Sized>(&mut self, i: usize, rule: Rule, world: &impl World, at: Vec3, senses: Senses, r: &mut R) -> bool {
+        let near = |range: f64| senses.player.is_some_and(|d| d <= range * range);
+        match rule {
+            Rule::Float => senses.floats,
+            Rule::Stroll { interval } => self.no_action < 100 && r.next_int(clock::reduced(interval)) == 0
+                && stroll_point(world, at, senses.in_water, r).is_some(),
+            Rule::Look { range } => r.next_float() < 0.02f32 && near(range),
+            Rule::LookAround => r.next_float() < 0.02f32,
+            Rule::Hunt { player } => r.next_int(clock::reduced(10)) == 0 && player && near(senses.follow),
+            Rule::Seek => {
+                if self.count[i] > 0 { self.count[i] -= 1 } else { self.count[i] = clock::reduced(200 + r.next_int(200)) }
+                false
+            }
         }
     }
 
-    /// `RandomSource.nextDouble`, which `RandomSource.triangle` takes twice an axis and
-    /// [`body::spread`] takes six of: a shot's own draw, kept apart from `nextFloat`'s so a record
-    /// cannot be read by the wrong generator.
-    pub fn next_double(&mut self) -> f64 {
-        match self.next("nextDouble") {
-            Draw::Double(v) if (0.0..1.0).contains(&v) => v,
-            other => panic!("mob: nextDouble recorded {other:?}, which is not a draw in [0, 1)"),
+    /// `canContinueToUse`. A stroll's is `!navigation.isDone()`, and the body the schedule runs on has
+    /// no path, so it holds until the next look; the walk is `Mob::tick`'s.
+    fn continues(&self, i: usize, rule: Rule, senses: Senses) -> bool {
+        let near = |range: f64| senses.player.is_some_and(|d| d <= range * range);
+        match rule {
+            Rule::Float => senses.floats,
+            Rule::Look { range } => near(range) && self.count[i] > 0,
+            Rule::LookAround => self.count[i] >= 0,
+            Rule::Hunt { player } => player && near(senses.follow),
+            Rule::Stroll { .. } | Rule::Seek => false,
         }
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// The goals: `RandomStrollGoal` and `MeleeAttackGoal`, as the jar runs them.
+// The points a goal draws.
 
-/// `WaterAvoidingRandomStrollGoal.getPosition` through `LandRandomPos.getPos(mob, xz, y)`: one
-/// `nextFloat` (the `>= 0.001f` that skips the water detour), then `RandomPos.generateRandomPos`'s
-/// ten attempts, each a `generateRandomDirection` draw (three `nextInt`s, `2*xz+1` and `2*y+1`
-/// wide) walked `xz` blocks out from the body, lifted out of solid ground and refused where it is
-/// water. The score is `PathfinderMob.getWalkTargetValue`, which neither kind overrides, so it is
-/// `0.0` everywhere and the **first** candidate wins.
-pub fn wander_target(world: &impl World, at: Vec3, xz: i32, y: i32, draws: &mut Draws) -> Option<Vec3> {
-    // The one draw in a thousand that takes `RandomStrollGoal.getPosition` instead: `LandRandomPos`
-    // only seeks dry ground, so the fallback skips the lift and the water test.
-    let land = draws.next_float() >= 0.001f32;
+/// `WaterAvoidingRandomStrollGoal.getPosition`: in water `LandRandomPos.getPos(mob, 15, 7)` and, when
+/// it finds nothing, `RandomStrollGoal`'s `DefaultRandomPos.getPos(mob, 10, 7)`; on land the
+/// `nextFloat() >= 0.001f` that picks between them first.
+pub fn stroll_point<R: RandomSource + ?Sized>(world: &impl World, at: Vec3, in_water: bool, r: &mut R) -> Option<Vec3> {
+    if in_water { return random_pos(world, at, 15, 7, true, r).or_else(|| random_pos(world, at, 10, 7, false, r)); }
+    wander_target(world, at, 10, 7, r)
+}
+
+/// The land branch of [`stroll_point`] at a given reach: the `nextFloat`, then [`random_pos`] on dry
+/// ground (`LandRandomPos`) or anywhere (`DefaultRandomPos`).
+pub fn wander_target<R: RandomSource + ?Sized>(world: &impl World, at: Vec3, xz: i32, y: i32, r: &mut R) -> Option<Vec3> {
+    let land = r.next_float() >= 0.001f32;
+    random_pos(world, at, xz, y, land, r)
+}
+
+/// `RandomPos.generateRandomPos`: all ten attempts are drawn, each a `generateRandomDirection` (three
+/// `nextInt`s, `2*xz+1` and `2*y+1` wide) walked `xz` blocks out from the body; on `land` it is lifted
+/// out of solid ground and refused where it is water. The best by `getWalkTargetValue` is kept, and
+/// that score is `0.0` for every kind here, so the **first** candidate wins and the nine after it are
+/// drawn and dropped.
+fn random_pos<R: RandomSource + ?Sized>(world: &impl World, at: Vec3, xz: i32, y: i32, land: bool, r: &mut R) -> Option<Vec3> {
+    let mut best = None;
     for _ in 0..10 {
-        let (dx, dy, dz) = (draws.next_int(2 * xz + 1) - xz, draws.next_int(2 * y + 1) - y, draws.next_int(2 * xz + 1) - xz);
+        let (dx, dy, dz) = (r.next_int(2 * xz + 1) - xz, r.next_int(2 * y + 1) - y, r.next_int(2 * xz + 1) - xz);
+        if best.is_some() { continue; }
         let mut cell = [math::floor(at.x) + dx, math::floor(at.y) + dy, math::floor(at.z) + dz];
+        // GoalUtils.isNotStable: the cell under the candidate must render solid
+        // (`PathNavigation.isStableDestination`). The law's cell has no occlusion, so it reads a
+        // suffocating cube of the default friction: the full cubes that do not render solid are the
+        // ice and slime blocks, and their friction is their own.
+        let under = world.block([cell[0], cell[1] - 1, cell[2]]);
+        if !under.suffocating || under.friction != 0.6 { continue; }
         if land {
             // RandomPos.moveUpOutOfSolid: the first cell above the column that is not solid.
             while solid(world, cell) { cell[1] += 1; }
@@ -1345,9 +1536,9 @@ pub fn wander_target(world: &impl World, at: Vec3, xz: i32, y: i32, draws: &mut 
             let block = world.block(cell);
             if block.fluid.kind == crate::FluidKind::Water || block.water_block { continue; }
         }
-        return Some(Vec3::new(cell[0] as f64 + 0.5, cell[1] as f64, cell[2] as f64 + 0.5));  // Vec3.atBottomCenterOf
+        best = Some(Vec3::new(cell[0] as f64 + 0.5, cell[1] as f64, cell[2] as f64 + 0.5)); // Vec3.atBottomCenterOf
     }
-    None
+    best
 }
 
 /// A cell a body cannot be inside: `BlockState.isSolid`'s `legacySolid`, read as the collision shape
@@ -1356,7 +1547,7 @@ fn solid(world: &impl World, cell: BlockPos) -> bool {
     !world.block(cell).air && !world.collision_shape(cell, CollisionContext::empty(cell[1] as f64)).is_empty()
 }
 
-fn can_use(world: &impl World, m: &mut Mob, goal: Goal, foes: &[Body], draws: &mut Draws, out: &mut Step) -> bool {
+fn can_use(world: &impl World, m: &mut Mob, goal: Goal, foes: &[Body], draws: &mut (impl RandomSource + ?Sized), out: &mut Step) -> bool {
     match goal {
         // RandomStrollGoal.canUse: no action for a hundred ticks, one draw in `reduced(interval)`, a
         // drawn point.
@@ -1445,7 +1636,7 @@ fn leap(m: &mut Mob, foes: &[Body], yd: f32) {
 /// which with the two bounds equal to forty is forty whatever the distance. So the row's `power` and
 /// `inaccuracy` are what leaves, and the interval is the row's one number. A kind that passes two
 /// different bounds, or that reads the clamped factor, is a field away.
-fn ranged(world: &impl World, m: &mut Mob, foes: &[Body], draws: &mut Draws, out: &mut Step,
+fn ranged(world: &impl World, m: &mut Mob, foes: &[Body], draws: &mut (impl RandomSource + ?Sized), out: &mut Step,
           speed_modifier: f64, interval: i32, radius: f32, power: f32, inaccuracy: f32) {
     let Some(i) = m.target.filter(|i| *i < foes.len()) else { return };
     let target = foes[i];
@@ -1476,7 +1667,7 @@ fn ranged(world: &impl World, m: &mut Mob, foes: &[Body], draws: &mut Draws, out
 /// `Llama.spit` over `Projectile.shoot`: the direction to the target's third height from the mouth
 /// the spit leaves, its vertical lifted by a fifth of the horizontal distance, then
 /// `body::Launch::along`. The six draws are `RandomSource.triangle`'s two an axis.
-fn spit(m: &Mob, target: Body, draws: &mut Draws, power: f32, inaccuracy: f32) -> body::Launch {
+fn spit(m: &Mob, target: Body, draws: &mut (impl RandomSource + ?Sized), power: f32, inaccuracy: f32) -> body::Launch {
     let dx = target.position.x - m.position.x;
     let mouth = m.position.y + m.row.eye as f64 - 0.10000000149011612;      // getEyeY() - 0.1
     let dy = (target.position.y + target.height as f64 * (1.0 / 3.0)) - mouth;

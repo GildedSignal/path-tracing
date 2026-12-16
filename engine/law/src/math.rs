@@ -114,6 +114,21 @@ pub fn calculate_view_vector(yaw: f32, pitch: f32) -> crate::Vec3 {
     crate::Vec3::new((sin_g * cos_f) as f64, (-sin_f) as f64, (cos_g * cos_f) as f64)
 }
 
+/// `RandomSource`, the draws a rule takes: the interface the jar's rules call, whatever generator
+/// answers. The law's generator is [`JavaRandom`]; a test that must make a gate fire on a chosen tick
+/// writes its own answers, outside the law.
+pub trait RandomSource {
+    fn next_int(&mut self, bound: i32) -> i32;
+    fn next_float(&mut self) -> f32;
+    fn next_double(&mut self) -> f64;
+}
+
+impl RandomSource for JavaRandom {
+    fn next_int(&mut self, bound: i32) -> i32 { JavaRandom::next_int(self, bound) }
+    fn next_float(&mut self) -> f32 { JavaRandom::next_float(self) }
+    fn next_double(&mut self) -> f64 { JavaRandom::next_double(self) }
+}
+
 /// `RandomSource.create(long)` = `LegacyRandomSource` / `SingleThreadedRandomSource`: the 48-bit
 /// java.util.Random LCG, `seed = (s ^ 0x5DEECE66D) & (2^48 - 1)`, `next(bits) = seed' >>> (48 - bits)`,
 /// with `MarsagliaPolarGaussian` for gaussians.
