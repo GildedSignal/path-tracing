@@ -465,4 +465,5 @@ zombie_fling.txt FAIL
 zombie_in_lava-min-min.txt PASS
 zombie_in_lava-min.txt FAIL
 zombie_in_lava.txt FAIL
+zombie_into_water-min.txt FAIL
 zombie_into_water.txt FAIL
