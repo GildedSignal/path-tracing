@@ -965,6 +965,9 @@ pub struct SimWorld<'a, W: World> {
     pub tripwire_positions: BTreeSet<BlockPos>,
     crowd_index: SpatialCrowdIndex,
     piston_push_scratch: Vec<Push>,
+    /// The pushes one moving block hands the world's items: `Level.getEntities` walks one list of
+    /// bodies whatever their kind, so the same stroke is paid to more than one of the law's lists.
+    piston_item_push_scratch: Vec<Push>,
     /// `RedstoneTorchBlock`'s static `toggles`: one list of turn-offs per torch cell, which is the
     /// jar's own per-cell state (`redstone::torch::Toggles`) and not a field of the block.
     torch_toggles: HashMap<BlockPos, crate::redstone::torch::Toggles>,
@@ -1020,6 +1023,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             tripwire_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
+            piston_item_push_scratch: Vec::new(),
             torch_toggles: HashMap::new(),
             entity_phase: false,
             random: crate::math::JavaRandom::new(0),
@@ -3091,6 +3095,41 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         for push in pushes {
             let body = &mut self.living_entities[push.entity];
+            if let Some(vel) = push.velocity_snap {
+                body.velocity = vel;
+            }
+            if push.distance > 0.0 {
+                body.position = body.position.plus(push.direction.vector(push.distance));
+            }
+        }
+
+        // The same stroke over the world's items. A cell a piston destroys in the block-event phase
+        // is paid its loot there, so the drop is in the level before this phase sweeps it: the head
+        // pushes the item it just made, before that item's first tick, which is why a
+        // piston-destroyed torch's drop stands where the head put it and not where the cell's
+        // jitter left it. `Entity.getPistonPushReaction` is NORMAL for an item, and nothing sticky
+        // reads a body that is not a player, so the row is the box and the push.
+        let item_pushes = &mut self.piston_item_push_scratch;
+        item_pushes.clear();
+        for (index, item) in self.items.iter().enumerate() {
+            if item.removed {
+                continue;
+            }
+            let mut body = PistonEntity {
+                aabb: crate::items::aabb(item.body.position),
+                position: item.body.position,
+                delta_movement: item.body.velocity,
+                push_reaction: PushReaction::Normal,
+                on_ground: item.body.on_ground,
+                server_player: false,
+                supported_by_block: false,
+            };
+            if body.aabb.intersects(query) {
+                stroke.push(index, &mut body, swept[..nboxes].iter().copied(), slime, entry.moving.is_source_piston, item_pushes);
+            }
+        }
+        for push in item_pushes.iter() {
+            let body = &mut self.items[push.entity].body;
             if let Some(vel) = push.velocity_snap {
                 body.velocity = vel;
             }
