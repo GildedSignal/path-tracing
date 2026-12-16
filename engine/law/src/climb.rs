@@ -94,14 +94,6 @@ impl Surface {
     /// body's own boost.
     #[inline(always)]
     pub fn jump(&self, strength: f32, boost: f32) -> f32 { strength * 1.0f32 * self.jump + boost }
-
-    /// `Entity.move`'s opening, the half of the hook `makeStuckInBlock` leaves for the *next* tick:
-    /// the multiplier a cell wrote onto the body (`stuckSpeedMultiplier`) cuts this move, and the
-    /// velocity the body carried is spent with it (`setDeltaMovement(Vec3::ZERO)`).
-    #[inline(always)]
-    pub fn stuck(&self, wanted: Vec3, v: &mut Vec3) -> Vec3 {
-        held(self.keep, wanted, v)
-    }
 }
 
 /// `Entity.move`'s opening: the multiplier a cell wrote onto the body last tick
