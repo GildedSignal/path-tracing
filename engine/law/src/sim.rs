@@ -4360,6 +4360,21 @@ impl<'a, W: World> SimWorld<'a, W> {
     ///
     /// The input is the connection's, not the level's: `move` and `look` write it, the tick reads
     /// it, and the bot's planner writes the same field. One mechanism for both.
+    ///
+    /// A server player's body is client-authoritative (`Player.isClientAuthoritative`), and its
+    /// connection is where the two halves meet:
+    ///
+    /// - `ServerboundPlayerInputPacket` reaches `ServerPlayer.setLastClientInput`, which only a
+    ///   minecart reads (`getLastClientMoveIntent`); `LivingEntity.applyInput` scales the
+    ///   `xxa`/`zza` a mob's AI wrote and no server code writes a player's. So the packet's
+    ///   intent is not the body's movement: only what it shares with the body's own flags gets
+    ///   in — the rotation, the shift key (`setShiftKeyDown`) and the sprint command.
+    /// - `ServerGamePacketListenerImpl.tickPlayer` ends with `absSnapTo(firstGoodX/Y/Z)`: the
+    ///   position the tick began at is the client's, and the body's own move only states what the
+    ///   movement would have been — its velocity, its collisions, its flags. The fall follows the
+    ///   same gate (`Entity.move` asks `checkFallDamage` only where the instance is
+    ///   authoritative, `!isClientAuthoritative`), so a body's tick never adds to its fall
+    ///   distance; a reset (water, the climb, lava's halving) is the body's own and stands.
     fn tick_player(&mut self) {
         let Some(player) = self.player.as_mut() else { return };
         if player.removed || player.refused.is_some() {
@@ -4367,11 +4382,14 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         // `LivingEntity.hurtServer`'s dying branch, at the first cause after the health was spent.
         player.spend_death_protection();
-        let input = player.input;
-        match crate::core::server_tick(&mut player.state, &self.world, &input) {
+        let (input, start, fall) = (player.input, player.state.position, player.state.fall_distance);
+        let body_input = crate::Input { forward: false, back: false, left: false, right: false, jump: false, ..input };
+        match crate::core::server_tick(&mut player.state, &self.world, &body_input) {
             Ok(_) => {}
             Err(crate::core::Refusal(rule)) => player.refused = Some(rule),
         }
+        player.state.position = start;
+        player.state.fall_distance = player.state.fall_distance.min(fall);
     }
 
     fn trigger_entities(&self) -> Vec<TriggerEntity> {
