@@ -106,7 +106,7 @@ impl ReadCertificates {
     /// The footprint must come from the native law recording on this source.
     /// A new scope is qualified once; callers cannot construct a proof directly.
     pub fn capture(&mut self, codec: &mut Interner, binding: Binding, reads: &[(u64, &Footprint)], source: &impl Source) -> Result<usize, Refusal> {
-        if self.codec_owner.as_ref().is_some_and(|owner| !Arc::ptr_eq(owner, &codec.owner)) { return Err(Refusal::Schema); }
+        if self.codec_owner.is_some() && !self.bound(codec) { return Err(Refusal::Schema); }
         let mut cells = Vec::new();
         let mut environment = Vec::new();
         for &(tick, footprint) in reads {
@@ -140,39 +140,35 @@ impl ReadCertificates {
         let proof = Proof { owner: self.owner.clone(), certificate: id, revision: record.revision, question: PhantomData };
         match &record.invalid { None => Answer::Yes(proof), Some(Refusal::Changed) => Answer::No(proof), Some(r) => Answer::Unknown(r.clone()) }
     }
+    /// The codec these certificates were recorded on, still the caller's.
+    fn bound(&self, codec: &Interner) -> bool { self.codec_owner.as_ref().is_some_and(|owner| Arc::ptr_eq(owner, &codec.owner)) }
+    fn recheck(&mut self, bound: bool, affected: BTreeSet<(usize, usize)>, reread: impl Fn(&Certificate, usize) -> Result<(), Refusal>) -> Vec<usize> {
+        let mut broken = Vec::new();
+        for (id, index) in affected {
+            let record = &mut self.records[id];
+            if record.invalid.is_some() { continue; }
+            let reason = if bound { reread(record, index).err() } else { Some(Refusal::Schema) };
+            if let Some(reason) = reason { record.invalid = Some(reason); record.revision += 1; broken.push(id); }
+        }
+        broken
+    }
     /// Publish after changing source contents. Only this cell's claims at affected
     /// recorded ticks are re-read, including previously un-evented native reads.
     pub fn edit(&mut self, codec: &Interner, position: BlockPos, ticks: (u64, u64), source: &impl Source) -> Vec<usize> {
         let affected: BTreeSet<_> = self.cells.get(&position).into_iter().flat_map(|at| at.range(ticks.0..ticks.1))
             .flat_map(|(_, ids)| ids.iter().copied()).collect();
-        let mut broken = Vec::new();
-        for (id, index) in affected {
-            let record = &mut self.records[id];
-            if record.invalid.is_some() { continue; }
-            if !self.codec_owner.as_ref().is_some_and(|owner| Arc::ptr_eq(owner, &codec.owner)) {
-                record.invalid = Some(Refusal::Schema); record.revision += 1; broken.push(id); continue;
-            }
+        let bound = self.bound(codec);
+        self.recheck(bound, affected, |record, index| {
             let read = &record.cells[index];
-            let result = source.cell(read.tick, read.position, read.mask)
-                .and_then(|bytes| if codec.find(bytes.bytes()) == Some(read.answer) { Ok(()) } else { Err(Refusal::Changed) });
-            if let Err(reason) = result { record.invalid = Some(reason); record.revision += 1; broken.push(id); }
-        }
-        broken
+            source.cell(read.tick, read.position, read.mask).and_then(|bytes| if codec.find(bytes.bytes()) == Some(read.answer) { Ok(()) } else { Err(Refusal::Changed) })
+        })
     }
     pub fn environment_event(&mut self, codec: &Interner, ticks: (u64, u64), source: &impl Source) -> Vec<usize> {
-        let mut broken = Vec::new();
         let affected: BTreeSet<_> = self.environment.range(ticks.0..ticks.1).flat_map(|(_, ids)| ids.iter().copied()).collect();
-        for (id, index) in affected {
-            let record = &mut self.records[id];
-            if record.invalid.is_some() { continue; }
-            if !self.codec_owner.as_ref().is_some_and(|owner| Arc::ptr_eq(owner, &codec.owner)) {
-                record.invalid = Some(Refusal::Schema); record.revision += 1; broken.push(id); continue;
-            }
+        let bound = self.bound(codec);
+        self.recheck(bound, affected, |record, index| {
             let read = &record.environment[index];
-            let result = source.environment(read.tick, &read.query)
-                .and_then(|bytes| if codec.find(bytes.bytes()) == Some(read.answer) { Ok(()) } else { Err(Refusal::Changed) });
-            if let Err(reason) = result { record.invalid = Some(reason); record.revision += 1; broken.push(id); }
-        }
-        broken
+            source.environment(read.tick, &read.query).and_then(|bytes| if codec.find(bytes.bytes()) == Some(read.answer) { Ok(()) } else { Err(Refusal::Changed) })
+        })
     }
 }
