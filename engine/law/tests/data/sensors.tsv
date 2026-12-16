@@ -10,7 +10,7 @@ button_wood box binary state attached 30 - 3 level edit jar:world_hooks.tsv:BUTT
 tripwire_wire box binary every none 10 0 3 none edit jar:world_hooks.tsv:TRIPWIRE_TRACE/ew_enter,ew_leave_release +derived:none
 tripwire_hook run binary state attached 10 - 3 two_bit edit jar:world_hooks.tsv:TRIPWIRE_TRACE/ew_enter,TRIPWIRE_HOOK_SIGNAL +derived:none
 observer neighbour binary every none 2 - 2 none edit jar:cauldron_redstone.tsv:OBSERVER_ARMS,OBSERVER_TICK +derived:flags,announce:engine/law/src/redstone.rs:142
-daylight_detector sky level every none - - - none edit jar:projectiles_redstone.tsv:DAYLIGHT +derived:flags:engine/law/src/redstone.rs:455
+daylight_detector sky level every none - - 3 none edit jar:projectiles_redstone.tsv:DAYLIGHT +derived:flags:engine/law/src/sensors.rs:350
 target_arrow box level every none 20 - 3 none timer jar:projectiles_redstone.tsv:TARGET_STR,TARGET_CONST +derived:flags,until:engine/law/src/redstone.rs:423
 target_other box level every none 8 - 3 none timer jar:projectiles_redstone.tsv:TARGET_CONST +derived:flags,until:engine/law/src/redstone.rs:423
 
