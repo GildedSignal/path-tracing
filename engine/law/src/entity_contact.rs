@@ -3,13 +3,26 @@
 //! entity cramming, solid entity colliders, and an O(N) bit-exact `SpatialCrowdIndex`
 //! matching `EntitySectionStorage.forEachAccessibleNonEmptySection` traversal order.
 //!
+//! It also holds the contact **surface** the level adds to a cell: the snow a cell takes from the
+//! cell above it, farmland's tick and its landing, the sponge's search and the wet sponge's dry,
+//! and the environment attributes a dimension carries for the bed, the anchor and the sponge
+//! (`DimensionSurface`). The cell's own body answers stay one row elsewhere: `climb::Surface`
+//! (`models.tsv`), `core::fall_on`, and `world::ContactDamage`.
+//!
 //! Ported from:
 //! - `lab/results/local-20261118-1812-1-0-port-entity-push-and-crowd-loop/dossier.md`
 //! - `lab/results/local-20261115-1337-1-0-port-ordered-push-query/dossier.md`
 //! - `lab/results/local-20261115-1340-1-0-port-push-order-noncommuting/dossier.md`
 //! - `lab/results/local-20261115-1302-1-0-port-push-threshold/dossier.md`
+//! - the blocks dossier's §3.4 (snow, farmland, sponge), §3.5 (bed, respawn anchor) and §3.13
+//!   (the entity-interaction surfaces), read again from `server-26.2.jar` for every offset here
 
-use crate::{math, Aabb, Vec3};
+use crate::basis::cell::{BlockId, StateId, WorldMut};
+use crate::cell_state::CellState;
+use crate::fluid::FlowKind;
+use crate::neighbor::{update_flags, Direction};
+use crate::world_hooks::CellEvent;
+use crate::{math, Aabb, BlockPos, Vec3};
 
 pub(crate) fn clearance(
     world: &(impl crate::World + ?Sized),
@@ -849,6 +862,333 @@ impl SpatialCrowdIndex {
         self.neighbor_scratch = neighbors;
     }
 }
+
+// ============================================================================
+// 2. The contact surface: what a cell does to a body on it, landing on it, or inside it
+// ============================================================================
+
+// A cell's *body* answers are already one row: `climb::Surface` reads `models.tsv` (friction, the
+// speed and jump factors, the cell a body is held in), `core::fall_on` prices the landing, and
+// `world::ContactDamage`'s row prices the hurt. What is missing is the part of the surface that
+// belongs to the **level**: the property a cell takes from the cell above it (snow), the tick and
+// the landing that turn farmland to dirt, the sponge's search, the wet sponge's dry, and the three
+// environment attributes a dimension carries for them and for the bed and the anchor. The rows
+// below are those; each returns the edits the jar makes (`CellEvent`), so the caller plays them and
+// the law never draws a random or touches a world it was not handed.
+//
+// The sounds (`SPONGE_ABSORB`, `WET_SPONGE_DRIES`) and `Level.levelEvent(2009)` are the row's
+// unmodelled columns: `CellEvent`'s sound carrier is the bucket's.
+
+/// `BlockTags.SNOW` in 26.2 (`data/minecraft/tags/block/snow.json`): the three states a
+/// `SnowyBlock` reads as snow.
+pub const SNOW_TAG: &[&str] = &["snow", "snow_block", "powder_snow"];
+
+/// `SnowyBlock.isSnowySetting(BlockState)` (`@0-7`): one tag test, `state.is(BlockTags.SNOW)`.
+#[inline]
+pub fn is_snowy_setting(above: StateId) -> bool {
+    SNOW_TAG.contains(&above.block().name())
+}
+
+/// `SnowyBlock.updateShape` (`@0-26`): a cell takes `SNOWY` from the cell above only when the face
+/// that changed is UP; every other face is the parent's answer, so `None` is "unchanged".
+#[inline]
+pub fn snowy_update_shape(face: Direction, above: StateId) -> Option<bool> {
+    (face == Direction::Up).then(|| is_snowy_setting(above))
+}
+
+/// `SnowyBlock.getStateForPlacement` (`@0-35`): the default state with `SNOWY` from above.
+pub fn snowy_placement(state: StateId, above: StateId) -> StateId {
+    state.with_bool("snowy", is_snowy_setting(above))
+}
+
+/// `FarmlandBlock.MAX_MOISTURE` = 7: the constant `randomTick @36-38` compares with, and the value
+/// the wet branch writes.
+pub const FARMLAND_MAX_MOISTURE: i32 = 7;
+
+/// `BlockTags.MAINTAINS_FARMLAND` in 26.2 (`data/minecraft/tags/block/maintains_farmland.json`):
+/// the twelve states whose presence above a dry farmland holds it, plus `#minecraft:fence_gates`,
+/// which the law asks by the name's one suffix (a gate's identity, as `basis::cell` asks it).
+pub const MAINTAINS_FARMLAND: &[&str] = &[
+    "pumpkin_stem",
+    "attached_pumpkin_stem",
+    "melon_stem",
+    "attached_melon_stem",
+    "beetroots",
+    "carrots",
+    "potatoes",
+    "torchflower_crop",
+    "torchflower",
+    "pitcher_crop",
+    "wheat",
+    "moving_piston",
+];
+
+/// `FarmlandBlock.shouldMaintainFarmland` (`@0-16`): the cell above is in `#maintains_farmland`.
+#[inline]
+pub fn should_maintain_farmland(above: StateId) -> bool {
+    let name = above.block().name();
+    MAINTAINS_FARMLAND.contains(&name) || name.ends_with("_fence_gate")
+}
+
+/// `FluidTags.WATER` on a cell (`FluidState.is(FluidTags.WATER)`): a water cell or a waterlogged
+/// one, whose fluid state is a water source. The law's one fluid reader answers both.
+#[inline]
+pub fn holds_water(cell: StateId) -> bool {
+    matches!(cell.fluid_info(false), Some((FlowKind::Water, _)))
+}
+
+/// `FarmlandBlock.randomTick` (`@0-113`): `wet` is `isNearWater(level, pos) ||
+/// level.isRainingAt(pos.above())`. A wet tick sets the moisture to 7, a dry one takes one off,
+/// and a dry cell at zero becomes dirt unless something above holds it. The moisture writes use
+/// flags 2 (the jar's `setBlock(..., 2)`: no neighbour update); the dirt is `turn_to_dirt`'s.
+pub fn farmland_random_tick(pos: BlockPos, cell: StateId, wet: bool, maintains: bool) -> Option<CellEvent> {
+    let moisture: i32 = cell.get("moisture").and_then(|m| m.parse().ok()).unwrap_or(0);
+    let set = |moisture: i32| Some(CellEvent::SetBlock {
+        pos,
+        state: cell.with("moisture", &moisture.to_string()),
+        flags: update_flags::CLIENTS,
+    });
+    if wet {
+        if moisture < FARMLAND_MAX_MOISTURE { set(FARMLAND_MAX_MOISTURE) } else { None }
+    } else if moisture > 0 {
+        set(moisture - 1)
+    } else if maintains {
+        None
+    } else {
+        Some(turn_to_dirt(pos))
+    }
+}
+
+/// `FarmlandBlock.isNearWater` (`@0-66`): any `#minecraft:water` fluid in the closed box
+/// `(-4,0,-4)..(4,1,4)` about the cell.
+pub fn farmland_is_near_water(world: &impl WorldMut, pos: BlockPos) -> bool {
+    (pos[1]..=pos[1] + 1).any(|y| (-4..=4).any(|dz| (-4..=4).any(|dx| holds_water(world.cell([pos[0] + dx, y, pos[2] + dz])))))
+}
+
+/// `FarmlandBlock.canSurvive` (`@0-33`): `!above.isSolid() || shouldMaintainFarmland(level, pos)`.
+#[inline]
+pub const fn farmland_can_survive(above_solid: bool, maintains: bool) -> bool {
+    !above_solid || maintains
+}
+
+/// `FarmlandBlock.updateShape` (`@0-45`): a lost support on the UP face schedules the cell's own
+/// tick one tick later, and the parent's answer stands either way.
+#[inline]
+pub fn farmland_update_shape(pos: BlockPos, face: Direction, can_survive: bool, farmland: BlockId) -> Option<CellEvent> {
+    (face == Direction::Up && !can_survive).then_some(CellEvent::ScheduleTick {
+        pos,
+        block_id: farmland,
+        delay: 1,
+    })
+}
+
+/// `FarmlandBlock.tick` (`@0-16`): a cell that cannot survive becomes dirt.
+#[inline]
+pub fn farmland_tick(pos: BlockPos, can_survive: bool) -> Option<CellEvent> {
+    (!can_survive).then(|| turn_to_dirt(pos))
+}
+
+/// `FarmlandBlock.fallOn` (`@0-111`): the one draw, and the four gates behind it — the server, a
+/// fall deeper than half a block, a living body (a player, or a mob with `MOB_GRIEFING`), and a
+/// body whose `width² · height` passes `0.512f`. `roll` is `level.getRandom().nextFloat()`, read
+/// once and only on the server, so it arrives as a thunk; the comparison widens the draw to a
+/// double, as `f2d` does.
+pub fn farmland_fall_on(
+    pos: BlockPos,
+    roll: impl FnOnce() -> f32,
+    distance: f64,
+    living: bool,
+    player: bool,
+    mob_griefing: bool,
+    width: f32,
+    height: f32,
+) -> Option<CellEvent> {
+    let tramples = (roll() as f64) < distance - 0.5
+        && living
+        && (player || mob_griefing)
+        && width * width * height > 0.512_f32;
+    tramples.then(|| turn_to_dirt(pos))
+}
+
+/// `FarmlandBlock.turnToDirt` (`@0-36`): the dirt, written with `setBlockAndUpdate` (`3`). The
+/// entity push (`pushEntitiesUp`) is the caller's: the cell model holds no bodies.
+#[inline]
+pub fn turn_to_dirt(pos: BlockPos) -> CellEvent {
+    CellEvent::SetBlock {
+        pos,
+        state: BlockId::of("dirt").default_state(),
+        flags: update_flags::ALL,
+    }
+}
+
+/// `SpongeBlock.MAX_DEPTH` = 6: the bound `removeWaterBreadthFirstSearch @0-17` passes as
+/// `maxDepth`.
+pub const SPONGE_MAX_DEPTH: i32 = 6;
+/// `SpongeBlock.MAX_COUNT` = 64: the water cells a sponge takes at most.
+pub const SPONGE_MAX_COUNT: i32 = 64;
+/// The traversal's node bound: `MAX_COUNT` plus the sponge itself, which the walk counts
+/// (`removeWaterBreadthFirstSearch @0-20` passes `65`).
+pub const SPONGE_TRAVERSAL_MAX_COUNT: i32 = 65;
+
+/// `BlockPos$TraversalNodeStatus`: the three answers a breadth-first status gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraversalStatus {
+    Accept,
+    Skip,
+    Stop,
+}
+
+/// `BlockPos.breadthFirstTraversal(origin, maxDepth, maxCount, visitor, status)` (`@0-175`): the
+/// six neighbours of `Direction.values()` order, a seen set keyed by the position, the count raised
+/// per accepted node and returned once it reaches `max_count`, and a node at `max_depth` accepted
+/// but not expanded. `status` owns the world, because the jar's status writes as it walks.
+pub fn breadth_first_traversal(
+    origin: BlockPos,
+    max_depth: i32,
+    max_count: i32,
+    mut status: impl FnMut(BlockPos) -> TraversalStatus,
+) -> i32 {
+    let mut queue = std::collections::VecDeque::from([(origin, 0)]);
+    let mut seen = std::collections::HashSet::new();
+    let mut count = 0;
+    while let Some((pos, depth)) = queue.pop_front() {
+        if !seen.insert(pos) {
+            continue;
+        }
+        match status(pos) {
+            TraversalStatus::Skip => continue,
+            TraversalStatus::Stop => break,
+            TraversalStatus::Accept => {}
+        }
+        count += 1;
+        if count >= max_count {
+            return count;
+        }
+        if depth >= max_depth {
+            continue;
+        }
+        for direction in Direction::ALL {
+            queue.push_back((direction.relative(pos), depth + 1));
+        }
+    }
+    count
+}
+
+/// `SpongeBlock.tryAbsorbWater` (`@0-36`) + `removeWaterBreadthFirstSearch` (`@0-29`): the cells a
+/// sponge takes, in traversal order, and then the sponge itself as a wet one (flags 2, the jar's
+/// `setBlock(..., 2)`). `None` is a sponge with no water beside it: the jar plays no sound and
+/// writes nothing. The status is `lambda$removeWaterBreadthFirstSearch$1` (`@0-198`): the origin is
+/// accepted; anything not holding water is skipped; a `BucketPickup` that gives a stack back is
+/// accepted with the pickup's own edits (`BucketPickup.pickupBlock`, flags 11, or a waterlogged
+/// cell dried); a liquid cell the pickup refuses is flowing water and becomes air at flags 3.
+///
+/// The jar's remaining branch (`@108-193`: `kelp`, `kelp_plant`, `seagrass`, `tall_seagrass` are
+/// dropped and replaced by air) is unreachable here: those four classes override `getFluidState` to
+/// water, and the law's one fluid reader (`StateId::fluid_info`) does not answer them, so the status
+/// skips them. The branch is the reader's debt, not the sponge's.
+pub fn sponge_absorb(world: &impl WorldMut, pos: BlockPos) -> Option<Vec<CellEvent>> {
+    let mut edits = Vec::new();
+    let count = breadth_first_traversal(pos, SPONGE_MAX_DEPTH, SPONGE_TRAVERSAL_MAX_COUNT, |at| {
+        if at == pos {
+            return TraversalStatus::Accept;
+        }
+        let cell = world.cell(at);
+        if !holds_water(cell) {
+            return TraversalStatus::Skip;
+        }
+        if crate::world_hooks::bucket_pickup_block(world, at, &mut edits).is_some() {
+            return TraversalStatus::Accept;
+        }
+        if matches!(cell.kind(), CellState::Fluid { .. }) {
+            edits.push(CellEvent::SetBlock { pos: at, state: StateId::AIR, flags: update_flags::ALL });
+            return TraversalStatus::Accept;
+        }
+        TraversalStatus::Skip
+    });
+    if count > 1 {
+        edits.push(CellEvent::SetBlock {
+            pos,
+            state: BlockId::of("wet_sponge").default_state(),
+            flags: update_flags::CLIENTS,
+        });
+        Some(edits)
+    } else {
+        None
+    }
+}
+
+/// `WetSpongeBlock.onPlace` (`@0-72`): the dry happens where `gameplay/water_evaporates` holds.
+#[inline]
+pub const fn wet_sponge_dries(water_evaporates: bool) -> bool {
+    water_evaporates
+}
+
+/// `WetSpongeBlock.onPlace @42-69`: the sound's pitch, `(1.0f + nextFloat() * 0.2f) * 0.7f`,
+/// in f32 as the jar multiplies it.
+#[inline]
+pub fn wet_sponge_pitch(next_float: f32) -> f32 {
+    (1.0f32 + next_float * 0.2f32) * 0.7f32
+}
+
+/// `WetSpongeBlock.onPlace` (`@0-72`) as one row: the sponge back, flags 3, and the pitch of the
+/// sound the caller plays. The draw is read only where the gate holds, as the jar's `if` reads it;
+/// `levelEvent(2009)` is the client's column of the same row and is not a `CellEvent`.
+pub fn wet_sponge_on_place(
+    pos: BlockPos,
+    water_evaporates: bool,
+    next_float: impl FnOnce() -> f32,
+) -> Option<(CellEvent, f32)> {
+    wet_sponge_dries(water_evaporates).then(|| (
+        CellEvent::SetBlock {
+            pos,
+            state: BlockId::of("sponge").default_state(),
+            flags: update_flags::ALL,
+        },
+        wet_sponge_pitch(next_float()),
+    ))
+}
+
+/// A level's environment attributes, the three the contact rules read. 26.2 moved most dimension
+/// game rules into the level's attribute system (`Level.environmentAttributes()`,
+/// `EnvironmentAttributes.<clinit>`); a dimension's `data/minecraft/dimension_type/*.json` names
+/// the values, and an attribute the file omits keeps the registry's default.
+///
+/// This is the row the bed's rule (`BedBlock.useWithoutItem @154-174`), the anchor's licence
+/// (`RespawnAnchorBlock.canSetSpawn @1-17`) and the wet sponge's dry (`WetSpongeBlock.onPlace @0-17`)
+/// read; `player::death::BedRule` and `player::death::respawn_anchor_use` are the consumers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DimensionSurface {
+    /// `gameplay/bed_rule`: default `BedRule.CAN_SLEEP_WHEN_DARK` (`@873-891`).
+    pub bed_rule: crate::player::death::BedRule,
+    /// `gameplay/respawn_anchor_works`: default `false` (`@894-913`).
+    pub respawn_anchor_works: bool,
+    /// `gameplay/water_evaporates`: default `false`, syncable (`@858-870`).
+    pub water_evaporates: bool,
+}
+
+impl DimensionSurface {
+    /// `overworld`: `bed_rule {can_set_spawn: always, can_sleep: when_dark}`; the other two
+    /// attributes are omitted, so the defaults stand.
+    pub const OVERWORLD: Self = Self {
+        bed_rule: crate::player::death::BedRule::CAN_SLEEP_WHEN_DARK,
+        respawn_anchor_works: false,
+        water_evaporates: false,
+    };
+    /// `the_nether`: `bed_rule {can_set_spawn: never, can_sleep: never, explodes: true}`,
+    /// `respawn_anchor_works: true`, `water_evaporates: true`.
+    pub const NETHER: Self = Self {
+        bed_rule: crate::player::death::BedRule::EXPLODES,
+        respawn_anchor_works: true,
+        water_evaporates: true,
+    };
+    /// `the_end`: the nether's bed rule, and the overworld's other two.
+    pub const END: Self = Self {
+        bed_rule: crate::player::death::BedRule::EXPLODES,
+        respawn_anchor_works: false,
+        water_evaporates: false,
+    };
+}
+
 #[cfg(test)]
 mod crowd_witness {
     use super::*;
