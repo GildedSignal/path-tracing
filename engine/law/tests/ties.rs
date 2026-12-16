@@ -334,6 +334,7 @@ fn one_machine_two_orders() {
             id: 0,
             on_ground: true,
             rest: schedule,
+            ..ItemBody::default()
         },
         born: 0,
         horizon: LIFETIME as u64,

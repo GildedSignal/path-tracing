@@ -3908,6 +3908,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             id,
             on_ground: false,
             rest: crate::items::Rest::at_rest(0, id, 0, 0),
+            health: crate::items::STACK_HEALTH,
+            walk: None,
         };
         self.items.push(SimItem {
             stack,
@@ -3964,6 +3966,32 @@ impl<'a, W: World> SimWorld<'a, W> {
             });
             if events.despawn {
                 it.removed = true;
+            }
+            // `LavaFluid.entityInside`: the tick's walk burns a body its box crosses, one
+            // `Entity.lavaHurt` per lava cell (`runAfter(LAVA_IGNITE)` queues one per cell the walk
+            // visited), each paid from the body's own random. The walk is the move's own segment, or
+            // the last one walked again on a tick the rest skip takes; the box swept is the one at
+            // the segment's start (`Entity.collidedWithShapeMovingFrom`), the cells the box at its
+            // end crosses (`Entity.checkInsideBlocks`' `makeBoundingBox(to).deflate(1e-5)`).
+            if let Some((from, to)) = it.body.walk {
+                let movement = to.minus(from);
+                let swept = crate::items::aabb(from);
+                let mut burns = 0usize;
+                crate::basis::ray::cells_along(from, to, crate::items::aabb(to).deflate(1.0e-5f32 as f64), |p, _| {
+                    let fluid = self.world.hook_block(p).fluid;
+                    if fluid.kind != crate::world::FluidKind::Lava { return true; }
+                    let o = Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                    let top = (p[1] as f32 + fluid.surface_height(&self.world, p)) as f64;
+                    let lava = crate::VoxelShape::boxes(&[Aabb::new(o.x, o.y, o.z, o.x + 1.0, top, o.z + 1.0)]);
+                    if swept.collided_along(movement, &lava) { burns += 1; }
+                    true
+                });
+                for _ in 0..burns {
+                    if crate::items::lava_hurt(&mut it.body, now, &mut it.random) {
+                        it.removed = true;
+                        break;
+                    }
+                }
             }
             // `Entity.updateFluidInteraction` runs at the end of the body's tick, on where the body
             // ended up: the tick it first reports water is the tick before the splash, which is paid
