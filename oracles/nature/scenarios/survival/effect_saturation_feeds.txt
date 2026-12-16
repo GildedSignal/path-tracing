@@ -1,0 +1,14 @@
+# Saturation on a player with a full food bar: the saturation rises, the food level cannot.
+#
+# `SaturationMobEffect` is instantaneous (`shouldApplyEffectTickThisTick` is `duration >= 1`) and its
+# `applyEffectTick` is `player.getFoodData().eat(amp + 1, 1.0f)`. `FoodData.eat` adds the nutrition to
+# the food level, clamped to 20, and `nutrition * saturationModifiers * 2` to the saturation, clamped to
+# the food level: a full player gains nothing on `foodLevel` and two on `foodSaturationLevel`, 5.0 to
+# 7.0. Both paths are the law's player's, and the effect tick is the only thing that changes them in
+# six ticks.
+box -3 -2 -3 18 8 18
+ticks 6
+seed -1414213562373095048
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 1 cmd effect give @p minecraft:saturation 1 0

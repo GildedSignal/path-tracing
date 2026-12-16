@@ -1,0 +1,22 @@
+# A bed's two halves are one block: take one and the other cannot stand.
+#
+# `BedBlock.updateShape` returns air for the half whose partner is gone — the partner is the cell in
+# the `part` direction, and it must be the same block with the other `part` (`BedBlock.updateShape`).
+# The edit at tick 2 is a placement (`fill`'s flags: neighbour and shape updates), so the head is told
+# at the same tick: the foot and the head are air together, at tick 2, in the Nether's own level where
+# a bed can still be built and only sleeping is forbidden. The bed the edit removes drops what a broken
+# bed drops — one item body where the foot stood.
+dim the_nether
+box -10 0 -10 10 8 10
+ticks 6
+seed 1618033988749894848
+fill -10 0 -10 10 0 10 minecraft:stone
+fill -10 1 -10 10 7 10 minecraft:air
+fill -10 1 -10 -10 7 10 minecraft:stone
+fill 10 1 -10 10 7 10 minecraft:stone
+fill -10 1 -10 10 7 -10 minecraft:stone
+fill -10 1 10 10 7 10 minecraft:stone
+fill -10 8 -10 10 8 10 minecraft:stone
+set 0 1 0 minecraft:red_bed[facing=north,occupied=false,part=foot]
+set 0 1 -1 minecraft:red_bed[facing=north,occupied=false,part=head]
+at 2 set 0 1 0 minecraft:air

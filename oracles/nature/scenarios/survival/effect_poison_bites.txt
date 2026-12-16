@@ -1,0 +1,17 @@
+# Poison on a player: one health every twenty-five ticks, and it stops before the last one.
+#
+# `PoisonMobEffect` is a `MobEffect` whose `shouldApplyEffectTickThisTick(duration, amp)` is
+# `duration % 25 == 0` and whose `applyEffectTick` hurts for 1 (magic) only while the body is above 1
+# health (`applyEffectTick@0-25`; `MobEffectInstance.tickServer@0-100` reads the duration before it is
+# ticked down). Six seconds is 120 ticks, so the bites fall on durations 100, 75, 50 and 25 — the
+# player's `Health` dropping by one at each step, with the effect gone at tick 120.
+#
+# The other hand on `Health` is the food bar's: a full, saturated bar regenerates `saturation/6` health
+# every ten ticks (`FoodData.tick`), which is why the trace walks back up between bites. Both are the
+# law's player's paths, and neither is guessed at here.
+box -3 -2 -3 18 8 18
+ticks 130
+seed 2718281828459045235
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 1 cmd effect give @p minecraft:poison 6 0

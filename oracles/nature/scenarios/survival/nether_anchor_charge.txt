@@ -1,0 +1,26 @@
+# A respawn anchor in the Nether, charged with glowstone: four is the most it holds.
+#
+# `RespawnAnchorBlock.useItemOn` takes one glowstone for one charge while `charges < 4`; a full anchor
+# falls through to `useWithoutItem`, which in a level whose `respawn_anchor_works` is true (the Nether)
+# sets the player's respawn and explodes for nothing. So the fifth glowstone is not a charge: the
+# state stays at `charges=4` and the hand keeps the last one. The player's `Inventory[0].count` is the
+# other witness — one glowstone per charge, and the fifth use spends none.
+dim the_nether
+box -10 0 -10 10 8 10
+ticks 16
+seed -314159265358979323
+fill -10 0 -10 10 0 10 minecraft:stone
+fill -10 1 -10 10 7 10 minecraft:air
+fill -10 1 -10 -10 7 10 minecraft:stone
+fill 10 1 -10 10 7 10 minecraft:stone
+fill -10 1 -10 10 7 -10 minecraft:stone
+fill -10 1 10 10 7 10 minecraft:stone
+fill -10 8 -10 10 8 10 minecraft:stone
+set 0 1 0 minecraft:respawn_anchor[charges=0]
+at 0 player 0.5 1 2.5 180 0
+at 0 hold 0 minecraft:glowstone 5
+at 2 use_on 0 1 0 up main
+at 4 use_on 0 1 0 up main
+at 6 use_on 0 1 0 up main
+at 8 use_on 0 1 0 up main
+at 10 use_on 0 1 0 up main
