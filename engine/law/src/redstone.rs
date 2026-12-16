@@ -26,6 +26,11 @@
 //! | `daylight` | `clock` + `cell` | the sun's phase; the level map |
 //! | `note` | `cell` + `clock` | the instrument above/below, the pitch `2^((n-12)/12)`, the `POWERED` edge |
 //! | `crafter` | `clock` + `cell` + `body` | the `4`-tick arm, the `6`-tick hold, the front it spits through |
+//! | `openable::door`, `openable::fence_gate`, `openable::trapdoor` | `cell` | the placement's `POWERED = OPEN`; the hand's `10`; the wind charge's toggle; the gate's `IN_WALL` |
+//! | `lectern` | `clock` + `cell` | the `2`-tick page pulse; the page's analog level |
+//! | `lightning_rod` | `clock` + `cell` | the `8`-tick strike; the `FACING` announcement; `3002 + axis` |
+//! | `bell` | `clock` + `cell` | the `50`-tick ring, the `5`-tick search, the `40`-tick resonation |
+//! | `detector_rail` | `cell` | the pressed rail's `15` on `UP`; the cart's analog |
 //!
 //! `LevelTicks` scheduling and neighbor-update drain ordering live in `crate::ticks` and
 //! `crate::neighbor`; the wheel these crossings are placed on is `crate::certificate`.
@@ -119,6 +124,13 @@ pub const CRAFTER: Delay = (4, TickPriority::Normal);
 /// `RedstoneLampBlock.neighborChanged @38-45`: a lit lamp that lost its signal is darkened by a
 /// turn 4 game ticks later, never by a write in the tick that hears it.
 pub const LAMP: Delay = (4, TickPriority::Normal);
+/// `LecternBlock.signalPageChange @7-14`: a page turn pulses `POWERED` for
+/// `PAGE_CHANGE_IMPULSE_TICKS` (`2`, `<clinit> @15`) and `tick @0-4` clears it — no priority, so
+/// `NORMAL`. The lectern is the only device whose pulse is a page rather than an edge.
+pub const LECTERN: Delay = (2, TickPriority::Normal);
+/// `LightningRodBlock.onLightningStrike @28-33`: a strike powers the rod for `ACTIVATION_TICKS`
+/// (`8`, `<clinit> @9`); `tick @0-25` clears it. `NORMAL`, like every other plain entry.
+pub const LIGHTNING_ROD: Delay = (8, TickPriority::Normal);
 
 /// What a **redstone lamp** owes on hearing a neighbour (`RedstoneLampBlock.neighborChanged @8-64`):
 /// it follows `hasNeighborSignal` the only way a two-field row can — a dark lamp with a signal
@@ -1136,6 +1148,549 @@ pub mod daylight_schedule {
         while angle >= TURN_DEG { angle -= TURN_DEG; }
         while angle < 0.0 { angle += TURN_DEG; }
         angle
+    }
+}
+
+/// The three openables — a door, a fence gate and a trapdoor — as three rows of one write: a
+/// `POWERED` field, an `OPEN` field, and three causes, a hand, a wind charge and a signal.
+///
+/// The signal cause is not here: it is `crate::interact::openable_events`, the row that plays the
+/// sound (one `nextFloat` for the pitch, [`sound_pitch`]), writes `POWERED = OPEN` with
+/// [`SIGNAL_FLAGS`] and owes the trapdoor's water tick. This module carries what that row does not:
+/// the placement's `POWERED = OPEN`, the door's two-cell survival, the hand's write with
+/// [`HAND_FLAGS`], the gate's `IN_WALL` and re-facing, and the wind-charge edge whose flags are the
+/// class's own (`10` through `setOpen`, `2` through `toggle`, `3` through `setBlockAndUpdate`).
+///
+/// The wind charge is where the classes stop being one row: a door's is gated on
+/// `type.canOpenByWindCharge` and on the lower half, a trapdoor's on the same set flag, a gate's on
+/// neither.
+pub mod openable {
+
+    /// `DoorBlock.useWithoutItem @28` and `FenceGateBlock.useWithoutItem @34`: a hand's write sets
+    /// `OPEN` with flags `10` — neighbours and clients, no shape update. `DoorBlock.setOpen @45`
+    /// (a wind charge, an entity) uses the same number.
+    pub const HAND_FLAGS: i32 = 10;
+    /// `DoorBlock.neighborChanged @156` and `TrapDoorBlock.neighborChanged @93`: a signal's write sets
+    /// `POWERED` (and `OPEN`) with flags `2` — the write `crate::interact::openable_events` makes,
+    /// read here only because a trapdoor's hand path reuses it.
+    pub const SIGNAL_FLAGS: i32 = 2;
+    /// `FenceGateBlock.onExplosionHit @66` is `setBlockAndUpdate`, which is flag `3`.
+    pub const WIND_FLAGS: i32 = SET_AND_UPDATE_FLAGS;
+    /// `Level.setBlockAndUpdate` is `setBlock(..., 3)`: the flag `DoorBlock.setPlacedBy @18` and
+    /// `FenceGateBlock.onExplosionHit @66` both pass.
+    pub const SET_AND_UPDATE_FLAGS: i32 = 3;
+
+    /// `DoorBlock.playSound @28-46`, `TrapDoorBlock.playSound @30-43` and
+    /// `FenceGateBlock.useWithoutItem @147-161`: `0.1f * nextFloat + 0.9f` — one draw of the level's
+    /// random, taken on both sides, which is why the trace can read a change's price.
+    #[inline]
+    pub fn sound_pitch(draw: f32) -> f32 { draw * 0.1f32 + 0.9f32 }
+
+    /// `DoorBlock`.
+    pub mod door {
+        use super::HAND_FLAGS;
+
+        /// `DoorBlock.getStateForPlacement @36-60, @93-118`: `POWERED` and `OPEN` are one bit,
+        /// `hasNeighborSignal(pos) || hasNeighborSignal(above)`. Placement is always the lower half
+        /// (`HALF = LOWER @121-127`), so the second read is the cell the door is about to fill; the
+        /// jar's `null` branch (no room above, or the world's top) is the placement's own refusal.
+        #[inline]
+        pub const fn placed(has_signal: bool, has_signal_above: bool) -> (bool, bool) {
+            let flag = has_signal || has_signal_above;
+            (flag, flag)
+        }
+
+        /// `DoorBlock.setPlacedBy @18`: the upper half is `setBlockAndUpdate` — flag `3`.
+        pub const UPPER_FLAGS: i32 = super::SET_AND_UPDATE_FLAGS;
+
+        /// `DoorBlock.canSurvive @0-47`: the lower half stands on a face sturdy upward, the upper half
+        /// on its own lower half and nothing else.
+        #[inline]
+        pub const fn can_survive(lower: bool, below_sturdy_up: bool, below_is_this_door: bool) -> bool {
+            if lower { below_sturdy_up } else { below_is_this_door }
+        }
+
+        /// `DoorBlock.useWithoutItem @0-82`: a hand that cannot open the class (`type.canOpenByHand()`
+        /// is false for iron) is refused before anything is written; otherwise `OPEN` cycles and the
+        /// write is [`HAND_FLAGS`].
+        #[inline]
+        pub const fn hand(can_open_by_hand: bool, open: bool) -> Option<(bool, i32)> {
+            if !can_open_by_hand {
+                return None;
+            }
+            Some((!open, HAND_FLAGS))
+        }
+
+        /// `DoorBlock.onExplosionHit @0-81`: a wind charge opens the **lower** half of a door it may
+        /// touch, through `setOpen(..., !OPEN) @49-67`, so a door already open closes. The upper half
+        /// is skipped; its own `updateShape` follows its pair.
+        #[inline]
+        pub const fn wind_charge_open(
+            can_trigger_blocks: bool,
+            lower: bool,
+            can_open_by_wind_charge: bool,
+            powered: bool,
+            open: bool,
+        ) -> Option<(bool, i32)> {
+            if !(can_trigger_blocks && lower && can_open_by_wind_charge && !powered) {
+                return None;
+            }
+            Some((!open, HAND_FLAGS))
+        }
+    }
+
+    /// `FenceGateBlock`.
+    pub mod fence_gate {
+        use super::{HAND_FLAGS, WIND_FLAGS};
+        use crate::neighbor::Direction;
+        use crate::shapes::Axis;
+
+        /// What a gate is placed as: `FenceGateBlock.getStateForPlacement @17-170` writes `OPEN`,
+        /// `POWERED` (one bit, `@128-164`) and `IN_WALL` (`@156-167`).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct Placed {
+            pub open: bool,
+            pub powered: bool,
+            pub in_wall: bool,
+        }
+
+        /// `FenceGateBlock.getStateForPlacement @17-170`: the signal is the gate's, and a wall beside
+        /// the gate's own axis buries it — `axis == Z` reads west and east (`@30-68`), `axis == X`
+        /// north and south (`@68-103`), and any other axis is never in a wall.
+        #[inline]
+        pub const fn placed(
+            has_signal: bool,
+            facing_axis: Axis,
+            west: bool,
+            east: bool,
+            north: bool,
+            south: bool,
+        ) -> Placed {
+            let in_wall = match facing_axis {
+                Axis::Z => west || east,
+                Axis::X => north || south,
+                Axis::Y => false,
+            };
+            Placed { open: has_signal, powered: has_signal, in_wall }
+        }
+
+        /// `FenceGateBlock.useWithoutItem @0-189`: an open gate closes; a closed one opens, and turns
+        /// to face the player when the player stands on its far side (`FACING == player.dir.opposite`
+        /// `@50-77`). Both writes are [`HAND_FLAGS`].
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct Hand {
+            pub open: bool,
+            pub facing: Direction,
+            pub flags: i32,
+        }
+
+        #[inline]
+        pub const fn hand(open: bool, facing: Direction, player_dir: Direction) -> Hand {
+            if open {
+                return Hand { open: false, facing, flags: HAND_FLAGS };
+            }
+            let facing = if (facing as u8) == (player_dir.opposite() as u8) { player_dir } else { facing };
+            Hand { open: true, facing, flags: HAND_FLAGS }
+        }
+
+        /// `FenceGateBlock.onExplosionHit @0-151`: the wind charge's row is **not** gated on
+        /// `canOpenByWindCharge` — the jar reads `canTriggerBlocks` and `POWERED` only (`@10-25`) —
+        /// and it toggles `OPEN` with `setBlockAndUpdate` ([`WIND_FLAGS`]).
+        #[inline]
+        pub const fn wind_charge_open(
+            can_trigger_blocks: bool,
+            powered: bool,
+            open: bool,
+        ) -> Option<(bool, i32)> {
+            if !can_trigger_blocks || powered {
+                return None;
+            }
+            Some((!open, WIND_FLAGS))
+        }
+    }
+
+    /// `TrapDoorBlock`.
+    pub mod trapdoor {
+        use super::SIGNAL_FLAGS;
+
+        /// One toggle (`TrapDoorBlock.toggle @0-75`): `OPEN` cycles with [`SIGNAL_FLAGS`], and a
+        /// waterlogged trapdoor owes the water's tick
+        /// ([`crate::world_hooks::WATER_TICK_DELAY`]) before it plays its sound.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct Toggle {
+            pub open: bool,
+            pub flags: i32,
+            pub water_tick: Option<u32>,
+        }
+
+        #[inline]
+        pub fn toggle(open: bool, waterlogged: bool) -> Toggle {
+            Toggle {
+                open: !open,
+                flags: SIGNAL_FLAGS,
+                water_tick: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY),
+            }
+        }
+
+        /// `TrapDoorBlock.useWithoutItem @0-26`: a hand that cannot open the class is refused, and
+        /// otherwise the same [`toggle`] runs — a hand write and a signal write differ in who asked,
+        /// not in the flags, because `toggle` carries the only pair the class writes.
+        #[inline]
+        pub const fn hand(can_open_by_hand: bool) -> bool { can_open_by_hand }
+
+        /// `TrapDoorBlock.onExplosionHit @0-55`: a wind charge toggles a trapdoor that is not powered
+        /// and whose set allows it.
+        #[inline]
+        pub const fn wind_charge_toggles(
+            can_trigger_blocks: bool,
+            can_open_by_wind_charge: bool,
+            powered: bool,
+        ) -> bool {
+            can_trigger_blocks && can_open_by_wind_charge && !powered
+        }
+    }
+}
+
+/// `LecternBlock`: a cell with one redstone property — `POWERED` — held for two ticks after a page
+/// turns, answering upward with it, and to a comparator with the page it stands open at.
+///
+/// The odd read in the class is its direct signal's face: `updateBelow` (`@0-34`) notifies the cell
+/// **below**, but `getDirectSignal @0-30` compares the query against `Direction.UP` (`@2`), so the
+/// pulse leaves through the top and a comparator under the lectern reads `0` through the block.
+pub mod lectern {
+    use crate::neighbor::Direction;
+
+    /// `LecternBlock.PAGE_CHANGE_IMPULSE_TICKS` (`<clinit> @15`: `bipush 2`), read as
+    /// [`super::LECTERN`]'s delay so the constant and the entry cannot drift.
+    pub const PULSE_TICKS: i32 = super::LECTERN.0;
+    /// `LecternBlock.signalPageChange @17-23`: `levelEvent(1043, pos, 0)`, after the schedule.
+    pub const PAGE_CHANGE_EVENT: i32 = 1043;
+    /// `LecternBlock.changePowered @16`: `setBlock(..., 3)`.
+    pub const WRITE_FLAGS: i32 = 3;
+
+    /// What one half of the pulse writes.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Pulse {
+        pub powered: bool,
+        pub flags: i32,
+        /// The tick the same row queues; `None` for the tick that lands it.
+        pub after: Option<i32>,
+        /// The client event the write announces; `None` on the landing tick.
+        pub level_event: Option<i32>,
+    }
+
+    /// `LecternBlock.signalPageChange @0-26`, in the jar's order: `changePowered(true)` (the write,
+    /// then `updateBelow`), `scheduleTick(pos, this, 2)`, `levelEvent(1043)`.
+    #[inline]
+    pub const fn signal_page_change() -> Pulse {
+        Pulse {
+            powered: true,
+            flags: WRITE_FLAGS,
+            after: Some(PULSE_TICKS),
+            level_event: Some(PAGE_CHANGE_EVENT),
+        }
+    }
+
+    /// `LecternBlock.tick @0-4`: the queued tick clears `POWERED` with the same flags and the same
+    /// `updateBelow`, and nothing else.
+    #[inline]
+    pub const fn tick() -> Pulse {
+        Pulse { powered: false, flags: WRITE_FLAGS, after: None, level_event: None }
+    }
+
+    /// `LecternBlock.ownSignal @0-22`: `POWERED ? 15 : 0`.
+    #[inline]
+    pub const fn own_signal(powered: bool) -> i32 { super::binary_signal(powered) as i32 }
+
+    /// `LecternBlock.getDirectSignal @0-30`: the pulse on the **up** face only.
+    #[inline]
+    pub const fn get_direct_signal(powered: bool, query: Direction) -> i32 {
+        super::signal_on_face(super::binary_signal(powered), Direction::Up, query) as i32
+    }
+
+    /// `LecternBlockEntity.getRedstoneSignal @0-46`:
+    /// `Mth.floor(page / (pageCount - 1) * 14.0f) + (hasBook ? 1 : 0)`, with the factor `1.0f` when
+    /// the book holds one page or none (`@0-25`), so page `0` of a one-page book reads `15`.
+    pub fn page_signal(page: i32, page_count: i32, has_book: bool) -> i32 {
+        let ratio = if page_count > 1 { page as f32 / (page_count - 1) as f32 } else { 1.0f32 };
+        crate::math::floor_f32(ratio * 14.0f32) + i32::from(has_book)
+    }
+
+    /// `LecternBlock.getAnalogOutputSignal @0-45`: `HAS_BOOK` gates the block entity's read, so a
+    /// lectern without a book answers `0` however its page stands.
+    #[inline]
+    pub fn analog_output(has_book: bool, page: i32, page_count: i32) -> i32 {
+        if has_book { page_signal(page, page_count, has_book) } else { 0 }
+    }
+
+    /// `LecternBlock.resetBookState @0-59`: `POWERED=false` and `HAS_BOOK` written together with flags
+    /// `3`, then `BLOCK_CHANGE` and `updateBelow`. The answer is the pair the state carries.
+    #[inline]
+    pub const fn reset_book_state(has_book: bool) -> (bool, bool) { (false, has_book) }
+}
+
+/// `LightningRodBlock`: a rod is a strike's memory — eight ticks of `POWERED`, announced through the
+/// cell it hangs on, and a signal that leaves on its own `FACING` face.
+pub mod lightning_rod {
+    use crate::neighbor::Direction;
+
+    /// `LightningRodBlock.ACTIVATION_TICKS` (`<clinit> @9`), read as [`super::LIGHTNING_ROD`].
+    pub const ACTIVATION_TICKS: i32 = super::LIGHTNING_ROD.0;
+    /// `LightningRodBlock.RANGE` (`<clinit> @11`): how far a rod reaches for a strike.
+    pub const RANGE: i32 = 128;
+    /// `LightningRodBlock.onLightningStrike @36-57`: `levelEvent(3002 + FACING.getAxis().ordinal())`.
+    pub const STRIKE_EVENT: i32 = 3002;
+    /// The write both ends use: `setBlock(..., 3)` (`@16`, `tick @16`).
+    pub const WRITE_FLAGS: i32 = 3;
+
+    /// What one end of the strike writes.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Strike {
+        pub powered: bool,
+        pub flags: i32,
+        /// The neighbours announced: `pos.relative(FACING.getOpposite())` (`@0-33`).
+        pub announced: Direction,
+        /// The level event, `3002 + FACING.axis.ordinal()` (`@36-57`).
+        pub level_event: i32,
+        /// The rod's own 8-tick tick.
+        pub after: Option<i32>,
+    }
+
+    /// `LightningRodBlock.onLightningStrike @0-60`: `POWERED=true` with flags `3`, `updateNeighbours`,
+    /// `scheduleTick(pos, this, 8)`, `levelEvent(3002 + axis)`.
+    #[inline]
+    pub const fn strike(facing: Direction) -> Strike {
+        Strike {
+            powered: true,
+            flags: WRITE_FLAGS,
+            announced: facing.opposite(),
+            level_event: STRIKE_EVENT + facing.axis() as i32,
+            after: Some(ACTIVATION_TICKS),
+        }
+    }
+
+    /// `LightningRodBlock.tick @0-25`: `POWERED=false` with flags `3`, then the same announcement.
+    #[inline]
+    pub const fn tick(facing: Direction) -> Strike {
+        Strike {
+            powered: false,
+            flags: WRITE_FLAGS,
+            announced: facing.opposite(),
+            level_event: 0,
+            after: None,
+        }
+    }
+
+    /// `LightningRodBlock.onPlace @13-51`: a rod placed already powered queues the clear it lost when
+    /// it was broken, unless the queue still holds it.
+    #[inline]
+    pub const fn on_place(powered: bool, has_scheduled_tick: bool) -> Option<i32> {
+        if powered && !has_scheduled_tick { Some(ACTIVATION_TICKS) } else { None }
+    }
+
+    /// `LightningRodBlock.affectNeighborsAfterRemoval @0-23`: a powered rod announces its cell when it
+    /// goes, because the neighbours no longer see it.
+    #[inline]
+    pub const fn removal_announces(powered: bool) -> bool { powered }
+
+    /// `LightningRodBlock.ownSignal @0-22`: `POWERED ? 15 : 0`, on every face.
+    #[inline]
+    pub const fn own_signal(powered: bool) -> i32 { super::binary_signal(powered) as i32 }
+
+    /// `LightningRodBlock.getDirectSignal @0-32`: the strike's `15` on `FACING` and nowhere else.
+    #[inline]
+    pub const fn get_direct_signal(powered: bool, facing: Direction, query: Direction) -> i32 {
+        super::signal_on_face(super::binary_signal(powered), facing, query) as i32
+    }
+}
+
+/// `BellBlock` and the phase its block entity holds: a bell is rung by a hand, a projectile, a wind
+/// charge or a rising `POWERED`, and it is the phase — fifty shaking ticks, a search after five, a
+/// resonation of forty — that a bot hears.
+pub mod bell {
+    use crate::neighbor::Direction;
+
+    /// `BellBlockEntity.DURATION` (`<clinit> @3`): how long a ring shakes.
+    pub const RING_TICKS: i32 = 50;
+    /// `BellBlockEntity.TICKS_BEFORE_RESONATION` (`<clinit> @11`): the first search.
+    pub const RESONATE_AFTER: i32 = 5;
+    /// `BellBlockEntity.MAX_RESONATION_TICKS` (`<clinit> @9`): the resonation's length.
+    pub const RESONATION_TICKS: i32 = 40;
+    /// `BellBlockEntity.MIN_TICKS_BETWEEN_SEARCHES` (`<clinit> @7`) and its two radii (`@13`, `@15`).
+    pub const SEARCH_INTERVAL: i32 = 60;
+    pub const SEARCH_RADIUS: i32 = 48;
+    pub const HEAR_RADIUS: i32 = 32;
+    /// `BellBlockEntity.GLOW_DURATION` (`<clinit> @5`): how long the raiders the server glows stay so.
+    pub const GLOW_TICKS: i32 = 60;
+    /// `BellBlock.isProperHit @11-15`: the hit's height above the bell's own `y`.
+    pub const PROPER_HIT_Y: f64 = 0.812_399_983_406_066_9;
+    /// `BellBlock.neighborChanged @55` and `@16` (`setBlock(..., 3)` on both edges).
+    pub const WRITE_FLAGS: i32 = 3;
+    /// `BellBlock.EVENT_BELL_RING` (`@21`): the block event `onHit` queues.
+    pub const RING_EVENT: i32 = 1;
+
+    /// `BellAttachType`'s four rows, in the enum's order — the order the state's property value uses.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Attachment {
+        Floor,
+        Ceiling,
+        SingleWall,
+        DoubleWall,
+    }
+
+    /// `BellBlock.neighborChanged @0-60`: `flag = hasNeighborSignal`; on a disagreement a rise rings
+    /// (`attemptToRing(null, ...) @25-37`, which only the server does) and `POWERED` is written with
+    /// flags `3`. The ring is queued **before** the write, so a watcher sees the block event first.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Edge {
+        pub ring: bool,
+        pub powered: bool,
+        pub flags: i32,
+    }
+
+    #[inline]
+    pub const fn neighbor_changed(powered: bool, has_signal: bool) -> Option<Edge> {
+        if !super::owes(powered, has_signal) {
+            return None;
+        }
+        Some(Edge { ring: has_signal, powered: has_signal, flags: WRITE_FLAGS })
+    }
+
+    /// `BellBlock.onExplosionHit @2-17`: a wind charge that may trigger blocks rings the bell, and then
+    /// the block breaks as any block does.
+    #[inline]
+    pub const fn explosion_rings(can_trigger_blocks: bool) -> bool { can_trigger_blocks }
+
+    /// `BellBlock.isProperHit @0-129`: a hit is proper when it does not come from above
+    /// (`hit_dir.axis() != Y`), lands no higher than [`PROPER_HIT_Y`] above the bell's `y`, and
+    /// reaches the bell's face — the floor's and the ceiling's answer by axis, the wall's by the
+    /// opposite of it, and a ceiling bell takes any hit that passes the height.
+    #[inline]
+    pub fn proper_hit(
+        attachment: Attachment,
+        facing: Direction,
+        hit_dir: Direction,
+        hit_y_offset: f64,
+    ) -> bool {
+        if hit_dir.axis() == crate::shapes::Axis::Y || !(hit_y_offset <= PROPER_HIT_Y) {
+            return false;
+        }
+        match attachment {
+            Attachment::Floor => facing.axis() == hit_dir.axis(),
+            Attachment::Ceiling => true,
+            Attachment::SingleWall | Attachment::DoubleWall => facing.axis() != hit_dir.axis(),
+        }
+    }
+
+    /// The bell's own phase (`BellBlockEntity`), the fields the jar keeps between ticks: `shaking`,
+    /// `ticks`, `resonating`, `resonation_ticks` and the face that was struck.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Ring {
+        pub shaking: bool,
+        pub ticks: i32,
+        pub resonating: bool,
+        pub resonation_ticks: i32,
+        pub click_direction: Option<Direction>,
+    }
+
+    /// What one tick of the phase reports.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct RingTick {
+        /// `@36-81`: the search ran, found raiders, and the resonation started (`BELL_RESONATE`).
+        pub resonated: bool,
+        /// `@110-127`: the resonation reached [`RESONATION_TICKS`], so the end action ran
+        /// (`makeRaidersGlow` on the server, `showBellParticles` on the client) and the flag cleared.
+        pub ended: bool,
+    }
+
+    impl Ring {
+        /// `BellBlockEntity.onHit @0-50` and `triggerEvent @0-33` (event `1`, the one `onHit` queues):
+        /// the struck face is kept, `resonation_ticks` and `ticks` restart, and the bell shakes. The jar
+        /// queues the block event, so a caller plays this where the event lands — the tick after the
+        /// hit.
+        pub fn hit(&mut self, struck: Direction) {
+            self.click_direction = Some(struck);
+            self.resonation_ticks = 0;
+            self.ticks = 0;
+            self.shaking = true;
+        }
+
+        /// `BellBlockEntity.tick @0-128`, one tick of the phase. `raiders_nearby` is the search's
+        /// answer — `areRaidersNearby` over the entities `updateEntities @189-263` gathered once per
+        /// [`SEARCH_INTERVAL`] inside [`SEARCH_RADIUS`].
+        pub fn tick(&mut self, raiders_nearby: bool) -> RingTick {
+            if self.shaking {
+                self.ticks += 1;
+            }
+            if self.ticks >= RING_TICKS {
+                self.shaking = false;
+                self.ticks = 0;
+            }
+            let mut answer = RingTick::default();
+            if self.ticks >= RESONATE_AFTER && self.resonation_ticks == 0 && raiders_nearby {
+                self.resonating = true;
+                answer.resonated = true;
+            }
+            if self.resonating {
+                if self.resonation_ticks < RESONATION_TICKS {
+                    self.resonation_ticks += 1;
+                } else {
+                    answer.ended = true;
+                    self.resonating = false;
+                }
+            }
+            answer
+        }
+    }
+}
+
+/// `DetectorRailBlock`'s redstone reads, the half `crate::block_hooks`' press machinery does not
+/// carry: what a neighbour and a comparator see of a pressed rail.
+pub mod detector_rail {
+    use crate::neighbor::Direction;
+
+    /// `DetectorRailBlock.PRESSED_CHECK_PERIOD` (`<clinit> @9`) is the `20` `crate::sensors` states
+    /// as the rail's `press`, read from that row so the two cannot drift.
+    pub const PRESSED_CHECK_PERIOD: i32 = match crate::sensors::DETECTOR_RAIL.press {
+        Some(press) => press as i32,
+        None => 20,
+    };
+
+    /// `DetectorRailBlock.ownSignal @0-22`: `POWERED ? 15 : 0`, on every face.
+    #[inline]
+    pub const fn own_signal(powered: bool) -> i32 { super::binary_signal(powered) as i32 }
+
+    /// `DetectorRailBlock.getDirectSignal @0-28`: the pressed rail's `15` on its **up** face only, so a
+    /// wire beside it reads the block's signal and not its direct one.
+    #[inline]
+    pub const fn get_direct_signal(powered: bool, query: Direction) -> i32 {
+        super::signal_on_face(super::binary_signal(powered), Direction::Up, query) as i32
+    }
+
+    /// What a pressed rail carries, if anything: `getAnalogOutputSignal @0-98` reads a command cart's
+    /// success count first, then a container cart's fill, and answers `0` for anything else.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Cargo {
+        /// Nothing in `getSearchBB`, or a cart that is neither a command block nor a container.
+        None,
+        /// `MinecartCommandBlock.getCommandBlock().getSuccessCount()` — a raw count, not a `0..=15`.
+        Command { success_count: i32 },
+        /// `AbstractContainerMenu.getRedstoneSignalFromContainer(cart)` — a `0..=15` level.
+        Container { level: i32 },
+    }
+
+    /// `DetectorRailBlock.getAnalogOutputSignal @0-98`: `POWERED` gates the read, a command cart's
+    /// success count wins, a container's fill is second, and nothing else answers `0`.
+    #[inline]
+    pub const fn analog_output(powered: bool, cargo: Cargo) -> i32 {
+        if !powered {
+            return 0;
+        }
+        match cargo {
+            Cargo::None => 0,
+            Cargo::Command { success_count } => success_count,
+            Cargo::Container { level } => level,
+        }
     }
 }
 
