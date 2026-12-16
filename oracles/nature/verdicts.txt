@@ -345,8 +345,8 @@ player_shield_arrow-min.txt PASS
 player_shield_arrow.txt REFUSED
 player_stand.txt PASS
 player_teleport.txt PASS
-player_totem_lethal-min.txt FAIL
-player_totem_lethal.txt FAIL
+player_totem_lethal-min.txt PASS
+player_totem_lethal.txt PASS
 player_use_on_torch-min.txt REFUSED
 player_use_on_torch.txt REFUSED
 player_walk-min.txt FAIL
