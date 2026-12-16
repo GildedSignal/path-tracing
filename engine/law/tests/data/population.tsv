@@ -53,3 +53,201 @@ P_CROWD	3	3	1	0	derived:entity_contact.rs:270-278
 P_CROWD	0	5	0	0	derived:entity_contact.rs:270-278
 P_CROWD	24	24	0	1	derived:entity_contact.rs:24,270-278
 P_CROWD	24	23	0	0	derived:entity_contact.rs:24,270-278
+# The four sources (26.2 server jar): the spawner, the hive, the creaking heart, the sculk catalyst.
+# Every row below is one of their expressions at the bytecode offsets its provenance names, with the
+# draws written out: `-` in a draw column means the jar takes no draw on that path, which is how a
+# refusal's draw count is pinned. `bits` columns are hex, so a float row is exact.
+#   P_ATTR           <bees|creaking> <day tick> <on>                  EnvironmentAttributes + timeline/day.json
+#   P_SPAWNER_CONSTS <delay> <min> <max> <count> <nearby> <player> <range>   BaseSpawner.<init>
+#   P_SPAWNER_TICK   <near> <work> <delay> <fresh|-> <idle|counting:N|attempt>   BaseSpawner.serverTick
+#   P_SPAWNER_DELAY  <min> <max> <draw|-> <delay>                    BaseSpawner.delay
+#   P_SPAWNER_BOX    <px> <py> <pz> <range> <x0> <x1> <up> <z0> <z1> <x> <y> <z>   lambda$serverTick$0
+#   P_SPAWNER_CROWD  <nearby> <max> <crowded>                        BaseSpawner.serverTick
+#   P_SPAWNER_YAW    <draw bits> <yaw bits>                          BaseSpawner.serverTick
+#   P_SPAWNER_RUN    <min> <max> <start delay> <cycle|-> <ticks> <delay after> <rolls>   the counter across ticks
+#   P_HIVE_CONSTS    <occupants> <nectar> <nectarless>               BeehiveBlockEntity constant fields
+#   P_HIVE_DUE       <ticks> <min> <ticks'> <due>                    BeeData.tick
+#   P_HIVE_RELEASE   <stay> <blocked> <released|honey|emergency> <released>   releaseOccupant
+#   P_HIVE_POS       <px> <py> <pz> <step x> <step y> <step z> <blocked> <width bits> <height bits> <x bits> <y bits> <z bits>   releaseOccupant
+#   P_HIVE_WORK      <occupants> <draw|-> <work>                     serverTick
+#   P_HIVE_FLOWER    <hive flower> <bee flower> <draw bits|-> <keeps>   releaseOccupant
+#   P_HIVE_HONEY     <level> <draw|-> <level'>                       releaseOccupant
+#   P_HIVE_STORES    <occupants> <stores>                            addOccupant
+#   P_HIVE_TAKE      <had flower> <coin|-> <taken>                   addOccupant
+#   P_HEART_CONSTS   <reach> <too far> <update> <variance>           CreakingHeartBlockEntity constant fields
+#   P_HEART_STATE    <logs> <protector> <active> <uprooted|awake|dormant>   updateCreakingState
+#   P_HEART_TICKER   <ticker> <draw|-> <next> <fired>                serverTick
+#   P_HEART_STAYS    <active> <persistence> <distance> <holding> <stays>   serverTick
+#   P_HEART_SPAWNS   <awake> <monsters> <peaceful> <player> <spawns>  serverTick
+#   P_HEART_SIGNAL   <distance> <signal>                             computeAnalogOutputSignal
+#   P_HEART_CALLS    <draw> <calls>                                  creakingHurt
+#   P_SCULK_CONSTS   <charge> <cursors> <radius> <shrieker> <cost> <no growth> <decay> <additional> <worldgen>   SculkSpreader
+#   P_SCULK_SPLIT    <charge> <cursors> <last>                       SculkSpreader.addCursors
+#   P_SCULK_PENALTY  <charge> <distance sqr> <no growth radius> <penalty>   SculkBlock.getDecayPenalty
+#   P_SCULK_GROWTH   <charge> <near> <can place> <distance sqr> <decay|-> <additional|-> <spawn|-> <left> <grew>   SculkBlock.attemptUseCharge
+#   P_SCULK_KIND     <draw> <worldgen> <sensor|shrieker:0|shrieker:1>  SculkBlock.getRandomGrowthState
+#   P_SCULK_VEIN     <charge> <scatter> <placed> <draw|-> <left>     SculkVeinBlock.attemptUseCharge
+#   P_SCULK_BLOOM    <draw bits> <pitch bits>                        CatalystListener.bloom
+#   P_SCULK_PULSE    <charge> <faces> <data>                         SculkSpreader.updateCursors
+# The two attributes: `false` by default, `true` between the timeline's keyframes, and the boundary
+# tick is the one that flips.
+P_ATTR	bees	12541	0	jar:EnvironmentAttributes.BEES_STAY_IN_HIVE@1167-1186+timeline/day.json
+P_ATTR	bees	12542	1	jar:EnvironmentAttributes.BEES_STAY_IN_HIVE@1167-1186+timeline/day.json
+P_ATTR	bees	23459	1	jar:EnvironmentAttributes.BEES_STAY_IN_HIVE@1167-1186+timeline/day.json
+P_ATTR	bees	23460	0	jar:EnvironmentAttributes.BEES_STAY_IN_HIVE@1167-1186+timeline/day.json
+P_ATTR	creaking	12599	0	jar:EnvironmentAttributes.CREAKING_ACTIVE@1086-1108+timeline/day.json
+P_ATTR	creaking	12600	1	jar:EnvironmentAttributes.CREAKING_ACTIVE@1086-1108+timeline/day.json
+P_ATTR	creaking	23400	1	jar:EnvironmentAttributes.CREAKING_ACTIVE@1086-1108+timeline/day.json
+P_ATTR	creaking	23401	0	jar:EnvironmentAttributes.CREAKING_ACTIVE@1086-1108+timeline/day.json
+# The spawner's seven defaults, and its counter: a gated tick takes no draw, the -1 marker re-rolls
+# before the countdown, and zero is the pass.
+P_SPAWNER_CONSTS	20	200	800	4	6	16	4	jar:BaseSpawner.<init>@4-50
+P_SPAWNER_TICK	0	1	500	-	idle	jar:BaseSpawner.serverTick@0-16
+P_SPAWNER_TICK	1	0	-1	-	idle	jar:BaseSpawner.serverTick@9-16
+P_SPAWNER_TICK	1	1	500	-	counting:499	jar:BaseSpawner.serverTick@31-48
+P_SPAWNER_TICK	1	1	1	-	counting:0	jar:BaseSpawner.serverTick@31-48
+P_SPAWNER_TICK	1	1	0	-	attempt	jar:BaseSpawner.serverTick@49
+P_SPAWNER_TICK	1	1	-1	205	counting:204	jar:BaseSpawner.serverTick@17-48
+P_SPAWNER_TICK	1	1	-1	200	counting:199	jar:BaseSpawner.serverTick@17-48
+P_SPAWNER_DELAY	200	800	0	200	jar:BaseSpawner.delay@5-48
+P_SPAWNER_DELAY	200	800	5	205	jar:BaseSpawner.delay@5-48
+P_SPAWNER_DELAY	200	800	599	799	jar:BaseSpawner.delay@5-48
+P_SPAWNER_DELAY	700	700	-	700	jar:BaseSpawner.delay@5-27
+P_SPAWNER_DELAY	800	200	-	800	jar:BaseSpawner.delay@16-24
+# One attempt's box: five draws, x's two doubles, nextInt(3), z's two — the order the signature keeps.
+P_SPAWNER_BOX	10	64	-20	4	0.5	0.25	1	0.75	0.0	11.5	64	-16.5	jar:BaseSpawner.lambda$serverTick$0@4-77
+P_SPAWNER_BOX	0	0	0	4	0.0	0.75	0	0.5	0.5	-2.5	-1	0.5	jar:BaseSpawner.lambda$serverTick$0@4-77
+P_SPAWNER_BOX	-7	100	3	4	0.75	0.75	2	0.25	0.0	-6.5	101	4.5	jar:BaseSpawner.lambda$serverTick$0@4-77
+P_SPAWNER_BOX	10	64	-20	0	0.5	0.25	1	0.75	0.0	10.5	64	-19.5	jar:BaseSpawner.lambda$serverTick$0@4-77
+P_SPAWNER_CROWD	6	6	1	jar:BaseSpawner.serverTick@438-458
+P_SPAWNER_CROWD	5	6	0	jar:BaseSpawner.serverTick@438-444
+P_SPAWNER_CROWD	0	6	0	jar:BaseSpawner.serverTick@438-444
+P_SPAWNER_CROWD	7	6	1	jar:BaseSpawner.serverTick@438-444
+P_SPAWNER_YAW	3e800000	42b40000	jar:BaseSpawner.serverTick@476-488
+P_SPAWNER_YAW	3f000000	43340000	jar:BaseSpawner.serverTick@476-488
+P_SPAWNER_YAW	3f400000	43870000	jar:BaseSpawner.serverTick@476-488
+P_SPAWNER_YAW	00000000	00000000	jar:BaseSpawner.serverTick@476-488
+# The counter across ticks: one roll per pass, and one for the -1 marker; `min == max` rolls nothing.
+P_SPAWNER_RUN	200	800	0	5,0	1	205	1	derived:BaseSpawner.serverTick+delay
+P_SPAWNER_RUN	200	800	0	5,0	2	204	1	derived:BaseSpawner.serverTick+delay
+P_SPAWNER_RUN	200	800	0	5,0	206	0	1	derived:BaseSpawner.serverTick+delay
+P_SPAWNER_RUN	200	800	0	5,0	207	200	2	derived:BaseSpawner.serverTick+delay
+P_SPAWNER_RUN	200	800	-1	5,0	1	204	1	derived:BaseSpawner.serverTick+delay
+P_SPAWNER_RUN	0	0	0	-	3	0	3	derived:BaseSpawner.serverTick+delay
+P_SPAWNER_RUN	100	100	0	-	2	99	1	derived:BaseSpawner.serverTick+delay
+# The hive: three occupants, a strict clock, and the two doors an EMERGENCY walks through.
+P_HIVE_CONSTS	3	2400	600	jar:BeehiveBlockEntity.MAX_OCCUPANTS,MIN_OCCUPATION_TICKS_NECTAR,MIN_OCCUPATION_TICKS_NECTARLESS
+P_HIVE_OCCUPATION	0	600	jar:BeehiveBlockEntity$Occupant.of@75-90
+P_HIVE_OCCUPATION	1	2400	jar:BeehiveBlockEntity$Occupant.of@81-90
+P_HIVE_DUE	0	600	1	0	jar:BeehiveBlockEntity$BeeData.tick@0-26
+P_HIVE_DUE	599	600	600	0	jar:BeehiveBlockEntity$BeeData.tick@0-26
+P_HIVE_DUE	600	600	601	1	jar:BeehiveBlockEntity$BeeData.tick@0-26
+P_HIVE_DUE	2400	2400	2401	1	jar:BeehiveBlockEntity$BeeData.tick@0-26
+P_HIVE_DUE	0	0	1	1	jar:BeehiveBlockEntity$BeeData.tick@0-26
+P_HIVE_RELEASE	1	0	released	0	jar:BeehiveBlockEntity.releaseOccupant@1-29
+P_HIVE_RELEASE	0	0	released	1	jar:BeehiveBlockEntity.releaseOccupant@1-29
+P_HIVE_RELEASE	0	1	released	0	jar:BeehiveBlockEntity.releaseOccupant@75-89
+P_HIVE_RELEASE	1	1	released	0	jar:BeehiveBlockEntity.releaseOccupant@1-89
+P_HIVE_RELEASE	1	0	emergency	1	jar:BeehiveBlockEntity.releaseOccupant@20-30
+P_HIVE_RELEASE	0	1	emergency	1	jar:BeehiveBlockEntity.releaseOccupant@80-90
+# The body appears on the hive's face: `0.55 + width / 2` out (f32 halving), half a height down.
+P_HIVE_POS	3	70	-8	1	0	0	1	3f000000	3f000000	400c000000000000	4051900000000000	c01e000000000000	jar:BeehiveBlockEntity.releaseOccupant@268-355
+P_HIVE_POS	3	70	-8	1	0	0	0	3f000000	3f000000	4011333333333333	4051900000000000	c01e000000000000	jar:BeehiveBlockEntity.releaseOccupant@268-355
+P_HIVE_WORK	0	-	0	jar:BeehiveBlockEntity.serverTick@14-39
+P_HIVE_WORK	1	0.0	1	jar:BeehiveBlockEntity.serverTick@26-39
+P_HIVE_WORK	3	0.004	1	jar:BeehiveBlockEntity.serverTick@26-39
+P_HIVE_WORK	3	0.005	0	jar:BeehiveBlockEntity.serverTick@26-39
+P_HIVE_WORK	3	0.5	0	jar:BeehiveBlockEntity.serverTick@26-39
+P_HIVE_FLOWER	1	0	3f000000	1	jar:BeehiveBlockEntity.releaseOccupant@124-155
+P_HIVE_FLOWER	1	0	3f666656	1	jar:BeehiveBlockEntity.releaseOccupant@137-148
+P_HIVE_FLOWER	1	0	3f666666	0	jar:BeehiveBlockEntity.releaseOccupant@137-148
+P_HIVE_FLOWER	1	1	-	0	jar:BeehiveBlockEntity.releaseOccupant@129-134
+P_HIVE_FLOWER	0	0	-	0	jar:BeehiveBlockEntity.releaseOccupant@124-126
+P_HIVE_HONEY	0	0	2	jar:BeehiveBlockEntity.releaseOccupant@198-215
+P_HIVE_HONEY	0	1	1	jar:BeehiveBlockEntity.releaseOccupant@198-215
+P_HIVE_HONEY	3	0	5	jar:BeehiveBlockEntity.releaseOccupant@217-249
+P_HIVE_HONEY	3	1	4	jar:BeehiveBlockEntity.releaseOccupant@217-249
+P_HIVE_HONEY	4	0	5	jar:BeehiveBlockEntity.releaseOccupant@217-226
+P_HIVE_HONEY	4	1	5	jar:BeehiveBlockEntity.releaseOccupant@217-249
+P_HIVE_HONEY	5	-	5	jar:BeehiveBlockEntity.releaseOccupant@192-195
+P_HIVE_STORES	0	1	jar:BeehiveBlockEntity.addOccupant@0-13
+P_HIVE_STORES	2	1	jar:BeehiveBlockEntity.addOccupant@0-13
+P_HIVE_STORES	3	0	jar:BeehiveBlockEntity.addOccupant@0-13
+P_HIVE_TAKE	0	-	1	jar:BeehiveBlockEntity.addOccupant@48-75
+P_HIVE_TAKE	1	0	0	jar:BeehiveBlockEntity.addOccupant@55-67
+P_HIVE_TAKE	1	1	1	jar:BeehiveBlockEntity.addOccupant@55-75
+# The heart: a ticker that fires below zero, a protector kept while the heart is AWAKE and near, and
+# a signal that falls a step per 2.13 blocks.
+P_HEART_CONSTS	32	34.0	20	5	jar:CreakingHeartBlockEntity.PLAYER_DETECTION_RANGE,DISTANCE_CREAKING_TOO_FAR,UPDATE_TICKS,UPDATE_TICKS_VARIANCE
+P_HEART_STATE	0	0	0	uprooted	jar:CreakingHeartBlockEntity.updateCreakingState@0-29
+P_HEART_STATE	0	0	1	uprooted	jar:CreakingHeartBlockEntity.updateCreakingState@0-29
+P_HEART_STATE	1	0	1	awake	jar:CreakingHeartBlockEntity.updateCreakingState@30-53
+P_HEART_STATE	1	0	0	dormant	jar:CreakingHeartBlockEntity.updateCreakingState@56-73
+P_HEART_STATE	0	1	1	awake	jar:CreakingHeartBlockEntity.updateCreakingState@30-53
+P_HEART_STATE	0	1	0	dormant	jar:CreakingHeartBlockEntity.updateCreakingState@56-73
+P_HEART_TICKER	20	-	19	0	jar:CreakingHeartBlockEntity.serverTick@216-230
+P_HEART_TICKER	1	-	0	0	jar:CreakingHeartBlockEntity.serverTick@216-230
+P_HEART_TICKER	0	0	20	1	jar:CreakingHeartBlockEntity.serverTick@231-260
+P_HEART_TICKER	0	3	23	1	jar:CreakingHeartBlockEntity.serverTick@231-260
+P_HEART_STAYS	1	0	0.0	0	1	jar:CreakingHeartBlockEntity.serverTick@333-377
+P_HEART_STAYS	1	0	34.0	0	1	jar:CreakingHeartBlockEntity.serverTick@361-369
+P_HEART_STAYS	1	0	34.5	0	0	jar:CreakingHeartBlockEntity.serverTick@361-380
+P_HEART_STAYS	0	0	1.0	0	0	jar:CreakingHeartBlockEntity.serverTick@333-350
+P_HEART_STAYS	1	1	1.0	0	0	jar:CreakingHeartBlockEntity.serverTick@353-358
+P_HEART_STAYS	1	0	1.0	1	0	jar:CreakingHeartBlockEntity.serverTick@372-377
+P_HEART_SPAWNS	1	1	0	1	1	jar:CreakingHeartBlockEntity.serverTick@386-449
+P_HEART_SPAWNS	0	1	0	1	0	jar:CreakingHeartBlockEntity.serverTick@386-400
+P_HEART_SPAWNS	1	0	0	1	0	jar:CreakingHeartBlockEntity.serverTick@401-425
+P_HEART_SPAWNS	1	1	1	1	0	jar:CreakingHeartBlockEntity.serverTick@409-425
+P_HEART_SPAWNS	1	1	0	0	0	jar:CreakingHeartBlockEntity.serverTick@451-453
+P_HEART_SIGNAL	0.0	15	jar:CreakingHeartBlockEntity.computeAnalogOutputSignal@19-49
+P_HEART_SIGNAL	1.0	15	jar:CreakingHeartBlockEntity.computeAnalogOutputSignal@19-49
+P_HEART_SIGNAL	8.0	12	jar:CreakingHeartBlockEntity.computeAnalogOutputSignal@19-49
+P_HEART_SIGNAL	16.0	8	jar:CreakingHeartBlockEntity.computeAnalogOutputSignal@19-49
+P_HEART_SIGNAL	24.0	4	jar:CreakingHeartBlockEntity.computeAnalogOutputSignal@19-49
+P_HEART_SIGNAL	32.0	0	jar:CreakingHeartBlockEntity.computeAnalogOutputSignal@24-49
+P_HEART_SIGNAL	34.0	0	jar:CreakingHeartBlockEntity.computeAnalogOutputSignal@24-49
+P_HEART_SIGNAL	-5.0	15	jar:CreakingHeartBlockEntity.computeAnalogOutputSignal@24-49
+P_HEART_CALLS	0	2	jar:CreakingHeartBlockEntity.creakingHurt@66-80
+P_HEART_CALLS	1	3	jar:CreakingHeartBlockEntity.creakingHurt@66-80
+# The catalyst's spreader: 1,000 of charge per cursor, 32 cursors, a decay penalty of at least one
+# level, and a growth that costs its full price whether it is placed or refused.
+P_SCULK_CONSTS	1000	32	24	11	10	4	10	5	0	jar:SculkSpreader.MAX_CHARGE,MAX_CURSORS,MAX_GROWTH_RATE_RADIUS,SHRIEKER_PLACEMENT_RATE+createLevelSpreader@0-17
+P_SCULK_CONSTS	1000	32	24	11	50	1	5	10	1	jar:SculkSpreader.createWorldGenSpreader@0-17
+P_SCULK_SPLIT	2500	3	500	jar:SculkSpreader.addCursors@0-32
+P_SCULK_SPLIT	1000	1	1000	jar:SculkSpreader.addCursors@0-32
+P_SCULK_SPLIT	999	1	999	jar:SculkSpreader.addCursors@0-32
+P_SCULK_SPLIT	0	0	0	jar:SculkSpreader.addCursors@0-32
+P_SCULK_SPLIT	31500	32	500	jar:SculkSpreader.addCursor@0-26
+P_SCULK_SPLIT	33000	32	1000	jar:SculkSpreader.addCursor@0-26
+P_SCULK_PENALTY	1000	36.0	4	5	jar:SculkBlock.getDecayPenalty@0-59
+P_SCULK_PENALTY	1000	100.0	4	45	jar:SculkBlock.getDecayPenalty@0-59
+P_SCULK_PENALTY	1000	16.0	4	1	jar:SculkBlock.getDecayPenalty@0-59
+P_SCULK_PENALTY	1000	576.0	4	500	jar:SculkBlock.getDecayPenalty@0-59
+P_SCULK_PENALTY	10	400.0	4	3	jar:SculkBlock.getDecayPenalty@46-59
+P_SCULK_PENALTY	1	0.0	4	1	jar:SculkBlock.getDecayPenalty@46-59
+P_SCULK_GROWTH	1000	0	1	400.0	0	-	5	990	1	jar:SculkBlock.attemptUseCharge@104-191
+P_SCULK_GROWTH	1000	0	1	400.0	3	-	-	1000	0	jar:SculkBlock.attemptUseCharge@6-28
+P_SCULK_GROWTH	5	0	1	25.0	0	-	9	0	0	jar:SculkBlock.attemptUseCharge@182-191
+P_SCULK_GROWTH	100	1	0	0.0	0	1	-	100	0	jar:SculkBlock.attemptUseCharge@63-80
+P_SCULK_GROWTH	100	1	0	0.0	0	0	-	99	0	jar:SculkBlock.attemptUseCharge@81-103
+P_SCULK_GROWTH	10	0	0	400.0	0	0	-	7	0	jar:SculkBlock.attemptUseCharge@81-103
+P_SCULK_GROWTH	0	0	1	0.0	-	-	-	0	0	jar:SculkBlock.attemptUseCharge@6-26
+P_SCULK_KIND	0	0	shrieker:0	jar:SculkBlock.getRandomGrowthState@0-35
+P_SCULK_KIND	0	1	shrieker:1	jar:SculkBlock.getRandomGrowthState@11-25
+P_SCULK_KIND	1	0	sensor	jar:SculkBlock.getRandomGrowthState@36-42
+P_SCULK_KIND	10	1	sensor	jar:SculkBlock.getRandomGrowthState@36-42
+P_SCULK_VEIN	1000	1	1	-	999	jar:SculkVeinBlock.attemptUseCharge@0-27
+P_SCULK_VEIN	1000	1	0	0	500	jar:SculkVeinBlock.attemptUseCharge@28-54
+P_SCULK_VEIN	1000	1	0	1	1000	jar:SculkVeinBlock.attemptUseCharge@57-61
+P_SCULK_VEIN	9	0	0	0	4	jar:SculkVeinBlock.attemptUseCharge@43-54
+P_SCULK_VEIN	1	0	0	0	0	jar:SculkVeinBlock.attemptUseCharge@43-54
+P_SCULK_BLOOM	00000000	3f19999a	jar:SculkCatalystBlockEntity$CatalystListener.bloom@76-102
+P_SCULK_BLOOM	3e800000	3f333334	jar:SculkCatalystBlockEntity$CatalystListener.bloom@85-98
+P_SCULK_BLOOM	3f000000	3f4ccccd	jar:SculkCatalystBlockEntity$CatalystListener.bloom@85-98
+P_SCULK_BLOOM	3f400000	3f666667	jar:SculkCatalystBlockEntity$CatalystListener.bloom@85-98
+P_SCULK_BLOOM	3f800000	3f800000	jar:SculkCatalystBlockEntity$CatalystListener.bloom@85-98
+P_SCULK_PULSE	0	0	64	jar:SculkSpreader.updateCursors@349-395
+P_SCULK_PULSE	1	0	64	jar:SculkSpreader.updateCursors@349-395
+P_SCULK_PULSE	1000	0	256	jar:SculkSpreader.updateCursors@349-395
+P_SCULK_PULSE	10000	63	383	jar:SculkSpreader.updateCursors@349-395
