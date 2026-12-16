@@ -194,10 +194,7 @@ pub enum Tick {
 /// row stays the only place the numbers live.
 pub fn tick(world: &impl crate::World, body: &mut PrimedTnt) -> Tick {
     PRIMED.gravity(&mut body.vel, body.in_water);                     // applyGravity
-    let bounds = body.aabb();
-    let moved = crate::basis::sweep::moved(world, bounds, crate::CollisionContext::empty(bounds.min.y), body.vel);
-    let settled = crate::basis::body::settle(&mut body.pos, &mut body.vel, moved);
-    body.on_ground = settled.below();
+    body.on_ground = crate::basis::body::moves(world, body.aabb(), &mut body.pos, &mut body.vel).below();
     body.vel = PRIMED.friction_drag(body.vel, body.vel.y, 1.0);       // getDeltaMovement().scale(getAirDrag())
     if body.on_ground {
         body.vel = body.vel.multiply(GROUND_DAMP);                    // @46-63

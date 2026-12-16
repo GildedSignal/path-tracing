@@ -186,6 +186,33 @@ pub fn lava_drag(v: Vec3, gravity: f64, falling: bool, shallow: bool) -> Vec3 {
     if gravity == 0.0 { sunk } else { sunk.plus(Vec3::new(0.0, -gravity / 4.0, 0.0)) }
 }
 
+/// `LivingEntity.travel`'s medium question: `shouldTravelInFluid` asks `isInLava` (the box stands in
+/// lava at all, `height` its depth) and `travelInLava` takes `isInShallowFluid`'s line,
+/// `getFluidJumpThreshold`: `getEyeHeight() < 0.4 ? 0.0 : 0.4`. `None` is a body out of lava, which
+/// travels in air. Water's arm is not landed: no scenario parts on a living body's motion in water first.
+#[inline]
+pub fn lava_medium(height: f64, eye: f32) -> Option<bool> {
+    (height > 0.0).then(|| height <= if eye < 0.4 { 0.0 } else { 0.4 })
+}
+
+/// `LivingEntity.travel` once the input is in the velocity: the move (`swept` answers the clip of the
+/// wanted motion, `settle` applies it and stops the hit axes), then the medium's drag — lava's
+/// ([`lava_drag`], `Some(shallow)`) or the air's: `Entity.move`'s `getBlockSpeedFactor` read where
+/// the move left the body (`factor`), then [`LIVING`]'s drag with the ground's `friction` and gravity.
+pub fn travel(p: &mut Vec3, v: &mut Vec3, lava: Option<bool>, friction: f32, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32) -> Moved {
+    let falling = v.y <= 0.0;
+    let moved = settle(p, v, swept(*v));
+    *v = match lava {
+        Some(shallow) => lava_drag(*v, LIVING.gravity, falling, shallow),
+        None => {
+            let f = factor(*p) as f64;
+            let s = if f != 1.0 { v.multiply(Vec3::new(f, 1.0, f)) } else { *v };
+            LIVING.after_move(s, friction, |v| v.y -= LIVING.gravity)   // Attributes.GRAVITY
+        }
+    };
+    moved
+}
+
 /// `Entity.getBlockSpeedFactor` over the two cells the jar reads: the one at the body's feet, and
 /// the one below it when the feet's is neutral. A water cell stops at the feet (the jar excludes
 /// water and a bubble column from the look under), so a body standing in water keeps the water's
@@ -202,6 +229,42 @@ pub fn speed_factor(here: &crate::Block, below: &crate::Block) -> f32 {
 #[inline(always)]
 pub fn below_cell(position: Vec3) -> crate::BlockPos {
     crate::world::block_pos(Vec3::new(position.x, position.y - 0.500001, position.z))
+}
+
+/// A body the ray can meet (`ProjectileUtil.getHitResult`'s candidate): an id, its box, and
+/// whether it takes the hit at all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target { pub id: u64, pub aabb: crate::Aabb, pub can_hit: bool }
+
+/// What a projectile's move ended on. `Miss` is the jar's `HitResult.Type.MISS`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit { Miss, Block { location: Vec3 }, Entity { id: u64, location: Vec3 } }
+
+/// `ProjectileUtil.computeMargin` (`@0-19`): `Mth.clamp((tickCount - 2) / 20.0f, 0.0f, 0.3f)`.
+#[inline]
+pub fn margin(tick_count: i32) -> f32 {
+    crate::math::clamp_f32((tick_count - 2) as f32 / 20.0f32, 0.0f32, 0.3f32)
+}
+
+/// The move of a projectile, which nothing stops (`ProjectileUtil.getHitResultOnMoveVector @0-32` +
+/// `getHitResult @0-85`): `ClipContext.Block.COLLIDER` with `Fluid.NONE` down the segment, then the
+/// sweep over a box of the row's `size` grown by the delta and `1.0`, each target grown by
+/// [`margin`]; the nearest entity wins over the block. Answers the hit and where the body lands.
+pub fn trace(world: &impl crate::World, from: Vec3, delta: Vec3, tick_count: i32, size: (f32, f32), targets: &[Target]) -> (Hit, Vec3) {
+    let mut to = from.plus(delta);
+    let ctx = crate::CollisionContext::empty(from.y);
+    let ray = crate::basis::ray::clip(from, to, crate::basis::ray::ClipFluidMode::None, |pos| (world.collision_shape(pos, ctx), None, 0.0, false));
+    let mut hit = Hit::Miss;
+    if ray.is_hit() { to = ray.location(); hit = Hit::Block { location: to }; }
+    let sweep = crate::Aabb::from_bottom(from, size.0, size.1).expand(delta).deflate(-1.0);
+    let grow = margin(tick_count) as f64;
+    let (mut nearest, mut best) = (f64::MAX, None);
+    for t in targets.iter().filter(|t| t.can_hit && sweep.intersects(t.aabb)) {
+        let Some(location) = t.aabb.deflate(-grow).clip_or_inside(from, to) else { continue };
+        let distance = from.minus(location).length_sqr();
+        if distance < nearest { nearest = distance; best = Some((t.id, location)); }
+    }
+    match best { Some((id, location)) => (Hit::Entity { id, location }, location), None => (hit, to) }
 }
 
 /// `Entity.getInputVector`: the input, normalised past length 1, scaled by the
@@ -264,9 +327,42 @@ pub fn settle(p: &mut Vec3, v: &mut Vec3, moved: Vec3) -> Moved {
     m
 }
 
+/// `Entity.moveTowardsClosestSpace(x, y, z)`, the push of a body whose box clashes (`noPhysics`, the
+/// sweep off): of the north, south, west and east sides and the top of the cell holding `at`, the
+/// nearest whose collision shape is not a full block (`full`), the top when none is; the velocity
+/// keeps three quarters and that axis becomes the side's step times `0.1 + 0.2 * draw` (`nextFloat`).
+pub fn closest_space(at: Vec3, v: Vec3, draw: f32, full: impl Fn(crate::BlockPos) -> bool) -> Vec3 {
+    let c = crate::world::block_pos(at);
+    let rel = [at.x - c[0] as f64, at.y - c[1] as f64, at.z - c[2] as f64];
+    let (mut best, mut nearest) = ((1, 1), f64::MAX);
+    for (axis, step) in [(2, -1), (2, 1), (0, -1), (0, 1), (1, 1)] {
+        let mut n = c;
+        n[axis] += step;
+        let d = if step > 0 { 1.0 - rel[axis] } else { rel[axis] };
+        if !full(n) && d < nearest { (best, nearest) = ((axis, step), d); }
+    }
+    let mut w = [v.x * 0.75, v.y * 0.75, v.z * 0.75];
+    w[best.0] = (best.1 as f32 * (draw * 0.2f32 + 0.1f32)) as f64;
+    Vec3::new(w[0], w[1], w[2])
+}
+
+/// `Entity.move` whole for a body that is not living and has no step-up (`maxUpStep` 0): the sweep
+/// of `*v` from `bounds`, then [`settle`].
+pub fn moves(world: &impl crate::World, bounds: crate::Aabb, p: &mut Vec3, v: &mut Vec3) -> Moved {
+    settle(p, v, crate::basis::sweep::moved(world, bounds, crate::CollisionContext::empty(bounds.min.y), *v))
+}
+
 /// A body's first velocity and facing from an aim (`Projectile.shoot`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Launch { pub velocity: Vec3, pub y_rot: f32, pub x_rot: f32 }
+impl Launch {
+    /// `Projectile.shoot(x, y, z, power, inaccuracy)`: the shot along a direction and its facing.
+    pub fn along(direction: Vec3, power: f32, inaccuracy: f32, draws: [f64; 6]) -> Self {
+        let velocity = shoot(direction, power, spread(inaccuracy, draws));
+        let (y_rot, x_rot) = facing(velocity);
+        Self { velocity, y_rot, x_rot }
+    }
+}
 
 /// `RandomSource.triangle(center, spread)` (`@0-17`): `center + spread * (nextDouble - nextDouble)`,
 /// two draws. The add is kept, so a `-0.0` draw difference lands on `+0.0` — the add is what makes

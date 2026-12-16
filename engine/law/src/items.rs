@@ -525,6 +525,7 @@ pub fn tick(
     now: i32,
     fluid: Fluid,
     friction: f32,
+    escape: impl FnOnce(Vec3, Vec3) -> Option<Vec3>,
     move_body: impl FnOnce(Vec3, Vec3) -> Vec3,
 ) -> TickEvents {
     // The four crossings are read from the schedule the item carries, not counted down here:
@@ -547,6 +548,9 @@ pub fn tick(
             }
         }
     }
+    // `noPhysics` (135-218): a box that clashes is pushed toward the closest space (`escape` answers
+    // `body::closest_space`), and its move is the sweep off: `setPos`, no axis stops, `onGround` kept.
+    let through = escape(body.position, body.velocity).map(|v| body.velocity = v).is_some();
     let h2 = body.velocity.horizontal_sqr();
     let move_runs = !body.on_ground
         || h2 > REST_HORIZ_SPEED_SQR
@@ -554,8 +558,9 @@ pub fn tick(
     if move_runs {
         let wanted = body.velocity;
         let at = body.position;
-        let m = crate::basis::body::settle(&mut body.position, &mut body.velocity, move_body(at, wanted));
-        body.on_ground = m.below();
+        if through { body.position = at.plus(wanted); } else {
+            body.on_ground = crate::basis::body::settle(&mut body.position, &mut body.velocity, move_body(at, wanted)).below();
+        }
         body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, if body.on_ground { friction } else { 1.0 });
         if body.on_ground && body.velocity.y < 0.0 {
             body.velocity.y *= -0.5;
@@ -1098,12 +1103,12 @@ mod item_entity_tests {
             (0x3FA006DE1ECE7435, 0xBFA7D96498C40D11, 0x3FB5F8CC417D9185),
         ];
         for (t, e) in expect.iter().enumerate() {
-            tick(&mut body, t as i32 + 1, Fluid::None, 0.6, |at, wanted| plane(Some(64.0), at, wanted));
+            tick(&mut body, t as i32 + 1, Fluid::None, 0.6, |_, _| None, |at, wanted| plane(Some(64.0), at, wanted));
             assert_eq!((bits_d(body.velocity.x), bits_d(body.velocity.y), bits_d(body.velocity.z)), *e, "tick {}", t + 1);
         }
         // run to t24: the item has landed and rests at y = 64 exactly (restitution clamps to ground)
         for at in 7..=24 {
-            tick(&mut body, at, Fluid::None, 0.6, |at, wanted| plane(Some(64.0), at, wanted));
+            tick(&mut body, at, Fluid::None, 0.6, |_, _| None, |at, wanted| plane(Some(64.0), at, wanted));
         }
         assert_eq!(bits_d(body.position.y), 0x4050000000000000);
     }
@@ -1117,7 +1122,7 @@ mod item_entity_tests {
             (0x3FA8D64D8B2E9CCDu64, 0xBFBDFAEBCDB95AAF, 0xBFA8D64D8B2E9CCD),
             (0x3FA818D35E513B87, 0xBFBD414F689B74C6, 0xBFA818D35E513B87),
         ].into_iter().enumerate() {
-            tick(&mut b, at as i32 + 1, Fluid::Water, 0.6, |at, wanted| plane(None, at, wanted));
+            tick(&mut b, at as i32 + 1, Fluid::Water, 0.6, |_, _| None, |at, wanted| plane(None, at, wanted));
             assert_eq!((bits_d(b.velocity.x), bits_d(b.velocity.y), bits_d(b.velocity.z)), (ex, ey, ez));
         }
     }

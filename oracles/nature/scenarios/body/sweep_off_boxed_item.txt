@@ -1,0 +1,15 @@
+# sweep_off_boxed_item: the sweep off (`noPhysics`). A wire with nothing under it drops its item in a
+# cell walled on four sides; at tick 4 the cell itself turns to stone, so the item's box clashes.
+# `ItemEntity.tick` then sets `noPhysics` and `Entity.moveTowardsClosestSpace` pushes it toward the one
+# side that is not a full block, the top, with one `nextFloat` from its own random; `Entity.move` is
+# `setPos(pos + v)`: no axis stops, `onGround` kept. The body row is the item's; only the sweep is off.
+box 0 -2 0 16 12 16
+ticks 40
+seed 3953665521670261466
+fill 0 0 0 15 0 15 minecraft:stone
+fill 7 6 8 7 6 8 minecraft:stone
+fill 9 6 8 9 6 8 minecraft:stone
+fill 8 6 7 8 6 7 minecraft:stone
+fill 8 6 9 8 6 9 minecraft:stone
+set 8 6 8 minecraft:redstone_wire
+at 4 set 8 6 8 minecraft:stone

@@ -1,0 +1,13 @@
+# breaks_on_contact_frogspawn: a body that breaks what it meets. Sand falls onto frogspawn floating on
+# a water pool; the tick its box covers the spawn's cell, `Entity.checkInsideBlocks` runs
+# `FrogspawnBlock.entityInside`, which destroys the spawn for a falling block and drops nothing; the
+# sand then sinks through the water and lands on the floor.
+box -3 -2 -3 18 20 18
+ticks 80
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+fill 7 1 7 9 2 9 minecraft:stone
+set 8 1 8 minecraft:water
+set 8 2 8 minecraft:water
+set 8 3 8 minecraft:frogspawn
+at 0 set 8 12 8 minecraft:sand

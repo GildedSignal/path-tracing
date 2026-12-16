@@ -12,7 +12,8 @@
 //! chunk check, then calls `resetFallDistance()` before `hurtServer(5.0f)`.
 //! At DataVersion 5023, both landing branches zero the owner's velocity.
 
-use crate::{interact, Aabb, CollisionContext, Vec3, World};
+use crate::basis::body::{trace, Hit, Target};
+use crate::{interact, Vec3, World};
 
 pub const PEARL_SHOOT_POWER: f32 = 1.5;
 pub const PEARL_INACCURACY: f32 = 1.0;
@@ -136,20 +137,6 @@ impl PearlState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PearlEntityTarget {
-    pub id: u64,
-    pub aabb: Aabb,
-    pub can_hit: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PearlHit {
-    Miss,
-    Block { location: Vec3 },
-    Entity { id: u64, location: Vec3 },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PearlLanding {
     pub teleport_pos: Vec3,
     pub reset_fall_distance: bool,
@@ -164,76 +151,6 @@ impl PearlLanding {
     }
 }
 
-/// `EntityDimensions.makeBoundingBox` for `EntityTypes.ENDER_PEARL` (0.25 x 0.25).
-pub fn pearl_aabb(pos: Vec3) -> Aabb {
-    Aabb::from_bottom(pos, PEARL_WIDTH, PEARL_HEIGHT)
-}
-
-/// `ProjectileUtil.computeMargin` (`@0-19`): `Mth.clamp((tickCount - 2) / 20.0f, 0.0f, 0.3f)`.
-pub fn compute_margin(tick_count: i32) -> f32 {
-    crate::math::clamp_f32((tick_count - 2) as f32 / 20.0f32, 0.0f32, 0.3f32)
-}
-
-/// `ProjectileUtil.getHitResultOnMoveVector` (`@0-32`) + `getHitResult` (`@0-85`):
-/// `ClipContext.Block.COLLIDER`, `ClipContext.Fluid.NONE`, entity sweep
-/// `bb.expandTowards(delta).inflate(1.0)` with `compute_margin`. Entity hit wins.
-pub fn pearl_raytrace(
-    world: &impl World,
-    pearl: &PearlState,
-    entities: &[PearlEntityTarget],
-) -> PearlHit {
-    trace_motion(world, pearl.pos, pearl.vel, pearl.tick_count, (PEARL_WIDTH, PEARL_HEIGHT), entities).0
-}
-
-/// `ProjectileUtil.getHitResultOnMoveVector` for any projectile body: the ray with
-/// `ClipContext.Block.COLLIDER` and `Fluid.NONE`, then the entity sweep over the body's own box
-/// (`size`) grown by the margin. The pearl was its first caller; a fireball is the second, and its
-/// `size` is the only thing that differs (`EntityTypes.FIREBALL`, `EntityTypes.SMALL_FIREBALL`).
-pub(crate) fn trace_motion(
-    world: &impl World,
-    from: Vec3,
-    delta: Vec3,
-    tick_count: i32,
-    size: (f32, f32),
-    entities: &[PearlEntityTarget],
-) -> (PearlHit, Vec3) {
-    let mut to = from.plus(delta);
-    let ctx = CollisionContext::empty(from.y);
-
-    let hit = crate::basis::ray::clip(from, to, crate::basis::ray::ClipFluidMode::None, |pos| (world.collision_shape(pos, ctx), None, 0.0, false));
-    let block_hit = hit.is_hit().then(|| hit.location());
-    let result = match block_hit {
-        Some(location) => {
-            to = location;
-            PearlHit::Block { location }
-        }
-        None => PearlHit::Miss,
-    };
-
-    // ProjectileUtil.getHitResult @54-81: bb.expandTowards(delta).inflate(1.0)
-    let sweep = crate::Aabb::from_bottom(from, size.0, size.1).expand(delta).deflate(-1.0);
-    let margin = compute_margin(tick_count) as f64;
-    let mut best_dist = f64::MAX;
-    let mut best_entity = None;
-    for target in entities {
-        if !target.can_hit || !sweep.intersects(target.aabb) {
-            continue;
-        }
-        let inflated = target.aabb.deflate(-margin);
-        if let Some(loc) = inflated.clip_or_inside(from, to) {
-            let dist = from.minus(loc).length_sqr();
-            if dist < best_dist {
-                best_dist = dist;
-                best_entity = Some((target.id, loc));
-            }
-        }
-    }
-    if let Some((id, location)) = best_entity {
-        return (PearlHit::Entity { id, location }, location);
-    }
-    (result, to)
-}
-
 /// One server frame (`ServerLevel.tickNonPassenger` + `ThrowableProjectile.tick` +
 /// `ThrownEnderpearl.onHit`):
 /// records `old_pos`, increments `tick_count`, applies gravity (`-0.03`) before drag
@@ -243,7 +160,7 @@ pub(crate) fn trace_motion(
 pub fn pearl_tick(
     world: &impl World,
     pearl: &mut PearlState,
-    entities: &[PearlEntityTarget],
+    entities: &[Target],
     owner_teleportable: bool,
 ) -> Option<PearlLanding> {
     pearl.old_pos = pearl.pos;
@@ -251,7 +168,7 @@ pub fn pearl_tick(
     pearl.tick_count += 1;
     use crate::basis::body::{Medium, Order, THROWABLE};
     let (hit, endpoint) = THROWABLE.advance(Order::GravityDragMove, &mut pearl.vel, Medium::Steady(pearl.in_water), 1.0, |delta| {
-        trace_motion(world, pearl.pos, delta, pearl.tick_count, (PEARL_WIDTH, PEARL_HEIGHT), entities)
+        trace(world, pearl.pos, delta, pearl.tick_count, (PEARL_WIDTH, PEARL_HEIGHT), entities)
     });
     pearl.pos = endpoint;
     // `ThrowableProjectile.tick @53-58`: `setPos` onto the hit point or the moved one, then
@@ -259,7 +176,7 @@ pub fn pearl_tick(
     let (yaw, _pitch) = crate::basis::body::facing(pearl.vel);
     pearl.yaw = crate::basis::body::lerp_rotation(pearl.yaw_old, yaw);
 
-    if hit != PearlHit::Miss && owner_teleportable {
+    if hit != Hit::Miss && owner_teleportable {
         Some(PearlLanding {
             teleport_pos: pearl.old_pos,
             reset_fall_distance: true,
@@ -275,7 +192,7 @@ pub fn pearl_tick(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Block, BoxWorld, Fluid, FluidFlowBlock, FluidKind};
+    use crate::{Aabb, Block, BoxWorld, Fluid, FluidFlowBlock, FluidKind};
 
     #[test]
     fn pearl_air_and_water_drag_gravity_order_witnesses() {
@@ -371,9 +288,9 @@ mod tests {
         // computeMargin(tickCount) (evidence.txt:191-200, check-adv-out.txt:7)
         let expected_margins = [0.0f32, 0.0, 0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.3, 0.3, 0.3, 0.3];
         for (t, &exp) in expected_margins.iter().enumerate() {
-            assert_eq!(compute_margin(t as i32).to_bits(), exp.to_bits(), "t={t}");
+            assert_eq!(crate::basis::body::margin(t as i32).to_bits(), exp.to_bits(), "t={t}");
         }
-        assert_eq!(compute_margin(1000).to_bits(), 0.3f32.to_bits());
+        assert_eq!(crate::basis::body::margin(1000).to_bits(), 0.3f32.to_bits());
 
         // Clip-mode corridor (evidence.txt:186-189): grass(empty collider) x=2, water x=3, stone x=4
         let mut corridor = BoxWorld::default();
@@ -396,8 +313,8 @@ mod tests {
         corridor.fill([4, 64, 0], [4, 66, 0], Block::full());
         let probe = PearlState::new(Vec3::new(0.5, 65.5, 0.5), Vec3::new(5.0, 0.0, 0.0));
         assert_eq!(
-            pearl_raytrace(&corridor, &probe, &[]),
-            PearlHit::Block {
+            trace(&corridor, probe.pos, probe.vel, probe.tick_count, (PEARL_WIDTH, PEARL_HEIGHT), &[]).0,
+            Hit::Block {
                 location: Vec3::new(
                     f64::from_bits(0x4010_0000_0000_0000),
                     f64::from_bits(0x4050_6000_0000_0000),
@@ -407,14 +324,14 @@ mod tests {
         );
 
         // Entity hit wins over block hit + margin sweep
-        let entity = PearlEntityTarget {
+        let entity = Target {
             id: 7,
             aabb: Aabb::new(1.5, 65.0, 0.0, 2.5, 66.0, 1.0),
             can_hit: true,
         };
         assert_eq!(
-            pearl_raytrace(&corridor, &probe, &[entity]),
-            PearlHit::Entity { id: 7, location: Vec3::new(1.5, 65.5, 0.5) }
+            trace(&corridor, probe.pos, probe.vel, probe.tick_count, (PEARL_WIDTH, PEARL_HEIGHT), &[entity]).0,
+            Hit::Entity { id: 7, location: Vec3::new(1.5, 65.5, 0.5) }
         );
 
         // trace2-landing (evidence.txt:175-185): stone top face y=64, start (0.5, 65.5, 0.5), vy=-1.0

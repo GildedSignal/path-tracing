@@ -3,7 +3,7 @@
 //! `basis::body::launch` with the item's power, inaccuracy and roll.
 
 use crate::{math, Vec3};
-use crate::basis::body::{facing, shoot, spread, Launch};
+use crate::basis::body::Launch;
 use crate::items::linear;
 
 /// `Entity.calculateViewVector @0-67` in `f32`:
@@ -201,9 +201,7 @@ pub fn crossbow_launch(
         up.2 as f64,
     );
     let shot = joml_rotate_vec3f(view, q);
-    let velocity = shoot(Vec3::new(shot.0 as f64, shot.1 as f64, shot.2 as f64), speed, spread(inaccuracy, draws));
-    let (y_rot, x_rot) = facing(velocity);
-    Launch { velocity, y_rot, x_rot }
+    Launch::along(Vec3::new(shot.0 as f64, shot.1 as f64, shot.2 as f64), speed, inaccuracy, draws)
 }
 
 // ============================================================================

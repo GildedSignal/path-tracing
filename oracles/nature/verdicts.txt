@@ -154,6 +154,7 @@ box_39-min.txt FAIL
 box_39.txt FAIL
 box_40-min.txt FAIL
 box_40.txt FAIL
+breaks_on_contact_frogspawn.txt PASS
 brush_high.txt PASS
 brush_into_water.txt PASS
 brush_onto_slab.txt PASS
@@ -178,7 +179,7 @@ cmd_setblock.txt PASS
 cmd_setblock_sand.txt PASS
 cmd_summon.txt PASS
 cmd_summon_mob.txt FAIL
-cmd_time-min.txt FAIL
+cmd_time-min.txt INERT
 cmd_time.txt FAIL
 cmd_weather.txt FAIL
 cobweb_beside.txt PASS
@@ -272,7 +273,7 @@ item_in_water.txt PASS
 item_on_ice-min.txt PASS
 item_on_ice.txt PASS
 item_two_drops.txt PASS
-item_wall_in_the_cell.txt FAIL
+item_wall_in_the_cell.txt PASS
 ladder_beside_change.txt PASS
 ladder_wall_gone.txt PASS
 lava_against_doors.txt FAIL
@@ -400,6 +401,7 @@ suspicious_sand_h16.txt PASS
 suspicious_sand_h2.txt PASS
 suspicious_sand_h40.txt PASS
 suspicious_sand_h5.txt PASS
+sweep_off_boxed_item.txt PASS
 through_wire.txt PASS
 tnt_primed-min.txt REFUSED
 tnt_primed.txt REFUSED

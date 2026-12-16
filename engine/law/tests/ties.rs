@@ -277,7 +277,7 @@ impl Facts {
         let born = self.born();
         for (step, slot) in cycle.iter_mut().enumerate() {
             *slot = body;
-            items::tick(&mut body, born + step as i32 + 1, Fluid::None, STONE, floor);
+            items::tick(&mut body, born + step as i32 + 1, Fluid::None, STONE, |_, _| None, floor);
         }
         Phase { facts: *self, cycle }
     }
@@ -392,7 +392,7 @@ fn one_machine_two_orders() {
     let mut dense = facts.body;
     for t in 1..=LIFETIME as u64 {
         let now = t as i32;
-        let events = items::tick(&mut dense, now, Fluid::None, STONE, floor);
+        let events = items::tick(&mut dense, now, Fluid::None, STONE, |_, _| None, floor);
 
         // The four crossings: what the law reported this tick against what the schedule the
         // certificate read says is due. Three of them replace a field the body used to carry —

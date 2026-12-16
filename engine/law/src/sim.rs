@@ -31,7 +31,7 @@ use crate::neighbor::{
     UpdateOrDestroyAction, UPDATE_SHAPE_ORDER, update_flags,
 };
 use crate::pearl::{
-    self, PearlEntityTarget, PearlState,
+    self, PearlState,
 };
 use crate::piston::{
     self, BlockKind as PistonBlockKind, MovingPiston, PistonBlock, PistonEntity, PistonWorld,
@@ -1585,6 +1585,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
             self.schedule_block_tick(pos, BlockTickKind::Fire, delay.max(0) as u32);
+        }
+        // `FrogspawnBlock.onPlace`: the hatch is owed `nextInt(3600, 12000)` ticks on, one draw of the
+        // level's random. The hatch (tadpoles) is not landed, so only the draw is spent.
+        if cell.block().name() == "frogspawn" && old_cell.block() != cell.block() {
+            self.random.next_int(12000 - 3600);
         }
         match new_cell.kind() {
             CellState::Fluid { kind, cell } => {
@@ -3653,13 +3658,21 @@ impl<'a, W: World> SimWorld<'a, W> {
             // (`Entity.move`), which is why the body only comes to rest a tick later.
             let bb = fb.aabb().deflate(1.0e-5);
             let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
-            let hooked = (lo[2]..=hi[2])
+            let cells: Vec<BlockPos> = (lo[2]..=hi[2])
                 .flat_map(|z| (lo[1]..=hi[1]).map(move |y| (y, z)))
-                .flat_map(|(y, z)| (lo[0]..=hi[0]).map(move |x| [x, y, z]))
-                .find_map(|pos| crate::climb::Surface::keep_of(&self.cell(pos).model_block(), false));
-            if let Some(keep) = hooked {
+                .flat_map(|(y, z)| (lo[0]..=hi[0]).map(move |x| [x, y, z])).collect();
+            if let Some(keep) = cells.iter().find_map(|&pos| crate::climb::Surface::keep_of(&self.cell(pos).model_block(), false)) {
                 fb.stuck = keep;
                 fb.fall_distance = 0.0;
+            }
+            // A body that breaks what it meets: the cell's `entityInside` row for a falling block
+            // (`FrogspawnBlock.entityInside`: the spawn is broken and drops nothing).
+            for pos in cells {
+                let block_id = self.cell(pos).block();
+                if block_id.name() != "frogspawn" { continue; }
+                let hook = crate::block_hooks::NonPlayerHookBlock::Frogspawn { block_id };
+                let ask = crate::block_hooks::evaluate_entity_inside(hook, crate::block_hooks::HookEntityKind::FallingBlock, Default::default());
+                if let crate::block_hooks::WorldHookAction::DestroyBlock { drop } = ask.action { self.destroy_block(pos, drop); }
             }
 
             let solidify_powder = if is_concrete_powder {
@@ -3941,7 +3954,16 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `tickCount` grows: the body's first walk reads 1, so its clock is one past
             // `first_tick` however long it waited to be walked.
             let now = (self.game_time - it.first_tick + 1) as i32;
-            let events = crate::items::tick(&mut it.body, now, fluid, friction, |at, wanted| {
+            let random = &mut it.random;
+            let escape = |at: Vec3, v: Vec3| {
+                // `ItemEntity.tick` 153-218: `noPhysics = !noCollision(bb.deflate(1e-7))`.
+                let b = crate::items::aabb(at);
+                let ctx = CollisionContext { feet_y: b.min.y, descending: false, fall_distance: 0.0, leather_boots: false };
+                if self.collect_world_collisions(b.deflate(1.0e-7), ctx).is_empty() { return None; }
+                let centre = Vec3::new(at.x, (b.min.y + b.max.y) / 2.0, at.z);
+                Some(crate::basis::body::closest_space(centre, v, random.next_float(), |p| self.world.collision_shape(p, ctx).is_block()))
+            };
+            let events = crate::items::tick(&mut it.body, now, fluid, friction, escape, |at, wanted| {
                 // `AbstractBoat.maxUpStep() == 0.0f`'s cousin: a non-living body never steps up, so
                 // the move is the sweep alone (`Entity.collide` with no candidate heights).
                 self.swept_move(crate::items::aabb(at), wanted, 0.0)
@@ -3992,12 +4014,12 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     fn tick_pearls(&mut self) -> usize {
         let mut ticked = 0usize;
-        let targets: Vec<PearlEntityTarget> = self
+        let targets: Vec<crate::basis::body::Target> = self
             .living_entities
             .iter()
             .enumerate()
             .filter(|(_, e)| e.alive && !e.spectator)
-            .map(|(i, e)| PearlEntityTarget {
+            .map(|(i, e)| crate::basis::body::Target {
                 id: i as u64,
                 aabb: e.aabb(),
                 can_hit: true,
@@ -4058,45 +4080,19 @@ impl<'a, W: World> SimWorld<'a, W> {
                     continue;
                 }
                 if !e.no_physics && e.apply_gravity {
-                    let was_on_ground = e.on_ground;
                     let bounds = e.aabb();
-                    let wanted = e.velocity;
-                    let below = crate::basis::body::below_cell(e.position);
                     // `LivingEntity.travelInAir` reads the friction of the block under the body
                     // before the move, from the ground it stood on at the tick's start.
-                    let under = self.cell(below).model_block();
-                    let friction = if was_on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
-                    // `LivingEntity.travel`'s medium: a body in lava travels in the fluid
-                    // (`travelInLava`), everything else in air. The depth is the box's own
-                    // (`getFluidHeight`), and `isInShallowFluid`'s line is `getFluidJumpThreshold`:
-                    // `getEyeHeight() < 0.4 ? 0.0 : 0.4`. Water's arm is the same question with the
-                    // other fluid and is not landed: no scenario parts on a living body's motion in
-                    // water first, so nothing would judge it.
-                    let lava = self.fluid_height(bounds, FluidKind::Lava);
-                    let shallow = lava <= if e.eye_height < 0.4 { 0.0 } else { 0.4 };
-                    let falling = e.velocity.y <= 0.0;
-                    let moved = self.swept_move(bounds, wanted, e.fall_distance);
-                    let mut position = e.position;
-                    let mut velocity = e.velocity;
-                    let on_ground = crate::basis::body::settle(&mut position, &mut velocity, moved).below();
-                    let row = crate::basis::body::LIVING;
-                    let velocity = if lava > 0.0 {
-                        // `travelInLava`: `moveRelative(0.02F)`'s input is zero (this body carries no
-                        // `MoveControl` row yet), the sweep is the move above, and what is left is the
-                        // medium's own drag and sink -- no `getBlockSpeedFactor` in this arm.
-                        crate::basis::body::lava_drag(velocity, row.gravity, falling, shallow)
-                    } else {
-                        // getBlockSpeedFactor, read after the move: the cell the body moved into, or
-                        // the one under it when that one is neutral, then the drag and gravity.
-                        let factor = crate::basis::body::speed_factor(
-                            self.cell(crate::world::block_pos(position)).model_block(),
-                            self.cell(crate::basis::body::below_cell(position)).model_block(),
-                        );
-                        if factor != 1.0 {
-                            velocity = velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64));
-                        }
-                        row.after_move(velocity, friction, |v| v.y -= row.gravity)
-                    };
+                    let under = self.cell(crate::basis::body::below_cell(e.position)).model_block();
+                    let friction = if e.on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
+                    // `LivingEntity.travel`: no `MoveControl` row yet, so the input is zero; the medium,
+                    // the move and the drag are the body's.
+                    let lava = crate::basis::body::lava_medium(self.fluid_height(bounds, FluidKind::Lava), e.eye_height);
+                    let (mut position, mut velocity, fall) = (e.position, e.velocity, e.fall_distance);
+                    let on_ground = crate::basis::body::travel(&mut position, &mut velocity, lava, friction,
+                        |w| self.swept_move(bounds, w, fall),
+                        |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
+                    ).below();
                     let em = &mut self.living_entities[i];
                     em.position = position;
                     em.velocity = velocity;
