@@ -152,7 +152,8 @@ fn step_with(s: &mut PlayerState, world: &impl World, input: &Input, resources: 
     if s.velocity.horizontal_sqr() < 9.0e-6 { (s.velocity.x, s.velocity.z) = (0.0, 0.0); }
     if s.velocity.y.abs() < 0.003 { s.velocity.y = 0.0; }
     let mut movement = steer(input, slowly, s);
-    let mut climb_cache = (block_pos(s.position), climbable(s, world));
+    let here = block_pos(s.position);
+    let mut climb_cache = (here, climbable_at(here, world));
     s.on_climbable = climb_cache.1;
     if input.jump && !s.flying && s.health > 0.0 {
         let height = if s.in_lava { s.lava_height } else { s.water_height };
@@ -314,8 +315,8 @@ fn jump(s: &mut PlayerState, world: &impl World) {
     if power > 1.0e-5f32 {
         s.velocity.y = (power as f64).max(s.velocity.y);
         if s.sprinting {
-            let yaw = (s.input.yaw * 0.017453292f32) as f64;
-            s.velocity = s.velocity.plus(Vec3::new((-math::sin(yaw)) as f64 * 0.2, 0.0, math::cos(yaw) as f64 * 0.2));
+            let (sin, cos) = math::sin_cos_degrees(s.input.yaw);
+            s.velocity = s.velocity.plus(Vec3::new(-(sin as f64) * 0.2, 0.0, cos as f64 * 0.2));
         }
     }
     exhaust(s, jump_cost(s));
@@ -323,19 +324,15 @@ fn jump(s: &mut PlayerState, world: &impl World) {
 pub(crate) fn jump_cost(s: &PlayerState) -> f32 { if s.sprinting { 0.2 } else { 0.05 } }
 
 // LivingEntity.onClimbable; LivingEntity.trapdoorUsableAsLadder
-fn climbable(s: &PlayerState, world: &impl World) -> bool {
-    let p = block_pos(s.position);
+fn climbable_at(p: BlockPos, world: &impl World) -> bool {
     let b = world.hook_block(p);
     b.climbable || b.open_trapdoor_facing.is_some_and(|f| world.hook_block([p[0], p[1] - 1, p[2]]).ladder_facing == Some(f))
 }
 #[inline]
 fn climbable_cached(s: &PlayerState, world: &impl World, cache: &mut (BlockPos, bool)) -> bool {
     let p = block_pos(s.position);
-    if p == cache.0 { return cache.1; }
-    let b = world.hook_block(p);
-    let c = b.climbable || b.open_trapdoor_facing.is_some_and(|f| world.hook_block([p[0], p[1] - 1, p[2]]).ladder_facing == Some(f));
-    *cache = (p, c);
-    c
+    if p != cache.0 { *cache = (p, climbable_at(p, world)); }
+    cache.1
 }
 
 // LivingEntity.getEffectiveGravity
@@ -351,7 +348,7 @@ fn travel<'w>(
     climb_cache: &mut (BlockPos, bool),
 ) -> Result<(Option<(Vec3, Vec3)>, Option<&'w Block>), Refusal> {
     if s.swimming {
-        let look_y = -math::sin((s.input.pitch * 0.017453292f32) as f64) as f64;
+        let look_y = -(math::sin_cos_degrees(s.input.pitch).0 as f64);
         let factor = if look_y < -0.2 { 0.085 } else { 0.06 };
         if look_y <= 0.0 || s.input.jump || world.fluid_block(block_pos(Vec3::new(s.position.x, s.position.y + 1.0 - 0.1, s.position.z))).fluid.kind != FluidKind::Empty {
             s.velocity.y += (look_y - s.velocity.y) * factor;
@@ -374,7 +371,7 @@ fn glide<'w>(s: &mut PlayerState, world: &'w impl World) -> Result<(Option<(Vec3
     let pre_h = s.velocity.horizontal_sqr().sqrt();
     let look = math::calculate_view_vector(s.input.yaw, s.input.pitch);
     s.velocity = crate::elytra::update_fall_flying_movement(s.velocity, look, s.input.pitch, gravity(s, s.velocity.y));
-    let result = move_body(s, world, s.velocity)?;
+    let (result, _) = move_body(s, world, s.velocity)?;
     if let Some(amount) = crate::elytra::fly_into_wall_damage(s.horizontal_collision, pre_h, s.velocity.horizontal_sqr().sqrt()) {
         hurt(s, Hit { amount, fall: false, ..Hit::FALL });
     }
@@ -407,8 +404,7 @@ fn travel_air<'w>(
         (v.x, v.z, v.y) = (v.x.clamp(-c, c), v.z.clamp(-c, c), v.y.max(-c));
         if v.y < 0.0 && !world.hook_block(block_pos(s.position)).scaffolding && s.shift_key_down { s.velocity.y = 0.0; }
     }
-    let stuck = stuck_row(s);
-    let result = move_body(s, world, s.velocity)?;
+    let (result, stuck) = move_body(s, world, s.velocity)?;
     let m = s.profile.air_drag_modifier;
     let row = AffineBody { air_drag: math::modified_friction(LIVING.air_drag, m), drag_y: math::modified_friction(LIVING.drag_y, m), ..LIVING };
     world.observe_travel(movement.z * acceleration as f64, drag_after(stuck, f * row.air_drag), stuck);
@@ -441,8 +437,7 @@ fn travel_fluid<'w>(
         if efficiency > 0.0 { drag += (0.54600006f32 - drag) * efficiency; acceleration += (s.speed - acceleration) * efficiency; }
         if s.profile.dolphins_grace { drag = 0.96f32; }
         s.velocity = s.velocity.plus(input_vector(movement, acceleration, s.input.yaw));
-        let stuck = stuck_row(s);
-        let result = move_body(s, world, s.velocity)?;
+        let (result, stuck) = move_body(s, world, s.velocity)?;
         if s.horizontal_collision && climbable_cached(s, world, climb_cache) { s.velocity.y = 0.2; }
         // The same row as air travel: what the stroke adds, and the water's inertia.
         world.observe_travel(movement.z * acceleration as f64, drag_after(stuck, drag), stuck);
@@ -451,8 +446,7 @@ fn travel_fluid<'w>(
         result
     } else {
         s.velocity = s.velocity.plus(input_vector(movement, 0.02, s.input.yaw));
-        let stuck = stuck_row(s);
-        let result = move_body(s, world, s.velocity)?;
+        let (result, stuck) = move_body(s, world, s.velocity)?;
         world.observe_travel(movement.z * 0.02, drag_after(stuck, 0.5), stuck);
         if s.lava_height <= 0.4 { s.velocity = s.velocity.multiply(Vec3::new(0.5, 0.8f32 as f64, 0.5)); fall_adjust(s); }
         else { s.velocity = s.velocity.scale(0.5); }
@@ -533,22 +527,20 @@ fn sticking(s: &PlayerState) -> Option<Vec3> {
     (s.stuck_speed_multiplier.length_sqr() > 1.0e-7).then_some(s.stuck_speed_multiplier)
 }
 
-/// The row's horizontal `stuck`: one scalar, because every block that sticks is isotropic across
-/// x and z, and the move scales both by it. 1 where no block sticks.
-fn stuck_row(s: &PlayerState) -> f32 {
-    sticking(s).map_or(1.0, |m| m.x as f32)
-}
-
 /// The drag the tick leaves: none where a block stuck, because the move took the speed away
 /// before the drag ran.
 fn drag_after(stuck: f32, drag: f32) -> f32 {
     if stuck == 1.0 { drag } else { 0.0 }
 }
 
-// Entity.move; Entity.collide; Entity.restituteMovementAfterCollisions
-fn move_body<'w>(s: &mut PlayerState, world: &'w impl World, mut wanted: Vec3) -> Result<(Option<(Vec3, Vec3)>, Option<&'w Block>), Refusal> {
-    if s.profile.no_physics { s.position = s.position.plus(wanted); return Ok((None, None)); }
-    if sticking(s).is_some() {
+/// `Entity.move`; `Entity.collide`; `Entity.restituteMovementAfterCollisions` — and the row's
+/// horizontal `stuck`, read here once: one scalar, because every block that sticks is isotropic
+/// across x and z and the move scales both by it, `1` where no block sticks.
+fn move_body<'w>(s: &mut PlayerState, world: &'w impl World, mut wanted: Vec3) -> Result<((Option<(Vec3, Vec3)>, Option<&'w Block>), f32), Refusal> {
+    if s.profile.no_physics { s.position = s.position.plus(wanted); return Ok(((None, None), 1.0)); }
+    let mut stuck = 1.0f32;
+    if let Some(m) = sticking(s) {
+        stuck = m.x as f32;
         wanted = wanted.multiply(std::mem::take(&mut s.stuck_speed_multiplier));
         s.velocity = Vec3::default();
     }
@@ -583,15 +575,15 @@ fn move_body<'w>(s: &mut PlayerState, world: &'w impl World, mut wanted: Vec3) -
     let factor = (factor + s.profile.movement_efficiency * (1.0f32 - factor)) as f64;
     world.observe_speed_factor(factor);
     s.velocity = s.velocity.multiply(Vec3::new(factor, 1.0, factor));
-    Ok((Some((wanted, moved)), Some(block)))
+    Ok(((Some((wanted, moved)), Some(block)), stuck))
 }
 
 // LocalPlayer.isHorizontalCollisionMinor
 fn minor_collision(s: &PlayerState, moved: Vec3) -> bool {
     if !s.horizontal_collision { return false; }
     let input = steer(&s.input, s.crouching || s.pose == Pose::Swimming && !s.in_water, s);
-    let yaw = (s.input.yaw * 0.017453292f32) as f64;
-    let (sin, cos) = (math::sin(yaw) as f64, math::cos(yaw) as f64);
+    let (sin, cos) = math::sin_cos_degrees(s.input.yaw);
+    let (sin, cos) = (sin as f64, cos as f64);
     let intended = Vec3::new(input.x * cos - input.z * sin, 0.0, input.z * cos + input.x * sin);
     let (a, b) = (intended.horizontal_sqr(), moved.horizontal_sqr());
     if a < 1.0e-5f32 as f64 || b < 1.0e-5f32 as f64 { return false; }
