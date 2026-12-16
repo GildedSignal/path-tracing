@@ -1475,21 +1475,18 @@ fn ranged(world: &impl World, m: &mut Mob, foes: &[Body], draws: &mut Draws, out
 }
 
 /// `Llama.spit` over `Projectile.shoot`: the direction to the target's third height from the mouth
-/// the spit leaves, its vertical lifted by a fifth of the horizontal distance, then `body`'s spread,
-/// shot and facing. The six draws are `RandomSource.triangle`'s two an axis.
+/// the spit leaves, its vertical lifted by a fifth of the horizontal distance, then
+/// `body::Launch::along`. The six draws are `RandomSource.triangle`'s two an axis.
 fn spit(m: &Mob, target: Body, draws: &mut Draws, power: f32, inaccuracy: f32) -> body::Launch {
     let dx = target.position.x - m.position.x;
     let mouth = m.position.y + m.row.eye as f64 - 0.10000000149011612;      // getEyeY() - 0.1
     let dy = (target.position.y + target.height as f64 * (1.0 / 3.0)) - mouth;
     let dz = target.position.z - m.position.z;
     let lift = (dx * dx + dz * dz).sqrt() * 0.20000000298023224;
-    let spread = body::spread(inaccuracy, [
+    body::Launch::along(Vec3::new(dx, dy + lift, dz), power, inaccuracy, [
         draws.next_double(), draws.next_double(), draws.next_double(),
         draws.next_double(), draws.next_double(), draws.next_double(),
-    ]);
-    let velocity = body::shoot(Vec3::new(dx, dy + lift, dz), power, spread);
-    let (y_rot, x_rot) = body::facing(velocity);
-    body::Launch { velocity, y_rot, x_rot }
+    ])
 }
 
 /// A goal that stops. `RandomStrollGoal.stop` and `MeleeAttackGoal.stop` both stop the navigation;

@@ -114,7 +114,7 @@ item_frame	row	table:decoration.tsv#decoration_witness	a kind row of the decorat
 glow_item_frame	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
 painting	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
 armor_stand	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
-arrow	silo	module:engine/law/src/projectiles.rs::arrow_free_tick	why-not-a-row: an arrow's drag, crit and punch are one rule with its own aiming. folds when body takes a thrown body
+arrow	row	module:engine/law/src/projectiles.rs::arrow_free_tick	the body row `ARROW` (gravity 0.05, drag 0.99, 0.6 in water) advanced `G M D` across the medium (`Medium::Crossing`); its aim is `body::Launch::along` (the crossbow turns the view first), and the crit and punch are rows of `projectiles_redstone.tsv`
 small_fireball	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
 fireball	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
 dragon_fireball	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table

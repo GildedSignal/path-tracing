@@ -144,25 +144,10 @@ pub fn fish_angle(draw: f32) -> f32 {
     0.0f32 + draw * (FISH_ANGLE_MAX - 0.0f32)
 }
 
-/// `FishingHook.retrieve @0-100`: the reel puts the owner's aim on the hook and pulls it back at
-/// the cast's own speed — one row, `projectiles::fishing_cast`'s inverse. The pull's magnitude is
-/// `0.1 * (owner - hook)` (`pullEntity @10-47`), which `projectiles::fishing_pull_impulse` already
-/// states; what the reel adds is that the *mark* is the owner's eye.
-#[inline]
-pub fn reel_marks(owner_eye: Vec3, hook: Vec3) -> Vec3 {
-    owner_eye.minus(hook)
-}
-
 /// `FishingHook.shouldStopFishing @0-59`: the rod must still be in one of the owner's hands and the
 /// owner must still be able to interact with the level.
 #[inline]
 pub const fn stops(holds_rod: bool, can_interact: bool) -> bool {
     !can_interact || !holds_rod
-}
-
-/// `Mth.nextFloat`'s arithmetic as the jar writes it, named for the row that reads it.
-#[inline]
-pub fn next_float(draw: f32, min: f32, max: f32) -> f32 {
-    min + draw * (max - min)
 }
 

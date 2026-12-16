@@ -309,6 +309,14 @@ pub fn moves(world: &impl crate::World, bounds: crate::Aabb, p: &mut Vec3, v: &m
 /// A body's first velocity and facing from an aim (`Projectile.shoot`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Launch { pub velocity: Vec3, pub y_rot: f32, pub x_rot: f32 }
+impl Launch {
+    /// `Projectile.shoot(x, y, z, power, inaccuracy)`: the shot along a direction and its facing.
+    pub fn along(direction: Vec3, power: f32, inaccuracy: f32, draws: [f64; 6]) -> Self {
+        let velocity = shoot(direction, power, spread(inaccuracy, draws));
+        let (y_rot, x_rot) = facing(velocity);
+        Self { velocity, y_rot, x_rot }
+    }
+}
 
 /// `RandomSource.triangle(center, spread)` (`@0-17`): `center + spread * (nextDouble - nextDouble)`,
 /// two draws. The add is kept, so a `-0.0` draw difference lands on `+0.0` — the add is what makes
