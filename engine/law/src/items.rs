@@ -388,6 +388,53 @@ pub const LAVA_SOUND_PERIOD: i32 = 10; // ItemEntity.shouldPlayLavaHurtSound: ti
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Fluid { #[default] None, Water, Lava }
 
+/// `EntityFluidInteraction`: the two fluids a body's box meets, as `[water, lava]` — the tallest
+/// surface over its own floor and the current its cells sum — with `scale`, the dimension's push
+/// (`0.014` water; lava `0.007` fast, else `0.002333`); `SimWorld::immersion` fills it, and the body
+/// pays it twice a tick (`Entity.updateFluidInteraction`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Immersion {
+    pub height: [f64; 2],
+    pub current: [Vec3; 2],
+    pub scale: [f64; 2],
+}
+
+pub const WATER: usize = 0;
+pub const LAVA: usize = 1;
+/// `ItemEntity.tick` 75-135: `getFluidHeight(tag) > 0.1` picks the fluid branch, `0.1f` as a double.
+pub const SUBMERGED_DEPTH: f64 = 0.10000000149011612;
+
+impl Immersion {
+    /// `isInFluid(tag)`: any height at all — the tick a splash fires.
+    pub fn touches(&self, fluid: usize) -> bool { self.height[fluid] > 0.0 }
+
+    /// `ItemEntity.tick`'s branch (75-135): water past `0.1`, else lava, else none. A puddle a body
+    /// stands over is not water it swims in, however wet its cell is.
+    pub fn fluid(&self) -> Fluid {
+        let deep = |f: usize| self.height[f] > SUBMERGED_DEPTH;
+        if deep(WATER) { Fluid::Water } else if deep(LAVA) { Fluid::Lava } else { Fluid::None }
+    }
+
+    /// `Tracker.applyCurrentTo(entity, scale)` for a body that is not a player: the sum normalized and
+    /// scaled, and the jar's `0.0045` floor under a body all but still. Nothing under `1.0e-5f`, the
+    /// constant the rest skip reads too: no cell fed the sum then, or it is all but still.
+    pub fn push(&self, fluid: usize, velocity: Vec3) -> Option<Vec3> {
+        let sum = self.current[fluid];
+        if sum.length_sqr() < REST_HORIZ_SPEED_SQR { return None; }
+        let push = sum.normalize().scale(self.scale[fluid]);
+        let still = velocity.x.abs() < 0.003 && velocity.z.abs() < 0.003 && push.length_sqr() < 0.0045f64 * 0.0045;
+        Some(if still { push.normalize().scale(0.0045000000000000005) } else { push })
+    }
+
+    /// `Entity.updateFluidInteraction`: both currents paid in turn, water first.
+    pub fn pay(&self, mut velocity: Vec3) -> Vec3 {
+        for fluid in [WATER, LAVA] {
+            if let Some(push) = self.push(fluid, velocity) { velocity = velocity.plus(push); }
+        }
+        velocity
+    }
+}
+
 /// The four times an item at rest can have something happen: the schedule it carries from the
 /// moment it comes to rest. Every time is an ABSOLUTE tick, and between them nothing runs — so
 /// an at-rest item costs no per-tick work at all, and the schedule says when to look again.

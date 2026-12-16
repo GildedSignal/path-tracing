@@ -3023,32 +3023,47 @@ impl<'a, W: World> SimWorld<'a, W> {
         collide_with_shapes(wanted, body, &self.collect_world_collisions(body.expand(wanted), ctx))
     }
 
-    /// `Entity.updateFluidHeightAndDoFluidPushing` for one fluid: the tallest column of `kind` a
-    /// body's box stands in, above the box's floor, over the cells the box overlaps (`floor` of each
-    /// low side up to `ceil` of each high side, less one). A cell whose surface is under the floor
-    /// contributes nothing; `0.0` is a box that touches none of the fluid.
-    fn fluid_height(&self, body: Aabb, kind: FluidKind) -> f64 {
-        let floor = |v: f64| v.floor() as i32;
-        let ceil = |v: f64| v.ceil() as i32;
-        let (lo, hi) = (body.min, body.max);
-        let mut height = 0.0f64;
-        for x in floor(lo.x)..ceil(hi.x) {
-            for y in floor(lo.y)..ceil(hi.y) {
-                for z in floor(lo.z)..ceil(hi.z) {
+    /// `EntityFluidInteraction.update`: the cells a body's box (deflated by `0.001`) overlaps, the
+    /// tallest surface over its own floor, and each cell's `getFlow` — scaled by that running height
+    /// under `0.4` — summed into the current it pays. ONE scan for every body: the item pays it, the
+    /// mob and the pearl read the height, the player has his own (`core::immerse`).
+    fn immersion(&self, body: Aabb) -> crate::items::Immersion {
+        let b = body.deflate(0.001);
+        let (floor, last) = (|v: f64| v.floor() as i32, |v: f64| v.ceil() as i32 - 1);
+        let mut out = crate::items::Immersion {
+            scale: [0.014, if self.fast_lava { 0.007 } else { 0.0023333333333333335 }], ..Default::default() };
+        for x in floor(b.min.x)..=last(b.max.x) {
+            for y in floor(b.min.y)..=last(b.max.y) {
+                for z in floor(b.min.z)..=last(b.max.z) {
                     let fluid = self.cell([x, y, z]).model_block().fluid;
-                    if fluid.kind != kind {
+                    let which = match fluid.kind {
+                        FluidKind::Empty => continue,
+                        FluidKind::Water => crate::items::WATER,
+                        FluidKind::Lava => crate::items::LAVA,
+                    };
+                    // `FluidState.getHeight`: its own surface, or the whole cell with the column above.
+                    let top = y as f64 + fluid.surface_height(&self.world, [x, y, z]) as f64;
+                    if top < b.min.y {
                         continue;
                     }
-                    // `FluidState.getHeight`: the fluid's own surface, or the whole cell when the
-                    // column continues above it.
-                    let surface = y as f64 + fluid.surface_height(&self.world, [x, y, z]) as f64;
-                    if surface >= lo.y {
-                        height = height.max(surface - lo.y);
-                    }
+                    out.height[which] = out.height[which].max(top - body.min.y);
+                    let flow = fluid.current(&self.world, [x, y, z]);
+                    let height = out.height[which];
+                    out.current[which] = out.current[which].plus(if height < 0.4 { flow.scale(height) } else { flow });
                 }
             }
         }
-        height
+        out
+    }
+
+    /// `getFluidHeight(tag)`: the tallest surface over the body's floor, `0.0` when the box meets none.
+    fn fluid_height(&self, body: Aabb, kind: FluidKind) -> f64 {
+        let fluid = match kind {
+            FluidKind::Water => crate::items::WATER,
+            FluidKind::Lava => crate::items::LAVA,
+            FluidKind::Empty => return 0.0,
+        };
+        self.immersion(body).height[fluid]
     }
 
     fn collect_world_collisions(&self, bounds: Aabb, ctx: CollisionContext) -> Vec<VoxelShape> {
@@ -3964,12 +3979,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             ticked += 1;
             let mut it = self.items[i].clone();
-            let here = block_pos(it.body.position);
-            let fluid = match self.cell(here).fluid_info(self.fast_lava) {
-                Some((FlowKind::Water, _)) => crate::items::Fluid::Water,
-                Some((FlowKind::Lava { .. }, _)) => crate::items::Fluid::Lava,
-                _ => crate::items::Fluid::None,
-            };
+            // `Entity.baseTick` 99-103: the fluid interaction is read, and its current paid, before
+            // the tick moves anything; `ItemEntity.tick` 484-494 reads it again where the body ended.
+            let before = self.immersion(crate::items::aabb(it.body.position));
+            it.body.velocity = before.pay(it.body.velocity);
+            let fluid = before.fluid();
             let friction = self.world().block(crate::basis::body::below_cell(it.body.position)).friction;
             // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
             // `tickCount` grows: the body's first walk reads 1, so its clock is one past
@@ -4021,8 +4035,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `Entity.updateFluidInteraction` runs at the end of the body's tick, on where the body
             // ended up: the tick it first reports water is the tick before the splash, which is paid
             // from the body's own random.
-            let after = block_pos(it.body.position);
-            let wet = self.is_water(self.cell(after));
+            let after = self.immersion(crate::items::aabb(it.body.position));
+            it.body.velocity = after.pay(it.body.velocity);
+            let wet = after.touches(crate::items::WATER);
             if wet && !it.wet {
                 crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
             }
