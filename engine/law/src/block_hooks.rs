@@ -12,46 +12,11 @@ use crate::{Aabb, BlockPos, CollisionContext, Vec3, World};
 // 1. Position-offset XZ collision (Mth.getSeed, Bamboo, Speleothem / SulfurSpike)
 // ============================================================================
 
-/// `BlockBehaviour.getMaxHorizontalOffset()` default (`0.25f`), used by `BambooStalkBlock`.
-pub const BAMBOO_MAX_HORIZONTAL_OFFSET: f32 = 0.25;
-/// `SpeleothemBlock.MAX_HORIZONTAL_OFFSET` (`0.125f`), shared by `SulfurSpikeBlock` and
-/// `PointedDripstoneBlock`.
-pub const SPELEOTHEM_MAX_HORIZONTAL_OFFSET: f32 = 0.125;
-
-/// `Mth.getSeed(int x, int y, int z)` (`@0-33`):
-/// `x * 3129871` is a 32-bit `imul` widened via `i2l` AFTER multiplication, while `z` uses
-/// 64-bit multiplication (`i2l; ldc 116129781L; lmul`).
-#[inline]
-pub fn get_seed(x: i32, y: i32, z: i32) -> i64 {
-    let mut l = (x.wrapping_mul(3129871) as i64) ^ (z as i64).wrapping_mul(116129781) ^ y as i64;
-    l = l
-        .wrapping_mul(l)
-        .wrapping_mul(42317861)
-        .wrapping_add(l.wrapping_mul(11));
-    l >> 16
-}
-
-/// `Mth.clamp(double v, double min, double max)`: `v < min ? min : Math.min(v, max)`.
-#[inline]
-fn clamp_axis(k: i64, max: f64) -> f64 {
-    let v = (((k as f32) / 15.0f32) as f64 - 0.5) * 0.5;
-    if v < -max {
-        -max
-    } else {
-        v.min(max)
-    }
-}
-
-/// Computes the XZ offset directly from 4-bit seed nibbles `(kx, kz)` (`kx = l & 15`, `kz = (l >> 8) & 15`).
-#[inline]
-pub fn xz_offset_from_keys(kx: u8, kz: u8, max_horizontal_offset: f32) -> Vec3 {
-    let max = max_horizontal_offset as f64;
-    Vec3::new(
-        clamp_axis((kx & 15) as i64, max),
-        0.0,
-        clamp_axis((kz & 15) as i64, max),
-    )
-}
+// The offset is a shape over a position, so its arithmetic is the cell generator's: a cell's
+// `Block` row is shifted by it once, in `cell::models`. These are re-exports, not a second copy.
+pub use crate::basis::cell::{
+    get_seed, xz_offset_from_keys, BAMBOO_MAX_HORIZONTAL_OFFSET, SPELEOTHEM_MAX_HORIZONTAL_OFFSET,
+};
 
 /// `BlockBehaviour$Properties.lambda$offsetType$1` (`OffsetType.XZ`):
 /// computes `BlockStateBase.getOffset(BlockPos)` for `bamboo` (`0.25f`), `sulfur_spike` (`0.125f`),

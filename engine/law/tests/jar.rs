@@ -354,7 +354,8 @@ fn server_unloaded_chunk_applies_gravity_not_minus_0_1() {
 
 #[test]
 fn jar_world_hooks() {
-    use law::basis::cell::{CellState, StateId, WorldMut, DIRECTION, FACE};
+    use law::basis::cell::{StateId, WorldMut, DIRECTION};
+    use law::cell_state::{CellState, FACE};
     use law::interact::{AttachFace, BlockHitResult, BlockId, ClipFluidMode, Direction};
     use law::{sim::SimWorld, world_hooks::*};
     use law::{BlockPos, BoxWorld, FluidKind, PlayerState};

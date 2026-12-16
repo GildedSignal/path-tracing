@@ -19,7 +19,8 @@
 
 use std::sync::OnceLock;
 use crate::interact::{AttachFace, BlockHitResult, BlockId, ClipFluidMode, Direction, Power, direct};
-use crate::basis::cell::{CellState, StateId, WaterContainer, WorldMut, DIRECTION};
+use crate::basis::cell::{StateId, WaterContainer, WorldMut, DIRECTION};
+use crate::cell_state::CellState;
 use crate::fluid::FlowKind;
 use crate::neighbor::update_flags;
 use crate::sensors::{self, Map, Sensor, Support};

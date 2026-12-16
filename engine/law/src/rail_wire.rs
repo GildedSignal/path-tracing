@@ -25,7 +25,7 @@
 //!   `block_hooks` and `ticks`. A cart senses that block by asking them, not by moving.
 
 use crate::basis::cell::WorldMut;
-use crate::minecart::{CartConditions, Minecart, RailInfo};
+use crate::minecart::{rail_at, rails_tag_below, CartConditions, Minecart, RailInfo};
 use crate::{BlockPos, Vec3};
 
 /// The rail a cart at `position` reads. `AbstractMinecart.tick` takes `floor(position)` and then,
@@ -34,10 +34,10 @@ use crate::{BlockPos, Vec3};
 /// cart on a rail reads the rail it stands in.
 pub fn rail_under(world: &impl WorldMut, position: Vec3) -> Option<(BlockPos, RailInfo)> {
     let mut cell = crate::world::block_pos(position);
-    if world.rails_tag_below(cell) {
+    if rails_tag_below(world, cell) {
         cell[1] -= 1;
     }
-    world.rail_at(cell).map(|rail| (cell, rail))
+    rail_at(world, cell).map(|rail| (cell, rail))
 }
 
 /// The rail a cart is on after one tick: the cell the law read, and the state that cell holds.

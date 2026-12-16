@@ -276,6 +276,7 @@ TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a 
 # unplaced: engine/law/src/bin/bench.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/blast.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/boat.rs — its mechanism is placed by table:boat.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/cell_state.rs — the family decode reads the cell table (a state and its properties); it is a reader of a row, not a mechanism
 # unplaced: engine/law/src/certificate.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/charge.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/climb.rs — its mechanism is placed by table:climb.tsv; the module is the code path, not a census row

@@ -23,7 +23,8 @@
 //! relaxing over the cell graph (`distance`, capped at [`SCAFFOLDING_MAX_DISTANCE`], plus
 //! `bottom`), which the block tick re-runs to its fixed point. It takes no `PlaceContext`.
 
-use crate::basis::cell::{CellState, StateId, WorldMut};
+use crate::basis::cell::{StateId, WorldMut};
+use crate::cell_state::CellState;
 use crate::interact::{nearest_looking_directions, BlockId, Direction, DoorHalf};
 use crate::{BlockPos, Vec3};
 

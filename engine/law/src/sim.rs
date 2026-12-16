@@ -249,7 +249,8 @@ impl<W: World> World for WorldDelta<'_, W> {
 // 3. The cell (`basis::cell`): a block id, the family's state, the table's rows
 // ============================================================================
 
-pub use crate::basis::cell::{CellState, FallingKind, Rules as CellProps, SurviveRule, WorldMut};
+pub use crate::basis::cell::{Rules as CellProps, SurviveRule, WorldMut};
+pub use crate::cell_state::{CellState, FallingKind};
 
 // ============================================================================
 // 4. Tick keys, BlockEvents, MovingPistons, and Entity states

@@ -1,4 +1,5 @@
 pub mod basis;
+pub mod cell_state;
 pub mod mining;
 pub mod light;
 include!(concat!(env!("OUT_DIR"),"/law_hash.rs"));
