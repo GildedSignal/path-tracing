@@ -22,11 +22,20 @@
 //! `scaffolding_state` is not a click rule at all: it is the field generator — a bounded integer
 //! relaxing over the cell graph (`distance`, capped at [`SCAFFOLDING_MAX_DISTANCE`], plus
 //! `bottom`), which the block tick re-runs to its fixed point. It takes no `PlaceContext`.
+//!
+//! A placement is two steps. The click rules above are the first: what the family reads off the
+//! click and the cell. `Block.updateFromNeighbourShapes` is the second: the six neighbours in
+//! `UPDATE_SHAPE_ORDER`, each answered by the family's own `updateShape`, which is where a shape
+//! says what it owes the world — a sign's support, a fence's four sides, a rod's turned tip. What
+//! one such answer asks of one neighbour is a [`Support`]: which cell is read, and which of three
+//! predicates answers. The angle a sign or a skull is placed at is one recurrence too
+//! ([`rotation_segment`]), and the container shells are the two numbers a composter keeps.
 
 use crate::basis::cell::{StateId, WorldMut};
 use crate::cell_state::CellState;
-use crate::interact::{nearest_looking_directions, BlockId, Direction, DoorHalf};
-use crate::{BlockPos, Vec3};
+use crate::interact::{nearest_looking_directions, AttachFace, BlockId, Direction, DoorHalf};
+use crate::neighbor::UPDATE_SHAPE_ORDER;
+use crate::{Axis, BlockPos, Vec3};
 
 #[derive(Clone, Copy, Debug)]
 pub struct PlaceContext {
@@ -476,4 +485,304 @@ pub fn scaffolding_collision_shape(
         ScaffoldingCollision::Empty
     }
 }
+
+// ===========================================================================
+// The shape a neighbour writes
+// ===========================================================================
+
+/// `Block.updateFromNeighbourShapes` (`@0-80`): the six neighbours in `UPDATE_SHAPE_ORDER`
+/// (`{WEST, EAST, NORTH, SOUTH, DOWN, UP}`), each asked once, and the answer handed to the next —
+/// a fold, not six independent writes. `BlockItem.place` runs this on what
+/// `getStateForPlacement` returned, before the block enters the world, so a shape is placed already
+/// agreeing with the world it lands in.
+pub fn update_from_neighbour_shapes(
+    state: StateId,
+    neighbour: impl Fn(Direction) -> StateId,
+    mut update_shape: impl FnMut(StateId, Direction, StateId) -> StateId,
+) -> StateId {
+    let mut state = state;
+    for direction in UPDATE_SHAPE_ORDER {
+        state = update_shape(state, direction, neighbour(direction));
+    }
+    state
+}
+
+/// The predicate a support test asks of the cell it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// `LevelReader.isEmptyBlock`: air, a fluid, or a shape that fills nothing — a carpet lies on
+    /// anything that is not one of those.
+    NotEmpty,
+    /// `BlockStateBase.isSolid` (`@0-4`), the `legacySolid` flag: a full block is solid, and a slab,
+    /// a stair, a fence and a sign are not.
+    Solid,
+    /// `BlockState.isFaceSturdy` on the face that points back at the shape.
+    Sturdy,
+}
+
+/// `canSurvive` for the shapes that hang on one cell: which cell is read, and what is asked of it.
+/// The five rows are the five readings the attachable families make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    /// `CarpetBlock.canSurvive` (`@0-18`): the cell below is not empty.
+    NotEmptyBelow,
+    /// `StandingSignBlock.canSurvive` (`@0-13`), `BannerBlock.canSurvive` (`@0-13`),
+    /// `SkullBlock`'s inherited `BlockBehaviour.canSurvive` (`@0-1`): the cell below is solid.
+    SolidBelow,
+    /// `WallSignBlock.canSurvive` (`@0-26`), `WallBannerBlock.canSurvive` (`@0-26`),
+    /// `WallSkullBlock`: the cell behind the state's own `FACING`.
+    SolidBehind(Direction),
+    /// `FaceAttachedHorizontalDirectionalBlock.canAttach` (`@0-22`), asked by its `canSurvive`
+    /// (`@0-9`): the cell on the connected side, sturdy on the face that points back.
+    SturdyOn(Direction),
+    /// `GrindstoneBlock.canSurvive` (`@0-1`) and a flower pot's inherited `BlockBehaviour.canSurvive`
+    /// (`@0-1`): the shape asks nothing — a grindstone survives mid-air, and a flower pot outlives
+    /// its floor.
+    Always,
+}
+
+impl Support {
+    /// The cell the read happens on, relative to the shape's own cell; `None` for a row that asks
+    /// nothing.
+    pub fn read_from(self) -> Option<Direction> {
+        match self {
+            Support::NotEmptyBelow | Support::SolidBelow => Some(Direction::Down),
+            Support::SolidBehind(facing) => Some(facing.opposite()),
+            Support::SturdyOn(connected) => Some(connected),
+            Support::Always => None,
+        }
+    }
+
+    /// The question the read asks.
+    pub fn ask(self) -> Option<Ask> {
+        match self {
+            Support::NotEmptyBelow => Some(Ask::NotEmpty),
+            Support::SolidBelow | Support::SolidBehind(_) => Some(Ask::Solid),
+            Support::SturdyOn(_) => Some(Ask::Sturdy),
+            Support::Always => None,
+        }
+    }
+}
+
+/// The answer: the cell and the question the support names, answered once.
+pub fn can_survive(support: Support, mut answer: impl FnMut(Direction, Ask) -> bool) -> bool {
+    match (support.read_from(), support.ask()) {
+        (Some(cell), Some(ask)) => answer(cell, ask),
+        _ => true,
+    }
+}
+
+/// `SegmentedAnglePrecision`'s precision for `RotationSegment` (`<clinit>` `@4-8`): four bits, so a
+/// rotation property is sixteen segments.
+pub const ROTATION_SEGMENTS: i32 = 16;
+/// `SegmentedAnglePrecision.degreeToAngle` (`@51-57`): `2^precision / 360`.
+const DEGREE_TO_ANGLE: f32 = ROTATION_SEGMENTS as f32 / 360.0;
+/// `SegmentedAnglePrecision.angleToDegree` (`@60-66`): `360 / 2^precision`.
+const ANGLE_TO_DEGREE: f32 = 360.0 / ROTATION_SEGMENTS as f32;
+
+/// `RotationSegment.convertToSegment(float)` (`@0-7`) through
+/// `SegmentedAnglePrecision.fromDegrees` (`@0-9`): `Math.round(degrees * 16/360)` masked to the
+/// property's fifteen (`normalize`, `@0-5`). The product is a `float` multiply, in that order.
+pub fn rotation_segment(degrees: f32) -> u8 {
+    let turned = (degrees * DEGREE_TO_ANGLE + 0.5).floor() as i32;
+    (turned & (ROTATION_SEGMENTS - 1)) as u8
+}
+
+/// `RotationSegment.convertToDegrees(int)` (`@0-7`): the segment's own angle, folded into
+/// `[-180, 180)` by `SegmentedAnglePrecision.toDegrees` (`@10-25`).
+pub fn rotation_degrees(segment: u8) -> f32 {
+    let degrees = (segment & (ROTATION_SEGMENTS - 1) as u8) as f32 * ANGLE_TO_DEGREE;
+    if degrees >= 180.0 { degrees - 360.0 } else { degrees }
+}
+
+/// `StandingSignBlock.getStateForPlacement` (`@12-54`) and `BannerBlock.getStateForPlacement`
+/// (`@8-20`): `ROTATION` is the segment of the player's yaw turned half around, so a sign faces the
+/// player who placed it. A click with no player reads `0.0f` (`UseOnContext.getRotation` `@0-18`).
+pub fn standing_rotation(player_yaw: Option<f32>) -> u8 {
+    rotation_segment(player_yaw.unwrap_or(0.0) + 180.0)
+}
+
+/// `SkullBlock.getStateForPlacement` (`@5-24`): the segment of the yaw itself — a skull looks where
+/// the player looks, so the wearer's face is the placer's.
+pub fn skull_rotation(player_yaw: Option<f32>) -> u8 {
+    rotation_segment(player_yaw.unwrap_or(0.0))
+}
+
+/// `WallSignBlock.getStateForPlacement` (`@29-133`, `WallBannerBlock` `@34-101`): the first
+/// horizontal direction the look offers whose `FACING = dir.getOpposite()` would survive — a wall
+/// sign hangs on the first wall the player's look finds.
+pub fn against_wall_facing(
+    ctx: &PlaceContext,
+    survives: impl Fn(Direction) -> bool,
+) -> Option<Direction> {
+    nearest_looking_directions(
+        ctx.player_pitch_yaw.0,
+        ctx.player_pitch_yaw.1,
+        ctx.clicked_face,
+        ctx.replace_clicked,
+    )
+    .into_iter()
+    .filter(|dir| dir.is_horizontal())
+    .map(Direction::opposite)
+    .find(|facing| survives(*facing))
+}
+
+/// `WallSkullBlock.getStateForPlacement` (`@49-112`): the first horizontal direction whose cell is
+/// not replaceable — the skull is glued to anything that is not air — with `FACING` turned back.
+pub fn wall_skull_facing(
+    ctx: &PlaceContext,
+    neighbour_replaceable: impl Fn(Direction) -> bool,
+) -> Option<Direction> {
+    nearest_looking_directions(
+        ctx.player_pitch_yaw.0,
+        ctx.player_pitch_yaw.1,
+        ctx.clicked_face,
+        ctx.replace_clicked,
+    )
+    .into_iter()
+    .filter(|dir| dir.is_horizontal())
+    .find(|dir| !neighbour_replaceable(*dir))
+    .map(Direction::opposite)
+}
+
+/// `Block.isExceptionForConnection` (`@0-75`): the seven states a connector does not hold by being
+/// solid — leaves, a barrier, a carved pumpkin, a jack o'lantern, a melon, a pumpkin and the
+/// `#shulker_boxes`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConnectionException {
+    pub leaves: bool,
+    pub barrier: bool,
+    pub carved_pumpkin: bool,
+    pub jack_o_lantern: bool,
+    pub melon: bool,
+    pub pumpkin: bool,
+    pub shulker_box: bool,
+}
+
+impl ConnectionException {
+    /// Whether the state is one of the seven.
+    pub fn holds(self) -> bool {
+        self.leaves
+            || self.barrier
+            || self.carved_pumpkin
+            || self.jack_o_lantern
+            || self.melon
+            || self.pumpkin
+            || self.shulker_box
+    }
+}
+
+/// `FenceBlock.connectsTo` (`@0-62`) and `IronBarsBlock.attachsTo` (`@0-36`) are one rule with two
+/// tails: a sturdy neighbour the fence holds to, unless it is an exception, or the neighbour's own
+/// kind holds (`isSameFence`/`attachsTo`).
+pub fn connects_to(exception: bool, face_sturdy: bool, kind_connects: bool) -> bool {
+    (!exception && face_sturdy) || kind_connects
+}
+
+/// `FenceBlock.isSameFence` (`@0-35`): a fence holds a fence, and the wooden and the nether-brick
+/// fences hold only their own kind.
+pub fn same_fence(is_fence: bool, is_wooden: bool, own_is_wooden: bool) -> bool {
+    is_fence && is_wooden == own_is_wooden
+}
+
+/// `IronBarsBlock.attachsTo`'s tail (`@11-28`): bars hold bars and walls.
+pub fn bars_attach(bars: bool, wall: bool) -> bool {
+    bars || wall
+}
+
+/// `FaceAttachedHorizontalDirectionalBlock.getStateForPlacement` (`@0-139`): the first of the six
+/// nearest looking directions whose `FACE`/`FACING` would survive. A vertical one becomes `CEILING`
+/// for `UP` and `FLOOR` for `DOWN` with `FACING` the look; a horizontal one becomes `WALL` with
+/// `FACING` turned back, so a wall-mounted shape faces away from its wall.
+pub fn face_attached_get_state(
+    ctx: &PlaceContext,
+    survives: impl Fn(AttachFace, Direction) -> bool,
+) -> Option<(AttachFace, Direction)> {
+    for direction in nearest_looking_directions(
+        ctx.player_pitch_yaw.0,
+        ctx.player_pitch_yaw.1,
+        ctx.clicked_face,
+        ctx.replace_clicked,
+    ) {
+        let state = if direction.axis() == Axis::Y {
+            let face = if direction == Direction::Up {
+                AttachFace::Ceiling
+            } else {
+                AttachFace::Floor
+            };
+            (face, ctx.horizontal_direction())
+        } else {
+            (AttachFace::Wall, direction.opposite())
+        };
+        if survives(state.0, state.1) {
+            return Some(state);
+        }
+    }
+    None
+}
+
+/// `LoomBlock.getStateForPlacement` (`@7-14`), `StonecutterBlock.getStateForPlacement` (`@7-14`),
+/// `GrindstoneBlock`'s `FACING` column: a menu-only workstation faces the player who placed it.
+pub fn workstation_facing(ctx: &PlaceContext) -> Direction {
+    ctx.horizontal_direction().opposite()
+}
+
+/// `RotatedPillarBlock.getStateForPlacement` (`@0-20`), `ChainBlock.getStateForPlacement`
+/// (`@20-38`) around it: a pillar takes the axis of the face it was clicked on.
+pub fn pillar_axis(clicked_face: Direction) -> Axis {
+    clicked_face.axis()
+}
+
+/// `EndRodBlock.getStateForPlacement` (`@27-75`): the clicked face, turned around when the cell it
+/// was clicked from already holds a rod pointing back — a second rod continues the first.
+pub fn end_rod_facing(clicked_face: Direction, before_is_rod: bool, before_facing: Direction) -> Direction {
+    if before_is_rod && before_facing == clicked_face {
+        clicked_face.opposite()
+    } else {
+        clicked_face
+    }
+}
+
+/// `ComposterBlock.MAX_LEVEL`: seven layers, the last one full.
+pub const COMPOSTER_MAX_LEVEL: u8 = 7;
+/// `ComposterBlock.READY` (`@4`): the level one past the top, so `cycle` reaches it from `7`.
+pub const COMPOSTER_READY: u8 = 8;
+/// The literal `addItem` and `onPlace` push (`@117-125`).
+pub const COMPOSTER_TICK_DELAY: u32 = 20;
+
+/// `ComposterBlock.insertItem` (`@0-57`): a level below the top and an item the table knows.
+pub fn composter_takes(level: u8, in_table: bool) -> bool {
+    level < COMPOSTER_MAX_LEVEL && in_table
+}
+
+/// `ComposterBlock.addItem` (`@0-133`): `i = LEVEL; f = COMPOSTABLES.getFloat(item)`; when `i != 0
+/// || f > 0` one draw decides — `nextDouble() < f` raises the level by one, writes it with flags
+/// `3`, and at the top schedules the ready tick. The draw happens whether the level moves or not,
+/// so a failed compost still walks the level's random.
+pub fn composter_add_item(level: u8, chance: f32, draw: f64) -> (u8, Option<u32>) {
+    let raised = (level != 0 || chance > 0.0) && draw < chance as f64;
+    let next = if raised { level + 1 } else { level };
+    (next, (raised && next == COMPOSTER_MAX_LEVEL).then_some(COMPOSTER_TICK_DELAY))
+}
+
+/// `ComposterBlock.onPlace` (`@0-26`): a composter placed already at the top owes its ready tick,
+/// which is the one thing a placement of this block writes besides its state.
+pub fn composter_on_place(level: u8) -> Option<u32> {
+    (level == COMPOSTER_MAX_LEVEL).then_some(COMPOSTER_TICK_DELAY)
+}
+
+/// `ComposterBlock.tick` (`@0-46`): at the top the level cycles to `READY`, written with flags
+/// `3`, and the block plays `COMPOSTER_READY` — and nothing else moves. A level below the top has
+/// no scheduled tick to spend.
+pub fn composter_tick(level: u8) -> Option<u8> {
+    (level == COMPOSTER_MAX_LEVEL).then_some(COMPOSTER_READY)
+}
+
+/// `LightBlock.useWithoutItem` (`@0-39`): a server click by a game-master cycles `LEVEL`, whose
+/// property runs `0..=15`; `cycle` takes the next value in that order and wraps, so the top goes to
+/// `0` and the light goes out.
+pub fn light_level_cycle(level: u8) -> u8 {
+    if level >= 15 { 0 } else { level + 1 }
+}
+
 
