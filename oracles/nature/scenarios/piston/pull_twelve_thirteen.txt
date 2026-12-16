@@ -1,0 +1,21 @@
+# The push limit, exact: `PistonStructureResolver.MAX_PUSH_DEPTH` is twelve cells, and a sticky
+# piston pulls the blocks stuck to the slime in front of its head, so the row of twelve comes one
+# cell nearer while the row of thirteen refuses, in the same tick. The two pistons are built
+# extended with their head in place, floating clear of the floor so only the row is in the set, and
+# lose their signal together: a law that moves eleven refuses the twelve, and a law that moves
+# thirteen parts on the thirteen. The pull is the side a parting can name: an extension draws the
+# level's random for its sound, so a law that refuses a push parts on the random first, a signature
+# the queue already holds, where a retract draws its sound either way and only the cells part.
+box -3 -2 -3 18 15 18
+ticks 30
+fill 0 0 0 15 0 15 minecraft:stone
+set 2 4 8 minecraft:sticky_piston[facing=east,extended=true]
+set 3 4 8 minecraft:piston_head[facing=east,type=sticky]
+fill 4 4 8 15 4 8 minecraft:slime_block
+set 1 4 8 minecraft:redstone_block
+set 2 4 4 minecraft:sticky_piston[facing=east,extended=true]
+set 3 4 4 minecraft:piston_head[facing=east,type=sticky]
+fill 4 4 4 16 4 4 minecraft:slime_block
+set 1 4 4 minecraft:redstone_block
+at 1 set 1 4 8 minecraft:air
+at 1 set 1 4 4 minecraft:air

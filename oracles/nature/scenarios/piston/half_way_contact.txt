@@ -1,0 +1,20 @@
+# The half-way contact, exact: a sticky piston is told to let go while its own push is still moving,
+# and `PistonBaseBlock.checkIfExtend` compares `PistonMovingBlockEntity.getProgress(0)` — the
+# progress the move began this tick with, 0.5 here — against 0.5. Short of the mark the move is
+# dropped; at the mark it is not, and the sticky pull takes the stone the push was carrying. The
+# piston's signal leaves without a neighbour update reaching it (a second piston carries its
+# redstone block out of quasi-connectivity), and the update that reaches it is the falling sand
+# landing beside it; the cell written in front of the head turns the move into a plain block, so the
+# tick that contracts pulls the stone into the head's cell.
+box -3 -2 -3 18 15 18
+ticks 40
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:sticky_piston[facing=up,extended=false]
+set 8 2 8 minecraft:stone
+set 7 2 8 minecraft:redstone_block
+set 7 2 9 minecraft:piston[facing=north,extended=false]
+at 0 set 9 9 8 minecraft:sand
+at 20 set 9 1 8 minecraft:stone
+at 20 set 9 1 8 minecraft:air
+at 21 set 7 2 10 minecraft:redstone_block
+at 23 set 8 3 8 minecraft:stone
