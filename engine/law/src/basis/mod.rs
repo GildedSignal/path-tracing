@@ -9,9 +9,11 @@
 //!   cooldown resting on the pin, a crossing that fires and lands, a phase that recurs (asked
 //!   forward: `next_wake`, which the wheel calls to name a gait's next cause). The value reading
 //!   was its own module until it was measured against this one.
+//! - `closure`: `x = max(x0, max over neighbours (x - cost))` over a row per field, `(min, +)` for distance.
 //! - `scale`: a base under a list of modifiers, in three phases or one written chain.
 pub mod body;
 pub mod cell;
+pub mod closure;
 pub mod clock;
 pub mod ray;
 pub mod scale;

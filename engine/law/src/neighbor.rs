@@ -9,8 +9,7 @@
 //! | which neighbours fire | `cell` | [`update_flags`] (11 bits) |
 //! | the order they fire in | `cell` | [`UPDATE_ORDER`], [`UPDATE_SHAPE_ORDER`] |
 //! | what a `setBlock` does | `cell` | [`decide_update_or_destroy`] + the [`NeighborQueue`] cap |
-//! | the wire's power | `cell` (a bounded field) | [`redstone_wire_target_strength`]: 15, weaken one |
-//! | the wire's reads | `cell`'s reacts-to column | [`redstone_wire_side_signal`]: three offsets |
+//! | the wire's power and reads | `closure`'s `WIRE` row | `closure::wire_target`, `closure::wire_edge` |
 //! | the wire's shape | `cell` (four enum fields) | [`wire_connecting_side`]: six reads a side, [`wire_connection_state`]: the one straight fill |
 //! | a door's toggle | `cell` (an openable row) | [`powered_toggle_on_signal`], flag `CLIENTS` |
 //! | a ladder's pop | `cell::SurviveRule::Attached` | `facing` -- **not here**; `WorldMut::can_survive` |
@@ -369,45 +368,6 @@ impl<B: Copy> NeighborQueue<B> {
         std::mem::take(&mut self.stats)
     }
 }
-/// `DefaultRedstoneWireEvaluator.calculateTargetStrength` + `RedstoneWireEvaluator.getIncomingWireSignal`:
-/// `block_signal` = direct/strong power from non-wire neighbors,
-/// `incoming_wire_signals` = wire `POWER` along the 4 horizontal directions (including conductor up-step/down-step).
-/// One bounded field: the strongest cause wins, a wire weakens it by one, the bound is 15, and the
-/// write carries `update_flags::CLIENTS`. Vanilla's short-circuit at 15 *is* the bound —
-/// `max(s, w - 1).min(15)` is 15 for every `s >= 15` — so it needs no branch of its own.
-#[inline]
-pub fn redstone_wire_target_strength(block_signal: u8, incoming_wire_signals: [u8; 4]) -> u8 {
-    let max_wire = incoming_wire_signals.into_iter().max().unwrap_or(0);
-    // `mutant-wire-decay`: a wire weakens its neighbour's power by two, not one.
-    let decay = if cfg!(feature = "mutant-wire-decay") { 2 } else { 1 };
-    block_signal.max(max_wire.saturating_sub(decay)).min(15)
-}
-
-/// `RedstoneWireEvaluator.getIncomingWireSignal` for one horizontal direction:
-/// - flat neighbor wire -> `flat_wire_power`
-/// - step up (`neighbor_is_redstone_conductor && !above_is_redstone_conductor`) -> `up_wire_power`
-/// - step down (`!neighbor_is_redstone_conductor`) -> `down_wire_power`
-/// (takes max over applicable paths, since flat/below can both exist if non-conductor).
-#[inline]
-pub fn redstone_wire_side_signal(
-    flat_wire_power: Option<u8>,
-    neighbor_is_redstone_conductor: bool,
-    above_is_redstone_conductor: bool,
-    up_wire_power: Option<u8>,
-    down_wire_power: Option<u8>,
-) -> u8 {
-    if let Some(p) = flat_wire_power {
-        return p;
-    }
-    if neighbor_is_redstone_conductor {
-        if !above_is_redstone_conductor {
-            return up_wire_power.unwrap_or(0);
-        }
-        return 0;
-    }
-    down_wire_power.unwrap_or(0)
-}
-
 /// `RedstoneSide`: what a wire's `NORTH`/`EAST`/`SOUTH`/`WEST` property says about that direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RedstoneSide {
@@ -742,7 +702,7 @@ mod tests {
                                     incoming[i] = *np;
                                 }
                             }
-                            let target = redstone_wire_target_strength(lever_sig, incoming);
+                            let target = crate::basis::closure::wire_target(lever_sig, incoming);
                             if target != power {
                                 world.insert(pos, Cell::Wire { power: target });
                                 wire_write_flags.push(update_flags::CLIENTS);

@@ -8,9 +8,10 @@ use law::combat::{resolve_player_attack, AttackInput};
 use law::entity_contact::{ContactEntity, SpatialCrowdIndex};
 use law::explosion::{explosion_entity_effect, ExplosionProfile, ExplosionTarget};
 use law::falling::flight_tick;
-use law::fluid::{compute_spread_directions, FlowKind};
+use law::basis::closure::slope;
+use law::fluid::FlowKind;
 use law::neighbor::{
-    powered_toggle_on_signal, redstone_wire_target_strength, update_flags,
+    powered_toggle_on_signal, update_flags,
     NeighborQueue, Direction, UpdateEvent,
 };
 use law::piston::{BlockKind, PistonBlock, PistonWorld, Resolver};
@@ -124,15 +125,15 @@ fn benchmark_ported_core_laws() {
         );
     }
 
-    // 3. Fluid compute_spread_directions (radius-4 open + wall detour).
+    // 3. Fluid closure::slope (radius-4 open + wall detour).
     {
         let iters = 200_000usize;
         let t0 = Instant::now();
         let mut acc = 0u32;
         for k in 0..iters {
             let ox = (k & 3) as i32;
-            let (mask, dist) = compute_spread_directions(
-                FlowKind::Water,
+            let (mask, dist) = slope(
+                FlowKind::Water.row().depth,
                 (ox, 0),
                 |x, z| !(z == 1 && (1..=2).contains(&x)),
                 |x, z| x == ox + 3 && z == 1,
@@ -141,7 +142,7 @@ fn benchmark_ported_core_laws() {
             acc ^= (mask as u32) + (dist as u32);
         }
         black_box(acc);
-        println!("PERF fluid::compute_spread_directions: {:.1} ns/op", ns_per_op(iters, t0.elapsed()));
+        println!("PERF closure::slope: {:.1} ns/op", ns_per_op(iters, t0.elapsed()));
     }
 
     // 4. Piston Resolver::resolve (12-block sticky + collision reorder).
@@ -199,7 +200,7 @@ fn benchmark_ported_core_laws() {
                             let sig = if ix == 1 && lever_on { 15 } else { 0 };
                             let left = powers[ix - 1];
                             let right = powers[ix + 1];
-                            let target = redstone_wire_target_strength(sig, [0, right, 0, left]);
+                            let target = law::basis::closure::wire_target(sig, [0, right, 0, left]);
                             if target != powers[ix] {
                                 powers[ix] = target;
                                 q.update_neighbors_except(pos, 2u8, None);

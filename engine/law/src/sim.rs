@@ -19,9 +19,8 @@ use crate::boat::{self, BoatBody, Controls as BoatControls};
 use crate::entity_contact::{ContactEntity, ContactKind, SpatialCrowdIndex, TeamCollisionRule};
 use crate::falling::{self, AnvilStage, LandingContext, LandingOutcome};
 use crate::fluid::{
-    self, FlowKind, FluidCell, LavaContact, SpreadWrite, TargetBlock, TargetCell,
+    self, Around, FlowKind, FluidCell, LavaContact, Neighbours, SpreadWrite, TargetBlock, TargetCell,
 };
-use crate::fluid_flow::{self, Around, Neighbours};
 use crate::footprint::Footprint;
 use crate::interact::{
     self, BlockHitResult, BlockId, DoorHalf,
@@ -1858,7 +1857,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                             self.schedule_fluid_tick(
                                 pos,
                                 FluidTickKind::from(kind),
-                                kind.tick_delay() as u32,
+                                kind.row().delay as u32,
                             );
                         }
                     }
@@ -2306,7 +2305,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             _ => None,
         };
         let incoming = self.wire_sides(pos).map(|(side, up, down)| {
-            neighbor::redstone_wire_side_signal(
+            crate::basis::closure::wire_edge(
                 wire_power(side),
                 side.is_redstone_conductor(),
                 above_conductor,
@@ -2314,7 +2313,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 wire_power(down),
             )
         });
-        let target = neighbor::redstone_wire_target_strength(block_sig, incoming);
+        let target = crate::basis::closure::wire_target(block_sig, incoming);
         if target != power {
             let wire_id = wire.block();
             let next = wire.with("power", &target.to_string());
@@ -2376,7 +2375,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             );
         }
         if should_sched {
-            self.schedule_fluid_tick(pos, FluidTickKind::from(kind), kind.tick_delay() as u32);
+            self.schedule_fluid_tick(pos, FluidTickKind::from(kind), kind.row().delay as u32);
         }
     }
 
@@ -2452,7 +2451,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
 
-    /// The four facts a level row reads for one cell, taken once: `fluid_flow::Neighbours` from the
+    /// The four facts a level row reads for one cell, taken once: `fluid::Neighbours` from the
     /// world — what feeds it from above, how many of its sides are sources of its kind, the strongest
     /// side's amount, and whether below is solid or a same-kind source.
     fn neighbours(&self, pos: BlockPos, kind: FlowKind) -> Neighbours {
@@ -2487,7 +2486,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let below_cell = self.cell(below_pos);
         let below_fluid = below_cell.fluid_info(self.fast_lava);
         let below = self.neighbours(below_pos, kind);
-        let below_new = fluid_flow::settle_amount(kind, below, converts).unwrap_or(FluidCell::EMPTY);
+        let below_new = fluid::settle_amount(kind, below, converts).unwrap_or(FluidCell::EMPTY);
         let takes = self.can_pass_through_wall(Direction::Down, pos, below_pos)
             && !below_fluid.is_some_and(|(bk, bf)| Self::same_fluid_kind(kind, bk) && bf.source)
             && Self::can_hold_any_fluid(&below_cell)
@@ -2511,7 +2510,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     /// The `Outward` row's neighbourhood: each side's four facts, the gate over it, and the slope
-    /// search's mask over them (`compute_spread_directions`). Read after the `Down` write landed.
+    /// search's mask over them (`closure::slope`). Read after the `Down` write landed.
     fn fluid_sides(&self, pos: BlockPos, kind: FlowKind, converts: bool) -> ([Neighbours; 4], [bool; 4], u8) {
         let (mut side, mut side_takes) = ([Neighbours::default(); 4], [false; 4]);
         let mut side_replaceable = [false; 4];
@@ -2520,7 +2519,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             let nc = self.cell(np);
             let nf = nc.fluid_info(self.fast_lava);
             side[i] = self.neighbours(np, kind);
-            let cand = fluid_flow::settle_amount(kind, side[i], converts).unwrap_or(FluidCell::EMPTY);
+            let cand = fluid::settle_amount(kind, side[i], converts).unwrap_or(FluidCell::EMPTY);
             let maybe = !nf.is_some_and(|(nk, nfl)| Self::same_fluid_kind(kind, nk) && nfl.source)
                 && Self::can_hold_any_fluid(&nc)
                 && self.can_pass_through_wall(dir, pos, np);
@@ -2532,8 +2531,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         }
         let y = pos[1];
-        let (sides, _) = fluid::compute_spread_directions(
-            kind,
+        let (sides, _) = crate::basis::closure::slope(
+            kind.row().depth,
             (pos[0], pos[2]),
             |x, z| {
                 if x == pos[0] && z == pos[2] { return true; }
@@ -2627,7 +2626,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    /// `FlowingFluid.tick`: the four rows of `fluid_flow::ORDER`, each called where the world reads it,
+    /// `FlowingFluid.tick`: the rows of `fluid`, each called where the world reads it,
     /// with the writes between them — the level and the delay it owes, `spreadTo` below, `spreadTo` the
     /// sides. The rows are the only copy of the decision; this function is the order and the writes.
     fn run_fluid_tick(&mut self, pos: BlockPos, tick_kind: FluidTickKind) {
@@ -2642,17 +2641,17 @@ impl<'a, W: World> SimWorld<'a, W> {
         let mut settled = fcell;
         // `getNewLiquid` 126-284, and the delay a change owes. `LavaFluid.getSpreadDelay` draws
         // `level.random.nextInt(4)` only when its other conditions hold; water never draws.
-        let level = fluid_flow::settle(kind, fcell, self.neighbours(pos, kind), converts);
+        let level = fluid::settle(kind, fcell, self.neighbours(pos, kind), converts);
         let random = &mut self.random;
         // `mutant-water-draw`: water draws where the jar draws only for lava.
         if cfg!(feature = "mutant-water-draw") && kind == FlowKind::Water { let _ = random.next_int(4); }
         match level {
-            fluid_flow::Level::Keeps => {}
-            fluid_flow::Level::Dries => {
+            fluid::Level::Keeps => {}
+            fluid::Level::Dries => {
                 self.set_cell_with_flags(pos, StateId::AIR, update_flags::ALL);
                 return;
             }
-            fluid_flow::Level::Takes(level) => {
+            fluid::Level::Takes(level) => {
                 let delay = kind.spread_delay(fcell, level, || random.next_int(4)) as u32;
                 settled = level;
                 if level != fcell {
@@ -2674,7 +2673,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             // (`handle_liquid_block_place_or_neighbor`), never a scheduled fluid tick.
             water_touches: false, soul_soil_below: false, blue_ice_touches: false,
         };
-        let down = fluid_flow::down_row(kind, &inert);
+        let down = fluid::down_row(kind, &inert);
         let below_pos = Direction::Down.relative_by(pos, 1);
         if let Some(new_fluid) = down {
             self.spread_fluid_to(below_pos, Direction::Down, kind, new_fluid);
@@ -2682,8 +2681,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         // `spreadToSides` 56-149: read after the `Down` write landed, which is where a world reads it.
         let (side, side_takes, sides) = self.fluid_sides(pos, kind, converts);
         let around = Around { side, side_takes, sides, down_is_hole: self.down_is_hole(pos, kind), ..inert };
-        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-            if let Some(new_fluid) = fluid_flow::outward_row(kind, settled, down.is_some(), around.down_is_hole, &around)[i] {
+        let outward = fluid::outward_row(kind, settled, down.is_some(), around.down_is_hole, &around);
+        // Scar `FlowingFluid.getSpread@5-10`: the `EnumMap` writes N, S, W, E.
+        for i in [0, 2, 3, 1] {
+            if let Some(new_fluid) = outward[i] {
+                let dir = Direction::HORIZONTAL[i];
                 self.spread_fluid_to(dir.relative_by(pos, 1), dir, kind, new_fluid);
             }
         }

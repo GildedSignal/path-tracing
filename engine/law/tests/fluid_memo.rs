@@ -1,12 +1,12 @@
 //! The memoised spread and a plain depth-first spread must answer the same thing, cell for cell.
 //!
-//! `compute_spread_directions` reaches `StackSpreadCache` (`fluid_flow.rs`), which memoises the two
+//! `closure::slope` reaches its `Memo` (`basis/closure.rs`), which memoises the two
 //! predicates it is handed in an 11x11 window around the origin (`(dx, dz) in -5..=5`, four bits a
 //! cell) and asks them directly outside that window. Memoisation is meant to be transparent: a
 //! cache that answers one cell wrongly answers the whole turn wrongly, and no table of states can
 //! see it, because both paths read the same state. This is the differential witness for it: one
 //! maze read twice, once through the cache, once by the plain `getSlopeDistance` depth-first
-//! transcribed from the bytecode range cited in `fluid_flow.rs`, must agree on `(mask, distance)`
+//! transcribed from the bytecode range cited in `fluid.rs`, must agree on `(mask, distance)`
 //! at every origin, with `can_replace` all-true and with masks that drop the winning side.
 //!
 //! The mazes are **generated, not data**: a 64-bit LCG (`0x517c_c1b7_2722_0a95`), `MAZES = 40`
@@ -23,7 +23,7 @@
 //! a wrong cache.
 
 use law::fluid::FlowKind;
-use law::fluid_flow::{compute_spread_directions, NO_HOLE};
+use law::basis::closure::{slope, NO_HOLE};
 use law::neighbor::Direction;
 
 /// Cells on a side of a maze.
@@ -125,7 +125,7 @@ where
         if hole(next.0, next.1) {
             return distance as u16;
         }
-        if distance < kind.slope_find_distance() {
+        if distance < kind.row().depth {
             let d = slope_distance(kind, next, dir.opposite(), distance + 1, passable, hole);
             if d < best {
                 best = d;
@@ -186,8 +186,8 @@ fn mask_bit(mask: u8) -> impl Fn(Direction) -> bool {
 }
 
 fn spread_with_cache(maze: &Maze, kind: FlowKind, origin: (i32, i32)) -> (u8, u16) {
-    compute_spread_directions(
-        kind,
+    slope(
+        kind.row().depth,
         origin,
         |x, z| maze.passable(x, z),
         |x, z| maze.hole(x, z),
@@ -214,8 +214,8 @@ fn spread_with_cache_holding(
     at: (i32, i32),
     value: bool,
 ) -> (u8, u16) {
-    compute_spread_directions(
-        kind,
+    slope(
+        kind.row().depth,
         origin,
         |x, z| maze.passable(x, z),
         |x, z| if (x, z) == at { value } else { maze.hole(x, z) },
@@ -299,8 +299,8 @@ fn a_mask_only_filters_the_sides_the_search_chose() {
             for origin in origins() {
                 let (all_mask, all_dist) = spread_with_cache(maze, kind, origin);
                 for mask in MASKS {
-                    let filtered = compute_spread_directions(
-                        kind,
+                    let filtered = slope(
+                        kind.row().depth,
                         origin,
                         |x, z| maze.passable(x, z),
                         |x, z| maze.hole(x, z),

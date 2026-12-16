@@ -1,10 +1,10 @@
-# source: derived from engine/law/src/fluid_flow.rs:1
-# The fluid relaxation's witnesses. Rules and bytecode ranges live in fluid_flow.rs; these rows are
+# source: derived from engine/law/src/fluid.rs:1
+# The fluid relaxation's witnesses. Rules and bytecode ranges live in fluid.rs; these rows are
 # transcribed from them, and the B_FLUID walk (8 -> 7 -> 6 -> 5) in the jar-witnessed world_sim.tsv
 # is the same arithmetic in a coupled run.
 #
 # Families: SETTLE (getNewLiquid 126-284), SIDE (spreadToSides 0-10), GATE (spread 23-149),
-# RELAX (the one form: relax_level, floored at 0 and capped), MASK (getSpread 0-231 + getSlopeDistance
+# RELAX (the one form: closure::step, floored at 0 and capped), MASK (getSpread 0-231 + getSlopeDistance
 # 0-150), SHAPE (spreadTo 6-65 / LavaFluid.spreadTo 0-81),
 # WATERLOG (SimpleWaterloggedBlock.canPlaceLiquid 0-13), CONTACT (shouldSpreadLiquid 0-170),
 # TURN (the whole order).

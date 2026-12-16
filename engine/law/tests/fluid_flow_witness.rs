@@ -1,17 +1,16 @@
-//! The fluid relaxation's witnesses: one family per rule of `fluid_flow::ORDER`, then whole turns.
+//! The fluid relaxation's witnesses: one family per row of `fluid`, then whole turns.
 //!
 //! Every row is state in -> state out at the rule's boundary. The rules are transcribed from the
-//! decompiled bytecode ranges cited in `fluid_flow.rs`; the coupled run that judges them as a whole
+//! decompiled bytecode ranges cited in `fluid.rs`; the coupled run that judges them as a whole
 //! is `world_sim.tsv` (B_FLUID), which reads the same arithmetic through `sim`.
 #[path = "support/walk.rs"]
 mod walk;
 
 
-use law::fluid::{Amount, FlowKind, LavaContact, SpreadWrite, TargetBlock, TargetCell};
-use law::fluid_flow::{
-    after_drop, can_waterlog_container, compute_spread_directions, relax, relax_level, settle_amount,
-    settle, should_spread_liquid, side_amount, spread_write, spreads_to_sides, waterlogs, Around,
-    Level, Neighbours, Turn, NO_HOLE, ORDER, Rule,
+use law::basis::closure::{slope, step, NO_HOLE};
+use law::fluid::{
+    after_drop, relax, settle_amount, settle, should_spread_liquid, side_amount, spread_write, spreads_to_sides,
+    waterlogs, Amount, Around, FlowKind, LavaContact, Level, Neighbours, SpreadWrite, TargetBlock, TargetCell, Turn,
 };
 use law::neighbor::Direction;
 
@@ -189,7 +188,7 @@ fn the_one_form_of_a_bounded_level() {
         let decay: u8 = fields[2].parse().expect("decay");
         let cap: u8 = fields[3].parse().expect("cap");
         let expected: u8 = fields[4].parse().expect("relaxed");
-        assert_eq!(relax_level(value, decay, cap), expected, "line {line}: {fields:?}");
+        assert_eq!(step(value, decay, cap), expected, "line {line}: {fields:?}");
     }
 }
 
@@ -201,11 +200,11 @@ fn a_hole_is_the_priority_and_replace_filters_after() {
         let passable = |x: i32, z: i32| matches!(at(origin, &cells, x, z), Some(cell) if cell != '#');
         let hole = |x: i32, z: i32| matches!(at(origin, &cells, x, z), Some('o'));
         let replace: u8 = fields[3].parse().expect("replace bits");
-        let (mask, distance) = compute_spread_directions(kind(fields[1]), (0, 0), passable, hole,
+        let (mask, distance) = slope(kind(fields[1]).row().depth, (0, 0), passable, hole,
             |direction| replace & bit(direction) != 0);
         assert_eq!(mask, fields[4].parse::<u8>().expect("mask"), "line {line} mask: {fields:?}");
         assert_eq!(distance, fields[5].parse::<u16>().expect("distance"), "line {line} distance: {fields:?}");
-        assert!(distance == NO_HOLE || distance <= kind(fields[1]).slope_find_distance() as u16,
+        assert!(distance == NO_HOLE || distance <= kind(fields[1]).row().depth as u16,
             "line {line}: a found hole is inside the kind's radius, {distance}");
     }
 }
@@ -232,8 +231,6 @@ fn only_a_water_source_waterlogs() {
         let cell = Amount { source: on(fields[2]), amount: fields[3].parse().expect("amount"), falling: false };
         let takes = waterlogs(kind(fields[1]), cell);
         assert_eq!(takes, on(fields[4]), "line {line}: {fields:?}");
-        // `sim` hands the conjunction in; the adapter must agree with the rule.
-        assert_eq!(can_waterlog_container(takes), takes, "line {line}");
     }
 }
 
@@ -306,11 +303,6 @@ fn one_turn_in_order() {
         };
         assert_eq!(turn, expected, "line {line}: {fields:?}");
     }
-}
-
-#[test]
-fn the_order_is_the_generator() {
-    assert_eq!(ORDER, [Rule::Contact, Rule::Settle, Rule::Down, Rule::Outward]);
 }
 
 /// The two lanes that used to carry the level separately: the decrement is one function, and a dry
