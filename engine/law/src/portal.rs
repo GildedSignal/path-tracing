@@ -23,26 +23,15 @@ pub const PORTAL_COOLDOWN_VEHICLE: i32 = 10;
 /// `GameRules.PLAYERS_NETHER_PORTAL_DEFAULT_DELAY` (80; post-increment triggers on 81st inside tick).
 pub const NETHER_PORTAL_DEFAULT_DELAY_TICKS: i32 = 80;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DimensionHeightBounds {
-    pub min_y: i32,
-    pub max_y: i32,
-    pub logical_height: i32,
-}
+// A level's bounds are the level's: `WorldMut::dims` and `WorldMut::border` answer them for every
+// rule, so the two rows live in the basis and a portal is one of their readers.
+pub use crate::basis::cell::{DimensionHeightBounds, WorldBorderBounds};
 
 impl DimensionHeightBounds {
     /// The overworld: the level's Y bounds and its logical height.
     pub const fn default_mc() -> Self {
         Self { min_y: -64, max_y: 319, logical_height: 384 }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WorldBorderBounds {
-    pub min_x: f64,
-    pub max_x: f64,
-    pub min_z: f64,
-    pub max_z: f64,
 }
 
 impl WorldBorderBounds {

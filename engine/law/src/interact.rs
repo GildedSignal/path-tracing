@@ -6,7 +6,8 @@
 //! the hand meets (the direction algebra on the grid, the attachment faces, a source's `Power`
 //! row, and the four openables as one rule with a class column).
 
-use crate::basis::cell::{CellState, StateId};
+use crate::basis::cell::StateId;
+use crate::cell_state::CellState;
 use crate::{Aabb, BlockPos, Vec3};
 
 /// `Player.DEFAULT_BLOCK_INTERACTION_RANGE` (`Attributes.BLOCK_INTERACTION_RANGE` base).
@@ -591,7 +592,8 @@ mod part1_tests {
 #[cfg(test)]
 mod part6_tests {
     use super::*;
-    use crate::basis::cell::{DIRECTION, FACE};
+    use crate::basis::cell::DIRECTION;
+    use crate::cell_state::FACE;
     use crate::{BoxWorld, sim::SimWorld};
 
     fn apply_openable(world: &mut SimWorld<'_, BoxWorld>, pos: BlockPos, source: BlockId, events: &mut Vec<RedstoneEvent>) {

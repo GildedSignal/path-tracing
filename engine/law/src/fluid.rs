@@ -142,7 +142,7 @@ pub enum LavaContact {
 /// tests import from `fluid`. A wave that owns `sim` re-points them at `fluid_flow` and this block
 /// goes.
 pub use crate::fluid_flow::{
-    can_waterlog_container, compute_spread_directions, get_new_liquid, should_spread_liquid,
+    can_waterlog_container, compute_spread_directions, should_spread_liquid,
     side_amount, spread_write, spreads_to_sides, water_replaced_by, water_replaces_lava, waterlogs,
     write_lands, FLOWING, NO_HOLE,
 };
@@ -150,7 +150,7 @@ pub use crate::fluid_flow::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fluid_flow::{after_drop, get_new_liquid, water_replaces_lava, NO_HOLE};
+    use crate::fluid_flow::{after_drop, settle_amount, water_replaces_lava, NO_HOLE};
     use crate::neighbor::Direction;
 
     /// Reproduces `Harness.java` A–F witnesses from `local-20261118-2302-1-0-port-fluid-spread-distance`.
@@ -180,7 +180,8 @@ mod tests {
         // `world_sim.tsv` tags a cell `source:amount` and drops `falling`, so the two rules the tag
         // cannot see are pinned here: the fed-from-above cell is the level-8 falling one, and a
         // falling cell spreads sideways at the forced level 7 (lava's `drop_off` 2 would give 6).
-        let falling = get_new_liquid(FlowKind::Water, 0, 0, true, false, false);
+        let above = crate::fluid_flow::Neighbours { fed_from_above: true, ..Default::default() };
+        let falling = settle_amount(FlowKind::Water, above, false).expect("a fed cell takes a level");
         assert_eq!(falling, Amount { amount: 8, falling: true, source: false });
         assert_eq!(falling.legacy_level(), 8);
         assert_eq!(side_amount(falling, FlowKind::Lava { fast: false }), Some(flow(7)));
@@ -220,8 +221,11 @@ mod tests {
         assert!(!spreads_to_sides(false, false, true, 0));
 
         // Source conversion >= 2
-        assert!(get_new_liquid(FlowKind::Water, 7, 2, false, true, true).source);
-        assert!(!get_new_liquid(FlowKind::Water, 7, 1, false, true, true).source);
+        let sources = |n| crate::fluid_flow::Neighbours {
+            source_neighbors: n, strongest_side: 7, below_solid_or_same_source: true, ..Default::default()
+        };
+        assert!(settle_amount(FlowKind::Water, sources(2), true).expect("a source").source);
+        assert!(!settle_amount(FlowKind::Water, sources(1), true).expect("a level").source);
         assert!(!can_waterlog_container(false));
         assert!(can_waterlog_container(true));
 

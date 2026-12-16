@@ -354,7 +354,8 @@ fn server_unloaded_chunk_applies_gravity_not_minus_0_1() {
 
 #[test]
 fn jar_world_hooks() {
-    use law::basis::cell::{CellState, StateId, WorldMut, DIRECTION, FACE};
+    use law::basis::cell::{StateId, WorldMut, DIRECTION};
+    use law::cell_state::{CellState, FACE};
     use law::interact::{AttachFace, BlockHitResult, BlockId, ClipFluidMode, Direction};
     use law::{sim::SimWorld, world_hooks::*};
     use law::{BlockPos, BoxWorld, FluidKind, PlayerState};
@@ -1990,7 +1991,7 @@ fn jar_movement_wired() {
 #[test]
 fn jar_world_items_vehicles() {
     use law::block_hooks::{
-        BambooLeaves, HookContext, HookEntityKind, NonPlayerHookBlock, ShulkerAnimationStatus,
+        BambooLeaves, HookContext, HookEntityKind, ShulkerAnimationStatus,
         ShulkerBoxEntityState, ShulkerBreakOutcome,
         WorldHookAction, aabb_contract, bamboo_outline_aabb,
         detector_rail_search_bb, evaluate_entity_inside, evaluate_step_on, get_seed,
@@ -2644,12 +2645,9 @@ fn jar_world_items_vehicles() {
             "HOOK_DETECTOR_STEP" => {
                 let powered0 = bit(c[1]);
                 let has_cart = bit(c[2]);
+                let rail = StateId::of(BlockId::of("detector_rail"), &[("powered", if powered0 { "true" } else { "false" })]);
                 let ev = evaluate_entity_inside(
-                    NonPlayerHookBlock::DetectorRail {
-                        block_id: BlockId(1),
-                        powered: powered0,
-                        can_survive: true,
-                    },
+                    rail,
                     HookEntityKind::Player,
                     HookContext { detector_has_minecart: has_cart, ..HookContext::default() },
                 );
@@ -2673,7 +2671,7 @@ fn jar_world_items_vehicles() {
             }
             "HOOK_REDSTONE_ORE" => {
                 let ev = evaluate_step_on(
-                    NonPlayerHookBlock::RedStoneOre { block_id: BlockId(2), lit: false },
+                    StateId::of(BlockId::of("redstone_ore"), &[]),
                     HookEntityKind::Player,
                     HookContext { stepping_carefully: bit(c[1]), ..HookContext::default() },
                 );
@@ -2682,13 +2680,13 @@ fn jar_world_items_vehicles() {
             }
             "HOOK_LILY_PAD" => {
                 let ent = if bit(c[1]) { HookEntityKind::Boat } else { HookEntityKind::Player };
-                let ev = evaluate_entity_inside(NonPlayerHookBlock::LilyPad { block_id: BlockId(3) }, ent, HookContext::default());
+                let ev = evaluate_entity_inside(StateId::of(BlockId::of("lily_pad"), &[]), ent, HookContext::default());
                 assert!(!ev.player_mutated);
                 assert_eq!(matches!(ev.action, WorldHookAction::DestroyBlock { drop: true }), bit(c[2]), "row {row}: {row}");
             }
             "HOOK_FROGSPAWN" => {
                 let ent = if bit(c[1]) { HookEntityKind::FallingBlock } else { HookEntityKind::Player };
-                let ev = evaluate_entity_inside(NonPlayerHookBlock::Frogspawn { block_id: BlockId(4) }, ent, HookContext::default());
+                let ev = evaluate_entity_inside(StateId::of(BlockId::of("frogspawn"), &[]), ent, HookContext::default());
                 assert!(!ev.player_mutated);
                 assert_eq!(matches!(ev.action, WorldHookAction::DestroyBlock { drop: false }), bit(c[2]), "row {row}: {row}");
             }
@@ -2700,7 +2698,7 @@ fn jar_world_items_vehicles() {
                     other => panic!("unknown eyeblossom kind {other}"),
                 };
                 let ev = evaluate_entity_inside(
-                    NonPlayerHookBlock::Eyeblossom { block_id: BlockId(5), attracts_bees: attracts },
+                    StateId::of(BlockId::of(if attracts { "open_eyeblossom" } else { "closed_eyeblossom" }), &[]),
                     ent,
                     HookContext::default(),
                 );
@@ -2718,11 +2716,7 @@ fn jar_world_items_vehicles() {
                 assert_eq!(turtle_egg_can_destroy(ent, bit(c[2])), bit(c[3]), "row {row}: {row}");
             }
             "HOOK_CROP_RAVAGER" => {
-                let blk = if c[1] == "pitcher_crop" {
-                    NonPlayerHookBlock::PitcherCrop { block_id: BlockId(6) }
-                } else {
-                    NonPlayerHookBlock::Crop { block_id: BlockId(7) }
-                };
+                let blk = StateId::of(BlockId::of(c[1]), &[]);
                 let ev = evaluate_entity_inside(
                     blk,
                     HookEntityKind::Ravager,
@@ -2739,12 +2733,7 @@ fn jar_world_items_vehicles() {
                     other => panic!("unknown sculk sensor entity {other}"),
                 };
                 let ev = evaluate_step_on(
-                    NonPlayerHookBlock::SculkSensor {
-                        block_id: BlockId(8),
-                        phase_inactive: true,
-                        has_block_entity: true,
-                        can_receive_step: true,
-                    },
+                    StateId::of(BlockId::of("sculk_sensor"), &[("sculk_sensor_phase", "inactive")]),
                     ent,
                     HookContext::default(),
                 );
@@ -2754,12 +2743,7 @@ fn jar_world_items_vehicles() {
             "HOOK_SCULK_SHRIEKER" => {
                 let ent = if c[1] == "player" { HookEntityKind::Player } else { HookEntityKind::Zombie };
                 let ev = evaluate_step_on(
-                    NonPlayerHookBlock::SculkShrieker {
-                        block_id: BlockId(9),
-                        shrieking: false,
-                        can_respond: true,
-                        has_block_entity: true,
-                    },
+                    StateId::of(BlockId::of("sculk_shrieker"), &[("shrieking", "false")]),
                     ent,
                     HookContext::default(),
                 );

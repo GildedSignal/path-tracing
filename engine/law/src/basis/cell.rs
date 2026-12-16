@@ -5,7 +5,7 @@
 //! distinct model: boxes, friction, speed and jump factors, the inside and step hooks; `census.tsv`
 //! names the blocks refused. `rules.tsv` holds the generated state-local answers used by edits;
 //! `cell_rule_index.tsv` maps the canonical states to those rows.
-use crate::block_hooks::xz_offset_from_keys;
+use crate::fluid::{FlowKind, FluidCell};
 use crate::piston::{BlockKind as PistonKind, PushReaction};
 use crate::{Aabb, Block, ContactDamage, Fluid, FluidFlowBlock, FluidKind, GroundedContact, Inside, Vec3, VoxelShape};
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -31,18 +31,126 @@ macro_rules! jar_table {
     ($name:literal) => { include_str!(concat!(env!("PATHTRACING_DATA_DIR"), "/", $name)) };
 }
 
+/// `BlockBehaviour.getMaxHorizontalOffset()` default (`0.25f`), used by `BambooStalkBlock`.
+pub const BAMBOO_MAX_HORIZONTAL_OFFSET: f32 = 0.25;
+/// `SpeleothemBlock.MAX_HORIZONTAL_OFFSET` (`0.125f`), shared by `SulfurSpikeBlock` and
+/// `PointedDripstoneBlock`.
+pub const SPELEOTHEM_MAX_HORIZONTAL_OFFSET: f32 = 0.125;
+
+/// `Mth.getSeed(int x, int y, int z)` (`@0-33`):
+/// `x * 3129871` is a 32-bit `imul` widened via `i2l` AFTER multiplication, while `z` uses
+/// 64-bit multiplication (`i2l; ldc 116129781L; lmul`).
+#[inline]
+pub fn get_seed(x: i32, y: i32, z: i32) -> i64 {
+    let mut l = (x.wrapping_mul(3129871) as i64) ^ (z as i64).wrapping_mul(116129781) ^ y as i64;
+    l = l
+        .wrapping_mul(l)
+        .wrapping_mul(42317861)
+        .wrapping_add(l.wrapping_mul(11));
+    l >> 16
+}
+
+/// `Mth.clamp(double v, double min, double max)`: `v < min ? min : Math.min(v, max)`.
+#[inline]
+fn clamp_axis(k: i64, max: f64) -> f64 {
+    let v = (((k as f32) / 15.0f32) as f64 - 0.5) * 0.5;
+    if v < -max {
+        -max
+    } else {
+        v.min(max)
+    }
+}
+
+/// Computes the XZ offset directly from 4-bit seed nibbles `(kx, kz)` (`kx = l & 15`, `kz = (l >> 8) & 15`).
+#[inline]
+pub fn xz_offset_from_keys(kx: u8, kz: u8, max_horizontal_offset: f32) -> Vec3 {
+    let max = max_horizontal_offset as f64;
+    Vec3::new(
+        clamp_axis((kx & 15) as i64, max),
+        0.0,
+        clamp_axis((kz & 15) as i64, max),
+    )
+}
+
 pub const DATA_VERSION: i32 = match i32::from_str_radix(jar_table!("version.txt").trim_ascii(), 10) {
     Ok(version) => version,
     Err(_) => panic!("invalid generated DataVersion"),
 };
 pub const STATE_CENSUS: &str = jar_table!("census.tsv");
 pub const BLOCK_MODELS: &str = jar_table!("blocks.tsv");
+pub const BLOCK_HOOKS: &str = jar_table!("hooks.tsv");
+pub const BLOCK_BURN: &str = jar_table!("burn.tsv");
 pub const DEFAULT_STATES: &str = jar_table!("defaults.txt");
 pub const ITEM_USE_EFFECTS: &str = jar_table!("use-effects.tsv");
 
 /// A block's states: the first one's id, its default's index, each property's values in order
 /// (the first property is the most significant digit of a state's index).
 struct States { first: u16, default: u16, properties: Vec<(&'static str, Vec<&'static str>)> }
+
+/// The class whose body answers one of the three per-tick hooks (`Entity.move` asks `stepOn`,
+/// `checkFallDamage` `fallOn`, `checkInsideBlocks` `entityInside`), for the answers that change only
+/// the world. It is the jar's 41 bodies folded to the sixteen families that survive a row: a crop
+/// eaten by a ravager, a pad under a boat, a plate under a foot, an egg under a fall. The state's
+/// own `inside` and `step` columns answer every other hook, because those change the body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hook {
+    #[default]
+    None,
+    // `entityInside`
+    Crop,
+    PitcherCrop,
+    Eyeblossom,
+    LilyPad,
+    Frogspawn,
+    Hopper,
+    DetectorRail,
+    Button,
+    PressurePlate,
+    Tripwire,
+    BigDripleaf,
+    // `stepOn`
+    SculkSensor,
+    SculkShrieker,
+    RedStoneOre,
+    TurtleEgg,
+    // `fallOn`
+    Farmland,
+}
+
+impl Hook {
+    /// The answer a generated `hooks.tsv` cell holds, or `None` for the word the row leaves out.
+    fn of(text: &str) -> Self {
+        match text {
+            "none" => Hook::None,
+            "world:crop" => Hook::Crop,
+            "world:pitcher_crop" => Hook::PitcherCrop,
+            "world:eyeblossom" => Hook::Eyeblossom,
+            "world:lily_pad" => Hook::LilyPad,
+            "world:frogspawn" => Hook::Frogspawn,
+            "world:hopper" => Hook::Hopper,
+            "world:detector_rail" => Hook::DetectorRail,
+            "world:button" => Hook::Button,
+            "world:pressure_plate" => Hook::PressurePlate,
+            "world:tripwire" => Hook::Tripwire,
+            "world:big_dripleaf" => Hook::BigDripleaf,
+            "world:sculk_sensor" => Hook::SculkSensor,
+            "world:sculk_shrieker" => Hook::SculkShrieker,
+            "world:redstone_ore" => Hook::RedStoneOre,
+            "world:turtle_egg" => Hook::TurtleEgg,
+            "world:farmland" => Hook::Farmland,
+            other => panic!("generated hook answer {other}"),
+        }
+    }
+}
+
+/// A block's three hook answers: the row a rule reads instead of a name match.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HookRow {
+    pub inside: Hook,
+    pub step: Hook,
+    pub fall: Hook,
+}
+
 pub struct Models {
     names: Vec<&'static str>,
     rows: BTreeMap<&'static str, BlockId>,
@@ -50,6 +158,10 @@ pub struct Models {
     /// `STATE_TO_BLOCK` and `STATE_TO_MODEL`, by state id; a refused state has no model.
     state_block: Box<[BlockId]>,
     state_model: Box<[u16]>,
+    /// `HOOKS`, by block id: the three per-tick answers that change only the world.
+    hooks: Box<[HookRow]>,
+    /// `FireBlock.bootStrap`, by block id: the odds a fire catches it and the odds it burns.
+    burn: Box<[(u16, u16)]>,
     pub blocks: Vec<Block>,
     pub offset_variants: Vec<Option<Box<[Block]>>>,
     pub reach: Vec<u8>,
@@ -201,7 +313,27 @@ pub fn models() -> &'static Models {
             state_rules.resize(end, rule_rows[row]);
         }
         assert_eq!(state_rules.len(), state_block.len());
-        Models { names, rows, states, state_block: state_block.into(), state_model: state_model.into(), blocks, offset_variants, reach, refusals, rules, state_rules: state_rules.into() }
+        // hooks.tsv: a block, then its `entityInside`, `stepOn` and `fallOn` answers. The two tables
+        // are one table split in two: a block has a hook row exactly when its model row says one of
+        // its hooks changes the world (bit 12), so this asserts the pair, not the file.
+        let hook_rows: BTreeMap<_, _> = BLOCK_HOOKS.lines().filter(|line| !line.starts_with('#')).map(|line| {
+            let [block, inside, step, fall] = line.split('\t').collect::<Vec<_>>()[..] else { panic!("generated hook row") };
+            (block, HookRow { inside: Hook::of(inside), step: Hook::of(step), fall: Hook::of(fall) })
+        }).collect();
+        for (name, (_, ids)) in &tables {
+            let named = hook_rows.contains_key(name);
+            let world = ids.iter().any(|&id| blocks[id as usize].world_hook);
+            assert_eq!(named, world, "hooks.tsv and the model row disagree about {name}");
+        }
+        let hooks = names.iter().map(|name| hook_rows.get(name).copied().unwrap_or_default()).collect::<Vec<_>>();
+        // burn.tsv: a block, then the odds a fire catches it and the odds it burns. A block with no
+        // row is `(0, 0)`: `bootStrap` never named it, so stone refuses fire rather than resisting it.
+        let burn_rows: BTreeMap<_, _> = BLOCK_BURN.lines().filter(|line| !line.starts_with('#')).map(|line| {
+            let [block, ignite, burn] = line.split('\t').collect::<Vec<_>>()[..] else { panic!("generated burn row") };
+            (block, (ignite.parse().expect("generated ignite odds"), burn.parse().expect("generated burn odds")))
+        }).collect();
+        let burn = names.iter().map(|name| burn_rows.get(name).copied().unwrap_or((0, 0))).collect::<Vec<_>>();
+        Models { names, rows, states, state_block: state_block.into(), state_model: state_model.into(), hooks: hooks.into(), burn: burn.into(), blocks, offset_variants, reach, refusals, rules, state_rules: state_rules.into() }
     })
 }
 
@@ -230,6 +362,16 @@ impl BlockId {
     }
 
     pub fn rules(self) -> Rules { self.default_state().rules() }
+
+    /// The block's three per-tick hook answers: a row, not a name match.
+    pub fn hooks(self) -> HookRow { models().hooks[self.0 as usize] }
+
+    /// `FireBlock.getIgniteOdds` and `getBurnOdds` of the block: what a fire takes to catch and to
+    /// burn it, `(0, 0)` for a block `bootStrap` never named.
+    pub fn odds(self) -> (i32, i32) {
+        let (ignite, burn) = models().burn[self.0 as usize];
+        (i32::from(ignite), i32::from(burn))
+    }
 }
 
 impl Rules {
@@ -262,6 +404,8 @@ impl StateId {
         Self::parse(name, |p| properties.iter().find(|(k, _)| *k == p).map(|(_, v)| *v)).unwrap_or_else(|e| panic!("{name} {properties:?}: {e}"))
     }
     pub fn block(self) -> BlockId { models().state_block[self.0 as usize] }
+    /// The cell's three per-tick hook answers, read off its block's row.
+    pub fn hooks(self) -> HookRow { self.block().hooks() }
     pub fn rules(self) -> Rules {
         let m = models();
         m.rules[m.state_rules[self.0 as usize] as usize]
@@ -334,7 +478,7 @@ impl ModelId {
     pub fn block_at(self, p: crate::BlockPos) -> &'static Block {
         let m = models();
         if let Some(variants) = &m.offset_variants[self.0 as usize] {
-            let l = crate::block_hooks::get_seed(p[0], 0, p[2]);
+            let l = get_seed(p[0], 0, p[2]);
             return &variants[(((l & 15) as usize) << 4) | (((l >> 8) & 15) as usize)];
         }
         &m.blocks[self.0 as usize]
@@ -430,8 +574,8 @@ fn parse_model(line: &str) -> (Block, Option<f32>) {
     };
     let offset = match f[21].split(':').next().unwrap() {
         "none" => None,
-        "bamboo" => Some(crate::block_hooks::BAMBOO_MAX_HORIZONTAL_OFFSET),
-        "speleothem" => Some(crate::block_hooks::SPELEOTHEM_MAX_HORIZONTAL_OFFSET),
+        "bamboo" => Some(BAMBOO_MAX_HORIZONTAL_OFFSET),
+        "speleothem" => Some(SPELEOTHEM_MAX_HORIZONTAL_OFFSET),
         other => panic!("generated offset spec {other}"),
     };
     (block, offset)
@@ -442,15 +586,25 @@ fn parse_model(line: &str) -> (Block, Option<f32>) {
 // The cell: a block id and its family's state, one canonical state; one world to edit
 // ============================================================================
 
-use crate::falling::AnvilStage;
-use crate::fluid::{FlowKind, FluidCell};
-use crate::interact::{AttachFace, DoorHalf, LeverState};
-use crate::minecart::{RailInfo, RailShape};
+/// The level's Y bounds, read by `WorldMut::dims`: a rule occupies a level, not a class.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DimensionHeightBounds {
+    pub min_y: i32,
+    pub max_y: i32,
+    pub logical_height: i32,
+}
+
+/// `WorldBorder`'s bounds, read by `WorldMut::border`: the level's, not a portal's rule.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldBorderBounds {
+    pub min_x: f64,
+    pub max_x: f64,
+    pub min_z: f64,
+    pub max_z: f64,
+}
+
 use crate::neighbor::Direction;
 use crate::piston::PistonBlock;
-use crate::place::{DoorHinge, DoorPlaceState, Half, ScaffoldingState};
-use crate::portal::{DimensionHeightBounds, WorldBorderBounds};
-use crate::world_hooks::{ButtonState, PressurePlateKind, PressurePlateState, TripwireHookState, TripwireWireState};
 use crate::BlockPos;
 
 /// The edit side of the world: one cell representation, read and written by every rule. Every
@@ -486,7 +640,7 @@ pub trait WorldMut {
         let sturdy = self.sturdy(under, support.opposite());
         // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
         // sturdy face, and a wire stood on one does not pop.
-        if matches!(state.kind(), CellState::RedstoneWire { .. }) {
+        if state.block().name() == "redstone_wire" {
             return crate::neighbor::wire_can_survive_on(sturdy, self.cell(under).block().name() == "hopper");
         }
         sturdy
@@ -497,17 +651,16 @@ pub trait WorldMut {
     }
     /// `BlockState.isSolid`, as a portal's frame host asks it.
     fn solid(&self, pos: BlockPos) -> bool { self.cell(pos).is_solid() }
-    /// `NetherPortalBlock.canPortalReplaceBlock`: `canBeReplaced() && fluidState.isEmpty()`.
+    /// The cell is `NetherPortalBlock.canPortalReplaceBlock`'s: `canBeReplaced()` and no fluid in
+    /// it. The fluid is read off the row's own properties — water and lava are the two blocks whose
+    /// `level` is their amount, and a waterlogged cell holds one too.
     fn replaceable(&self, pos: BlockPos) -> bool {
         let cell = self.cell(pos);
-        cell.rules().can_be_replaced && cell.fluid_info(false).is_none()
+        let fluid = matches!(cell.block().name(), "water" | "lava") || cell.get("waterlogged") == Some("true");
+        cell.rules().can_be_replaced && !fluid
     }
     /// `BlockState.hasProperty(BlockStateProperties.HORIZONTAL_AXIS)`, the POI record filter.
     fn has_horizontal_axis(&self, pos: BlockPos) -> bool { matches!(self.cell(pos).get("axis"), Some("x" | "z")) }
-    /// `BlockGetter.getBlockState(pos).is(BlockTags.RAILS)`, the rail law's rail at the cell.
-    fn rail_at(&self, pos: BlockPos) -> Option<RailInfo> { self.cell(pos).rail_info() }
-    /// `BlockGetter.getBlockState(pos.below()).is(BlockTags.RAILS)`.
-    fn rails_tag_below(&self, pos: BlockPos) -> bool { self.rail_at([pos[0], pos[1] - 1, pos[2]]).is_some() }
     /// `BlockState.isRedstoneConductor` beside a powered rail.
     fn is_redstone_conductor(&self, pos: BlockPos) -> bool { self.cell(pos).is_redstone_conductor() }
 }
@@ -522,40 +675,7 @@ impl WorldMut for std::collections::HashMap<BlockPos, StateId> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FallingKind {
-    Sand,
-    Anvil { facing_x_axis: bool, stage: AnvilStage },
-    ConcretePowder,
-    /// `BrushableBlock` (suspicious sand and gravel): it falls like sand and is destroyed where it
-    /// lands, dropping nothing (see `falling::breaks_on_landing`).
-    Brushable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CellState {
-    Empty,
-    Plain,
-    Fluid { kind: FlowKind, cell: FluidCell },
-    RedstoneWire { power: u8 },
-    Lever(LeverState),
-    Door(DoorPlaceState),
-    TrapDoor { facing: Direction, half: Half, open: bool, powered: bool, waterlogged: bool },
-    FenceGate { facing: Direction, open: bool, powered: bool },
-    Button(ButtonState),
-    PressurePlate(PressurePlateState),
-    TripwireWire(TripwireWireState),
-    TripwireHook(TripwireHookState),
-    Scaffolding(ScaffoldingState),
-    Piston { sticky: bool, facing: Direction, extended: bool },
-    PistonHead { sticky: bool, facing: Direction },
-    MovingPiston { sticky: bool, facing: Direction },
-    Falling(FallingKind),
-}
-
 pub const DIRECTION: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
-pub const FACE: [&str; 3] = ["floor", "wall", "ceiling"];
-const ANVILS: [&str; 3] = ["anvil", "chipped_anvil", "damaged_anvil"];
 
 impl StateId {
     pub const AIR: Self = Self(0);
@@ -569,59 +689,6 @@ impl StateId {
         Direction::ALL[DIRECTION.iter().position(|d| *d == value).expect("direction value")]
     }
 
-    /// Decode a rule's inputs from the canonical state.
-    pub fn kind(self) -> CellState {
-        let s = self;
-        let id = s.block();
-        let name = id.name();
-        let get = |p: &str| s.get(p).unwrap_or_else(|| panic!("{name} has no {p}"));
-        let on = |p: &str| get(p) == "true";
-        let number = |p: &str| get(p).parse::<u8>().expect("a number property");
-        let dir = |p: &str| s.direction(p);
-        let face = || [AttachFace::Floor, AttachFace::Wall, AttachFace::Ceiling][FACE.iter().position(|f| *f == get("face")).expect("a face")];
-        // BlockSetType: stone buttons and plates sense mobs only, stay 20 ticks, ignore arrows.
-        let stone = name.starts_with("stone_") || name.starts_with("polished_blackstone_");
-        match name {
-            "air" | "cave_air" | "void_air" => CellState::Empty,
-            "water" | "lava" => {
-                let l = number("level");
-                let cell = FluidCell { amount: if l == 0 || l >= 8 { 8 } else { 8 - l }, falling: l >= 8, source: l == 0 };
-                CellState::Fluid { kind: if name == "water" { FlowKind::Water } else { FlowKind::Lava { fast: false } }, cell }
-            }
-            "redstone_wire" => CellState::RedstoneWire { power: number("power") },
-            "lever" => CellState::Lever(LeverState { block_id: id, face: face(), facing: dir("facing"), powered: on("powered") }),
-            "tripwire" => CellState::TripwireWire(TripwireWireState { block_id: id, powered: on("powered"), attached: on("attached"), disarmed: on("disarmed") }),
-            "tripwire_hook" => CellState::TripwireHook(TripwireHookState { block_id: id, facing: dir("facing"), powered: on("powered"), attached: on("attached") }),
-            "scaffolding" => CellState::Scaffolding(ScaffoldingState { distance: number("distance"), bottom: on("bottom"), waterlogged: on("waterlogged") }),
-            "piston" | "sticky_piston" => CellState::Piston { sticky: name == "sticky_piston", facing: dir("facing"), extended: on("extended") },
-            "piston_head" => CellState::PistonHead { sticky: get("type") == "sticky", facing: dir("facing") },
-            "moving_piston" => CellState::MovingPiston { sticky: get("type") == "sticky", facing: dir("facing") },
-            "sand" | "red_sand" | "gravel" => CellState::Falling(FallingKind::Sand),
-            _ if ANVILS.contains(&name) => CellState::Falling(FallingKind::Anvil {
-                facing_x_axis: matches!(get("facing"), "east" | "west"),
-                stage: [AnvilStage::Intact, AnvilStage::Chipped, AnvilStage::Damaged][ANVILS.iter().position(|a| *a == name).expect("an anvil")],
-            }),
-            _ if name.ends_with("_concrete_powder") => CellState::Falling(FallingKind::ConcretePowder),
-            "suspicious_sand" | "suspicious_gravel" => CellState::Falling(FallingKind::Brushable),
-            _ if name.ends_with("_trapdoor") => CellState::TrapDoor {
-                facing: dir("facing"), half: if get("half") == "top" { Half::Top } else { Half::Bottom }, open: on("open"), powered: on("powered"), waterlogged: on("waterlogged"),
-            },
-            _ if name.ends_with("_door") => CellState::Door(DoorPlaceState {
-                block_id: id, facing: dir("facing"), half: if get("half") == "upper" { DoorHalf::Upper } else { DoorHalf::Lower },
-                hinge: if get("hinge") == "left" { DoorHinge::Left } else { DoorHinge::Right }, open: on("open"), powered: on("powered"),
-            }),
-            _ if name.ends_with("_fence_gate") => CellState::FenceGate { facing: dir("facing"), open: on("open"), powered: on("powered") },
-            _ if name.ends_with("_button") => CellState::Button(ButtonState {
-                block_id: id, face: face(), facing: dir("facing"), powered: on("powered"), ticks_to_stay_pressed: if stone { 20 } else { 30 }, arrow_activatable: !stone,
-            }),
-            _ if name.ends_with("_pressure_plate") => CellState::PressurePlate(match s.get("power") {
-                Some(power) => PressurePlateState { block_id: id, kind: PressurePlateKind::Weighted { max_weight: if name.starts_with("light") { 15 } else { 150 } }, signal: power.parse().expect("a power") },
-                None => PressurePlateState { block_id: id, kind: PressurePlateKind::Binary { mobs_only: stone }, signal: if on("powered") { 15 } else { 0 } },
-            }),
-            _ => CellState::Plain,
-        }
-    }
-
     pub fn is_air(self) -> bool { self.rules().is_air }
 
     /// `BlockState.isSolid`. The table carries the getter only where the jar has a fluid admission
@@ -629,18 +696,6 @@ impl StateId {
     pub fn is_solid(self) -> bool {
         let rules = self.rules();
         rules.fluid_boundary.map_or(!rules.is_air && rules.blocks_motion, |boundary| boundary.solid)
-    }
-
-    /// `BaseRailBlock`'s evaluated rail: `None` unless the cell is in `BlockTags.RAILS`.
-    pub fn rail_info(self) -> Option<RailInfo> {
-        let (name, shape) = (self.block().name(), self.get("shape")?);
-        let is_powered_rail = name == "powered_rail";
-        let is_rail = is_powered_rail || matches!(name, "rail" | "detector_rail" | "activator_rail");
-        is_rail.then(|| RailInfo {
-            shape: RailShape::of_property(shape).expect("a rail's shape"),
-            powered: self.get("powered") == Some("true"),
-            is_powered_rail,
-        })
     }
 
     pub fn is_redstone_conductor(self) -> bool {
@@ -683,12 +738,13 @@ impl StateId {
         match self.survive_rule() {
             SurviveRule::Always => None,
             SurviveRule::FloorSturdy | SurviveRule::FloorIn(_) => Some(Direction::Down),
-            SurviveRule::Attached => Some(match self.kind() {
-                CellState::Lever(lever) => lever.connected_direction().opposite(),
-                CellState::Button(button) => button.connected_direction().opposite(),
-                CellState::TripwireHook(hook) => hook.facing.opposite(),
-                _ => self.direction("facing").opposite(),
-            }),
+            // `FaceAttachedHorizontalDirectionalBlock.getConnectedDirection`: a ceiling cell hangs
+            // from above, a floor cell stands on below, a wall cell holds its facing.
+            SurviveRule::Attached => Some(match self.get("face") {
+                Some("ceiling") => Direction::Down,
+                Some("floor") => Direction::Up,
+                _ => self.direction("facing"),
+            }.opposite()),
         }
     }
 
@@ -818,17 +874,6 @@ impl StateId {
         self.rules().sturdy_faces.is_some_and(|mask| mask & (1 << face as u8) != 0)
     }
 
-    pub fn fluid_info(self, fast_lava: bool) -> Option<(FlowKind, FluidCell)> {
-        match self.kind() {
-            CellState::Fluid { kind, cell } => {
-                let kind = if matches!(kind, FlowKind::Lava { .. }) { FlowKind::Lava { fast: fast_lava } } else { kind };
-                Some((kind, cell))
-            }
-            _ if self.get("waterlogged") == Some("true") => Some((FlowKind::Water, FluidCell::WATER_SOURCE)),
-            _ => None,
-        }
-    }
-
     pub fn is_waterlogged_container(self) -> bool {
         self.rules().water_container == WaterContainer::Accepts
     }
@@ -866,10 +911,10 @@ impl StateId {
 /// stands on. Its `facing` is the way through it, so a gate **across** the change connects and one
 /// turned along it does not (nature, `scenarios/connect/fence_beside_gate_across`).
 fn gate_across(neighbour: StateId, direction: Direction) -> bool {
-    match neighbour.kind() {
-        CellState::FenceGate { facing, .. } => facing.axis() != direction.axis(),
-        _ => false,
-    }
+    neighbour.block().name().ends_with("_fence_gate")
+        && neighbour.get("facing").is_some_and(|facing| {
+            Direction::ALL[DIRECTION.iter().position(|d| *d == facing).expect("direction value")].axis() != direction.axis()
+        })
 }
 
 /// `Block.isExceptionForConnection` (`cannotAttach`): the blocks a fence or a wall never joins,

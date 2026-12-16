@@ -7,7 +7,7 @@
 //! - `lab/results/local-20261114-1226-1-0-port-falling-block-landing-place/dossier.md`
 
 use crate::basis::body::{Order, ITEM};
-use crate::basis::cell::FallingKind;
+use crate::cell_state::FallingKind;
 use crate::neighbor::update_flags;
 use crate::{math, Vec3};
 

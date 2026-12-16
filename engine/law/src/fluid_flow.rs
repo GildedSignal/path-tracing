@@ -107,47 +107,62 @@ pub struct Around {
 /// One whole turn: the rows of `ORDER`. A row reads what the earlier ones decided — `Settle`
 /// decides whether the cell is a source before `Outward`'s gate reads it, and `Down` decides
 /// whether outward needs three source neighbours.
-pub fn relax(kind: FlowKind, cell: Amount, around: Around) -> Turn {
-    let mut cell = cell;
-    let mut turn = Turn::default();
-    for rule in ORDER {
-        match rule {
-            Rule::Contact if matches!(kind, FlowKind::Lava { .. }) => {
-                let (conversion, _) = should_spread_liquid(true, cell.source, around.water_touches,
-                    around.soul_soil_below, around.blue_ice_touches);
-                if conversion != LavaContact::None {
-                    turn.contact = Some(conversion);
-                    return turn;
-                }
-            }
-            Rule::Settle => {
-                turn.level = settle(kind, cell, around.cell, around.converts);
-                cell = match turn.level {
-                    Level::Takes(settled) => settled,
-                    Level::Dries => Amount::EMPTY,
-                    Level::Keeps => cell,
-                };
-                if cell.amount == 0 {
-                    return turn;
-                }
-            }
-            Rule::Down if around.below_takes => {
-                turn.down = settle_amount(kind, around.below, around.converts);
-            }
-            Rule::Outward if around.sides != 0
-                && spreads_to_sides(cell.source, turn.down.is_some(), around.down_is_hole,
-                    around.cell.source_neighbors)
-                && side_amount(cell, kind).is_some() =>
-            {
-                for (i, side) in around.side.into_iter().enumerate() {
-                    if around.sides & (1 << i) != 0 && around.side_takes[i] {
-                        turn.outward[i] = settle_amount(kind, side, around.converts);
-                    }
-                }
-            }
-            _ => {}
+/// The `Contact` row of `ORDER`: what a lava cell meets, and the block it becomes. `LiquidBlock`'s
+/// `shouldSpreadLiquid` is a place or a neighbour change, not the scheduled tick, so a world that
+/// runs this in a tick hands it `false` for the three contact facts.
+pub fn contact_row(kind: FlowKind, cell: Amount, around: Around) -> Option<LavaContact> {
+    if !matches!(kind, FlowKind::Lava { .. }) {
+        return None;
+    }
+    let (conversion, _) = should_spread_liquid(true, cell.source, around.water_touches,
+        around.soul_soil_below, around.blue_ice_touches);
+    (conversion != LavaContact::None).then_some(conversion)
+}
+
+/// The `Down` row of `ORDER`: what the cell below takes, when the world's gate over it is open.
+pub fn down_row(kind: FlowKind, around: &Around) -> Option<Amount> {
+    around.below_takes.then(|| settle_amount(kind, around.below, around.converts)).flatten()
+}
+
+/// The `Outward` row of `ORDER`: what each side takes, in `Direction::HORIZONTAL` order. `down_taken`
+/// and `down_is_hole` are the world's, read after the `Down` write landed (a world reads them there);
+/// `cell` is the cell as the world holds it after its own settle.
+pub fn outward_row(kind: FlowKind, cell: Amount, down_taken: bool, down_is_hole: bool, around: &Around) -> [Option<Amount>; 4] {
+    let mut outward = [None; 4];
+    if around.sides == 0
+        || !spreads_to_sides(cell.source, down_taken, down_is_hole, around.cell.source_neighbors)
+        || side_amount(cell, kind).is_none()
+    {
+        return outward;
+    }
+    for (i, side) in around.side.into_iter().enumerate() {
+        if around.sides & (1 << i) != 0 && around.side_takes[i] {
+            outward[i] = settle_amount(kind, side, around.converts);
         }
     }
+    outward
+}
+
+/// One whole turn: the rows of `ORDER`, each reading what the earlier ones decided. This is the
+/// composition a witness drives; a world calls the three rows itself, in the same order, writing
+/// between them.
+pub fn relax(kind: FlowKind, cell: Amount, around: Around) -> Turn {
+    let mut turn = Turn::default();
+    if let Some(contact) = contact_row(kind, cell, around) {
+        turn.contact = Some(contact);
+        return turn;
+    }
+    turn.level = settle(kind, cell, around.cell, around.converts);
+    let cell = match turn.level {
+        Level::Takes(settled) => settled,
+        Level::Dries => Amount::EMPTY,
+        Level::Keeps => cell,
+    };
+    if cell.amount == 0 {
+        return turn;
+    }
+    turn.down = down_row(kind, &around);
+    turn.outward = outward_row(kind, cell, turn.down.is_some(), around.down_is_hole, &around);
     turn
 }
 
@@ -169,22 +184,6 @@ pub fn settle(kind: FlowKind, cell: Amount, around: Neighbours, converts: bool) 
         Some(next) => Level::Takes(next),
         None => Level::Dries,
     }
-}
-
-/// `getNewLiquid` as `sim` asks it for a non-source cell: a dry result is amount 0, which `sim`
-/// reads as "the fluid leaves the cell".
-#[inline]
-pub fn get_new_liquid(
-    kind: FlowKind,
-    max_neighbor_amount: u8,
-    source_neighbors: u8,
-    fed_from_above: bool,
-    can_convert_to_source: bool,
-    below_solid_or_same_source: bool,
-) -> Amount {
-    let around = Neighbours { fed_from_above, source_neighbors, strongest_side: max_neighbor_amount,
-        below_solid_or_same_source };
-    settle_amount(kind, around, can_convert_to_source).unwrap_or(Amount::EMPTY)
 }
 
 /// The settle row's answer as the amount written, or `None` when the cell dries. This is the

@@ -6,6 +6,15 @@
 use crate::{math, neighbor::Direction, world::block_pos, Aabb, Axis, BlockPos, Vec3, VoxelShape};
 use super::sweep::axis_order;
 
+/// The cells of a box, in the jar's own scan order: x outer, z middle, y inner. It is the order every
+/// window in the jar walks — a fire's 53 cells (`FireBlock.tick`, `-1..=1` by `-1..=1` by `-1..=4`
+/// less its own), a hopper's suck box, a shulker's band — and it is a walk, not a ray, so it is the
+/// one function both walks share: `cells` is this order filtered by a segment, this is the box.
+pub fn cells_in(lo: [i32; 3], hi: [i32; 3]) -> impl Iterator<Item = [i32; 3]> {
+    (lo[0]..=hi[0])
+        .flat_map(move |x| (lo[2]..=hi[2]).flat_map(move |z| (lo[1]..=hi[1]).map(move |y| [x, y, z])))
+}
+
 /// The walk shared by both DDAs: the cells after `block_pos(start)` that the segment
 /// `start + movement·t`, `t ≤ 1`, enters, in order. False when `visit` stopped it.
 #[inline(always)]

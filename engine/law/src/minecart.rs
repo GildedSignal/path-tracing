@@ -8,7 +8,7 @@
 //! - `OldMinecartBehavior.tick` (`@58-240`), `moveAlongTrack` (`@242-970`),
 //!   `getPos` (`@1140-1359`), `getPosOffs` (`@972-1138`), `getSlowdownFactor` (`@1533-1542`)
 
-use crate::basis::cell::WorldMut;
+use crate::basis::cell::{StateId, WorldMut};
 use crate::{math, BlockPos, Vec3};
 
 /// `RailShape` ordinals 0..=9 (`RailShape`); slopes are `2..=5`.
@@ -169,10 +169,31 @@ fn clamp_f64(v: f64, min: f64, max: f64) -> f64 {
 
 fn rail_at_position(world: &impl WorldMut, position: Vec3) -> (BlockPos, Option<RailInfo>) {
     let mut pos = crate::world::block_pos(position);
-    if world.rails_tag_below(pos) {
+    if rails_tag_below(world, pos) {
         pos[1] -= 1;
     }
-    (pos, world.rail_at(pos))
+    (pos, rail_at(world, pos))
+}
+
+/// `BaseRailBlock`'s evaluated rail: `None` unless the cell is in `BlockTags.RAILS`. The rail row
+/// is the rail's, so the decode lives here and `cell` never learns a rail shape.
+pub fn rail_info(state: StateId) -> Option<RailInfo> {
+    let (name, shape) = (state.block().name(), state.get("shape")?);
+    let is_powered_rail = name == "powered_rail";
+    let is_rail = is_powered_rail || matches!(name, "rail" | "detector_rail" | "activator_rail");
+    is_rail.then(|| RailInfo {
+        shape: RailShape::of_property(shape).expect("a rail's shape"),
+        powered: state.get("powered") == Some("true"),
+        is_powered_rail,
+    })
+}
+
+/// `BlockGetter.getBlockState(pos).is(BlockTags.RAILS)`, the rail law's rail at the cell.
+pub fn rail_at(world: &impl WorldMut, pos: BlockPos) -> Option<RailInfo> { rail_info(world.cell(pos)) }
+
+/// `BlockGetter.getBlockState(pos.below()).is(BlockTags.RAILS)`.
+pub fn rails_tag_below(world: &impl WorldMut, pos: BlockPos) -> bool {
+    rail_at(world, [pos[0], pos[1] - 1, pos[2]]).is_some()
 }
 
 /// The rail line's two ends in world space: `blockX + 0.5 + a[0]/2` on x and z, and

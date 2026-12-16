@@ -3,8 +3,8 @@
 //!
 //! Block identity is strictly data-driven (`BlockId` and properties, never block-name strings).
 
-use crate::basis::cell::StateId;
-use crate::interact::{BlockId, Direction};
+use crate::basis::cell::{Hook, StateId};
+use crate::interact::Direction;
 use crate::neighbor::update_flags;
 use crate::{Aabb, BlockPos, CollisionContext, Vec3, World};
 
@@ -12,46 +12,11 @@ use crate::{Aabb, BlockPos, CollisionContext, Vec3, World};
 // 1. Position-offset XZ collision (Mth.getSeed, Bamboo, Speleothem / SulfurSpike)
 // ============================================================================
 
-/// `BlockBehaviour.getMaxHorizontalOffset()` default (`0.25f`), used by `BambooStalkBlock`.
-pub const BAMBOO_MAX_HORIZONTAL_OFFSET: f32 = 0.25;
-/// `SpeleothemBlock.MAX_HORIZONTAL_OFFSET` (`0.125f`), shared by `SulfurSpikeBlock` and
-/// `PointedDripstoneBlock`.
-pub const SPELEOTHEM_MAX_HORIZONTAL_OFFSET: f32 = 0.125;
-
-/// `Mth.getSeed(int x, int y, int z)` (`@0-33`):
-/// `x * 3129871` is a 32-bit `imul` widened via `i2l` AFTER multiplication, while `z` uses
-/// 64-bit multiplication (`i2l; ldc 116129781L; lmul`).
-#[inline]
-pub fn get_seed(x: i32, y: i32, z: i32) -> i64 {
-    let mut l = (x.wrapping_mul(3129871) as i64) ^ (z as i64).wrapping_mul(116129781) ^ y as i64;
-    l = l
-        .wrapping_mul(l)
-        .wrapping_mul(42317861)
-        .wrapping_add(l.wrapping_mul(11));
-    l >> 16
-}
-
-/// `Mth.clamp(double v, double min, double max)`: `v < min ? min : Math.min(v, max)`.
-#[inline]
-fn clamp_axis(k: i64, max: f64) -> f64 {
-    let v = (((k as f32) / 15.0f32) as f64 - 0.5) * 0.5;
-    if v < -max {
-        -max
-    } else {
-        v.min(max)
-    }
-}
-
-/// Computes the XZ offset directly from 4-bit seed nibbles `(kx, kz)` (`kx = l & 15`, `kz = (l >> 8) & 15`).
-#[inline]
-pub fn xz_offset_from_keys(kx: u8, kz: u8, max_horizontal_offset: f32) -> Vec3 {
-    let max = max_horizontal_offset as f64;
-    Vec3::new(
-        clamp_axis((kx & 15) as i64, max),
-        0.0,
-        clamp_axis((kz & 15) as i64, max),
-    )
-}
+// The offset is a shape over a position, so its arithmetic is the cell generator's: a cell's
+// `Block` row is shifted by it once, in `cell::models`. These are re-exports, not a second copy.
+pub use crate::basis::cell::{
+    get_seed, xz_offset_from_keys, BAMBOO_MAX_HORIZONTAL_OFFSET, SPELEOTHEM_MAX_HORIZONTAL_OFFSET,
+};
 
 /// `BlockBehaviour$Properties.lambda$offsetType$1` (`OffsetType.XZ`):
 /// computes `BlockStateBase.getOffset(BlockPos)` for `bamboo` (`0.25f`), `sulfur_spike` (`0.125f`),
@@ -321,57 +286,6 @@ pub enum HookEntityKind {
     OtherNonLiving,
 }
 
-/// Data-driven block hook family (never keyed by block-name string; keyed by `BlockId` + state).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NonPlayerHookBlock {
-    Crop {
-        block_id: BlockId,
-    },
-    PitcherCrop {
-        block_id: BlockId,
-    },
-    Eyeblossom {
-        block_id: BlockId,
-        attracts_bees: bool,
-    },
-    LilyPad {
-        block_id: BlockId,
-    },
-    Frogspawn {
-        block_id: BlockId,
-    },
-    Hopper {
-        block_id: BlockId,
-        has_block_entity: bool,
-    },
-    DetectorRail {
-        block_id: BlockId,
-        powered: bool,
-        can_survive: bool,
-    },
-    SculkSensor {
-        block_id: BlockId,
-        phase_inactive: bool,
-        has_block_entity: bool,
-        can_receive_step: bool,
-    },
-    SculkShrieker {
-        block_id: BlockId,
-        shrieking: bool,
-        can_respond: bool,
-        has_block_entity: bool,
-    },
-    RedStoneOre {
-        block_id: BlockId,
-        lit: bool,
-    },
-    TurtleEgg {
-        block_id: BlockId,
-        eggs: u8,
-    },
-}
-
-
 /// `SculkShriekerBlockEntity.shriek` tick delay (`90` ticks).
 pub const SCULK_SHRIEKER_DELAY: u32 = 90;
 
@@ -531,6 +445,10 @@ pub const fn turtle_egg_can_destroy(entity: HookEntityKind, mob_griefing: bool) 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorldHookAction {
     NoOp,
+    /// The row names a body that reads a world, so the answer is not this struct's: `world_hooks`'
+    /// sensor trampolines, `big_dripleaf_entity_inside`, `farmland_trample_threshold`. The row is
+    /// what tells them they own the cell, and `Hook::None` is what tells them they do not.
+    WorldOnly,
     DestroyBlock { drop: bool },
     PoisonBee,
     HopperTryMoveItems,
@@ -558,6 +476,11 @@ pub struct HookContext {
     pub detector_has_minecart: bool,
     pub shrieker_has_player_source: bool,
     pub random_hit_chance: bool,
+    /// The three facts a row cannot hold: they live in a block entity or in the level's edit, not
+    /// in the cell's state. A detector rail's support, and the two sculk answers the entities carry.
+    pub detector_can_survive: bool,
+    pub sculk_can_receive_step: bool,
+    pub shrieker_can_respond: bool,
 }
 
 impl Default for HookContext {
@@ -572,160 +495,102 @@ impl Default for HookContext {
             detector_has_minecart: false,
             shrieker_has_player_source: false,
             random_hit_chance: false,
+            detector_can_survive: true,
+            sculk_can_receive_step: true,
+            shrieker_can_respond: true,
         }
     }
 }
 
-/// What a row reads: the block's own state, the entity, and the context's flags.
-struct Ask<'a> {
-    block: &'a NonPlayerHookBlock,
-    entity: HookEntityKind,
-    ctx: &'a HookContext,
-}
-
-/// One hook row: the guard over what it reads, and the action the guard's answer selects.
-/// `None` is `NoOp`, so a row that does not own the block answers nothing.
-type Fire = fn(&Ask<'_>) -> Option<WorldHookAction>;
-
-/// The `entityInside` hooks, one row per block class. No two rows read the same class, so the
-/// order carries nothing: a new hook is a line here, not a branch in the evaluator.
-const INSIDE: &[Fire] = &[
-    crop_inside,
-    eyeblossom_inside,
-    lily_pad_inside,
-    frogspawn_inside,
-    hopper_inside,
-    detector_rail_inside,
-];
-
-/// The `stepOn` hooks, one row per block class. The stage is which table a row is in.
-const STEP_ON: &[Fire] = &[
-    sculk_sensor_step,
-    sculk_shrieker_step,
-    redstone_ore_step,
-    turtle_egg_step,
-];
-
-/// The one evaluator: the first row whose guard holds answers, and no row is `NoOp`.
-/// `player_mutated` is unconditionally `false`.
-fn evaluate(
-    rows: &[Fire],
-    block: NonPlayerHookBlock,
-    entity: HookEntityKind,
-    ctx: HookContext,
-) -> HookEvaluation {
-    let ask = Ask { block: &block, entity, ctx: &ctx };
-    let action = rows
-        .iter()
-        .find_map(|fire| fire(&ask))
-        .unwrap_or(WorldHookAction::NoOp);
-    HookEvaluation {
-        player_mutated: false,
-        action,
-    }
-}
-
-/// Evaluates `entityInside` for the 7 `entityInside` classes (`CropBlock`, `PitcherCropBlock`,
-/// `EyeblossomBlock`, `LilyPadBlock`, `FrogspawnBlock`, `HopperBlock`, `DetectorRailBlock`).
-/// The jar calls the hook on both sides and all seven read server state, so the client side is
-/// the stage's answer and not a fact of a row.
-pub fn evaluate_entity_inside(
-    block: NonPlayerHookBlock,
-    entity: HookEntityKind,
-    ctx: HookContext,
-) -> HookEvaluation {
+/// The one `entityInside` evaluator: the row names the family, the family's guard answers, and a
+/// guard that does not hold answers nothing. `player_mutated` is unconditionally `false`.
+///
+/// The jar calls the hook on both sides; the seven `entityInside` bodies that read only server
+/// state answer the client the same way a guard that fails does, so the client check is the
+/// evaluator's and not a fact of a row.
+pub fn evaluate_entity_inside(state: StateId, entity: HookEntityKind, ctx: HookContext) -> HookEvaluation {
     if ctx.is_client_side {
-        return HookEvaluation {
-            player_mutated: false,
-            action: WorldHookAction::NoOp,
-        };
+        return HookEvaluation { player_mutated: false, action: WorldHookAction::NoOp };
     }
-    evaluate(INSIDE, block, entity, ctx)
+    let fired = match state.hooks().inside {
+        // `CropBlock` / `PitcherCropBlock`: a ravager eating, server side, griefing on.
+        Hook::Crop | Hook::PitcherCrop => {
+            (ctx.is_server_level && entity == HookEntityKind::Ravager && ctx.mob_griefing)
+                .then_some(WorldHookAction::DestroyBlock { drop: true })
+        }
+        // `EyeblossomBlock`: an unpollinated bee on the open blossom, off peaceful.
+        Hook::Eyeblossom => {
+            let bee = matches!(entity, HookEntityKind::Bee { has_poison: false });
+            (!ctx.peaceful_difficulty && state.block().name() == "open_eyeblossom" && bee)
+                .then_some(WorldHookAction::PoisonBee)
+        }
+        // `LilyPadBlock`: a boat breaks the pad, on the server.
+        Hook::LilyPad => (ctx.is_server_level && entity == HookEntityKind::Boat)
+            .then_some(WorldHookAction::DestroyBlock { drop: true }),
+        // `FrogspawnBlock`: a falling block takes the spawn, and drops nothing.
+        Hook::Frogspawn => (entity == HookEntityKind::FallingBlock)
+            .then_some(WorldHookAction::DestroyBlock { drop: false }),
+        // `HopperBlock`: a non-empty item in the suck box of a hopper with a block entity.
+        Hook::Hopper => {
+            let item = matches!(entity, HookEntityKind::Item { non_empty: true });
+            (state.rules().has_block_entity && item && ctx.entity_intersects_suck_aabb)
+                .then_some(WorldHookAction::HopperTryMoveItems)
+        }
+        // `DetectorRailBlock`: the press check, which itself decides whether anything moves.
+        Hook::DetectorRail => detector_rail_entity_inside(
+            state.get("powered") == Some("true"), ctx.detector_can_survive, ctx.detector_has_minecart,
+        ).map(WorldHookAction::DetectorRailCheck),
+        // The four bodies that read a world rather than a row: `world_hooks`' three sensor
+        // trampolines and `big_dripleaf_entity_inside`. The row is what tells each of them it owns
+        // the cell; what it does with it is a function of the world and stays there.
+        Hook::Button | Hook::PressurePlate | Hook::Tripwire | Hook::BigDripleaf => {
+            Some(WorldHookAction::WorldOnly)
+        }
+        Hook::None | Hook::SculkSensor | Hook::SculkShrieker | Hook::RedStoneOre | Hook::TurtleEgg | Hook::Farmland => None,
+    };
+    HookEvaluation { player_mutated: false, action: fired.unwrap_or(WorldHookAction::NoOp) }
 }
 
-/// Evaluates `stepOn` for `SculkSensorBlock` / `CalibratedSculkSensorBlock`, `SculkShriekerBlock`,
-/// `RedStoneOreBlock`, and `TurtleEggBlock`. These four disagree about the client side, so each
-/// row carries its own check.
-pub fn evaluate_step_on(
-    block: NonPlayerHookBlock,
-    entity: HookEntityKind,
-    ctx: HookContext,
-) -> HookEvaluation {
-    evaluate(STEP_ON, block, entity, ctx)
-}
-
-/// `CropBlock` / `PitcherCropBlock.entityInside`: a ravager eating, server side, griefing on.
-fn crop_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
-    let owns = matches!(a.block, NonPlayerHookBlock::Crop { .. } | NonPlayerHookBlock::PitcherCrop { .. });
-    let eats = a.ctx.is_server_level && a.entity == HookEntityKind::Ravager && a.ctx.mob_griefing;
-    (owns && eats).then_some(WorldHookAction::DestroyBlock { drop: true })
-}
-
-/// `EyeblossomBlock.entityInside`: an unpollinated bee on a bee-attracting blossom, off peaceful.
-fn eyeblossom_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
-    let NonPlayerHookBlock::Eyeblossom { attracts_bees, .. } = a.block else { return None };
-    let bee = matches!(a.entity, HookEntityKind::Bee { has_poison: false });
-    (!a.ctx.peaceful_difficulty && *attracts_bees && bee).then_some(WorldHookAction::PoisonBee)
-}
-
-/// `LilyPadBlock.entityInside`: a boat breaks the pad, on the server.
-fn lily_pad_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
-    let owns = matches!(a.block, NonPlayerHookBlock::LilyPad { .. });
-    let boat = a.ctx.is_server_level && a.entity == HookEntityKind::Boat;
-    (owns && boat).then_some(WorldHookAction::DestroyBlock { drop: true })
-}
-
-/// `FrogspawnBlock.entityInside`: a falling block takes the spawn, and drops nothing.
-fn frogspawn_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
-    let owns = matches!(a.block, NonPlayerHookBlock::Frogspawn { .. });
-    (owns && a.entity == HookEntityKind::FallingBlock).then_some(WorldHookAction::DestroyBlock { drop: false })
-}
-
-/// `HopperBlock.entityInside`: a non-empty item in the suck box of a hopper with a block entity.
-fn hopper_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
-    let NonPlayerHookBlock::Hopper { has_block_entity, .. } = a.block else { return None };
-    let item = matches!(a.entity, HookEntityKind::Item { non_empty: true });
-    (*has_block_entity && item && a.ctx.entity_intersects_suck_aabb).then_some(WorldHookAction::HopperTryMoveItems)
-}
-
-/// `DetectorRailBlock.entityInside`: the press check, which itself decides whether anything moves.
-fn detector_rail_inside(a: &Ask<'_>) -> Option<WorldHookAction> {
-    let NonPlayerHookBlock::DetectorRail { powered, can_survive, .. } = a.block else { return None };
-    detector_rail_entity_inside(*powered, *can_survive, a.ctx.detector_has_minecart).map(WorldHookAction::DetectorRailCheck)
-}
-
-/// `SculkSensorBlock.stepOn`: an inactive sensor with a block entity, and never the warden.
-fn sculk_sensor_step(a: &Ask<'_>) -> Option<WorldHookAction> {
-    let NonPlayerHookBlock::SculkSensor { phase_inactive, has_block_entity, can_receive_step, .. } = a.block else { return None };
-    let steps = !a.ctx.is_client_side && a.ctx.is_server_level && *phase_inactive && a.entity != HookEntityKind::Warden;
-    (steps && *has_block_entity && *can_receive_step).then_some(WorldHookAction::SculkScheduleVibration)
-}
-
-/// `SculkShriekerBlock.stepOn`: a player (or a player source) on a silent shrieker with a block
-/// entity; `can_respond` is the warning it may raise.
-fn sculk_shrieker_step(a: &Ask<'_>) -> Option<WorldHookAction> {
-    let NonPlayerHookBlock::SculkShrieker { shrieking, can_respond, has_block_entity, .. } = a.block else { return None };
-    let player = a.entity == HookEntityKind::Player || a.ctx.shrieker_has_player_source;
-    let silent = a.ctx.is_server_level && !a.ctx.is_client_side && *has_block_entity && !*shrieking && player;
-    silent.then_some(WorldHookAction::SculkShriek { schedule_delay: SCULK_SHRIEKER_DELAY, try_warn: *can_respond })
-}
-
-/// `RedStoneOreBlock.stepOn`: an unlit ore lights, unless the stepper is careful.
-fn redstone_ore_step(a: &Ask<'_>) -> Option<WorldHookAction> {
-    let NonPlayerHookBlock::RedStoneOre { lit, .. } = a.block else { return None };
-    (!a.ctx.stepping_carefully && !*lit).then_some(WorldHookAction::SetRedstoneOreLit { flags: update_flags::ALL })
-}
-
-/// `TurtleEggBlock.stepOn`: a permitted body takes one egg, or the block on the last.
-fn turtle_egg_step(a: &Ask<'_>) -> Option<WorldHookAction> {
-    let NonPlayerHookBlock::TurtleEgg { eggs, .. } = a.block else { return None };
-    let fires = !a.ctx.stepping_carefully && a.ctx.is_server_level && a.ctx.random_hit_chance
-        && turtle_egg_can_destroy(a.entity, a.ctx.mob_griefing);
-    if *eggs > 1 {
-        fires.then_some(WorldHookAction::TurtleEggDecrease { remaining_eggs: *eggs - 1, flags: update_flags::CLIENTS })
-    } else {
-        fires.then_some(WorldHookAction::DestroyBlock { drop: false })
-    }
+/// The one `stepOn` evaluator. These four disagree about the client side, which is why each guard
+/// carries its own check rather than the evaluator's.
+pub fn evaluate_step_on(state: StateId, entity: HookEntityKind, ctx: HookContext) -> HookEvaluation {
+    let fired = match state.hooks().step {
+        // `SculkSensorBlock`: an inactive sensor with a block entity, and never the warden.
+        Hook::SculkSensor => {
+            let steps = !ctx.is_client_side && ctx.is_server_level && ctx.sculk_can_receive_step
+                && state.get("sculk_sensor_phase") == Some("inactive") && entity != HookEntityKind::Warden;
+            (steps && state.rules().has_block_entity).then_some(WorldHookAction::SculkScheduleVibration)
+        }
+        // `SculkShriekerBlock`: a player (or a player source) on a silent shrieker with a block
+        // entity; `can_respond` is the warning it may raise.
+        Hook::SculkShrieker => {
+            let player = entity == HookEntityKind::Player || ctx.shrieker_has_player_source;
+            let silent = ctx.is_server_level && !ctx.is_client_side && state.rules().has_block_entity
+                && state.get("shrieking") != Some("true") && player;
+            silent.then_some(WorldHookAction::SculkShriek {
+                schedule_delay: SCULK_SHRIEKER_DELAY,
+                try_warn: ctx.shrieker_can_respond,
+            })
+        }
+        // `RedStoneOreBlock`: an unlit ore lights, unless the stepper is careful.
+        Hook::RedStoneOre => (!ctx.stepping_carefully && state.get("lit") != Some("true"))
+            .then_some(WorldHookAction::SetRedstoneOreLit { flags: update_flags::ALL }),
+        // `TurtleEggBlock`: a permitted body takes one egg, or the block on the last.
+        Hook::TurtleEgg => {
+            let eggs: u8 = state.get("eggs").and_then(|e| e.parse().ok()).unwrap_or(1);
+            let fires = !ctx.stepping_carefully && ctx.is_server_level && ctx.random_hit_chance
+                && turtle_egg_can_destroy(entity, ctx.mob_griefing);
+            if fires && eggs > 1 {
+                Some(WorldHookAction::TurtleEggDecrease { remaining_eggs: eggs - 1, flags: update_flags::CLIENTS })
+            } else {
+                fires.then_some(WorldHookAction::DestroyBlock { drop: false })
+            }
+        }
+        Hook::None | Hook::Crop | Hook::PitcherCrop | Hook::Eyeblossom | Hook::LilyPad | Hook::Frogspawn
+        | Hook::Hopper | Hook::DetectorRail | Hook::Button | Hook::PressurePlate | Hook::Tripwire
+        | Hook::BigDripleaf | Hook::Farmland => None,
+    };
+    HookEvaluation { player_mutated: false, action: fired.unwrap_or(WorldHookAction::NoOp) }
 }
 
 // ============================================================================
