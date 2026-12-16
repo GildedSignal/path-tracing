@@ -16,12 +16,17 @@
 //! timers do not. Ported from `META-INF/versions/26.2/server-26.2.jar` with the rig's `javap`.
 
 use crate::basis::body::AffineBody;
+use crate::basis::clock::{Cooldown, Crossing};
 use crate::Vec3;
 
 /// `FishingHook.MAX_OUT_OF_WATER_TIME`.
 pub const MAX_OUT_OF_WATER_TIME: i32 = 10;
 /// `FishingHook.tick @681-697`: the one drag of the bobber, on all three axes, in every medium.
 pub const HOOK_DRAG: f64 = 0.92;
+/// `FishingHook.tick @590-704`: the dry counter climbs to its cap and the wet one falls to its
+/// floor — two readings of the one `clock` recurrence, not a third clock.
+pub const DRY: Crossing<i32> = Crossing { step: 1, at: MAX_OUT_OF_WATER_TIME, land: MAX_OUT_OF_WATER_TIME };
+pub const SOAK: Cooldown = Cooldown { step: -1, pin: 0 };
 /// `FishingHook.tick @615-628`: the sink, applied only while it is free.
 pub const HOOK_GRAVITY: f64 = 0.03;
 /// `FishingHook.catchingFish @443-446`: `timeUntilLured` is `nextInt(100, 600)`.
@@ -78,18 +83,16 @@ impl Hook {
     }
 }
 
-/// `FishingHook.tick @590-704`, one server tick, with the world in hand for the move.
+/// `FishingHook.tick @590-704`, one server tick, with the world in hand for the move. The dry
+/// counter is two `clock` rows, the sink is the row's gate, and the move is `Entity.move`'s sweep:
+/// a hook still `FLYING` stops dead on its first ground or horizontal collision, *before* the drag.
 pub fn tick(world: &impl crate::World, hook: &mut Hook) {
-    if hook.in_water {
-        hook.out_of_water_time = (hook.out_of_water_time - 1).max(0);
-    } else {
-        hook.out_of_water_time = out_of_water_time_after(hook.out_of_water_time);
-    }
-    if !hook.in_water && !hook.on_ground && !hook.holds_entity {
-        HOOK.gravity(&mut hook.vel, false);                       // `add(0, -0.03, 0)` @615-628
-    }
+    if hook.in_water { SOAK.cool(&mut hook.out_of_water_time); } else { DRY.tick(&mut hook.out_of_water_time); }
+    HOOK.free_sink(&mut hook.vel, hook.in_water, hook.on_ground, hook.holds_entity); // @615-628
     let settled = crate::basis::body::moves(world, hook.aabb(), &mut hook.pos, &mut hook.vel);
     hook.on_ground = settled.below();
+    // The stop reads the *settled* body: a hook that touched down or was pushed sideways this tick
+    // is the one that stops, and it stops before the drag rather than after it.
     if hook.state == State::Flying && (hook.on_ground || settled.horizontal()) {
         hook.vel = Vec3::default();                               // @650-679
     }
@@ -99,7 +102,9 @@ pub fn tick(world: &impl crate::World, hook: &mut Hook) {
 /// `Math.min(10, outOfWaterTime + 1)`: the dry counter, clamped where the jar clamps it.
 #[inline]
 pub fn out_of_water_time_after(before: i32) -> i32 {
-    (before + 1).min(MAX_OUT_OF_WATER_TIME)
+    let mut after = before;
+    DRY.tick(&mut after);
+    after
 }
 
 /// `FishingHook.catchingFish @16-75`: the lure's two `nextFloat` draws. Returns `speed`, the number

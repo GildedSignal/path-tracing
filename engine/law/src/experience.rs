@@ -14,10 +14,13 @@
 //! Ported from `META-INF/versions/26.2/server-26.2.jar` with the rig's `javap`.
 
 use crate::basis::body::AffineBody;
+use crate::basis::clock::Crossing;
 use crate::Vec3;
 
 /// `ExperienceOrb.LIFETIME`: `age >= 6000` discards.
 pub const LIFETIME: i32 = 6000;
+/// `ExperienceOrb.tick @379-403`: the age, and the lifetime it lands on when it is spent.
+pub const AGE: Crossing<i32> = Crossing { step: 1, at: LIFETIME, land: LIFETIME };
 /// `ExperienceOrb.ENTITY_SCAN_PERIOD`: `tickCount % 20 == 1` scans for merges.
 pub const ENTITY_SCAN_PERIOD: i32 = 20;
 /// `ExperienceOrb.MAX_FOLLOW_DIST` — the search radius and the follow term's divisor.
@@ -182,8 +185,7 @@ pub fn tick(
 ) -> Exit {
     orb.tick_count += 1;
     let bounds = orb.aabb();
-    let context = crate::CollisionContext::empty(bounds.min.y);
-    let clash = !world.no_collision(bounds, context);           // `!Level.noCollision(bb)`, before the move
+    let clash = !world.no_collision(bounds, crate::CollisionContext::empty(bounds.min.y)); // `!Level.noCollision(bb)`, before the move
     if in_water {
         // setUnderwaterMovement @0-39: the two flat axes drag, `y` rises to its cap, no gravity.
         orb.vel.x *= UNDERWATER_DRAG;
@@ -202,14 +204,12 @@ pub fn tick(
     let vertical = orb.vel.y;                                   // `d0 = getDeltaMovement().y`, @259-266
     orb.on_ground = crate::basis::body::moves(world, bounds, &mut orb.pos, &mut orb.vel).below();
     // `getBlockPosBelowThatAffectsMyMovement` is the cell half a block and a hair under the feet.
-    let below = crate::block_pos(Vec3::new(orb.pos.x, orb.pos.y - 0.500001, orb.pos.z));
-    let drag = ORB.whole_drag(orb.on_ground, world.block(below).friction);
-    orb.vel = orb.vel.scale(drag);
+    let friction = world.block(crate::basis::body::below_cell(orb.pos)).friction;
+    orb.vel = orb.vel.scale(ORB.whole_drag(orb.on_ground, friction));
     if orb.on_ground && vertical < -ORB.gravity {
         orb.vel = Vec3::new(orb.vel.x, -vertical * GROUND_BOUNCE, orb.vel.z);
     }
-    orb.age += 1;
-    if orb.age >= LIFETIME {
+    if AGE.tick(&mut orb.age) {
         return Exit::Despawn;
     }
     Exit::Running

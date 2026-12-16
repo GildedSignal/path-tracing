@@ -1786,13 +1786,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                             }
                         };
                         if let Some(next) = next {
-                            let action = neighbor::decide_update_or_destroy(
-                                next != cell,
-                                next.is_air(),
-                                flags,
-                                recursion_left,
-                            );
-                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                            self.rewrite(Some(queue), pos, cell, next, next.is_air(), flags, recursion_left);
                         }
                     }
                     CellState::Door(door) => {
@@ -1810,19 +1804,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                                 if other.half != door.half {
                                     let next = ["facing", "hinge", "open", "powered"]
                                         .into_iter().fold(cell, |state, name| state.with(name, neighbor.get(name).unwrap()));
-                                    let changed = next != cell;
-                                    let action = neighbor::decide_update_or_destroy(
-                                        changed,
-                                        false,
-                                        flags,
-                                        recursion_left,
-                                    );
-                                    self.execute_update_or_destroy(
-                                        Some(queue),
-                                        pos,
-                                        action,
-                                        Some(next),
-                                    );
+                                    self.rewrite(Some(queue), pos, cell, next, false, flags, recursion_left);
                                     return;
                                 }
                             }
@@ -1839,13 +1821,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                             let far = direction.opposite().relative_by(pos, 1);
                             let in_wall = self.cell(neighbor_pos).is_wall() || self.cell(far).is_wall();
                             let next = cell.with_bool("in_wall", in_wall);
-                            let action = neighbor::decide_update_or_destroy(
-                                next != cell,
-                                false,
-                                flags,
-                                recursion_left,
-                            );
-                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                            self.rewrite(Some(queue), pos, cell, next, false, flags, recursion_left);
                         }
                     }
                     CellState::Fluid { kind, cell: fcell } => {
@@ -1865,24 +1841,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                         // `ConcretePowderBlock.updateShape @0-34`: water that touches a powder
                         // already in the world turns it into the concrete its row names, and only
                         // otherwise is the fall scheduled two ticks out like any falling block's.
-                        let mut neighbour = [false; 6];
-                        for (di, d) in Direction::ALL.into_iter().enumerate() {
-                            let nc = self.cell(d.relative_by(pos, 1));
-                            let has_w = nc
-                                .fluid_info(self.fast_lava)
-                                .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
-                            neighbour[di] = has_w && !nc.is_sturdy(d.opposite());
-                        }
+                        let neighbour = self.water_sides(pos);
                         if falling::touches_liquid(false, neighbour) {
                             let concrete =
                                 BlockId::of(falling::concrete_of(cell.block().name())).default_state();
-                            let action = neighbor::decide_update_or_destroy(
-                                concrete != cell,
-                                false,
-                                flags,
-                                recursion_left,
-                            );
-                            self.execute_update_or_destroy(Some(queue), pos, action, Some(concrete));
+                            self.rewrite(Some(queue), pos, cell, concrete, false, flags, recursion_left);
                         } else {
                             self.schedule_block_tick(pos, BlockTickKind::FallingBlock, 2);
                         }
@@ -1929,14 +1892,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                             neighbour.is_sturdy(direction.opposite()),
                         ) {
                             let next = cell.with_bool(DIRECTION[direction as usize], side);
-                            let changed = next != cell;
-                            let action = neighbor::decide_update_or_destroy(
-                                changed,
-                                false,
-                                flags,
-                                recursion_left,
-                            );
-                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                            self.rewrite(Some(queue), pos, cell, next, false, flags, recursion_left);
                         }
                     }
                     _ if cell.is_wall() => {
@@ -1952,13 +1908,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                             neighbour.face_full(direction.opposite()),
                             above,
                         ) {
-                            let action = neighbor::decide_update_or_destroy(
-                                next != cell,
-                                false,
-                                flags,
-                                recursion_left,
-                            );
-                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                            self.rewrite(Some(queue), pos, cell, next, false, flags, recursion_left);
                         }
                         if cell.get("waterlogged") == Some("true") {
                             self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
@@ -1975,13 +1925,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                             neighbour.face_full(direction.opposite()),
                         ) {
                             let next = cell.with_bool(DIRECTION[direction as usize], side);
-                            let action = neighbor::decide_update_or_destroy(
-                                next != cell,
-                                false,
-                                flags,
-                                recursion_left,
-                            );
-                            self.execute_update_or_destroy(Some(queue), pos, action, Some(next));
+                            self.rewrite(Some(queue), pos, cell, next, false, flags, recursion_left);
                         }
                         if cell.get("waterlogged") == Some("true") {
                             self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
@@ -2001,6 +1945,23 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
+    }
+
+    /// The shape site's other common row, spelled seven times in it: a `Block.updateShape` arm
+    /// decided the cell's next state, and `decide_update_or_destroy` says whether that is an update
+    /// or a destroy. `empty` is `next.is_air()` for the arms that pass it and `false` for the rest.
+    fn rewrite(
+        &mut self,
+        queue: Option<&mut NeighborQueue<BlockId>>,
+        pos: BlockPos,
+        cell: StateId,
+        next: StateId,
+        empty: bool,
+        flags: i32,
+        recursion_left: i32,
+    ) {
+        let action = neighbor::decide_update_or_destroy(next != cell, empty, flags, recursion_left);
+        self.execute_update_or_destroy(queue, pos, action, Some(next));
     }
 
     /// The shape site's commonest row, spelled three times in it: the cell that a changed
@@ -2348,7 +2309,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         if is_lava {
             for dir in Direction::ALL.into_iter().filter(|d| *d != Direction::Down) {
                 let nc = self.cell(dir.relative_by(pos, 1));
-                if nc.fluid_info(self.fast_lava).is_some_and(|(k, _)| matches!(k, FlowKind::Water)) {
+                if self.is_water(nc) {
                     water_above_or_beside = true;
                 }
                 if nc.block() == BlockId::of("blue_ice") {
@@ -2400,6 +2361,24 @@ impl<'a, W: World> SimWorld<'a, W> {
             (a, b),
             (FlowKind::Water, FlowKind::Water) | (FlowKind::Lava { .. }, FlowKind::Lava { .. })
         )
+    }
+
+    /// `state.getFluidState().is(FluidTags.WATER)`: the one water question the fluid rules, the
+    /// falling powder, the item body and the fall-ending clip all ask of a cell.
+    fn is_water(&self, cell: StateId) -> bool {
+        cell.fluid_info(self.fast_lava).is_some_and(|(k, _)| matches!(k, FlowKind::Water))
+    }
+
+    /// `ConcretePowderBlock.updateShape @0-34` and `FallingBlockEntity.tick @104-131` ask the same
+    /// six questions of a cell's neighbours: water touching it, and not through a face the neighbour
+    /// is sturdy on. One answer for both, so the standing powder and the falling one cannot disagree.
+    fn water_sides(&self, pos: BlockPos) -> [bool; 6] {
+        let mut sides = [false; 6];
+        for (di, d) in Direction::ALL.into_iter().enumerate() {
+            let nc = self.cell(d.relative_by(pos, 1));
+            sides[di] = self.is_water(nc) && !nc.is_sturdy(d.opposite());
+        }
+        sides
     }
 
     fn can_pass_through_wall(&self, _dir: Direction, from: BlockPos, to: BlockPos) -> bool {
@@ -3578,10 +3557,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             let is_concrete_powder =
                 matches!(fb.cell.kind(), CellState::Falling(FallingKind::ConcretePowder));
             // `@104-131`: the cell the powder stands in holds water.
-            let cell_holds_water = self
-                .cell(bpos_at)
-                .fluid_info(self.fast_lava)
-                .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
+            let cell_holds_water = self.is_water(self.cell(bpos_at));
             // `@133-239`: the other way in — a water source the powder's own sweep crossed above
             // one block a tick; `@232-239` makes that source the cell its landing is decided at.
             let crossed_water_source = if is_concrete_powder && fb.vel.length_sqr() > 1.0 {
@@ -3669,14 +3645,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
 
             let solidify_powder = if is_concrete_powder {
-                let mut neigh_water = [false; 6];
-                for (di, d) in Direction::ALL.into_iter().enumerate() {
-                    let nc = self.cell(d.relative_by(bpos, 1));
-                    let has_w = nc
-                        .fluid_info(self.fast_lava)
-                        .is_some_and(|(k, _)| matches!(k, FlowKind::Water));
-                    neigh_water[di] = has_w && !nc.is_sturdy(d.opposite());
-                }
+                let neigh_water = self.water_sides(bpos);
                 falling::concrete_powder_should_solidify(in_water, neigh_water)
             } else {
                 false
@@ -3703,9 +3672,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 below_is_free,
                 is_concrete_powder,
                 carried_has_waterlogged: fb.cell.is_waterlogged_container(),
-                landing_fluid_is_water: landing_cell
-                    .fluid_info(self.fast_lava)
-                    .is_some_and(|(k, _)| matches!(k, FlowKind::Water)),
+                landing_fluid_is_water: self.is_water(landing_cell),
                 drop_item: fb.drop_item,
                 entity_drops_gamerule: self.entity_drops,
                 set_block_succeeded: self.in_world_bounds(bpos),
@@ -3761,10 +3728,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// cell, or a block whose row says it stops one (cobweb, powder snow, a berry bush, scaffolding).
     fn ends_fall(&self, pos: BlockPos) -> bool {
         let cell = self.cell(pos);
-        cell.model_block().resets_fall_distance
-            || cell
-                .fluid_info(self.fast_lava)
-                .is_some_and(|(k, _)| matches!(k, FlowKind::Water))
+        cell.model_block().resets_fall_distance || self.is_water(cell)
     }
 
     /// `FallingBlockEntity.tick @154-239`: `level.clip(xo,yo,zo → position(), COLLIDER,
@@ -3791,10 +3755,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             crate::basis::ray::BlockHitResult::Hit { pos, .. } => pos,
             crate::basis::ray::BlockHitResult::Miss { .. } => return None,
         };
-        self.cell(pos)
-            .fluid_info(self.fast_lava)
-            .is_some_and(|(k, _)| matches!(k, FlowKind::Water))
-            .then_some(pos)
+        self.is_water(self.cell(pos)).then_some(pos)
     }
 
     // ------------------------------------------------------------------------
@@ -3969,10 +3930,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             // ended up: the tick it first reports water is the tick before the splash, which is paid
             // from the body's own random.
             let after = block_pos(it.body.position);
-            let wet = matches!(
-                self.cell(after).fluid_info(self.fast_lava),
-                Some((FlowKind::Water, _))
-            );
+            let wet = self.is_water(self.cell(after));
             if wet && !it.wet {
                 crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
             }
@@ -3983,13 +3941,8 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     fn tick_boats(&mut self) -> usize {
-        let mut ticked = 0usize;
         let query = &self.world;
-        for boat in &mut self.boats {
-            if boat.removed {
-                continue;
-            }
-            ticked += 1;
+        crate::basis::body::pass(&mut self.boats, |b| b.removed, |boat| {
             boat::tick_body(
                 &mut boat.body,
                 query,
@@ -4002,50 +3955,37 @@ impl<'a, W: World> SimWorld<'a, W> {
             if boat.apply_controls && boat.body.boat.velocity.y == 0.0 {
                 boat.body.boat.velocity.y += 0.0;
             }
-        }
-        ticked
+        })
     }
 
     fn tick_pearls(&mut self) -> usize {
-        let mut ticked = 0usize;
         let targets: Vec<crate::basis::body::Target> = self
             .living_entities
             .iter()
             .enumerate()
             .filter(|(_, e)| e.alive && !e.spectator)
-            .map(|(i, e)| crate::basis::body::Target {
-                id: i as u64,
-                aabb: e.aabb(),
-                can_hit: true,
-            })
+            .map(|(i, e)| crate::basis::body::Target { id: i as u64, aabb: e.aabb(), can_hit: true })
             .collect();
-        for p in &mut self.pearls {
-            if p.removed {
-                continue;
-            }
-            ticked += 1;
+        crate::basis::body::pass(&mut self.pearls, |p| p.removed, |p| {
             let owner_ok = p
                 .owner_idx
                 .is_some_and(|idx| self.living_entities.get(idx).is_some_and(|e| e.alive));
-            if let Some(landing) = pearl::pearl_tick(&self.world, &mut p.state, &targets, owner_ok)
-            {
-                if let Some(idx) = p.owner_idx {
-                    if let Some(owner) = self.living_entities.get_mut(idx) {
-                        owner.position = landing.teleport_pos;
-                        owner.velocity = landing.owner_velocity(owner.velocity);
-                        if landing.reset_fall_distance {
-                            owner.fall_distance = 0.0;
-                        }
-                        owner.health = (owner.health - landing.damage).max(0.0);
-                        if owner.health == 0.0 {
-                            owner.alive = false;
-                        }
-                    }
+            let Some(landing) = pearl::pearl_tick(&self.world, &mut p.state, &targets, owner_ok) else {
+                return;
+            };
+            if let Some(owner) = p.owner_idx.and_then(|idx| self.living_entities.get_mut(idx)) {
+                owner.position = landing.teleport_pos;
+                owner.velocity = landing.owner_velocity(owner.velocity);
+                if landing.reset_fall_distance {
+                    owner.fall_distance = 0.0;
                 }
-                p.removed = true;
+                owner.health = (owner.health - landing.damage).max(0.0);
+                if owner.health == 0.0 {
+                    owner.alive = false;
+                }
             }
-        }
-        ticked
+            p.removed = true;
+        })
     }
 
     fn tick_living_and_crowd_push(&mut self) -> usize {
