@@ -1,0 +1,7 @@
+# pig_fling-min: the smallest world that still parts where pig_fling.txt does (oracles/nature/shrink.sh)
+# signature: FAIL pig: parts at tick # on z: nature #  law # 
+# source: 5 lines, 256 cells; here: 4 lines, 1 cells
+box -3 -2 -3 18 20 18
+ticks 38
+fill 10 0 6 10 0 6 minecraft:stone
+at 0 summon minecraft:pig 3.5 1 8.5 0.9 0.6 -0.2 90

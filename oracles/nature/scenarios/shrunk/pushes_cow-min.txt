@@ -1,0 +1,9 @@
+# pushes_cow-min: the smallest world that still parts where pushes_cow.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cow: parts at tick # on on_ground: nature # law #
+# source: 7 lines, 258 cells; here: 6 lines, 3 cells
+box -3 -2 -3 18 15 18
+ticks 2
+fill 3 0 8 3 0 8 minecraft:stone
+set 2 1 8 minecraft:piston[facing=east,extended=false]
+at 0 summon minecraft:cow 3.5 1 8.5 0 0 0 0
+at 1 set 1 1 8 minecraft:redstone_block
