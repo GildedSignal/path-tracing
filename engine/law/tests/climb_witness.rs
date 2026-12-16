@@ -81,7 +81,7 @@ fn every_row_of_the_surface_table() {
             "stuck" => {
                 let b = cell(f[1]);
                 let mut v = Vec3::new(0.4, 0.5, -0.2);
-                let moved = Surface::of(b, b, b, f[2] == "1").stuck(Vec3::new(0.3, -0.2, 0.05), &mut v);
+                let moved = law::climb::held(Surface::of(b, b, b, f[2] == "1").keep, Vec3::new(0.3, -0.2, 0.05), &mut v);
                 assert_eq!(bits(moved), bits(point(&f, 3)), "stuck delta {row}");
                 assert_eq!(bits(v), bits(point(&f, 6)), "stuck velocity {row}");
             }

@@ -30,22 +30,14 @@ pub fn firework_boost_ticks_bounds(flight_duration: u8) -> (u32, u32) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FireworkStep {
-    pub boosted: bool,
-    pub exploded: bool,
-}
+pub struct FireworkStep { pub boosted: bool, pub exploded: bool }
 
 /// Attached `FireworkRocketEntity` tick state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AttachedFirework {
-    pub life: u32,
-    pub lifetime: u32,
-}
+pub struct AttachedFirework { pub life: u32, pub lifetime: u32 }
 
 impl AttachedFirework {
-    pub fn new(lifetime: u32) -> Self {
-        Self { life: 0, lifetime }
-    }
+    pub fn new(lifetime: u32) -> Self { Self { life: 0, lifetime } }
 
     /// `FireworkRocketItem.use` (`@0-4,49-57`) only spawns when `isFallFlying()`.
     pub fn try_use(fall_flying: bool, lifetime: u32) -> Option<Self> {
@@ -55,49 +47,25 @@ impl AttachedFirework {
     /// `FireworkRocketEntity.tick` (`@40-174, 420-427, 510-540`).
     /// Runs in `EntityTickList` after the rider's same-tick `travelFallFlying`,
     /// so any boost written on tick `N` takes effect on the rider's travel at tick `N + 1`.
-    pub fn tick(
-        &mut self,
-        attached_fall_flying: bool,
-        vel: &mut Vec3,
-        yaw: f32,
-        pitch: f32,
-    ) -> FireworkStep {
-        if attached_fall_flying {
-            *vel = firework_boost(*vel, yaw, pitch);
-        }
+    pub fn tick(&mut self, attached_fall_flying: bool, vel: &mut Vec3, yaw: f32, pitch: f32) -> FireworkStep {
+        if attached_fall_flying { *vel = firework_boost(*vel, yaw, pitch); }
         self.life += 1;
-        let exploded = self.life > self.lifetime;
-        FireworkStep {
-            boosted: attached_fall_flying,
-            exploded,
-        }
+        FireworkStep { boosted: attached_fall_flying, exploded: self.life > self.lifetime }
     }
 }
 
 /// `LivingEntity.handleFallFlyingCollisions(double, double)` (`@0-58`):
 /// `f7 = (float)((pre_h_speed - post_h_speed) * 10.0 - 3.0)`, firing `hurt(flyIntoWall, f7)`
 /// on `fcmpl; ifle` (so `f7 > 0.0f` OR `f7.is_nan()` fires; `0.3` drop -> `0.0f` silent).
-pub fn fly_into_wall_damage(
-    horizontal_collision: bool,
-    pre_h_speed: f64,
-    post_h_speed: f64,
-) -> Option<f32> {
-    if !horizontal_collision {
-        return None;
-    }
-    let drop = pre_h_speed - post_h_speed;
-    let f7 = (drop * 10.0 - 3.0) as f32;
-    (f7 > 0.0f32 || f7.is_nan()).then_some(f7)
+pub fn fly_into_wall_damage(horizontal_collision: bool, pre_h_speed: f64, post_h_speed: f64) -> Option<f32> {
+    let f7 = ((pre_h_speed - post_h_speed) * 10.0 - 3.0) as f32;
+    (horizontal_collision && (f7 > 0.0f32 || f7.is_nan())).then_some(f7)
 }
 
 /// `Entity.checkFallDistanceAccumulation()` (`@0-28`): clamps `fall_distance` down to `1.0`
 /// when falling slower than `-0.5` blocks/tick while fall-flying.
 pub fn check_fall_distance_accumulation(vel_y: f64, fall_distance: f64) -> f64 {
-    if vel_y > -0.5 && fall_distance > 1.0 {
-        1.0
-    } else {
-        fall_distance
-    }
+    if vel_y > -0.5 && fall_distance > 1.0 { 1.0 } else { fall_distance }
 }
 
 fn f32_rad(pitch_degrees: f32) -> f32 {
@@ -137,25 +105,15 @@ pub fn update_fall_flying_movement(mut v: Vec3, look: Vec3, pitch: f32, gravity:
     let d10 = c * c;
     // @60-75 vec = vec.add(0, gravity * (-1 + d10*0.75), 0)
     v.y += gravity * (-1.0 + d10 * 0.75);
-    // @80-135 dive boost: vec.y < 0 && d0 > 0
-    if v.y < 0.0 && d0 > 0.0 {
-        let d12 = v.y * -0.1 * d10;
-        v.x += look.x * d12 / d0;
-        v.y += d12;
-        v.z += look.z * d12 / d0;
-    }
-    // @136-197 pull-up conversion: f < 0 && d0 > 0
-    if f < 0.0 && d0 > 0.0 {
-        let d12 = d1 * (-(math::sin(f as f64) as f64)) * 0.04;
-        v.x += -look.x * d12 / d0;
-        v.y += d12 * 3.2;
-        v.z += -look.z * d12 / d0;
+    // @80-197 the dive boost and the pull-up conversion are one row: a gate, the sign the aim
+    // carries (the dive spends `vy`, the pull-up converts speed), the step, and the vertical's own
+    // factor — both add a share of the aim's horizontal line to the flat axes.
+    let boosts = [(v.y < 0.0, 1.0, v.y * -0.1 * d10, 1.0), (f < 0.0, -1.0, d1 * (-(math::sin(f as f64) as f64)) * 0.04, 3.2)];
+    for (gate, sign, d12, up) in boosts {
+        if gate && d0 > 0.0 { (v.x, v.y, v.z) = (v.x + sign * look.x * d12 / d0, v.y + d12 * up, v.z + sign * look.z * d12 / d0); }
     }
     // @198-245 horizontal alignment: d0 > 0 — a contraction toward the aim at the speed `d1`
-    if d0 > 0.0 {
-        v.x += (look.x / d0 * d1 - v.x) * 0.1;
-        v.z += (look.z / d0 * d1 - v.z) * 0.1;
-    }
+    if d0 > 0.0 { (v.x, v.z) = (v.x + (look.x / d0 * d1 - v.x) * 0.1, v.z + (look.z / d0 * d1 - v.z) * 0.1); }
     // @249-262 final drag
     Vec3 { x: v.x * DRAG_XZ, y: v.y * DRAG_Y, z: v.z * DRAG_XZ }
 }
@@ -329,31 +287,14 @@ fn rem_pio2(x: f64, y: &mut [f64; 2]) -> i32 {
 /// Default Mojang 26.2 elytra `MAX_DAMAGE`.
 pub const ELYTRA_MAX_DAMAGE: i32 = 432;
 
-/// `EquipmentSlot.values()` declaration order (`@0-80`).
+/// `EquipmentSlot.values()` declaration order (`@0-80`): the declaration order is the discriminant
+/// order, so the variants carry no index of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum EquipmentSlot {
-    Mainhand = 0,
-    Offhand = 1,
-    Feet = 2,
-    Legs = 3,
-    Chest = 4,
-    Head = 5,
-    Body = 6,
-    Saddle = 7,
-}
+pub enum EquipmentSlot { Mainhand, Offhand, Feet, Legs, Chest, Head, Body, Saddle }
 
 impl EquipmentSlot {
-    pub const VALUES: [Self; 8] = [
-        Self::Mainhand,
-        Self::Offhand,
-        Self::Feet,
-        Self::Legs,
-        Self::Chest,
-        Self::Head,
-        Self::Body,
-        Self::Saddle,
-    ];
+    pub const VALUES: [Self; 8] = [Self::Mainhand, Self::Offhand, Self::Feet, Self::Legs, Self::Chest, Self::Head, Self::Body, Self::Saddle];
 }
 
 /// One stack in an equipment slot: its damage as a `Stock` (an amount inside `0..=max_damage`, the
@@ -361,11 +302,7 @@ impl EquipmentSlot {
 /// stack glides from a slot, and from no other. `has(DataComponents.GLIDER)` alone and
 /// `EQUIPPABLE` alone both answer `false` at every slot, so the conjunction is one `Option`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GliderSlotStack {
-    pub glider: Option<EquipmentSlot>,
-    pub damageable: bool,
-    pub damage: Stock,
-}
+pub struct GliderSlotStack { pub glider: Option<EquipmentSlot>, pub damageable: bool, pub damage: Stock }
 
 impl GliderSlotStack {
     pub const fn elytra(damage: i32) -> Self {
@@ -385,67 +322,39 @@ pub fn can_glide_using(stack: &GliderSlotStack, slot: EquipmentSlot) -> bool {
     stack.glider == Some(slot) && !next_damage_will_break(stack.damageable, stack.damage)
 }
 
+/// `EquipmentSlot.VALUES` walked in the jar's order: the one slot whose stack glides and still has a
+/// band left. The jar asks the same walk twice — `canGlide`'s "any", then the wear's first — so it
+/// is answered once, here.
+#[inline]
+fn gliding_slot(slots: &[Option<GliderSlotStack>; 8]) -> Option<EquipmentSlot> {
+    EquipmentSlot::VALUES.into_iter().find(|&slot| slots[slot as usize].as_ref().is_some_and(|stack| can_glide_using(stack, slot)))
+}
+
 /// `LivingEntity.canGlide()` (`@0-68`).
 /// Water (`is_in_water`) and `SLOW_FALLING` do NOT block `canGlide`; only `on_ground`,
 /// `is_passenger`, `MobEffects.LEVITATION`, and needing >= 1 qualifying non-breaking glider do.
-pub fn living_can_glide(
-    on_ground: bool,
-    is_passenger: bool,
-    has_levitation: bool,
-    slots: &[Option<GliderSlotStack>; 8],
-) -> bool {
-    if on_ground || is_passenger || has_levitation {
-        return false;
-    }
-    EquipmentSlot::VALUES.into_iter().any(|slot| {
-        slots[slot as usize]
-            .as_ref()
-            .is_some_and(|stack| can_glide_using(stack, slot))
-    })
+pub fn living_can_glide(on_ground: bool, is_passenger: bool, has_levitation: bool, slots: &[Option<GliderSlotStack>; 8]) -> bool {
+    !(on_ground || is_passenger || has_levitation) && gliding_slot(slots).is_some()
 }
 
 /// `Player.canGlide()` (`@0-16`): creative/spectator `abilities.flying` blocks gliding.
-pub fn player_can_glide(
-    abilities_flying: bool,
-    on_ground: bool,
-    is_passenger: bool,
-    has_levitation: bool,
-    slots: &[Option<GliderSlotStack>; 8],
-) -> bool {
+pub fn player_can_glide(abilities_flying: bool, on_ground: bool, is_passenger: bool, has_levitation: bool, slots: &[Option<GliderSlotStack>; 8]) -> bool {
     !abilities_flying && living_can_glide(on_ground, is_passenger, has_levitation, slots)
 }
 
 /// `Player.tryToStartFallFlying()` (`@0-22`): client+server entry gate (sets flag 7 when true).
 /// Note: water (`is_in_water`) blocks starting here, NOT `canGlide()`.
-pub const fn try_to_start_fall_flying(
-    is_fall_flying: bool,
-    can_glide: bool,
-    is_in_water: bool,
-) -> bool {
+pub const fn try_to_start_fall_flying(is_fall_flying: bool, can_glide: bool, is_in_water: bool) -> bool {
     !is_fall_flying && can_glide && !is_in_water
 }
 
 /// `LocalPlayer.aiStep` jump-edge gate (`@875-929`) before `tryToStartFallFlying()`.
-pub const fn ai_step_start_fall_flying(
-    was_jumping: bool,
-    jump_pressed: bool,
-    consumed_by_mayfly_double_tap: bool,
-    on_climbable: bool,
-    can_start_fall_flying: bool,
-) -> bool {
-    !was_jumping
-        && jump_pressed
-        && !consumed_by_mayfly_double_tap
-        && !on_climbable
-        && can_start_fall_flying
+pub const fn ai_step_start_fall_flying(was_jumping: bool, jump_pressed: bool, consumed_by_mayfly_double_tap: bool, on_climbable: bool, can_start_fall_flying: bool) -> bool {
+    !was_jumping && jump_pressed && !consumed_by_mayfly_double_tap && !on_climbable && can_start_fall_flying
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FallFlyingUpdateResult {
-    pub worn_slot: Option<EquipmentSlot>,
-    pub emitted_glide_game_event: bool,
-    pub cleared_fall_flying: bool,
-}
+pub struct FallFlyingUpdateResult { pub worn_slot: Option<EquipmentSlot>, pub emitted_glide_game_event: bool, pub cleared_fall_flying: bool }
 
 /// `LivingEntity.updateFallFlying()` (`@0-135`).
 /// Called BEFORE `aiStep`'s `++fallFlyTicks` increment; does not mutate `fall_fly_ticks`.
@@ -455,61 +364,28 @@ pub struct FallFlyingUpdateResult {
 /// - wears (`+1` damage) the first `EquipmentSlot::VALUES` glider slot passing `can_glide_using`
 ///   whenever `((fall_fly_ticks + 1) / 10) % 2 == 0` (i.e. `fall_fly_ticks = 19, 39, 59, ...`).
 pub fn update_fall_flying(
-    flag7_fall_flying: &mut bool,
-    fall_fly_ticks: i32,
-    abilities_flying: bool,
-    on_ground: bool,
-    is_passenger: bool,
-    has_levitation: bool,
-    is_server_level: bool,
-    slots: &mut [Option<GliderSlotStack>; 8],
+    flag7_fall_flying: &mut bool, fall_fly_ticks: i32, abilities_flying: bool, on_ground: bool,
+    is_passenger: bool, has_levitation: bool, is_server_level: bool, slots: &mut [Option<GliderSlotStack>; 8],
 ) -> FallFlyingUpdateResult {
-    let can_glide = player_can_glide(
-        abilities_flying,
-        on_ground,
-        is_passenger,
-        has_levitation,
-        slots,
-    );
-    if !can_glide {
-        let was_flying = *flag7_fall_flying;
+    if !player_can_glide(abilities_flying, on_ground, is_passenger, has_levitation, slots) {
+        let cleared_fall_flying = *flag7_fall_flying;
         *flag7_fall_flying = false;
-        return FallFlyingUpdateResult {
-            worn_slot: None,
-            emitted_glide_game_event: false,
-            cleared_fall_flying: was_flying,
-        };
+        return FallFlyingUpdateResult { cleared_fall_flying, worn_slot: None, emitted_glide_game_event: false };
     }
-
-    let mut worn_slot = None;
-    let mut emitted_glide_game_event = false;
+    let (mut worn_slot, mut emitted_glide_game_event) = (None, false);
     if *flag7_fall_flying && is_server_level {
         let i = fall_fly_ticks + 1;
         if crate::basis::clock::in_phase(i, 10) {
+            // Gated by the break test, so the band fills and stops at its top: no clamp is needed
+            // and none is witnessed.
             if (i / 10) % 2 == 0 {
-                for slot in EquipmentSlot::VALUES {
-                    if let Some(stack) = slots[slot as usize].as_mut() {
-                        if can_glide_using(stack, slot) {
-                            // Gated by the break test, so the band fills and stops at its top:
-                            // no clamp is needed and none is witnessed.
-                            if stack.damageable {
-                                stack.damage.amount += 1;
-                            }
-                            worn_slot = Some(slot);
-                            break;
-                        }
-                    }
-                }
+                worn_slot = gliding_slot(slots);
+                if let Some(stack) = worn_slot.and_then(|slot| slots[slot as usize].as_mut()).filter(|stack| stack.damageable) { stack.damage.amount += 1; }
             }
             emitted_glide_game_event = true;
         }
     }
-
-    FallFlyingUpdateResult {
-        worn_slot,
-        emitted_glide_game_event,
-        cleared_fall_flying: false,
-    }
+    FallFlyingUpdateResult { worn_slot, emitted_glide_game_event, cleared_fall_flying: false }
 }
 
 #[cfg(test)]
