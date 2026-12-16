@@ -313,6 +313,19 @@ fn eat(player: &mut PlayerState, food: i32, modifier: f32) {
 impl EffectKind {
     const ALL: [Self; 9] = [Self::Poison, Self::Wither, Self::Regeneration, Self::Hunger, Self::InstantHealth,
         Self::InstantDamage, Self::Saturation, Self::Absorption, Self::HealthBoost];
+    /// `BuiltInRegistries.MOB_EFFECT`'s ids, in `ALL`'s order: the wire's index and the jar's name are
+    /// the same row, so a kind is spelled once.
+    const NAMES: [&'static str; 9] = ["poison", "wither", "regeneration", "hunger", "instant_health",
+        "instant_damage", "saturation", "absorption", "health_boost"];
+
+    /// The kind the jar's registry names, read the way `cell::named` reads a block: `minecraft:` may be
+    /// left out. An effect this book has no row for — one the profile keeps as a bit (`speed`,
+    /// `water_breathing`), or none at all — is `None`, so the caller that read the name refuses it
+    /// there instead of landing a different effect in the book.
+    pub fn named(id: &str) -> Option<Self> {
+        let id = id.strip_prefix("minecraft:").unwrap_or(id);
+        Self::NAMES.iter().position(|name| *name == id).map(|row| Self::ALL[row])
+    }
 }
 /// An instance on the wire: kind, duration, amplifier, then its hidden stack.
 impl crate::state::Wire for MobEffectInstance {
@@ -409,6 +422,18 @@ mod jar_regression {
         ] {
             assert_eq!(first(kind, amp), want, "{kind:?} amp {amp}");
         }
+    }
+
+    /// Jar: `BuiltInRegistries.MOB_EFFECT`'s ids, each one the kind the wire indexes beside it.
+    #[test]
+    fn the_book_names_the_jars_effects() {
+        for (row, kind) in EffectKind::ALL.into_iter().enumerate() {
+            let name = EffectKind::NAMES[row];
+            assert_eq!(EffectKind::named(name), Some(kind), "{name}");
+            assert_eq!(EffectKind::named(&format!("minecraft:{name}")), Some(kind), "minecraft:{name}");
+        }
+        assert_eq!(EffectKind::named("minecraft:speed"), None, "a profile bit is not a row of the book");
+        assert_eq!(EffectKind::named("poisonous_potato"), None, "an item's name is not an effect's");
     }
 
     /// Jar: hunger exhaustion f32 bits after ticks 1..5, levels 0..=3.
