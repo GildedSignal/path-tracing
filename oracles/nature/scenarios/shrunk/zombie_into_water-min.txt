@@ -1,0 +1,6 @@
+# zombie_into_water-min: the smallest world that still parts where zombie_into_water.txt does (oracles/nature/shrink.sh)
+# signature: FAIL zombie: its random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 6 lines, 1024 cells; here: 3 lines, 0 cells
+box -3 -2 -3 18 15 18
+ticks 14
+at 0 summon minecraft:zombie 8.5 6 8.5 0 0 0 0
