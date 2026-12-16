@@ -11,7 +11,7 @@ use law::falling::flight_tick;
 use law::basis::closure::slope;
 use law::fluid::FlowKind;
 use law::neighbor::{
-    powered_toggle_on_signal, redstone_wire_target_strength, update_flags,
+    powered_toggle_on_signal, update_flags,
     NeighborQueue, Direction, UpdateEvent,
 };
 use law::piston::{BlockKind, PistonBlock, PistonWorld, Resolver};
@@ -200,7 +200,7 @@ fn benchmark_ported_core_laws() {
                             let sig = if ix == 1 && lever_on { 15 } else { 0 };
                             let left = powers[ix - 1];
                             let right = powers[ix + 1];
-                            let target = redstone_wire_target_strength(sig, [0, right, 0, left]);
+                            let target = law::basis::closure::wire_target(sig, [0, right, 0, left]);
                             if target != powers[ix] {
                                 powers[ix] = target;
                                 q.update_neighbors_except(pos, 2u8, None);

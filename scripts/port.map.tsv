@@ -158,6 +158,7 @@ NetherPortalBlock	silo	table:vehicles_wormholes.tsv#portal_wire_witness	why-not-
 EndPortalBlock	silo	table:vehicles_wormholes.tsv#portal_wire_witness	why-not-a-row: as the nether portal, with its own exit. folds when the medium carries a wormhole edge
 EndGatewayBlock	silo	table:vehicles_wormholes.tsv#portal_wire_witness	why-not-a-row: a gateway teleports and builds its exit. folds when the medium carries a wormhole edge
 EndPortalFrameBlock	row	table:vehicles_wormholes.tsv#portal_wire_witness	a row of the wormhole table: an eye, a count, an opening
+RedStoneWireBlock	row	module:engine/law/src/basis/closure.rs::WIRE	a row of the closure: cost 1, cap 15, closure::wire_target over closure::wire_edge; incoming ignoring the connection sides and the seven-update fan-out order are named scars
 RedstoneTorchBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
 WallTorchBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
 RepeaterBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table

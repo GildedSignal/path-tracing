@@ -2305,7 +2305,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             _ => None,
         };
         let incoming = self.wire_sides(pos).map(|(side, up, down)| {
-            neighbor::redstone_wire_side_signal(
+            crate::basis::closure::wire_edge(
                 wire_power(side),
                 side.is_redstone_conductor(),
                 above_conductor,
@@ -2313,7 +2313,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 wire_power(down),
             )
         });
-        let target = neighbor::redstone_wire_target_strength(block_sig, incoming);
+        let target = crate::basis::closure::wire_target(block_sig, incoming);
         if target != power {
             let wire_id = wire.block();
             let next = wire.with("power", &target.to_string());

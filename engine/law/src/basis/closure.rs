@@ -35,6 +35,25 @@ pub struct Row {
 /// delay is a repeater's, not the wire's. `mutant-wire-decay` weakens by two.
 pub const WIRE: Row = Row { cost: if cfg!(feature = "mutant-wire-decay") { 2 } else { 1 }, cap: 15, depth: 15, delay: 0 };
 
+/// The wire's closure step: the strongest non-wire signal, or the strongest of the four incoming
+/// wires less the cost. The jar's early return at 15 is the cap; the write carries `CLIENTS`.
+#[inline]
+pub fn wire_target(block_signal: u8, incoming: [u8; 4]) -> u8 {
+    block_signal.max(step(incoming.into_iter().max().unwrap_or(0), WIRE.cost, WIRE.cap)).min(WIRE.cap)
+}
+
+/// The wire's edge on one side (`getIncomingWireSignal@48-154`): a wire beside it, else up a
+/// conductor whose top (the wire's own `above`) is clear, else down past a non-conductor.
+#[inline]
+pub fn wire_edge(flat: Option<u8>, side_conducts: bool, above_conducts: bool, up: Option<u8>, down: Option<u8>) -> u8 {
+    match (flat, side_conducts) {
+        (Some(p), _) => p,
+        (None, true) if !above_conducts => up.unwrap_or(0),
+        (None, true) => 0,
+        (None, false) => down.unwrap_or(0),
+    }
+}
+
 /// One `(max, +)` step: `x - cost`, floored at 0 and capped.
 #[inline]
 pub const fn step(x: u8, cost: u8, cap: u8) -> u8 {
