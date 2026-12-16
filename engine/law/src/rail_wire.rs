@@ -12,20 +12,29 @@
 //! - [`tick`]: the law's tick, then the rail the cart is on afterwards as data ([`RailStep`]).
 //!   Which cell, which shape, and whether it is a lit golden rail is the whole observable a
 //!   follower needs, and every field of it is a world fact rather than a number of this module's.
+//!   The one thing the tick answers besides its rail is the activator rail's question: the cart's
+//!   kind decides what a powered one asks for ([`Activation`]), and the cell is the one the cart
+//!   was over before the move — `OldMinecartBehavior.tick` reads its state once (`@70-93`) and
+//!   asks that state after `moveAlongTrack` (`@119-162`), so a cart that crosses onto an activator
+//!   rail this tick is asked on the next one.
 //!
 //! Three things are deliberately *not* answered here, because they are another generator's:
 //!
 //! - **Contact.** `Entity.move`'s swept collision is `basis::sweep`'s. A cart on rails never needs
 //!   it — the law sets `position.y` from the rail line — but `comeOffTrack` reads `onGround`, so a
-//!   caller that leaves the track supplies it (as `tests/jar.rs` does with its floor clamp).
+//!   caller that leaves the track supplies it (as `tests/jar.rs` does with its floor clamp). The
+//!   box the tick sweeps for pickup and the push it gives (`minecart::contact`, `minecart::push`)
+//!   are the same: the cart's box is its entity type's, and this crate holds no boxes.
 //! - **Fluid.** `isInWater` is `Entity.updateFluidHeight` over the entity's box, and the box is an
 //!   entity-type fact this crate does not hold. A cart's `in_water` is passed in, as the jar rows
 //!   pass it; inventing a box here would be a number with no witness.
 //! - **The detector rail.** `DetectorRailBlock`'s search box and its 20-tick schedule are
-//!   `block_hooks` and `ticks`. A cart senses that block by asking them, not by moving.
+//!   `block_hooks` and `ticks`. A cart senses that block by asking them, not by moving — a cart on
+//!   a detector rail runs the plain rail's rows even when the rail is powered, because the brake
+//!   and the boost are `state.is(Blocks.POWERED_RAIL)` and not the `powered` property.
 
 use crate::basis::cell::WorldMut;
-use crate::minecart::{rail_at, rails_tag_below, CartConditions, Minecart, RailInfo};
+use crate::minecart::{rail_at, rails_tag_below, Activation, CartConditions, Minecart, RailInfo};
 use crate::{BlockPos, Vec3};
 
 /// The rail a cart at `position` reads. `AbstractMinecart.tick` takes `floor(position)` and then,
@@ -40,7 +49,8 @@ pub fn rail_under(world: &impl WorldMut, position: Vec3) -> Option<(BlockPos, Ra
     rail_at(world, cell).map(|rail| (cell, rail))
 }
 
-/// The rail a cart is on after one tick: the cell the law read, and the state that cell holds.
+/// The rail a cart is on after one tick: the cell the law read, the state that cell holds, and the
+/// activator rail's question when the cell was one.
 ///
 /// The state is `RailInfo` whole rather than a summary, because three of the law's rows hang off
 /// three different parts of it: the shape is the line the cart is constrained to, `powered` with
@@ -53,12 +63,21 @@ pub struct RailStep {
     pub cell: BlockPos,
     /// What that cell states: `BaseRailBlock.getRailShape` and `PoweredRailBlock.isPowered`.
     pub rail: RailInfo,
+    /// `activateMinecart`'s question, `None` when the cell the cart was over is not an activator
+    /// rail at all — the difference between "no rail of that kind" and "one asking for nothing"
+    /// (an unpowered activator rail asks a hopper to *enable* it, and a TNT cart for nothing).
+    pub activation: Option<Activation>,
 }
 
 /// One server tick of the rail law on a world, and the rail the cart ended on. `None` when the
 /// cart left the track, which is the law's `come_off_track` branch.
 pub fn tick(world: &impl WorldMut, cart: &mut Minecart, conditions: CartConditions) -> Option<RailStep> {
+    // The state the tick asks the activator question of is the one it read before the move.
+    let before = rail_under(world, cart.position);
     cart.tick(world, conditions);
     let (cell, rail) = rail_under(world, cart.position)?;
-    Some(RailStep { cell, rail })
+    let activation = before
+        .filter(|(_, rail)| rail.activator)
+        .map(|(_, rail)| conditions.kind.activation(rail.powered));
+    Some(RailStep { cell, rail, activation })
 }
