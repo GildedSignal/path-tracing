@@ -1,7 +1,7 @@
-//! Mojang 26.2 explosion exposure/knockback (`ServerExplosion`,
-//! `ExplosionDamageCalculator`, `SimpleExplosionDamageCalculator`) and wind charge
-//! projectile throw/flight/explosion (`WindChargeItem`, `WindCharge`,
-//! `AbstractWindCharge`, `Projectile.shootFromRotation`).
+//! Mojang 26.2 explosion knockback (`ServerExplosion.hurtEntities`, `SimpleExplosionDamageCalculator`;
+//! the field and the falloff it reads are `blast`'s, written once there) and wind charge projectile
+//! throw/flight/explosion (`WindChargeItem`, `WindCharge`, `AbstractWindCharge`,
+//! `Projectile.shootFromRotation`).
 //!
 //! Verified directly against `server-26.2.jar` bytecode + `CombatExplosionWitness.java`
 //! (`tests/data/combat_explosion.tsv`).
@@ -49,52 +49,9 @@ impl ExplosionProfile {
     }
 }
 
-/// `ServerExplosion.getSeenPercent(Vec3 center, Entity) @0-294`:
-/// Samples a regular grid over `bb` with ray origin `(lerp(x), lerp(y), lerp(z)) + (xOff, 0, zOff)`
-/// to `center`; `ray_misses(sample_point, center)` is true on `ClipContext.Block.COLLIDER, Fluid.NONE` MISS.
-pub fn seen_percent(center: Vec3, bb: Aabb, mut ray_misses: impl FnMut(Vec3, Vec3) -> bool) -> f32 {
-    let step_x = 1.0 / ((bb.max.x - bb.min.x) * 2.0 + 1.0);
-    let step_y = 1.0 / ((bb.max.y - bb.min.y) * 2.0 + 1.0);
-    let step_z = 1.0 / ((bb.max.z - bb.min.z) * 2.0 + 1.0);
-    let x_off = (1.0 - (1.0 / step_x).floor() * step_x) / 2.0;
-    let z_off = (1.0 - (1.0 / step_z).floor() * step_z) / 2.0;
-    if step_x < 0.0 || step_y < 0.0 || step_z < 0.0 {
-        return 0.0;
-    }
-    let mut missed = 0i32;
-    let mut total = 0i32;
-    let mut fx = 0.0f64;
-    while fx <= 1.0 {
-        let mut fy = 0.0f64;
-        while fy <= 1.0 {
-            let mut fz = 0.0f64;
-            while fz <= 1.0 {
-                let sample = Vec3::new(
-                    math::lerp(fx, bb.min.x, bb.max.x) + x_off,
-                    math::lerp(fy, bb.min.y, bb.max.y),
-                    math::lerp(fz, bb.min.z, bb.max.z) + z_off,
-                );
-                if ray_misses(sample, center) {
-                    missed += 1;
-                }
-                total += 1;
-                fz += step_z;
-            }
-            fy += step_y;
-        }
-        fx += step_x;
-    }
-    missed as f32 / total as f32
-}
-
-/// `ExplosionDamageCalculator.getEntityDamageAmount @0-65`.
-#[inline]
-pub fn entity_damage_amount(radius: f32, dist_to_center_sqr: f64, seen_percent: f32) -> f32 {
-    let diameter = radius * 2.0f32;
-    let dist_ratio = dist_to_center_sqr.sqrt() / diameter as f64;
-    let impact = (1.0 - dist_ratio) * seen_percent as f64;
-    ((impact * impact + impact) / 2.0 * 7.0 * diameter as f64 + 1.0) as f32
-}
+/// The field and the falloff are `blast`'s, written once: these are the jar's names for them
+/// (`ServerExplosion.getSeenPercent`, `ExplosionDamageCalculator.getEntityDamageAmount`).
+pub use crate::blast::{damage as entity_damage_amount, exposure as seen_percent};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ExplosionTarget {

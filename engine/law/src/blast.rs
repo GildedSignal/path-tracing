@@ -1,17 +1,16 @@
 //! `blast`: a point that hurts what it can see. A burst carries a power, whether it leaves
 //! fire, and what set it off; what it does to a body does not depend on the cause — the share
-//! of the body's sample rays that reach the point (the attenuation field: `basis::ray` with
-//! `Block.COLLIDER`, `Fluid.NONE`), then the falloff over distance and that share.
+//! of the body's sample rays that reach the point (the attenuation field, `exposure`), then the
+//! falloff over distance and that share (`damage`).
 //!
-//! `ServerExplosion.getSeenPercent` (the field), `ExplosionDamageCalculator.getEntityDamageAmount`
-//! (the falloff), `ServerExplosion.hurtEntities` (which body takes it). The field's grid and the
-//! falloff's arithmetic are still written in `explosion.rs` — the order there is jar-pinned
-//! (`tests/data/combat_explosion.tsv`), so this module names them and never re-derives them; the
-//! fold that moves them here is reported, not made, because `explosion.rs` is another file.
+//! `ServerExplosion.getSeenPercent` is the field and `ExplosionDamageCalculator.getEntityDamageAmount`
+//! the falloff, both written here and jar-pinned by `tests/data/combat_explosion.tsv`; `ServerExplosion.hurtEntities`
+//! is which body takes them (`explosion::explosion_entity_effect`), and `explosion.rs` names the field
+//! and the falloff by the jar's names.
 
 use crate::basis::ray::{clip, ClipFluidMode};
-use crate::explosion::{self, ExplosionProfile};
-use crate::{Aabb, BlockPos, CollisionContext, Vec3, VoxelShape, World};
+use crate::explosion::ExplosionProfile;
+use crate::{math, Aabb, BlockPos, CollisionContext, Vec3, VoxelShape, World};
 
 /// What set the burst off. It decides what the burst does to the world; it never enters the
 /// damage on a body (only `power` does), which the witness table's `CURVE` rows pin. `Mob` is
@@ -31,24 +30,49 @@ impl Blast {
     /// `RespawnAnchorBlock.useWithoutItem`: the bed's row exactly — one blast, two causes.
     pub const RESPAWN_ANCHOR: Self = Self::BED;
 
-    /// Every cause that damages a body is this one profile at `power` (the four fields that
-    /// `ExplosionProfile` carries do not vary across TNT, creeper, bed or anchor).
+    /// Every cause that damages a body is this one profile at `power`: the other three fields are
+    /// `ExplosionProfile::tnt`'s, and they do not vary across TNT, creeper, bed or anchor.
     pub const fn profile(self) -> ExplosionProfile {
-        ExplosionProfile {
-            radius: self.power,
-            damages_entities: true,
-            knockback_multiplier: 1.0,
-            zero_kb_for_flying_player: false,
-        }
+        ExplosionProfile { radius: self.power, ..ExplosionProfile::tnt() }
     }
 }
 
-/// The attenuation field: the share of the body's sample rays that reach `center`.
-/// `sees(sample, center)` is the one clip the field allows: `Block.COLLIDER`, `Fluid.NONE`.
-/// This is the name the fold gives `explosion.rs`'s grid, which is where the order still is.
-#[inline]
-pub fn exposure(center: Vec3, body: Aabb, sees: impl FnMut(Vec3, Vec3) -> bool) -> f32 {
-    explosion::seen_percent(center, body, sees)
+/// `ServerExplosion.getSeenPercent(Vec3 center, Entity) @0-294`: the share of the body's sample rays
+/// that reach `center` — a regular grid over `body`, each sample `(lerp(x), lerp(y), lerp(z))` shifted
+/// by `(xOff, 0, zOff)`; `ray_misses(sample, center)` is true on a `Block.COLLIDER, Fluid.NONE` miss.
+pub fn exposure(center: Vec3, body: Aabb, mut ray_misses: impl FnMut(Vec3, Vec3) -> bool) -> f32 {
+    let step_x = 1.0 / ((body.max.x - body.min.x) * 2.0 + 1.0);
+    let step_y = 1.0 / ((body.max.y - body.min.y) * 2.0 + 1.0);
+    let step_z = 1.0 / ((body.max.z - body.min.z) * 2.0 + 1.0);
+    let x_off = (1.0 - (1.0 / step_x).floor() * step_x) / 2.0;
+    let z_off = (1.0 - (1.0 / step_z).floor() * step_z) / 2.0;
+    if step_x < 0.0 || step_y < 0.0 || step_z < 0.0 {
+        return 0.0;
+    }
+    let mut missed = 0i32;
+    let mut total = 0i32;
+    let mut fx = 0.0f64;
+    while fx <= 1.0 {
+        let mut fy = 0.0f64;
+        while fy <= 1.0 {
+            let mut fz = 0.0f64;
+            while fz <= 1.0 {
+                let sample = Vec3::new(
+                    math::lerp(fx, body.min.x, body.max.x) + x_off,
+                    math::lerp(fy, body.min.y, body.max.y),
+                    math::lerp(fz, body.min.z, body.max.z) + z_off,
+                );
+                if ray_misses(sample, center) {
+                    missed += 1;
+                }
+                total += 1;
+                fz += step_z;
+            }
+            fy += step_y;
+        }
+        fx += step_x;
+    }
+    missed as f32 / total as f32
 }
 
 /// The same field cast through the world's collision shapes: a fluid is never in the way,
@@ -63,9 +87,13 @@ pub fn misses<'a>(from: Vec3, to: Vec3, mut collider: impl FnMut(BlockPos) -> &'
     !clip(from, to, ClipFluidMode::None, |p| (collider(p), None, 0.0, false)).is_hit()
 }
 
-/// `ExplosionDamageCalculator.getEntityDamageAmount`: the falloff, from `dist_sqr` to the centre
-/// and the body's share. `blast.power` is the whole of what the cause contributes.
+/// `ExplosionDamageCalculator.getEntityDamageAmount @0-65`: the falloff, from `dist_sqr` to the
+/// centre and the body's share. `power` is the profile's radius — the whole of what the cause
+/// contributes, which is why no `Source` reaches this arithmetic.
 #[inline]
-pub fn damage(blast: Blast, dist_sqr: f64, exposure: f32) -> f32 {
-    explosion::entity_damage_amount(blast.power, dist_sqr, exposure)
+pub fn damage(power: f32, dist_sqr: f64, exposure: f32) -> f32 {
+    let diameter = power * 2.0f32;
+    let dist_ratio = dist_sqr.sqrt() / diameter as f64;
+    let impact = (1.0 - dist_ratio) * exposure as f64;
+    ((impact * impact + impact) / 2.0 * 7.0 * diameter as f64 + 1.0) as f32
 }

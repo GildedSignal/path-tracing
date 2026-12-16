@@ -129,7 +129,7 @@ fn blast_rows() {
             "CURVE" => {
                 assert_eq!(fields.len(), 6, "{row}");
                 let dist_sqr = f64::from_bits(u64::from_str_radix(fields[2], 16).unwrap());
-                let damage = blast::damage(burst(fields[1]), dist_sqr, h32(fields[3]));
+                let damage = blast::damage(burst(fields[1]).power, dist_sqr, h32(fields[3]));
                 assert_eq!(damage.to_bits(), h32(fields[4]).to_bits(), "{row} damage");
             }
             // The whole behaviour: a burst at a point, a body, and the world between them.
@@ -141,7 +141,7 @@ fn blast_rows() {
                 let body = Aabb::player(feet, height);
                 let exposure = blast::exposure_in(centre, body, &world, context);
                 let dist_sqr = feet.minus(centre).length_sqr();
-                let damage = blast::damage(burst(fields[1]), dist_sqr, exposure);
+                let damage = blast::damage(burst(fields[1]).power, dist_sqr, exposure);
                 assert_eq!(damage.to_bits(), h32(fields[at]).to_bits(), "{row} damage");
             }
             other => panic!("{row}: unknown kind {other}"),
