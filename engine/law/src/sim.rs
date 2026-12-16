@@ -21,6 +21,7 @@ use crate::falling::{self, AnvilStage, LandingContext, LandingOutcome};
 use crate::fluid::{
     self, FlowKind, FluidCell, LavaContact, SpreadWrite, TargetBlock, TargetCell,
 };
+use crate::fluid_flow::{self, Around, Neighbours};
 use crate::footprint::Footprint;
 use crate::interact::{
     self, BlockHitResult, BlockId, DoorHalf,
@@ -2449,59 +2450,121 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    fn compute_new_liquid(&self, pos: BlockPos, kind: FlowKind) -> FluidCell {
-        let mut max_neighbor = 0u8;
-        let mut source_neighbors = 0u8;
+
+    /// The four facts a level row reads for one cell, taken once: `fluid_flow::Neighbours` from the
+    /// world — what feeds it from above, how many of its sides are sources of its kind, the strongest
+    /// side's amount, and whether below is solid or a same-kind source.
+    fn neighbours(&self, pos: BlockPos, kind: FlowKind) -> Neighbours {
+        let (mut strongest_side, mut source_neighbors) = (0u8, 0u8);
         for dir in Direction::HORIZONTAL {
             let np = dir.relative_by(pos, 1);
-            let nc = self.cell(np);
-            if let Some((nk, nfluid)) = nc.fluid_info(self.fast_lava) {
+            if let Some((nk, nf)) = self.cell(np).fluid_info(self.fast_lava) {
                 if Self::same_fluid_kind(kind, nk) && self.can_pass_through_wall(dir, pos, np) {
-                    if nfluid.source {
-                        source_neighbors += 1;
-                    }
-                    max_neighbor = max_neighbor.max(nfluid.amount);
+                    if nf.source { source_neighbors += 1; }
+                    strongest_side = strongest_side.max(nf.amount);
                 }
             }
         }
         let above = Direction::Up.relative_by(pos, 1);
-        let fed_from_above = self
-            .cell(above)
-            .fluid_info(self.fast_lava)
+        let fed_from_above = self.cell(above).fluid_info(self.fast_lava)
             .is_some_and(|(ak, _)| Self::same_fluid_kind(kind, ak))
             && self.can_pass_through_wall(Direction::Up, pos, above);
+        let below = Direction::Down.relative_by(pos, 1);
+        let bc = self.cell(below);
+        let rules = bc.rules();
+        let solid = rules.fluid_boundary.map_or(!rules.is_air && rules.blocks_motion, |b| b.solid);
+        let below_solid_or_same_source = solid
+            || bc.fluid_info(self.fast_lava).is_some_and(|(bk, bf)| Self::same_fluid_kind(kind, bk) && bf.source);
+        Neighbours { fed_from_above, source_neighbors, strongest_side, below_solid_or_same_source }
+    }
 
+    /// The `Down` row's neighbourhood: the cell below's four facts and the gate over it — passable,
+    /// not a same-kind source, holds any fluid, replaceable, holds *this* fluid, and the write lands —
+    /// so the row cannot decide a write the world would refuse.
+    fn fluid_below(&self, pos: BlockPos, kind: FlowKind, converts: bool) -> (Neighbours, bool) {
         let below_pos = Direction::Down.relative_by(pos, 1);
         let below_cell = self.cell(below_pos);
-        let below_rules = below_cell.rules();
-        let below_solid = below_rules.fluid_boundary.map_or(!below_rules.is_air && below_rules.blocks_motion, |b| b.solid);
-        let below_solid_or_same_source = below_solid
-            || below_cell
-                .fluid_info(self.fast_lava)
-                .is_some_and(|(bk, bf)| Self::same_fluid_kind(kind, bk) && bf.source);
-
-        fluid::get_new_liquid(
-            kind,
-            max_neighbor,
-            source_neighbors,
-            fed_from_above,
-            self.fluid_can_convert_to_source(kind),
-            below_solid_or_same_source,
-        )
+        let below_fluid = below_cell.fluid_info(self.fast_lava);
+        let below = self.neighbours(below_pos, kind);
+        let below_new = fluid_flow::settle_amount(kind, below, converts).unwrap_or(FluidCell::EMPTY);
+        let takes = self.can_pass_through_wall(Direction::Down, pos, below_pos)
+            && !below_fluid.is_some_and(|(bk, bf)| Self::same_fluid_kind(kind, bk) && bf.source)
+            && Self::can_hold_any_fluid(&below_cell)
+            && Self::fluid_can_be_replaced_with(below_fluid, kind, Direction::Down)
+            && Self::can_hold_specific_fluid(&below_cell, kind)
+            && fluid::write_lands(Self::target_block_of(&below_cell, kind), kind, below_new);
+        (below, takes)
     }
 
-    fn source_neighbor_count(&self, pos: BlockPos, kind: FlowKind) -> u8 {
-        let mut count = 0u8;
-        for dir in Direction::HORIZONTAL {
+    /// `isWaterHole` (`FlowingFluid.spread` 56-149), read after the `Down` write landed: the wall is
+    /// passable and the cell below holds this fluid, or holds the liquid the cell *would* give it —
+    /// `getFlowing()`, never a source, which is why a dry waterloggable cell below is not a hole.
+    fn down_is_hole(&self, pos: BlockPos, kind: FlowKind) -> bool {
+        let below_pos = Direction::Down.relative_by(pos, 1);
+        let below_cell = self.cell(below_pos);
+        let below_fluid = below_cell.fluid_info(self.fast_lava);
+        self.can_pass_through_wall(Direction::Down, pos, below_pos)
+            && (below_fluid.is_some_and(|(bk, _)| Self::same_fluid_kind(kind, bk))
+                || (Self::can_hold_specific_fluid(&below_cell, kind)
+                    && fluid::write_lands(Self::target_block_of(&below_cell, kind), kind, fluid::FLOWING)))
+    }
+
+    /// The `Outward` row's neighbourhood: each side's four facts, the gate over it, and the slope
+    /// search's mask over them (`compute_spread_directions`). Read after the `Down` write landed.
+    fn fluid_sides(&self, pos: BlockPos, kind: FlowKind, converts: bool) -> ([Neighbours; 4], [bool; 4], u8) {
+        let (mut side, mut side_takes) = ([Neighbours::default(); 4], [false; 4]);
+        let mut side_replaceable = [false; 4];
+        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
             let np = dir.relative_by(pos, 1);
-            if let Some((nk, nf)) = self.cell(np).fluid_info(self.fast_lava) {
-                if Self::same_fluid_kind(kind, nk) && nf.source {
-                    count += 1;
-                }
+            let nc = self.cell(np);
+            let nf = nc.fluid_info(self.fast_lava);
+            side[i] = self.neighbours(np, kind);
+            let cand = fluid_flow::settle_amount(kind, side[i], converts).unwrap_or(FluidCell::EMPTY);
+            let maybe = !nf.is_some_and(|(nk, nfl)| Self::same_fluid_kind(kind, nk) && nfl.source)
+                && Self::can_hold_any_fluid(&nc)
+                && self.can_pass_through_wall(dir, pos, np);
+            if maybe && cand.amount > 0 && Self::can_hold_specific_fluid(&nc, kind)
+                && fluid::write_lands(Self::target_block_of(&nc, kind), kind, cand)
+            {
+                side_takes[i] = true;
+                side_replaceable[i] = Self::fluid_can_be_replaced_with(nf, kind, dir);
             }
         }
-        count
+        let y = pos[1];
+        let (sides, _) = fluid::compute_spread_directions(
+            kind,
+            (pos[0], pos[2]),
+            |x, z| {
+                if x == pos[0] && z == pos[2] { return true; }
+                let c = self.cell([x, y, z]);
+                !c.fluid_info(self.fast_lava)
+                    .is_some_and(|(fk, fl)| Self::same_fluid_kind(kind, fk) && fl.source)
+                    && Self::can_hold_specific_fluid(&c, kind)
+                    && fluid::write_lands(Self::target_block_of(&c, kind), kind, fluid::FLOWING)
+            },
+            |x, z| {
+                let (here, below) = ([x, y, z], [x, y - 1, z]);
+                let bc = self.cell(below);
+                let bf = bc.fluid_info(self.fast_lava);
+                self.can_pass_through_wall(Direction::Down, here, below)
+                    && (bf.is_some_and(|(fk, _)| Self::same_fluid_kind(kind, fk))
+                        || (Self::can_hold_specific_fluid(&bc, kind)
+                            && fluid::write_lands(Self::target_block_of(&bc, kind), kind, fluid::FLOWING)))
+            },
+            |dir| {
+                let idx = match dir {
+                    Direction::North => 0,
+                    Direction::East => 1,
+                    Direction::South => 2,
+                    Direction::West => 3,
+                    _ => return false,
+                };
+                side_takes[idx] && side_replaceable[idx]
+            },
+        );
+        (side, side_takes, sides)
     }
+
 
     fn fluid_cell_from_kind(&self, kind: FlowKind, fcell: FluidCell) -> StateId {
         match kind {
@@ -2563,140 +2626,67 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
+    /// `FlowingFluid.tick`: the four rows of `fluid_flow::ORDER`, each called where the world reads it,
+    /// with the writes between them — the level and the delay it owes, `spreadTo` below, `spreadTo` the
+    /// sides. The rows are the only copy of the decision; this function is the order and the writes.
     fn run_fluid_tick(&mut self, pos: BlockPos, tick_kind: FluidTickKind) {
         let current = self.cell(pos);
-        let Some((kind, mut fcell)) = current.fluid_info(self.fast_lava) else {
+        let Some((kind, fcell)) = current.fluid_info(self.fast_lava) else {
             return;
         };
         if FluidTickKind::from(kind) != tick_kind {
             return;
         }
-        if !fcell.source {
-            let new_liquid = self.compute_new_liquid(pos, kind);
-            // `LavaFluid.getSpreadDelay` draws `level.random.nextInt(4)` only when its other
-            // conditions hold; water never draws.
-            let random = &mut self.random;
-            // `mutant-water-draw`: water draws where the jar draws only for lava.
-            if cfg!(feature = "mutant-water-draw") && kind == FlowKind::Water { let _ = random.next_int(4); }
-            let delay = kind.spread_delay(fcell, new_liquid, || random.next_int(4)) as u32;
-            if new_liquid.amount == 0 {
-                fcell = FluidCell::EMPTY;
-                let air = StateId::AIR;
-                self.set_cell_with_flags(pos, air, update_flags::ALL);
-            } else if new_liquid != fcell {
-                fcell = new_liquid;
-                let next = self.fluid_cell_from_kind(kind, fcell);
-                self.set_cell_with_flags(pos, next, update_flags::ALL);
-                self.schedule_fluid_tick(pos, FluidTickKind::from(kind), delay);
-            }
-        }
-        if fcell.amount == 0 {
-            return;
-        }
-
-        // `FlowingFluid.spread`: check downward first
-        let below_pos = Direction::Down.relative_by(pos, 1);
-        let below_cell = self.cell(below_pos);
-        let below_fluid = below_cell.fluid_info(self.fast_lava);
-        let can_maybe_down = !below_fluid
-            .is_some_and(|(bk, bf)| Self::same_fluid_kind(kind, bk) && bf.source)
-            && Self::can_hold_any_fluid(&below_cell)
-            && self.can_pass_through_wall(Direction::Down, pos, below_pos);
-
-        let mut down_spread = false;
-        if can_maybe_down {
-            let below_new = self.compute_new_liquid(below_pos, kind);
-            if Self::fluid_can_be_replaced_with(below_fluid, kind, Direction::Down)
-                && Self::can_hold_specific_fluid(&below_cell, kind)
-                && fluid::write_lands(Self::target_block_of(&below_cell, kind), kind, below_new)
-            {
-                self.spread_fluid_to(below_pos, Direction::Down, kind, below_new);
-                down_spread = true;
-            }
-        }
-
-        // `isWaterHole`: the wall is passable and the cell below holds this fluid, or holds the
-        // liquid the cell *would* give it — `getFlowing()`, never a source, which is why a dry
-        // waterloggable cell below is not a hole.
-        let down_is_hole = self.can_pass_through_wall(Direction::Down, pos, below_pos)
-            && (below_fluid.is_some_and(|(bk, _)| Self::same_fluid_kind(kind, bk))
-                || (Self::can_hold_specific_fluid(&below_cell, kind)
-                    && fluid::write_lands(Self::target_block_of(&below_cell, kind), kind, fluid::FLOWING)));
-        let src_neighbors = self.source_neighbor_count(pos, kind);
-
-        if fluid::spreads_to_sides(fcell.source, down_spread, down_is_hole, src_neighbors) {
-            if fluid::side_amount(fcell, kind).is_none() {
+        let converts = self.fluid_can_convert_to_source(kind);
+        let mut settled = fcell;
+        // `getNewLiquid` 126-284, and the delay a change owes. `LavaFluid.getSpreadDelay` draws
+        // `level.random.nextInt(4)` only when its other conditions hold; water never draws.
+        let level = fluid_flow::settle(kind, fcell, self.neighbours(pos, kind), converts);
+        let random = &mut self.random;
+        // `mutant-water-draw`: water draws where the jar draws only for lava.
+        if cfg!(feature = "mutant-water-draw") && kind == FlowKind::Water { let _ = random.next_int(4); }
+        match level {
+            fluid_flow::Level::Keeps => {}
+            fluid_flow::Level::Dries => {
+                self.set_cell_with_flags(pos, StateId::AIR, update_flags::ALL);
                 return;
             }
-            let mut side_targets = [FluidCell::EMPTY; 4];
-            let mut side_eligible = [false; 4];
-            let mut side_replaceable = [false; 4];
-            for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-                let np = dir.relative_by(pos, 1);
-                let nc = self.cell(np);
-                let nf = nc.fluid_info(self.fast_lava);
-                let maybe = !nf
-                    .is_some_and(|(nk, nfl)| Self::same_fluid_kind(kind, nk) && nfl.source)
-                    && Self::can_hold_any_fluid(&nc)
-                    && self.can_pass_through_wall(dir, pos, np);
-                if maybe {
-                    let cand = self.compute_new_liquid(np, kind);
-                    if cand.amount > 0
-                        && Self::can_hold_specific_fluid(&nc, kind)
-                        && fluid::write_lands(Self::target_block_of(&nc, kind), kind, cand)
-                    {
-                        side_eligible[i] = true;
-                        side_targets[i] = cand;
-                        side_replaceable[i] = Self::fluid_can_be_replaced_with(nf, kind, dir);
-                    }
+            fluid_flow::Level::Takes(level) => {
+                let delay = kind.spread_delay(fcell, level, || random.next_int(4)) as u32;
+                settled = level;
+                if level != fcell {
+                    let next = self.fluid_cell_from_kind(kind, level);
+                    self.set_cell_with_flags(pos, next, update_flags::ALL);
+                    self.schedule_fluid_tick(pos, FluidTickKind::from(kind), delay);
                 }
             }
-
-            let y = pos[1];
-            let (mask, _min_dist) = fluid::compute_spread_directions(
-                kind,
-                (pos[0], pos[2]),
-                |x, z| {
-                    if x == pos[0] && z == pos[2] {
-                        return true;
-                    }
-                    let c = self.cell([x, y, z]);
-                    let f = c.fluid_info(self.fast_lava);
-                    !f.is_some_and(|(fk, fl)| Self::same_fluid_kind(kind, fk) && fl.source)
-                        && Self::can_hold_specific_fluid(&c, kind)
-                        && fluid::write_lands(Self::target_block_of(&c, kind), kind, fluid::FLOWING)
-                },
-                |x, z| {
-                    let here = [x, y, z];
-                    let below = [x, y - 1, z];
-                    let bc = self.cell(below);
-                    let bf = bc.fluid_info(self.fast_lava);
-                    self.can_pass_through_wall(Direction::Down, here, below)
-                        && (bf.is_some_and(|(fk, _)| Self::same_fluid_kind(kind, fk))
-                            || (Self::can_hold_specific_fluid(&bc, kind)
-                                && fluid::write_lands(Self::target_block_of(&bc, kind), kind, fluid::FLOWING)))
-                },
-                |dir| {
-                    let idx = match dir {
-                        Direction::North => 0,
-                        Direction::East => 1,
-                        Direction::South => 2,
-                        Direction::West => 3,
-                        _ => return false,
-                    };
-                    side_eligible[idx] && side_replaceable[idx]
-                },
-            );
-
-            for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-                if (mask & (1 << i)) != 0 {
-                    let np = dir.relative_by(pos, 1);
-                    self.spread_fluid_to(np, dir, kind, side_targets[i]);
-                }
+        }
+        if settled.amount == 0 {
+            return;
+        }
+        // `spread` 23-55: the cell below, gated on the world's four answers over it.
+        let (below, below_takes) = self.fluid_below(pos, kind, converts);
+        let inert = Around {
+            cell: self.neighbours(pos, kind), below, side: [Neighbours::default(); 4],
+            side_takes: [false; 4], below_takes, down_is_hole: false, sides: 0, converts,
+            // `LiquidBlock`'s contact rule is a place or a neighbour change
+            // (`handle_liquid_block_place_or_neighbor`), never a scheduled fluid tick.
+            water_touches: false, soul_soil_below: false, blue_ice_touches: false,
+        };
+        let down = fluid_flow::down_row(kind, &inert);
+        let below_pos = Direction::Down.relative_by(pos, 1);
+        if let Some(new_fluid) = down {
+            self.spread_fluid_to(below_pos, Direction::Down, kind, new_fluid);
+        }
+        // `spreadToSides` 56-149: read after the `Down` write landed, which is where a world reads it.
+        let (side, side_takes, sides) = self.fluid_sides(pos, kind, converts);
+        let around = Around { side, side_takes, sides, down_is_hole: self.down_is_hole(pos, kind), ..inert };
+        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
+            if let Some(new_fluid) = fluid_flow::outward_row(kind, settled, down.is_some(), around.down_is_hole, &around)[i] {
+                self.spread_fluid_to(dir.relative_by(pos, 1), dir, kind, new_fluid);
             }
         }
     }
-
     // ------------------------------------------------------------------------
     // Pistons & MovingPistonBlockEntity (reusing piston.rs)
     // ------------------------------------------------------------------------
