@@ -40,19 +40,16 @@ pub const LAST_AGE: i32 = 15;
 pub const REACH: [Direction; 5] =
     [Direction::East, Direction::North, Direction::South, Direction::Up, Direction::West];
 
-/// The rung a fire climbs in one tick: `min(15, age + nextInt(3)/2)`, divided before the add
-/// (`tick@134-143`).
+/// The age ladder: `min(15, age + nextInt(bound)/divisor)`, the division before the add and the last
+/// age the cap. Two rows climb it — a burning cell one rung a tick (`STEP`, `tick@134-143`) and a
+/// cell that catches, from its ignite draw (`CATCH_AGE`, `tick@600-615`).
 pub const STEP: (i32, i32) = (3, 2);
 
-pub fn age_step(age: i32, next_int_3: i32) -> i32 {
-    (age + next_int_3 / STEP.1).min(LAST_AGE)
-}
-
-/// A cell that catches takes `min(15, age + nextInt(5)/4)` (`tick@600-615`).
 pub const CATCH_AGE: (i32, i32) = (5, 4);
 
-pub fn catch_age(age: i32, next_int_5: i32) -> i32 {
-    (age + next_int_5 / CATCH_AGE.1).min(LAST_AGE)
+/// The rung a row of the ladder reaches: its own divisor, the same cap.
+pub fn climb(age: i32, draw: i32, (_, divisor): (i32, i32)) -> i32 {
+    (age + draw / divisor).min(LAST_AGE)
 }
 
 /// Rain puts a fire out: `nextFloat() < 0.2f + age*0.03f` (`tick@100-117`), and only when the level
