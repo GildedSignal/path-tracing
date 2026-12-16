@@ -1,0 +1,21 @@
+# A piston meets a shulker box and destroys it: the box's push reaction is `DESTROY`, so the cell is
+# not carried anywhere — it is broken, and what stands where it stood is its own item.
+#
+# `Blocks.shulkerBoxProperties` — the lambda `Blocks.<clinit>` builds every shulker box's properties
+# with — is `Properties.of().forceSolidOn().strength(2.0F).dynamicShape().noOcclusion()
+# .isSuffocating(NOT_CLOSED_SHULKER).isViewBlocking(NOT_CLOSED_SHULKER)
+# .pushReaction(PushReaction.DESTROY)`. `PistonStructureResolver.isPushable` refuses such a cell, and
+# a piston that may destroy takes the block instead (`PistonBaseBlock.moveBlocks`): at tick 1 the box
+# is gone from the cell and an `item` body is born beside it carrying `Item.id minecraft:shulker_box`
+# with `PickupDelay 9`, before the head lands at tick 3.
+#
+# The law refuses the cell by name: `dynamicShape()` is what the world crate's census writes as
+# `non-local shape` for the seventeen shulker boxes, and a state with no local shape has no model to
+# write, so the verdict is refused at the build's first `set` and the drop is never judged either.
+box -3 -2 -3 18 8 18
+ticks 12
+seed 7302000000000000005
+fill 0 0 0 15 0 15 minecraft:stone
+set 4 1 8 minecraft:piston[facing=east,extended=false]
+set 5 1 8 minecraft:shulker_box[facing=up]
+at 1 set 3 1 8 minecraft:redstone_block

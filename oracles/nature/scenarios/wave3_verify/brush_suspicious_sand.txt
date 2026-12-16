@@ -1,0 +1,22 @@
+# A brush on suspicious sand, standing on it and looking down: the strokes land eleven and twenty
+# ticks apart, `dusted` climbs, and sand stands where the block was.
+#
+# `BrushItem.useOn@0-34` recomputes its hit from the view vector (`calculateHitResult`) and starts
+# using only when that hit is a block, which is why the player here stands on the sand looking straight
+# down: the `use_on` op's own hit point is not what the item reads. `onUseTick@0-324` then strokes at
+# `i = 200 - remaining + 1` where `i % 10 == 5`, and `BrushableBlockEntity.brush@0-155` windows them —
+# `coolDownEndsAtTick = now + 10`, `brushCount++`, ten strokes `REQUIRED_BRUSHES_TO_BREAK` and
+# `brushingCompleted` pays the loot and writes `turnsInto`. Under ten it schedules the block's own
+# two-tick reset tick and writes `DUSTED` to the fraction done, which is the cell trace this scenario
+# is for: `dusted=1` at tick 6, `2` at 26, `3` at 56, and `minecraft:sand` at 96.
+#
+# The op is `use_on`, refused by name, so none of it is compared yet — the trace is what a port of the
+# brush's hold has to reproduce.
+box -2 -2 -2 17 12 17
+ticks 130
+seed 7302000000000000009
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:suspicious_sand[dusted=0]
+at 0 player 8.5 2 8.5 0 90
+at 0 hold 0 minecraft:brush 1
+at 2 use_on 8 1 8 up main

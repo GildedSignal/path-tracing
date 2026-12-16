@@ -1,0 +1,25 @@
+# A shulker box opened under a cow: the lid climbs a tenth of a cell a tick, and a body that arrives
+# in the band the lid crosses is moved along the facing by that band's thickness.
+#
+# `ShulkerBoxBlock.useWithoutItem` asks `canOpen` first (`@12-39`: the band the lid sweeps from closed
+# to half open must hold no collision and no body), which is why nothing stands on the box when the
+# player right-clicks it — the cow is summoned at tick 5, by which time the band has climbed out from
+# under it. `ShulkerBoxBlockEntity.updateAnimation@94-184` then steps `progress` by `0.1F` a tick and,
+# on every opening tick, sweeps the band it crossed with `moveCollidedEntities` (`@263-290`): each body
+# in it whose push reaction is not `IGNORE` is moved by `(size + 0.01) * facing`, so the cow's `y` goes
+# from `2.0` to `2.11` the tick it lands in the band, and gravity then outruns the lid.
+#
+# Nothing of this is a cell: the box's shape is its block entity's (`Blocks.shulkerBoxProperties`
+# `dynamicShape()`, the census's `non-local shape`), so the law refuses to write one at all and the
+# verdict is refused at the build's first `set`, before any of the mechanism is reached. The rows the
+# mechanism needs are already written and have no caller: `block_hooks::shulker_shape`,
+# `shulker_sweep`, `shulker_can_open`, `shulker_entity_push_vector`.
+box -2 -2 -2 17 12 17
+ticks 40
+seed 7302000000000000004
+fill 0 0 0 15 0 15 minecraft:stone
+set 0 1 0 minecraft:shulker_box[facing=up]
+at 0 player 2.5 1 0.5 90 0
+at 0 hold 0 minecraft:stick 1
+at 2 use_on 0 1 0 east main
+at 5 cmd summon minecraft:cow ~x 2 ~z

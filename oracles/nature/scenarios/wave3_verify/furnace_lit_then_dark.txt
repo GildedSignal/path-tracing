@@ -1,0 +1,19 @@
+# A furnace with a loaf of beef and one stick put in it: it lights the tick the two slots are full and
+# goes dark the tick the stick is spent, both of them a cell.
+#
+# `AbstractFurnaceBlockEntity.serverTick` takes `getBurnDuration(fuel)` into `litTimeRemaining` when
+# the fuel slot and a smeltable input are both full (`@207-249`), burns one down every tick, and then
+# writes the cell only on a change of state: `if (wasLit != isLit) setBlock(pos, state.setValue(LIT,
+# isLit), 3)` (`@369-402`). A stick burns a hundred ticks, beef cooks two hundred, so the counter is
+# `lit=true` at tick 1 and `lit=false` at 101 while the beef is still half done, which is the two `B`
+# lines this scenario is for.
+#
+# The slots are written by `data merge block`, which the judge has no entry for (`data merge entity`
+# is the one it plays), so the verdict is refused at the verb by name. `cooking` (`cooking.rs`) holds
+# the counter as a row; the fuel and the cell the counter writes are the half no caller reaches.
+box -3 -2 -3 18 8 18
+ticks 130
+seed 7302000000000000013
+fill 0 0 0 15 0 15 minecraft:stone
+set 0 1 0 minecraft:furnace[facing=north,lit=false]
+at 1 cmd data merge block ~x 1 ~z {Items:[{Slot:0b,id:"minecraft:beef",count:1},{Slot:1b,id:"minecraft:stick",count:1}]}

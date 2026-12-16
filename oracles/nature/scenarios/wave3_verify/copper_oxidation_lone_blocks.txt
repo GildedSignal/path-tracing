@@ -1,0 +1,42 @@
+# Copper oxidation: sixteen blocks of the family left alone, far enough apart that the 9-cube the
+# aging scans holds nothing but the block itself, and three waxed ones that are not a
+# `ChangeOverTimeBlock` at all and never draw.
+#
+# `ChangeOverTimeBlock.changeOverTime@0-35` is one gate draw — `random.nextFloat() < 0.05688889F` —
+# and then `getNextState(state, level, pos, random)@0-228`, which walks `BlockPos.withinManhattan(pos,
+# 4, 4, 4)` over the same family: one of a younger age returns `Optional.empty()` (`@144-151`), an
+# older one counts `j++`, the same one `k++` (`@152-173`), and `f = (j + 1) / (j + k + 1)` (`@174-187`)
+# times `getChanceModifier()` (`@190-201`) decides a second draw. A lone unweathered block is `f = 1/1`
+# times `WeatheringCopper.getChanceModifier@0-16`'s `0.75` for `UNAFFECTED`, so three hits in four age
+# it; a lone `exposed_copper` or `weathered_copper` has the modifier `1.0` and ages on the first hit.
+# The level's random is what hands the hits out, so the parting this scenario is built for is the
+# first cell it writes.
+#
+# What it measures instead: nothing moves. Three hundred ticks leave the level's random exactly where
+# the seed put it — no `L` line of this trace differs from the first — so no random tick reaches the
+# box at all, and the verdict is INERT. That is the harness, not the row: `ServerLevel.tickChunk`,
+# which draws the section's random positions, is what this box never sees. The scenario stays as the
+# smallest written proof of the row, and it turns into a FAIL the day the chunk tick runs.
+box -2 -2 -2 17 12 17
+ticks 300
+seed 7302000000000000001
+fill 0 0 0 15 0 15 minecraft:stone
+set 0 1 0 minecraft:copper_block
+set 5 1 0 minecraft:copper_block
+set 10 1 0 minecraft:copper_block
+set 15 1 0 minecraft:copper_block
+set 0 1 5 minecraft:copper_block
+set 5 1 5 minecraft:copper_block
+set 10 1 5 minecraft:copper_block
+set 15 1 5 minecraft:copper_block
+set 0 1 10 minecraft:copper_block
+set 5 1 10 minecraft:copper_block
+set 10 1 10 minecraft:copper_block
+set 15 1 10 minecraft:copper_block
+set 0 1 15 minecraft:copper_block
+set 5 1 15 minecraft:copper_block
+set 10 1 15 minecraft:copper_block
+set 15 1 15 minecraft:copper_block
+set 2 1 2 minecraft:waxed_copper_block
+set 7 1 7 minecraft:waxed_copper_block
+set 12 1 12 minecraft:waxed_copper_block

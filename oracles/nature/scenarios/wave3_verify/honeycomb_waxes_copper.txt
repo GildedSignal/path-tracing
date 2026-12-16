@@ -1,0 +1,20 @@
+# Honeycomb on copper: the cell becomes the waxed twin of itself and the hand pays one.
+#
+# `HoneycombItem.useOn@0-35` asks `WAXABLES` — built from the fifteen `WeatheringCopperCollection`s,
+# so every age of every copper shape has an answer — for `getWaxed(state)`, plays the wax sound, takes
+# one from the stack unless the player may build without materials, then writes
+# `waxed.withPropertiesOf(state)` with flags 11 and `levelEvent(3003)`. A waxed cell is not a
+# `ChangeOverTimeBlock`, so this is also the end of that block's weathering.
+#
+# Three paths would say what happened: the cell, the sound's level event, and the player's
+# `Inventory[0].count` going from two to one. The op is `ServerPlayerGameMode.useItemOn` reaching the
+# item's own `useOn`, which the judge has no entry for — `use_on: no law entry` — so the scenario is
+# refused by name before any of the three is compared.
+box -2 -2 -2 17 12 17
+ticks 8
+seed 7302000000000000008
+fill 0 0 0 15 0 15 minecraft:stone
+fill 4 1 4 6 1 6 minecraft:copper_block
+at 0 player 8.5 1 5.5 90 0
+at 0 hold 0 minecraft:honeycomb 2
+at 1 use_on 6 1 5 east main

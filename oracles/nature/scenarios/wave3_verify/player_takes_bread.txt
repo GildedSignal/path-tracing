@@ -1,0 +1,16 @@
+# A player standing on a loaf of bread takes it, and the path that says so is one the law already
+# models: the count in the slot the stack joins.
+#
+# `Player.aiStep` runs the touch loop (`Player.touch@225/@252`): every body in the player's box
+# inflated by `(1.0, 0.5, 1.0)` gets `Entity.playerTouch`, and `ItemEntity.playerTouch` moves the stack
+# into `Inventory.add` once `pickupDelay` has run out — a summoned item has none, so the first tick
+# takes it, one cell under the player's feet. The hand is given one loaf first, so the slot's count is
+# a path the law reports (`player_state`'s `Inventory[0].count`): the game's goes `1` to `4` and the
+# law's stays `1`, which is the parting at tick 1.
+box -2 -2 -2 17 12 17
+ticks 20
+seed 7302000000000000007
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 0.5 1 0.5 0 0
+at 0 hold 0 minecraft:bread 1
+at 0 cmd summon minecraft:item ~x 1 ~z {Item:{id:"minecraft:bread",count:3}}

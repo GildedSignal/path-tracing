@@ -1,0 +1,20 @@
+# A player standing in a lit campfire: one damage a hit, a hit every tenth tick once the hurt window
+# has run down, and the cell never moves.
+#
+# `CampfireBlock.entityInside@27-51` is `LIT && entity instanceof LivingEntity` and then
+# `entity.hurt(damageSources().campfire(), fireDamage)` — no ignition, unlike a fire block, so the
+# player's `Fire` path stays put and `Health` and `HurtTime` carry the row. The amount is the block's
+# own field: `Blocks.<clinit>`'s campfire is `(spawnParticles true, 1)` and the soul campfire
+# `(false, 2)`, and this scenario is the first of the pair. The hits land on ticks 1, 11, 21, 31, 41
+# and 51 — six of them, one off the bar each, with the food bar's own regeneration in between — and
+# the player stands on the campfire's collision (0.4375 of a cell) so the body does not settle into it
+# on the way in.
+#
+# `Health` is a path the law models and the law already holds the row (`basis::cell::Inside::Campfire`),
+# so this scenario is a control of it: the verdict is PASS and the unjudged list is `HurtTime`'s.
+box -2 -2 -2 17 12 17
+ticks 60
+seed 7302000000000000010
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]
+at 0 player 8.5 1.4375 8.5 0 0
