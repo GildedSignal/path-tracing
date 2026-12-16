@@ -317,7 +317,7 @@ overworld_anchor.txt PASS
 overworld_anchor_wide.txt PASS
 parallel_diode.txt PASS
 pearl_throw-min.txt PASS
-pearl_throw.txt FAIL
+pearl_throw.txt PASS
 pearl_yaw_wrap.txt PASS
 pig_drop_3-min.txt PASS
 pig_drop_3.txt FAIL
