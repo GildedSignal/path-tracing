@@ -135,7 +135,7 @@ box_21.txt FAIL
 box_22.txt FAIL
 box_23.txt FAIL
 box_24.txt FAIL
-box_24-min.txt FAIL
+box_24-min.txt PASS
 box_25.txt FAIL
 box_26.txt FAIL
 box_27.txt FAIL
@@ -151,9 +151,9 @@ box_36.txt FAIL
 box_37.txt FAIL
 box_38.txt FAIL
 box_39.txt FAIL
-box_39-min.txt FAIL
+box_39-min.txt PASS
 box_40.txt FAIL
-box_40-min.txt FAIL
+box_40-min.txt PASS
 breaks_on_contact_frogspawn.txt PASS
 brush_high.txt PASS
 brush_into_water.txt PASS
