@@ -335,7 +335,7 @@ piston_rand_zero_tick.txt PASS
 plate_forced_pressed.txt PASS
 player_eat_bread-min.txt PASS
 player_eat_bread.txt REFUSED
-player_fall.txt FAIL
+player_fall.txt PASS
 player_hold.txt PASS
 player_hunger-min.txt FAIL
 player_hunger.txt FAIL
@@ -349,8 +349,8 @@ player_totem_lethal-min.txt PASS
 player_totem_lethal.txt PASS
 player_use_on_torch-min.txt REFUSED
 player_use_on_torch.txt REFUSED
-player_walk-min.txt FAIL
-player_walk.txt FAIL
+player_walk-min.txt PASS
+player_walk.txt PASS
 player_zombie_two_hits-min.txt PASS
 player_zombie_two_hits.txt REFUSED
 powder_red_source.txt PASS
