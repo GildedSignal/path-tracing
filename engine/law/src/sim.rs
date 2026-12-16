@@ -4154,10 +4154,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `Mob.aiStep`'s `burnUndead`, after the move and the push: the overworld's day is the
             // only sky a scenario has, so the open column over the eye is the light it reads.
             let e = &self.living_entities[i];
-            let eye = block_pos(e.position.plus(Vec3::new(0.0, e.eye_height as f64, 0.0)));
-            let sky = (eye[1] + 1..=self.max_y).all(|y| self.cell([eye[0], y, eye[2]]).model_block().air);
-            let e = &mut self.living_entities[i];
-            if let Some(schedule) = crate::mob::schedule(e.kind).filter(|_| e.mind.is_some()) { schedule.burn(sky, &mut e.random); }
+            if let Some(schedule) = crate::mob::schedule(e.kind).filter(|s| s.burns && e.mind.is_some()) {
+                let eye = block_pos(e.position.plus(Vec3::new(0.0, e.eye_height as f64, 0.0)));
+                let sky = (eye[1] + 1..=self.max_y).all(|y| self.cell([eye[0], y, eye[2]]).model_block().air);
+                schedule.burn(sky, &mut self.living_entities[i].random);
+            }
         }
 
         self.crowd_index = crowd_idx;

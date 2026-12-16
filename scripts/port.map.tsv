@@ -32,7 +32,7 @@ cat	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are 
 cave_spider	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 chicken	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 cod	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-cow	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::GRAZER over its own JavaRandom, judged by random/cow_idle_400
+cow	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::GRAZER over its own JavaRandom (random/cow_idle_400, cow_drop_3-min)
 creaking	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 creeper	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 dolphin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
@@ -65,7 +65,7 @@ panda	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows ar
 parched	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 parrot	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 phantom	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-pig	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::GRAZER over its own JavaRandom, judged by random/cow_idle_400
+pig	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::GRAZER over its own JavaRandom (pig_drop_3-min)
 piglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 piglin_brute	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 pillager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
@@ -77,7 +77,7 @@ salmon	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows a
 sheep	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 shulker	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 silverfish	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-skeleton	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::SKELETON_SCHEDULE over its own JavaRandom, judged by skeleton_drop_3-min
+skeleton	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::SKELETON_SCHEDULE over its own JavaRandom (skeleton_in_daylight-min)
 skeleton_horse	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 slime	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 sniffer	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
@@ -99,7 +99,7 @@ entity:wither	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the
 wither_skeleton	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 wolf	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 zoglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-zombie	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::ZOMBIE_SCHEDULE over its own JavaRandom, judged by zombie_drop_3-min
+zombie	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::ZOMBIE_SCHEDULE over its own JavaRandom (zombie_drop_3-min)
 zombie_horse	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 zombie_nautilus	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 zombie_villager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
