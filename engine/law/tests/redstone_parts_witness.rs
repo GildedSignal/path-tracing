@@ -1,7 +1,7 @@
-//! The four redstone parts the port did not carry, judged by the jar's own numbers.
+//! The redstone parts the port did not carry, judged by the jar's own numbers.
 //!
 //! `data/redstone_parts.tsv` states each fact once, with the bytecode offsets it was read from; this
-//! file re-derives every one of them from `law::redstone` and compares. The rows are of four devices:
+//! file re-derives every one of them from `law::redstone` and compares. The rows are of eight devices:
 //!
 //! - the **comparator** — its control-input read, the two cells at its sides, the queue entry that is
 //!   keyed on a *level*, the landing that carries that level, the level it answers with, and the mode
@@ -12,7 +12,14 @@
 //!   or below gives it, the pitch of each of its 25 notes, its `POWERED` edge, and the note a use
 //!   cycles;
 //! - the **crafter** — its arm, the six-tick hold a craft is shown for, what one queued tick does,
-//!   the point and velocity it throws from, its nine-seat read, and the front of each orientation.
+//!   the point and velocity it throws from, its nine-seat read, and the front of each orientation;
+//! - the **openables** — a door, a fence gate and a trapdoor as the same write: the placement's
+//!   `POWERED = OPEN`, the door's two-cell survival, the hand's refusal and flags, the gate's
+//!   `IN_WALL` and re-facing, the wind charge, and the one pitch the sound pays;
+//! - the **lectern** — the two-tick page pulse, the `UP` direct signal and the page's analog level;
+//! - the **lightning rod** — the eight-tick strike, its `FACING` announcement, its event and signals;
+//! - the **bell** — the `POWERED` edge, a hit's attachment rule, and the ring's phase;
+//! - the **detector rail** — what a neighbour and a comparator read of a pressed rail.
 //!
 //! Every row carries its citation in its last column; a row without one fails, so the table cannot
 //! grow a claim nobody sourced.
@@ -24,6 +31,8 @@ use law::neighbor::Direction;
 use law::redstone::{
     comparator, crafter, diode, note, tick_priority_value, Control, TickPriority, CRAFTER,
 };
+use law::redstone::{bell, detector_rail, lectern, lightning_rod, openable};
+use law::shapes::Axis;
 use law::Vec3;
 
 /// The rows of one kind, in written order.
@@ -89,6 +98,38 @@ fn voice(name: &str) -> note::Voice {
 
 fn d64(hex: &str) -> f64 {
     f64::from_bits(u64::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("not a double: {hex}")))
+}
+
+fn f32_bits(hex: &str) -> f32 {
+    f32::from_bits(u32::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("not a float: {hex}")))
+}
+
+fn axis(name: &str) -> Axis {
+    match name {
+        "x" => Axis::X,
+        "y" => Axis::Y,
+        "z" => Axis::Z,
+        other => panic!("not an axis: {other}"),
+    }
+}
+
+fn attachment(name: &str) -> bell::Attachment {
+    match name {
+        "floor" => bell::Attachment::Floor,
+        "ceiling" => bell::Attachment::Ceiling,
+        "single_wall" => bell::Attachment::SingleWall,
+        "double_wall" => bell::Attachment::DoubleWall,
+        other => panic!("not a bell attachment: {other}"),
+    }
+}
+
+/// A `lower`/`upper` half.
+fn lower(name: &str) -> bool {
+    match name {
+        "lower" => true,
+        "upper" => false,
+        other => panic!("not a half: {other}"),
+    }
 }
 
 // ---------------------------------------------------------------- the comparator
@@ -415,10 +456,394 @@ fn the_crafter_rows_are_the_jar() {
     }
 }
 
+// ---------------------------------------------------------------- the openables
+
+#[test]
+fn the_openable_rows_are_the_jar() {
+    // DoorBlock.getStateForPlacement @36-118: POWERED and OPEN are one bit, here or above.
+    for row in of("DOOR_PLACE") {
+        let f = row.fields();
+        let expected = (bit(f[3]), bit(f[4]));
+        assert_eq!(
+            openable::door::placed(bit(f[1]), bit(f[2])),
+            expected,
+            "{row}: {f:?}"
+        );
+        assert_eq!(expected.0, expected.1, "{row}: POWERED and OPEN are one bit");
+    }
+
+    // DoorBlock.canSurvive @0-47.
+    for row in of("DOOR_SURVIVE") {
+        let f = row.fields();
+        assert_eq!(
+            openable::door::can_survive(lower(f[1]), bit(f[2]), bit(f[3])),
+            bit(f[4]),
+            "{row}: {f:?}"
+        );
+    }
+
+    // DoorBlock.useWithoutItem @0-82: an iron door is refused before anything is written.
+    for row in of("DOOR_USE") {
+        let f = row.fields();
+        let expected = optional(f[3]).map(|open| (bit(open), f[4].parse::<i32>().expect("flags")));
+        assert_eq!(
+            openable::door::hand(bit(f[1]), bit(f[2])),
+            expected,
+            "{row}: {f:?}"
+        );
+        if let Some((_, flags)) = expected {
+            assert_eq!(flags, openable::HAND_FLAGS, "{row}: a hand's write is flag 10");
+        }
+    }
+
+    // DoorBlock.onExplosionHit @0-81: the lower half, its set's flag, and never a powered door.
+    for row in of("DOOR_WIND") {
+        let f = row.fields();
+        let expected = optional(f[6]).map(|open| (bit(open), f[7].parse::<i32>().expect("flags")));
+        assert_eq!(
+            openable::door::wind_charge_open(bit(f[1]), lower(f[2]), bit(f[3]), bit(f[4]), bit(f[5])),
+            expected,
+            "{row}: {f:?}"
+        );
+    }
+
+    // FenceGateBlock.getStateForPlacement @17-170: the signal, and a wall on the gate's own axis.
+    for row in of("GATE_PLACE") {
+        let f = row.fields();
+        let placed = openable::fence_gate::placed(
+            bit(f[1]),
+            axis(f[2]),
+            bit(f[3]),
+            bit(f[4]),
+            bit(f[5]),
+            bit(f[6]),
+        );
+        assert_eq!(placed.open, bit(f[7]), "{row}: OPEN");
+        assert_eq!(placed.powered, bit(f[8]), "{row}: POWERED");
+        assert_eq!(placed.in_wall, bit(f[9]), "{row}: IN_WALL");
+        assert_eq!(placed.open, placed.powered, "{row}: OPEN and POWERED are one bit");
+    }
+
+    // FenceGateBlock.useWithoutItem @0-189: a closed gate may turn to the player who opens it.
+    for row in of("GATE_USE") {
+        let f = row.fields();
+        let hand = openable::fence_gate::hand(bit(f[1]), direction(f[2]), direction(f[3]));
+        assert_eq!(hand.facing, direction(f[4]), "{row}: FACING");
+        assert_eq!(hand.open, bit(f[5]), "{row}: OPEN");
+        assert_eq!(hand.flags, openable::HAND_FLAGS, "{row}: a hand's write is flag 10");
+    }
+
+    // FenceGateBlock.onExplosionHit @0-151: gated on canTriggerBlocks and POWERED only.
+    for row in of("GATE_WIND") {
+        let f = row.fields();
+        let expected = optional(f[4]).map(|open| (bit(open), openable::WIND_FLAGS));
+        assert_eq!(
+            openable::fence_gate::wind_charge_open(bit(f[1]), bit(f[2]), bit(f[3])),
+            expected,
+            "{row}: {f:?}"
+        );
+    }
+
+    // TrapDoorBlock.toggle @0-75: OPEN cycles with flag 2, and a waterlogged one owes the water.
+    for row in of("TRAPDOOR_TOGGLE") {
+        let f = row.fields();
+        let toggle = openable::trapdoor::toggle(bit(f[1]), bit(f[2]));
+        assert_eq!(toggle.open, bit(f[3]), "{row}: OPEN");
+        assert_eq!(toggle.flags, f[4].parse::<i32>().expect("flags"), "{row}: the write's flags");
+        assert_eq!(
+            toggle.water_tick,
+            optional(f[5]).map(|delay| delay.parse::<u32>().expect("a delay")),
+            "{row}: the water tick"
+        );
+        assert_eq!(toggle.flags, openable::SIGNAL_FLAGS, "{row}: a toggle writes flag 2");
+    }
+
+    // TrapDoorBlock.useWithoutItem @0-26.
+    for row in of("TRAPDOOR_USE") {
+        let f = row.fields();
+        assert_eq!(openable::trapdoor::hand(bit(f[1])), bit(f[2]), "{row}: {f:?}");
+    }
+
+    // TrapDoorBlock.onExplosionHit @0-55.
+    for row in of("TRAPDOOR_WIND") {
+        let f = row.fields();
+        assert_eq!(
+            openable::trapdoor::wind_charge_toggles(bit(f[1]), bit(f[2]), bit(f[3])),
+            bit(f[4]),
+            "{row}: {f:?}"
+        );
+    }
+
+    // The three playSound rows: one draw of the level's random, as 0.1f * draw + 0.9f.
+    let mut draws = 0;
+    for row in of("OPENABLE_PITCH") {
+        let f = row.fields();
+        let pitch = openable::sound_pitch(f32_bits(f[1]));
+        assert_eq!(pitch.to_bits(), f32_bits(f[2]).to_bits(), "{row}: the pitch of {f:?}");
+        draws += 1;
+    }
+    assert_eq!(draws, 4, "the pitch's four draws are its four rows");
+}
+
+// ---------------------------------------------------------------- the lectern
+
+#[test]
+fn the_lectern_rows_are_the_jar() {
+    // LecternBlockEntity.getRedstoneSignal @0-46 + LecternBlock.getAnalogOutputSignal @0-45.
+    for row in of("LECTERN_PAGE") {
+        let f = row.fields();
+        assert_eq!(
+            lectern::analog_output(bit(f[3]), f[1].parse().expect("a page"), f[2].parse().expect("a count")),
+            f[4].parse::<i32>().expect("a level"),
+            "{row}: {f:?}"
+        );
+    }
+    // The pulse's own page, with a book: the last page answers 15, the first 1.
+    assert_eq!(lectern::analog_output(true, 14, 15), 15);
+    assert_eq!(lectern::analog_output(true, 0, 15), 1);
+
+    // LecternBlock.getDirectSignal @0-30 answers UP, and ownSignal answers every face.
+    for row in of("LECTERN_SIGNAL") {
+        let f = row.fields();
+        let powered = bit(f[1]);
+        assert_eq!(
+            lectern::get_direct_signal(powered, direction(f[2])),
+            f[3].parse::<i32>().expect("a direct signal"),
+            "{row}: {f:?}"
+        );
+        assert_eq!(
+            lectern::own_signal(powered),
+            f[4].parse::<i32>().expect("a signal"),
+            "{row}: ownSignal"
+        );
+    }
+
+    // LecternBlock.signalPageChange @0-26 and tick @0-4.
+    for row in of("LECTERN_PULSE") {
+        let f = row.fields();
+        let pulse = match f[1] {
+            "page" => lectern::signal_page_change(),
+            "tick" => lectern::tick(),
+            other => panic!("{row}: {other} is not a step"),
+        };
+        assert_eq!(pulse.powered, bit(f[2]), "{row}: POWERED");
+        assert_eq!(pulse.flags, f[3].parse::<i32>().expect("flags"), "{row}: the write's flags");
+        assert_eq!(
+            pulse.after,
+            optional(f[4]).map(|after| after.parse::<i32>().expect("a delay")),
+            "{row}: the tick"
+        );
+        assert_eq!(
+            pulse.level_event,
+            optional(f[5]).map(|event| event.parse::<i32>().expect("an event")),
+            "{row}: the page-turn event"
+        );
+    }
+    // The pulse is the row's delay, so the two cannot drift.
+    assert_eq!(lectern::signal_page_change().after, Some(law::redstone::LECTERN.0));
+    assert_eq!(lectern::PULSE_TICKS, law::redstone::LECTERN.0);
+
+    // LecternBlock.resetBookState @0-59: POWERED clears and HAS_BOOK is whatever the caller passes.
+    assert_eq!(lectern::reset_book_state(true), (false, true), "a book goes back on the shelf");
+    assert_eq!(lectern::reset_book_state(false), (false, false), "and an empty lectern stays empty");
+}
+
+// ---------------------------------------------------------------- the lightning rod
+
+#[test]
+fn the_lightning_rod_rows_are_the_jar() {
+    // LightningRodBlock.onLightningStrike @0-60: the write, the tick, the event, the announcement.
+    for row in of("ROD_STRIKE") {
+        let f = row.fields();
+        let facing = direction(f[1]);
+        let strike = lightning_rod::strike(facing);
+        assert_eq!(strike.powered, bit(f[2]), "{row}: POWERED");
+        assert_eq!(strike.flags, f[3].parse::<i32>().expect("flags"), "{row}: the write's flags");
+        assert_eq!(strike.after, Some(f[4].parse::<i32>().expect("a delay")), "{row}: the tick");
+        assert_eq!(
+            strike.level_event,
+            f[5].parse::<i32>().expect("an event"),
+            "{row}: 3002 + the facing's axis"
+        );
+        assert_eq!(strike.announced, direction(f[6]), "{row}: the cell it announces");
+        assert_eq!(strike.announced, facing.opposite(), "{row}: FACING's opposite");
+        assert_eq!(strike.after, Some(law::redstone::LIGHTNING_ROD.0), "{row}: the row's delay");
+    }
+
+    // LightningRodBlock.getDirectSignal @0-32 and ownSignal @0-22.
+    for row in of("ROD_SIGNAL") {
+        let f = row.fields();
+        let powered = bit(f[1]);
+        let facing = direction(f[2]);
+        assert_eq!(
+            lightning_rod::get_direct_signal(powered, facing, direction(f[3])),
+            f[4].parse::<i32>().expect("a direct signal"),
+            "{row}: {f:?}"
+        );
+        assert_eq!(
+            lightning_rod::own_signal(powered),
+            f[5].parse::<i32>().expect("a signal"),
+            "{row}: ownSignal"
+        );
+    }
+
+    // LightningRodBlock.tick @0-25.
+    for row in of("ROD_TICK") {
+        let f = row.fields();
+        let tick = lightning_rod::tick(direction(f[2]));
+        assert_eq!(tick.powered, bit(f[3]), "{row}: POWERED clears");
+        assert_eq!(tick.flags, f[4].parse::<i32>().expect("flags"), "{row}: the write's flags");
+        assert_eq!(tick.announced, direction(f[5]), "{row}: the cell it announces");
+        assert_eq!(tick.after, None, "{row}: the tick lands nothing");
+    }
+
+    // LightningRodBlock.onPlace @13-51.
+    for row in of("ROD_PLACE") {
+        let f = row.fields();
+        assert_eq!(
+            lightning_rod::on_place(bit(f[1]), bit(f[2])),
+            optional(f[3]).map(|after| after.parse::<i32>().expect("a delay")),
+            "{row}: {f:?}"
+        );
+    }
+    assert!(lightning_rod::removal_announces(true));
+    assert!(!lightning_rod::removal_announces(false));
+}
+
+// ---------------------------------------------------------------- the bell
+
+#[test]
+fn the_bell_rows_are_the_jar() {
+    // BellBlock.neighborChanged @0-60: the rise rings, then POWERED is written with flags 3.
+    for row in of("BELL_EDGE") {
+        let f = row.fields();
+        let expected = optional(f[3]).map(|ring| bell::Edge {
+            ring: bit(ring),
+            powered: bit(f[4]),
+            flags: f[5].parse::<i32>().expect("flags"),
+        });
+        assert_eq!(bell::neighbor_changed(bit(f[1]), bit(f[2])), expected, "{row}: {f:?}");
+        if let Some(edge) = expected {
+            assert_eq!(edge.ring, edge.powered, "{row}: the rise rings and powers");
+            assert_eq!(edge.flags, bell::WRITE_FLAGS, "{row}: the edge's write is flag 3");
+        }
+    }
+
+    // BellBlock.isProperHit @0-129: the axis, the height, and the attachment's face.
+    for row in of("BELL_HIT") {
+        let f = row.fields();
+        assert_eq!(
+            bell::proper_hit(
+                attachment(f[1]),
+                direction(f[2]),
+                direction(f[3]),
+                d64(f[4]),
+            ),
+            bit(f[5]),
+            "{row}: {f:?}"
+        );
+    }
+
+    // BellBlockEntity.tick @0-128: one tick of the ring's phase.
+    for row in of("BELL_RING") {
+        let f = row.fields();
+        let mut ring = bell::Ring {
+            shaking: bit(f[1]),
+            ticks: f[2].parse().expect("a tick count"),
+            resonating: bit(f[3]),
+            resonation_ticks: f[4].parse().expect("a resonation"),
+            click_direction: None,
+        };
+        let answer = ring.tick(bit(f[5]));
+        assert_eq!(ring.shaking, bit(f[6]), "{row}: shaking");
+        assert_eq!(ring.ticks, f[7].parse::<i32>().expect("a tick count"), "{row}: ticks");
+        assert_eq!(ring.resonating, bit(f[8]), "{row}: resonating");
+        assert_eq!(
+            ring.resonation_ticks,
+            f[9].parse::<i32>().expect("a resonation"),
+            "{row}: resonation_ticks"
+        );
+        assert_eq!(answer.resonated, bit(f[10]), "{row}: the search fired");
+        assert_eq!(answer.ended, bit(f[11]), "{row}: the end action ran");
+    }
+
+    // The constants, as the class holds them.
+    for row in of("BELL_CONST") {
+        let f = row.fields();
+        let law: f64 = match f[1] {
+            "ring_ticks" => f64::from(bell::RING_TICKS),
+            "resonate_after" => f64::from(bell::RESONATE_AFTER),
+            "resonation_ticks" => f64::from(bell::RESONATION_TICKS),
+            "search_interval" => f64::from(bell::SEARCH_INTERVAL),
+            "search_radius" => f64::from(bell::SEARCH_RADIUS),
+            "hear_radius" => f64::from(bell::HEAR_RADIUS),
+            "glow_ticks" => f64::from(bell::GLOW_TICKS),
+            "proper_hit_y" => bell::PROPER_HIT_Y,
+            other => panic!("{row}: {other} is not a bell constant"),
+        };
+        let expected = if f[2].len() == 16 { d64(f[2]) } else { f[2].parse::<f64>().expect("a number") };
+        assert_eq!(law.to_bits(), expected.to_bits(), "{row}: {} is not the jar's", f[1]);
+    }
+
+    // A struck bell restarts: onHit clears the tick and the resonation and shakes.
+    let mut ring = bell::Ring { shaking: false, ticks: 12, resonating: true, resonation_ticks: 9, click_direction: None };
+    ring.hit(Direction::North);
+    assert_eq!(
+        ring,
+        bell::Ring { shaking: true, ticks: 0, resonating: true, resonation_ticks: 0, click_direction: Some(Direction::North) },
+        "BellBlockEntity.onHit @0-50: the phase restarts without ending the resonation flag"
+    );
+}
+
+// ---------------------------------------------------------------- the detector rail
+
+#[test]
+fn the_detector_rail_rows_are_the_jar() {
+    // DetectorRailBlock.ownSignal @0-22 and getDirectSignal @0-28.
+    for row in of("RAIL_SIGNAL") {
+        let f = row.fields();
+        let powered = bit(f[1]);
+        assert_eq!(
+            detector_rail::own_signal(powered),
+            f[3].parse::<i32>().expect("a signal"),
+            "{row}: ownSignal"
+        );
+        assert_eq!(
+            detector_rail::get_direct_signal(powered, direction(f[2])),
+            f[4].parse::<i32>().expect("a direct signal"),
+            "{row}: {f:?}"
+        );
+    }
+
+    // DetectorRailBlock.getAnalogOutputSignal @0-98: a command cart beats a container.
+    for row in of("RAIL_ANALOG") {
+        let f = row.fields();
+        let value: Option<i32> = optional(f[3]).map(|value| value.parse().expect("a level"));
+        let cargo = match f[2] {
+            "none" => {
+                assert_eq!(value, None, "{row}: nothing to read");
+                detector_rail::Cargo::None
+            }
+            "command" => detector_rail::Cargo::Command { success_count: value.expect("a count") },
+            "container" => detector_rail::Cargo::Container { level: value.expect("a level") },
+            other => panic!("{row}: {other} is not a cart"),
+        };
+        assert_eq!(
+            detector_rail::analog_output(bit(f[1]), cargo),
+            f[4].parse::<i32>().expect("a level"),
+            "{row}: {f:?}"
+        );
+    }
+    assert_eq!(
+        detector_rail::PRESSED_CHECK_PERIOD, 20,
+        "DetectorRailBlock.<clinit> @9, and the press `crate::sensors` already states"
+    );
+}
+
 /// Every kind the table holds and how many rows it holds, so a row cannot arrive unread or leave
 /// unnoticed. A kind added to the table without a reader fails here, and so does a reader whose
 /// kind is absent.
-const KINDS: [(&str, usize); 22] = [
+const KINDS: [(&str, usize); 46] = [
     ("COMP_SIDE", 12),
     ("COMP_SIDES", 6),
     ("COMP_SCHEDULE", 10),
@@ -441,6 +866,30 @@ const KINDS: [(&str, usize); 22] = [
     ("CRAFTER_EJECT", 18),
     ("CRAFTER_READ", 5),
     ("CRAFTER_FRONT", 12),
+    ("DOOR_PLACE", 4),
+    ("DOOR_SURVIVE", 4),
+    ("DOOR_USE", 4),
+    ("DOOR_WIND", 6),
+    ("GATE_PLACE", 7),
+    ("GATE_USE", 4),
+    ("GATE_WIND", 4),
+    ("TRAPDOOR_TOGGLE", 4),
+    ("TRAPDOOR_USE", 2),
+    ("TRAPDOOR_WIND", 4),
+    ("OPENABLE_PITCH", 4),
+    ("LECTERN_PAGE", 13),
+    ("LECTERN_SIGNAL", 4),
+    ("LECTERN_PULSE", 2),
+    ("ROD_STRIKE", 3),
+    ("ROD_SIGNAL", 4),
+    ("ROD_TICK", 2),
+    ("ROD_PLACE", 3),
+    ("BELL_EDGE", 4),
+    ("BELL_HIT", 8),
+    ("BELL_RING", 8),
+    ("BELL_CONST", 8),
+    ("RAIL_SIGNAL", 4),
+    ("RAIL_ANALOG", 4),
 ];
 
 #[test]
@@ -469,5 +918,5 @@ fn every_row_cites_the_jar_and_every_kind_is_read() {
         let found = seen.iter().find(|(name, _)| *name == kind).unwrap_or_else(|| panic!("{kind} is unread"));
         assert_eq!(found.1, count, "{kind}: the table rose or fell");
     }
-    assert_eq!(KINDS.iter().map(|(_, count)| count).sum::<usize>(), 196, "the table's rows");
+    assert_eq!(KINDS.iter().map(|(_, count)| count).sum::<usize>(), 310, "the table's rows");
 }

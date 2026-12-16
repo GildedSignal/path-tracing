@@ -1,5 +1,5 @@
 # source: jar 26.2 NoteBlock.getPitchFromNote 0-16
-# The four redstone parts the law did not carry, one row per fact the jar states.
+# The redstone parts the law did not carry, one row per fact the jar states.
 #
 # The jar is `META-INF/versions/26.2/server-26.2.jar` inside
 # `/d/path-tracing-deps/minecraft-26.2-server.jar`,
@@ -55,6 +55,59 @@
 #   CrafterBlockEntity.getRedstoneSignal: a count of filled-or-disabled seats, not a fill formula.
 # CRAFTER_FRONT  orientation front
 #   FrontAndTop.front, in the enum's order (the crafter's `orientation` property order).
+# DOOR_PLACE     pos_signal above_signal powered open
+#   DoorBlock.getStateForPlacement: POWERED = OPEN = the signal here or in the cell above.
+# DOOR_SURVIVE   half(lower|upper) below_sturdy_up below_is_this can_survive
+#   DoorBlock.canSurvive: the lower half stands on a face sturdy upward, the upper on its own lower half.
+# DOOR_USE       can_open_by_hand open next_open flags
+#   DoorBlock.useWithoutItem: an iron door is refused before any write; otherwise OPEN cycles with 10.
+# DOOR_WIND      can_trigger_blocks half(lower|upper) can_open_by_wind_charge powered open next_open flags
+#   DoorBlock.onExplosionHit: a wind charge opens the lower half through setOpen(..., !OPEN).
+# GATE_PLACE     has_signal axis(x|y|z) west east north south open powered in_wall
+#   FenceGateBlock.getStateForPlacement: a wall on the gate's own axis buries it; a vertical axis never.
+# GATE_USE       open facing player_dir new_facing new_open
+#   FenceGateBlock.useWithoutItem: an open gate closes; a closed one opens and may turn to the player.
+# GATE_WIND      can_trigger_blocks powered open next_open
+#   FenceGateBlock.onExplosionHit: gated on canTriggerBlocks and POWERED only, and it toggles OPEN.
+# TRAPDOOR_TOGGLE open waterlogged next_open flags water_tick
+#   TrapDoorBlock.toggle: OPEN cycles with 2; a waterlogged trapdoor owes the water's tick.
+# TRAPDOOR_USE   can_open_by_hand toggles
+#   TrapDoorBlock.useWithoutItem: a hand that cannot open the class is refused, otherwise toggle.
+# TRAPDOOR_WIND  can_trigger_blocks can_open_by_wind_charge powered toggles
+#   TrapDoorBlock.onExplosionHit: the block set's canOpenByWindCharge, and never on a powered one.
+# OPENABLE_PITCH draw(bits) pitch(bits)
+#   DoorBlock/TrapDoorBlock playSound and FenceGateBlock.useWithoutItem: 0.1f * nextFloat + 0.9f.
+# LECTERN_PAGE   page page_count has_book signal
+#   LecternBlockEntity.getRedstoneSignal, and LecternBlock.getAnalogOutputSignal's HAS_BOOK gate.
+# LECTERN_SIGNAL powered query direct own
+#   LecternBlock.getDirectSignal answers on UP; ownSignal is 15/0 on every face.
+# LECTERN_PULSE  step(page|tick) powered flags after level_event
+#   LecternBlock.signalPageChange writes POWERED for 2 ticks and clears it in tick.
+# ROD_STRIKE     facing powered flags after level_event announced
+#   LightningRodBlock.onLightningStrike: the write, the 8-tick tick, 3002 + axis, the announcement.
+# ROD_SIGNAL     powered facing query direct own
+#   LightningRodBlock.getDirectSignal answers on FACING; ownSignal is 15/0 on every face.
+# ROD_TICK       powered facing powered_after flags announced
+#   LightningRodBlock.tick: POWERED=false with 3, then the same announcement.
+# ROD_PLACE      powered has_scheduled_tick after
+#   LightningRodBlock.onPlace: a rod placed powered queues the clear it lost, unless one is queued.
+# BELL_EDGE      powered has_signal ring powered_after flags
+#   BellBlock.neighborChanged: the rise rings, then writes POWERED with flags 3.
+# BELL_HIT       attachment(floor|ceiling|single_wall|double_wall) facing hit_dir hit_y(bits) proper
+#   BellBlock.isProperHit: not from above, no higher than 0.8124, and the attachment's face rule.
+# BELL_RING      shaking ticks resonating resonation_ticks raiders shaking' ticks' resonating' resonation' resonated ended
+#   BellBlockEntity.tick: 50 shaking, the search at 5, the 40-tick resonation and its end action.
+# BELL_CONST     name value
+#   BellBlockEntity's constants and BellBlock.isProperHit's height, as the class holds them.
+# RAIL_SIGNAL    powered query own direct
+#   DetectorRailBlock.ownSignal and getDirectSignal: the pressed rail answers 15 on UP only.
+# RAIL_ANALOG    powered cargo(none|command|container) value analog
+#   DetectorRailBlock.getAnalogOutputSignal: a command cart's success count beats a container's fill.
+#
+# The devices this table grew second are the §3.1/§3.2 census rows the law carried nowhere: the
+# door, the fence gate and the trapdoor (`OPENABLE`), the lectern, the lightning rod, the bell and
+# the detector rail's redstone reads. The openables' *signal* write is `interact::openable_events`
+# and the sensor rows are `sensors.tsv`; neither is restated here.
 #
 # The three devices' states are the world crate's own rows: states.tsv:110 (note_block: instrument
 # 27, note 0..24, powered), :300 (repeater: delay, facing, locked, powered) and :474 (comparator:
@@ -278,3 +331,117 @@ CRAFTER_FRONT	west_up	west	FrontAndTop.static@170-192
 CRAFTER_FRONT	east_up	east	FrontAndTop.static@192-214
 CRAFTER_FRONT	north_up	north	FrontAndTop.static@214-236
 CRAFTER_FRONT	south_up	south	FrontAndTop.static@236-258
+DOOR_PLACE	0	0	0	0	DoorBlock.getStateForPlacement@36-118
+DOOR_PLACE	1	0	1	1	DoorBlock.getStateForPlacement@36-118
+DOOR_PLACE	0	1	1	1	DoorBlock.getStateForPlacement@36-118
+DOOR_PLACE	1	1	1	1	DoorBlock.getStateForPlacement@36-118
+DOOR_SURVIVE	lower	1	0	1	DoorBlock.canSurvive@0-47
+DOOR_SURVIVE	lower	0	1	0	DoorBlock.canSurvive@0-47
+DOOR_SURVIVE	upper	0	1	1	DoorBlock.canSurvive@0-47
+DOOR_SURVIVE	upper	1	0	0	DoorBlock.canSurvive@0-47
+DOOR_USE	1	0	1	10	DoorBlock.useWithoutItem@0-82
+DOOR_USE	1	1	0	10	DoorBlock.useWithoutItem@0-82
+DOOR_USE	0	0	-	-	DoorBlock.useWithoutItem@0-82
+DOOR_USE	0	1	-	-	DoorBlock.useWithoutItem@0-82
+DOOR_WIND	1	lower	1	0	0	1	10	DoorBlock.onExplosionHit@0-81
+DOOR_WIND	1	lower	1	0	1	0	10	DoorBlock.onExplosionHit@0-81
+DOOR_WIND	1	lower	1	1	0	-	-	DoorBlock.onExplosionHit@0-81
+DOOR_WIND	1	lower	0	0	0	-	-	DoorBlock.onExplosionHit@0-81
+DOOR_WIND	1	upper	1	0	0	-	-	DoorBlock.onExplosionHit@0-81
+DOOR_WIND	0	lower	1	0	0	-	-	DoorBlock.onExplosionHit@0-81
+GATE_PLACE	0	z	1	0	0	0	0	0	1	FenceGateBlock.getStateForPlacement@17-170
+GATE_PLACE	0	z	0	1	0	0	0	0	1	FenceGateBlock.getStateForPlacement@17-170
+GATE_PLACE	1	z	0	0	1	1	1	1	0	FenceGateBlock.getStateForPlacement@17-170
+GATE_PLACE	0	x	0	0	0	1	0	0	1	FenceGateBlock.getStateForPlacement@17-170
+GATE_PLACE	0	x	1	1	0	0	0	0	0	FenceGateBlock.getStateForPlacement@17-170
+GATE_PLACE	1	x	0	0	1	0	1	1	1	FenceGateBlock.getStateForPlacement@17-170
+GATE_PLACE	1	y	1	1	1	1	1	1	0	FenceGateBlock.getStateForPlacement@17-170
+GATE_USE	0	north	south	south	1	FenceGateBlock.useWithoutItem@0-189
+GATE_USE	0	north	east	north	1	FenceGateBlock.useWithoutItem@0-189
+GATE_USE	1	north	south	north	0	FenceGateBlock.useWithoutItem@0-189
+GATE_USE	1	south	north	south	0	FenceGateBlock.useWithoutItem@0-189
+GATE_WIND	1	0	0	1	FenceGateBlock.onExplosionHit@0-151
+GATE_WIND	1	0	1	0	FenceGateBlock.onExplosionHit@0-151
+GATE_WIND	1	1	0	-	FenceGateBlock.onExplosionHit@0-151
+GATE_WIND	0	0	0	-	FenceGateBlock.onExplosionHit@0-151
+TRAPDOOR_TOGGLE	0	0	1	2	-	TrapDoorBlock.toggle@0-75
+TRAPDOOR_TOGGLE	1	0	0	2	-	TrapDoorBlock.toggle@0-75
+TRAPDOOR_TOGGLE	0	1	1	2	5	TrapDoorBlock.toggle@0-75
+TRAPDOOR_TOGGLE	1	1	0	2	5	TrapDoorBlock.toggle@0-75
+TRAPDOOR_USE	1	1	TrapDoorBlock.useWithoutItem@0-26
+TRAPDOOR_USE	0	0	TrapDoorBlock.useWithoutItem@0-26
+TRAPDOOR_WIND	1	1	0	1	TrapDoorBlock.onExplosionHit@0-55
+TRAPDOOR_WIND	1	1	1	0	TrapDoorBlock.onExplosionHit@0-55
+TRAPDOOR_WIND	1	0	0	0	TrapDoorBlock.onExplosionHit@0-55
+TRAPDOOR_WIND	0	1	0	0	TrapDoorBlock.onExplosionHit@0-55
+OPENABLE_PITCH	00000000	3f666666	DoorBlock.playSound@28-46,TrapDoorBlock.playSound@30-43,FenceGateBlock.useWithoutItem@147-161
+OPENABLE_PITCH	3e800000	3f6ccccc	DoorBlock.playSound@28-46,TrapDoorBlock.playSound@30-43,FenceGateBlock.useWithoutItem@147-161
+OPENABLE_PITCH	3f000000	3f733333	DoorBlock.playSound@28-46,TrapDoorBlock.playSound@30-43,FenceGateBlock.useWithoutItem@147-161
+OPENABLE_PITCH	3f800000	3f800000	DoorBlock.playSound@28-46,TrapDoorBlock.playSound@30-43,FenceGateBlock.useWithoutItem@147-161
+LECTERN_PAGE	0	1	1	15	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	0	2	1	1	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	1	2	1	15	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	0	3	1	1	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	1	3	1	8	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	2	3	1	15	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	0	5	1	1	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	2	5	1	8	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	4	5	1	15	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	0	15	1	1	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	7	15	1	8	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	14	15	1	15	LecternBlockEntity.getRedstoneSignal@0-46
+LECTERN_PAGE	0	0	0	0	LecternBlock.getAnalogOutputSignal@0-45
+LECTERN_SIGNAL	1	up	15	15	LecternBlock.getDirectSignal@0-30,LecternBlock.ownSignal@0-22
+LECTERN_SIGNAL	1	down	0	15	LecternBlock.getDirectSignal@0-30,LecternBlock.ownSignal@0-22
+LECTERN_SIGNAL	1	north	0	15	LecternBlock.getDirectSignal@0-30,LecternBlock.ownSignal@0-22
+LECTERN_SIGNAL	0	up	0	0	LecternBlock.getDirectSignal@0-30,LecternBlock.ownSignal@0-22
+LECTERN_PULSE	page	1	3	2	1043	LecternBlock.signalPageChange@0-26,LecternBlock.tick@0-4
+LECTERN_PULSE	tick	0	3	-	-	LecternBlock.signalPageChange@0-26,LecternBlock.tick@0-4
+ROD_STRIKE	north	1	3	8	3004	south	LightningRodBlock.onLightningStrike@0-60
+ROD_STRIKE	up	1	3	8	3003	down	LightningRodBlock.onLightningStrike@0-60
+ROD_STRIKE	east	1	3	8	3002	west	LightningRodBlock.onLightningStrike@0-60
+ROD_SIGNAL	1	north	north	15	15	LightningRodBlock.getDirectSignal@0-32,LightningRodBlock.ownSignal@0-22
+ROD_SIGNAL	1	north	south	0	15	LightningRodBlock.getDirectSignal@0-32,LightningRodBlock.ownSignal@0-22
+ROD_SIGNAL	1	up	up	15	15	LightningRodBlock.getDirectSignal@0-32,LightningRodBlock.ownSignal@0-22
+ROD_SIGNAL	0	north	north	0	0	LightningRodBlock.getDirectSignal@0-32,LightningRodBlock.ownSignal@0-22
+ROD_TICK	1	north	0	3	south	LightningRodBlock.tick@0-25
+ROD_TICK	0	north	0	3	south	LightningRodBlock.tick@0-25
+ROD_PLACE	1	0	8	LightningRodBlock.onPlace@13-51
+ROD_PLACE	1	1	-	LightningRodBlock.onPlace@13-51
+ROD_PLACE	0	0	-	LightningRodBlock.onPlace@13-51
+BELL_EDGE	0	1	1	1	3	BellBlock.neighborChanged@0-60
+BELL_EDGE	1	0	0	0	3	BellBlock.neighborChanged@0-60
+BELL_EDGE	1	1	-	-	-	BellBlock.neighborChanged@0-60
+BELL_EDGE	0	0	-	-	-	BellBlock.neighborChanged@0-60
+BELL_HIT	floor	north	north	0000000000000000	1	BellBlock.isProperHit@0-129
+BELL_HIT	floor	north	east	0000000000000000	0	BellBlock.isProperHit@0-129
+BELL_HIT	ceiling	north	north	0000000000000000	1	BellBlock.isProperHit@0-129
+BELL_HIT	ceiling	north	up	0000000000000000	0	BellBlock.isProperHit@0-129
+BELL_HIT	single_wall	north	east	0000000000000000	1	BellBlock.isProperHit@0-129
+BELL_HIT	single_wall	north	north	0000000000000000	0	BellBlock.isProperHit@0-129
+BELL_HIT	double_wall	north	west	0000000000000000	1	BellBlock.isProperHit@0-129
+BELL_HIT	floor	north	north	3feccccccccccccd	0	BellBlock.isProperHit@0-129
+BELL_RING	1	0	0	0	0	1	1	0	0	0	0	BellBlockEntity.tick@0-128
+BELL_RING	1	4	0	0	1	1	5	1	1	1	0	BellBlockEntity.tick@0-128
+BELL_RING	1	4	0	0	0	1	5	0	0	0	0	BellBlockEntity.tick@0-128
+BELL_RING	1	49	0	0	1	0	0	0	0	0	0	BellBlockEntity.tick@0-128
+BELL_RING	0	0	1	0	0	0	0	1	1	0	0	BellBlockEntity.tick@0-128
+BELL_RING	0	0	1	39	0	0	0	1	40	0	0	BellBlockEntity.tick@0-128
+BELL_RING	0	0	1	40	0	0	0	0	40	0	1	BellBlockEntity.tick@0-128
+BELL_RING	0	0	0	40	0	0	0	0	40	0	0	BellBlockEntity.tick@0-128
+BELL_CONST	ring_ticks	50	BellBlockEntity.<clinit>@3-17
+BELL_CONST	resonate_after	5	BellBlockEntity.<clinit>@3-17
+BELL_CONST	resonation_ticks	40	BellBlockEntity.<clinit>@3-17
+BELL_CONST	search_interval	60	BellBlockEntity.<clinit>@3-17
+BELL_CONST	search_radius	48	BellBlockEntity.<clinit>@3-17
+BELL_CONST	hear_radius	32	BellBlockEntity.<clinit>@3-17
+BELL_CONST	glow_ticks	60	BellBlockEntity.<clinit>@3-17
+BELL_CONST	proper_hit_y	3fe9ff2e40000000	BellBlock.isProperHit@11-15
+RAIL_SIGNAL	1	up	15	15	DetectorRailBlock.ownSignal@0-22,DetectorRailBlock.getDirectSignal@0-28
+RAIL_SIGNAL	1	down	15	0	DetectorRailBlock.ownSignal@0-22,DetectorRailBlock.getDirectSignal@0-28
+RAIL_SIGNAL	1	north	15	0	DetectorRailBlock.ownSignal@0-22,DetectorRailBlock.getDirectSignal@0-28
+RAIL_SIGNAL	0	up	0	0	DetectorRailBlock.ownSignal@0-22,DetectorRailBlock.getDirectSignal@0-28
+RAIL_ANALOG	1	none	-	0	DetectorRailBlock.getAnalogOutputSignal@0-98
+RAIL_ANALOG	1	command	3	3	DetectorRailBlock.getAnalogOutputSignal@0-98
+RAIL_ANALOG	1	container	7	7	DetectorRailBlock.getAnalogOutputSignal@0-98
+RAIL_ANALOG	0	command	3	0	DetectorRailBlock.getAnalogOutputSignal@0-98
