@@ -94,6 +94,7 @@ pub mod ticks;
 
 pub mod boat;
 pub mod crystal;
+pub mod dragon;
 mod dismount;
 pub mod elytra;
 pub mod interact;
