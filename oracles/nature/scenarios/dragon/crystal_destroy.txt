@@ -1,0 +1,21 @@
+# An end crystal dies in one hit whatever the blow is worth, and the hit is a blast: `EndCrystal.hurtServer`
+# removes the body and — for every source but an explosion's own — runs a radius-6 explosion at the cell it
+# stood in, whose block interaction is `BLOCK` (destroy with decay, no drops). Outside the End nothing hears
+# it: `onDestroyedBy` asks `level.getDragonFight()`, and the overworld has none.
+#
+# The room is the overworld's for a reason a scenario in the End would hide: a `cmd` is run from the server's
+# own source, whose level is the level of the world's respawn data — the overworld — so its blast lands in the
+# overworld whatever level the crystal stands in. Here the body and the blast are in the same level; from an
+# End room the same command would remove the crystal and blast a crater far away, in a level the trace never
+# looks at.
+#
+# The hand is the scenario's own (`cmd damage`), so nothing of a projectile's flight is in the claim. The
+# 1352 rays an explosion reads are the level's random, printed as `L`.
+dim overworld
+box -14 0 -14 14 14 14
+ticks 12
+seed 1
+fill -14 1 -14 14 1 14 minecraft:stone
+fill -14 2 -14 14 13 14 minecraft:air
+summon minecraft:end_crystal 0.5 2.0 0.5 0 0 0
+at 2 cmd damage @e[type=end_crystal,limit=1] 1

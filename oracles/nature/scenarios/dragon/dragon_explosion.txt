@@ -1,0 +1,18 @@
+# A blow on a dragon's body is a quarter of what the hand says plus one point: `EnderDragon.hurt` is asked
+# for the dragon's `body` part and the head is the only part that skips `amount/4 + min(amount/4, 1)`, so
+# fifty of the dragon's hundred health become 13.5 — and a second blow of the same size inside
+# `invulnerableTime`'s twenty ticks buys nothing (it is not bigger than the last), while a bigger one after
+# the window spends its own quarter.
+#
+# The type is `minecraft:explosion`: `#always_hurts_ender_dragons` is `#is_explosion` and a `cmd` names no
+# hand. `dragon_damage.txt` is the same command one word away, on `generic`, where the dragon spends nothing.
+dim the_end
+box -12 55 -12 12 70 12
+ticks 40
+seed 1
+fill -12 55 -12 12 55 12 minecraft:end_stone
+fill -12 56 -12 12 69 12 minecraft:air
+summon minecraft:ender_dragon 0.5 60.0 0.5 0 0 0
+at 2 cmd damage @e[type=ender_dragon,limit=1] 50 minecraft:explosion
+at 4 cmd damage @e[type=ender_dragon,limit=1] 50 minecraft:explosion
+at 30 cmd damage @e[type=ender_dragon,limit=1] 100 minecraft:explosion

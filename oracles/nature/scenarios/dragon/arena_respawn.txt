@@ -1,0 +1,27 @@
+# A dragon born again, by the only hand the game gives it: `EnderDragonFight.tryRespawn` is called from
+# `EndCrystalItem.useOn` and from nothing else, so the ritual is four crystals placed on the exit portal's
+# bedrock shoulders — three blocks out from `portal.above(1)`, one per horizontal direction — and no command
+# can stand in for it.
+#
+# With all four there, the fight strips its own portal back to end stone and runs the four
+# `DragonRespawnStage`s on their clocks: START hands every crystal a beam to (0, 128, 0), PREPARING waits 100
+# ticks, SUMMONING_PILLARS spends 40 ticks a spike over ten spikes (each an `END_SPIKE` 42 blocks out with a
+# fresh crystal), SUMMONING_DRAGON waits 100 and makes the dragon: a second body at (0, 128, 0), phase 1
+# (STRAFE_PLAYER) at its first sighting because the player stands by the podium to be chased.
+#
+# The box is the podium, so the cells this trace claims are the portal's going to end stone and coming back
+# inactive, the egg, and the four crystals' own fire; the new dragon's flight is its `E` row, which is
+# absolute. The player is the scenario's own — it replaces the arena's, made by the same `login` — and one
+# stack of four is what four placements need, because `use_on` spends a crystal each time.
+dim the_end
+arena
+box -5 60 -5 5 68 5
+ticks 700
+seed 1
+at 2 cmd kill @e[type=ender_dragon]
+at 3 player 0.5 70.0 6.5
+at 4 hold 0 minecraft:end_crystal 4
+at 5 use_on 3 62 0 up
+at 6 use_on -3 62 0 up
+at 7 use_on 0 62 3 up
+at 8 use_on 0 62 -3 up

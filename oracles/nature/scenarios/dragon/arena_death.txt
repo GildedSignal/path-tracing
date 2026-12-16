@@ -1,0 +1,17 @@
+# The killing blow, by the dragon's own death: a blow on the body is `amount/4 + 1`, so eight hundred is two
+# hundred and one and the health goes to nothing — and `handleKillingBlow` sets it back to 1 and the phase to
+# DYING (9). The dying dragon then flies home: only within ten blocks of the podium's heightmap does the phase
+# set its health to 0 (`DragonDeathPhase.doServerTick`), and that is what starts `tickDeath`'s two hundred
+# ticks — three `nextFloat` draws at the death ticks 180 to 200, an experience orb every five ticks after 150,
+# and at 200 the fight's own ending: the portal made active, the egg, the gateway, as `arena_kill.txt` has them.
+#
+# The blow's type is `minecraft:explosion`, which is what a dragon accepts with no body behind it
+# (`#always_hurts_ender_dragons`); a `by` clause would need a player, and a `cmd` runs from the server's own
+# source, whose level is the world's respawn data — where `@p`/`@a` search and find no one, while `@e`
+# searches every level.
+dim the_end
+arena
+box -5 60 -5 5 68 5
+ticks 430
+seed 1
+at 2 cmd damage @e[type=ender_dragon,limit=1] 800 minecraft:explosion

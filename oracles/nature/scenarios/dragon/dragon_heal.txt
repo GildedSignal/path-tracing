@@ -1,0 +1,17 @@
+# A crystal heals a hurt dragon: `EnderDragon.checkCrystals` adds one health on every tick whose count is a
+# multiple of ten, while the dragon's health is under its max and the crystal it found is still there. The
+# finding is one draw of the dragon's own random in ten (`nextInt(10) == 0`) over the crystals within the
+# dragon's box grown by 32, so the first heal is late by however long the draw takes: that lateness is the
+# claim, not noise — `dragon_heal_wide.txt` is the same room on a seed whose draw lands elsewhere.
+#
+# The crystal's cell is the shelf it stands in, not air, so the End's own fire (`crystal_fire.txt`) is not
+# in this trace, and `Health` is the whole of it.
+dim the_end
+box -12 55 -12 12 70 12
+ticks 80
+seed 1
+fill -12 55 -12 12 55 12 minecraft:end_stone
+fill -12 56 -12 12 69 12 minecraft:air
+summon minecraft:ender_dragon 0.5 60.0 0.5 0 0 0
+summon minecraft:end_crystal 4.5 55.0 0.5 0 0 0
+at 2 cmd data merge entity @e[type=ender_dragon,limit=1] {Health:100.0f}
