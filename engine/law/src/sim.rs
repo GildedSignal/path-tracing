@@ -4058,45 +4058,19 @@ impl<'a, W: World> SimWorld<'a, W> {
                     continue;
                 }
                 if !e.no_physics && e.apply_gravity {
-                    let was_on_ground = e.on_ground;
                     let bounds = e.aabb();
-                    let wanted = e.velocity;
-                    let below = crate::basis::body::below_cell(e.position);
                     // `LivingEntity.travelInAir` reads the friction of the block under the body
                     // before the move, from the ground it stood on at the tick's start.
-                    let under = self.cell(below).model_block();
-                    let friction = if was_on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
-                    // `LivingEntity.travel`'s medium: a body in lava travels in the fluid
-                    // (`travelInLava`), everything else in air. The depth is the box's own
-                    // (`getFluidHeight`), and `isInShallowFluid`'s line is `getFluidJumpThreshold`:
-                    // `getEyeHeight() < 0.4 ? 0.0 : 0.4`. Water's arm is the same question with the
-                    // other fluid and is not landed: no scenario parts on a living body's motion in
-                    // water first, so nothing would judge it.
-                    let lava = self.fluid_height(bounds, FluidKind::Lava);
-                    let shallow = lava <= if e.eye_height < 0.4 { 0.0 } else { 0.4 };
-                    let falling = e.velocity.y <= 0.0;
-                    let moved = self.swept_move(bounds, wanted, e.fall_distance);
-                    let mut position = e.position;
-                    let mut velocity = e.velocity;
-                    let on_ground = crate::basis::body::settle(&mut position, &mut velocity, moved).below();
-                    let row = crate::basis::body::LIVING;
-                    let velocity = if lava > 0.0 {
-                        // `travelInLava`: `moveRelative(0.02F)`'s input is zero (this body carries no
-                        // `MoveControl` row yet), the sweep is the move above, and what is left is the
-                        // medium's own drag and sink -- no `getBlockSpeedFactor` in this arm.
-                        crate::basis::body::lava_drag(velocity, row.gravity, falling, shallow)
-                    } else {
-                        // getBlockSpeedFactor, read after the move: the cell the body moved into, or
-                        // the one under it when that one is neutral, then the drag and gravity.
-                        let factor = crate::basis::body::speed_factor(
-                            self.cell(crate::world::block_pos(position)).model_block(),
-                            self.cell(crate::basis::body::below_cell(position)).model_block(),
-                        );
-                        if factor != 1.0 {
-                            velocity = velocity.multiply(Vec3::new(factor as f64, 1.0, factor as f64));
-                        }
-                        row.after_move(velocity, friction, |v| v.y -= row.gravity)
-                    };
+                    let under = self.cell(crate::basis::body::below_cell(e.position)).model_block();
+                    let friction = if e.on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
+                    // `LivingEntity.travel`: no `MoveControl` row yet, so the input is zero; the medium,
+                    // the move and the drag are the body's.
+                    let lava = crate::basis::body::lava_medium(self.fluid_height(bounds, FluidKind::Lava), e.eye_height);
+                    let (mut position, mut velocity, fall) = (e.position, e.velocity, e.fall_distance);
+                    let on_ground = crate::basis::body::travel(&mut position, &mut velocity, lava, friction,
+                        |w| self.swept_move(bounds, w, fall),
+                        |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
+                    ).below();
                     let em = &mut self.living_entities[i];
                     em.position = position;
                     em.velocity = velocity;

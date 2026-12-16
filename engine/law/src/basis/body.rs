@@ -186,6 +186,33 @@ pub fn lava_drag(v: Vec3, gravity: f64, falling: bool, shallow: bool) -> Vec3 {
     if gravity == 0.0 { sunk } else { sunk.plus(Vec3::new(0.0, -gravity / 4.0, 0.0)) }
 }
 
+/// `LivingEntity.travel`'s medium question: `shouldTravelInFluid` asks `isInLava` (the box stands in
+/// lava at all, `height` its depth) and `travelInLava` takes `isInShallowFluid`'s line,
+/// `getFluidJumpThreshold`: `getEyeHeight() < 0.4 ? 0.0 : 0.4`. `None` is a body out of lava, which
+/// travels in air. Water's arm is not landed: no scenario parts on a living body's motion in water first.
+#[inline]
+pub fn lava_medium(height: f64, eye: f32) -> Option<bool> {
+    (height > 0.0).then(|| height <= if eye < 0.4 { 0.0 } else { 0.4 })
+}
+
+/// `LivingEntity.travel` once the input is in the velocity: the move (`swept` answers the clip of the
+/// wanted motion, `settle` applies it and stops the hit axes), then the medium's drag — lava's
+/// ([`lava_drag`], `Some(shallow)`) or the air's: `Entity.move`'s `getBlockSpeedFactor` read where
+/// the move left the body (`factor`), then [`LIVING`]'s drag with the ground's `friction` and gravity.
+pub fn travel(p: &mut Vec3, v: &mut Vec3, lava: Option<bool>, friction: f32, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32) -> Moved {
+    let falling = v.y <= 0.0;
+    let moved = settle(p, v, swept(*v));
+    *v = match lava {
+        Some(shallow) => lava_drag(*v, LIVING.gravity, falling, shallow),
+        None => {
+            let f = factor(*p) as f64;
+            let s = if f != 1.0 { v.multiply(Vec3::new(f, 1.0, f)) } else { *v };
+            LIVING.after_move(s, friction, |v| v.y -= LIVING.gravity)   // Attributes.GRAVITY
+        }
+    };
+    moved
+}
+
 /// `Entity.getBlockSpeedFactor` over the two cells the jar reads: the one at the body's feet, and
 /// the one below it when the feet's is neutral. A water cell stops at the feet (the jar excludes
 /// water and a bubble column from the look under), so a body standing in water keeps the water's
