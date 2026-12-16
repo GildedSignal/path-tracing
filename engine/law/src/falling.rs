@@ -1,6 +1,15 @@
-//! Mojang 26.2 falling blocks (sand, gravel, concrete powder, anvil, stalactite):
+//! Mojang 26.2 falling blocks (sand, gravel, concrete powder, anvil, dragon egg, stalactite):
 //! flight recurrence, timeout discard, anvil/stalactite/stalagmite damage, and the
 //! grounded landing placement two-conjunct gate.
+//!
+//! The family is three types in the jar: `FallingBlock` (sand, red sand, gravel, the anvil, the
+//! dragon egg, the sixteen concrete powders), `BrushableBlock` (suspicious sand and gravel) and
+//! `SpeleothemBlock` (pointed dripstone's stalactite), the three implementers of `Fallable`. Two
+//! blocks that fall are *not* in it and are named here so nobody adds them twice: `ScaffoldingBlock`
+//! has no `Fallable` and drops its own body from `tick` (`ScaffoldingBlock.tick @44-98`: a cell
+//! whose distance is 7 and was already 7 falls, one that was nearer is destroyed), and
+//! `SnowLayerBlock` never falls at all (`SnowLayerBlock.randomTick @0-25`: block light above 11
+//! drops the layer). The delay a place owes is the family's, not one number: five for the egg.
 //!
 //! Ported from:
 //! - `lab/results/local-20261118-2344-1-0-port-falling-block-flight-and-anvil/dossier.md`
@@ -47,9 +56,52 @@ pub fn fall_damage(cells: i32, per_distance: f32, max: i32) -> f32 {
     math::floor_f32(cells as f32 * per_distance).min(max) as f32
 }
 
-/// `FallingBlock.getDelayAfterPlace @0-3`: two ticks after a place or a shape update, in the
-/// scheduled-tick queue (`onPlace @0-9`, `updateShape @0-30`).
+/// `FallingBlock.getDelayAfterPlace @0-1`: two ticks after a place or a shape update, in the
+/// scheduled-tick queue (`FallingBlock.onPlace @0-10`, `updateShape @0-30`).
 pub const DELAY_AFTER_PLACE: i32 = 2;
+
+/// `DragonEggBlock.getDelayAfterPlace @0-1`: the egg names five, so a placed egg stands four ticks
+/// longer than a sand before its own `tick` asks whether it falls.
+pub const DRAGON_EGG_DELAY_AFTER_PLACE: i32 = 5;
+
+/// The delay the scheduled tick is owed after a place or a shape update, by the block that owes it.
+/// Every kind of the family takes [`DELAY_AFTER_PLACE`] but the egg; the block name is the law's
+/// own spelling (`dragon_egg`, no namespace).
+#[inline]
+pub fn delay_after_place(block: &str) -> i32 {
+    if block == "dragon_egg" {
+        DRAGON_EGG_DELAY_AFTER_PLACE
+    } else {
+        DELAY_AFTER_PLACE
+    }
+}
+
+/// `DragonEggBlock.teleport @15-20`: up to a thousand tries for a cell to teleport into.
+pub const DRAGON_EGG_TELEPORT_TRIES: i32 = 1000;
+
+/// `DragonEggBlock.teleport @23-81`: one try's offset, six draws in order — `nextInt(16)` minus
+/// `nextInt(16)` for X, `nextInt(8)` minus `nextInt(8)` for Y, `nextInt(16)` minus `nextInt(16)` for
+/// Z. The draws are passed in as the caller read them, so the order is the row.
+#[inline]
+pub fn dragon_egg_offset(draws: [i32; 6]) -> [i32; 3] {
+    [
+        draws[0] - draws[1],
+        draws[2] - draws[3],
+        draws[4] - draws[5],
+    ]
+}
+
+/// `DragonEggBlock.teleport @86-129`: a tried cell is taken when it is air, the cell below it is
+/// **not** air, and it lies inside the world border and the build height.
+#[inline]
+pub fn dragon_egg_accepts(
+    is_air: bool,
+    below_is_air: bool,
+    in_border: bool,
+    in_build_height: bool,
+) -> bool {
+    is_air && !below_is_air && in_border && in_build_height
+}
 
 /// `Entity.move`'s fall reset, which runs before the move: a body that already carries a fall
 /// distance and moves at least a block (length squared `>= 1.0`) looks `min(|movement|, 8)` cells
@@ -79,10 +131,15 @@ pub const ANVIL_MAX_DAMAGE: i32 = 40;
 /// an anvil's `setHurtsEntities` naming the same number. A sand that hurts nothing still carries it.
 pub const FALL_HURT_MAX: i32 = 40;
 
-/// `SpeleothemBlock.spawnFallingStalactite 34-65`: `max(1 + break_y - tip_y, 6)` per block, max 40.
+/// `SpeleothemBlock.MAX_STALACTITE_HEIGHT_FOR_DAMAGE_CALCULATION` (`<clinit>` `bipush 6`).
+pub const STALACTITE_MIN_DAMAGE_HEIGHT: i32 = 6;
+
+/// `SpeleothemBlock.spawnFallingStalactite @34-65`: `max(1 + break_y - tip_y, 6)` per block, max 40.
+/// Six is a floor and not a cap: a break a single cell above the tip still hurts as a six-cell
+/// stalactite, and a chain twenty cells long only ever hurts forty.
 #[inline]
 pub fn stalactite_hurt(break_y: i32, tip_y: i32) -> (f32, i32) {
-    ((1 + break_y - tip_y).max(6) as f32, ANVIL_MAX_DAMAGE)
+    ((1 + break_y - tip_y).max(STALACTITE_MIN_DAMAGE_HEIGHT) as f32, ANVIL_MAX_DAMAGE)
 }
 
 /// `FallingBlockEntity.causeFallDamage 131-204`: anvil degradation roll when `dmg > 0`.
@@ -214,16 +271,14 @@ pub const fn resolve_landing(ctx: LandingContext) -> LandingOutcome {
     }
 }
 
-/// `ConcretePowderBlock.touchesLiquid @20-113`: water beside the cell, and a face that does not
-/// hold it. `neighbor_water_and_non_sturdy` is indexed by `Direction::ALL` `[D, U, N, S, W, E]`,
-/// and `Down` (index 0) only counts when the cell itself is water — a powder standing in the lake
-/// hardens on the water below it, one merely near the lake on the water beside it.
+/// `ConcretePowderBlock.touchesLiquid @0-114`: water beside the cell, behind a face that does not
+/// hold it. `neighbor_water_and_non_sturdy` is the six faces' answers, indexed by `Direction::ALL`
+/// `[D, U, N, S, W, E]`. The loop `continue`s over `Down` only when the cell itself cannot solidify
+/// (`@43-59`), so a powder standing in the lake reads the water below it *and* every side, while a
+/// dry powder never reads the cell below at all: water under a dry powder is a hole it falls in.
 #[inline]
 pub const fn touches_liquid(cell_is_water: bool, neighbor_water_and_non_sturdy: [bool; 6]) -> bool {
-    if cell_is_water {
-        return neighbor_water_and_non_sturdy[0];
-    }
-    let mut i = 1usize; // skip Down (index 0) when cell itself is not water
+    let mut i = if cell_is_water { 0 } else { 1 }; // Down counts only for a cell that can solidify
     while i < 6 {
         if neighbor_water_and_non_sturdy[i] {
             return true;
@@ -328,12 +383,41 @@ mod tests {
     }
 
     /// `ConcretePowderBlock.touchesLiquid`: the shape update's only question. Water in the cell
-    /// counts through the face below it, water beside the cell through any face but that one.
+    /// counts through the face below it, water beside the cell through any face but that one — and
+    /// reading the face below is a skip, not a return: a powder standing in the lake still reads
+    /// the faces beside it.
     #[test]
     fn a_powder_touches_the_water_that_reaches_it() {
         assert!(touches_liquid(false, [false, false, true, false, false, false]), "water north of it");
         assert!(!touches_liquid(false, [true, false, false, false, false, false]), "water under a dry powder is a hole it falls in");
         assert!(touches_liquid(true, [true, false, false, false, false, false]), "water under a powder standing in it");
         assert!(!touches_liquid(true, [false, false, false, false, false, false]), "waterlogged and nothing below");
+        assert!(touches_liquid(true, [false, true, false, false, false, false]), "water above a powder standing in water");
+        assert!(touches_liquid(true, [false, false, false, false, false, true]), "water east of a powder standing in water");
+    }
+
+    /// `FallingBlock.getDelayAfterPlace @0-1` is the family's two, and the egg its own five
+    /// (`DragonEggBlock.getDelayAfterPlace @0-1`): the only override in the jar's block package.
+    #[test]
+    fn a_place_is_owed_two_ticks_and_the_egg_five() {
+        assert_eq!(delay_after_place("sand"), 2);
+        assert_eq!(delay_after_place("white_concrete_powder"), 2);
+        assert_eq!(delay_after_place("pointed_dripstone"), 2);
+        assert_eq!(delay_after_place("dragon_egg"), 5);
+    }
+
+    /// `DragonEggBlock.teleport`: a thousand tries of `nextInt(16) - nextInt(16)` across,
+    /// `nextInt(8) - nextInt(8)` down, `nextInt(16) - nextInt(16)` across (@23-81), taken by a cell
+    /// that is air over a cell that is not, inside the border and the build height (@86-129).
+    #[test]
+    fn an_egg_teleports_a_thousand_tries_of_six_draws() {
+        assert_eq!(DRAGON_EGG_TELEPORT_TRIES, 1000);
+        assert_eq!(dragon_egg_offset([9, 4, 5, 1, 12, 3]), [5, 4, 9]);
+        assert_eq!(dragon_egg_offset([0, 15, 0, 7, 3, 3]), [-15, -7, 0]);
+        assert!(dragon_egg_accepts(true, false, true, true));
+        assert!(!dragon_egg_accepts(true, true, true, true), "an egg never rests on air");
+        assert!(!dragon_egg_accepts(false, false, true, true), "a cell it cannot stand in");
+        assert!(!dragon_egg_accepts(true, false, false, true), "outside the border");
+        assert!(!dragon_egg_accepts(true, false, true, false), "outside the build height");
     }
 }
