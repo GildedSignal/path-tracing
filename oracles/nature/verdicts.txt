@@ -119,7 +119,7 @@ box_05.txt FAIL
 box_06.txt FAIL
 box_07.txt FAIL
 box_08.txt FAIL
-box_09-min.txt FAIL
+box_09-min.txt PASS
 box_09.txt FAIL
 box_10.txt FAIL
 box_11.txt FAIL
@@ -234,7 +234,7 @@ drop_piston_torch-min.txt PASS
 drop_piston_torch.txt PASS
 drop_torch_then_wire.txt PASS
 drop_unsupported_torch.txt PASS
-drop_water_wash.txt FAIL
+drop_water_wash.txt PASS
 drop_wire_then_torch.txt PASS
 end_arena-min.txt REFUSED
 end_arena.txt REFUSED
@@ -282,8 +282,8 @@ item_two_drops.txt PASS
 item_wall_in_the_cell.txt PASS
 ladder_beside_change.txt PASS
 ladder_wall_gone.txt PASS
-lava_against_doors.txt FAIL
-lava_breaks_flowers.txt FAIL
+lava_against_doors.txt PASS
+lava_breaks_flowers.txt PASS
 lava_channel.txt PASS
 lava_corner.txt PASS
 lava_falling_column.txt PASS
@@ -303,8 +303,8 @@ light_z_frame.txt PASS
 line_16.txt PASS
 lock_lifts.txt PASS
 loot_flowers_lava.txt PASS
-loot_flowers_water-min.txt FAIL
-loot_flowers_water.txt FAIL
+loot_flowers_water-min.txt PASS
+loot_flowers_water.txt PASS
 loot_torch_piston.txt PASS
 minecart_on_rail-min.txt REFUSED
 minecart_on_rail.txt REFUSED
@@ -438,9 +438,9 @@ wall_beside_leaves.txt PASS
 wall_beside_stone.txt PASS
 wall_beside_wall.txt PASS
 wall_straight_run.txt PASS
-water_against_doors.txt FAIL
+water_against_doors.txt PASS
 water_beside_dry_slab.txt PASS
-water_breaks_flowers.txt FAIL
+water_breaks_flowers.txt PASS
 water_channel.txt PASS
 water_corner.txt PASS
 water_falling_column.txt PASS
