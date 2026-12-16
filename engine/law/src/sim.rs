@@ -846,6 +846,31 @@ impl SimPlayer {
     pub fn inventory(&self) -> Vec<(usize, Stack)> {
         self.slots.iter().filter(|(_, s)| s.count > 0).map(|(slot, s)| (*slot, *s)).collect()
     }
+
+    /// `InteractionHand.values()`: the selected hotbar slot's stack and the off hand's (slot 40).
+    fn hands(&self) -> [Option<&'static str>; 2] {
+        let item = |slot: usize| self.slots.get(&slot).filter(|s| s.count > 0).map(|s| s.item);
+        [item(self.selected), item(crate::items::SLOT_OFFHAND as usize)]
+    }
+
+    /// `LivingEntity.hurtServer@370`, with `ItemStack.shrink(1)` for the stack it spends. The jar
+    /// asks inside the hurt; the law's own hurts reach the body through `core::hurt`, which carries
+    /// no hand and no random (they are this body's), so the row asks at the head of the body's tick
+    /// instead, where `isDeadOrDying` is the same predicate: health at or below zero.
+    fn spend_death_protection(&mut self) {
+        use crate::player::death::{check_totem_death_protection, Hand};
+        if self.state.health > 0.0 { return; }
+        // The judge's `damage` op names no source: `out_of_world` and `generic_kill` are the two
+        // tags that bypass the totem, and the void's own hurt is where that gate lands.
+        let hands = self.hands();
+        let Some(hand) = check_totem_death_protection(&mut self.state, hands, false, &mut self.random) else {
+            return;
+        };
+        let slot = match hand { Hand::Main => self.selected, Hand::Off => crate::items::SLOT_OFFHAND as usize };
+        let Some(stack) = self.slots.get_mut(&slot) else { return };
+        stack.count -= 1;
+        if stack.count <= 0 { self.slots.remove(&slot); }
+    }
 }
 
 /// Summary returned by [`SimWorld::step_tick`] for one full Mojang 26.2 server tick.
@@ -4307,6 +4332,8 @@ impl<'a, W: World> SimWorld<'a, W> {
         if player.removed || player.refused.is_some() {
             return;
         }
+        // `LivingEntity.hurtServer`'s dying branch, at the first cause after the health was spent.
+        player.spend_death_protection();
         let input = player.input;
         match crate::core::server_tick(&mut player.state, &self.world, &input) {
             Ok(_) => {}
