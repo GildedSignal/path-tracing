@@ -1,0 +1,8 @@
+# loot_flowers_water-min: the smallest world that still parts where loot_flowers_water.txt does (oracles/nature/shrink.sh)
+# signature: FAIL item: parts at tick # on vx: nature #  law # 
+# source: 8 lines, 20 cells; here: 5 lines, 3 cells
+box -3 -2 -3 6 8 6
+ticks 17
+fill 2 0 0 2 0 0 minecraft:dirt
+set 2 1 0 minecraft:dandelion
+at 0 set 1 2 0 minecraft:water
