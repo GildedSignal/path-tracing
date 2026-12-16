@@ -25,11 +25,14 @@
 //! `BlockState.getLightEmission` (`LightEngine.hasDifferentLightProperties @8-48` compares exactly
 //! those two, plus a shape flag this plane does not model).
 
+use crate::basis::closure::{close, Row};
 use crate::BlockPos;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::HashMap;
 
 /// `SkyLightEngine.isSourceLevel @1-7`: the highest level, `15`, is a source of its own.
 pub const MAX: u8 = 15;
+/// Light's closure row: a step costs at least one, the cap is `MAX`, and an edit reaches `MAX`.
+pub const LIGHT: Row = Row { cost: 1, cap: MAX, depth: MAX, delay: 0 };
 /// `LightEngine.getLightDampeningInto @69`: a face that occludes returns `16`, one above `MAX`.
 pub const OPAQUE: u8 = 16;
 /// The falloff: an edit moves cells up to `MAX - 1` away, and `MAX` delivers nothing.
@@ -61,7 +64,7 @@ impl Optics {
 
     /// `LightEngine.getOpacity @0-8`: `Math.max(1, state.getLightDampening())`.
     pub const fn decay(self) -> u8 {
-        if self.dampening < 1 { 1 } else { self.dampening }
+        if self.dampening < LIGHT.cost { LIGHT.cost } else { self.dampening }
     }
 
     /// `ChunkSkyLightSources.isEdgeOccluded @0-8`: `state.getLightDampening() != 0` ends a column's
@@ -169,47 +172,16 @@ impl<W: Cells> Plane<W> {
     /// One channel: relax the read ball from the world's own sources, then commit the change ball.
     fn derive(&mut self, channel: Channel, pos: BlockPos) -> usize {
         let read = ball(pos, READ_RADIUS);
-        let mut derived: HashMap<BlockPos, u8> = HashMap::new();
-        let mut heap: BinaryHeap<(u8, BlockPos)> = BinaryHeap::new();
-        for cell in &read {
-            match channel {
-                // A shadow is lit from its edge: an open cell seeds only where a cell below its top
-                // stands beside it, so the heap holds the rim and never the sky's whole read ball.
-                Channel::Sky if !self.open(*cell) => {
-                    for step in NEIGHBOURS {
-                        let next = [cell[0] + step[0], cell[1] + step[1], cell[2] + step[2]];
-                        if distance(next, pos) <= READ_RADIUS && self.open(next) {
-                            derived.insert(next, MAX);
-                            heap.push((MAX, next));
-                        }
-                    }
-                }
-                Channel::Sky => {}
-                Channel::Block => {
-                    let level = self.world.optics(*cell).level();
-                    if level > 0 {
-                        derived.insert(*cell, level);
-                        heap.push((level, *cell));
-                    }
-                }
-            }
-        }
-        while let Some((level, cell)) = heap.pop() {
-            if level < derived.get(&cell).copied().unwrap_or(0) {
-                continue;
-            }
-            for step in NEIGHBOURS {
-                let next = [cell[0] + step[0], cell[1] + step[1], cell[2] + step[2]];
-                if distance(next, pos) > READ_RADIUS {
-                    continue;
-                }
-                let into = level.saturating_sub(self.world.optics(next).decay());
-                if into > derived.get(&next).copied().unwrap_or(0) {
-                    derived.insert(next, into);
-                    heap.push((into, next));
-                }
-            }
-        }
+        let around = |c: BlockPos| NEIGHBOURS.map(|s| [c[0] + s[0], c[1] + s[1], c[2] + s[2]])
+            .into_iter().filter(move |n| distance(*n, pos) <= READ_RADIUS);
+        let seeds: Vec<(BlockPos, u8)> = match channel {
+            // A shadow is lit from its edge: an open cell seeds only where a cell below its top
+            // stands beside it, so the closure starts from the rim and never the sky's whole ball.
+            Channel::Sky => read.iter().filter(|c| !self.open(**c)).flat_map(|c| around(*c))
+                .filter(|n| self.open(*n)).map(|n| (n, MAX)).collect(),
+            Channel::Block => read.iter().map(|c| (*c, self.world.optics(*c).level())).filter(|s| s.1 > 0).collect(),
+        };
+        let derived = close(seeds, |c| around(c).map(|n| (n, self.world.optics(n).decay())));
         let change = ball(pos, RADIUS);
         for cell in &change {
             let level = derived.get(cell).copied().unwrap_or(0);
