@@ -147,7 +147,7 @@ fn portal_build_rows_run_on_the_engine_world() {
 fn portal_poi_rows_read_the_filter_from_the_world() {
     // The test world answered `has_horizontal_axis` with a constant `true`; here the candidate
     // records are nether_portal cells, so the filter is the world's own answer.
-    let portal_x = BlockId::of("nether_portal").default_state().with("axis", "x");
+    let portal_x = portal::portal_cell(PortalAxis::X);
     let dims = DimensionHeightBounds::default_mc();
     let mut rows = 0usize;
     for raw in walk::rows!("data/mounts_breath_void.tsv", kinds) {
@@ -268,17 +268,11 @@ fn saved_world() -> std::path::PathBuf {
 /// A frame written into the world as cells: `nether_portal` states carrying `axis`, `axis1_size`
 /// along that axis and `axis2_size` up — the shape `createPortal` writes and `getExitPortal` reads.
 fn put_frame(wire: &mut Wire<impl WorldMut>, rect: FoundRectangle, axis: PortalAxis) -> BlockPos {
-    let (dx, dz) = match axis {
-        PortalAxis::X => (1, 0),
-        PortalAxis::Z => (0, 1),
-    };
-    let cell = BlockId::of("nether_portal")
-        .default_state()
-        .with("axis", if axis == PortalAxis::X { "x" } else { "z" });
+    let [dx, _, dz] = axis.along().step();
     let [x, y, z] = rect.min_corner;
     for a in 0..rect.axis1_size {
         for up in 0..rect.axis2_size {
-            wire.set_flags([x + a * dx, y + up, z + a * dz], cell, 18);
+            wire.set_flags([x + a * dx, y + up, z + a * dz], portal::portal_cell(axis), 18);
         }
     }
     rect.min_corner

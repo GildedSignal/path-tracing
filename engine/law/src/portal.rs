@@ -4,6 +4,9 @@
 
 use std::sync::OnceLock;
 use crate::basis::cell::{BlockId, StateId, WorldMut};
+use crate::basis::clock::{self, COOLDOWN};
+use crate::basis::ray::cells_in;
+use crate::neighbor::Direction;
 use crate::{math, Vec3};
 
 pub type BlockPos = [i32; 3];
@@ -93,6 +96,9 @@ pub enum PortalAxis {
     Z,
 }
 
+/// The axis algebra a portal frame needs: the way the inside runs, its quarter-turn, the frame's
+/// `rightDir`, the property string, and the axis's own coordinate of a vector. `portal_wire` reads
+/// all of it from here, so no second table of the two axes exists.
 impl PortalAxis {
     pub const fn other(self) -> Self {
         match self {
@@ -100,6 +106,43 @@ impl PortalAxis {
             Self::Z => Self::X,
         }
     }
+
+    /// `Direction.get(AxisDirection.POSITIVE, axis)`: the way the inside runs.
+    pub const fn along(self) -> Direction {
+        match self {
+            Self::X => Direction::East,
+            Self::Z => Direction::South,
+        }
+    }
+
+    /// `Direction.get(POSITIVE, axis).getClockWise()`: EAST->SOUTH, SOUTH->WEST.
+    pub const fn clockwise(self) -> Direction { self.along().clockwise() }
+
+    /// `PortalShape.rightDir`: WEST for axis X, SOUTH for axis Z — the other axis's quarter-turn.
+    pub const fn right(self) -> Direction { self.other().clockwise() }
+
+    /// `BlockStateProperties.HORIZONTAL_AXIS`'s value: the string the cell carries.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Z => "z",
+        }
+    }
+
+    /// The axis that property names, `None` for a state without one.
+    pub fn of_name(name: &str) -> Option<Self> {
+        match name {
+            "x" => Some(Self::X),
+            "z" => Some(Self::Z),
+            _ => None,
+        }
+    }
+
+    /// The axis's own coordinate of a position: `x` for X, `z` for Z.
+    fn of_pos(self, p: BlockPos) -> i32 { match self { Self::X => p[0], Self::Z => p[2] } }
+
+    /// The axis's own coordinate of a horizontal vector.
+    fn of_vec(self, v: Vec3) -> f64 { match self { Self::X => v.x, Self::Z => v.z } }
 }
 
 /// `BlockUtil.FoundRectangle`: portal rectangle around an entry/exit block.
@@ -108,22 +151,6 @@ pub struct FoundRectangle {
     pub min_corner: BlockPos,
     pub axis1_size: i32,
     pub axis2_size: i32,
-}
-
-impl FoundRectangle {
-    const fn axis_coord(self, axis: PortalAxis) -> i32 {
-        match axis {
-            PortalAxis::X => self.min_corner[0],
-            PortalAxis::Z => self.min_corner[2],
-        }
-    }
-}
-
-fn vec_axis_coord(pos: Vec3, axis: PortalAxis) -> f64 {
-    match axis {
-        PortalAxis::X => pos.x,
-        PortalAxis::Z => pos.z,
-    }
 }
 
 /// `PortalShape.getRelativePosition @0-185`: relative `(across, up, deep)` in the entry portal.
@@ -137,8 +164,8 @@ pub fn relative_position(
     let across_room = rect.axis1_size as f64 - width as f64;
     let up_room = rect.axis2_size as f64 - height as f64;
     let across = if across_room > 0.0 {
-        let origin = rect.axis_coord(axis) as f64 + width as f64 / 2.0;
-        ((vec_axis_coord(pos, axis) - origin - 0.0) / (across_room - 0.0)).clamp(0.0, 1.0)
+        let origin = axis.of_pos(rect.min_corner) as f64 + width as f64 / 2.0;
+        ((axis.of_vec(pos) - origin - 0.0) / (across_room - 0.0)).clamp(0.0, 1.0)
     } else {
         0.5
     };
@@ -148,7 +175,7 @@ pub fn relative_position(
         0.0
     };
     let other = axis.other();
-    let deep = vec_axis_coord(pos, other) - (rect.axis_coord(other) as f64 + 0.5);
+    let deep = other.of_vec(pos) - (other.of_pos(rect.min_corner) as f64 + 0.5);
     Vec3::new(across, up, deep)
 }
 
@@ -249,6 +276,10 @@ pub enum PortalHandleOutcome {
     NullDestinationLockedOut,
 }
 
+/// `PortalProcessor`'s decay once the body is out of the frame: four a tick, floored at zero — the
+/// clock's value face, whose step already clamps to the width, so the floor is not written again.
+const PORTAL_DECAY: clock::Step = clock::Step { mul: 1, add: -4 };
+
 impl PortalProcessState {
     /// `Entity.setAsInsidePortal`: if `portal_cooldown > 0`, resets cooldown and skips processor update.
     pub fn set_inside_portal(&mut self, pos: BlockPos, same_portal: bool, cooldown_delay: i32) {
@@ -277,7 +308,7 @@ impl PortalProcessState {
         cooldown_delay: i32,
         destination_exists: bool,
     ) -> PortalHandleOutcome {
-        crate::basis::clock::COOLDOWN.cool(&mut self.portal_cooldown);
+        COOLDOWN.cool(&mut self.portal_cooldown);
         if !self.has_processor {
             return PortalHandleOutcome::Idle;
         }
@@ -299,7 +330,7 @@ impl PortalProcessState {
                 portal_time: self.portal_time,
             };
         }
-        self.portal_time = (self.portal_time - 4).max(0);
+        self.portal_time = PORTAL_DECAY.once(i64::from(self.portal_time));
         let expired = self.portal_time <= 0;
         if expired {
             self.has_processor = false;
@@ -315,21 +346,13 @@ impl PortalProcessState {
 /// `Math.min(level.getMaxY(), level.getMinY() + level.getLogicalHeight() - 1)`.
 pub const fn top_usable(dims: DimensionHeightBounds) -> i32 {
     let logical_top = dims.min_y + dims.logical_height - 1;
-    if dims.max_y < logical_top {
-        dims.max_y
-    } else {
-        logical_top
-    }
+    if dims.max_y < logical_top { dims.max_y } else { logical_top }
 }
 
 /// Fallback minimum Y (`@452-459`): `Math.max(70, level.getMinY() + 1)`.
 pub const fn fallback_floor(min_y: i32) -> i32 {
     let min_plus_one = min_y + 1;
-    if 70 > min_plus_one {
-        70
-    } else {
-        min_plus_one
-    }
+    if 70 > min_plus_one { 70 } else { min_plus_one }
 }
 
 /// Fallback ceiling Y (`@464-469`): `top_usable - 9`.
@@ -342,7 +365,7 @@ pub const fn fallback_ceiling(dims: DimensionHeightBounds) -> i32 {
 /// Returns `None` without touching `border` if `ceiling < floor`.
 pub fn create_portal_fallback_base(
     entry_pos: BlockPos,
-    axis_step: [i32; 2],
+    axis: PortalAxis,
     dims: DimensionHeightBounds,
     border: WorldBorderBounds,
 ) -> Option<BlockPos> {
@@ -352,12 +375,8 @@ pub fn create_portal_fallback_base(
         return None;
     }
     let clamped_y = entry_pos[1].clamp(floor_y, ceil_y);
-    let offset = [
-        entry_pos[0] - axis_step[0],
-        clamped_y,
-        entry_pos[2] - axis_step[1],
-    ];
-    Some(border.clamp_to_bounds(offset))
+    let [ax, _, az] = axis.along().step();
+    Some(border.clamp_to_bounds([entry_pos[0] - ax, clamped_y, entry_pos[2] - az]))
 }
 
 
@@ -383,30 +402,12 @@ pub fn dist_sqr(a: BlockPos, b: BlockPos) -> f64 {
     Vec3::new((a[0] - b[0]) as f64, (a[1] - b[1]) as f64, (a[2] - b[2]) as f64).length_sqr()
 }
 
-/// The inside cell a `createPortal` writes: NETHER_PORTAL carrying the frame's axis.
-/// The two states are a row indexed by the axis, resolved once: `BlockId::of` formats its key
-/// and hashes it, so building the cell per call allocates on every portal write.
-fn portal_cell(axis: PortalAxis) -> StateId {
+/// The inside cell a `createPortal` writes and a `PortalShape` fills: NETHER_PORTAL carrying the
+/// frame's axis. The two states are a row indexed by the axis, resolved once: `BlockId::of` formats
+/// its key and hashes it, so building the cell per call allocates on every portal write.
+pub fn portal_cell(axis: PortalAxis) -> StateId {
     static CELLS: [OnceLock<StateId>; 2] = [OnceLock::new(), OnceLock::new()];
-    *CELLS[axis as usize].get_or_init(|| {
-        let axis = match axis { PortalAxis::X => "x", PortalAxis::Z => "z" };
-        BlockId::of("nether_portal").default_state().with("axis", axis)
-    })
-}
-
-fn axis_step(axis: PortalAxis) -> (i32, i32) {
-    match axis {
-        PortalAxis::X => (1, 0),
-        PortalAxis::Z => (0, 1),
-    }
-}
-
-/// `Direction.get(POSITIVE, axis).getClockWise()`: EAST->SOUTH `(0,1)`, SOUTH->WEST `(-1,0)`.
-fn clockwise_step(axis: PortalAxis) -> (i32, i32) {
-    match axis {
-        PortalAxis::X => (0, 1),
-        PortalAxis::Z => (-1, 0),
-    }
+    *CELLS[axis as usize].get_or_init(|| BlockId::of("nether_portal").default_state().with("axis", axis.name()))
 }
 
 /// `candidates` are the NETHER_PORTAL POI records of the engine's store.
@@ -419,23 +420,11 @@ pub fn find_closest_portal_position(
     let radius = if is_nether { NETHER_PORTAL_SEARCH_RADIUS } else { OVERWORLD_PORTAL_SEARCH_RADIUS };
     let mut best: Option<BlockPos> = None;
     for &p in candidates {
-        if (p[0] - pos[0]).abs() > radius || (p[2] - pos[2]).abs() > radius {
-            continue;
-        }
-        if !world.within_border(p) || !world.has_horizontal_axis(p) {
-            continue;
-        }
-        // Stream.min keeps the first on comparator ties: replace only on a strict win.
-        let take = match best {
-            None => true,
-            Some(b) => {
-                let (d_new, d_old) = (dist_sqr(p, pos), dist_sqr(b, pos));
-                d_new < d_old || (d_new == d_old && p[1] < b[1])
-            }
-        };
-        if take {
-            best = Some(p);
-        }
+        if (p[0] - pos[0]).abs() > radius || (p[2] - pos[2]).abs() > radius { continue; }
+        if !world.within_border(p) || !world.has_horizontal_axis(p) { continue; }
+        // `.min(comparingDouble(distSqr).thenComparingInt(getY))`, and `Stream.min` keeps the first
+        // on a tie: the pair is the jar's comparator, read as one key.
+        if best.is_none_or(|b| (dist_sqr(p, pos), p[1]) < (dist_sqr(b, pos), b[1])) { best = Some(p); }
     }
     best
 }
@@ -470,21 +459,13 @@ pub fn spiral_around(center: BlockPos, radius: i32) -> Vec<BlockPos> {
     out
 }
 
-fn can_host_frame(world: &impl WorldMut, pos: BlockPos, dir: PortalAxis, offset: i32) -> bool {
-    let (dx, dz) = axis_step(dir);
-    let (cx, cz) = clockwise_step(dir);
-    for a in -1..3i32 {
-        for b in -1..4i32 {
-            let p = [pos[0] + a * dx + offset * cx, pos[1] + b, pos[2] + a * dz + offset * cz];
-            if b < 0 && !world.solid(p) {
-                return false;
-            }
-            if b >= 0 && !world.replaceable(p) {
-                return false;
-            }
-        }
-    }
-    true
+/// `NetherPortalBlock.canHostFrame`'s box: one cell thick across the frame, four along it, five
+/// tall — the walk `ray::cells_in` already is, so the floor and the inside are one predicate.
+fn can_host_frame(world: &impl WorldMut, pos: BlockPos, axis: PortalAxis, offset: i32) -> bool {
+    let (along, side) = (axis.along(), axis.clockwise());
+    let at = |n: i32| side.relative_by(along.relative_by(pos, n), offset);
+    cells_in(Direction::Down.relative_by(at(-1), 1), Direction::Up.relative_by(at(2), 3))
+        .all(|p| if p[1] < pos[1] { world.solid(p) } else { world.replaceable(p) })
 }
 
 /// `NetherPortalBlock.getExitPortal`: the caller reconstructs the existing POI's
@@ -501,7 +482,7 @@ pub fn nether_exit(
 
 /// `PortalForcer.createPortal(BlockPos, Axis)`: every block write in the jar's order.
 pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis) -> Option<FoundRectangle> {
-    let (dx, dz) = axis_step(axis);
+    let [dx, _, dz] = axis.along().step();
     let dims = world.dims();
     let mut d0 = -1.0f64;
     let mut best: Option<BlockPos> = None;
@@ -554,16 +535,16 @@ pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis)
     if d0 == -1.0 && d1 != -1.0 {
         best = fallback_best;
     }
+    let obsidian = BlockId::of("obsidian").default_state();
     let base = match best {
         Some(b) => b,
         None => {
-            let p = create_portal_fallback_base(pos, [dx, dz], dims, world.border())?;
-            let (cx, cz) = clockwise_step(axis);
-            let floor = BlockId::of("obsidian").default_state();
+            let p = create_portal_fallback_base(pos, axis, dims, world.border())?;
+            let [cx, _, cz] = axis.clockwise().step();
             for b in -1..2i32 {
                 for a in 0..2i32 {
                     for y in -1..3i32 {
-                        let cell = if y < 0 { floor } else { StateId::AIR };
+                        let cell = if y < 0 { obsidian } else { StateId::AIR };
                         world.set_flags([p[0] + a * dx + b * cx, p[1] + y, p[2] + a * dz + b * cz], cell, 3);
                     }
                 }
@@ -571,7 +552,6 @@ pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis)
             p
         }
     };
-    let obsidian = BlockId::of("obsidian").default_state();
     for a in -1..3i32 {
         for y in -1..4i32 {
             if a == -1 || a == 2 || y == -1 || y == 3 {
@@ -594,7 +574,6 @@ mod part12_tests {
     #[test]
     fn part12_portal_create_ceiling_and_fallback_witnesses() {
         let default_border = WorldBorderBounds::default_mc();
-        let axis_x_step = [1, 0];
 
         // harness-output.txt:1-7 & check-output.txt:1-5
         let cases: &[(&str, DimensionHeightBounds, WorldBorderBounds, BlockPos, Option<BlockPos>)] = &[
@@ -679,7 +658,7 @@ mod part12_tests {
 
         for &(name, dims, border, entry, expected) in cases {
             assert_eq!(
-                create_portal_fallback_base(entry, axis_x_step, dims, border),
+                create_portal_fallback_base(entry, PortalAxis::X, dims, border),
                 expected,
                 "{name}"
             );

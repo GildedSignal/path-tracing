@@ -14,6 +14,8 @@
 //! No rule lives here. A rule that moved here would be a rule the test world could no longer judge.
 
 use crate::basis::cell::{BlockId, StateId, WorldMut};
+use crate::basis::ray::cells_in;
+use crate::neighbor::Direction;
 use crate::portal::{
     self, DimensionHeightBounds, FoundRectangle, PortalAxis, PortalTransit,
 };
@@ -23,33 +25,18 @@ use crate::BlockPos;
 // `PortalShape`: the frame a fire's cell stands in, and the inside it fills
 // ============================================================================
 
-/// `PortalShape`'s fields as the jar reads them: the axis the inside runs along, the direction the
-/// inside runs *toward* (`rightDir`, which the jar sets to WEST for axis X), the inside's low
-/// corner, its width and height, and how many of its cells already hold a portal block. `width` or
-/// `height` 0 is the jar's "no shape" (`isValid` refuses it); the counter is filled even when the
-/// height is refused, which is what `isComplete` reads.
+/// `PortalShape`'s fields as the jar reads them: the axis the inside runs along (the `rightDir` it
+/// walks and the property string it writes both come off the axis), the inside's low corner, its
+/// width and height, and how many of its cells already hold a portal block. `width` or `height` 0 is
+/// the jar's "no shape" (`isValid` refuses it); the counter is filled even when the height is
+/// refused, which is what `isComplete` reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shape {
     pub axis: PortalAxis,
-    pub right: [i32; 3],
     pub bottom_left: BlockPos,
     pub width: i32,
     pub height: i32,
     pub portal_blocks: i32,
-}
-
-
-
-fn step(p: BlockPos, dir: [i32; 3], n: i32) -> BlockPos {
-    [p[0] + dir[0] * n, p[1] + dir[1] * n, p[2] + dir[2] * n]
-}
-
-/// `PortalShape.rightDir`: WEST for axis X, SOUTH for axis Z.
-fn right_dir(axis: PortalAxis) -> [i32; 3] {
-    match axis {
-        PortalAxis::X => [-1, 0, 0],
-        PortalAxis::Z => [0, 0, 1],
-    }
 }
 
 /// `PortalShape.FRAME`: obsidian and nothing else.
@@ -77,9 +64,9 @@ impl Shape {
 
 /// `PortalShape.getDistanceUntilEdgeAboveFrame`: how far the frame is along `dir`, walking only over
 /// inside cells that stand on the frame.
-fn distance_until_edge_above_frame(world: &impl WorldMut, pos: BlockPos, dir: [i32; 3]) -> i32 {
+fn distance_until_edge_above_frame(world: &impl WorldMut, pos: BlockPos, dir: Direction) -> i32 {
     for i in 0..=FRAME_LIMIT {
-        let probe = step(pos, dir, i);
+        let probe = dir.relative_by(pos, i);
         let state = world.cell(probe);
         if is_empty(state) {
             if !is_frame(world.cell([probe[0], probe[1] - 1, probe[2]])) {
@@ -96,43 +83,39 @@ fn distance_until_edge_above_frame(world: &impl WorldMut, pos: BlockPos, dir: [i
 
 /// `PortalShape.calculateBottomLeft`: the inside's low corner, after the search drops to the frame's
 /// row and walks to the inside cell farthest from the near side. `None` when no frame is within 21.
-fn calculate_bottom_left(world: &impl WorldMut, dir: [i32; 3], pos: BlockPos) -> Option<BlockPos> {
-    let min_y = world.dims().min_y;
-    let floor = min_y.max(pos[1] - FRAME_LIMIT);
+fn calculate_bottom_left(world: &impl WorldMut, pos: BlockPos, axis: PortalAxis) -> Option<BlockPos> {
+    let floor = world.dims().min_y.max(pos[1] - FRAME_LIMIT);
     let mut at = pos;
     while at[1] > floor && is_empty(world.cell([at[0], at[1] - 1, at[2]])) {
-        at = [at[0], at[1] - 1, at[2]];
+        at[1] -= 1;
     }
-    let opposite = [-dir[0], -dir[1], -dir[2]];
-    let until_edge = distance_until_edge_above_frame(world, at, opposite) - 1;
-    (until_edge >= 0).then(|| step(at, opposite, until_edge))
+    let back = axis.right().opposite();
+    let until_edge = distance_until_edge_above_frame(world, at, back) - 1;
+    (until_edge >= 0).then(|| back.relative_by(at, until_edge))
 }
 
 /// `PortalShape.calculateWidth`: 0 outside 2..=21.
-fn calculate_width(world: &impl WorldMut, bottom_left: BlockPos, dir: [i32; 3]) -> i32 {
+fn calculate_width(world: &impl WorldMut, bottom_left: BlockPos, dir: Direction) -> i32 {
     let width = distance_until_edge_above_frame(world, bottom_left, dir);
     if (2..=FRAME_LIMIT).contains(&width) { width } else { 0 }
 }
 
 /// `PortalShape.hasTopFrame`: the row above the inside is frame across its whole width.
-fn has_top_frame(world: &impl WorldMut, bottom_left: BlockPos, dir: [i32; 3], width: i32, height: i32) -> bool {
-    (0..width).all(|i| is_frame(world.cell(step(step(bottom_left, [0, 1, 0], height), dir, i))))
+fn has_top_frame(world: &impl WorldMut, bottom_left: BlockPos, dir: Direction, width: i32, height: i32) -> bool {
+    let row = Direction::Up.relative_by(bottom_left, height);
+    (0..width).all(|i| is_frame(world.cell(dir.relative_by(row, i))))
 }
 
 /// `PortalShape.getDistanceUntilTop`: up the inside, counting the portal blocks already in it.
-fn distance_until_top(world: &impl WorldMut, bottom_left: BlockPos, dir: [i32; 3], width: i32, portal_blocks: &mut i32) -> i32 {
+fn distance_until_top(world: &impl WorldMut, bottom_left: BlockPos, dir: Direction, width: i32, portal_blocks: &mut i32) -> i32 {
     for i in 0..FRAME_LIMIT {
-        let left = step(step(bottom_left, [0, 1, 0], i), dir, -1);
-        if !is_frame(world.cell(left)) {
-            return i;
-        }
-        let right = step(step(bottom_left, [0, 1, 0], i), dir, width);
-        if !is_frame(world.cell(right)) {
+        let row = Direction::Up.relative_by(bottom_left, i);
+        let (near, far) = (dir.relative_by(row, -1), dir.relative_by(row, width));
+        if !is_frame(world.cell(near)) || !is_frame(world.cell(far)) {
             return i;
         }
         for j in 0..width {
-            let at = step(step(bottom_left, [0, 1, 0], i), dir, j);
-            let state = world.cell(at);
+            let state = world.cell(dir.relative_by(row, j));
             if !is_empty(state) {
                 return i;
             }
@@ -145,7 +128,7 @@ fn distance_until_top(world: &impl WorldMut, bottom_left: BlockPos, dir: [i32; 3
 }
 
 /// `PortalShape.calculateHeight`: 0 outside 3..=21 or when the top row is open.
-fn calculate_height(world: &impl WorldMut, bottom_left: BlockPos, dir: [i32; 3], width: i32, portal_blocks: &mut i32) -> i32 {
+fn calculate_height(world: &impl WorldMut, bottom_left: BlockPos, dir: Direction, width: i32, portal_blocks: &mut i32) -> i32 {
     let height = distance_until_top(world, bottom_left, dir, width, portal_blocks);
     if !(3..=FRAME_LIMIT).contains(&height) || !has_top_frame(world, bottom_left, dir, width, height) {
         0
@@ -156,16 +139,16 @@ fn calculate_height(world: &impl WorldMut, bottom_left: BlockPos, dir: [i32; 3],
 
 /// `PortalShape.findAnyShape`: the frame around `pos` read along `axis`, refused as a zero shape.
 pub fn find_any_shape(world: &impl WorldMut, pos: BlockPos, axis: PortalAxis) -> Shape {
-    let right = right_dir(axis);
-    let none = Shape { axis, right, bottom_left: pos, width: 0, height: 0, portal_blocks: 0 };
-    let Some(bottom_left) = calculate_bottom_left(world, right, pos) else { return none };
+    let right = axis.right();
+    let none = Shape { axis, bottom_left: pos, width: 0, height: 0, portal_blocks: 0 };
+    let Some(bottom_left) = calculate_bottom_left(world, pos, axis) else { return none };
     let width = calculate_width(world, bottom_left, right);
     if width == 0 {
         return Shape { bottom_left, ..none };
     }
     let mut portal_blocks = 0;
     let height = calculate_height(world, bottom_left, right, width, &mut portal_blocks);
-    Shape { axis, right, bottom_left, width, height, portal_blocks }
+    Shape { axis, bottom_left, width, height, portal_blocks }
 }
 
 /// `PortalShape.findEmptyPortalShape`: an inside that is whole and holds no portal block yet, read
@@ -177,29 +160,17 @@ pub fn find_empty_portal_shape(world: &impl WorldMut, pos: BlockPos, axis: Porta
 
 /// The state every inside cell of the shape takes: `nether_portal` with the frame's axis.
 pub fn shape_state(shape: &Shape) -> StateId {
-    let axis = match shape.axis {
-        PortalAxis::X => "x",
-        PortalAxis::Z => "z",
-    };
-    StateId::of(BlockId::of("nether_portal"), &[("axis", axis)])
+    portal::portal_cell(shape.axis)
 }
 
 /// The inside's cells, `bottomLeft` to `bottomLeft + up·(height-1) + rightDir·(width-1)`, each axis
-/// between the two ends (`BlockPos.betweenClosed`).
+/// between the two ends (`BlockPos.betweenClosed`) — one box, the walk `ray::cells_in` already is.
 pub fn shape_cells(shape: &Shape) -> Vec<BlockPos> {
-    let top = step(shape.bottom_left, [0, 1, 0], shape.height - 1);
-    let far = step(shape.bottom_left, shape.right, shape.width - 1);
-    let lo = [shape.bottom_left[0].min(top[0]).min(far[0]), shape.bottom_left[1].min(top[1]).min(far[1]), shape.bottom_left[2].min(top[2]).min(far[2])];
-    let hi = [shape.bottom_left[0].max(top[0]).max(far[0]), shape.bottom_left[1].max(top[1]).max(far[1]), shape.bottom_left[2].max(top[2]).max(far[2])];
-    let mut cells = Vec::new();
-    for x in lo[0]..=hi[0] {
-        for y in lo[1]..=hi[1] {
-            for z in lo[2]..=hi[2] {
-                cells.push([x, y, z]);
-            }
-        }
-    }
-    cells
+    let up = Direction::Up.relative_by(shape.bottom_left, shape.height - 1);
+    let far = shape.axis.right().relative_by(shape.bottom_left, shape.width - 1);
+    let lo: BlockPos = std::array::from_fn(|i| shape.bottom_left[i].min(up[i]).min(far[i]));
+    let hi: BlockPos = std::array::from_fn(|i| shape.bottom_left[i].max(up[i]).max(far[i]));
+    cells_in(lo, hi).collect()
 }
 
 /// `PortalShape.createPortalBlocks`: every inside cell written with the frame's axis, flags `18`
@@ -306,9 +277,6 @@ impl<M: WorldMut> WorldMut for Wire<M> {
     }
 }
 
-/// `BlockUtil.FoundRectangle` chosen by `NetherPortalBlock.getExitPortal`: the closest record the
-/// cells still hold, or the frame `createPortal` builds when there is none.
-
 // ---------------------------------------------------------------------------
 // `BlockUtil.getLargestRectangleAround`: the frame read back out of the cells.
 //
@@ -328,11 +296,6 @@ impl<M: WorldMut> WorldMut for Wire<M> {
 /// Both call sites pass `bipush 21` per axis: `getExitPortal @54-59`, `getDimensionTransitionFromExit @37-42`.
 pub const FRAME_LIMIT: i32 = 21;
 
-/// `Direction.get(AxisDirection.NEGATIVE, axis)` for the three axes, as the step it moves by.
-pub const AXIS_X: [i32; 3] = [1, 0, 0];
-pub const AXIS_Y: [i32; 3] = [0, 1, 0];
-pub const AXIS_Z: [i32; 3] = [0, 0, 1];
-
 /// `BlockUtil.IntBounds`: an inclusive run of offsets along one axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct IntBounds {
@@ -341,11 +304,10 @@ struct IntBounds {
 }
 
 /// `BlockUtil.getLimit`: how many cells `dir` away satisfy `held`, at most `limit`.
-fn get_limit(held: &impl Fn(BlockPos) -> bool, from: BlockPos, dir: [i32; 3], limit: i32) -> i32 {
+fn get_limit(held: &impl Fn(BlockPos) -> bool, from: BlockPos, dir: Direction, limit: i32) -> i32 {
     let mut n = 0;
     while n < limit {
-        let at = [from[0] + dir[0] * (n + 1), from[1] + dir[1] * (n + 1), from[2] + dir[2] * (n + 1)];
-        if !held(at) {
+        if !held(dir.relative_by(from, n + 1)) {
             break;
         }
         n += 1;
@@ -387,18 +349,14 @@ fn max_rectangle_location(heights: &[i32]) -> (IntBounds, i32) {
 pub fn largest_rectangle_around(
     world: &impl WorldMut,
     pos: BlockPos,
-    axis1: [i32; 3],
+    axis1: Direction,
     limit1: i32,
-    axis2: [i32; 3],
+    axis2: Direction,
     limit2: i32,
     held: impl Fn(StateId) -> bool,
 ) -> FoundRectangle {
     let held = |p: BlockPos| held(world.cell(p));
-    let neg1 = [-axis1[0], -axis1[1], -axis1[2]];
-    let neg2 = [-axis2[0], -axis2[1], -axis2[2]];
-    let step = |p: BlockPos, dir: [i32; 3], n: i32| {
-        [p[0] + dir[0] * n, p[1] + dir[1] * n, p[2] + dir[2] * n]
-    };
+    let (neg1, neg2) = (axis1.opposite(), axis2.opposite());
     let back1 = get_limit(&held, pos, neg1, limit1);
     let fore1 = get_limit(&held, pos, axis1, limit1);
     let base = back1 as usize;
@@ -410,7 +368,7 @@ pub fn largest_rectangle_around(
     let min_min = bounds[base].min;
     for i in 1..=back1 as usize {
         let previous = bounds[base - i + 1];
-        let at = step(pos, neg1, i as i32);
+        let at = neg1.relative_by(pos, i as i32);
         bounds[base - i] = IntBounds {
             min: get_limit(&held, at, neg2, previous.min),
             max: get_limit(&held, at, axis2, previous.max),
@@ -418,7 +376,7 @@ pub fn largest_rectangle_around(
     }
     for i in 1..=fore1 as usize {
         let previous = bounds[base + i - 1];
-        let at = step(pos, axis1, i as i32);
+        let at = axis1.relative_by(pos, i as i32);
         bounds[base + i] = IntBounds {
             min: get_limit(&held, at, neg2, previous.min),
             max: get_limit(&held, at, axis2, previous.max),
@@ -442,7 +400,7 @@ pub fn largest_rectangle_around(
         }
     }
     FoundRectangle {
-        min_corner: step(step(pos, axis1, best_min - base as i32), axis2, best_at - min_min),
+        min_corner: axis2.relative_by(axis1.relative_by(pos, best_min - base as i32), best_at - min_min),
         axis1_size: best_along,
         axis2_size: best_across,
     }
@@ -454,13 +412,8 @@ pub fn largest_rectangle_around(
 /// `getBlockState(...).getValue(HORIZONTAL_AXIS)` refuses to answer.
 pub fn frame_at(world: &impl WorldMut, pos: BlockPos) -> Option<(FoundRectangle, PortalAxis)> {
     let state = world.cell(pos);
-    let axis = match state.get("axis") {
-        Some("x") => PortalAxis::X,
-        Some("z") => PortalAxis::Z,
-        _ => return None,
-    };
-    let along = if axis == PortalAxis::X { AXIS_X } else { AXIS_Z };
-    let rect = largest_rectangle_around(world, pos, along, FRAME_LIMIT, AXIS_Y, FRAME_LIMIT, |c| c == state);
+    let axis = PortalAxis::of_name(state.get("axis")?)?;
+    let rect = largest_rectangle_around(world, pos, axis.along(), FRAME_LIMIT, Direction::Up, FRAME_LIMIT, |c| c == state);
     (rect.axis1_size > 0 && rect.axis2_size > 0).then_some((rect, axis))
 }
 
