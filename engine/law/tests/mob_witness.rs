@@ -253,11 +253,16 @@ fn both_kinds_obey_the_travel_recurrence() {
             // moveRelative normalizes the input when it is longer than one: the vector is the row's
             // speed (a unit direction at most), times getFrictionInfluencedSpeed's acceleration.
             let a = (m.speed.min(1.0) as f64) * (acceleration as f64);      // moveRelative's input vector
+            // `LivingEntity.aiStep` drops each axis under `0.003` before the AI and the move, so the
+            // velocity the tick carries is the row's own: a row slow enough never leaves the fixed
+            // point under it, which is why the ghost can stand while its gait asks it to walk.
+            let carried = |v: f64| if v.abs() < 0.003 { 0.0 } else { v };
+            let (vx, vz) = (carried(v0.x), carried(v0.z));
             // The position advances by the pre-drag velocity; the drag lands on v * (f * 0.91).
-            assert_eq!(m.position.z, p0.z + (v0.z + a), "{name}: {tick} z position");
-            assert_eq!(m.position.x, p0.x + v0.x, "{name}: {tick} no sideways input");
-            assert_eq!(m.velocity.z, (v0.z + a) * g, "{name}: {tick} z velocity");
-            assert_eq!(m.velocity.x, v0.x * g, "{name}: {tick} x velocity");
+            assert_eq!(m.position.z, p0.z + (vz + a), "{name}: {tick} z position");
+            assert_eq!(m.position.x, p0.x + vx, "{name}: {tick} no sideways input");
+            assert_eq!(m.velocity.z, (vz + a) * g, "{name}: {tick} z velocity");
+            assert_eq!(m.velocity.x, vx * g, "{name}: {tick} x velocity");
             // On the floor the vertical move is clamped, so the drag lands on zero: gravity alone.
             assert_eq!(m.velocity.y, (0.0 - law::basis::body::LIVING.gravity) * law::basis::body::LIVING.drag_y as f64, "{name}: {tick} y velocity");
             assert!(!step.jumped, "{name}: {tick} nothing asked it to step up");

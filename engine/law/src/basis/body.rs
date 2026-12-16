@@ -165,50 +165,87 @@ impl AffineBody {
     }
 }
 
+/// `LivingEntity.aiStep` before the jump: a body that is not the player drops each horizontal axis
+/// under `0.003` and the vertical under `0.003`. The player's arm holds x and z together (its
+/// horizontal distance under `0.003`) and is `core`'s line, not this one.
+#[inline]
+pub fn drop_small_motion(v: &mut Vec3) {
+    if v.x.abs() < 0.003 { v.x = 0.0; }
+    if v.y.abs() < 0.003 { v.y = 0.0; }
+    if v.z.abs() < 0.003 { v.z = 0.0; }
+}
+
+/// `getFluidFallingAdjustedMovement`'s vertical: `y - gravity / 16`, or `-0.003` flat when the fall
+/// already sits at that fixed point (`|y - 0.005| >= 0.003` and `|y - gravity / 16| < 0.003`). No
+/// body in the law sprints, so the jar's `isSprinting` gate is not a parameter here.
+#[inline]
+fn fluid_falling(y: f64, gravity: f64, falling: bool) -> f64 {
+    if gravity == 0.0 { return y; }
+    if falling && (y - 0.005).abs() >= 0.003 && (y - gravity / 16.0).abs() < 0.003 { -0.003 } else { y - gravity / 16.0 }
+}
+
 /// `LivingEntity.travelInLava 30-105`: the medium's own drag and sink, after the move. Deep lava
 /// scales the whole velocity by `0.5`; shallow lava scales `(0.5, 0.8f, 0.5)` and then takes
-/// `getFluidFallingAdjustedMovement`'s vertical (`y - gravity / 16`, or `-0.003` flat when the fall
-/// already sits at that fixed point). Either way the vertical then loses `gravity / 4` — a body in
-/// lava sinks a quarter as fast as it falls, which is why one resting in a pool holds `vy` at
-/// `-0.02` and not at the air's `-0.0784`. No mob in the law sprints, so the jar's `isSprinting`
-/// gate on the falling adjustment is not a parameter here.
+/// `getFluidFallingAdjustedMovement`'s vertical. Either way the vertical then loses `gravity / 4` — a
+/// body in lava sinks a quarter as fast as it falls, which is why one resting in a pool holds `vy`
+/// at `-0.02` and not at the air's `-0.0784`.
 #[inline]
 pub fn lava_drag(v: Vec3, gravity: f64, falling: bool, shallow: bool) -> Vec3 {
-    let adjusted = |y: f64| {
-        if falling && (y - 0.005).abs() >= 0.003 && (y - gravity / 16.0).abs() < 0.003 { -0.003 }
-        else { y - gravity / 16.0 }
-    };
     let sunk = if shallow {
-        Vec3::new(v.x * 0.5, adjusted(v.y * (0.8f32 as f64)), v.z * 0.5)
+        Vec3::new(v.x * 0.5, fluid_falling(v.y * (0.8f32 as f64), gravity, falling), v.z * 0.5)
     } else {
         v.scale(0.5)
     };
     if gravity == 0.0 { sunk } else { sunk.plus(Vec3::new(0.0, -gravity / 4.0, 0.0)) }
 }
 
-/// `LivingEntity.travel`'s medium question: `shouldTravelInFluid` asks `isInLava` (the box stands in
-/// lava at all, `height` its depth) and `travelInLava` takes `isInShallowFluid`'s line,
-/// `getFluidJumpThreshold`: `getEyeHeight() < 0.4 ? 0.0 : 0.4`. `None` is a body out of lava, which
-/// travels in air. Water's arm is not landed: no scenario parts on a living body's motion in water first.
+/// `LivingEntity.travelInWater 0-83`: the water's inertia on every axis — `getWaterSlowDown` `0.8f`
+/// widened (`isSprinting`'s `0.9f`, depth strider's `0.54600006f` lerp and dolphin's grace's `0.96f`
+/// have no row here, and no mob in the law sprints or wears boots) — then the sink. The stroke is
+/// the jar's own `0.02f` because every row's `water_movement_efficiency` is that attribute's
+/// default `0.0`; the lerp it would add is the row it would be.
 #[inline]
-pub fn lava_medium(height: f64, eye: f32) -> Option<bool> {
-    (height > 0.0).then(|| height <= if eye < 0.4 { 0.0 } else { 0.4 })
+pub fn water_drag(v: Vec3, gravity: f64, falling: bool) -> Vec3 {
+    let sunk = v.scale(LIVING.water_drag as f64);
+    Vec3::new(sunk.x, fluid_falling(sunk.y, gravity, falling), sunk.z)
+}
+
+/// `LivingEntity.travel`'s medium question, `shouldTravelInFluid` narrowed to the arms the law has:
+/// `isInWater` first (`travelInWater`), then `isInLava` (`travelInLava`'s `isInShallowFluid` line is
+/// `getFluidJumpThreshold`: `getEyeHeight() < 0.4 ? 0.0 : 0.4`), else air. Each height is the
+/// tallest fluid column the box stands in, `0.0` for a box that touches none of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fluid { Air, Water, Lava { shallow: bool } }
+
+#[inline]
+pub fn fluid(water: f64, lava: f64, eye: f32) -> Fluid {
+    if water > 0.0 { Fluid::Water }
+    else if lava > 0.0 { Fluid::Lava { shallow: lava <= if eye < 0.4 { 0.0 } else { 0.4 } } }
+    else { Fluid::Air }
 }
 
 /// `LivingEntity.travel` once the input is in the velocity: the move (`swept` answers the clip of the
-/// wanted motion, `settle` applies it and stops the hit axes), then the medium's drag — lava's
-/// ([`lava_drag`], `Some(shallow)`) or the air's: `Entity.move`'s `getBlockSpeedFactor` read where
-/// the move left the body (`factor`), then [`LIVING`]'s drag with the ground's `friction` and gravity.
-pub fn travel(p: &mut Vec3, v: &mut Vec3, lava: Option<bool>, friction: f32, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32) -> Moved {
+/// wanted motion, then `restituteMovementAfterCollisions` — a living body's own bounciness is zero,
+/// no row carrying `Attributes.BOUNCINESS`, so a hit axis stops and only a landing on a block that
+/// bounces kicks back, `ground` answering that block as `(bounce, suppressesBounce)`), then
+/// `Entity.move`'s `getBlockSpeedFactor` read where the move left the body (`factor`), then the
+/// medium's drag — water's ([`water_drag`]), lava's ([`lava_drag`]) or the air's ([`LIVING`]'s drag
+/// with the ground's `friction` and gravity).
+pub fn travel(p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32, ground: impl FnOnce(Vec3) -> (f64, bool)) -> Moved {
     let falling = v.y <= 0.0;
-    let moved = settle(p, v, swept(*v));
-    *v = match lava {
-        Some(shallow) => lava_drag(*v, LIVING.gravity, falling, shallow),
-        None => {
-            let f = factor(*p) as f64;
-            let s = if f != 1.0 { v.multiply(Vec3::new(f, 1.0, f)) } else { *v };
-            LIVING.after_move(s, friction, |v| v.y -= LIVING.gravity)   // Attributes.GRAVITY
-        }
+    let moved = Moved::new(*v, swept(*v));
+    if moved.applies() { *p = p.plus(moved.moved); }
+    let vertical = if !moved.below() { 0.0 } else {
+        let (bounce, suppresses) = ground(*p);
+        if -v.y < LIVING.gravity || suppresses { 0.0 } else { bounce }
+    };
+    moved.restitute(v, 0.0, vertical, || (LIVING.gravity, LIVING.drag_y));
+    let f = factor(*p) as f64;
+    let s = if f != 1.0 { v.multiply(Vec3::new(f, 1.0, f)) } else { *v };
+    *v = match medium {
+        Fluid::Water => water_drag(s, LIVING.gravity, falling),
+        Fluid::Lava { shallow } => lava_drag(s, LIVING.gravity, falling, shallow),
+        Fluid::Air => LIVING.after_move(s, friction, |v| v.y -= LIVING.gravity),   // Attributes.GRAVITY
     };
     moved
 }

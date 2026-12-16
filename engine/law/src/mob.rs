@@ -1191,6 +1191,7 @@ impl Mob {
             self.tick_count += 1;                                    // ServerLevel.tickNonPassenger
             self.game_time += 1;                                     // Level.tick
             self.no_action_time += 1;                                // Mob.serverAiStep
+            body::drop_small_motion(&mut self.velocity);              // LivingEntity.aiStep
             travel(world, self, true);
         }
     }
@@ -1198,6 +1199,7 @@ impl Mob {
     /// One tick, in `Mob.serverAiStep`'s order.
     pub fn tick(&mut self, world: &impl World, foes: &[Body], draws: &mut (impl RandomSource + ?Sized)) -> Step {
         let mut out = Step::default();
+        body::drop_small_motion(&mut self.velocity);                  // LivingEntity.aiStep
         let in_water = fluid_height(world, self.box_of(), crate::FluidKind::Water) > 0.0;
         self.ai(&[], self.row.goals, world, Senses { in_water, foes, ..Senses::default() }, draws, &mut out);
         // PathNavigation.tick: drop the waypoints the body stands on, then steer at the next.
@@ -1779,16 +1781,19 @@ fn jump_gate(world: &impl World, m: &mut Mob) -> bool {
 /// its vertical points at the ground it stands on. The live tick always sweeps, so a stale
 /// `on_ground` over a removed block falls as the jar's does. No kind carries `Attributes.BOUNCINESS`.
 fn travel(world: &impl World, m: &mut Mob, rest: bool) {
-    let lava = body::lava_medium(fluid_height(world, m.box_of(), crate::FluidKind::Lava), m.row.eye);
+    let medium = body::fluid(fluid_height(world, m.box_of(), crate::FluidKind::Water), fluid_height(world, m.box_of(), crate::FluidKind::Lava), m.row.eye);
     let f = if m.on_ground { math::modified_friction(world.block(body::below_cell(m.position)).friction, 1.0) } else { 1.0 };
-    // getFrictionInfluencedSpeed, in f32 as the jar computes it.
-    let speed = if lava.is_some() || !m.on_ground { 0.02f32 } else if f as f64 > 0.6 { m.speed * (0.21600002f32 / (f * f * f)) } else { m.speed };
+    // getFrictionInfluencedSpeed, in f32 as the jar computes it. A body in either fluid strokes at
+    // the water's own `0.02` and not at the ground's `getSpeed`.
+    let speed = if medium != body::Fluid::Air || !m.on_ground { 0.02f32 } else if f as f64 > 0.6 { m.speed * (0.21600002f32 / (f * f * f)) } else { m.speed };
     m.velocity = m.velocity.plus(body::input_vector(Vec3::new(m.sideways as f64, 0.0, m.forward as f64), speed, m.y_rot));
-    let known = rest && lava.is_none() && !m.moving() && m.velocity.y <= 0.0;
+    let known = rest && medium == body::Fluid::Air && !m.moving() && m.velocity.y <= 0.0;
     let (bounds, step, on_ground) = (m.box_of(), m.row.step, m.on_ground);
-    let moved = body::travel(&mut m.position, &mut m.velocity, lava, f,
+    let moved = body::travel(&mut m.position, &mut m.velocity, medium, f,
         |w| if known { Vec3::new(w.x, 0.0, w.z) } else { sweep::collide(world, bounds, CollisionContext::empty(bounds.min.y), w, || on_ground, step) },
-        |p| body::speed_factor(world.block(block_pos(p)), world.block(body::below_cell(p))));
+        |p| body::speed_factor(world.block(block_pos(p)), world.block(body::below_cell(p))),
+        // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy` after the move.
+        |p| { let b = world.block(block_pos(Vec3::new(p.x, p.y - 0.2, p.z))); (b.bounce as f64, b.suppresses_bounce) });
     m.horizontal_collision = moved.horizontal();
     m.on_ground = moved.below();
 }

@@ -4072,6 +4072,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 if !self.living_entities[i].alive || self.living_entities[i].spectator {
                     continue;
                 }
+                // `LivingEntity.aiStep`'s first body line, before the AI and the jump: a living body
+                // that is not the player drops each axis under `0.003`.
+                crate::basis::body::drop_small_motion(&mut self.living_entities[i].velocity);
                 let jump = self.think(i);
                 let e = &self.living_entities[i];
                 if !e.no_physics && e.apply_gravity {
@@ -4082,12 +4085,14 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let friction = if e.on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
                     // `LivingEntity.travel`: no `MoveControl` row yet, so the input is zero; the medium,
                     // the move and the drag are the body's.
-                    let lava = crate::basis::body::lava_medium(self.fluid_height(bounds, FluidKind::Lava), e.eye_height);
+                    let medium = crate::basis::body::fluid(self.fluid_height(bounds, FluidKind::Water), self.fluid_height(bounds, FluidKind::Lava), e.eye_height);
                     let (mut position, mut velocity, fall) = (e.position, e.velocity, e.fall_distance);
                     if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
-                    let on_ground = crate::basis::body::travel(&mut position, &mut velocity, lava, friction,
+                    let on_ground = crate::basis::body::travel(&mut position, &mut velocity, medium, friction,
                         |w| self.swept_move(bounds, w, fall),
                         |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
+                        // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy`, after the move.
+                        |p| { let b = self.cell(block_pos(Vec3::new(p.x, p.y - 0.2, p.z))).model_block(); (b.bounce as f64, b.suppresses_bounce) },
                     ).below();
                     let wet = self.fluid_height(Aabb::from_bottom(position, e.width, e.height), FluidKind::Water) > 0.0;
                     let em = &mut self.living_entities[i];
