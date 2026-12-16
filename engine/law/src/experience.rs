@@ -54,15 +54,10 @@ pub const ORB: AffineBody =
 /// the content; the function is `first rung at or below the amount`.
 pub const EXPERIENCE_LADDER: [i32; 11] = [2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1];
 
-/// `ExperienceOrb.getExperienceValue @0-99`.
+/// `ExperienceOrb.getExperienceValue @0-99`: the first rung at or below the amount, else `1`.
 #[inline]
 pub fn experience_value(points: i32) -> i32 {
-    for rung in EXPERIENCE_LADDER {
-        if points >= rung {
-            return rung;
-        }
-    }
-    1
+    EXPERIENCE_LADDER.into_iter().find(|&rung| points >= rung).unwrap_or(1)
 }
 
 /// `ExperienceOrb.awardWithDirection @0-45`: the award is cut into orbs of the ladder's rungs until
@@ -123,10 +118,11 @@ pub enum Exit {
     Despawn,
 }
 
-/// `ExperienceOrb.tick @152-166`: a merge scan runs on the ticks where `tickCount % 20 == 1`.
+/// `ExperienceOrb.tick @152-166`: a merge scan runs on the ticks where `tickCount % 20 == 1` — the
+/// clock's phase read, asked one tick back.
 #[inline]
 pub fn scan_due(tick_count: i32) -> bool {
-    tick_count.rem_euclid(ENTITY_SCAN_PERIOD) == 1
+    crate::basis::clock::in_phase(tick_count - 1, ENTITY_SCAN_PERIOD)
 }
 
 /// `ExperienceOrb.canMerge @0-32`: not removed, the same id class (`(other.id - own.id) % 40 == 0`),
@@ -209,8 +205,5 @@ pub fn tick(
     if orb.on_ground && vertical < -ORB.gravity {
         orb.vel = Vec3::new(orb.vel.x, -vertical * GROUND_BOUNCE, orb.vel.z);
     }
-    if AGE.tick(&mut orb.age) {
-        return Exit::Despawn;
-    }
-    Exit::Running
+    if AGE.tick(&mut orb.age) { Exit::Despawn } else { Exit::Running }
 }
