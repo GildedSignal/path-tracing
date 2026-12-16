@@ -165,6 +165,45 @@ pub const fn next_wake(n: i64, period: i64) -> Option<i64> {
     }
 }
 
+/// A periodic row: the first tick it lands on, the spacing after that, and the tick it stops at
+/// (exclusive; [`NEVER`] for a row that does not stop). An item's move gait, its merge cadence and an
+/// effect's fire are this row with different numbers; its landings are [`next_wake`] counted from
+/// `first`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Period { pub first: i32, pub every: i32, pub ends: i32 }
+
+/// The end of a row that never stops: no tick is past it.
+pub const NEVER: i32 = i32::MAX;
+
+impl Period {
+    pub const fn new(first: i32, every: i32) -> Self { Self { first, every, ends: NEVER } }
+
+    /// The row on `origin`'s phase whose first landing is the first at or after `now`.
+    pub fn after(origin: i32, every: i32, now: i32) -> Self { Self::new(Self::new(origin, every).at(now), every) }
+
+    /// The first landing at or after `now`: the skip, asked from `first`.
+    pub fn at(&self, now: i32) -> i32 {
+        next_wake(i64::from(now - self.first), i64::from(self.every)).map_or(NEVER, |n| self.first + n as i32)
+    }
+
+    /// It lands on `now`, before the row ends.
+    pub fn fires(&self, now: i32) -> bool { now < self.ends && self.at(now) == now }
+
+    /// Re-time the row: its next landing is the first one at or after `now` on the new spacing.
+    pub fn retime(&mut self, every: i32, now: i32) { *self = Self { ends: self.ends, ..Self::after(self.first, every, now) } }
+
+    /// Every landing, for a witness to read.
+    pub fn offsets(&self) -> impl Iterator<Item = i32> + '_ {
+        let (mut next, every, ends) = (self.first, self.every, self.ends);
+        std::iter::from_fn(move || {
+            if next >= ends { return None; }
+            let at = next;
+            next += every;
+            Some(at)
+        })
+    }
+}
+
 /// The cooldowns: `LivingEntity.noJumpDelay` and `invulnerableTime` (baseTick), `Player.jumpTriggerTime`
 /// (aiStep @0-14), `LocalPlayer.sprintTriggerTime` (aiStep @0-14): -1 a tick while positive.
 pub const COOLDOWN: Cooldown = Cooldown { step: -1, pin: 0 };

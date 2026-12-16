@@ -56,7 +56,7 @@ pub const WITHER_DAMAGE_BASE_INTERVAL: i32 = 40;
 /// named here for the `WITHER_EFFECT_TICK` rows that drive it.
 #[inline]
 pub const fn wither_should_apply_effect_tick(duration: i32, amplifier: i32) -> bool {
-    crate::effects::period_fires(duration, amplifier, WITHER_DAMAGE_BASE_INTERVAL)
+    crate::basis::clock::in_phase(duration, crate::effects::interval(WITHER_DAMAGE_BASE_INTERVAL, amplifier))
 }
 
 // ============================================================================

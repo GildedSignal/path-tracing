@@ -18,6 +18,7 @@
 use crate::certificate::{Certificate, Class, Crossing, Dep, Deps, Evidence, Generator, Local, Seat, Table};
 use crate::ticks::TickPriority;
 use crate::{math, Aabb, BlockPos, Vec3};
+pub use crate::basis::clock::Period;
 
 // ============================================================================
 // 0. Quantities with capacity: an amount inside a band
@@ -384,51 +385,6 @@ pub const REST_MOVE_MODULUS: i32 = 4; // tick 251: (tickCount + id) % 4
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Fluid { #[default] None, Water, Lava }
 
-/// The first tick at or after `now` in the arithmetic progression `origin, origin + every, ...`.
-/// `basis::clock::next_wake` is this same arithmetic with its origin at 0, so the periodic rows of
-/// both this file and `effects` derive their schedule here instead of decrementing a counter.
-fn on_or_after(origin: i32, every: i32, now: i32) -> i32 {
-    debug_assert!(every > 0);
-    now + (origin - now).rem_euclid(every)
-}
-
-/// A periodic row of the clock: the first tick it lands on, the spacing after that, and the tick it
-/// stops at (exclusive; [`NEVER`] for a row that does not stop). `clock::next_wake` is the
-/// arithmetic under [`at`](Period::at); the item's move gait, the item's merge cadence and an
-/// effect's fire are the same row with different numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Period { pub first: i32, pub every: i32, pub ends: i32 }
-
-/// The end of a row that never stops: no tick is past it.
-pub const NEVER: i32 = i32::MAX;
-
-impl Period {
-    pub const fn new(first: i32, every: i32) -> Self { Self { first, every, ends: NEVER } }
-
-    /// The first landing at or after `now`.
-    pub fn at(&self, now: i32) -> i32 { on_or_after(self.first, self.every, now) }
-
-    /// It lands on `now`, before the row ends.
-    pub fn fires(&self, now: i32) -> bool { now < self.ends && self.at(now) == now }
-
-    /// Re-time the row: its next landing is the first one at or after `now` on the new spacing.
-    pub fn retime(&mut self, every: i32, now: i32) {
-        self.first = on_or_after(self.first, every, now);
-        self.every = every;
-    }
-
-    /// Every landing, for a witness to read.
-    pub fn offsets(&self) -> impl Iterator<Item = i32> + '_ {
-        let (mut next, every, ends) = (self.first, self.every, self.ends);
-        std::iter::from_fn(move || {
-            if next >= ends { return None; }
-            let at = next;
-            next += every;
-            Some(at)
-        })
-    }
-}
-
 /// The four times an item at rest can have something happen: the schedule it carries from the
 /// moment it comes to rest. Every time is an ABSOLUTE tick, and between them nothing runs — so
 /// an at-rest item costs no per-tick work at all, and the schedule says when to look again.
@@ -463,8 +419,8 @@ impl Rest {
         let despawn_at = (age != INFINITE_LIFETIME_AGE).then(|| now + (LIFETIME - age).max(0));
         Self {
             pickup_at,
-            gait: Period::new(on_or_after(-id, REST_MOVE_MODULUS, now + 1), REST_MOVE_MODULUS),
-            merge: Period::new(on_or_after(0, MERGE_INTERVAL_RESTING, now + 1), MERGE_INTERVAL_RESTING),
+            gait: Period::after(-id, REST_MOVE_MODULUS, now + 1),
+            merge: Period::after(0, MERGE_INTERVAL_RESTING, now + 1),
             despawn_at,
         }
     }
@@ -1001,7 +957,7 @@ pub struct RestFacts {
 /// The seat an item's rest entry sits in. The wheel's `Generator` registry names three owners and
 /// none of them is an item, so this borrows `Gait`; the honest fix is an `Items` variant in
 /// `certificate.rs`, which is not this lane's file and is named in the report.
-fn rest_seat(class: Class, id: i64, row: u16) -> Seat {
+pub(crate) fn rest_seat(class: Class, id: i64, row: u16) -> Seat {
     Seat {
         class,
         priority: TickPriority::Normal,

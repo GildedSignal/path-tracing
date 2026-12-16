@@ -17,9 +17,10 @@
 //! cooldown in the same pass. A tick here assumes that decrement already
 //! happened (`ServerResourceEvent::HurtCooldownTick`).
 
-use crate::certificate::{Certificate, Class, Deps, Evidence, Generator, Local, Seat, Table};
+use crate::basis::clock::in_phase;
+use crate::certificate::{Certificate, Class, Deps};
+use crate::items::rest_seat;
 use crate::state::PlayerState;
-use crate::ticks::TickPriority;
 
 /// The kit's verbs for the effects the bot's plan consumes. A block is its
 /// answers to the kit's verbs; an effect is its answers to these.
@@ -48,7 +49,7 @@ impl EffectKind {
 /// Computed once — at `new`, and again in `update` when a stronger dose lands — instead of asking
 /// `duration % interval` on every tick: the modulo was the crossing discovered late, and this row is
 /// the same crossing computed forward.
-pub use crate::items::Period;
+pub use crate::basis::clock::Period;
 
 impl Period {
     /// `base >> amplifier` ticks between fires. `None` when there is no countdown to schedule: an
@@ -72,14 +73,6 @@ impl Period {
 #[inline]
 pub const fn interval(base: i32, amplifier: i32) -> i32 {
     base >> (amplifier & 31)
-}
-
-/// The periodic row of `MobEffect.shouldApplyEffectTickThisTick`, once for every kind that has one:
-/// `counter` is the countdown, or the entity's tick count while the duration is infinite.
-#[inline]
-pub const fn period_fires(counter: i32, amplifier: i32, base: i32) -> bool {
-    let every = interval(base, amplifier);
-    every <= 0 || counter.rem_euclid(every) == 0
 }
 
 /// `net.minecraft.world.effect.MobEffectInstance` in the tick-relevant fields.
@@ -136,9 +129,9 @@ impl MobEffectInstance {
     pub fn should_apply_effect_tick_this_tick(&self, duration: i32) -> bool {
         match self.kind {
             // PoisonMobEffect 25, WitherMobEffect 40, RegenerationMobEffect 50.
-            EffectKind::Poison => period_fires(duration, self.amplifier, 25),
-            EffectKind::Wither => period_fires(duration, self.amplifier, 40),
-            EffectKind::Regeneration => period_fires(duration, self.amplifier, 50),
+            EffectKind::Poison => in_phase(duration, interval(25, self.amplifier)),
+            EffectKind::Wither => in_phase(duration, interval(40, self.amplifier)),
+            EffectKind::Regeneration => in_phase(duration, interval(50, self.amplifier)),
             // HungerMobEffect / AbsorptionMobEffect: every tick.
             EffectKind::Hunger | EffectKind::Absorption => true,
             // InstantaneousMobEffect: duration >= 1.
@@ -374,29 +367,16 @@ pub struct PeriodFacts {
     pub row: u16,
 }
 
-/// The seat. The wheel's `Generator` registry names three owners and none is an effect, so this
-/// borrows `Gait`; the honest fix is an `Effect` variant in `certificate.rs`, named in the report.
-fn period_seat(row: u16) -> Seat {
-    Seat {
-        class: Class::Gait,
-        priority: TickPriority::Normal,
-        id: 0,
-        owner: Generator::Gait,
-        evidence: Evidence { table: Table::ItemsRest, row },
-        local: Local::ROOT,
-    }
-}
-
 /// The effect's period as one wheel entry: a period is a gait `first + k*every`, ending when the
 /// countdown is spent, so the entry owes nothing past that end. The derive is this same function,
 /// which is why it has no second name.
 pub fn period_certificate(facts: &PeriodFacts) -> Certificate<PeriodCause, PeriodFacts> {
     match Period::of(facts.duration, facts.amplifier, facts.base) {
         Some(period) => crate::items::gait_entry(
-            period_seat(facts.row), Deps::of(&[]), period.ends.max(0) as u64, period_certificate, period, PeriodCause::Fire,
+            rest_seat(Class::Gait, 0, facts.row), Deps::of(&[]), period.ends.max(0) as u64, period_certificate, period, PeriodCause::Fire,
         ),
         // An infinite duration reads the entity's tick count: no countdown, so no schedule.
-        None => Certificate::nothing(period_seat(facts.row), Deps::of(&[]), u64::MAX, period_certificate),
+        None => Certificate::nothing(rest_seat(Class::Gait, 0, facts.row), Deps::of(&[]), u64::MAX, period_certificate),
     }
 }
 
