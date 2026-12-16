@@ -13,6 +13,13 @@
 //!    over cells, two walks per update (`SOUTH`/`WEST` in the fixed order), with the hook's two-bit
 //!    feedback as its only event beyond a cell write, shears disarm at `flags = 260`, the delay-0
 //!    echo, and the phantom-powered removal.
+//! 6. Beacon, 7. conduit, 8. bell, 9. command block: four block entities whose whole law is a tier
+//!    table, a tick state machine or a clock — no world scan the law does not already hold. The
+//!    beacon's pyramid is its four rings (`BEACON_TIERS`), its reach and duration are two formulas
+//!    of the level, and its turn is one `% 80`; the bell is four counters and two radii; the
+//!    conduit's 42-cell frame is a predicate on an offset, its reach a division of the block count,
+//!    and its one server draw the ambient sound's delay; the command block books every tick one
+//!    tick ahead and walks its chain in the facing it holds.
 //!
 //! Block identity is strictly data-driven (`BlockId` and properties, never block-name strings), and
 //! so is every pressed-block answer: the numbers live in the rows, the code reads them.
@@ -1367,3 +1374,482 @@ mod plate_occupancy {
         assert!(occ.touching().is_empty());
     }
 }
+
+// ============================================================================
+// 6. Beacon: the pyramid's tier, and one turn every eighty ticks
+// ============================================================================
+
+/// `BeaconBlockEntity.MAX_LEVELS`: the four rings a pyramid holds.
+pub const BEACON_MAX_LEVELS: i32 = 4;
+/// `BeaconBlockEntity.LEVELS_NEEDED_FOR_SECONDARY`: only the full pyramid takes a second power.
+pub const BEACON_LEVELS_NEEDED_FOR_SECONDARY: i32 = 4;
+/// `BeaconBlockEntity.BLOCKS_CHECK_PER_TICK`: the beam's cursor walks ten cells a tick.
+pub const BEACON_BLOCKS_CHECK_PER_TICK: i32 = 10;
+/// `BeaconBlockEntity.tick@366-376`: `gameTime % 80 == 0` is the beacon's one turn.
+pub const BEACON_TURN_TICKS: u64 = 80;
+
+/// `BEACON_EFFECTS`' six powers. A power's tier is the pyramid level that unlocks it
+/// (`getRequiredLevelsFor@0-56`), so the table below is the whole of which effect at which level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeaconPower {
+    Speed,
+    Haste,
+    Resistance,
+    JumpBoost,
+    Strength,
+    Regeneration,
+}
+
+/// `BeaconBlockEntity.BEACON_EFFECTS` (`<clinit>@0-33`), one row per pyramid level. `VALID_EFFECTS`
+/// (`<clinit>@36-65`) is this table flattened, so the menu cannot offer a power before its tier.
+pub const BEACON_TIERS: [&[BeaconPower]; 4] = [
+    &[BeaconPower::Speed, BeaconPower::Haste],
+    &[BeaconPower::Resistance, BeaconPower::JumpBoost],
+    &[BeaconPower::Strength],
+    &[BeaconPower::Regeneration],
+];
+
+/// `BeaconBlockEntity.getRequiredLevelsFor` (`@0-56`): the tier a power sits in, plus one;
+/// `Integer.MAX_VALUE` for a power in no tier, and zero for no power at all.
+pub fn beacon_required_levels(power: Option<BeaconPower>) -> i32 {
+    let Some(power) = power else { return 0 };
+    for (tier, row) in BEACON_TIERS.iter().enumerate() {
+        if row.contains(&power) {
+            return tier as i32 + 1;
+        }
+    }
+    i32::MAX
+}
+
+/// `BeaconBlockEntity.validateEffects` (`@0-66`): what the menu refuses — a secondary below the
+/// full pyramid, a power above the pyramid, `Regeneration` as the primary, and a secondary that
+/// repeats the primary. `applyEffects` reads the pair itself, so this is the menu's rule and not the
+/// block's: a duplicate written through NBT still lands (see `beacon_doses`).
+pub fn beacon_validate_effects(primary: Option<BeaconPower>, secondary: Option<BeaconPower>, levels: i32) -> bool {
+    if secondary.is_some() && levels < BEACON_LEVELS_NEEDED_FOR_SECONDARY {
+        return false;
+    }
+    let first = beacon_required_levels(primary);
+    let second = beacon_required_levels(secondary);
+    if first > levels || second > levels {
+        return false;
+    }
+    if first >= BEACON_LEVELS_NEEDED_FOR_SECONDARY {
+        return false;
+    }
+    if second != 0 && second < BEACON_LEVELS_NEEDED_FOR_SECONDARY && primary == secondary {
+        return false;
+    }
+    true
+}
+
+/// `applyEffects@12-19`: `levels * 10 + 10` blocks of reach — 20 at one ring, 50 at four.
+pub fn beacon_range(levels: i32) -> f64 {
+    (levels * 10 + 10) as f64
+}
+
+/// `applyEffects@42-51`: `(9 + levels * 2) * 20` ticks — 220 at one ring, 340 at four.
+pub fn beacon_duration(levels: i32) -> i32 {
+    (9 + levels * 2) * 20
+}
+
+/// One effect instance `applyEffects` lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeaconDose {
+    pub power: BeaconPower,
+    pub duration: i32,
+    pub amplifier: i32,
+}
+
+/// `applyEffects` (`@0-216`): the two doses a turn lands on every player in the box. The amplifier
+/// is one only at the full pyramid whose two slots hold the same power — the jar compares the pair
+/// with `Objects.equals`, so a duplicate stored through NBT doubles the primary even though the menu
+/// refuses that pair (`validateEffects@42-64`). The secondary lands at amplifier zero, only at the
+/// full pyramid, and only when it is not the primary; a secondary stored below four lands nothing.
+pub fn beacon_doses(levels: i32, primary: Option<BeaconPower>, secondary: Option<BeaconPower>) -> [Option<BeaconDose>; 2] {
+    let Some(primary) = primary else { return [None, None] };
+    let duration = beacon_duration(levels);
+    let full = levels >= BEACON_LEVELS_NEEDED_FOR_SECONDARY;
+    let amplifier = if full && secondary == Some(primary) { 1 } else { 0 };
+    let second = match secondary {
+        Some(power) if full && power != primary => Some(BeaconDose { power, duration, amplifier: 0 }),
+        _ => None,
+    };
+    [Some(BeaconDose { power: primary, duration, amplifier }), second]
+}
+
+/// `applyEffects@53-76` and `ConduitBlockEntity.applyEffects@56-81`: one box for both — the block's
+/// own cube, inflated by the reach, then extended upward by the world's height
+/// (`expandTowards(0, level.getHeight(), 0)`), which is why neither effect stops at the build limit
+/// but both stop at the box's sides.
+pub fn block_reach_box(pos: BlockPos, range: f64, height: i32) -> Aabb {
+    let [x, y, z] = pos;
+    let (x, y, z) = (x as f64, y as f64, z as f64);
+    Aabb::new(x - range, y - range, z - range, x + 1.0 + range, y + 1.0 + range, z + 1.0 + range)
+        .expand(Vec3::new(0.0, height as f64, 0.0))
+}
+
+/// `BeaconBlockEntity.updateBase` (`@0-129`): the pyramid's level. Layer `i` stands while `y - i`
+/// is inside the world and every cell of its `(2i+1)²` layer is a `#beacon_base_blocks` block; the
+/// first layer that fails stops the count, so a hole in the first ring costs every level above it.
+/// `layer_full` is the world's answer for one layer — the law holds the count, not the tag.
+pub fn beacon_base_levels(min_y: i32, y: i32, mut layer_full: impl FnMut(i32) -> bool) -> i32 {
+    let mut levels = 0;
+    for ring in 1..=BEACON_MAX_LEVELS {
+        if y - ring < min_y || !layer_full(ring) {
+            break;
+        }
+        levels = ring;
+    }
+    levels
+}
+
+/// Where the beam's cursor starts (`tick@18-70`): a scan restarts at the beacon's own cell when
+/// `lastCheckY` is below it, and resumes one cell above `lastCheckY` otherwise. The restart leaves
+/// `lastCheckY = y - 1`, below the beacon, which is what asks the next tick to scan again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeaconScan {
+    pub from: i32,
+    pub last_check_y: i32,
+    pub restart: bool,
+}
+
+/// `BeaconBlockEntity.tick@18-70`.
+pub fn beacon_scan_start(last_check_y: i32, y: i32) -> BeaconScan {
+    if last_check_y < y {
+        BeaconScan { from: y, last_check_y: y - 1, restart: true }
+    } else {
+        BeaconScan { from: last_check_y + 1, last_check_y, restart: false }
+    }
+}
+
+/// `BeaconBlockEntity.tick@127-141`: the cells this tick reads — the ten-cell budget, cut by the
+/// surface. A scan therefore commits `ceil(cells / 10)` ticks after it starts.
+pub fn beacon_scan_cells(cursor_y: i32, top: i32) -> i32 {
+    (top - cursor_y + 1).clamp(0, BEACON_BLOCKS_CHECK_PER_TICK)
+}
+
+/// What one beacon turn does (`tick@360-449`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BeaconTurn {
+    /// `@379-402`: the pyramid is re-read only once a beam list has been committed, and the jar
+    /// reads `!beamSections.isEmpty()` there (`@388` jumps over the read when the list is empty).
+    pub rereads_base: bool,
+    /// `@405-446`: the effects and `BEACON_AMBIENT` land only while a beam list is committed and
+    /// the level read before this turn is above zero.
+    pub lands_effects: bool,
+}
+
+/// The turn: `gameTime % 80 == 0`, gated twice on the committed beam list. The list is a client
+/// render list the server fills too, and `BeaconBlock implements BeaconBeamBlock`, so a scan that
+/// starts at the beacon already holds one section: `beam_committed` is false only while the first
+/// scan runs, and the gate is then "the pyramid was read at least once".
+///
+/// The level the same turn reads does not feed the effects — the jar tests `levels` at `@406` before
+/// the re-read assigns it, so a pyramid that has just risen lands its effects one turn later.
+pub fn beacon_turn(game_time: u64, beam_committed: bool, levels: i32) -> BeaconTurn {
+    let turn = game_time % BEACON_TURN_TICKS == 0;
+    BeaconTurn {
+        rereads_base: turn && beam_committed,
+        lands_effects: turn && beam_committed && levels > 0,
+    }
+}
+
+// ============================================================================
+// 7. Conduit: the 42-cell frame, and the two clocks that read it
+// ============================================================================
+
+/// `ConduitBlockEntity.MIN_ACTIVE_SIZE`: the frame blocks that make the conduit active.
+pub const CONDUIT_MIN_ACTIVE_SIZE: usize = 16;
+/// `ConduitBlockEntity.MIN_KILL_SIZE`: the frame size that hunts — the whole 42-cell frame.
+pub const CONDUIT_MIN_KILL_SIZE: usize = 42;
+/// `ConduitBlockEntity.KILL_RANGE`: the hunting reach, from the conduit's own cell.
+pub const CONDUIT_KILL_RANGE: f64 = 8.0;
+/// `ConduitBlockEntity.BLOCK_REFRESH_RATE`: the frame is re-read on `gameTime % 40 == 0`
+/// (`serverTick@22-30`; the constant is `2` seconds).
+pub const CONDUIT_REFRESH_TICKS: u64 = 40;
+/// `ConduitBlockEntity.EFFECT_DURATION`: 13 seconds. The tick writes the number out as `260`
+/// (`applyEffects@167`), so the constant and the effect are one fact in two places.
+pub const CONDUIT_EFFECT_SECONDS: i32 = 13;
+/// The ticks the conduit power effect carries: `EFFECT_DURATION * 20`.
+pub const CONDUIT_POWER_TICKS: i32 = CONDUIT_EFFECT_SECONDS * 20;
+/// `serverTick@138-146`: an active conduit's ambient sound every `gameTime % 80 == 0`.
+pub const CONDUIT_AMBIENT_TICKS: u64 = 80;
+/// `serverTick@173-193`: the short ambient sound lands `60` ticks after the last one, plus a draw.
+pub const CONDUIT_AMBIENT_GAP: u64 = 60;
+/// The draw's bound: `random.nextInt(40)`. The conduit's only server RNG.
+pub const CONDUIT_AMBIENT_JITTER: u32 = 40;
+
+/// `ConduitBlockEntity.updateShape@99-258`: the cells of the 5×5×5 shell that sit on an axial plane
+/// (`x`, `y` or `z` zero) and reach ±2 on another axis — 42 cells, the `MIN_KILL_SIZE`. The inner
+/// 3×3×3 is skipped (the twenty-seven cells the water test owns), and the three planes are one
+/// condition rather than three passes, so a cell on two planes at once is still one entry: the list
+/// the jar counts is the cells' count.
+pub fn conduit_is_frame([x, y, z]: BlockPos) -> bool {
+    let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+    if ax <= 1 && ay <= 1 && az <= 1 {
+        return false;
+    }
+    (x == 0 && (ay == 2 || az == 2)) || (y == 0 && (ax == 2 || az == 2)) || (z == 0 && (ax == 2 || ay == 2))
+}
+
+/// `updateShape@279-295`: the conduit is active once the frame holds `MIN_ACTIVE_SIZE` blocks.
+pub fn conduit_active(size: usize) -> bool {
+    size >= CONDUIT_MIN_ACTIVE_SIZE
+}
+
+/// `updateHunting@0-20`: it hunts (and so attacks) once the frame holds all `MIN_KILL_SIZE`.
+pub fn conduit_hunting(size: usize) -> bool {
+    size >= CONDUIT_MIN_KILL_SIZE
+}
+
+/// `applyEffects@1-14`: `size / 7 * 16` — integer division, so 16..20 blocks reach 32, 21..27 reach
+/// 48, and the full frame reaches 96.
+pub fn conduit_effect_range(size: usize) -> i32 {
+    (size / 7 * 16) as i32
+}
+
+/// The conduit's clocks (`serverTick@0-210`): the frame on `gameTime % 40 == 0`, the ambient sound
+/// on `gameTime % 80 == 0` while active, and the short sound whenever the game has passed
+/// `next_ambient` — which is the one draw, re-arming through `conduit_next_ambient`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConduitTurn {
+    pub rereads_frame: bool,
+    pub ambient: bool,
+    pub short_ambient: bool,
+}
+
+/// `ConduitBlockEntity.serverTick@0-210`.
+pub fn conduit_turn(game_time: u64, active: bool, next_ambient: u64) -> ConduitTurn {
+    ConduitTurn {
+        rereads_frame: game_time % CONDUIT_REFRESH_TICKS == 0,
+        ambient: active && game_time % CONDUIT_AMBIENT_TICKS == 0,
+        short_ambient: active && game_time > next_ambient,
+    }
+}
+
+/// `serverTick@173-193`: `gameTime + 60 + random.nextInt(40)`. `draw` is that draw's value.
+pub fn conduit_next_ambient(game_time: u64, draw: u32) -> u64 {
+    game_time + CONDUIT_AMBIENT_GAP + draw as u64
+}
+
+/// `updateDestroyTarget@0-54`: the hunted body is kept while it is alive and its square distance is
+/// under `KILL_RANGE²` (`BlockPos.closerThan` is strict); a hunting conduit with no reference picks
+/// one with `Util.getRandom` (the draw `selectNewTarget@28-36` takes).
+pub fn conduit_keeps_target(hunting: bool, present: bool, alive: bool, distance_sqr: f64) -> bool {
+    hunting && present && alive && distance_sqr < CONDUIT_KILL_RANGE * CONDUIT_KILL_RANGE
+}
+
+// ============================================================================
+// 8. Bell: a fifty-tick ring, and the forty-tick resonation it can carry
+// ============================================================================
+
+/// `BellBlockEntity.DURATION`: the ring's fifty ticks.
+pub const BELL_RING_TICKS: u32 = 50;
+/// `BellBlockEntity.GLOW_DURATION`: the ticks the server's end action glows a raider.
+pub const BELL_GLOW_TICKS: i32 = 60;
+/// `BellBlockEntity.MIN_TICKS_BETWEEN_SEARCHES`: the nearby list's sixty-tick life.
+pub const BELL_SEARCH_TICKS: u64 = 60;
+/// `BellBlockEntity.MAX_RESONATION_TICKS`: the resonation's forty ticks before the action runs.
+pub const BELL_RESONATION_TICKS: u32 = 40;
+/// `BellBlockEntity.TICKS_BEFORE_RESONATION`: five ticks of ring before a raider can resonate it.
+pub const BELL_TICKS_BEFORE_RESONATION: u32 = 5;
+/// `BellBlockEntity.SEARCH_RADIUS`.
+pub const BELL_SEARCH_RADIUS: f64 = 48.0;
+/// `BellBlockEntity.HEAR_BELL_RADIUS`: what a brain remembers as `HEARD_BELL_TIME`.
+pub const BELL_HEAR_RADIUS: f64 = 32.0;
+/// `BellBlockEntity.HIGHLIGHT_RAIDERS_RADIUS`: what the end action glows.
+pub const BELL_GLOW_RADIUS: f64 = 48.0;
+
+/// The bell's four ticking fields. `clickDirection` is the write's, not the tick's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BellState {
+    pub shaking: bool,
+    pub ticks: u32,
+    pub resonating: bool,
+    pub resonation_ticks: u32,
+}
+
+/// What the bell's tick asks for, beyond the state it leaves: the resonation's start sound, and its
+/// end action — the client shows particles, the server glows the raiders for `GLOW_DURATION`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BellRing {
+    Nothing,
+    Resonate,
+    EndAction,
+}
+
+/// `BellBlockEntity.tick` (`@0-128`), the same row on both sides. The order is the jar's: the ring
+/// is stepped and reset first, so the tick that ends a fifty-tick ring cannot also resonate it.
+pub fn bell_tick(state: BellState, raiders_nearby: bool) -> (BellState, BellRing) {
+    let mut state = state;
+    let mut ring = BellRing::Nothing;
+    if state.shaking {
+        state.ticks += 1;
+    }
+    if state.ticks >= BELL_RING_TICKS {
+        state.shaking = false;
+        state.ticks = 0;
+    }
+    if state.ticks >= BELL_TICKS_BEFORE_RESONATION && state.resonation_ticks == 0 && raiders_nearby {
+        state.resonating = true;
+        ring = BellRing::Resonate;
+    }
+    if state.resonating {
+        if state.resonation_ticks < BELL_RESONATION_TICKS {
+            state.resonation_ticks += 1;
+        } else {
+            state.resonating = false;
+            ring = BellRing::EndAction;
+        }
+    }
+    (state, ring)
+}
+
+/// `BellBlockEntity.onHit` (`@5-47`): a hit takes the direction and either rewinds a ring already
+/// running or starts one. The two branches differ only while `ticks` is non-zero with `shaking`
+/// false, which the tick above never leaves.
+pub fn bell_hit(state: BellState) -> BellState {
+    BellState {
+        shaking: true,
+        ticks: if state.shaking { 0 } else { state.ticks },
+        ..state
+    }
+}
+
+/// `BellBlockEntity.triggerEvent` (`@0-33`), the server's block event 1: `updateEntities` is called
+/// (which rebuilds the nearby list when `bell_search_due` says so), the resonation is rewound, and
+/// the ring restarts. `resonating` is not cleared — the jar leaves a resonation running into the new
+/// ring.
+pub fn bell_ring_event(state: BellState) -> BellState {
+    BellState { shaking: true, ticks: 0, resonation_ticks: 0, ..state }
+}
+
+/// `BellBlockEntity.updateEntities@5-30`: the nearby list is rebuilt when the game has passed
+/// `lastRing + 60`, or when there is no list yet.
+pub fn bell_search_due(game_time: u64, last_ring: u64, has_list: bool) -> bool {
+    game_time > last_ring + BELL_SEARCH_TICKS || !has_list
+}
+
+// ============================================================================
+// 9. Command block: every tick booked one tick ahead, and the chain it walks
+// ============================================================================
+
+/// The delay every command-block tick is booked at: `Level.scheduleTick(pos, block, 1)`
+/// (`CommandBlock.setPoweredAndUpdate@48-55`, `tick@124-131`, `CommandBlockEntity.scheduleTick@20-30`).
+pub const COMMAND_BLOCK_DELAY: i32 = 1;
+/// `GameRules.MAX_COMMAND_SEQUENCE_LENGTH`'s default: the chain's budget. It is a game rule
+/// (`CommandBlock.executeChain@5-25`, `@184-207`), not a constant of the block.
+pub const COMMAND_SEQUENCE_LENGTH: i32 = 65536;
+
+/// `CommandBlockEntity.getMode` (`@0-50`): which of the three blocks a state is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandMode {
+    /// `COMMAND_BLOCK`: runs on the signal's edge only.
+    Redstone,
+    /// `REPEATING_COMMAND_BLOCK`: runs every tick while powered or automatic.
+    Auto,
+    /// `CHAIN_COMMAND_BLOCK`: never ticks; `executeChain` walks it.
+    Sequence,
+}
+
+/// One scheduled tick's decision, `CommandBlock.tick` (`@0-181`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandTick {
+    /// `execute(...)` runs: the command, if any, then the chain in the facing.
+    pub executes: bool,
+    /// `setSuccessCount(0)`: a conditional block whose condition failed.
+    pub zero_success: bool,
+    /// `scheduleTick(pos, this, 1)`: an automatic block keeps running, powered or not.
+    pub reschedules: bool,
+    /// The condition flag the turn leaves (`markConditionMet` in `AUTO`, unchanged otherwise).
+    pub condition_met: bool,
+}
+
+/// `CommandBlock.tick` (`@0-181`): the tick reads `wasConditionMet()` — never the flag it writes in
+/// the same turn — and `AUTO` re-books itself while it is powered or automatic; `REDSTONE` runs on
+/// the edge that scheduled it; `SEQUENCE` does nothing, because only the chain walk runs it.
+pub fn command_block_tick(
+    mode: CommandMode,
+    condition_met: bool,
+    powered: bool,
+    automatic: bool,
+    conditional: bool,
+    mark_condition_met: bool,
+) -> CommandTick {
+    let zero_success = !condition_met && conditional;
+    match mode {
+        CommandMode::Auto => CommandTick {
+            executes: condition_met,
+            zero_success,
+            reschedules: powered || automatic,
+            condition_met: mark_condition_met,
+        },
+        CommandMode::Redstone => CommandTick { executes: condition_met, zero_success, reschedules: false, condition_met },
+        CommandMode::Sequence => CommandTick { executes: false, zero_success: false, reschedules: false, condition_met },
+    }
+}
+
+/// `CommandBlockEntity.markConditionMet` (`@0-112`): the flag a turn leaves — always true unless
+/// the block is conditional, and then the block behind's success count beating zero. `behind` is
+/// that answer, or `None` when the cell behind is not a command block at all.
+pub fn command_mark_condition(conditional: bool, behind: Option<bool>) -> bool {
+    if conditional {
+        behind == Some(true)
+    } else {
+        true
+    }
+}
+
+/// `CommandBlock.setPoweredAndUpdate` (`@0-55`): a neighbour's signal edge. `true` is the delay-1
+/// booking; a block that has just become powered and is automatic or a chain block runs by itself
+/// and is not scheduled here.
+pub fn command_set_powered(mode: CommandMode, automatic: bool, was_powered: bool, powered: bool) -> bool {
+    if powered == was_powered {
+        return false;
+    }
+    !(powered && (automatic || mode == CommandMode::Sequence))
+}
+
+/// How the chain's walk leaves one cell, `CommandBlock.executeChain` (`@27-181`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainStep {
+    /// Not a chain command block in sequence mode: the walk stops here.
+    Stops,
+    /// Passed through: an unpowered chain cell, or a condition that failed on a cell that is not
+    /// conditional. The walk goes on to the next cell.
+    Continues,
+    /// The cell's command returned false: the walk ends after this cell.
+    Breaks,
+}
+
+/// One cell as the walk reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainCell {
+    pub chain: bool,
+    pub sequence: bool,
+    pub powered: bool,
+    pub automatic: bool,
+    pub conditional: bool,
+    /// `markConditionMet()`'s answer at this cell.
+    pub condition_met: bool,
+    /// `BaseCommandBlock.performCommand`, when the condition stands.
+    pub performed: bool,
+}
+
+/// `CommandBlock.executeChain` (`@27-181`): the whole walk in one cell — an unpowered chain cell is
+/// passed through rather than ending the chain, and only a command that returns false ends it.
+pub fn command_chain_step(cell: ChainCell) -> ChainStep {
+    if !cell.chain || !cell.sequence {
+        return ChainStep::Stops;
+    }
+    if !(cell.powered || cell.automatic) {
+        return ChainStep::Continues;
+    }
+    match (cell.condition_met, cell.performed) {
+        (true, true) => ChainStep::Continues,
+        (true, false) => ChainStep::Breaks,
+        (false, _) => ChainStep::Continues,
+    }
+}
+
