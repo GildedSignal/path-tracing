@@ -2719,11 +2719,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             let front2 = facing.relative_by(pos, 2);
             let mut event = piston_trigger::CONTRACT;
             if let Some(entry) = self.moving_pistons.get(&front2) {
-                // `mutant-piston-contact-le`: the front's half-way contact counts as reached.
+                // `getProgress(0)` = `progress_o`, the move's start-of-tick progress; `mutant-piston-contact-le` counts 0.5.
                 let early = if cfg!(feature = "mutant-piston-contact-le") {
-                    entry.moving.progress <= 0.5
+                    entry.moving.progress_o <= 0.5
                 } else {
-                    entry.moving.progress < 0.5
+                    entry.moving.progress_o < 0.5
                 };
                 if entry.moving.direction == facing
                     && entry.moving.extending
