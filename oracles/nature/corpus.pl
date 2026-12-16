@@ -107,7 +107,11 @@ emit('body', 'cow_onto_hay', head(60, 1, 20) . "fill 0 0 0 15 0 15 minecraft:hay
 emit('body', 'cows_crammed', head(60, 1) . join('', map { "at 0 summon minecraft:cow 8." . (4 + $_) . " 1 8.5 0 0 0 0\n" } 0..4));
 emit('body', 'boat_drop', head(40, 1) . "at 0 summon minecraft:oak_boat 8.5 5 8.5 0 0 0 0\n");
 emit('body', 'boat_on_water', head(60, 1) . "fill 0 1 0 15 1 15 minecraft:water\nat 0 summon minecraft:oak_boat 8.5 2 8.5 0.4 0 0 0\n");
-emit('body', 'pearl_throw', head(60, 1, 20) . "at 0 summon minecraft:ender_pearl 2.5 3 8.5 1.2 0.5 0 0\n");
+# A pearl thrown at 1.2 flies about 56 cells east, so its box holds the whole flight: nature simulates a
+# box plus 16 cells rounded out to chunks, and a body leaving that freezes where it was (at tick 49 here,
+# with the law still flying), which reads as a parting and is not one.
+emit('body', 'pearl_throw', "box -3 -2 -3 80 20 18\nticks 60\nseed 1\nfill 0 0 0 15 0 15 minecraft:stone\n"
+  . "at 0 summon minecraft:ender_pearl 2.5 3 8.5 1.2 0.5 0 0\n");
 emit('body', 'tnt_primed', head(100, 1) . "fill 4 1 4 12 3 12 minecraft:oak_planks\nat 0 summon minecraft:tnt 8.5 4 8.5 0 0 0 0\n");
 emit('body', 'item_on_ice', head(80, 1) . "fill 0 0 0 15 0 15 minecraft:ice\nat 0 cmd summon minecraft:item ~x 1 ~z {Item:{id:\"minecraft:stone\",count:1},Motion:[0.3d,0.2d,0.1d]}\n");
 emit('body', 'minecart_on_rail', head(60, 1) . join('', map { "set $_ 1 8 minecraft:rail[shape=east_west]\n" } 1..14) . "at 0 summon minecraft:minecart 2.5 1 8.5 0.4 0 0 0\n");
