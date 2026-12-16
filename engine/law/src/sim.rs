@@ -2681,8 +2681,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         // `spreadToSides` 56-149: read after the `Down` write landed, which is where a world reads it.
         let (side, side_takes, sides) = self.fluid_sides(pos, kind, converts);
         let around = Around { side, side_takes, sides, down_is_hole: self.down_is_hole(pos, kind), ..inert };
-        for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-            if let Some(new_fluid) = fluid::outward_row(kind, settled, down.is_some(), around.down_is_hole, &around)[i] {
+        let outward = fluid::outward_row(kind, settled, down.is_some(), around.down_is_hole, &around);
+        // Scar `FlowingFluid.getSpread@5-10`: the `EnumMap` writes N, S, W, E.
+        for i in [0, 2, 3, 1] {
+            if let Some(new_fluid) = outward[i] {
+                let dir = Direction::HORIZONTAL[i];
                 self.spread_fluid_to(dir.relative_by(pos, 1), dir, kind, new_fluid);
             }
         }
