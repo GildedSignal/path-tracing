@@ -3,8 +3,9 @@
 //! `basis::body::launch` with the item's power, inaccuracy and roll.
 
 use crate::{math, Vec3};
-use crate::basis::body::Launch;
+use crate::basis::body::{launch, triangle, AffineBody, Launch, THROWABLE};
 use crate::items::linear;
+use crate::pearl::{add_cooldown_end_tick, is_on_cooldown};
 
 /// `Entity.calculateViewVector @0-67` in `f32`:
 /// `(Mth.sin(-rot_b * r) * Mth.cos(rot_a * r), -Mth.sin(rot_a * r), Mth.cos(-rot_b * r) * Mth.cos(rot_a * r))`,
@@ -80,6 +81,45 @@ pub fn bow_release(charge_ticks: i32) -> Option<BowRelease> {
     })
 }
 
+/// `BowItem.getUseDuration @0-2`: `72000`.
+pub const BOW_USE_DURATION: i32 = 72000;
+/// `BowItem.MAX_DRAW_DURATION`: the divisor `getPowerForTime` reads, and the tick a full draw lands
+/// on.
+pub const BOW_MAX_DRAW_DURATION: i32 = 20;
+/// `BowItem.DEFAULT_RANGE`.
+pub const BOW_DEFAULT_RANGE: i32 = 15;
+/// `Items.<clinit> @9624`: `durability(384)`.
+pub const BOW_DURABILITY: i32 = 384;
+/// `BowItem.releaseUsing @157`: the shot's sound, `volume 1.0f`.
+pub const BOW_SOUND_VOLUME: f32 = 1.0;
+
+/// What a `use` answers when the item does not throw: `startUsingItem` with `CONSUME`, a shot from a
+/// loaded crossbow, or `FAIL`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseOutcome {
+    /// `Player.startUsingItem(hand)` and `InteractionResult.CONSUME`.
+    StartUsing,
+    /// `CrossbowItem.use @33-52`: a loaded crossbow performs its shot on the use itself.
+    Shoot,
+    /// `InteractionResult.FAIL`.
+    Fail,
+}
+
+/// `BowItem.use @0-50`: `flag = !player.getProjectile(stack).isEmpty(); if (!hasInfiniteMaterials &&
+/// !flag) return FAIL;` else the hand starts using the bow and the use answers `CONSUME`.
+#[inline]
+pub const fn bow_use(has_projectile: bool, has_infinite_materials: bool) -> UseOutcome {
+    if has_projectile || has_infinite_materials { UseOutcome::StartUsing } else { UseOutcome::Fail }
+}
+
+/// `BowItem.releaseUsing @151-181`: pitch `1.0f / (level.random.nextFloat() * 0.4f + 1.2f) + power *
+/// 0.5f` — one draw on the level's random, taken after the shot, so the projectile's own six come
+/// first.
+#[inline]
+pub fn bow_sound_pitch(draw: f32, power: f32) -> f32 {
+    1.0f32 / (draw * 0.4f32 + 1.2f32) + power * 0.5f32
+}
+
 
 // ============================================================================
 // CrossbowItem & ProjectileWeaponItem
@@ -119,6 +159,95 @@ pub const fn crossbow_shooting_power(is_firework: bool) -> f32 {
     } else {
         CROSSBOW_ARROW_POWER
     }
+}
+
+/// `CrossbowItem.getUseDuration @0-2`: `72000`.
+pub const CROSSBOW_USE_DURATION: i32 = 72000;
+/// `CrossbowItem.DEFAULT_RANGE`.
+pub const CROSSBOW_DEFAULT_RANGE: i32 = 8;
+/// `Items.<clinit> @18106`: `durability(465)`.
+pub const CROSSBOW_DURABILITY: i32 = 465;
+/// `CrossbowItem.MOB_ARROW_POWER`: the speed a mob's crossbow shoots its arrow at.
+pub const CROSSBOW_MOB_ARROW_POWER: f32 = 1.6;
+/// `CrossbowItem.START_SOUND_PERCENT` and `MID_SOUND_PERCENT`: where along the charge the two loading
+/// sounds land.
+pub const CROSSBOW_START_SOUND_PERCENT: f32 = 0.2;
+pub const CROSSBOW_MID_SOUND_PERCENT: f32 = 0.5;
+
+/// `CrossbowItem.use @0-87`: a loaded crossbow shoots on the use itself; an unloaded one holding ammo
+/// resets its two sound flags and starts the charge; with neither it answers `FAIL`.
+#[inline]
+pub fn crossbow_use(loaded: bool, has_projectile: bool) -> UseOutcome {
+    if loaded {
+        UseOutcome::Shoot
+    } else if has_projectile {
+        UseOutcome::StartUsing
+    } else {
+        UseOutcome::Fail
+    }
+}
+
+/// `CrossbowItem.getPowerForTime @0-34`: `charge_ticks / charge_duration` in `f32`, clamped above at
+/// `1.0f` and never below — the crossbow's charge is the bow's curve without the square.
+#[inline]
+pub fn crossbow_charge_progress(charge_ticks: i32, charge_duration: i32) -> f32 {
+    let f = charge_ticks as f32 / charge_duration as f32;
+    if f > 1.0f32 { 1.0f32 } else { f }
+}
+
+/// `CrossbowItem.releaseUsing @0-35`: it releases iff the charge is full and the crossbow is loaded —
+/// the shot itself is the next `use`, not the release.
+#[inline]
+pub const fn crossbow_releases(progress: f32, is_charged: bool) -> bool {
+    progress >= 1.0f32 && is_charged
+}
+
+/// `CrossbowItem.onUseTick @122-159` with `tryLoadProjectiles @0-35`: a full charge draws the ammo
+/// into `CHARGED_PROJECTILES` when the crossbow was not already loaded, and the end sound plays only
+/// when that draw held something.
+#[inline]
+pub const fn crossbow_loads(progress: f32, is_charged: bool) -> bool {
+    progress >= 1.0f32 && !is_charged
+}
+
+/// `CrossbowItem.getShotPitch @0-22` and `getRandomShotPitch @0-32`: the fan's first projectile is
+/// `1.0f`; each later one takes one draw on the shooter's random — `0.63f` on an odd index, `0.43f` on
+/// an even one, plus `1.0f / (draw * 0.5f + 1.8f)`.
+#[inline]
+pub fn crossbow_shot_pitch(index: usize, draw: f32) -> f32 {
+    if index == 0 {
+        return 1.0f32;
+    }
+    let base = if index % 2 == 1 { 0.63f32 } else { 0.43f32 };
+    base + 1.0f32 / (draw * 0.5f32 + 1.8f32)
+}
+
+/// `ProjectileWeaponItem.getDurabilityUse @0-2` (one point) and `CrossbowItem.getDurabilityUse @0-15`
+/// (three for a firework rocket): what one projectile takes off the weapon, through
+/// `items::durability_change`.
+#[inline]
+pub const fn weapon_durability_use(is_firework: bool) -> i32 {
+    if is_firework { 3 } else { 1 }
+}
+
+/// `ProjectileWeaponItem.useAmmo @0-123`: what one projectile takes from the ammo stack — none for
+/// the intangible copies `draw` hands every projectile after the first, for an infinite-materials
+/// shooter, off the server, or for `infinity.json`'s `ammo_use set 0`; otherwise one.
+#[inline]
+pub const fn ammo_use(
+    intangible: bool,
+    has_infinite_materials: bool,
+    is_server: bool,
+    infinite_quiver: bool,
+) -> i32 {
+    if intangible || has_infinite_materials || !is_server || infinite_quiver { 0 } else { 1 }
+}
+
+/// `EnchantmentHelper.processProjectileCount` with `multishot.json`'s `projectile_count add 2.0`: a
+/// `draw` hands two more copies than the one it starts from.
+#[inline]
+pub const fn projectile_count(multishot_level: u8) -> i32 {
+    if multishot_level > 0 { 3 } else { 1 }
 }
 
 /// `ProjectileWeaponItem.shoot @10-125`:
@@ -376,6 +505,343 @@ pub fn arrow_punch_push(
 
 /// `SnowballItem.PROJECTILE_SHOOT_POWER` & `EggItem.use @74`.
 pub const SNOWBALL_SHOOT_POWER: f32 = 1.5;
+
+/// `ThrowableItemProjectile.<init> @30-36`: `(owner.getX(), owner.getEyeY() -
+/// 0.10000000149011612, owner.getZ())` — the eye drop every `ThrowableItemProjectile` spawns at,
+/// which is the row the ender pearl's `PEARL_SPAWN_EYE_DROP` carries too.
+pub const THROWABLE_SPAWN_EYE_DROP: f64 = 0.1f32 as f64;
+/// `EggItem.use @27`: the throw's sound is played at `volume 0.5f`; its pitch is
+/// `0.4f / (level.random.nextFloat() * 0.4f + 0.8f)`.
+pub const THROW_SOUND_VOLUME: f32 = 0.5;
+
+/// `ThrownExperienceBottle.getDefaultGravity @0-3`: `0.07d`, over `ThrowableProjectile`'s
+/// `getAirDrag` `0.99f` and `applyInertia`'s water `0.8f`.
+pub const EXPERIENCE_BOTTLE_BODY: AffineBody =
+    AffineBody { gravity: 0.07, water_gravity: None, air_drag: 0.99, drag_y: 0.99, water_drag: 0.8 };
+/// `AbstractThrownPotion.getDefaultGravity @0-3`: `0.05d`, over the same drags.
+pub const POTION_BODY: AffineBody =
+    AffineBody { gravity: 0.05, water_gravity: None, air_drag: 0.99, drag_y: 0.99, water_drag: 0.8 };
+/// `AbstractWindCharge`: `accelerationPower 0.0d` and `getInertia`/`getLiquidInertia` `1.0f`, so the
+/// charge flies the launch's straight line — no gravity, no drag in air or water (`AbstractHurtingProjectile.applyInertia`
+/// is `(v + normalize(v) * accelerationPower) * inertia`, and both of its inputs are the neutral one).
+pub const WIND_CHARGE_BODY: AffineBody =
+    AffineBody { gravity: 0.0, water_gravity: None, air_drag: 1.0, drag_y: 1.0, water_drag: 1.0 };
+
+/// One `Item implements ProjectileItem` row: the shot `spawnProjectileFromRotation` is handed, the
+/// body the projectile flies, where it spawns, what its `use` costs and what it leaves on cooldown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Throwable {
+    /// The `zRot` argument: it offsets the shot's pitch alone, so the bottle and the two potions
+    /// leave the hand aimed `-20.0f` low.
+    pub pitch_rotation: f32,
+    pub power: f32,
+    pub inaccuracy: f32,
+    pub body: AffineBody,
+    /// The spawn's `getEyeY()` drop: `0.1f` for a `ThrowableItemProjectile`, `0.0` for the wind
+    /// charge, whose constructor is handed the eye itself.
+    pub eye_drop: f64,
+    /// The `useCooldown` component's seconds; `0.0` is a row with no component.
+    pub cooldown_seconds: f32,
+    /// `Item.Properties.stacksTo`, or the 64 a registration that states none gets.
+    pub stack_size: i32,
+}
+
+/// `EggItem.use @73-76`: `(0.0f, 1.5f, 1.0f)`; gravity `0.03d` (`ThrowableProjectile`); `stacksTo(16)`
+/// (`Items.<clinit> @12854`).
+pub const EGG: Throwable = Throwable {
+    pitch_rotation: 0.0,
+    power: SNOWBALL_SHOOT_POWER,
+    inaccuracy: 1.0,
+    body: THROWABLE,
+    eye_drop: THROWABLE_SPAWN_EYE_DROP,
+    cooldown_seconds: 0.0,
+    stack_size: 16,
+};
+/// `SnowballItem.use @73-76`: the egg's row, `stacksTo(16)` (`Items.<clinit> @12436`).
+pub const SNOWBALL: Throwable = Throwable {
+    pitch_rotation: 0.0,
+    power: SNOWBALL_SHOOT_POWER,
+    inaccuracy: 1.0,
+    body: THROWABLE,
+    eye_drop: THROWABLE_SPAWN_EYE_DROP,
+    cooldown_seconds: 0.0,
+    stack_size: 16,
+};
+/// `ExperienceBottleItem.use @73-77`: `(-20.0f, 0.7f, 1.0f)`, gravity `0.07d`, no `stacksTo`
+/// (`Items.<clinit> @15003-15023` states rarity and glint only).
+pub const EXPERIENCE_BOTTLE: Throwable = Throwable {
+    pitch_rotation: -20.0,
+    power: 0.7,
+    inaccuracy: 1.0,
+    body: EXPERIENCE_BOTTLE_BODY,
+    eye_drop: THROWABLE_SPAWN_EYE_DROP,
+    cooldown_seconds: 0.0,
+    stack_size: 64,
+};
+/// `ThrowablePotionItem.use @31-35`: `(-20.0f, 0.5f, 1.0f)`, gravity `0.05d`, `stacksTo(1)`
+/// (`Items.<clinit> @16448`). `SplashPotionItem.use @20-40` plays its sound first and then hands the
+/// use to this row.
+pub const SPLASH_POTION: Throwable = Throwable {
+    pitch_rotation: -20.0,
+    power: 0.5,
+    inaccuracy: 1.0,
+    body: POTION_BODY,
+    eye_drop: THROWABLE_SPAWN_EYE_DROP,
+    cooldown_seconds: 0.0,
+    stack_size: 1,
+};
+/// `LingeringPotionItem`: the splash's throw exactly (`Items.<clinit> @16538-16559` differs only in
+/// `POTION_DURATION_SCALE 0.25f`, which is the cloud's row, not the throw's).
+pub const LINGERING_POTION: Throwable = Throwable {
+    pitch_rotation: -20.0,
+    power: 0.5,
+    inaccuracy: 1.0,
+    body: POTION_BODY,
+    eye_drop: THROWABLE_SPAWN_EYE_DROP,
+    cooldown_seconds: 0.0,
+    stack_size: 1,
+};
+/// `WindChargeItem.use @32-36`: `(0.0f, 1.5f, 1.0f)` like the egg's, spawned at the eye and not the
+/// eye minus a drop; `getInertia` `1.0f`; `useCooldown(0.5f)` (`Items.<clinit> @15061`) = 10 ticks;
+/// no `stacksTo`. Its sound is played **after** the spawn (the other five play theirs first), which
+/// changes no state: the two draws are on two randoms.
+pub const WIND_CHARGE: Throwable = Throwable {
+    pitch_rotation: 0.0,
+    power: SNOWBALL_SHOOT_POWER,
+    inaccuracy: 1.0,
+    body: WIND_CHARGE_BODY,
+    eye_drop: 0.0,
+    cooldown_seconds: 0.5,
+    stack_size: 64,
+};
+
+/// `UseCooldown.ticks @0-7`: `(int)(seconds * 20.0f)` — `f2i`, so it truncates toward zero.
+#[inline]
+pub const fn use_cooldown_ticks(seconds: f32) -> i32 {
+    (seconds * 20.0f32) as i32
+}
+
+/// `EggItem.use @21-47`: the throw's pitch, `0.4f / (draw * 0.4f + 0.8f)`, off one `nextFloat` on the
+/// level's random.
+#[inline]
+pub fn throw_sound_pitch(draw: f32) -> f32 {
+    0.4f32 / (draw * 0.4f32 + 0.8f32)
+}
+
+/// `ThrowableItemProjectile.<init> @30-36` and `WindChargeItem.lambda$use$0 @0-30`: the spawn point
+/// is the owner's feet on x and z and its eye less the row's drop on y.
+#[inline]
+pub fn throw_spawn(item: Throwable, owner_pos: Vec3, eye_height: f32) -> Vec3 {
+    let eye = crate::interact::get_eye_position(owner_pos, eye_height).y;
+    Vec3::new(owner_pos.x, eye - item.eye_drop, owner_pos.z)
+}
+
+/// A throwable `use`'s inputs, in the order `ServerPlayerGameMode.useItem` reads them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThrowUse {
+    pub item: Throwable,
+    pub is_spectator: bool,
+    pub stack_count: i32,
+    pub has_infinite_materials: bool,
+    /// The item's own cooldown entry, if it has one running (`ItemCooldowns`).
+    pub cooldown_end_tick: Option<i32>,
+    pub tick_count: i32,
+    pub owner_pos: Vec3,
+    pub eye_height: f32,
+    pub x_rot: f32,
+    pub y_rot: f32,
+    pub known_movement: Vec3,
+    pub on_ground: bool,
+    /// The one `level.random.nextFloat` the sound's pitch reads.
+    pub sound_draw: f32,
+    /// The six `nextDouble` the shot's three triangles read, on the projectile's own random.
+    pub draws: [f64; 6],
+}
+
+/// What a throwable `use` leaves behind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thrown {
+    pub spawn: Vec3,
+    pub launch: Launch,
+    pub sound_pitch: f32,
+    pub remaining_stack: i32,
+    pub cooldown_end_tick: Option<i32>,
+}
+
+/// `ServerGamePacketListenerImpl.handleUseItem` (the rotation snapped from the packet) ->
+/// `ServerPlayerGameMode.useItem @0-46` (the spectator and the cooldown gates) -> `<Item>.use`:
+/// `playSound(null, x, y, z, <throw sound>, 0.5f, 0.4f / (nextFloat() * 0.4f + 0.8f))`,
+/// `spawnProjectileFromRotation(factory, level, stack, player, zRot, power, 1.0f)`, `ITEM_USED`,
+/// `stack.consume(1, player)`, then `UseCooldown.apply` for the row that carries one.
+///
+/// `None` is `PASS`: a spectator, an empty hand, or the item's own cooldown still running. The
+/// ender pearl is this row with a 20-tick cooldown and its own hit handler (`pearl::use_ender_pearl`).
+pub fn throw_item(input: &ThrowUse) -> Option<Thrown> {
+    if input.is_spectator
+        || input.stack_count <= 0
+        || is_on_cooldown(input.cooldown_end_tick, input.tick_count)
+    {
+        return None;
+    }
+    let item = input.item;
+    Some(Thrown {
+        spawn: throw_spawn(item, input.owner_pos, input.eye_height),
+        launch: launch(
+            math::wrap_degrees(input.x_rot),
+            math::wrap_degrees(input.y_rot),
+            item.pitch_rotation,
+            item.power,
+            item.inaccuracy,
+            input.draws,
+            input.known_movement,
+            input.on_ground,
+        ),
+        sound_pitch: throw_sound_pitch(input.sound_draw),
+        remaining_stack: if input.has_infinite_materials {
+            input.stack_count
+        } else {
+            input.stack_count - 1
+        },
+        cooldown_end_tick: (item.cooldown_seconds > 0.0f32).then(|| {
+            add_cooldown_end_tick(input.tick_count, use_cooldown_ticks(item.cooldown_seconds))
+        }),
+    })
+}
+
+/// `ThrownEgg.onHit @15-46`: `nextInt(8) == 0` lays one chick and then, on that branch only,
+/// `nextInt(32) == 0` raises it to four — so the second draw happens only inside the first's.
+#[inline]
+pub fn egg_chicks(roll8: i32, roll32: impl FnOnce() -> i32) -> i32 {
+    if roll8 != 0 { 0 } else if roll32() == 0 { 4 } else { 1 }
+}
+
+/// `ThrownExperienceBottle.onHit @35-58`: `3 + nextInt(5) + nextInt(5)` orbs — two draws on the
+/// bottle's own random, and `2002` as the level event.
+#[inline]
+pub const fn experience_bottle_orbs(draws: [i32; 2]) -> i32 {
+    3 + draws[0] + draws[1]
+}
+
+/// `Snowball.onHitEntity @0-41`: `3` against a blaze, `0` against anything else.
+#[inline]
+pub const fn snowball_damage(is_blaze: bool) -> f32 {
+    if is_blaze { 3.0f32 } else { 0.0f32 }
+}
+
+
+// ============================================================================
+// FireworkRocketItem and FireworkRocketEntity
+// ============================================================================
+
+/// `FireworkRocketItem.ROCKET_PLACEMENT_OFFSET`: a `useOn` places the rocket this far along the
+/// clicked face.
+pub const FIREWORK_PLACEMENT_OFFSET: f64 = 0.15;
+/// `FireworkRocketItem.CRAFTABLE_DURATIONS`: the flight durations a crafted rocket may carry.
+pub const FIREWORK_CRAFTABLE_DURATIONS: [u8; 3] = [1, 2, 3];
+/// `FireworkRocketEntity.<init>(Level, ItemStack, LivingEntity) @111`: ten ticks a flight level.
+pub const FIREWORK_LIFETIME_PER_FLIGHT: i32 = 10;
+/// `Fireworks.<init>`'s `flight_duration` on the registered item (`Items.<clinit> @15743`:
+/// `new Fireworks(1, List.of())`): a rocket that states none flies a level one.
+pub const FIREWORK_DEFAULT_FLIGHT_DURATION: i32 = 1;
+
+/// `FireworkRocketEntity.<init>(Level, ItemStack, LivingEntity) @111-141`: `f` starts at one, the
+/// rocket's `FIREWORKS.flightDuration` adds to it, and
+/// `lifetime = 10 * f + random.nextInt(6) + random.nextInt(7)` — two draws on the rocket's own random,
+/// after the two triangles of its velocity.
+#[inline]
+pub fn firework_lifetime(flight_duration: i32, draws: [i32; 2]) -> i32 {
+    FIREWORK_LIFETIME_PER_FLIGHT * (1 + flight_duration) + draws[0] + draws[1]
+}
+
+/// `FireworkRocketEntity.<init> @78-108`:
+/// `(triangle(0.0, 0.002297), 0.05, triangle(0.0, 0.002297))` — two triangles, four `nextDouble` on
+/// the rocket's own random.
+#[inline]
+pub fn firework_spawn_velocity(draws: [f64; 4]) -> Vec3 {
+    Vec3::new(
+        triangle(0.0, 0.002297, [draws[0], draws[1]]),
+        0.05,
+        triangle(0.0, 0.002297, [draws[2], draws[3]]),
+    )
+}
+
+/// `FireworkRocketEntity.tick @57-174`: an attached rocket pushes its rider every tick it fall-flies,
+/// `v + (look * 0.1 + (look * 1.5 - v) * 0.5)` per axis. The look term is the 1.5 boost, not the
+/// velocity's own growth: the second term pulls the velocity back toward `look * 1.5`.
+#[inline]
+pub fn firework_boost(delta: Vec3, look: Vec3) -> Vec3 {
+    delta.plus(Vec3::new(
+        look.x * 0.1 + (look.x * 1.5 - delta.x) * 0.5,
+        look.y * 0.1 + (look.y * 1.5 - delta.y) * 0.5,
+        look.z * 0.1 + (look.z * 1.5 - delta.z) * 0.5,
+    ))
+}
+
+/// `FireworkRocketItem.useOn @44-129`: the rocket is placed at the click moved
+/// `ROCKET_PLACEMENT_OFFSET` along the clicked face's step, and the stack shrinks by one.
+#[inline]
+pub fn firework_placed_at(click: Vec3, step: [i32; 3]) -> Vec3 {
+    let offset = FIREWORK_PLACEMENT_OFFSET;
+    click.plus(Vec3::new(
+        step[0] as f64 * offset,
+        step[1] as f64 * offset,
+        step[2] as f64 * offset,
+    ))
+}
+
+/// `FireworkRocketItem.use @0-93`: below a fall-flying player the use fires — the rocket is attached,
+/// the leash connections drop (`LEAD_BREAK`), the stack consumes one and `ITEM_USED` is awarded; it
+/// answers `PASS` on anyone else.
+#[inline]
+pub const fn firework_use(is_fall_flying: bool) -> bool {
+    is_fall_flying
+}
+
+/// `ProjectileItem.DispenseConfig`: the power and uncertainty a dispenser shoots a row with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dispense {
+    pub uncertainty: f32,
+    pub power: f32,
+}
+
+/// `ProjectileItem$DispenseConfig$Builder.<init> @13-22`: uncertainty `6.0f`, power `1.1f`. The egg's
+/// and the snowball's rows are this one.
+pub const DISPENSE_DEFAULT: Dispense = Dispense { uncertainty: 6.0, power: 1.1 };
+/// `ExperienceBottleItem.createDispenseConfig` and `ThrowablePotionItem.createDispenseConfig`: the
+/// default's uncertainty times `0.5f` and its power times `1.25f`.
+pub const DISPENSE_BOTTLE: Dispense = Dispense { uncertainty: 3.0, power: 1.375 };
+/// `WindChargeItem.createDispenseConfig @0-29`: uncertainty `6.6666665f`, power `1.0f`, and the
+/// position function `getDispensePosition(source, 1.0, Vec3.ZERO)`.
+pub const DISPENSE_WIND_CHARGE: Dispense = Dispense { uncertainty: 6.6666665, power: 1.0 };
+/// `FireworkRocketItem.createDispenseConfig @0-29`: uncertainty `1.0f`, power `0.5f`, and the position
+/// `center + step * 0.5000099999997474`.
+pub const DISPENSE_FIREWORK: Dispense = Dispense { uncertainty: 1.0, power: 0.5 };
+
+/// `ProjectileDispenseBehavior.execute @56-89`: `asProjectile(level, position, stack, direction)` then
+/// `Projectile.spawnProjectileUsingShoot(projectile, level, stack, step.x, step.y, step.z, power,
+/// uncertainty)` — a shot along the face, with the row's own power and uncertainty, then `shrink(1)`.
+#[inline]
+pub fn dispense_shot(step: [i32; 3], row: Dispense, draws: [f64; 6]) -> Launch {
+    Launch::along(
+        Vec3::new(step[0] as f64, step[1] as f64, step[2] as f64),
+        row.power,
+        row.uncertainty,
+        draws,
+    )
+}
+
+/// `WindChargeItem.asProjectile @0-58`: three `level.random.triangle(step, 0.11485000000000001)`
+/// draws — six `nextDouble` on the level's random — make the charge's first velocity, which the
+/// dispense's own shot then overwrites. The draws are the row; the velocity they build is not read.
+#[inline]
+pub fn wind_charge_dispense_velocity(step: [i32; 3], draws: [f64; 6]) -> Vec3 {
+    let spread = 0.11485000000000001;
+    Vec3::new(
+        triangle(step[0] as f64, spread, [draws[0], draws[1]]),
+        triangle(step[1] as f64, spread, [draws[2], draws[3]]),
+        triangle(step[2] as f64, spread, [draws[4], draws[5]]),
+    )
+}
 
 
 // ============================================================================
