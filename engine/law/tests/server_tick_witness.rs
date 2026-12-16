@@ -189,3 +189,50 @@ fn breath_runs_out_and_comes_back() {
     assert_eq!(s.air, law::breath::MAX_AIR_SUPPLY, "increaseAirSupply: min(air + 4, 300)");
     assert_eq!(s.health.to_bits(), bits(16.0), "nothing more hurts a body out of the water");
 }
+
+/// `player/player_hunger`: the dose a command gives (`hunger`, 5 s, amplifier 199) is the game's own
+/// food bar on a body that does nothing else, and the engine's tick carries it whole.
+///
+/// Nature's rows, tick for tick: `HungerMobEffect` adds `0.005 * (199 + 1) = 1.0` a tick, so
+/// exhaustion reads 1.0, 2.0, 3.0, 4.0 and the fourth tick's 4.0 is spent on the fifth (one
+/// saturation, 5.0 → 4.0). The four-tick cycle then drains a saturation on ticks 5, 9, 13, 17 and 21
+/// (5.0 → 0.0), one food on 25, 29 … 97 (20 → 1), and the countdown spends on tick 100 with
+/// exhaustion standing at 4.0 — no fifth tick to spend it, and no bar left to pay.
+#[test]
+fn a_hunger_dose_drains_the_food_bar_like_the_server() {
+    let world = pad();
+    let mut s = settled(&world);
+    s.add_effect(law::EffectKind::Hunger, 5 * 20, 199);
+    let (mut exhaustion, mut saturation, mut food) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..120 {
+        server_tick(&mut s, &world, &Input::default()).expect("a hunger dose is modeled");
+        exhaustion.push(s.exhaustion.to_bits());
+        saturation.push(s.saturation.to_bits());
+        food.push(s.food_level);
+    }
+    let cycle = [bits(1.0), bits(2.0), bits(3.0), bits(4.0)];
+    for (tick, &seen) in exhaustion[..99].iter().enumerate() {
+        assert_eq!(seen, cycle[tick % 4], "exhaustion on tick {}", tick + 1);
+    }
+    assert!(exhaustion[99..].iter().all(|&seen| seen == cycle[3]), "the last add is tick 100's");
+    assert!(s.effect_book.is_empty(), "MobEffectInstance.tickServer: the countdown is spent");
+    // The drain's two steps: `FoodData.tick` at exhaustion over 4.0, the saturation first, then the bar.
+    let mut previous = bits(5.0);
+    let mut sat_steps = Vec::new();
+    for (tick, &now) in saturation.iter().enumerate() {
+        if now != previous { sat_steps.push((tick + 1, now)); }
+        previous = now;
+    }
+    let wanted: Vec<(usize, u32)> = [bits(4.0), bits(3.0), bits(2.0), bits(1.0), bits(0.0)]
+        .iter().enumerate().map(|(i, &step)| (5 + 4 * i, step)).collect();
+    assert_eq!(sat_steps, wanted, "one saturation a drain, from tick 5");
+    let mut previous = 20;
+    let mut food_steps = Vec::new();
+    for (tick, &now) in food.iter().enumerate() {
+        if now != previous { food_steps.push((tick + 1, now)); }
+        previous = now;
+    }
+    assert_eq!(food_steps.iter().map(|(tick, _)| *tick).collect::<Vec<_>>(), (25..=97).step_by(4).collect::<Vec<_>>());
+    assert!(food_steps.iter().enumerate().all(|(at, (_, level))| *level == 19 - at as i32), "20 -> 1");
+    assert_eq!((s.health.to_bits(), s.food_level), (bits(20.0), 1), "the bar is all the dose moves");
+}
