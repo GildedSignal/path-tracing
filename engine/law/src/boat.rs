@@ -30,9 +30,6 @@ pub const BOAT_DAMAGE_DECAY: f32 = 1.0;
 /// The boat as a body row: `getDefaultGravity` 0.04; `floatBoat`'s drag 0.9 in water and air,
 /// 0.45 submerged. `drag_y` is 1: a boat has no vertical drag — its vertical term is the float.
 pub const BOAT: AffineBody = AffineBody { gravity: 0.04, water_gravity: None, air_drag: 0.9, drag_y: 1.0, water_drag: 0.45 };
-/// `AbstractBoat.floatBoat @138-167`: the buoyant term `d3 · 0.04/0.65`, damped by 0.75.
-const BUOYANCY: f64 = 0.04 / 0.65;
-const FLOAT_DAMP: f64 = 0.75;
 
 // EntityDimensions.makeBoundingBox for EntityTypes.OAK_BOAT (1.375 x 0.5625).
 pub fn boat_aabb(position: Vec3) -> Aabb {
@@ -74,22 +71,10 @@ pub fn control_boat(boat: &mut Boat, input: Controls) -> (bool, bool) {
 // getDefaultGravity 0-3; controlBoat 0-152. Water level is supplied by the caller.
 pub fn tick(boat: &mut Boat, water_level: f64, input: Controls) {
     // The free face is IN_WATER by construction: the row's own drag and gravity, no world.
-    float(&mut boat.velocity, &mut boat.delta_rotation, BOAT.air_drag, -BOAT.gravity,
-        (water_level - boat.position.y) / (BOAT_HEIGHT as f64));
+    crate::basis::body::floating(&mut boat.velocity, &mut boat.delta_rotation, BOAT.air_drag,
+        -BOAT.gravity, (water_level - boat.position.y) / (BOAT_HEIGHT as f64));
     control_boat(boat, input);
     boat.position = boat.position.plus(boat.velocity);
-}
-
-/// `AbstractBoat.floatBoat @110-167`: the recurrence, written once — the drag `f` on the two
-/// horizontal axes and the rotation, the lift on `vy`, then the buoyant term of the float `d3`.
-fn float(v: &mut Vec3, delta_rotation: &mut f32, f: f32, lift: f64, d3: f64) {
-    v.x *= f as f64;
-    v.y += lift;
-    v.z *= f as f64;
-    *delta_rotation *= f;
-    if d3 > 0.0 {
-        v.y = (v.y + d3 * BUOYANCY) * FLOAT_DAMP;
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +124,14 @@ impl BoatStatus {
 fn is_water_source(world: &impl World, pos: BlockPos) -> bool {
     let fluid = world.fluid_block(pos).fluid;
     fluid.kind == FluidKind::Water && fluid.raw_amount == Some(8) && fluid.raw_falling != Some(true)
+}
+
+/// `FluidState.getHeight` for water at `pos`, or `None` when the cell holds none: the one filter the
+/// three fluid scans below share, so "is this cell water, and how high is it" is asked once.
+#[inline]
+fn water_height(world: &impl World, pos: BlockPos) -> Option<f32> {
+    let fluid = world.fluid_block(pos).fluid;
+    (fluid.kind == FluidKind::Water).then(|| fluid.surface_height(world, pos))
 }
 
 /// `VehicleEntity` hit/break state (`DATA_ID_HURT`, `DATA_ID_HURTDIR`, `DATA_ID_DAMAGE`).
@@ -380,17 +373,10 @@ fn is_underwater(world: &impl World, bb: Aabb) -> Option<BoatStatus> {
     for x in x0..x1 {
         for y in y0..y1 {
             for z in z0..z1 {
-                let pos = [x, y, z];
-                let fluid = world.fluid_block(pos).fluid;
-                if fluid.kind == FluidKind::Water {
-                    let surface = (y as f32 + fluid.surface_height(world, pos)) as f64;
-                    if top < surface {
-                        if is_water_source(world, pos) {
-                            under_source = true;
-                        } else {
-                            return Some(BoatStatus::UnderFlowingWater);
-                        }
-                    }
+                let Some(h) = water_height(world, [x, y, z]) else { continue };
+                if top < (y as f32 + h) as f64 {
+                    if is_water_source(world, [x, y, z]) { under_source = true; }
+                    else { return Some(BoatStatus::UnderFlowingWater); }
                 }
             }
         }
@@ -408,12 +394,8 @@ fn check_in_water(world: &impl World, bb: Aabb, water_level: &mut f64) -> bool {
     for x in x0..x1 {
         for y in y0..y1 {
             for z in z0..z1 {
-                let pos = [x, y, z];
-                let fluid = world.fluid_block(pos).fluid;
-                if fluid.kind != FluidKind::Water {
-                    continue;
-                }
-                let surface = y as f32 + fluid.surface_height(world, pos);
+                let Some(h) = water_height(world, [x, y, z]) else { continue };
+                let surface = y as f32 + h;
                 *water_level = (*water_level).max(surface as f64);
                 in_water |= bb.min.y < surface as f64;
             }
@@ -431,14 +413,8 @@ fn water_level_above(world: &impl World, bb: Aabb, last_yd: f64) -> f32 {
         let mut h = 0.0f32;
         for x in x0..x1 {
             for z in z0..z1 {
-                let pos = [x, y, z];
-                let fluid = world.fluid_block(pos).fluid;
-                if fluid.kind == FluidKind::Water {
-                    h = h.max(fluid.surface_height(world, pos));
-                }
-                if h >= 1.0f32 {
-                    break;
-                }
+                if let Some(water) = water_height(world, [x, y, z]) { h = h.max(water); }
+                if h >= 1.0f32 { break; }
             }
             if h >= 1.0f32 {
                 break;
@@ -502,12 +478,9 @@ pub fn water_entry(
 
 // AbstractBoat.floatBoat @0-362
 fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool) {
-    let Some(status) = body.status else {
-        return;
-    };
+    let Some(status) = body.status else { return };
     let row = status.row();
-    let d1 = row.gravity.unwrap_or(if body.no_gravity { 0.0 } else { -BOAT.gravity });
-    let mut d3 = 0.0;
+    let lift = row.gravity.unwrap_or(if body.no_gravity { 0.0 } else { -BOAT.gravity });
     if body.old_status == Some(BoatStatus::InAir)
         && !matches!(status, BoatStatus::InAir | BoatStatus::OnLand)
     {
@@ -527,24 +500,20 @@ fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool)
         body.status = Some(BoatStatus::InWater);
         return;
     }
-    match row.spring {
-        Spring::Level => {
-            d3 = (body.water_level - body.boat.position.y) / (BOAT_HEIGHT as f64);
-        }
-        Spring::Fixed(k) => d3 = k,
-        Spring::None => {}
-    }
+    let spring = match row.spring {
+        Spring::Level => (body.water_level - body.boat.position.y) / (BOAT_HEIGHT as f64),
+        Spring::Fixed(k) => k,
+        Spring::None => 0.0,
+    };
     let f = match row.drag {
         Drag::Constant(f) => f,
         Drag::Ground => {
             let friction = body.land_friction;
-            if player_controlling {
-                body.land_friction /= 2.0f32;
-            }
+            if player_controlling { body.land_friction /= 2.0f32; }
             friction
         }
     };
-    float(&mut body.boat.velocity, &mut body.boat.delta_rotation, f, d1, d3);
+    crate::basis::body::floating(&mut body.boat.velocity, &mut body.boat.delta_rotation, f, lift, spring);
 }
 
 /// `AbstractBoat.tick` (`@0-209`) + `Entity.move` (`maxUpStep = 0.0f`) +
@@ -723,44 +692,22 @@ mod tests {
 
     impl BoatTestWorld {
         fn new() -> Self {
-            Self {
-                inner: BoxWorld::default(),
-                all_water: false,
-                water_source: true,
-            }
+            Self { inner: BoxWorld::default(), all_water: false, water_source: true }
         }
     }
 
     impl World for BoatTestWorld {
         fn block(&self, position: BlockPos) -> &Block {
             if self.all_water {
+                // The two water cells the captures name. Built once, because `World::block` answers a
+                // borrow of the level's own state and not a fresh block.
                 static SOURCE: std::sync::OnceLock<Block> = std::sync::OnceLock::new();
                 static FLOWING: std::sync::OnceLock<Block> = std::sync::OnceLock::new();
-                if self.water_source {
-                    return SOURCE.get_or_init(|| Block {
-                        air: false,
-                        fluid: Fluid {
-                            kind: FluidKind::Water,
-                            raw_amount: Some(8),
-                            raw_falling: Some(false),
-                            ..Fluid::default()
-                        },
-                        fluid_flow: Some(FluidFlowBlock::default()),
-                        ..Block::default()
-                    });
+                return if self.water_source {
+                    SOURCE.get_or_init(water_source_block)
                 } else {
-                    return FLOWING.get_or_init(|| Block {
-                        air: false,
-                        fluid: Fluid {
-                            kind: FluidKind::Water,
-                            raw_amount: Some(1),
-                            raw_falling: Some(false),
-                            ..Fluid::default()
-                        },
-                        fluid_flow: Some(FluidFlowBlock::default()),
-                        ..Block::default()
-                    });
-                }
+                    FLOWING.get_or_init(flowing_water_block)
+                };
             }
             self.inner.block(position)
         }
@@ -790,19 +737,33 @@ mod tests {
         block_with_friction(f32::from_bits(0x3f19_999a)) // evidence.txt:1 (0.6f)
     }
 
-    /// A level-8 water source, the block `BoatTestWorld::block` hands out when `all_water` is on.
+    /// A level-8 water source, the block `BoatTestWorld::block` hands out when `all_water` is on and
+    /// the cell the surface test fills a layer of.
     fn water_source_block() -> Block {
+        water_block(8)
+    }
+
+    /// The level-1 flowing water beside it: the same cell with less water in it, which is what
+    /// `is_water_source` refuses and `UNDER_FLOWING_WATER` is.
+    fn flowing_water_block() -> Block {
+        water_block(1)
+    }
+
+    fn water_block(amount: u8) -> Block {
         Block {
             air: false,
-            fluid: Fluid {
-                kind: FluidKind::Water,
-                raw_amount: Some(8),
-                raw_falling: Some(false),
-                ..Fluid::default()
-            },
+            fluid: Fluid { kind: FluidKind::Water, raw_amount: Some(amount), raw_falling: Some(false), ..Fluid::default() },
             fluid_flow: Some(FluidFlowBlock::default()),
             ..Block::default()
         }
+    }
+
+    /// A world whose one layer of `block` sits under the hull: the floor every ON_LAND capture stands
+    /// on, `[90,60,90]..[110,64,110]`.
+    fn over(block: Block) -> BoatTestWorld {
+        let mut world = BoatTestWorld::new();
+        world.inner.fill([90, 60, 90], [110, 64, 110], block);
+        world
     }
 
     fn blue_ice_block() -> Block {
@@ -820,21 +781,44 @@ mod tests {
         }
     }
 
+    /// The hull the captures drop: `x` and `z` are the harness's `100.5` everywhere but the wall
+    /// cases, and `y` is the one number each section moves.
+    fn hull(y: f64) -> Vec3 {
+        Vec3::new(100.5, y, 100.5)
+    }
+
+    /// A hull at `position` with `velocity` and nothing else set: the default of `BoatBody` is the
+    /// jar's `AbstractBoat` constructor, so every capture starts from here and changes one field.
+    fn going(position: Vec3, velocity: Vec3) -> BoatBody {
+        BoatBody { boat: Boat { position, velocity, ..Boat::default() }, ..BoatBody::default() }
+    }
+
+    fn still(position: Vec3) -> BoatBody {
+        going(position, Vec3::default())
+    }
+
+    /// `0.3` east, the bits `0x3fd3_3333_3333_3333` the five ON_LAND and UNDER_WATER captures share.
+    fn east() -> Vec3 {
+        Vec3::new(f64::from_bits(0x3fd3_3333_3333_3333), 0.0, 0.0)
+    }
+
+    /// The same with the `0.05` climb `IN_AIR` and `UNDER_FLOWING_WATER` start with.
+    fn east_rising() -> Vec3 {
+        Vec3::new(f64::from_bits(0x3fd3_3333_3333_3333), f64::from_bits(0x3fa9_9999_9999_999a), 0.0)
+    }
+
+    /// A rider's rotation with every field on `ry`, which is how the clamp cases set it.
+    fn rider(ry: f32) -> RiderRotation {
+        RiderRotation { y_rot: ry, y_rot_o: ry, y_head_rot: ry, y_body_rot: 0.0 }
+    }
+
     #[test]
     fn boat_land_air_water_and_collision_witnesses() {
         let zero = Controls::default();
 
         // 1. ON_LAND stone (evidence.txt:2-13)
-        let mut stone_world = BoatTestWorld::new();
-        stone_world.inner.fill([90, 60, 90], [110, 64, 110], stone_block());
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(100.5, 65.0, 100.5),
-                velocity: Vec3::new(f64::from_bits(0x3fd3_3333_3333_3333), 0.0, 0.0),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut stone_world = over(stone_block());
+        let mut b = going(hull(65.0), east());
         assert_eq!(get_ground_friction(&stone_world, b.boat.position).to_bits(), 0x3f19_9999); // evidence.txt:2
         tick_body(&mut b, &stone_world, zero, true, false, false);
         assert_eq!(b.status, Some(BoatStatus::OnLand));
@@ -844,31 +828,15 @@ mod tests {
         assert!(b.on_ground && !b.horizontal_collision);
 
         // 2. ON_LAND blue ice (evidence.txt:14-16)
-        let mut blue_world = BoatTestWorld::new();
-        blue_world.inner.fill([90, 60, 90], [110, 64, 110], blue_ice_block());
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(100.5, 65.0, 100.5),
-                velocity: Vec3::new(f64::from_bits(0x3fd3_3333_3333_3333), 0.0, 0.0),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut blue_world = over(blue_ice_block());
+        let mut b = going(hull(65.0), east());
         tick_body(&mut b, &blue_world, zero, true, false, false);
         assert_eq!(b.land_friction.to_bits(), 0x3f7d_2f1b); // evidence.txt:16
         assert_eq!(b.boat.velocity.x.to_bits(), 0x3fd2_fd22_0666_6666); // evidence.txt:16
 
         // 3. ON_LAND ice 1-ulp grid drift (evidence.txt:26-30)
-        let mut ice_world = BoatTestWorld::new();
-        ice_world.inner.fill([90, 60, 90], [110, 64, 110], packed_ice_block());
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(100.5, 65.0, 100.5),
-                velocity: Vec3::new(f64::from_bits(0x3fd3_3333_3333_3333), 0.0, 0.0),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut ice_world = over(packed_ice_block());
+        let mut b = going(hull(65.0), east());
         tick_body(&mut b, &ice_world, zero, true, false, false);
         assert_eq!(b.land_friction.to_bits(), 0x3f7a_e147); // evidence.txt:28
         assert_eq!(b.boat.velocity.x.to_bits(), 0x3fd2_d0e5_5333_3333); // evidence.txt:28
@@ -887,18 +855,7 @@ mod tests {
 
         // 5. IN_AIR (evidence.txt:50-53)
         let air_world = BoatTestWorld::new();
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(100.5, 80.0, 100.5),
-                velocity: Vec3::new(
-                    f64::from_bits(0x3fd3_3333_3333_3333),
-                    f64::from_bits(0x3fa9_9999_9999_999a),
-                    0.0,
-                ),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut b = going(hull(80.0), east_rising());
         assert!(get_ground_friction(&air_world, b.boat.position).is_nan());
         tick_body(&mut b, &air_world, zero, true, false, false);
         assert_eq!(b.status, Some(BoatStatus::InAir));
@@ -909,15 +866,7 @@ mod tests {
         let mut water_world = BoatTestWorld::new();
         water_world.all_water = true;
         water_world.water_source = true;
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(100.5, 60.0, 100.5),
-                velocity: Vec3::new(f64::from_bits(0x3fd3_3333_3333_3333), 0.0, 0.0),
-                ..Boat::default()
-            },
-            has_passenger: true,
-            ..BoatBody::default()
-        };
+        let mut b = BoatBody { has_passenger: true, ..going(hull(60.0), east()) };
         tick_body(&mut b, &water_world, zero, true, false, false);
         assert_eq!(b.status, Some(BoatStatus::UnderWater));
         assert_eq!(b.out_of_control_ticks.to_bits(), 0x3f80_0000); // evidence.txt:65
@@ -934,46 +883,20 @@ mod tests {
         let mut flow_world = BoatTestWorld::new();
         flow_world.all_water = true;
         flow_world.water_source = false;
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(100.5, 60.0, 100.5),
-                velocity: Vec3::new(
-                    f64::from_bits(0x3fd3_3333_3333_3333),
-                    f64::from_bits(0x3fa9_9999_9999_999a),
-                    0.0,
-                ),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut b = going(hull(60.0), east_rising());
         tick_body(&mut b, &flow_world, zero, true, false, false);
         assert_eq!(b.status, Some(BoatStatus::UnderFlowingWater));
         assert_eq!(b.boat.velocity.x.to_bits(), 0x3fd1_47ae_0ccc_cccd); // check-extra.out:5
         assert_eq!(b.boat.velocity.y.to_bits(), 0x3fa9_3dd9_7f62_b6af); // check-extra.out:5
 
-        let mut b0 = BoatBody {
-            boat: Boat {
-                position: Vec3::new(100.5, 60.0, 100.5),
-                velocity: Vec3::new(f64::from_bits(0x3fd3_3333_3333_3333), 0.0, 0.0),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut b0 = going(hull(60.0), east());
         tick_body(&mut b0, &flow_world, zero, true, false, false);
         assert_eq!(b0.boat.velocity.y.to_bits(), 0xbf46_f006_8db8_bac7); // check-extra.out:11
 
         // 8. WALL +x collision -> -0.0 raw (evidence.txt:84-88)
-        let mut wall_world = BoatTestWorld::new();
-        wall_world.inner.fill([90, 60, 90], [110, 64, 110], stone_block());
+        let mut wall_world = over(stone_block());
         wall_world.inner.fill([104, 65, 98], [104, 70, 103], stone_block());
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(103.0, 65.0, 100.5),
-                velocity: Vec3::new(0.5, 0.0, 0.0),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut b = going(Vec3::new(103.0, 65.0, 100.5), Vec3::new(0.5, 0.0, 0.0));
         tick_body(&mut b, &wall_world, zero, true, false, false);
         assert_eq!(b.boat.velocity.x.to_bits(), 0x3fd3_3333_2000_0000); // evidence.txt:86
         tick_body(&mut b, &wall_world, zero, true, false, false);
@@ -982,17 +905,9 @@ mod tests {
         assert_eq!(b.boat.position.x, 103.3125); // evidence.txt:87
 
         // 9. WALL -x collision -> +0.0 raw (check-extra2.out:19-22)
-        let mut neg_wall_world = BoatTestWorld::new();
-        neg_wall_world.inner.fill([90, 60, 90], [110, 64, 110], stone_block());
+        let mut neg_wall_world = over(stone_block());
         neg_wall_world.inner.fill([101, 65, 98], [101, 70, 103], stone_block());
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(103.0, 65.0, 100.5),
-                velocity: Vec3::new(-0.5, 0.0, 0.0),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut b = going(Vec3::new(103.0, 65.0, 100.5), Vec3::new(-0.5, 0.0, 0.0));
         tick_body(&mut b, &neg_wall_world, zero, true, false, false);
         assert_eq!(b.boat.velocity.x.to_bits(), 0xbfd3_3333_2000_0000); // check-extra2.out:21
         tick_body(&mut b, &neg_wall_world, zero, true, false, false);
@@ -1001,17 +916,9 @@ mod tests {
         assert_eq!(b.boat.position.x, 102.6875); // check-extra2.out:22
 
         // 10. SLAB maxUpStep = 0.0 stop (evidence.txt:96-98)
-        let mut slab_world = BoatTestWorld::new();
-        slab_world.inner.fill([90, 60, 90], [110, 64, 110], stone_block());
+        let mut slab_world = over(stone_block());
         slab_world.inner.set([102, 65, 100], bottom_slab_block());
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(101.3, 65.0, 100.5),
-                velocity: Vec3::new(0.5, 0.0, 0.0),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut b = going(Vec3::new(101.3, 65.0, 100.5), Vec3::new(0.5, 0.0, 0.0));
         tick_body(&mut b, &slab_world, zero, true, false, false);
         assert!(b.horizontal_collision);
         assert_eq!(b.boat.position.x, 101.3125); // evidence.txt:98
@@ -1025,13 +932,7 @@ mod tests {
                 lily_world.inner.set([x, 65, z], lily_box.clone());
             }
         }
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(100.5, 65.09375, 100.5),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut b = still(hull(65.09375));
         assert!(get_ground_friction(&lily_world, b.boat.position).is_nan());
         tick_body(&mut b, &lily_world, zero, true, false, false);
         assert_eq!(b.status, Some(BoatStatus::InAir)); // check-extra.out:40
@@ -1059,25 +960,13 @@ mod tests {
         let mut world = BoatTestWorld::new();
         world.inner.fill([90, 60, 90], [110, 63, 110], water_source_block());
         let surface = 63.0f32 + 8.0f32 / 9.0f32; // one level-8 source: its own height is amount/9
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(100.5, surface as f64 - BOAT_HEIGHT as f64, 100.5),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut b = still(hull(surface as f64 - BOAT_HEIGHT as f64));
         assert_eq!(get_status(&mut b, &world), BoatStatus::InWater);
         assert_eq!(b.water_level.to_bits(), (surface as f64).to_bits(), "the level is the surface, not the hull");
         assert!(b.water_level > b.boat.position.y, "the hull floats in it");
 
         // The same boat one block higher is above the surface: nothing to float on.
-        let mut b = BoatBody {
-            boat: Boat {
-                position: Vec3::new(100.5, 64.5, 100.5),
-                ..Boat::default()
-            },
-            ..BoatBody::default()
-        };
+        let mut b = still(hull(64.5));
         assert_ne!(get_status(&mut b, &world), BoatStatus::InWater);
         assert_eq!(b.water_level.to_bits(), (-f64::MAX).to_bits(), "the sentinel, as the capture row has it");
     }
@@ -1121,15 +1010,7 @@ mod tests {
             (480.0, 465.0, 465.0),
         ];
         for (ry, expected_y_rot, expected_y_rot_o) in cases_hull0 {
-            let out = clamp_rotation(
-                0.0,
-                RiderRotation {
-                    y_rot: ry,
-                    y_rot_o: ry,
-                    y_head_rot: ry,
-                    y_body_rot: 0.0,
-                },
-            );
+            let out = clamp_rotation(0.0, rider(ry));
             assert_eq!(out.y_rot, expected_y_rot, "hull 0 ry={ry}");
             assert_eq!(out.y_rot_o, expected_y_rot_o, "hull 0 yRotO ry={ry}");
             assert_eq!(out.y_head_rot, expected_y_rot);
@@ -1138,33 +1019,15 @@ mod tests {
 
         // clampRotation hull yaw 200 (adversarial-final.txt:8-10)
         for (ry, expected) in [(0.0f32, -55.0f32), (480.0, 480.0), (95.0, 95.0)] {
-            let out = clamp_rotation(
-                200.0,
-                RiderRotation {
-                    y_rot: ry,
-                    y_rot_o: ry,
-                    y_head_rot: ry,
-                    y_body_rot: 0.0,
-                },
-            );
+            let out = clamp_rotation(200.0, rider(ry));
             assert_eq!(out.y_rot, expected, "hull 200 ry={ry}");
             assert_eq!(out.y_body_rot, 200.0);
         }
 
         // positionRider deltaRotation +30 / -30 (run1.txt:15, adversarial-final.txt:12)
-        let pos_p = position_rider_rotation(
-            0.0,
-            30.0,
-            RiderRotation { y_rot: 90.0, y_rot_o: 90.0, y_head_rot: 90.0, y_body_rot: 0.0 },
-            false,
-        );
+        let pos_p = position_rider_rotation(0.0, 30.0, rider(90.0), false);
         assert_eq!(pos_p.y_rot, 105.0);
-        let neg_p = position_rider_rotation(
-            0.0,
-            -30.0,
-            RiderRotation { y_rot: -90.0, y_rot_o: -90.0, y_head_rot: -90.0, y_body_rot: 0.0 },
-            false,
-        );
+        let neg_p = position_rider_rotation(0.0, -30.0, rider(-90.0), false);
         assert_eq!(neg_p.y_rot, -105.0);
 
         // Dismount scenarios (run1.txt:25-28, adversarial-final.txt:15-20)
@@ -1193,21 +1056,7 @@ mod tests {
         assert_eq!(posec, Some(Pose::Swimming)); // run1.txt:27
 
         let mut water_below = BoxWorld::default();
-        water_below.fill(
-            [-4, 61, -4],
-            [4, 63, 4],
-            Block {
-                air: false,
-                fluid: Fluid {
-                    kind: FluidKind::Water,
-                    raw_amount: Some(8),
-                    raw_falling: Some(false),
-                    ..Fluid::default()
-                },
-                fluid_flow: Some(FluidFlowBlock::default()),
-                ..Block::default()
-            },
-        );
+        water_below.fill([-4, 61, -4], [4, 63, 4], water_source_block());
         let (pwb, posewb) = dismount_location(&water_below, Vec3::new(0.0, 63.6875, 0.0), 0.0, 0.6);
         assert_eq!(pwb, Vec3::new(0.0, 64.25, 0.0)); // run1.txt:28
         assert_eq!(posewb, None);

@@ -5,7 +5,8 @@
 //! site's; where a class breaks that pattern (an arrow's drag around the move, a body
 //! whose move has side effects, an item's rest cadence) a thin scar at the call site uses
 //! these operations. `tick` is the `k = 1` face of free flight, `after_move` the face of a
-//! body whose move has already run.
+//! body whose move has already run, `settling` the face whose move stops the velocity before the
+//! drag reads it, and `floating` the face of a body a surface under it carries.
 
 use crate::Vec3;
 
@@ -122,31 +123,43 @@ impl AffineBody {
     /// first, the drag after the move (`G M D`) or before it (`G D M`) by the caller's order;
     /// `friction` is the block under the body, 1 off the ground.
     #[inline]
-    pub(crate) fn advance<R>(
-        &self,
-        order: Order,
-        v: &mut Vec3,
-        medium: Medium,
-        friction: f32,
-        move_body: impl FnOnce(Vec3) -> R,
-    ) -> R {
+    pub(crate) fn advance<R>(&self, order: Order, v: &mut Vec3, medium: Medium, friction: f32, move_body: impl FnOnce(Vec3) -> R) -> R {
+        self.settling(order, v, medium, friction, |v| move_body(*v))
+    }
+
+    /// [`Self::advance`] with the settle *inside* the move: the closure is handed the velocity the
+    /// sweep is about to run, not a copy of it, so the stop it writes on the hit axes is the one the
+    /// drag then reads — `Entity.move`'s `restituteMovementAfterCollisions` runs before
+    /// `applyInertia`, and a body that spells `moves` then `drag` by hand is spelling this. Leaving
+    /// `v` alone moves exactly as [`Self::advance`] does; `Medium::Crossing` keeps `advance`'s
+    /// by-value hand-over, because the jar reads a crossing body's move and never writes it back.
+    #[inline]
+    pub(crate) fn settling<R>(&self, order: Order, v: &mut Vec3, medium: Medium, friction: f32, move_body: impl FnOnce(&mut Vec3) -> R) -> R {
         match medium {
             Medium::Steady(water) => {
                 self.gravity(v, water);
                 if order == Order::GravityDragMove { self.drag(v, water, friction); }
-                let moved = move_body(*v);
+                let moved = move_body(v);
                 if order == Order::GravityMoveDrag { self.drag(v, water, friction); }
                 moved
             }
             Medium::Crossing { water_before, water_after } => {
-                let entry = *v;
+                let mut entry = *v;
                 if water_before { self.inertia(v); }
-                let moved = move_body(entry);
+                let moved = move_body(&mut entry);
                 if !water_after { self.drag(v, false, friction); }
                 self.gravity(v, false);
                 moved
             }
         }
+    }
+
+    /// `FishingHook.tick @615-628`: the sink a body takes only while it is free — out of the water,
+    /// off the ground and holding nothing. Any of the three and the water or the holder carries it,
+    /// so no gravity runs at all; which facts those are is the call site's, the gate is the row's.
+    #[inline(always)]
+    pub fn free_sink(&self, v: &mut Vec3, wet: bool, on_ground: bool, holds: bool) {
+        if !(wet || on_ground || holds) { self.gravity(v, false); }
     }
 
     /// `M V D` for a body whose move has side effects and has already run: the caller's vertical
@@ -211,6 +224,39 @@ pub fn travel(p: &mut Vec3, v: &mut Vec3, lava: Option<bool>, friction: f32, swe
         }
     };
     moved
+}
+
+/// `AbstractBoat.floatBoat @138-167`: the buoyant coefficient the spring is multiplied by, and the
+/// damp the whole vertical takes after it. A hull's lift is not gravity's — the water pushes back.
+pub const BUOYANCY: f64 = 0.04 / 0.65;
+pub const FLOAT_DAMP: f64 = 0.75;
+
+/// `AbstractBoat.floatBoat @110-167`: the recurrence of a body a surface carries — the drag `f` on
+/// the two flat axes *and* on the turn it is holding, the `lift` on `vy`, then the buoyant term of
+/// the spring, damped. A `spring` of `0.0` is a hull with nothing under it and takes no buoyant term
+/// at all, not a zeroed one. The three numbers per status are the caller's row; the shape is this.
+#[inline]
+pub fn floating(v: &mut Vec3, turn: &mut f32, f: f32, lift: f64, spring: f64) {
+    v.x *= f as f64;
+    v.y += lift;
+    v.z *= f as f64;
+    *turn *= f;
+    if spring > 0.0 { v.y = (v.y + spring * BUOYANCY) * FLOAT_DAMP; }
+}
+
+/// One entity pass over the bodies a world holds: each body still in the world is ticked once and
+/// counted, and a body that removed itself before the walk reached it is neither. The jar's entity
+/// list is walked from a snapshot, so the count is the number of bodies the pass ran for — which is
+/// what every `*_ticked` field of a world tick reports.
+#[inline]
+pub fn pass<T>(bodies: &mut [T], removed: impl Fn(&T) -> bool, mut tick: impl FnMut(&mut T)) -> usize {
+    let mut ticked = 0usize;
+    for body in bodies.iter_mut() {
+        if removed(body) { continue; }
+        ticked += 1;
+        tick(body);
+    }
+    ticked
 }
 
 /// `Entity.getBlockSpeedFactor` over the two cells the jar reads: the one at the body's feet, and

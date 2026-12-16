@@ -16,7 +16,8 @@
 //! Ported from `META-INF/versions/26.2/server-26.2.jar` with the rig's `javap`; every constant
 //! names the bytecode range that printed it.
 
-use crate::basis::body::AffineBody;
+use crate::basis::body::{AffineBody, Medium, Order};
+use crate::basis::clock::Crossing;
 use crate::blast::{Blast, Source};
 use crate::Vec3;
 
@@ -38,6 +39,8 @@ pub const FUSE_QUARTERS: i32 = 4;
 pub const FUSE_EIGHTHS: i32 = 8;
 /// The on-ground damping of `PrimedTnt.tick @46-63`.
 pub const GROUND_DAMP: Vec3 = Vec3::new(0.7, -0.5, 0.7);
+/// `PrimedTnt.tick @66-78`: the fuse is one clock countdown, spent on the tick it reaches zero.
+pub const FUSE: Crossing<i32> = Crossing { step: -1, at: 0, land: 0 };
 
 /// `PrimedTnt`: `getDefaultGravity` `0.04` (`@203-206`), `Entity.getAirDrag` `0.98f` applied to the
 /// whole velocity after the move (`@23-36`). There is no water branch and no friction in its tick:
@@ -190,21 +193,15 @@ pub enum Tick {
 
 /// `PrimedTnt.tick @0-147`, in the jar's order: gravity, the move, the drag, the ground damping,
 /// then `fuse - 1` and the burst when it reaches zero. The move is the same `Entity.collide` sweep
-/// every non-living body runs (`basis::sweep::moved`), so the world arrives as an argument and the
-/// row stays the only place the numbers live.
+/// every non-living body runs (`basis::sweep::moved`), and it stops the velocity on the axes it hits
+/// *before* the air drag reads them — which is `AffineBody::settling`'s hand-over, not a scar.
 pub fn tick(world: &impl crate::World, body: &mut PrimedTnt) -> Tick {
-    PRIMED.gravity(&mut body.vel, body.in_water);                     // applyGravity
-    body.on_ground = crate::basis::body::moves(world, body.aabb(), &mut body.pos, &mut body.vel).below();
-    body.vel = PRIMED.friction_drag(body.vel, body.vel.y, 1.0);       // getDeltaMovement().scale(getAirDrag())
-    if body.on_ground {
-        body.vel = body.vel.multiply(GROUND_DAMP);                    // @46-63
-    }
+    let bounds = body.aabb();
+    body.on_ground = PRIMED.settling(Order::GravityMoveDrag, &mut body.vel, Medium::Steady(body.in_water), 1.0,
+        |v| crate::basis::body::moves(world, bounds, &mut body.pos, v)).below();
+    if body.on_ground { body.vel = body.vel.multiply(GROUND_DAMP); }   // @46-63
     // `updateFluidInteraction` runs here in the jar and changes no motion; the caller's world
     // answers `in_water` for the next tick, as `applyGravity` reads it.
-    body.fuse -= 1;                                                    // @66-78
-    if body.fuse <= 0 {
-        Tick::Spent { blast: burst(body.explosion_power) }
-    } else {
-        Tick::Running
-    }
+    if !FUSE.tick(&mut body.fuse) { return Tick::Running; }            // @66-78
+    Tick::Spent { blast: burst(body.explosion_power) }
 }
