@@ -9,7 +9,7 @@ mod walk;
 
 use law::fluid::{Amount, FlowKind, LavaContact, SpreadWrite, TargetBlock, TargetCell};
 use law::fluid_flow::{
-    after_drop, can_waterlog_container, compute_spread_directions, get_new_liquid, relax, relax_level,
+    after_drop, can_waterlog_container, compute_spread_directions, relax, relax_level, settle_amount,
     settle, should_spread_liquid, side_amount, spread_write, spreads_to_sides, waterlogs, Around,
     Level, Neighbours, Turn, NO_HOLE, ORDER, Rule,
 };
@@ -322,7 +322,9 @@ fn one_decrement_two_absences() {
         assert_eq!(after_drop(flow(amount_), 1), if amount_ > 1 { Some(flow(amount_ - 1)) } else { None });
         assert_eq!(side_amount(flow(amount_), FlowKind::Water), after_drop(flow(amount_), 1));
     }
-    assert_eq!(get_new_liquid(FlowKind::Water, 1, 0, false, false, false), Amount::EMPTY);
-    assert_eq!(get_new_liquid(FlowKind::Water, 8, 0, false, false, false).amount, 7);
-    assert_eq!(get_new_liquid(FlowKind::Water, 0, 2, false, true, true), Amount::WATER_SOURCE);
+    let side = |strongest| Neighbours { strongest_side: strongest, ..Default::default() };
+    assert_eq!(settle_amount(FlowKind::Water, side(1), false), None);
+    assert_eq!(settle_amount(FlowKind::Water, side(8), false).map(|a| a.amount), Some(7));
+    let two_sources = Neighbours { source_neighbors: 2, below_solid_or_same_source: true, ..Default::default() };
+    assert_eq!(settle_amount(FlowKind::Water, two_sources, true), Some(Amount::WATER_SOURCE));
 }

@@ -186,22 +186,6 @@ pub fn settle(kind: FlowKind, cell: Amount, around: Neighbours, converts: bool) 
     }
 }
 
-/// `getNewLiquid` as `sim` asks it for a non-source cell: a dry result is amount 0, which `sim`
-/// reads as "the fluid leaves the cell".
-#[inline]
-pub fn get_new_liquid(
-    kind: FlowKind,
-    max_neighbor_amount: u8,
-    source_neighbors: u8,
-    fed_from_above: bool,
-    can_convert_to_source: bool,
-    below_solid_or_same_source: bool,
-) -> Amount {
-    let around = Neighbours { fed_from_above, source_neighbors, strongest_side: max_neighbor_amount,
-        below_solid_or_same_source };
-    settle_amount(kind, around, can_convert_to_source).unwrap_or(Amount::EMPTY)
-}
-
 /// The settle row's answer as the amount written, or `None` when the cell dries. This is the
 /// `Down` and `Outward` form of the same row: they ask it of another cell and write the answer.
 #[inline]
