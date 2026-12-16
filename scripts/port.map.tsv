@@ -12,7 +12,7 @@
 # those are the gaps, and naming them is the point of the exercise.
 
 scheduled-tick	silo	module:engine/law/src/block_hooks.rs::scheduled	why-not-a-row: a scheduled turn is a deadline a cell owes, not a row of a block; the five devices are rows of the certificate. folds when clock carries a per-cell deadline and the cell generator asks it for the next turn
-fluid	silo	module:engine/law/src/fluid_flow.rs::settle	why-not-a-row: a fluid is a relaxation of a height field over a cell neighbourhood, and no row of one cell can answer it; the turn is the module's three rows (settle, down_row, outward_row) called by sim in the world's order, one copy. folds when the cell generator carries a height and four flow directions, so a fluid is a value and not a module
+fluid	row	module:engine/law/src/basis/closure.rs::Row	a row of the closure: FlowKind::row is its cost (drop-off), cap 8, slope depth and tick delay; a level is closure::step, the slope search closure::slope; the sides read after the Down write is a named scar
 fire	row	module:engine/law/src/fire.rs::ENTRY	its odds are the block's own row (burn.tsv), its delays fire.tsv's rows, and its 53-cell window ray::cells_in's walk: what the module keeps is the clock and the draw arithmetic over those rows
 random-tick	silo	module:engine/law/src/growth.rs::age_cycle	why-not-a-row: a random tick is the world's cadence, and growth is its first law; the cadence is not a row of a block. folds when clock carries the section's three choices a tick and growth becomes a row of it
 spawn-cycle	row	module:engine/law/src/mob.rs::spawn	a spawn is a row of the mob generator, drawn from the jar's own weights and packs
@@ -149,7 +149,7 @@ spawner_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the m
 command_block_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
 FireBlock	row	table:fire.tsv#fire_witness	a cell row: 512 age states, and what it takes to catch and to burn is the block's own odds column (burn.tsv)
 SoulFireBlock	row	table:fire.tsv#fire_witness	the same row as fire, one block name apart
-LiquidBlock	silo	table:fluid_flow.tsv#fluid_flow_witness	why-not-a-row: a fluid relaxes a height field over a neighbourhood. folds when cell carries a height and four flow directions
+LiquidBlock	reduced	table:fluid_flow.tsv#fluid_flow_witness	absorbed-by: fluid; its rows (settle, down, outward, contact) are the fluid row of the closure, and fluid_flow.rs was deleted because fluid.rs carries them
 BubbleColumnBlock	row	module:engine/law/src/block_hooks.rs::evaluate_entity_inside	a row of the inside-hook table
 PistonBaseBlock	kernel	table:piston.tsv#piston_witness	folds-when: the push graph is a candidate set resolved from a cell's neighbours; folds when cell carries a push graph and the resolver is a row of it
 PistonHeadBlock	kernel	table:piston.tsv#piston_witness	folds-when: as the piston base, with the head's box; folds with it
@@ -267,6 +267,7 @@ TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a 
 # unplaced: engine/law/src/anvil.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/attributes.rs — its mechanism is placed by table:attributes.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/basis/body.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/basis/closure.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/basis/cell.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/basis/clock.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/basis/mod.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one

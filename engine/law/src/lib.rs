@@ -87,7 +87,6 @@ pub mod climb;
 pub mod falling;
 pub mod fire;
 pub mod fluid;
-pub mod fluid_flow;
 pub mod neighbor;
 pub mod piston;
 pub mod state_reads;
