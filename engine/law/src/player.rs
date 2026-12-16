@@ -268,14 +268,16 @@ mod game_mode_witnesses {
 
 }
 
-/// Void damage and respawn reset (26.2 Entity.checkBelowWorld, ServerPlayer.restoreFrom).
+/// Void damage, the totem that buys the body back, and the respawn reset (26.2
+/// Entity.checkBelowWorld, LivingEntity.checkTotemDeathProtection, ServerPlayer.restoreFrom).
 pub mod death {
-    //! The death side of the player law: the void's threshold and toll, and the reset
-    //! a respawn performs. Anchors are the 26.2 server jar: `Entity.checkBelowWorld`,
-    //! `LivingEntity.onBelowWorld`, `Player.hurtServer`, `PlayerList.respawn`,
+    //! The death side of the player law: the void's threshold and toll, the one stack that
+    //! stands between a dying body and its death, and the reset a respawn performs. Anchors are
+    //! the 26.2 server jar: `Entity.checkBelowWorld`, `LivingEntity.onBelowWorld`,
+    //! `Player.hurtServer`, `LivingEntity.checkTotemDeathProtection`, `PlayerList.respawn`,
     //! `ServerPlayer.restoreFrom`; the offsets sit in the run dossier.
 
-    use crate::{PlayerState, Vec3, World};
+    use crate::{math::JavaRandom, EffectKind, PlayerState, Vec3, World};
 
     /// LivingEntity.onBelowWorld: hurt(damageSources().fellOutOfWorld(), 4.0f).
     /// out_of_world bypasses armor, resistance, invulnerability and knockback, and
@@ -289,6 +291,54 @@ pub mod death {
     /// exactly -128.0 is still in the world.
     pub fn below_world(y: f64, min_y: i32) -> bool {
         y < (min_y - 64) as f64
+    }
+
+    /// The hands `checkTotemDeathProtection` walks, in `InteractionHand.values()` order.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Hand {
+        Main,
+        Off,
+    }
+
+    /// The items carrying the `DEATH_PROTECTION` component the totem's row reads.
+    pub const DEATH_PROTECTION: &[&str] = &["minecraft:totem_of_undying"];
+
+    /// `LivingEntity.checkTotemDeathProtection(DamageSource)`, the row `hurtServer@370` asks when
+    /// the hurt it applied left the body dead or dying: the first hand carrying a
+    /// `DEATH_PROTECTION` stack is the one spent (the caller shrinks it, the slots are its own),
+    /// `setHealth(1.0f)` (`@143`), every effect cleared then the totem's own granted (`@150`) behind
+    /// the one `random.nextFloat()` of `ApplyStatusEffectsConsumeEffect`.
+    ///
+    /// `hands` is what the main hand (the selected hotbar slot) and the off hand (slot 40) hold.
+    /// `bypasses_invulnerability` is the source's tag (`out_of_world`, `generic_kill`): the totem
+    /// does not buy a body back from those (`@0`). FIRE_RESISTANCE (800 ticks) is the totem's third
+    /// effect and `EffectKind` holds no row for it yet, so a fire hurt inside those ticks is where
+    /// the judge would name the third.
+    pub fn check_totem_death_protection(
+        state: &mut PlayerState,
+        hands: [Option<&str>; 2],
+        bypasses_invulnerability: bool,
+        random: &mut JavaRandom,
+    ) -> Option<Hand> {
+        if bypasses_invulnerability { return None; }
+        let (hand, _) = [Hand::Main, Hand::Off].into_iter().zip(hands)
+            .find(|(_, stack)| stack.is_some_and(|item| DEATH_PROTECTION.contains(&item)))?;
+        // `LivingEntity.setHealth`: `Mth.clamp(health, 0.0f, getMaxHealth())`.
+        state.health = 1.0f32.clamp(0.0, state.max_health);
+        // `DeathProtection.applyEffects`: `ClearAllStatusEffects` — every instance leaves through
+        // the removal hook `tick_effects` runs on expiry, reached by spending its duration — then
+        // REGENERATION 900/1 and ABSORPTION 100/1 behind the one draw. The probability is 1.0, so
+        // the answer is never no; the draw happens because the game's random is a state the trace
+        // reads.
+        for instance in &mut state.effect_book { instance.duration = 0; }
+        let tick = state.t as i32;
+        state.tick_effects(tick);
+        if random.next_float() < 1.0 {
+            state.add_effect(EffectKind::Regeneration, 900, 1);
+            state.add_effect(EffectKind::Absorption, 100, 1);
+            state.effects = true;
+        }
+        Some(hand)
     }
 
     /// PlayerList.respawn into a fresh ServerPlayer with restoreFrom(keepEverything=false):
