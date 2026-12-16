@@ -327,6 +327,25 @@ pub fn settle(p: &mut Vec3, v: &mut Vec3, moved: Vec3) -> Moved {
     m
 }
 
+/// `Entity.moveTowardsClosestSpace(x, y, z)`, the push of a body whose box clashes (`noPhysics`, the
+/// sweep off): of the north, south, west and east sides and the top of the cell holding `at`, the
+/// nearest whose collision shape is not a full block (`full`), the top when none is; the velocity
+/// keeps three quarters and that axis becomes the side's step times `0.1 + 0.2 * draw` (`nextFloat`).
+pub fn closest_space(at: Vec3, v: Vec3, draw: f32, full: impl Fn(crate::BlockPos) -> bool) -> Vec3 {
+    let c = crate::world::block_pos(at);
+    let rel = [at.x - c[0] as f64, at.y - c[1] as f64, at.z - c[2] as f64];
+    let (mut best, mut nearest) = ((1, 1), f64::MAX);
+    for (axis, step) in [(2, -1), (2, 1), (0, -1), (0, 1), (1, 1)] {
+        let mut n = c;
+        n[axis] += step;
+        let d = if step > 0 { 1.0 - rel[axis] } else { rel[axis] };
+        if !full(n) && d < nearest { (best, nearest) = ((axis, step), d); }
+    }
+    let mut w = [v.x * 0.75, v.y * 0.75, v.z * 0.75];
+    w[best.0] = (best.1 as f32 * (draw * 0.2f32 + 0.1f32)) as f64;
+    Vec3::new(w[0], w[1], w[2])
+}
+
 /// `Entity.move` whole for a body that is not living and has no step-up (`maxUpStep` 0): the sweep
 /// of `*v` from `bounds`, then [`settle`].
 pub fn moves(world: &impl crate::World, bounds: crate::Aabb, p: &mut Vec3, v: &mut Vec3) -> Moved {

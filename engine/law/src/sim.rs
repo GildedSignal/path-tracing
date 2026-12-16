@@ -1586,6 +1586,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
             self.schedule_block_tick(pos, BlockTickKind::Fire, delay.max(0) as u32);
         }
+        // `FrogspawnBlock.onPlace`: the hatch is owed `nextInt(3600, 12000)` ticks on, one draw of the
+        // level's random. The hatch (tadpoles) is not landed, so only the draw is spent.
+        if cell.block().name() == "frogspawn" && old_cell.block() != cell.block() {
+            self.random.next_int(12000 - 3600);
+        }
         match new_cell.kind() {
             CellState::Fluid { kind, cell } => {
                 self.handle_liquid_block_place_or_neighbor(queue, pos, kind, cell);
@@ -3653,13 +3658,21 @@ impl<'a, W: World> SimWorld<'a, W> {
             // (`Entity.move`), which is why the body only comes to rest a tick later.
             let bb = fb.aabb().deflate(1.0e-5);
             let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
-            let hooked = (lo[2]..=hi[2])
+            let cells: Vec<BlockPos> = (lo[2]..=hi[2])
                 .flat_map(|z| (lo[1]..=hi[1]).map(move |y| (y, z)))
-                .flat_map(|(y, z)| (lo[0]..=hi[0]).map(move |x| [x, y, z]))
-                .find_map(|pos| crate::climb::Surface::keep_of(&self.cell(pos).model_block(), false));
-            if let Some(keep) = hooked {
+                .flat_map(|(y, z)| (lo[0]..=hi[0]).map(move |x| [x, y, z])).collect();
+            if let Some(keep) = cells.iter().find_map(|&pos| crate::climb::Surface::keep_of(&self.cell(pos).model_block(), false)) {
                 fb.stuck = keep;
                 fb.fall_distance = 0.0;
+            }
+            // A body that breaks what it meets: the cell's `entityInside` row for a falling block
+            // (`FrogspawnBlock.entityInside`: the spawn is broken and drops nothing).
+            for pos in cells {
+                let block_id = self.cell(pos).block();
+                if block_id.name() != "frogspawn" { continue; }
+                let hook = crate::block_hooks::NonPlayerHookBlock::Frogspawn { block_id };
+                let ask = crate::block_hooks::evaluate_entity_inside(hook, crate::block_hooks::HookEntityKind::FallingBlock, Default::default());
+                if let crate::block_hooks::WorldHookAction::DestroyBlock { drop } = ask.action { self.destroy_block(pos, drop); }
             }
 
             let solidify_powder = if is_concrete_powder {
@@ -3941,7 +3954,16 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `tickCount` grows: the body's first walk reads 1, so its clock is one past
             // `first_tick` however long it waited to be walked.
             let now = (self.game_time - it.first_tick + 1) as i32;
-            let events = crate::items::tick(&mut it.body, now, fluid, friction, |at, wanted| {
+            let random = &mut it.random;
+            let escape = |at: Vec3, v: Vec3| {
+                // `ItemEntity.tick` 153-218: `noPhysics = !noCollision(bb.deflate(1e-7))`.
+                let b = crate::items::aabb(at);
+                let ctx = CollisionContext { feet_y: b.min.y, descending: false, fall_distance: 0.0, leather_boots: false };
+                if self.collect_world_collisions(b.deflate(1.0e-7), ctx).is_empty() { return None; }
+                let centre = Vec3::new(at.x, (b.min.y + b.max.y) / 2.0, at.z);
+                Some(crate::basis::body::closest_space(centre, v, random.next_float(), |p| self.world.collision_shape(p, ctx).is_block()))
+            };
+            let events = crate::items::tick(&mut it.body, now, fluid, friction, escape, |at, wanted| {
                 // `AbstractBoat.maxUpStep() == 0.0f`'s cousin: a non-living body never steps up, so
                 // the move is the sweep alone (`Entity.collide` with no candidate heights).
                 self.swept_move(crate::items::aabb(at), wanted, 0.0)
