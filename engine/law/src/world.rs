@@ -602,12 +602,8 @@ fn clamp_to_cells(mut min: BlockPos, mut max: BlockPos, lo: BlockPos, hi: BlockP
     (0..3).all(|a| min[a] <= max[a]).then_some((min, max))
 }
 impl World for BoxWorld {
-    fn has_fluid(&self)->bool {
-        self.blocks.fluids || self.regions.iter().any(|(_,_,b)|b.fluid.kind!=FluidKind::Empty)
-    }
-    fn has_inside_effects(&self)->bool {
-        self.blocks.inside_effects || self.regions.iter().any(|(_,_,b)|b.has_inside_effects())
-    }
+    fn has_fluid(&self)->bool { self.blocks.fluids || self.regions.iter().any(|(_,_,b)|b.fluid.kind!=FluidKind::Empty) }
+    fn has_inside_effects(&self)->bool { self.blocks.inside_effects || self.regions.iter().any(|(_,_,b)|b.has_inside_effects()) }
     fn collision_cell_bounds(&self,bounds:Aabb,lo:BlockPos,hi:BlockPos)->Option<(BlockPos,BlockPos)> {
         let tight = (block_pos(bounds.min), block_pos(bounds.max));
         let mut result: Option<(BlockPos, BlockPos)> = None;
@@ -639,30 +635,13 @@ impl World for BoxWorld {
         }
         true
     }
-    // Level.hasChunkAt
-    fn loaded(&self, p: BlockPos) -> bool {
-        !self.unloaded_chunks.contains(&[p[0]>>4, p[2]>>4])
-    }
-
-    // Level.getMinY
-    fn min_y(&self) -> i32 {
-        self.minimum_y
-    }
-
-    // EnvironmentAttributes.FAST_LAVA
-    fn fast_lava(&self) -> bool {
-        self.fast_lava
-    }
-
-    // Level.getDifficulty
-    fn difficulty(&self) -> u8 {
-        self.difficulty
-    }
-
-    // GameRules.NATURAL_HEALTH_REGENERATION
-    fn natural_regeneration(&self) -> bool {
-        self.natural_regeneration
-    }
+    // Level.hasChunkAt; Level.getMinY; EnvironmentAttributes.FAST_LAVA; Level.getDifficulty;
+    // GameRules.NATURAL_HEALTH_REGENERATION — the level's facts, one field each.
+    fn loaded(&self, p: BlockPos) -> bool { !self.unloaded_chunks.contains(&[p[0]>>4, p[2]>>4]) }
+    fn min_y(&self) -> i32 { self.minimum_y }
+    fn fast_lava(&self) -> bool { self.fast_lava }
+    fn difficulty(&self) -> u8 { self.difficulty }
+    fn natural_regeneration(&self) -> bool { self.natural_regeneration }
 
     // Level.getEntityCollisions; WorldBorder.getCollisionShape
     fn extra_collisions(&self, bounds: Aabb, _context: CollisionContext) -> Vec<VoxelShape> {

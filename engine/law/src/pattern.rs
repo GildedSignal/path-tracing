@@ -1,7 +1,7 @@
 //! Pattern keys and the pattern table (map/detail/footprints.md, section 3). A cell enters
 //! the key as the content of the queries that read it; a hit proposes reuse.
 use std::collections::HashMap;
-use crate::{Aabb, Block, BlockPos, CollisionContext, Inside, PlayerState, Vec3, VoxelShape, World};
+use crate::{block_pos, Aabb, Block, BlockPos, CollisionContext, Inside, PlayerState, Vec3, VoxelShape, World};
 use crate::footprint::{EnvironmentRead, Footprint, Query};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +115,7 @@ pub struct Start {
 }
 impl Start {
     pub fn exact(state: &PlayerState) -> Self {
-        let origin = block_of(state.position);
+        let origin = block_pos(state.position);
         Self { question: crate::codec::StateQuestion::Exact, origin, words: start_bits(state, origin), context: CollisionContext::of(state) }
     }
 }
@@ -187,7 +187,7 @@ impl<V> PatternTable<V> {
                 EnvironmentRead::HasFluid(_) | EnvironmentRead::HasInsideEffects(_) => 0,
                 EnvironmentRead::ExtraCollisions { bounds, shapes, .. } => {
                     if !shapes.is_empty() { return Err(PatternError::ExternalCollider); }
-                    let b = Aabb { min: bounds.min.minus(corner(origin)), max: bounds.max.minus(corner(origin)) };
+                    let b = Aabb { min: bounds.min.minus(Vec3::block_corner(origin)), max: bounds.max.minus(Vec3::block_corner(origin)) };
                     probe = Some(probe.map_or(b, |p| Aabb::new(p.min.x.min(b.min.x), p.min.y.min(b.min.y), p.min.z.min(b.min.z),
                         p.max.x.max(b.max.x), p.max.y.max(b.max.y), p.max.z.max(b.max.z))));
                     0
@@ -195,13 +195,8 @@ impl<V> PatternTable<V> {
             };
         }
         let shape = Shape { cells: footprint.reads.iter().map(|(p, &mask)| ([0, 1, 2].map(|a| p[a] - origin[a]), mask)).collect(), environment };
-        let mut ids = Vec::with_capacity(shape.cells.len() + 1);
         let mut memo = Memo::default();
-        ids.push(self.codec.intern(&environment_bytes(world, environment, origin)).ok_or(PatternError::TableFull)?.0);
-        for &(offset, mask) in shape.cells.iter() {
-            let p = [0, 1, 2].map(|a| origin[a] + offset[a]);
-            ids.push(self.cell_id(world, p, mask, &mut memo, true)?.expect("an added content has an id"));
-        }
+        let ids = content_ids(&mut self.codec, world, &shape, origin, &mut memo, true)?.expect("an added content has an id");
         let mut scope = [[i32::MAX, i32::MIN]; 3];
         for p in footprint.reads.keys().chain(&footprint.swept) {
             for a in 0..3 { scope[a] = [scope[a][0].min(p[a]), scope[a][1].max(p[a] + 1)]; }
@@ -218,7 +213,7 @@ impl<V> PatternTable<V> {
         };
         let from = self.shapes_from.entry(start).or_default();
         if !from.contains(&shape) { from.push(shape); }
-        let key = Key { start, shape, ids: ids.into() };
+        let key = Key { start, shape, ids };
         let previous = self.entries.remove(&key).map(|entry| entry.value);
         self.entries.insert(key.clone(), Entry { origin, scope, probe, value: value(previous) });
         Ok(key)
@@ -253,32 +248,18 @@ impl<V> PatternTable<V> {
         let mut memo = Memo::default();
         'shapes: for index in 0..self.shapes_from[&start_id].len() {
             let shape_id = self.shapes_from[&start_id][index];
-            let Some(id) = self.codec.find(&environment_bytes(world, self.shapes[shape_id as usize].environment, origin)).map(|id| id.0) else { continue };
-            let mut ids = Vec::with_capacity(self.shapes[shape_id as usize].cells.len() + 1);
-            ids.push(id);
-            for cell in 0..self.shapes[shape_id as usize].cells.len() {
-                let (offset, mask) = self.shapes[shape_id as usize].cells[cell];
-                let p = [0, 1, 2].map(|a| origin[a] + offset[a]);
-                let Ok(Some(id)) = self.cell_id(world, p, mask, &mut memo, false) else { continue 'shapes };
-                ids.push(id);
-            }
-            let key = Key { start: start_id, shape: shape_id, ids: ids.into() };
+            let Ok(Some(ids)) = content_ids(&mut self.codec, world, &self.shapes[shape_id as usize], origin, &mut memo, false)
+                else { continue 'shapes };
+            let key = Key { start: start_id, shape: shape_id, ids };
             let Some(entry) = self.entries.get(&key) else { continue };
             if let Some(probe) = entry.probe {
-                let bounds = Aabb { min: probe.min.plus(corner(origin)), max: probe.max.plus(corner(origin)) };
+                let bounds = Aabb { min: probe.min.plus(Vec3::block_corner(origin)), max: probe.max.plus(Vec3::block_corner(origin)) };
                 if !world.extra_collisions(bounds, start.context).is_empty() { continue; }
             }
             found.push(key);
             if first { break; }
         }
         found
-    }
-
-    /// A cell's content id, or None for content the table has never held.
-    fn cell_id(&mut self, world: &impl World, p: BlockPos, mask: u8, memo: &mut Memo, add: bool) -> Result<Option<u16>, PatternError> {
-        let bytes = memo.bytes(world, p, mask)?;
-        if add { Ok(Some(self.codec.intern(&bytes).ok_or(PatternError::TableFull)?.0)) }
-        else { Ok(self.codec.find(&bytes).map(|id| id.0)) }
     }
 }
 
@@ -295,8 +276,24 @@ impl Memo {
     }
 }
 
-fn block_of(p: Vec3) -> BlockPos { [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32] }
-fn corner(p: BlockPos) -> Vec3 { Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64) }
+/// A shape's content ids: the environment's, then one per cell in the shape's order. `add` interns
+/// what it meets; a reader meets `None` for content the table has never held.
+fn content_ids(codec: &mut crate::codec::Interner, world: &impl World, shape: &Shape, origin: BlockPos,
+    memo: &mut Memo, add: bool) -> Result<Option<Box<[u16]>>, PatternError> {
+    let id = |codec: &mut crate::codec::Interner, bytes: &[u8]| -> Result<Option<u16>, PatternError> {
+        if add { codec.intern(bytes).map(|id| Some(id.0)).ok_or(PatternError::TableFull) }
+        else { Ok(codec.find(bytes).map(|id| id.0)) }
+    };
+    let mut ids = Vec::with_capacity(shape.cells.len() + 1);
+    let Some(environment) = id(codec, &environment_bytes(world, shape.environment, origin))? else { return Ok(None) };
+    ids.push(environment);
+    for &(offset, mask) in shape.cells.iter() {
+        let p = [0, 1, 2].map(|a| origin[a] + offset[a]);
+        let Some(cell) = id(codec, &memo.bytes(world, p, mask)?)? else { return Ok(None) };
+        ids.push(cell);
+    }
+    Ok(Some(ids.into()))
+}
 
 /// The start state's bits with its position and supporting block taken from the start
 /// block. The tick counter `t` is left out: the law only counts it.
@@ -304,7 +301,7 @@ fn start_bits(start: &PlayerState, origin: BlockPos) -> Box<[u64]> {
     let mut state = start.clone();
     state.t = 0;
     state.yaw=0.0;state.pitch=0.0;state.input=crate::Input::default();
-    state.position = state.position.minus(corner(origin));
+    state.position = state.position.minus(Vec3::block_corner(origin));
     state.main_supporting_block = state.main_supporting_block.map(|p| [0, 1, 2].map(|a| p[a] - origin[a]));
     state.bits().into()
 }

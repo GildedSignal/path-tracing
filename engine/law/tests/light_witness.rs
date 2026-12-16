@@ -17,7 +17,7 @@ mod walk;
 #[path = "support/scene.rs"]
 mod scene;
 
-use law::light::{cells_in_ball, distance, Channel, Optics, Plane, MAX, OPAQUE, RADIUS, READ_RADIUS};
+use law::light::{cells_in_ball, distance, Brightness, Channel, Optics, Plane, MAX, OPAQUE, RADIUS, READ_RADIUS};
 use scene::Scene;
 
 type Pos = [i32; 3];
