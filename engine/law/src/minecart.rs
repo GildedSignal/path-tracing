@@ -68,33 +68,21 @@ pub struct RailRow {
 }
 
 const RAIL_ROWS: [RailRow; 10] = [
-    // NorthSouth
     RailRow { a: [0, 0, -1], b: [0, 0, 1], rise: false, fall: [0, 0], wall: [0, 0, 1], name: "north_south" },
-    // EastWest
     RailRow { a: [-1, 0, 0], b: [1, 0, 0], rise: false, fall: [0, 0], wall: [1, 0, 0], name: "east_west" },
-    // AscendingEast
     RailRow { a: [-1, -1, 0], b: [1, 0, 0], rise: true, fall: [-1, 0], wall: [0, 0, 0], name: "ascending_east" },
-    // AscendingWest
     RailRow { a: [-1, 0, 0], b: [1, -1, 0], rise: true, fall: [1, 0], wall: [0, 0, 0], name: "ascending_west" },
-    // AscendingNorth
     RailRow { a: [0, 0, -1], b: [0, -1, 1], rise: true, fall: [0, 1], wall: [0, 0, 0], name: "ascending_north" },
-    // AscendingSouth
     RailRow { a: [0, -1, -1], b: [0, 0, 1], rise: true, fall: [0, -1], wall: [0, 0, 0], name: "ascending_south" },
-    // SouthEast
     RailRow { a: [0, 0, 1], b: [1, 0, 0], rise: false, fall: [0, 0], wall: [0, 0, 0], name: "south_east" },
-    // SouthWest
     RailRow { a: [0, 0, 1], b: [-1, 0, 0], rise: false, fall: [0, 0], wall: [0, 0, 0], name: "south_west" },
-    // NorthWest
     RailRow { a: [0, 0, -1], b: [-1, 0, 0], rise: false, fall: [0, 0], wall: [0, 0, 0], name: "north_west" },
-    // NorthEast
     RailRow { a: [0, 0, -1], b: [1, 0, 0], rise: false, fall: [0, 0], wall: [0, 0, 0], name: "north_east" },
 ];
 
 impl RailShape {
     /// The row. The enum's ordinal is the row index and the state table's property order.
-    pub const fn row(self) -> RailRow {
-        RAIL_ROWS[self as usize]
-    }
+    pub const fn row(self) -> RailRow { RAIL_ROWS[self as usize] }
 
     /// `AbstractMinecart.lambda$static$0` (`EXITS` map):
     /// exit pairs from unit horizontal vectors and their `.below()` variants.
@@ -105,9 +93,7 @@ impl RailShape {
 
     /// `RailShape.isSlope()`: true for the four ascending shapes.
     #[inline]
-    pub const fn is_slope(self) -> bool {
-        self.row().rise
-    }
+    pub const fn is_slope(self) -> bool { self.row().rise }
 }
 
 /// Evaluated rail state at one block position (`BaseRailBlock.isRail` = `BlockTags.RAILS`).
@@ -132,14 +118,10 @@ impl RailShape {
     ];
 
     /// The `shape` property value the state table holds for this shape.
-    pub const fn property(self) -> &'static str {
-        self.row().name
-    }
+    pub const fn property(self) -> &'static str { self.row().name }
 
     /// The shape a `shape` property value names: the inverse of [`property`](Self::property).
-    pub fn of_property(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|shape| shape.property() == value)
-    }
+    pub fn of_property(value: &str) -> Option<Self> { Self::ALL.into_iter().find(|shape| shape.property() == value) }
 }
 
 /// The seven `EntityType` minecart kinds, in the registry's order (`minecart`, `chest_minecart`,
@@ -192,77 +174,50 @@ struct KindRow {
     rideable: bool,
     /// `AbstractMinecart.isFurnace` (`@1408-1413`, `false`) and `MinecartFurnace.isFurnace` (`true`).
     furnace: bool,
-    /// `MinecartFurnace.getMaxSpeed` (`@0-28`) multiplies the cart's own `getMaxSpeed` by `0.75`
-    /// in water and `0.5` on land; every other kind keeps it, so their two columns are `1.0`.
-    speed_water: f64,
-    speed_land: f64,
-    /// `activateMinecart` on a powered and on an unpowered activator rail.
-    powered: Activation,
-    unpowered: Activation,
+    /// `MinecartFurnace.getMaxSpeed` (`@0-28`) multiplies the cart's own `getMaxSpeed` by `0.5` on
+    /// land and `0.75` in water; every other kind keeps it, so their two columns are `1.0`. Land
+    /// first, which is the index [`CartConditions::row`](CartConditions) reads it by.
+    speed: [f64; 2],
+    /// `activateMinecart` on an unpowered and on a powered activator rail.
+    activation: [Activation; 2],
 }
 
 const KIND_ROWS: [KindRow; 7] = [
     // Minecart: rideable; a powered activator rail ejects its passenger.
-    KindRow { rideable: true, furnace: false, speed_water: 1.0, speed_land: 1.0,
-        powered: Activation::Eject, unpowered: Activation::Nothing },
+    KindRow { rideable: true, furnace: false, speed: [1.0, 1.0], activation: [Activation::Nothing, Activation::Eject] },
     // MinecartChest: AbstractMinecartContainer overrides none of the three.
-    KindRow { rideable: false, furnace: false, speed_water: 1.0, speed_land: 1.0,
-        powered: Activation::Nothing, unpowered: Activation::Nothing },
+    KindRow { rideable: false, furnace: false, speed: [1.0, 1.0], activation: [Activation::Nothing, Activation::Nothing] },
     // MinecartFurnace: half speed on land, three quarters in water.
-    KindRow { rideable: false, furnace: true, speed_water: 0.75, speed_land: 0.5,
-        powered: Activation::Nothing, unpowered: Activation::Nothing },
+    KindRow { rideable: false, furnace: true, speed: [0.5, 0.75], activation: [Activation::Nothing, Activation::Nothing] },
     // MinecartHopper: the activator rail writes `enabled`, so a powered one disables the hopper.
-    KindRow { rideable: false, furnace: false, speed_water: 1.0, speed_land: 1.0,
-        powered: Activation::SetEnabled(false), unpowered: Activation::SetEnabled(true) },
+    KindRow { rideable: false, furnace: false, speed: [1.0, 1.0], activation: [Activation::SetEnabled(true), Activation::SetEnabled(false)] },
     // MinecartTNT: primed by a powered activator rail, never un-primed by one.
-    KindRow { rideable: false, furnace: false, speed_water: 1.0, speed_land: 1.0,
-        powered: Activation::Prime, unpowered: Activation::Nothing },
+    KindRow { rideable: false, furnace: false, speed: [1.0, 1.0], activation: [Activation::Nothing, Activation::Prime] },
     // MinecartCommandBlock: run at most once per four ticks.
-    KindRow { rideable: false, furnace: false, speed_water: 1.0, speed_land: 1.0,
-        powered: Activation::Command, unpowered: Activation::Nothing },
+    KindRow { rideable: false, furnace: false, speed: [1.0, 1.0], activation: [Activation::Nothing, Activation::Command] },
     // MinecartSpawner: no override.
-    KindRow { rideable: false, furnace: false, speed_water: 1.0, speed_land: 1.0,
-        powered: Activation::Nothing, unpowered: Activation::Nothing },
+    KindRow { rideable: false, furnace: false, speed: [1.0, 1.0], activation: [Activation::Nothing, Activation::Nothing] },
 ];
 
 impl CartKind {
+    /// The kinds, in registration order: the state table's `EntityType` order and this table's.
     const ALL: [CartKind; 7] = [
-        CartKind::Rideable,
-        CartKind::Chest,
-        CartKind::Furnace,
-        CartKind::Hopper,
-        CartKind::Tnt,
-        CartKind::CommandBlock,
-        CartKind::Spawner,
+        CartKind::Rideable, CartKind::Chest, CartKind::Furnace, CartKind::Hopper, CartKind::Tnt,
+        CartKind::CommandBlock, CartKind::Spawner,
     ];
 
-    const fn row(self) -> KindRow {
-        KIND_ROWS[self as usize]
-    }
+    const fn row(self) -> KindRow { KIND_ROWS[self as usize] }
 
-    /// The kinds, in registration order: the state table's `EntityType` order and this table's.
-    pub const fn all() -> [CartKind; 7] {
-        Self::ALL
-    }
+    pub const fn all() -> [CartKind; 7] { Self::ALL }
 
     /// `AbstractMinecart.isRideable`, overridden only by `Minecart`.
-    pub const fn is_rideable(self) -> bool {
-        self.row().rideable
-    }
+    pub const fn is_rideable(self) -> bool { self.row().rideable }
 
     /// `AbstractMinecart.isFurnace`, overridden only by `MinecartFurnace`.
-    pub const fn is_furnace(self) -> bool {
-        self.row().furnace
-    }
+    pub const fn is_furnace(self) -> bool { self.row().furnace }
 
     /// What this kind does on an activator rail.
-    pub const fn activation(self, powered: bool) -> Activation {
-        if powered {
-            self.row().powered
-        } else {
-            self.row().unpowered
-        }
-    }
+    pub const fn activation(self, powered: bool) -> Activation { self.row().activation[powered as usize] }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -294,24 +249,20 @@ impl Facing {
     /// at: `EntityType.create` leaves `0`, and a `/summon`'s `Rotation` tag or the spawner's yaw
     /// writes the other number (`Entity.snapTo`). A body therefore starts facing the way it was
     /// placed, not the way it will move.
-    pub const fn summoned(yaw: f32) -> Self {
-        Self { yaw, flipped: false }
-    }
+    pub const fn summoned(yaw: f32) -> Self { Self { yaw, flipped: false } }
 
     /// One tick's facing: `from` is the position the tick started at — `xo`/`zo`, which the level
     /// writes before the body ticks (`ServerLevel.tickNonPassenger`) — and `to` the one it ends at.
     pub fn turned(self, from: Vec3, to: Vec3) -> Self {
         let (dx, dz) = (from.x - to.x, from.z - to.z);
         let mut yaw = self.yaw;
+        let mut flipped = self.flipped;
         if dx * dx + dz * dz > FACE_MOVE_SQR {
             // `(float) (Mth.atan2(dz, dx) * 180.0 / PI)`, then the half turn a flipped sprite owes.
             yaw = (math::atan2(dz, dx) * FACE_HALF_TURN as f64 / std::f64::consts::PI) as f32;
-            if self.flipped {
-                yaw += FACE_HALF_TURN;
-            }
+            if flipped { yaw += FACE_HALF_TURN; }
         }
         let turn = math::wrap_degrees(yaw - self.yaw);
-        let mut flipped = self.flipped;
         if turn < -FACE_TURN_GATE || turn >= FACE_TURN_GATE {
             yaw += FACE_HALF_TURN;
             flipped = !flipped;
@@ -402,7 +353,11 @@ fn clamp_f64(v: f64, min: f64, max: f64) -> f64 {
     }
 }
 
-fn rail_at_position(world: &impl WorldMut, position: Vec3) -> (BlockPos, Option<RailInfo>) {
+/// `AbstractMinecart.tick`'s rail lookup, which `rail_wire` is the only caller of: `floor(position)`
+/// and then, when the cell *below* that one is in `BlockTags.RAILS` (`BaseRailBlock.isRail`), the
+/// cell below — the cell the position is in is not consulted first, so a cart a block above its rail
+/// reads the rail and a cart on a rail reads the rail it stands in.
+pub fn rail_at_position(world: &impl WorldMut, position: Vec3) -> (BlockPos, Option<RailInfo>) {
     let mut pos = crate::world::block_pos(position);
     if rails_tag_below(world, pos) {
         pos[1] -= 1;
@@ -429,9 +384,7 @@ pub fn rail_info(state: StateId) -> Option<RailInfo> {
 pub fn rail_at(world: &impl WorldMut, pos: BlockPos) -> Option<RailInfo> { rail_info(world.cell(pos)) }
 
 /// `BlockGetter.getBlockState(pos.below()).is(BlockTags.RAILS)`.
-pub fn rails_tag_below(world: &impl WorldMut, pos: BlockPos) -> bool {
-    rail_at(world, [pos[0], pos[1] - 1, pos[2]]).is_some()
-}
+pub fn rails_tag_below(world: &impl WorldMut, pos: BlockPos) -> bool { rail_at(world, [pos[0], pos[1] - 1, pos[2]]).is_some() }
 
 /// The rail line's two ends in world space: `blockX + 0.5 + a[0]/2` on x and z, and
 /// `blockY + 0.0625 + a[1]/2` on y — the straight run a cart is snapped to and sampled along.
@@ -459,6 +412,19 @@ fn line_t(x: f64, z: f64, (a, b): (Vec3, Vec3), [bx, _, bz]: BlockPos) -> f64 {
     }
 }
 
+/// `moveAlongTrack @922-1094` and `getPosOffs @75-100`: the lift a slope's high exit gives the body
+/// whose own cell is that exit's, and `0.0` for every other cell.
+fn slope_exit_lift([bx, _, bz]: BlockPos, (a, b): (BlockPos, BlockPos), x: f64, z: f64) -> f64 {
+    let (cx, cz) = (math::floor(x) - bx, math::floor(z) - bz);
+    if a[1] != 0 && (cx, cz) == (a[0], a[2]) {
+        a[1] as f64
+    } else if b[1] != 0 && (cx, cz) == (b[0], b[2]) {
+        b[1] as f64
+    } else {
+        0.0
+    }
+}
+
 /// The cart's own row: the speed its move is clamped to (`getMaxSpeed`), the friction it keeps
 /// each tick (`getSlowdownFactor`), and the factor an occupied cart's move takes.
 struct CartRow {
@@ -473,7 +439,7 @@ impl CartConditions {
         // `getMaxSpeed` is virtual and `MinecartFurnace` scales it (`0.75` in water, `0.5` on
         // land), so the factor multiplies the cart's own speed *after* the medium chose it: the
         // jar multiplies there too, and `0.2 * 0.75` is not `0.15`.
-        let factor = if self.in_water { kind.speed_water } else { kind.speed_land };
+        let factor = kind.speed[self.in_water as usize];
         CartRow {
             max_speed: (if self.in_water { MAX_SPEED_WATER } else { MAX_SPEED_LAND }) * factor,
             slowdown: if self.occupied { SLOWDOWN_OCCUPIED } else { SLOWDOWN_EMPTY },
@@ -485,9 +451,7 @@ impl CartConditions {
 impl Minecart {
     /// Steps one server tick of `OldMinecartBehavior` motion (collision-free; caller supplies
     /// `c.on_ground` for `comeOffTrack`).
-    pub fn tick(&mut self, world: &impl WorldMut, c: CartConditions) {
-        self.step(world, c, None);
-    }
+    pub fn tick(&mut self, world: &impl WorldMut, c: CartConditions) { self.step(world, c, None); }
 
     /// The tick with the one thing a furnace cart adds: the push its `applyNaturalSlowdown`
     /// carries and rewrites ([`FurnaceCart`]).
@@ -519,20 +483,11 @@ impl Minecart {
 
         // Slope gravity (@113-287): the row says which horizontal pulls and whether the
         // exit sits one block up; a flat shape touches no axis, so its zero signs survive.
-        let mut slope = SLOPE_ACCEL;
-        if c.in_water {
-            slope *= WATER_SLOPE_FACTOR;
-        }
+        let slope = if c.in_water { SLOPE_ACCEL * WATER_SLOPE_FACTOR } else { SLOPE_ACCEL };
         let row = rail.shape.row();
-        if row.fall[0] != 0 {
-            self.velocity.x += row.fall[0] as f64 * slope;
-        }
-        if row.fall[1] != 0 {
-            self.velocity.z += row.fall[1] as f64 * slope;
-        }
-        if row.rise {
-            target_y += 1.0;
-        }
+        if row.fall[0] != 0 { self.velocity.x += row.fall[0] as f64 * slope; }
+        if row.fall[1] != 0 { self.velocity.z += row.fall[1] as f64 * slope; }
+        if row.rise { target_y += 1.0; }
 
         // Rail-line velocity projection (@287-459).
         let (a, b) = rail.shape.exits();
@@ -560,40 +515,25 @@ impl Minecart {
         // Unpowered golden-rail brake (@583-631).
         if brake {
             let h = self.velocity.horizontal_sqr().sqrt();
-            if h < BRAKE_STOP_SPEED {
-                self.velocity = Vec3::default();
-            } else {
-                self.velocity = Vec3::new(
-                    self.velocity.x * 0.5,
-                    self.velocity.y * 0.0,
-                    self.velocity.z * 0.5,
-                );
-            }
+            let v = self.velocity;
+            self.velocity = if h < BRAKE_STOP_SPEED { Vec3::default() } else { Vec3::new(v.x * 0.5, v.y * 0.0, v.z * 0.5) };
         }
 
         // Exit-line snap before move (@634-834).
-        let ends = line(rail_pos, rail.shape);
-        let t = line_t(self.position.x, self.position.z, ends, rail_pos);
-        let (p, q) = ends;
+        let (p, q) = line(rail_pos, rail.shape);
+        let t = line_t(self.position.x, self.position.z, (p, q), rail_pos);
         self.position = Vec3::new(p.x + (q.x - p.x) * t, target_y, p.z + (q.z - p.z) * t);
 
         // Clamped move (@837-919): occupied carts move at 0.75x; velocity itself is NOT clamped.
         let row = c.row();
         let mv = Vec3::new(
-            clamp_f64(row.move_scale * self.velocity.x, -row.max_speed, row.max_speed),
-            0.0,
+            clamp_f64(row.move_scale * self.velocity.x, -row.max_speed, row.max_speed), 0.0,
             clamp_f64(row.move_scale * self.velocity.z, -row.max_speed, row.max_speed),
         );
         self.position = self.position.plus(mv);
 
         // Raised slope-exit y snap (@922-1094).
-        let cur_x = math::floor(self.position.x);
-        let cur_z = math::floor(self.position.z);
-        if a[1] != 0 && cur_x - bx == a[0] && cur_z - bz == a[2] {
-            self.position.y += a[1] as f64;
-        } else if b[1] != 0 && cur_x - bx == b[0] && cur_z - bz == b[2] {
-            self.position.y += b[1] as f64;
-        }
+        self.position.y += slope_exit_lift(rail_pos, (a, b), self.position.x, self.position.z);
 
         // Natural slowdown (@1097-1109 + AbstractMinecart.applyNaturalSlowdown @946-966, with
         // MinecartFurnace's override @136-177 in front of it when the cart carries a push).
@@ -602,57 +542,36 @@ impl Minecart {
         // Rail-height y adjust (@1112-1237).
         let post = self.get_pos(world, self.position.x, self.position.y, self.position.z);
         if let (Some(post), Some(pre)) = (post, pre) {
-            let dy = (pre.y - post.y) * 0.05;
-            let h = self.velocity.horizontal_sqr().sqrt();
+            let (dy, h) = ((pre.y - post.y) * 0.05, self.velocity.horizontal_sqr().sqrt());
             if h > 0.0 {
-                let k = (h + dy) / h;
-                self.velocity.x *= k;
-                self.velocity.z *= k;
+                self.velocity.x *= (h + dy) / h;
+                self.velocity.z *= (h + dy) / h;
             }
             self.position.y = post.y;
         }
 
         // Block-crossing velocity redirect (@1235-1320).
-        let nx = math::floor(self.position.x);
-        let nz = math::floor(self.position.z);
+        let (nx, nz) = (math::floor(self.position.x), math::floor(self.position.z));
         if nx != bx || nz != bz {
             let h = self.velocity.horizontal_sqr().sqrt();
-            self.velocity = Vec3::new(
-                h * (nx - bx) as f64,
-                self.velocity.y,
-                h * (nz - bz) as f64,
-            );
+            self.velocity = Vec3::new(h * (nx - bx) as f64, self.velocity.y, h * (nz - bz) as f64);
         }
 
         // Powered golden-rail boost or wall push (@1321-1528).
         if powered {
             let h = self.velocity.horizontal_sqr().sqrt();
             if h > POWERED_BOOST_MIN_SPEED {
-                self.velocity = self.velocity.plus(Vec3::new(
-                    self.velocity.x / h * POWERED_BOOST,
-                    0.0,
-                    self.velocity.z / h * POWERED_BOOST,
-                ));
+                let boost = |d: f64| d / h * POWERED_BOOST;
+                self.velocity = self.velocity.plus(Vec3::new(boost(self.velocity.x), 0.0, boost(self.velocity.z)));
             } else {
                 // Only a straight shape has a wall to push off; the row carries its axis.
                 let [ax, ay, az] = rail.shape.row().wall;
-                if ax == 0 && az == 0 {
-                    return;
-                }
-                let dir = if world.is_redstone_conductor([bx - ax, by - ay, bz - az]) {
-                    1.0
-                } else if world.is_redstone_conductor([bx + ax, by + ay, bz + az]) {
-                    -1.0
-                } else {
-                    return;
-                };
-                let mut vx = self.velocity.x;
-                let mut vz = self.velocity.z;
-                if ax != 0 {
-                    vx = dir * WALL_PUSH_SPEED;
-                } else {
-                    vz = dir * WALL_PUSH_SPEED;
-                }
+                if ax == 0 && az == 0 { return; }
+                let dir = if world.is_redstone_conductor([bx - ax, by - ay, bz - az]) { 1.0 }
+                    else if world.is_redstone_conductor([bx + ax, by + ay, bz + az]) { -1.0 }
+                    else { return };
+                let (mut vx, mut vz) = (self.velocity.x, self.velocity.z);
+                if ax != 0 { vx = dir * WALL_PUSH_SPEED; } else { vz = dir * WALL_PUSH_SPEED; }
                 self.velocity = Vec3::new(vx, self.velocity.y, vz);
             }
         }
@@ -663,9 +582,7 @@ impl Minecart {
         let max_speed = c.row().max_speed;
         self.velocity.x = clamp_f64(self.velocity.x, -max_speed, max_speed);
         self.velocity.z = clamp_f64(self.velocity.z, -max_speed, max_speed);
-        if c.on_ground {
-            self.velocity = self.velocity.scale(0.5);
-        }
+        if c.on_ground { self.velocity = self.velocity.scale(0.5); }
         self.position = self.position.plus(self.velocity);
         if !c.on_ground {
             self.velocity = crate::basis::body::MINECART.friction_drag(self.velocity, self.velocity.y, 1.0);
@@ -679,40 +596,23 @@ impl Minecart {
         let (a, b) = line(pos, rail?.shape);
         let t = line_t(x, z, (a, b), pos);
         let dy = (b.y - a.y) * 2.0;
-        let mut py = a.y + dy * t;
-        if dy < 0.0 {
-            py += 1.0;
-        } else if dy > 0.0 {
-            py += 0.5;
-        }
+        let py = if dy < 0.0 { a.y + dy * t + 1.0 } else if dy > 0.0 { a.y + dy * t + 0.5 } else { a.y + dy * t };
         Some(Vec3::new(a.x + (b.x - a.x) * t, py, a.z + (b.z - a.z) * t))
     }
 
     /// `OldMinecartBehavior.getPosOffs` (`@972-1138`): samples `getPos` shifted by `offset`
     /// along the unit rail exit tangent.
-    pub fn get_pos_offs(
-        &self,
-        world: &impl WorldMut,
-        mut x: f64,
-        mut y: f64,
-        mut z: f64,
-        offset: f64,
-    ) -> Option<Vec3> {
+    pub fn get_pos_offs(&self, world: &impl WorldMut, mut x: f64, mut y: f64, mut z: f64, offset: f64) -> Option<Vec3> {
         let (pos, rail) = rail_at_position(world, Vec3::new(x, y, z));
         let rail = rail?;
-        let [bx, by, bz] = pos;
+        let by = pos[1];
         y = if rail.shape.is_slope() { (by + 1) as f64 } else { by as f64 };
         let (a, b) = rail.shape.exits();
         let (dx, dz) = ((b[0] - a[0]) as f64, (b[2] - a[2]) as f64);
         let len = (dx * dx + dz * dz).sqrt();
         x += dx / len * offset;
         z += dz / len * offset;
-        let (fx, fz) = (math::floor(x), math::floor(z));
-        if a[1] != 0 && fx - bx == a[0] && fz - bz == a[2] {
-            y += a[1] as f64;
-        } else if b[1] != 0 && fx - bx == b[0] && fz - bz == b[2] {
-            y += b[1] as f64;
-        }
+        y += slope_exit_lift(pos, (a, b), x, z);
         self.get_pos(world, x, y, z)
     }
 }
@@ -722,14 +622,9 @@ impl Minecart {
 /// horizontal axes and the vertical one goes to zero, then the medium takes its own share (the
 /// water inertia `0.95f`, which is `basis::body`'s column of the cart).
 fn natural_slowdown(movement: Vec3, slowdown: f64, in_water: bool, push: Option<&mut Vec3>) -> Vec3 {
-    let movement = match push {
-        Some(push) => furnace_slowdown(movement, push, in_water),
-        None => movement,
-    };
+    let movement = push.map_or(movement, |push| furnace_slowdown(movement, push, in_water));
     let mut out = Vec3::new(movement.x * slowdown, movement.y * 0.0, movement.z * slowdown);
-    if in_water {
-        crate::basis::body::MINECART.inertia(&mut out);
-    }
+    if in_water { crate::basis::body::MINECART.inertia(&mut out); }
     out
 }
 
@@ -739,23 +634,10 @@ fn natural_slowdown(movement: Vec3, slowdown: f64, in_water: bool, push: Option<
 fn furnace_slowdown(movement: Vec3, push: &mut Vec3, in_water: bool) -> Vec3 {
     if push.length_sqr() > FURNACE_PUSH_SQR {
         *push = push_along(*push, movement);
-        let carried = Vec3::new(
-            movement.x * FURNACE_PUSH_KEEP,
-            0.0,
-            movement.z * FURNACE_PUSH_KEEP,
-        )
-        .plus(*push);
-        if in_water {
-            carried.scale(FURNACE_PUSH_WATER)
-        } else {
-            carried
-        }
+        let carried = Vec3::new(movement.x * FURNACE_PUSH_KEEP, 0.0, movement.z * FURNACE_PUSH_KEEP).plus(*push);
+        if in_water { carried.scale(FURNACE_PUSH_WATER) } else { carried }
     } else {
-        Vec3::new(
-            movement.x * FURNACE_DECAY,
-            0.0,
-            movement.z * FURNACE_DECAY,
-        )
+        Vec3::new(movement.x * FURNACE_DECAY, 0.0, movement.z * FURNACE_DECAY)
     }
 }
 
@@ -798,26 +680,14 @@ impl FurnaceCart {
     /// `facing` is the body's rotation, written the way every cart's tick writes it: this tick is
     /// `AbstractMinecart.tick` plus the tank, so a furnace cart that goes round a curve is faced by
     /// the same [`Facing::turned`] a plain one is.
-    pub fn tick(
-        &mut self,
-        world: &impl WorldMut,
-        mut c: CartConditions,
-        facing: &mut Facing,
-        random: &mut math::JavaRandom,
-    ) {
+    pub fn tick(&mut self, world: &impl WorldMut, mut c: CartConditions, facing: &mut Facing, random: &mut math::JavaRandom) {
         c.kind = CartKind::Furnace;
         let from = self.cart.position;
         self.cart.step(world, c, Some(&mut self.push));
         *facing = facing.turned(from, self.cart.position);
-        if self.fuel > 0 {
-            self.fuel -= 1;
-        }
-        if self.fuel <= 0 {
-            self.push = Vec3::default();
-        }
-        if self.fuel > 0 {
-            random.next_int(4);
-        }
+        if self.fuel > 0 { self.fuel -= 1; }
+        if self.fuel <= 0 { self.push = Vec3::default(); }
+        if self.fuel > 0 { random.next_int(4); }
     }
 
     /// `MinecartFurnace.addFuel` (`@227-261`): one item of `ItemTags.FURNACE_MINECART_FUEL`, and
@@ -828,11 +698,7 @@ impl FurnaceCart {
         }
         self.fuel += FURNACE_FUEL_PER_ITEM;
         if self.fuel > 0 {
-            self.push = Vec3::new(
-                self.cart.position.x - from.x,
-                0.0,
-                self.cart.position.z - from.z,
-            );
+            self.push = Vec3::new(self.cart.position.x - from.x, 0.0, self.cart.position.z - from.z);
         }
         true
     }
@@ -877,16 +743,9 @@ pub enum Contact {
 /// horizontally at `>= 0.01` squared takes the body it can ([`Contact::Ride`]) unless the body is a
 /// player, an iron golem or a cart, or the cart already carries someone, or the body rides
 /// something — those it only shoves. Every other cart shoves the pushable carts it does not carry.
-pub fn contact(
-    kind: CartKind,
-    occupied: bool,
-    horizontal_sqr: f64,
-    body: CartBody,
-) -> Option<Contact> {
+pub fn contact(kind: CartKind, occupied: bool, horizontal_sqr: f64, body: CartBody) -> Option<Contact> {
     if kind.is_rideable() && horizontal_sqr >= 0.01 {
-        if !body.pushable_by {
-            return None;
-        }
+        if !body.pushable_by { return None; }
         if body.player || body.iron_golem || body.cart.is_some() || occupied || body.passenger {
             Some(Contact::Push)
         } else {
@@ -911,34 +770,20 @@ pub fn push(cart: CartBody, body: CartBody, yaw: f32) -> Option<(Vec3, Vec3)> {
     if body.riding {
         return None;
     }
-    let (mut dx, mut dz) = (
-        body.position.x - cart.position.x,
-        body.position.z - cart.position.z,
-    );
+    let (dx, dz) = (body.position.x - cart.position.x, body.position.z - cart.position.z);
     let dist2 = dx * dx + dz * dz;
     if dist2 < PUSH_GATE_SQR {
         return None;
     }
     let dist = dist2.sqrt();
-    dx /= dist;
-    dz /= dist;
-    let keep = 1.0 / dist;
-    let keep = if keep > 1.0 { 1.0 } else { keep };
-    dx *= keep;
-    dz *= keep;
-    dx *= PUSH_SCALE;
-    dz *= PUSH_SCALE;
-    dx *= 0.5;
-    dz *= 0.5;
+    let keep = (1.0 / dist).min(1.0);
+    let (dx, dz) = (dx / dist * keep, dz / dist * keep);
+    let (dx, dz) = (dx * PUSH_SCALE * 0.5, dz * PUSH_SCALE * 0.5);
     match body.cart {
         Some(kind) => push_other_cart(cart, body, kind, dx, dz, yaw),
         None => Some((
             Vec3::new(cart.velocity.x - dx, cart.velocity.y, cart.velocity.z - dz),
-            Vec3::new(
-                body.velocity.x + dx / 4.0,
-                body.velocity.y,
-                body.velocity.z + dz / 4.0,
-            ),
+            Vec3::new(body.velocity.x + dx / 4.0, body.velocity.y, body.velocity.z + dz / 4.0),
         )),
     }
 }
@@ -948,28 +793,11 @@ pub fn push(cart: CartBody, body: CartBody, yaw: f32) -> Option<(Vec3, Vec3)> {
 /// four fifths of its speed and takes the furnace's, and any other pair splits the two velocities
 /// evenly. `None` when the carts are more than `0.8f` off the cart's own facing: a broadside is
 /// silent, which is what makes a cart run into another from behind.
-fn push_other_cart(
-    cart: CartBody,
-    body: CartBody,
-    kind: CartKind,
-    dx: f64,
-    dz: f64,
-    yaw: f32,
-) -> Option<(Vec3, Vec3)> {
+fn push_other_cart(cart: CartBody, body: CartBody, kind: CartKind, dx: f64, dz: f64, yaw: f32) -> Option<(Vec3, Vec3)> {
     // Old behaviour: the direction is the two positions', not the pushing cart's movement.
-    let dir = Vec3::new(
-        body.position.x - cart.position.x,
-        0.0,
-        body.position.z - cart.position.z,
-    )
-    .normalize();
+    let dir = Vec3::new(body.position.x - cart.position.x, 0.0, body.position.z - cart.position.z).normalize();
     let radians = yaw * 0.017453292_f32;
-    let facing = Vec3::new(
-        math::cos(radians as f64) as f64,
-        0.0,
-        math::sin(radians as f64) as f64,
-    )
-    .normalize();
+    let facing = Vec3::new(math::cos(radians as f64) as f64, 0.0, math::sin(radians as f64) as f64).normalize();
     let dot = (dir.x * facing.x + dir.z * facing.z).abs();
     if dot < PUSH_FACING_GATE {
         return None;
@@ -980,21 +808,14 @@ fn push_other_cart(
     let furnace = kind.is_furnace();
     let cart_furnace = cart.cart.is_some_and(CartKind::is_furnace);
     if furnace && !cart_furnace {
-        Some((
-            mine_slow.plus(Vec3::new(theirs.x - dx, 0.0, theirs.z - dz)),
-            Vec3::new(theirs.x * 0.95, theirs.y, theirs.z * 0.95),
-        ))
+        Some((mine_slow.plus(Vec3::new(theirs.x - dx, 0.0, theirs.z - dz)),
+              Vec3::new(theirs.x * 0.95, theirs.y, theirs.z * 0.95)))
     } else if !furnace && cart_furnace {
-        Some((
-            Vec3::new(mine.x * 0.95, mine.y, mine.z * 0.95),
-            theirs_slow.plus(Vec3::new(mine.x + dx, 0.0, mine.z + dz)),
-        ))
+        Some((Vec3::new(mine.x * 0.95, mine.y, mine.z * 0.95),
+              theirs_slow.plus(Vec3::new(mine.x + dx, 0.0, mine.z + dz))))
     } else {
-        let ax = (theirs.x + mine.x) / 2.0;
-        let az = (theirs.z + mine.z) / 2.0;
-        Some((
-            mine_slow.plus(Vec3::new(ax - dx, 0.0, az - dz)),
-            theirs_slow.plus(Vec3::new(ax + dx, 0.0, az + dz)),
-        ))
+        let (ax, az) = ((theirs.x + mine.x) / 2.0, (theirs.z + mine.z) / 2.0);
+        Some((mine_slow.plus(Vec3::new(ax - dx, 0.0, az - dz)),
+              theirs_slow.plus(Vec3::new(ax + dx, 0.0, az + dz))))
     }
 }
