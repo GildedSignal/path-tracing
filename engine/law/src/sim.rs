@@ -5942,11 +5942,33 @@ impl<'a, W: World> SimWorld<'a, W> {
         let (Some(_), Some(schedule)) = (&e.mind, crate::mob::schedule(e.kind)) else { return false };
         let water = self.fluid_tracker(e.aabb(), FluidKind::Water).0;
         let threshold = if e.eye_height < 0.4 { 0.0 } else { 0.4 };     // Entity.getFluidJumpThreshold
+        // `Sensing`'s bodies: every other living body and the player, in the level's order. The
+        // player sits among them at `player_at`, so a target goal can name it by index.
+        let mut foes: Vec<crate::mob::Body> = Vec::new();
+        let mut player_at: Option<usize> = None;
+        for (j, other) in self.living_entities.iter().enumerate() {
+            if j == i || !other.alive || other.removed || other.spectator { continue; }
+            if other.is_player && player_at.is_none() { player_at = Some(foes.len()); }
+            foes.push(crate::mob::Body {
+                position: other.position,
+                width: other.width,
+                height: other.height,
+                eye: other.eye_height,
+            });
+        }
+        if player_at.is_none() {
+            if let Some(p) = &self.player {
+                player_at = Some(foes.len());
+                foes.push(crate::mob::player_body(p.state.position));
+            }
+        }
         let senses = crate::mob::Senses {
             in_water: water > 0.0,
             floats: water > threshold || self.fluid_tracker(e.aabb(), FluidKind::Lava).0 > 0.0,
             player: self.player.as_ref().map(|p| p.state.position.minus(e.position).length_sqr()),
-            foes: &[],
+            player_at,
+            has_target_selector: false, // set by `Mob::think` from the schedule's targets
+            foes: &foes,
         };
         let (at, on_ground, velocity, yaw) = (e.position, e.on_ground, e.velocity, e.yaw);
         let e = &mut self.living_entities[i];
