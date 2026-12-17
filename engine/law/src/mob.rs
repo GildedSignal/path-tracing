@@ -1070,11 +1070,17 @@ fn random_pos<R: RandomSource + ?Sized>(world: &impl World, at: Vec3, xz: i32, y
         if best.is_some() { continue; }
         let mut cell = [math::floor(at.x) + dx, math::floor(at.y) + dy, math::floor(at.z) + dz];
         // GoalUtils.isNotStable: the cell under the candidate must render solid
-        // (`PathNavigation.isStableDestination`). The law's cell has no occlusion, so it reads a
-        // suffocating cube of the default friction: the full cubes that do not render solid are the
-        // ice and slime blocks, and their friction is their own.
+        // (`PathNavigation.isStableDestination` = `BlockStateBase.isSolidRender`, the state's
+        // `canOcclude && isShapeFullBlock(getOcclusionShape)`). The law's `Block` carries the jar's
+        // `isSuffocating` instead (`blocksMotion && isCollisionShapeFullBlock`, `Properties.isSuffocating`'s
+        // default), which is the same bit on every cell but the full cubes that do not occlude:
+        // `slime_block` (and `ice`) take `.noOcclusion()` and never `.isSuffocating(never)`, so
+        // nature refuses a stroll onto them while the law's bit says solid. `slime` is the row the
+        // law holds for one of the two; packed ice (0.98) and blue ice (0.989) occlude and are
+        // stable destinations, which is the parting this closes. An `ice` stroll would still be
+        // asked wrong: `Block` has no `solidRender`, and the table generates no such bit.
         let under = world.block([cell[0], cell[1] - 1, cell[2]]);
-        if !under.suffocating || under.friction != 0.6 { continue; }
+        if !under.suffocating || under.slime { continue; }
         if land {
             // RandomPos.moveUpOutOfSolid: the first cell above the column that is not solid — a cell
             // a body cannot be inside is `BlockState.isSolid`'s `legacySolid` read as the collision
@@ -1407,12 +1413,30 @@ fn blocked(world: &impl World, from: Vec3, to: Vec3) -> bool {
 /// `bbWidth > 0.75 ? bbWidth/2 : 0.75 - bbWidth/2` and the vertical under
 /// `getMaxVerticalDistanceToWaypoint`, which is 1. The waypoint is `Path.getNextEntityPos`, the
 /// node's centre, which is what a route entry holds.
+///
+/// `followThePath` also steps on to the node after this one without arriving
+/// (`shouldTargetNextNodeInDirection`): within two of the waypoint, and either the node after it
+/// is nearer than it is or the waypoint is within `0.7` (`0.5` squared) — then only when that
+/// node lies on the far side of the body, `normalize(after) · normalize(waypoint) < 0`, so the
+/// body has overshot. `GroundPathNavigation` leaves `canMoveDirectly` at the base's `false`, so
+/// the clear-way arm of that test is no ground mob's. A body that slides past a waypoint it never
+/// lands on (ice) turns on this cut's tick and not before, which is the tick a body that only
+/// waits for the radius keeps steering at the node behind it.
 fn advance(m: &mut Mob) {
     let max = if m.row.width > 0.75 { m.row.width / 2.0 } else { 0.75 - m.row.width / 2.0 } as f64;
     while let Some([x, y, z]) = m.route.first().copied() {
-        let (dx, dz) = ((m.position.x - x).abs(), (m.position.z - z).abs());
-        if dx < max && dz < max && (m.position.y - y).abs() < 1.0 { m.route.remove(0); } else { break }
+        if (m.position.x - x).abs() < max && (m.position.z - z).abs() < max && (m.position.y - y).abs() < 1.0 {
+            m.route.remove(0);
+        } else {
+            break;
+        }
     }
+    let (Some([x, y, z]), Some([nx, ny, nz])) = (m.route.first().copied(), m.route.get(1).copied()) else { return };
+    let a = Vec3::new(x, y, z).minus(m.position);
+    let b = Vec3::new(nx, ny, nz).minus(m.position);
+    if a.length_sqr() >= 4.0 || !(b.length_sqr() < a.length_sqr() || a.length_sqr() < 0.5) { return }
+    let (a, b) = (a.normalize(), b.normalize());
+    if b.x * a.x + b.y * a.y + b.z * a.z < 0.0 { m.route.remove(0); }
 }
 
 /// The path a search on clear ground finds, as `Path.getNextEntityPos` hands each node to
