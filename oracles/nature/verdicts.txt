@@ -5,7 +5,7 @@ anvil_h2.txt PASS
 anvil_h40.txt PASS
 anvil_h5.txt PASS
 anvil_long_drop.txt PASS
-anvil_onto_cow.txt FAIL
+anvil_onto_cow.txt PASS
 anvil_roll_h10_s1.txt PASS
 anvil_roll_h10_s10.txt PASS
 anvil_roll_h10_s11.txt PASS
@@ -197,7 +197,7 @@ concrete_powder_into_water.txt PASS
 concrete_powder_onto_slab_in_water.txt PASS
 corner.txt PASS
 cow_drop_3-min.txt PASS
-cow_drop_3.txt FAIL
+cow_drop_3.txt PASS
 cow_fling-min.txt FAIL
 cow_fling.txt PASS
 cow_idle_400.txt PASS
@@ -205,12 +205,12 @@ cow_into_water-min.txt PASS
 cow_into_water.txt PASS
 cow_on_ice.txt FAIL
 cow_on_soul_sand-min.txt PASS
-cow_on_soul_sand.txt FAIL
+cow_on_soul_sand.txt PASS
 cow_onto_hay-min.txt FAIL
-cow_onto_hay.txt FAIL
+cow_onto_hay.txt PASS
 cow_onto_slime.txt PASS
 cow_under_anvil.txt FAIL
-cows_crammed.txt FAIL
+cows_crammed.txt PASS
 crystal_alone.txt PASS
 crystal_motion.txt PASS
 crystal_pair.txt PASS
@@ -320,7 +320,7 @@ pearl_throw-min.txt PASS
 pearl_throw.txt PASS
 pearl_yaw_wrap.txt PASS
 pig_drop_3-min.txt PASS
-pig_drop_3.txt FAIL
+pig_drop_3.txt PASS
 pig_fling-min.txt PASS
 pig_fling.txt PASS
 pig_into_water-min.txt PASS
@@ -362,8 +362,8 @@ push_11.txt PASS
 push_12.txt PASS
 push_13.txt PASS
 push_2.txt PASS
-pushes_cow-min.txt FAIL
-pushes_cow.txt FAIL
+pushes_cow-min.txt PASS
+pushes_cow.txt PASS
 pushes_torch_breaks.txt PASS
 red_sand_h1.txt PASS
 red_sand_h16.txt PASS
