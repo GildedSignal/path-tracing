@@ -1,6 +1,6 @@
 //! Boat laws: placement, damage/break, water-entry snap, IN_WATER/land/air physics, mount/clamp/dismount.
 use crate::{
-    basis::body::AffineBody,
+    basis::body::{Surface, SURFACES},
     interact::{self, BlockHitResult, ClipFluidMode},
     math,
 
@@ -27,10 +27,6 @@ pub const BOAT_HURT_TIME: i32 = 10;
 /// `AbstractBoat.tick @110`: `damage` decays by `1.0f` per tick while `> 0.0f`.
 pub const BOAT_DAMAGE_DECAY: f32 = 1.0;
 
-/// The boat as a body row: `getDefaultGravity` 0.04; `floatBoat`'s drag 0.9 in water and air,
-/// 0.45 submerged. `drag_y` is 1: a boat has no vertical drag — its vertical term is the float.
-pub const BOAT: AffineBody = AffineBody { gravity: 0.04, water_gravity: None, air_drag: 0.9, drag_y: 1.0, water_drag: 0.45 };
-
 // EntityDimensions.makeBoundingBox for EntityTypes.OAK_BOAT (1.375 x 0.5625).
 pub fn boat_aabb(position: Vec3) -> Aabb {
     Aabb::from_bottom(position, BOAT_WIDTH, BOAT_HEIGHT)
@@ -50,16 +46,20 @@ pub struct Boat { pub position: Vec3, pub velocity: Vec3, pub yaw: f32, pub delt
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Controls { pub left: bool, pub right: bool, pub forward: bool, pub backward: bool }
 
-/// `AbstractBoat.controlBoat @8-211`: updates `delta_rotation`, `yaw`, horizontal thrust,
-/// and returns `(paddle_left, paddle_right)`.
+/// `AbstractBoat.controlBoat @8-211`'s paddle row: the turn one side's paddle adds to
+/// `delta_rotation`, then the thrust of a turn in place, of forward, and of backward.
+pub const PADDLE: [f32; 4] = [1.0, 0.005, 0.04, -0.005];
+
+/// `AbstractBoat.controlBoat @8-211`: the [`PADDLE`] row on `delta_rotation`, `yaw` and the
+/// horizontal thrust; returns `(paddle_left, paddle_right)`.
 pub fn control_boat(boat: &mut Boat, input: Controls) -> (bool, bool) {
-    if input.left { boat.delta_rotation -= 1.0f32; }
-    if input.right { boat.delta_rotation += 1.0f32; }
+    if input.left { boat.delta_rotation -= PADDLE[0]; }
+    if input.right { boat.delta_rotation += PADDLE[0]; }
     let mut thrust = 0.0f32;
-    if input.left != input.right && !input.forward && !input.backward { thrust += 0.005f32; }
+    if input.left != input.right && !input.forward && !input.backward { thrust += PADDLE[1]; }
     boat.yaw += boat.delta_rotation;
-    if input.forward { thrust += 0.04f32; }
-    if input.backward { thrust -= 0.005f32; }
+    if input.forward { thrust += PADDLE[2]; }
+    if input.backward { thrust += PADDLE[3]; }
     boat.velocity.x += (math::sin((-boat.yaw * 0.017453292f32) as f64) * thrust) as f64;
     boat.velocity.z += (math::cos((boat.yaw * 0.017453292f32) as f64) * thrust) as f64;
     ((input.right && !input.left) || input.forward, (input.left && !input.right) || input.forward)
@@ -69,8 +69,7 @@ pub fn control_boat(boat: &mut Boat, input: Controls) -> (bool, bool) {
 // getDefaultGravity 0-3; controlBoat 0-152. Water level is supplied by the caller.
 pub fn tick(boat: &mut Boat, water_level: f64, input: Controls) {
     // The free face is the IN_WATER row by construction, no world.
-    let (f, lift, spring) = BoatStatus::InWater.row().terms(water_level, boat.position.y, false, 1.0);
-    crate::basis::body::floating(&mut boat.velocity, &mut boat.delta_rotation, f, lift, spring);
+    BoatStatus::InWater.row().float(&mut boat.velocity, &mut boat.delta_rotation, depth(water_level, boat.position.y), false, 1.0);
     control_boat(boat, input);
     boat.position = boat.position.plus(boat.velocity);
 }
@@ -84,53 +83,13 @@ pub enum BoatStatus {
     InAir,
 }
 
-/// Where the buoyancy spring `d3` comes from for a status row.
-#[derive(Clone, Copy, Debug)]
-pub enum Spring {
-    None,
-    Level,
-    Fixed(f64),
-}
-
-/// What `f` (the per-tick horizontal and rotation drag) is for a status row.
-#[derive(Clone, Copy, Debug)]
-pub enum Drag { Constant(f32), Ground }
-
-/// One row per `BoatStatus`: the three numbers `AbstractBoat.floatBoat` reads, plus the
-/// submerged flag the out-of-control count uses. A new status is a line here, not a
-/// branch at each consumer.
-#[derive(Clone, Copy, Debug)]
-pub struct StatusRow { pub gravity: Option<f64>, pub spring: Spring, pub drag: Drag, pub submerged: bool }
-
-// Ordinal order: InWater, UnderWater, UnderFlowingWater, OnLand, InAir.
-const STATUS_ROWS: [StatusRow; 5] = [
-    StatusRow { gravity: None, spring: Spring::Level, drag: Drag::Constant(BOAT.air_drag), submerged: false },
-    StatusRow { gravity: None, spring: Spring::Fixed(0.01f32 as f64), drag: Drag::Constant(BOAT.water_drag), submerged: true },
-    StatusRow { gravity: Some(-7.0e-4), spring: Spring::None, drag: Drag::Constant(BOAT.air_drag), submerged: true },
-    StatusRow { gravity: None, spring: Spring::None, drag: Drag::Ground, submerged: false },
-    StatusRow { gravity: None, spring: Spring::None, drag: Drag::Constant(BOAT.air_drag), submerged: false },
-];
-
 impl BoatStatus {
-    /// The row. The only place a status name becomes behaviour.
-    pub const fn row(self) -> StatusRow {
-        STATUS_ROWS[self as usize]
-    }
+    /// The row of `body`'s carried surface. The only place a status name becomes behaviour.
+    pub const fn row(self) -> Surface { SURFACES[self as usize] }
 }
 
-impl StatusRow {
-    /// `AbstractBoat.floatBoat @110-167`: the row read as the three numbers `body::floating` takes —
-    /// the drag `f` (the ground's `friction` on land), the lift on `vy`, and the spring off `level`.
-    pub fn terms(self, level: f64, y: f64, no_gravity: bool, friction: f32) -> (f32, f64, f64) {
-        let lift = self.gravity.unwrap_or(if no_gravity { 0.0 } else { -BOAT.gravity });
-        let spring = match self.spring {
-            Spring::Level => (level - y) / (BOAT_HEIGHT as f64),
-            Spring::Fixed(k) => k,
-            Spring::None => 0.0,
-        };
-        (match self.drag { Drag::Constant(f) => f, Drag::Ground => friction }, lift, spring)
-    }
-}
+/// [`crate::basis::body::Spring::Level`]'s spring: the hull's depth under the level over its height.
+fn depth(level: f64, y: f64) -> f64 { (level - y) / (BOAT_HEIGHT as f64) }
 
 /// `FluidState.getHeight` and `isSource` for water at `pos`, or `None` when the cell holds none: the
 /// one filter the three fluid scans below share, so "is this cell water, how high, and is it a
@@ -401,11 +360,10 @@ fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool)
         body.status = Some(BoatStatus::InWater);
         return;
     }
-    let row = status.row();
-    let (f, lift, spring) = row.terms(body.water_level, body.boat.position.y, body.no_gravity, body.land_friction);
+    let (row, friction) = (status.row(), body.land_friction);
     // The ground row reads the friction, then a driven hull halves what the next tick reads.
-    if matches!(row.drag, Drag::Ground) && player_controlling { body.land_friction /= 2.0f32; }
-    crate::basis::body::floating(&mut body.boat.velocity, &mut body.boat.delta_rotation, f, lift, spring);
+    if row.drag.is_none() && player_controlling { body.land_friction /= 2.0f32; }
+    row.float(&mut body.boat.velocity, &mut body.boat.delta_rotation, depth(body.water_level, body.boat.position.y), body.no_gravity, friction);
 }
 
 /// `AbstractBoat.tick` (`@0-209`) + `Entity.move` (`maxUpStep = 0.0f`) +

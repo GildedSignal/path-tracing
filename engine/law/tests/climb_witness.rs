@@ -103,7 +103,7 @@ fn the_row_carries_the_frictions_the_law_passes() {
     frictions.sort_by_key(|f| f.to_bits());
     frictions.dedup();
     assert_eq!(frictions, [0.6f32, 0.8, 0.98, 0.989], "the jar's distinct frictions");
-    let rows = [law::basis::body::ITEM, law::basis::body::THROWABLE, law::basis::body::ARROW, law::basis::body::MINECART, law::basis::body::LIVING];
+    let rows = [law::basis::body::ITEM, law::basis::body::THROWABLE, law::basis::body::ARROW, law::basis::body::MINECART, law::basis::body::LIVING, law::basis::body::BOAT];
     let velocities = [Vec3::new(0.2, -0.5, -0.13), Vec3::new(1e9, -1e9, 3.0e-9), Vec3::new(-0.0, -0.0, -0.0)];
     let verticals = [-0.58, 0.0, 7.5];
     let mut compared = 0;
