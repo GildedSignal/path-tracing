@@ -45,26 +45,23 @@ impl Cooldown {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Crossing<T> { pub step: T, pub at: T, pub land: T }
 
-impl Crossing<i32> {
-    /// One tick: the value steps, and on reaching `at` it lands and reports the crossing.
+impl<T: Copy + Default + PartialOrd + std::ops::Add<Output = T>> Crossing<T> {
+    /// The next value and whether this step reached the bound. A value that overshoots lands on the
+    /// bound rather than one step past it, so the caller's sweep sees an exact `land`; the sign of
+    /// the step, against the type's own zero, is the direction of the test.
     #[inline]
-    pub fn tick(self, n: &mut i32) -> bool {
-        *n += self.step;
-        let fired = if self.step > 0 { *n >= self.at } else { *n <= self.at };
-        if fired { *n = self.land; }
-        fired
+    pub fn next(self, value: T) -> (T, bool) {
+        let next = value + self.step;
+        let reached = if self.step > T::default() { next >= self.at } else { next <= self.at };
+        (if reached { self.land } else { next }, reached)
     }
 }
 
-impl Crossing<f32> {
-    /// The next value and whether this step reached the bound. A ramp that overshoots lands on the
-    /// bound rather than one step past it, so the caller's sweep sees an exact `land`.
+impl Crossing<i32> {
+    /// One tick of a counter that owns its value: it steps, and on reaching `at` it lands and
+    /// reports the crossing.
     #[inline]
-    pub fn next(self, value: f32) -> (f32, bool) {
-        let next = value + self.step;
-        let reached = if self.step > 0.0 { next >= self.at } else { next <= self.at };
-        (if reached { self.land } else { next }, reached)
-    }
+    pub fn tick(self, n: &mut i32) -> bool { let (next, fired) = self.next(*n); *n = next; fired }
 }
 
 /// A crossing whose step is the count's rate rather than a constant: its value at `count` is

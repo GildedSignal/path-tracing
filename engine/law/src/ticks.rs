@@ -14,13 +14,18 @@ use crate::BlockPos;
 /// and `fluidTicks.tick` (@287). Excess due ticks remain queued for the next tick.
 pub const MAX_TICKS_PER_TICK: usize = 65_536;
 
-
-
 /// Fast non-cryptographic FNV/Fx-style hasher to avoid SipHash overhead on 65k-tick maps.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FastBuildHasher;
 
 pub struct FastHasher(u64);
+
+impl FastHasher {
+    /// The mix: rotate, xor, multiply. One rule for a byte, an `i32`, an `i64` and a `u64`, so a
+    /// key's width changes what is fed in, never how it is mixed.
+    #[inline]
+    fn mix(&mut self, x: u64) { self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95); }
+}
 
 impl BuildHasher for FastBuildHasher {
     type Hasher = FastHasher;
@@ -33,24 +38,14 @@ impl BuildHasher for FastBuildHasher {
 impl Hasher for FastHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        let mut h = self.0;
-        for &b in bytes {
-            h = (h.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-        self.0 = h;
+        for &b in bytes { self.mix(u64::from(b)); }
     }
     #[inline]
-    fn write_i32(&mut self, i: i32) {
-        self.0 = (self.0.rotate_left(5) ^ i as u32 as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
+    fn write_i32(&mut self, i: i32) { self.mix(u64::from(i as u32)); }
     #[inline]
-    fn write_i64(&mut self, i: i64) {
-        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
+    fn write_i64(&mut self, i: i64) { self.mix(i as u64); }
     #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
+    fn write_u64(&mut self, i: u64) { self.mix(i); }
     #[inline]
     fn finish(&self) -> u64 {
         self.0
@@ -220,7 +215,6 @@ pub struct LevelTicks<T: Copy + Eq + Hash> {
     chunks: HashMap<ChunkPos, LevelChunkTicks<T>, FastBuildHasher>,
     wakes: BTreeSet<(i64, ChunkPos)>,
     ready: BinaryHeap<Reverse<(SchedKey, ChunkPos)>>,
-    drain_scratch: Vec<ScheduledTick<T>>,
     seed_scratch: Vec<(i64, ChunkPos)>,
 }
 
@@ -234,7 +228,6 @@ impl<T: Copy + Eq + Hash> LevelTicks<T> {
             chunks: HashMap::default(),
             wakes: BTreeSet::new(),
             ready: BinaryHeap::new(),
-            drain_scratch: Vec::new(),
             seed_scratch: Vec::new(),
         }
     }
@@ -247,19 +240,34 @@ impl<T: Copy + Eq + Hash> LevelTicks<T> {
         self.chunks.values().map(LevelChunkTicks::len).sum()
     }
 
+    /// The chunk's head: the tick its wake entry names.
+    fn head(&self, chunk: ChunkPos) -> Option<&ScheduledTick<T>> { self.chunks.get(&chunk)?.peek() }
+
+    /// The head on the merge heap, by its `DRAIN_ORDER` key; a chunk that emptied puts nothing,
+    /// which is how it leaves the merge.
+    fn arm(&mut self, chunk: ChunkPos) {
+        if let Some(key) = self.head(chunk).map(|head| head.key()) {
+            self.ready.push(Reverse((key, chunk)));
+        }
+    }
+
+    /// The wake set is the chunks' heads: a chunk whose head moved leaves the entry it had and takes
+    /// the one it holds. A chunk the cap never reached kept its head, and a refused chunk was never
+    /// seeded, so neither moves.
+    fn rearm(&mut self, chunk: ChunkPos, was: Option<i64>) {
+        let now = self.head(chunk).map(|head| head.trigger_tick);
+        if now == was { return; }
+        if let Some(due) = was { self.wakes.remove(&(due, chunk)); }
+        if let Some(due) = now { self.wakes.insert((due, chunk)); }
+    }
+
     pub fn schedule(&mut self, tick: ScheduledTick<T>) -> bool {
         let chunk = ChunkPos::from_block_pos(tick.pos);
-        let ticks = self.chunks.entry(chunk).or_default();
-        let previous = ticks.peek().map(|head| head.trigger_tick);
-        if !ticks.schedule(tick) {
+        let was = self.head(chunk).map(|head| head.trigger_tick);
+        if !self.chunks.entry(chunk).or_default().schedule(tick) {
             return false;
         }
-        if previous.is_none_or(|time| tick.trigger_tick < time) {
-            if let Some(time) = previous {
-                self.wakes.remove(&(time, chunk));
-            }
-            self.wakes.insert((tick.trigger_tick, chunk));
-        }
+        self.rearm(chunk, was);
         true
     }
 
@@ -281,51 +289,20 @@ impl<T: Copy + Eq + Hash> LevelTicks<T> {
         let mut seeds = std::mem::take(&mut self.seed_scratch);
         seeds.clear();
         for &(due, chunk) in self.wakes.range(..=last_due) {
-            if tick_check(chunk) {
-                seeds.push((due, chunk));
-                self.ready.push(Reverse((self.chunks[&chunk].peek().unwrap().key(), chunk)));
-            }
+            if tick_check(chunk) { seeds.push((due, chunk)); }
         }
+        for &(_, chunk) in &seeds { self.arm(chunk); }
         while out.len() < cap {
-            let Some(Reverse((_, chunk))) = self.ready.pop() else { break };
-            let ticks = self.chunks.get_mut(&chunk).unwrap();
-            let Some(head) = ticks.peek() else { continue };
-            if head.trigger_tick > game_time {
-                continue;
-            }
-            out.push(ticks.poll().unwrap());
-            if let Some(head) = ticks.peek() {
-                self.ready.push(Reverse((head.key(), chunk)));
-            }
+            let Some(Reverse(([due, ..], chunk))) = self.ready.pop() else { break };
+            if due > game_time { continue; }
+            if let Some(tick) = self.chunks.get_mut(&chunk).unwrap().poll() { out.push(tick); }
+            self.arm(chunk);
         }
         // A seeded chunk's head moved (or it emptied): re-arm it at its new due tick. A chunk the
         // cap never reached kept the head it was seeded with, and a refused chunk was never seeded.
-        for (due, chunk) in seeds.drain(..) {
-            let now = self.chunks[&chunk].peek().map(|head| head.trigger_tick);
-            if now != Some(due) {
-                self.wakes.remove(&(due, chunk));
-                if let Some(due) = now {
-                    self.wakes.insert((due, chunk));
-                }
-            }
-        }
+        for (due, chunk) in seeds.drain(..) { self.rearm(chunk, Some(due)); }
         self.ready.clear();
         self.seed_scratch = seeds;
-    }
-
-    pub fn tick(
-        &mut self,
-        game_time: i64,
-        cap: usize,
-        tick_check: impl FnMut(ChunkPos) -> bool,
-        mut runner: impl FnMut(ScheduledTick<T>),
-    ) -> usize {
-        let mut scratch = std::mem::take(&mut self.drain_scratch);
-        self.collect_due(game_time, cap, tick_check, &mut scratch);
-        let ran = scratch.len();
-        scratch.drain(..).for_each(&mut runner);
-        self.drain_scratch = scratch;
-        ran
     }
 }
 #[cfg(test)]
@@ -355,18 +332,17 @@ mod tests {
         assert_eq!(ticks.total_queued(), 70_000);
 
         let mut ran1 = Vec::new();
-        let count1 = ticks.tick(10, MAX_TICKS_PER_TICK, |_| true, |t| ran1.push(t.sub_tick_order));
-        assert_eq!(count1, 65_536);
+        ticks.collect_due(10, MAX_TICKS_PER_TICK, |_| true, &mut ran1);
         assert_eq!(ran1.len(), 65_536);
-        assert_eq!(ran1[0], 0);
-        assert_eq!(ran1[65_535], 65_535);
+        assert_eq!(ran1[0].sub_tick_order, 0);
+        assert_eq!(ran1[65_535].sub_tick_order, 65_535);
         assert_eq!(ticks.total_queued(), 4_464);
 
         let mut ran2 = Vec::new();
-        let count2 = ticks.tick(11, MAX_TICKS_PER_TICK, |_| true, |t| ran2.push(t.sub_tick_order));
-        assert_eq!(count2, 4_464);
-        assert_eq!(ran2[0], 65_536);
-        assert_eq!(ran2[4_463], 69_999);
+        ticks.collect_due(11, MAX_TICKS_PER_TICK, |_| true, &mut ran2);
+        assert_eq!(ran2.len(), 4_464);
+        assert_eq!(ran2[0].sub_tick_order, 65_536);
+        assert_eq!(ran2[4_463].sub_tick_order, 69_999);
         assert_eq!(ticks.total_queued(), 0);
     }
 
@@ -420,13 +396,13 @@ mod tests {
         // Let's double check: in Chunk(0,0) head 'a' has NORMAL sub=100; Chunk(1,0) head 'b' has EXTREMELY_HIGH sub=900.
         // 'b' runs first, then Chunk(1,0) exposes 'd' (NORMAL sub=200). Now heads are 'a'(100) and 'd'(200), so 'a' runs, then 'c'(300) beats 'd'(200)? Wait: 200 < 300! So order is [b, a, d, c]!
         // In the dossier's B1, the author assigned 'd' sub=50 (or < 100) so [b, d, c, a]. Either way exact global (priority, subTickOrder) governs!
-        ticks.tick(4, MAX_TICKS_PER_TICK, |_| true, |t| seq.push(t.kind));
-        assert_eq!(seq, ['b', 'a', 'd', 'c']);
+        ticks.collect_due(4, MAX_TICKS_PER_TICK, |_| true, &mut seq);
+        assert_eq!(seq.iter().map(|t| t.kind).collect::<Vec<_>>(), ['b', 'a', 'd', 'c']);
         assert_eq!(ticks.total_queued(), 1); // 'e' not due yet
 
         seq.clear();
-        ticks.tick(5, MAX_TICKS_PER_TICK, |_| true, |t| seq.push(t.kind));
-        assert_eq!(seq, ['e']);
+        ticks.collect_due(5, MAX_TICKS_PER_TICK, |_| true, &mut seq);
+        assert_eq!(seq.iter().map(|t| t.kind).collect::<Vec<_>>(), ['e']);
 
         // B2-B3: 40k + 40k interleaved
         let mut ticks_b2 = LevelTicks::new();
@@ -452,12 +428,11 @@ mod tests {
                 sub_tick_order: o1,
             });
         }
-        let mut c0 = 0usize;
-        let mut c1 = 0usize;
-        let total = ticks_b2.tick(20, MAX_TICKS_PER_TICK, |_| true, |t| {
-            if t.kind == 0 { c0 += 1; } else { c1 += 1; }
-        });
-        assert_eq!(total, 65_536);
+        let mut ran = Vec::new();
+        ticks_b2.collect_due(20, MAX_TICKS_PER_TICK, |_| true, &mut ran);
+        let c0 = ran.iter().filter(|t| t.kind == 0).count();
+        let c1 = ran.iter().filter(|t| t.kind == 1).count();
+        assert_eq!(ran.len(), 65_536);
         assert_eq!(c0, 32_768);
         assert_eq!(c1, 32_768);
         assert_eq!(ticks_b2.container(ChunkPos(0, 0)).unwrap().len(), 7_232);
@@ -554,7 +529,9 @@ mod tests {
             sub_tick_order: 0,
         });
         // tick_check = false defers
-        assert_eq!(lt.tick(50, MAX_TICKS_PER_TICK, |_| false, |_| {}), 0);
+        let mut refused = Vec::new();
+        lt.collect_due(50, MAX_TICKS_PER_TICK, |_| false, &mut refused);
+        assert_eq!(refused.len(), 0);
         assert_eq!(lt.total_queued(), 1);
 
         // Same-tick schedule runs on next tick (51), not inside tick 50.
