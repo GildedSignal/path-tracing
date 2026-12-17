@@ -1,5 +1,5 @@
 //! The status-effect law of the 26.2 server jar: `LivingEntity.tickEffects` (server branch),
-//! `MobEffectInstance.tickServer`, and the per-effect rules.
+//! `LivingEntity.removeAllEffects`, `MobEffectInstance.tickServer`, and the per-effect rules.
 //!
 //! An effect is a [`Row`]: `MobEffects.<clinit>`'s registration data (category, colour, particle,
 //! `withSoundOnAdded`, `setBlendDuration`, the one `addAttributeModifier` template) plus the three
@@ -658,6 +658,17 @@ impl PlayerState {
         }
     }
 
+    /// `LivingEntity.removeAllEffects` (`@0-54`, server branch): the map is copied and cleared
+    /// (`@26-42`), then `onEffectsRemoved` (`@43-50`) runs the same attribute step an expiry runs.
+    /// **No instance's `tickServer` runs**: a clear is not a tick, so no periodic effect fires as its
+    /// instance leaves; an empty book is the jar's `@16-25` early `false`, writing nothing.
+    pub fn remove_all_effects(&mut self) {
+        if self.effect_book.is_empty() { return; }
+        let book = std::mem::take(&mut self.effect_book);
+        for instance in &book { self.effect_left(instance.kind); }
+        self.effects = false;
+    }
+
     /// `LivingEntity.tickEffects` (server branch, javap offsets 12-125) for one server tick: every
     /// instance ticks; `false` removes it and runs the removal hooks (`onEffectsRemoved` ->
     /// removeAttributeModifiers -> refreshDirtyAttributes). The %600 branch only resyncs packets.
@@ -1218,6 +1229,28 @@ mod jar_regression {
             assert!(p2.effect_book.is_empty());
             assert_eq!(p2.absorption, 0.0, "onEffectsRemoved clamps the shield to the new max");
         }
+    }
+
+    /// Jar: `removeAllEffects` (`@0-54`) clears the book, ticks nothing, and runs the hook an expiry
+    /// runs (`onEffectsRemoved`, `@0-142`): MAX_HEALTH and MAX_ABSORPTION leave with their instances.
+    #[test]
+    fn remove_all_effects_ticks_nothing_and_runs_the_hooks() {
+        // 12 % (25 >> 1) == 0: this instance lands when the book ticks.
+        let mut ticking = player(2.0);
+        ticking.add_effect(EffectKind::Poison, 12, 1);
+        ticking.tick_effects(0);
+        assert_eq!(ticking.health, 1.0);
+        let mut p = player(2.0);
+        p.add_effect(EffectKind::Poison, 12, 1);
+        p.add_effect(EffectKind::Wither, 40, 0);
+        p.add_effect(EffectKind::HealthBoost, 100, 2);
+        p.add_effect(EffectKind::Absorption, 100, 0);
+        p.add_effect(EffectKind::FireResistance, 100, 0);
+        p.effects = true;
+        p.remove_all_effects();
+        assert!(p.effect_book.is_empty() && !p.effects);
+        assert_eq!((p.health, p.max_health, p.absorption), (2.0, 20.0, 0.0), "hooks only, no debit");
+        assert!(!p.profile.fire_resistance, "the fire gate's flag leaves with its instance");
     }
 
     /// Jar: instant heal is max(4<<amp,0) per tick and (int)(potency*(4<<amp)+0.5)
