@@ -3,7 +3,9 @@
 //! Read out of `server-26.2.jar` with `javap -p -c -constants`; `Class.method@N` is a bytecode offset
 //! in that method. Rows held once elsewhere are used, not copied: a strike's fire count is
 //! [`crate::weather::strike_fire_spread`], the rocket's boost [`crate::elytra`]'s, the effects
-//! [`crate::effects`]' — whose table is also the register of the instantaneous three.
+//! [`crate::effects`]' — whose table is also the register of the instantaneous three. The two that were
+//! carried twice are here once: [`Cloud::shrinking`] is the creeper's cloud and `items_law`'s lingering
+//! potion's, and [`eye_ends`] and [`eye_survives_roll`] are the flight's one reading of its own clocks.
 //!
 //! The last half of the file is the behaviour the mob table holds no row for: the cube's hop and split,
 //! the ghast's float and charge, the blaze's hover and burst, the enderman's stare and teleports, the
@@ -60,6 +62,10 @@ pub const CLOUD_LINGERING: i32 = 600;
 pub const CLOUD_WAIT_TIME: i32 = 20;
 pub const CLOUD_REAPPLICATION_DELAY: i32 = 20;
 pub const CLOUD_SWEEP: i32 = 5;
+/// The two numbers both of the jar's spawners set beside the radius and the duration: a `10`-tick wait
+/// and the `-0.5` of radius one victim costs.
+pub const CLOUD_SPAWN_WAIT: i32 = 10;
+pub const CLOUD_SPAWN_SPEND: f32 = -0.5;
 
 /// The cloud's four clocks, its radius and its three ways of spending it (`<init>(EntityType, Level)@6-62`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +93,17 @@ impl Cloud {
         radius: CLOUD_RADIUS, duration: CLOUD_INFINITE, wait_time: CLOUD_WAIT_TIME,
         reapplication_delay: CLOUD_REAPPLICATION_DELAY, duration_on_use: 0, radius_on_use: 0.0,
         radius_per_tick: 0.0, waiting: false };
+
+    /// What both of the jar's spawners set, and all they set: `setRadius(r)`, `setDuration(d)`,
+    /// `setWaitTime(10)`, `setRadiusOnUse(-0.5)` and `radiusPerTick = -getRadius() / getDuration()`.
+    /// They differ in two numbers — `ThrownLingeringPotion.onHitAsPotion@55-97` is `(3, 600)` and
+    /// `Creeper.spawnLingeringCloud@13-138` is `(2.5, 300)` — so the lingering cloud is one row here,
+    /// not two clouds written out.
+    pub const fn shrinking(radius: f32, duration: i32) -> Self {
+        Self { radius, duration, wait_time: CLOUD_SPAWN_WAIT, duration_on_use: 0,
+               radius_on_use: CLOUD_SPAWN_SPEND, radius_per_tick: -radius / duration as f32,
+               reapplication_delay: CLOUD_REAPPLICATION_DELAY, waiting: false }
+    }
 
     /// `getDimensions@0-12`: `EntityDimensions.scalable(radius * 2.0f, 0.5f)`.
     pub fn dimensions(&self) -> (f32, f32) { (self.radius * 2.0, CLOUD_HEIGHT) }
@@ -240,21 +257,13 @@ impl Fangs {
 /// Where one target stands against the fangs' owner, the two tests of `dealDamageTo@5-50`: the owner itself
 /// (`@19-24`), `owner.isAlliedTo(target)` (`@45-53`), or neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Alliance {
-    Owner,
-    Ally,
-    Other,
-}
+pub enum Alliance { Owner, Ally, Other }
 
 /// What `dealDamageTo@0-104` does to one target: nothing for the dead, the invulnerable, the owner and its
 /// allies (`@5-24`, `@45-53`), `magic()` with no owner (`@25-42`) and `indirectMagic` with one (`@54-101`),
 /// both for [`FANGS_DAMAGE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FangsHit {
-    Nothing,
-    Magic,
-    Owned,
-}
+pub enum FangsHit { Nothing, Magic, Owned }
 
 /// `EvokerFangs.dealDamageTo`'s two gates and two sources.
 pub fn fangs_hit(alive: bool, invulnerable: bool, owner: Option<Alliance>) -> FangsHit {
@@ -301,11 +310,7 @@ pub struct EyeOfEnder {
 /// How the eye's flight ended: still flying (`@88-114`), survived the shatter and drops its item where it
 /// fell (`@147-182`), or level event 2003 and nothing drops (`@185-197`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EyeOutcome {
-    Flew,
-    Dropped,
-    Burst,
-}
+pub enum EyeOutcome { Flew, Dropped, Burst }
 
 impl EyeOfEnder {
     /// `signalTo@0-91`: the target pulled to twelve blocks and lifted eight when the aim is further off, the
@@ -323,13 +328,13 @@ impl EyeOfEnder {
     }
 
     /// The server face of `tick@167-200`: the eye moves by its velocity, is pulled toward the signal, and on
-    /// `life > 80` shatters — into an item when it survived, into particles when not.
+    /// [`eye_ends`]`(life)` shatters — into an item when it survived, into particles when not.
     pub fn tick(&mut self) -> EyeOutcome {
         let next = self.pos.plus(self.delta);
         self.delta = eye_delta(self.delta, next, self.target);
         self.pos = next;
         self.life += 1;
-        if self.life <= EYE_LIFE { EyeOutcome::Flew } else if self.survive { EyeOutcome::Dropped } else { EyeOutcome::Burst }
+        if !eye_ends(self.life) { EyeOutcome::Flew } else if self.survive { EyeOutcome::Dropped } else { EyeOutcome::Burst }
     }
 }
 
@@ -346,8 +351,15 @@ pub fn eye_delta(delta: Vec3, pos: Vec3, target: Vec3) -> Vec3 {
     dir.scale(g / len).plus(Vec3::new(0.0, h + (climb - h) * EYE_CLIMB, 0.0))
 }
 
-/// `signalTo@69-88`: the survival draw, `nextInt(5) > 0`.
-pub fn eye_survives(random: &mut JavaRandom) -> bool { random.next_int(EYE_SURVIVE_DRAWS) > 0 }
+/// `signalTo@69-88`: the survival draw, `nextInt(5) > 0` — the predicate is [`eye_survives_roll`], which the
+/// item row that reads a roll re-exports, so the draw and the rule are one copy.
+pub fn eye_survives(random: &mut JavaRandom) -> bool { eye_survives_roll(random.next_int(EYE_SURVIVE_DRAWS)) }
+
+/// `signalTo@71-88`: `surviveAfterDeath = random.nextInt(5) > 0`, four times in five.
+pub const fn eye_survives_roll(roll: i32) -> bool { roll > 0 }
+
+/// `tick@108-114`: `life++` past `80` ends the flight. The one test a shatter is read off.
+pub const fn eye_ends(life: i32) -> bool { life > EYE_LIFE }
 
 // ------------------------------------------------------------------ FireworkRocketEntity
 
@@ -482,22 +494,13 @@ pub fn thunder_ignite(remaining_fire: i32) -> Option<f32> { (remaining_fire + 1 
 
 /// The three mobs whose `thunderHit` is more than the base one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThunderTarget {
-    Pig,
-    Creeper,
-    Villager,
-    Other,
-}
+pub enum ThunderTarget { Pig, Creeper, Villager, Other }
 
 /// What a strike leaves behind besides the fire and the damage: the base `Entity.thunderHit` only, a
 /// `convertTo(type, single(...))` (`Pig.thunderHit@11-44`, `Villager.thunderHit@23-46`), or
 /// `DATA_IS_POWERED = true` (`Creeper.thunderHit@6-20`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Strike {
-    Hurt,
-    Converted(&'static str),
-    Charged,
-}
+pub enum Strike { Hurt, Converted(&'static str), Charged }
 
 /// `Pig.thunderHit@408-437` (`ZOMBIFIED_PIGLIN`), `Villager.thunderHit@1560-1594` (`WITCH`) and
 /// `Creeper.thunderHit@450-462`: the first two convert only above peaceful (`@0-7` of each, with the base
@@ -535,9 +538,7 @@ pub const KNOT_HEIGHT: f64 = 0.5;
 pub const KNOT_DROP: &str = "minecraft:lead";
 
 /// `recalculateBoundingBox@0-107`: the anchor the knot's box is built from.
-pub fn knot_anchor(pos: BlockPos) -> Vec3 {
-    Vec3::new(pos[0] as f64 + 0.5, pos[1] as f64 + KNOT_OFFSET_Y, pos[2] as f64 + 0.5)
-}
+pub fn knot_anchor(pos: BlockPos) -> Vec3 { Vec3::new(pos[0] as f64 + 0.5, pos[1] as f64 + KNOT_OFFSET_Y, pos[2] as f64 + 0.5) }
 
 /// `recalculateBoundingBox@40-107`: the `sized(0.375f, 0.5f)` box on that anchor.
 pub fn knot_box(pos: BlockPos) -> Aabb { box_at(knot_anchor(pos), KNOT_WIDTH / 2.0, 0.0, KNOT_HEIGHT) }
@@ -683,9 +684,7 @@ impl CubeHop {
 /// `1.0` (`@232-248`).
 pub fn cube_squish(squish: f32, target: f32) -> f32 { squish + (target - squish) * CUBE_SQUISH_RATE }
 
-pub fn cube_squish_decay(target: f32, magma: bool) -> f32 {
-    target * if magma { CUBE_SQUISH_MAGMA } else { CUBE_SQUISH_SLIME }
-}
+pub fn cube_squish_decay(target: f32, magma: bool) -> f32 { target * if magma { CUBE_SQUISH_MAGMA } else { CUBE_SQUISH_SLIME } }
 
 /// One cube a death leaves behind (`setUpSplitCube@0-47`): half the size, its place on the grid, its yaw.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -786,9 +785,7 @@ pub fn ghast_float_delay(left: i32, random: &mut JavaRandom) -> i32 {
     if left <= 0 { rest + random.next_int(GHAST_FLOAT_BOUND) + GHAST_FLOAT_ADD } else { rest }
 }
 
-pub fn ghast_shove(wanted: Vec3, pos: Vec3) -> Vec3 {
-    wanted.minus(pos).normalize().scale(GHAST_FLYING_SPEED * 5.0 / 3.0)
-}
+pub fn ghast_shove(wanted: Vec3, pos: Vec3) -> Vec3 { wanted.minus(pos).normalize().scale(GHAST_FLYING_SPEED * 5.0 / 3.0) }
 
 // --------------------------------------------------------------- Blaze: the hover and the burst
 
@@ -949,11 +946,7 @@ pub fn enderman_teleport_away(pos: Vec3, target: Vec3, target_eye_y: f64, random
 /// Which of the enderman's two teleports a turn asks for (`EndermanLookForPlayerGoal.tick@73-178`): none, the random
 /// teleport at once from inside two blocks, or the flight from the stare, from past sixteen blocks for thirty turns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EnderTeleport {
-    None,
-    Now,
-    Away,
-}
+pub enum EnderTeleport { None, Now, Away }
 
 /// The chase's clock. A stare resets it, and out past sixteen blocks every thirty turns asks for a flight, restarted
 /// only when the landing was taken; a refused one asks again on the next turn.
@@ -1041,8 +1034,8 @@ pub fn villager_trade_xp(random: &mut JavaRandom, levels_up: bool) -> i32 {
 
 /// `Creeper`: `DEFAULT_MAX_SWELL` 30 and `DEFAULT_EXPLOSION_RADIUS` 3 (`<init>@7-14`), the two reaches of
 /// `SwellGoal` (`canUse@37`, `tick@37`), the prime's sound and event (`tick@43-57`), the doubling a charged creeper's
-/// blast takes (`explodeCreeper@17-29`), the lingering cloud's five numbers (`spawnLingeringCloud@38-84`) and the two
-/// items that light it (`mobInteract@6-35`).
+/// blast takes (`explodeCreeper@17-29`), the two numbers of the cloud it leaves (`spawnLingeringCloud@38-84`, the
+/// rest of the row is [`Cloud::shrinking`]'s) and the two items that light it (`mobInteract@6-35`).
 pub const CREEPER_MAX_SWELL: i32 = 30;
 pub const CREEPER_RADIUS: i32 = 3;
 pub const CREEPER_CHARGED: f32 = 2.0;
@@ -1051,8 +1044,6 @@ pub const CREEPER_REACH: f64 = 49.0;
 pub const CREEPER_PRIME_SOUND: (f32, f32) = (1.0, 0.5);
 pub const CREEPER_CLOUD_RADIUS: f32 = 2.5;
 pub const CREEPER_CLOUD_DURATION: i32 = 300;
-pub const CREEPER_CLOUD_WAIT: i32 = 10;
-pub const CREEPER_CLOUD_USE: f32 = -0.5;
 pub const CREEPER_CLOUD_SCALE: f32 = 0.25;
 pub const CREEPER_IGNITERS: [&str; 2] = ["minecraft:fire_charge", "minecraft:flint_and_steel"];
 
@@ -1102,24 +1093,12 @@ pub fn creeper_swelling(old_swell: i32, swell: i32, partial: f32, max_swell: i32
 
 /// `explodeCreeper@17-56`: a charged creeper's power is twice the radius it holds, and the blast is
 /// `ExplosionInteraction.MOB`'s — the caller's [`crate::blast`] row, not a second one.
-pub fn creeper_power(radius: i32, charged: bool) -> f32 {
-    radius as f32 * if charged { CREEPER_CHARGED } else { 1.0 }
-}
+pub fn creeper_power(radius: i32, charged: bool) -> f32 { radius as f32 * if charged { CREEPER_CHARGED } else { 1.0 } }
 
-/// `spawnLingeringCloud@13-138`: a creeper that died carrying effects leaves a radius-`2.5` cloud lasting `300` ticks
-/// after a `10`-tick wait, costing `-0.5` of radius per victim and shrinking by its own radius over its duration; its
-/// effects are scaled by [`CREEPER_CLOUD_SCALE`].
-pub fn creeper_cloud() -> Cloud {
-    Cloud {
-        radius: CREEPER_CLOUD_RADIUS,
-        duration: CREEPER_CLOUD_DURATION,
-        wait_time: CREEPER_CLOUD_WAIT,
-        duration_on_use: 0,
-        radius_on_use: CREEPER_CLOUD_USE,
-        radius_per_tick: -CREEPER_CLOUD_RADIUS / CREEPER_CLOUD_DURATION as f32,
-        ..Cloud::DEFAULT
-    }
-}
+/// `spawnLingeringCloud@13-138`: a creeper that died carrying effects leaves a radius-`2.5` cloud lasting
+/// `300` ticks — the two numbers [`Cloud::shrinking`] takes — and its effects are scaled by
+/// [`CREEPER_CLOUD_SCALE`].
+pub const fn creeper_cloud() -> Cloud { Cloud::shrinking(CREEPER_CLOUD_RADIUS, CREEPER_CLOUD_DURATION) }
 
 /// `mobInteract@6-23` and `@61-118`: anything in [`CREEPER_IGNITERS`] lights the fuse with one pitch draw.
 pub fn creeper_ignite_pitch(random: &mut JavaRandom) -> f32 { random.next_float() * 0.4 + 0.8 }
@@ -1163,11 +1142,7 @@ pub fn piglin_barter(roll: i32) -> &'static str {
 /// a bartering item throws the loot to its player, anything else adult is worn and what will not fit goes to the
 /// inventory, and gold still being admired is held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OffHand {
-    Throw,
-    Equip,
-    Hold,
-}
+pub enum OffHand { Throw, Equip, Hold }
 
 pub fn piglin_off_hand(adult: bool, barter_currency: bool, admire_finished: bool) -> OffHand {
     if !adult { return OffHand::Equip; }

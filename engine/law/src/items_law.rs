@@ -1,11 +1,6 @@
-//! An item is a row.
-//!
-//! The four questions a caller asks of an item — how many fit in a slot, whether it wears, what it
-//! does to a cell when used, whether it can be eaten — are four fields of one value. Today they are
-//! four lookups in four files: `items::SlotStack` carries a bare `u32` for identity,
-//! `elytra::GliderSlotStack` is a second spelling of the same row, `world::UseEffects` is keyed by
-//! name string, and `mining::ToolRule` holds a per-tool table with nothing tying it to an item.
-//! This file is that row.
+//! An item is a row: the four questions a caller asks — how many fit in a slot, whether it wears, what it
+//! does to a cell, whether it can be eaten — are four fields of one value, where `items::SlotStack`,
+//! `elytra::GliderSlotStack`, `world::UseEffects` and `mining::ToolRule` each hold one of them today.
 //!
 //! **A use is the fifth question, and it is three answers.** `own_hold_ticks` is
 //! `Item.getUseDuration` where the item states its own clock, and a consumable's clock is its
@@ -31,10 +26,15 @@
 //! the block table, `row` reads the sixteen dyes off one colour list, and a field is spelled only
 //! where the item's own registration states it.
 //!
-//! **One mechanism, one file.** The fold: the lingering cloud is `world_entities::Cloud` (this file
-//! states the lingering row, `LINGERING_CLOUD`), the eye's flight is `world_entities::EyeOfEnder`
-//! (`eye_target` reads its signal, `eye_ends` its life), and the scaled duration is
-//! `world_entities::scaled_duration`; the copies of the three that stood here are gone.
+//! **One mechanism, one file.** The lingering cloud is `world_entities::Cloud`, and `LINGERING_CLOUD` is
+//! `Cloud::shrinking` — the same row the creeper's cloud is; the eye's flight is
+//! `world_entities::EyeOfEnder` (`eye_target` reads its signal, and `eye_ends` and `eye_survives` are that
+//! module's, re-exported); the leash's two thresholds and its attach rule are `population`'s; the scaled
+//! duration is `world_entities::scaled_duration`. None of them is written here.
+//!
+//! **One rule still twice, and named:** `leash_pull` restates `population::pull` at `f64` widths where the
+//! jar's `getBbWidth()` is a `float`, so the spring's copy is the faithful one and this one parts from it
+//! where `f32` rounds; deleting it moves `leash_pull(4.8, 0.6, 0.6)` from `Close` to `Elastic`.
 //!
 //! **The tool rule scan is one table with two columns,** and it is `mining::evaluate_tool_rules`, not
 //! this file: a rule's `matches` is block-tag membership, a tool item's `Tool` component is not in the
@@ -63,7 +63,7 @@
 use crate::basis::cell::StateId;
 use crate::items::{Consumable, Stock};
 use crate::projectiles as weapons;
-use crate::world_entities::{Cloud, EyeOfEnder, CLOUD_LINGERING, CLOUD_RADIUS, CLOUD_REAPPLICATION_DELAY, EYE_LIFE};
+use crate::world_entities::{Cloud, EyeOfEnder, CLOUD_LINGERING, CLOUD_RADIUS};
 use crate::{Aabb, BlockPos, Vec3};
 
 // ====================================================================================== the row
@@ -307,9 +307,7 @@ pub fn row(item: &str) -> Option<ItemRow> {
 
 /// Every name the registry states a row for, in written order — so a witness can hold the data table
 /// and the registry to the same set instead of reading one of them twice.
-pub fn names() -> impl Iterator<Item = &'static str> {
-    REGISTRY.iter().map(|(name, _)| *name).chain(DYE_IDS)
-}
+pub fn names() -> impl Iterator<Item = &'static str> { REGISTRY.iter().map(|(name, _)| *name).chain(DYE_IDS) }
 
 /// What a use of `item` does to a cell, derived where the law can derive it and named where the
 /// answer is the item's own identity: a registry block places (`StateId::parse` over the block
@@ -457,15 +455,11 @@ pub fn crossbow_volley(is_firework: bool, multishot: bool, has_infinite_material
 pub const EYE_STRUCTURE_RADIUS: i32 = 100;
 
 /// `EnderEyeItem.useOn @17-48`: a frame that already holds its eye answers `PASS`.
-pub const fn frame_takes_eye(has_eye: bool) -> bool {
-    !has_eye
-}
+pub const fn frame_takes_eye(has_eye: bool) -> bool { !has_eye }
 
 /// `EnderEyeItem.useOn @86-118`: the frame's eye set, on the state the row already holds —
 /// `Block.pushEntitiesUp` comes first so a body standing in the frame is lifted, not trapped.
-pub fn eye_in_frame(state: StateId) -> StateId {
-    state.with_bool("eye", true)
-}
+pub fn eye_in_frame(state: StateId) -> StateId { state.with_bool("eye", true) }
 
 /// `EnderEyeItem.useOn @163-224`: the twelfth eye fills the portal's `3 × 3`. The shape's
 /// `frontTopLeft.offset(-3, 0, -3)` corner opens it, then `offset(i, 0, j)` for `i, j` in `0..3`:
@@ -481,35 +475,25 @@ pub fn portal_cells(front_top_left: BlockPos) -> [BlockPos; 9] {
 /// blocks of it horizontally and eight above where it was thrown. The flight is
 /// `world_entities::EyeOfEnder`, so this reads its signal rather than computing a second heading; its
 /// step is `world_entities::eye_delta` and its life `world_entities::EYE_LIFE`.
-pub fn eye_target(from: Vec3, to: Vec3) -> Vec3 {
-    EyeOfEnder::signal_to(from, to, false).target
-}
+pub fn eye_target(from: Vec3, to: Vec3) -> Vec3 { EyeOfEnder::signal_to(from, to, false).target }
 
 /// `EnderEyeItem.use @155-166`: `Mth.lerp(level.random.nextFloat(), 0.33f, 0.5f)` — one draw on the
 /// level's random, before the eye's own.
-pub fn eye_sound_pitch(draw: f32) -> f32 {
-    0.33f32 + draw * (0.5f32 - 0.33f32)
-}
+pub fn eye_sound_pitch(draw: f32) -> f32 { 0.33f32 + draw * (0.5f32 - 0.33f32) }
 
-/// `EyeOfEnder.signalTo @80-91`: `surviveAfterDeath = random.nextInt(5) > 0` — one draw on the eye's
-/// own random, four times in five leaving the eye on the ground when its flight ends. The draw is
-/// `world_entities::eye_survives`; this is the predicate it applies.
-pub const fn eye_survives(roll: i32) -> bool {
-    roll > 0
-}
+/// `EyeOfEnder.signalTo@80-91`: `surviveAfterDeath = random.nextInt(5) > 0`, four times in five leaving
+/// the eye on the ground when its flight ends. The predicate is the entity's own; this is the name the item
+/// row calls it by, not a second copy of it.
+pub use crate::world_entities::eye_survives_roll as eye_survives;
 
-/// `EyeOfEnder.tick @0-200`: `life++`, and past eighty the eye either drops itself as an `ItemEntity`
-/// (surviving) or bursts (`levelEvent(2003)`).
-pub const fn eye_ends(life: i32) -> bool {
-    life > EYE_LIFE
-}
+/// `EyeOfEnder.tick@108-114`: `life++`, and past eighty the eye either drops itself as an `ItemEntity`
+/// (surviving) or bursts (`levelEvent(2003)`). The test is the entity's own.
+pub use crate::world_entities::eye_ends;
 
 // ================================================================================ end crystal
 
 /// `EndCrystalItem.useOn @17-42`: the crystal stands on obsidian or bedrock and nothing else.
-pub fn crystal_base_ok(block: &str) -> bool {
-    matches!(block, "minecraft:obsidian" | "minecraft:bedrock")
-}
+pub fn crystal_base_ok(block: &str) -> bool { matches!(block, "minecraft:obsidian" | "minecraft:bedrock") }
 
 /// `EndCrystalItem.useOn @0-225`: three gates before the spawn — the block, the cell above it
 /// (`isEmptyBlock`), and the two-block box the crystal fills, which must hold no entity at all. Then
@@ -588,27 +572,14 @@ pub const FISHING_ROD_MAX_DAMAGE: i32 = crate::fishing::ROD_MAX_DAMAGE;
 /// `FishingRodItem.use @7-95`: with a hook out the use retracts it — `hurtAndBreak(retrieve(stack))`
 /// — and otherwise casts one through `spawnProjectile` for `ITEM_USED`. The rod states no
 /// `UseCooldown`, so `ServerPlayerGameMode.useItem @14-28` never turns the second press aside.
-pub const fn rod_retracts(has_hook: bool) -> bool {
-    has_hook
-}
+pub const fn rod_retracts(has_hook: bool) -> bool { has_hook }
 
-/// `FishingHook.retrieve @0-437`: the durability a retract costs — `0` when the hook should already
-/// have stopped (`fishing::stops`), `3` for a hooked item, `5` for any other hooked body, `1` for a
-/// bite, `2` for a hook resting on the ground, `0` otherwise. A bite outranks the ground.
+/// `FishingHook.retrieve@0-437`: the durability a retract costs, as the jar's first-match ladder — a
+/// stopped hook `0`, a hooked item `3`, any other hooked body `5`, a bite `1`, a hook resting on the
+/// ground `2`, and `0` for an empty retract. The order is the table's; a bite outranks the ground.
 pub fn retrieve_use(stop: bool, item_entity: bool, entity: bool, nibble: bool, on_ground: bool) -> i32 {
-    if stop {
-        0
-    } else if item_entity {
-        3
-    } else if entity {
-        5
-    } else if nibble {
-        1
-    } else if on_ground {
-        2
-    } else {
-        0
-    }
+    let ladder = [(item_entity, 3), (entity, 5), (nibble, 1), (on_ground, 2)];
+    if stop { 0 } else { ladder.iter().find(|(held, _)| *held).map_or(0, |(_, wear)| *wear) }
 }
 
 // ================================================================================= firework rocket
@@ -616,27 +587,14 @@ pub fn retrieve_use(stop: bool, item_entity: bool, entity: bool, nibble: bool, o
 /// `FireworkRocketItem.useOn @10-24`: a player already fall-flying answers `PASS` — a standing player
 /// places the rocket, and the flying player's own rocket is `projectiles::firework_use`. The census
 /// names this row (`port.map.tsv`: `FireworkRocketItem`), so the gate stays beside the item.
-pub const fn firework_places(is_fall_flying: bool) -> bool {
-    !is_fall_flying
-}
+pub const fn firework_places(is_fall_flying: bool) -> bool { !is_fall_flying }
 
 // =========================================================================== the lingering cloud
 
-/// `ThrownLingeringPotion.onHitAsPotion @55-97`: the cloud a lingering potion leaves, on
-/// `AreaEffectCloud.<init>`'s own record — `setRadius(3.0f)`, `setRadiusOnUse(-0.5f)`,
-/// `setDuration(600)`, `setWaitTime(10)`, and `radiusPerTick = -getRadius() / getDuration()`. The cloud
-/// is `world_entities::Cloud` and its tick `world_entities::cloud_tick`; this file states the potion
-/// row's five numbers only.
-pub const LINGERING_CLOUD: Cloud = Cloud {
-    radius: CLOUD_RADIUS,
-    duration: CLOUD_LINGERING,
-    wait_time: 10,
-    reapplication_delay: CLOUD_REAPPLICATION_DELAY,
-    duration_on_use: 0,
-    radius_on_use: -0.5,
-    radius_per_tick: -CLOUD_RADIUS / CLOUD_LINGERING as f32,
-    waiting: false,
-};
+/// `ThrownLingeringPotion.onHitAsPotion@55-97`: the cloud a lingering potion leaves. It differs from the
+/// creeper's only in `setRadius(3.0f)` and `setDuration(600)`, so it is [`Cloud::shrinking`]'s row with
+/// those two numbers and nothing of its own. The cloud's clocks are `world_entities`'s.
+pub const LINGERING_CLOUD: Cloud = Cloud::shrinking(CLOUD_RADIUS, CLOUD_LINGERING);
 
 /// `Items.<clinit> @16538-16559`: `potionDurationScale 0.25f` on the lingering row — the cloud's
 /// scale, not the throw's, and the `scale` of `world_entities::scaled_duration`
@@ -645,10 +603,11 @@ pub const LINGERING_DURATION_SCALE: f32 = 0.25;
 
 // ========================================================================================= leash
 
-/// `Leashable.leashSnapDistance@0-3` and `leashElasticDistance@0-3`: twelve breaks a lead, six pulls.
+/// `Leashable.leashSnapDistance@0-3` and `leashElasticDistance@0-3`: twelve breaks a lead, six pulls. The
+/// spring's own row is `population`'s, so these are its constants under the names the item row reads them by.
 /// `Leashable.leashableInArea@0-60` is `AABB.ofSize(pos, 32, 32, 32)`, the box a fence's click sweeps.
-pub const LEASH_SNAP_DISTANCE: f64 = 12.0;
-pub const LEASH_ELASTIC_DISTANCE: f64 = 6.0;
+pub use crate::population::LEASH_TOO_FAR_DIST as LEASH_SNAP_DISTANCE;
+pub use crate::population::LEASH_ELASTIC_DIST as LEASH_ELASTIC_DISTANCE;
 pub const LEASH_AREA: f64 = 32.0;
 
 /// What `tickLeash@142-252` does at a distance: break the lead, pull it, or nothing.
@@ -666,19 +625,17 @@ pub enum LeashPull {
 /// `tickLeash@142-252`: `d > 12` snaps; else `d > 6 - holder.width - leashed.width` pulls — the
 /// subtraction at `@205-216` is `holder.getBbWidth()` and then the **leashed** body's own; else close.
 pub fn leash_pull(distance: f64, holder_width: f64, leashed_width: f64) -> LeashPull {
-    if distance > LEASH_SNAP_DISTANCE {
-        LeashPull::Snap
-    } else if distance > LEASH_ELASTIC_DISTANCE - holder_width - leashed_width {
-        LeashPull::Elastic
-    } else {
-        LeashPull::Close
-    }
+    let slack = LEASH_ELASTIC_DISTANCE - holder_width - leashed_width;
+    if distance > LEASH_SNAP_DISTANCE { LeashPull::Snap }
+    else if distance > slack { LeashPull::Elastic }
+    else { LeashPull::Close }
 }
 
 /// `Leashable.canHaveALeashAttachedTo@0-32`: `e != this && leashDistanceTo(e) <= 12 && canBeLeashed()`.
-/// A knot is never the body it ties, so the `e != this` term is the caller's.
+/// The rule is the spring's (`population::can_attach_to`); a knot is never the body it ties, so the
+/// `e != this` term is passed as false here and nowhere else.
 pub const fn can_have_leash_attached(distance: f64, may_be_leashed: bool) -> bool {
-    may_be_leashed && distance <= LEASH_SNAP_DISTANCE
+    crate::population::can_attach_to(false, distance, may_be_leashed)
 }
 
 /// `LeadItem.bindPlayerMobs@0-155`: how many bodies the click tied, and whether the knot survives it.
@@ -716,10 +673,9 @@ impl LodestoneTracker {
     /// dimension all stand; a target outside the world's bounds or on a cell whose POI is no lodestone
     /// becomes `(empty, tracked)`. No RNG.
     pub fn tick(self, dimension: &str, in_world_bounds: bool, lodestone: bool) -> Self {
-        match (self.target, self.tracked) {
-            (Some((target_dimension, _)), true) if target_dimension == dimension => {
-                if in_world_bounds && lodestone { self } else { Self { target: None, tracked: true } }
-            }
+        let gone = !in_world_bounds || !lodestone;
+        match self.target {
+            Some((at, _)) if self.tracked && at == dimension && gone => Self { target: None, tracked: true },
             _ => self,
         }
     }
@@ -752,9 +708,7 @@ pub const fn lodestone_click(has_infinite_materials: bool, count: i32) -> Lodest
 pub const MAP_SIDE: i32 = 128;
 pub const MAP_SCALE_MAX: i8 = 4;
 
-pub const fn map_side(scale: i8) -> i32 {
-    MAP_SIDE * (1 << scale)
-}
+pub const fn map_side(scale: i8) -> i32 { MAP_SIDE * (1 << scale) }
 
 pub fn map_centre(x: f64, z: f64, scale: i8) -> (i32, i32) {
     let side = map_side(scale);
@@ -779,10 +733,9 @@ pub fn clamp_map_coordinate(f: f32) -> i8 {
     if f <= -63.0 { -128 } else if f >= 63.0 { 127 } else { (f as f64 * 2.0 + 0.5) as i32 as i8 }
 }
 
-/// `isInsideMap@0-40`: `x >= -63 && z >= -63 && x <= 63 && z <= 63`.
-pub const fn inside_map(x: f32, z: f32) -> bool {
-    x >= -63.0 && z >= -63.0 && x <= 63.0 && z <= 63.0
-}
+/// `isInsideMap@0-40`: `x >= -63 && z >= -63 && x <= 63 && z <= 63` — the map's own box, which is
+/// [`banner_in_reach`]'s square read off the same `63`.
+pub const fn inside_map(x: f32, z: f32) -> bool { banner_in_reach(x as f64, z as f64) }
 
 /// `Level.NETHER`: the one dimension whose decoration rotation is a clock hash instead of a heading.
 pub const NETHER: &str = "minecraft:the_nether";
@@ -836,32 +789,25 @@ pub const fn banner_in_reach(dx: f64, dz: f64) -> bool {
 pub const BRUSH_STROKE_PERIOD: i32 = 10;
 pub const BRUSH_STROKE_PHASE: i32 = 5;
 /// `BrushableBlockEntity`'s three: one stroke per ten ticks, the count decaying after forty, and ten
-/// strokes to break the block. `BrushableBlock.TICK_DELAY` is the two-tick re-arm.
+/// strokes to break the block. The two-tick re-arm is `BrushableBlock.TICK_DELAY`, read off the block's own
+/// row rather than spelled again.
 pub const BRUSH_COOLDOWN_TICKS: i64 = 10;
 pub const BRUSH_RESET_TICKS: i64 = 40;
 pub const REQUIRED_BRUSHES: i32 = 10;
 pub const BRUSH_RESET_PERIOD: i64 = 4;
-pub const BRUSH_TICK_DELAY: i32 = 2;
+pub const BRUSH_TICK_DELAY: i32 = crate::block_hooks::BRUSHABLE_TICK_DELAY as i32;
 
 /// `onUseTick@0-25`: a use past its end, or one held by anything but a player, releases the item.
-pub const fn brush_holds(remaining: i32) -> bool {
-    remaining >= 0
-}
+pub const fn brush_holds(remaining: i32) -> bool { remaining >= 0 }
 
 /// `onUseTick@65-76`: the stroke's index in the hold, and `i % 10 == 5` at `@78-92`.
-pub const fn brush_elapsed(duration: i32, remaining: i32) -> i32 {
-    duration - remaining + 1
-}
+pub const fn brush_elapsed(duration: i32, remaining: i32) -> i32 { duration - remaining + 1 }
 
-pub const fn brush_stroke(elapsed: i32) -> bool {
-    elapsed % BRUSH_STROKE_PERIOD == BRUSH_STROKE_PHASE
-}
+pub const fn brush_stroke(elapsed: i32) -> bool { elapsed % BRUSH_STROKE_PERIOD == BRUSH_STROKE_PHASE }
 
-/// `BrushableBlockEntity.getCompletionState@0-31`: `0` at no brushes, `1` under three, `2` under six,
-/// `3` from six to nine — four `DUSTED` stages for ten strokes.
-pub const fn brush_stage(count: i32) -> i32 {
-    if count == 0 { 0 } else if count < 3 { 1 } else if count < 6 { 2 } else { 3 }
-}
+/// `BrushableBlockEntity.getCompletionState@0-31`: four `DUSTED` stages, which is the three thresholds
+/// `0`, `3` and `6` counted — `0` at no brushes, and one more a stage as each is reached.
+pub const fn brush_stage(count: i32) -> i32 { (count > 0) as i32 + (count >= 3) as i32 + (count >= 6) as i32 }
 
 /// What one stroke did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -962,13 +908,9 @@ impl Weight {
         Self::new(self.numerator * other.denominator + other.numerator * self.denominator, self.denominator * other.denominator)
     }
 
-    pub fn subtract(self, other: Self) -> Self {
-        self.add(Self::new(-other.numerator, other.denominator))
-    }
+    pub fn subtract(self, other: Self) -> Self { self.add(Self::new(-other.numerator, other.denominator)) }
 
-    pub fn multiply_by(self, times: i64) -> Self {
-        Self::new(self.numerator * times, self.denominator)
-    }
+    pub fn multiply_by(self, times: i64) -> Self { Self::new(self.numerator * times, self.denominator) }
 
     /// `None` where the jar throws instead.
     pub fn divide_by(self, other: Self) -> Option<Self> {
@@ -976,18 +918,12 @@ impl Weight {
     }
 
     /// Truncated toward zero.
-    pub fn int_value(self) -> i64 {
-        self.numerator / self.denominator
-    }
+    pub fn int_value(self) -> i64 { self.numerator / self.denominator }
 
     /// `Mth.mulAndTruncate`: `getNumerator() * factor / getDenominator()`.
-    pub fn mul_truncate(self, factor: i64) -> i64 {
-        self.numerator * factor / self.denominator
-    }
+    pub fn mul_truncate(self, factor: i64) -> i64 { self.numerator * factor / self.denominator }
 
-    pub const fn at_least_one(self) -> bool {
-        self.numerator >= self.denominator
-    }
+    pub const fn at_least_one(self) -> bool { self.numerator >= self.denominator }
 }
 
 /// `BundleContents.<clinit>@68-83`: an empty bundle inside a bundle weighs `1/16`, and a body that
@@ -996,9 +932,7 @@ impl Weight {
 pub const BUNDLE_IN_BUNDLE_WEIGHT: Weight = Weight::new(1, 16);
 pub const BEEHIVE_WEIGHT: Weight = Weight::ONE;
 
-pub const fn bundle_unit_weight(max_stack_size: i32) -> Weight {
-    Weight::new(1, max_stack_size as i64)
-}
+pub const fn bundle_unit_weight(max_stack_size: i32) -> Weight { Weight::new(1, max_stack_size as i64) }
 
 /// `computeContentWeight@0-94`: the sum of `weight * count` over the contents.
 pub fn bundle_content_weight(entries: &[(Weight, i32)]) -> Weight {
@@ -1029,13 +963,9 @@ pub fn bundle_throws(remaining: i32, duration: i32) -> bool {
 
 /// `BundleItem.getBarWidth@0-31`: `min(13, 1 + Mth.mulAndTruncate(weight, 12))`, visible from any
 /// weight at all (`isBarVisible@0-32`).
-pub fn bundle_bar_width(weight: Weight) -> i32 {
-    (1 + weight.mul_truncate(12)).min(13) as i32
-}
+pub fn bundle_bar_width(weight: Weight) -> i32 { (1 + weight.mul_truncate(12)).min(13) as i32 }
 
-pub const fn bundle_bar_visible(weight: Weight) -> bool {
-    weight.numerator > 0
-}
+pub const fn bundle_bar_visible(weight: Weight) -> bool { weight.numerator > 0 }
 
 /// `BundleItem.<clinit>@0-28`: `BAR_COLOR = ARGB(1, 0.44, 0.53, 1.0)` and `FULL_BAR_COLOR =
 /// ARGB(1, 0.33, 0.33, 0.33)`, picked by `weight >= 1` (`getBarColor@0-36`).
@@ -1072,15 +1002,11 @@ pub const BOOST_MIN_TICKS: i32 = 140;
 pub const BOOST_ROLL_BOUND: i32 = 841;
 
 /// The boost a roll of the steered body's own random opens.
-pub const fn boost_duration(roll: i32) -> i32 {
-    BOOST_MIN_TICKS + roll
-}
+pub const fn boost_duration(roll: i32) -> i32 { BOOST_MIN_TICKS + roll }
 
 /// `boost@0-8`: a boost already running refuses, and that refusal is the whole gate the stick's `use`
 /// reads before it spends a point of wear.
-pub const fn boost_starts(boosting: bool) -> bool {
-    !boosting
-}
+pub const fn boost_starts(boosting: bool) -> bool { !boosting }
 
 /// `tickBoost@0-30`: `if (boosting && ++boostTime > boostTimeTotal()) boosting = false` — the count
 /// only climbs while it is boosting, and the boost ends the tick past its total.
@@ -1115,9 +1041,7 @@ pub const WAX_SET_FLAGS: i32 = 11;
 
 /// `lambda$useOn$0@80-139`: the other half of a double chest gets the same `BLOCK_CHANGE` game event
 /// and the same `3003` level event, so waxing one box never leaves its neighbour un-waxed.
-pub const fn waxes_second_half(chest_type_single: bool) -> bool {
-    !chest_type_single
-}
+pub const fn waxes_second_half(chest_type_single: bool) -> bool { !chest_type_single }
 
 // =============================================================================== knowledge book
 
@@ -1163,6 +1087,4 @@ pub const fn dye_collar(tame: bool, owned: bool, dye_present: bool, same_colour:
 
 /// `DyeItem.tryApplyToSign@0-53`: the sign's `updateText` is the gate — a sign that refuses the colour
 /// leaves the stack whole and the `DYE_USE` sound unplayed.
-pub const fn dye_sign(dye_present: bool, accepted: bool) -> bool {
-    dye_present && accepted
-}
+pub const fn dye_sign(dye_present: bool, accepted: bool) -> bool { dye_present && accepted }

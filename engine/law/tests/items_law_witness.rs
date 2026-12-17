@@ -559,6 +559,11 @@ fn the_ender_eye_fills_its_frame_and_finds_the_stronghold() {
     assert!(!items_law::eye_ends(80));
     assert!(items_law::eye_ends(81));
 
+    // One predicate, two readers: the item's two answers are the entity's own, re-exported, so no roll
+    // and no life can mean one thing to the item and another to the flight.
+    for roll in 0..8 { assert_eq!(items_law::eye_survives(roll), law::world_entities::eye_survives_roll(roll)); }
+    for life in 0..120 { assert_eq!(items_law::eye_ends(life), law::world_entities::eye_ends(life), "life {life}"); }
+
     // The heading: inside twelve blocks the target is the structure, beyond it a twelve-block one.
     let from = Vec3::new(0.0, 64.0, 0.0);
     let near = Vec3::new(5.0, 70.0, 0.0);
@@ -672,6 +677,14 @@ fn the_rod_pays_for_what_it_retracts_and_the_charge_waits_ten_ticks() {
     assert_eq!(law::world_entities::scaled_duration(3600, items_law::LINGERING_DURATION_SCALE), 900);
     assert_eq!(law::world_entities::scaled_duration(3600, 1.0), 3600, "the splash scales at one");
     assert_eq!(law::world_entities::scaled_duration(1, items_law::LINGERING_DURATION_SCALE), 1, "never below one tick");
+    // One row, two spawners: the potion's cloud is `Cloud::shrinking`'s, as the creeper's is, so the two
+    // agree in everything both spawners set and differ only in the radius and the duration they pass.
+    let creeper = law::world_entities::creeper_cloud();
+    assert_eq!((creeper.wait_time, creeper.radius_on_use, creeper.duration_on_use, creeper.reapplication_delay),
+               (cloud.wait_time, cloud.radius_on_use, cloud.duration_on_use, cloud.reapplication_delay),
+               "the two spawners set the same four");
+    assert!((creeper.radius_per_tick * 300.0 + creeper.radius).abs() < 1e-6, "-(radius / duration)");
+    assert!((cloud.radius_per_tick * 600.0 + cloud.radius).abs() < 1e-6, "-(radius / duration)");
 }
 
 // ============================================================================
@@ -701,6 +714,16 @@ fn a_lead_binds_a_fence_knot_and_three_distances_decide_the_pull() {
     assert!(items_law::can_have_leash_attached(12.0, true), "twelve is within reach");
     assert!(!items_law::can_have_leash_attached(12.5, true), "past it is not");
     assert!(!items_law::can_have_leash_attached(1.0, false), "a body that may not be leashed never is");
+    // One rule, two readers: the fence's click asks the spring's `can_attach_to`, whose `e == this` term a
+    // knot — a cell, never a body — always answers false. The two thresholds are that module's constants.
+    for distance in [0.0, 1.0, 11.9, 12.0, 12.1, 40.0] {
+        for may in [false, true] {
+            assert_eq!(items_law::can_have_leash_attached(distance, may),
+                       law::population::can_attach_to(false, distance, may), "distance {distance}, may {may}");
+        }
+    }
+    assert_eq!(items_law::LEASH_SNAP_DISTANCE, law::population::LEASH_TOO_FAR_DIST);
+    assert_eq!(items_law::LEASH_ELASTIC_DISTANCE, law::population::LEASH_ELASTIC_DIST);
 
     // The bind: an empty list discards the knot it created and answers `PASS`.
     assert_eq!(items_law::lead_bind(&[], false), items_law::LeadBind { tied: 0, knot_kept: false });
