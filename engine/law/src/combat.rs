@@ -15,20 +15,22 @@
 //! |---|---|---|
 //! | the attack charge | `clock` (a one-step-toward-a-bound read as a phase) | `attack_speed` -> delay `20 / speed`, `base_time = 0.5`, landing on 1 |
 //! | the damage ramp | `scale` (one written `Add`/`Mul` chain) | `0.2 + s*s*0.8`, then `+ item_bonus`, then `* 1.5` |
-//! | crit, sprint-KB, sweep | a gate: a conjunction of named facts, one spelling each | [`CritGate`] (8), [`is_sweep`] (6), [`can_smash`] (2) |
+//! | crit, sprint-KB, sweep | a gate: a conjunction of named facts, one spelling each | [`CritGate`] (8), [`is_sweep`] (6), [`is_swept`] (5), [`can_smash`] (2) |
+//! | the swept bodies | `scale` (`1.0 + ratio * base`) and `body` (the same impulse at `0.4`) | `sweeping_edge`'s `n / (n + 1)`, reach `9.0`, times the charge |
 //! | the knockback | `body` (a one-shot impulse on a velocity) | damp `1/2` on xz, vertical `Keep` / `Grounded{cap 0.4}`, `0.6` on the attacker |
 //! | `Entity.push` | `body` (an additive finite delta) | the three deltas |
 //! | hurt time, the invulnerability window | `clock` (`COOLDOWN`, `Crossing`) -- **not here**; `core::hurt` | 20 ticks, 10 for the whole hit |
 //! | reach | `ray` / a distance -- **not here**; `interact` | `block_interaction_range` 4.5, entity 3.0 |
 //! | seconds -> ticks | `clock`'s own conversion, kept local until a second file asks | `* 20`, the `f32` `Math.round` |
-//! | the shield | one [`BlocksAttacks`] row: its warm-up, its angle gate, its written reduction | angle limit 90 deg, delay 0.25 s, cooldown scale 1.0 |
+//! | the shield | one [`BlocksAttacks`] row: its warm-up, its angle gate, its written reduction, what a blocked hit costs the item | angle limit 90 deg, delay 0.25 s, cooldown scale 1.0, wear `3.0`/`1.0`/`1.0` |
 //! | mace, density, wind burst | data rows | `3.0`/`8.0` tiers, `0.5 + 0.5*(level-1)`, `[1.2, 1.75, 2.2]` |
 //!
 //! The hurt pipeline (window, armour, resistance, enchantment, absorption) and reach are rows of
 //! `clock` and `ray` that live in `core.rs` and `interact.rs`; `combat.rs` owns the *mouth* of the
 //! pipeline (the charge and the four gates that set the amount it receives), one stage ahead of it
-//! (the shield, `LivingEntity.applyItemBlocking`), and the *triggers* of its tail (exhaustion, the
-//! knockback impulse). A file full of `Player.` names is not a mechanism.
+//! (the shield, `LivingEntity.applyItemBlocking`), the *triggers* of its tail (exhaustion, the
+//! knockback impulse) and the sweep's fan-out of the same damage over the bodies beside the hit. A
+//! file full of `Player.` names is not a mechanism.
 
 use crate::{math, Vec3};
 
@@ -317,9 +319,10 @@ pub fn resolve_player_attack(input: AttackInput, next_double: impl FnMut() -> f6
 fn ticks(seconds: f32) -> i32 { (seconds * 20.0f32 + 0.5f32).floor() as i32 }
 
 /// `BlocksAttacks`, the component one row per item: `blockDelaySeconds`, `disableCooldownScale`,
-/// and the first of its `damageReductions` (`horizontalBlockingAngle`, `base`, `factor`). The
-/// record's other fields are its `itemDamage` (a durability cost, unmodelled) and its `bypassedBy`
-/// (the `minecraft:bypasses_shield` damage-type tag, which the damage source reads, not this).
+/// the first of its `damageReductions` (`horizontalBlockingAngle`, `base`, `factor`) and its
+/// `itemDamage` (`threshold`, `base`, `factor`). What is left of the record is its `bypassedBy` (the
+/// `minecraft:bypasses_shield` damage-type tag, which the damage source reads, not this) and its
+/// three sounds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlocksAttacks {
     pub delay_seconds: f32,
@@ -327,11 +330,24 @@ pub struct BlocksAttacks {
     pub angle: f32,
     pub base: f32,
     pub factor: f32,
+    pub item_threshold: f32,
+    pub item_base: f32,
+    pub item_factor: f32,
 }
 
-/// `Items.SHIELD`'s delayed `BLOCKS_ATTACKS` component, read from the live registry: warm-up
-/// 0.25 s, cooldown scale 1.0, one reduction — a full block within 90 degrees.
-pub const SHIELD: BlocksAttacks = BlocksAttacks { delay_seconds: 0.25, cooldown_scale: 1.0, angle: 90.0, base: 0.0, factor: 1.0 };
+/// `Items.SHIELD`'s delayed `BLOCKS_ATTACKS` component, read from the live registry
+/// (`lambda$static$150 @0-62`): warm-up 0.25 s, cooldown scale 1.0, one reduction — a full block
+/// within 90 degrees — and one item-damage row, `3.0`/`1.0`/`1.0`.
+pub const SHIELD: BlocksAttacks = BlocksAttacks {
+    delay_seconds: 0.25,
+    cooldown_scale: 1.0,
+    angle: 90.0,
+    base: 0.0,
+    factor: 1.0,
+    item_threshold: 3.0,
+    item_base: 1.0,
+    item_factor: 1.0,
+};
 
 /// `Weapon.AXE_DISABLES_BLOCKING_FOR_SECONDS`. Every axe carries
 /// `Weapon{itemDamagePerAttack=2, disableBlockingForSeconds=5.0}`; the mace and the swords carry
@@ -344,15 +360,21 @@ impl BlocksAttacks {
     /// elapsed use time; the codec pins the delay non-negative.
     pub fn ready(self, ticks_used: i32) -> bool { ticks_used >= ticks(self.delay_seconds) }
 
-    /// `BlocksAttacks$DamageReduction.resolve` offsets 0-14 and `resolveBlockedDamage`
-    /// offsets 0-59: the gate is `angle > (0.017453292f * horizontalBlockingAngle)` widened to
-    /// double, so exactly-at-the-limit blocks; the amount is `Mth.clamp(base + factor * amount, 0,
-    /// amount)` over the summed reductions. `applyItemBlocking` offsets 0-7 drop a source that
-    /// deals nothing, and a source with no position (the widened float pi) angles past any limit.
-    pub fn blocked(self, angle_rad: f64, amount: f32) -> f32 {
+    /// `LivingEntity.applyItemBlocking @0-210`, the gates in the jar's order: a source that deals
+    /// nothing (`@0-7`), the item's `bypassedBy` tag (`@34-70`, `minecraft:bypasses_shield` — an
+    /// explosion's damage type is not in it, so a shield does block a blast), a piercing arrow
+    /// (`@71-101`) — then the angle (`BlocksAttacks$DamageReduction.resolve @0-14`: `angle >
+    /// 0.017453292f * horizontalBlockingAngle` widened to double, so exactly-at-the-limit blocks)
+    /// and the summed reductions (`resolveBlockedDamage @0-59`:
+    /// `Mth.clamp(base + factor * amount, 0, amount)`). A source with no position angles past any
+    /// limit (`@173-176`, the widened float pi).
+    pub fn blocked(self, amount: f32, angle_rad: f64, bypassed: bool, arrow_pierce_level: i32) -> f32 {
         let limit = (0.017453292f32 * self.angle) as f64;
-        if amount <= 0.0 || angle_rad > limit { 0.0 }
-        else { (self.base + self.factor * amount).clamp(0.0, amount) }
+        if amount <= 0.0 || bypassed || arrow_pierce_level > 0 || angle_rad > limit {
+            0.0
+        } else {
+            (self.base + self.factor * amount).clamp(0.0, amount)
+        }
     }
 
     /// `BlocksAttacks.disableBlockingForTicks`: `s = seconds * disableCooldownScale`;
@@ -365,6 +387,19 @@ impl BlocksAttacks {
     pub fn disable_ticks(self, disable_seconds: f32) -> i32 {
         let s = disable_seconds * self.cooldown_scale;
         if s > 0.0f32 { ticks(s) } else { 0 }
+    }
+
+    /// `BlocksAttacks.hurtBlockingItem @0-67` over `BlocksAttacks$ItemDamageFunction.apply @0-25`:
+    /// only a player's blocking item wears (`@0-16` returns for every other body), and one blocked
+    /// hit costs `damage < threshold ? 0 : Mth.floor(base + factor * damage)` on the stack in the
+    /// used hand (`@189-204`). The shield's row is `(3.0f, 1.0f, 1.0f)`: a hit under `3.0` wears
+    /// nothing and `4.5` wears `5`.
+    pub fn blocking_item_damage(self, blocked: f32, is_player: bool) -> i32 {
+        if !is_player || blocked < self.item_threshold {
+            0
+        } else {
+            math::floor_f32(self.item_base + self.item_factor * blocked)
+        }
     }
 }
 
@@ -382,11 +417,54 @@ pub fn incoming_angle(view: Vec3, source_pos: Option<Vec3>, blocker_pos: Vec3) -
 
 // ------------------------------------------------------------ sweep gate ----
 
+/// `Player.isSweepAttack(boolean, boolean, boolean) @0-65`: the three facts the caller passes
+/// (a full charge, no crit, no sprint knockback) and the four the player reads — on ground, a known
+/// movement shorter than `(speed * 2.5)^2`, and a sword in the main hand.
 pub fn is_sweep(strong: bool, crit: bool, sprint_knockback: bool, on_ground: bool,
                 known_horizontal_sqr: f64, speed: f32, main_hand_is_sword: bool) -> bool {
     let limit = (speed as f64) * 2.5;
     strong && !crit && !sprint_knockback && on_ground && known_horizontal_sqr < limit * limit
         && main_hand_is_sword
+}
+
+// ----------------------------------------------------------- sweep fan-out --
+
+/// `Player.doSweepAttack @190-227`: a swept body takes `LivingEntity.knockback(0.4, sin(yaw *
+/// 0.017453292f), -cos(yaw * 0.017453292f), ...)` — the impulse is [`living_knockback`]'s row at
+/// this strength, not a second one.
+pub const SWEEP_KNOCKBACK: f64 = 0.4;
+
+/// `Player.doSweepAttack @150-162`: `distanceToSqr(body) < 9.0`. The box the jar collects first
+/// (`level.getEntitiesOfClass(LivingEntity, target.getBoundingBox().inflate(1.0, 0.25, 1.0))`) is a
+/// query, not a rule; this is the reach.
+pub const SWEEP_REACH_SQR: f64 = 9.0;
+
+/// `sweeping_edge`'s attribute modifier (`data/minecraft/enchantment/sweeping_edge.json`): one
+/// `add_value` of `minecraft:fraction`, numerator `Linear(1.0, 1.0)` and denominator
+/// `Linear(2.0, 1.0)`, divided in float by `LevelBasedValue$Fraction.calculate @0-31` — level `n`
+/// is `n / (n + 1)`. No enchantment leaves the attribute's own default, `0.0`.
+pub fn sweeping_damage_ratio(level: i32) -> f32 {
+    if level <= 0 { 0.0 } else { (1.0 + (level - 1) as f32) / (2.0 + (level - 1) as f32) }
+}
+
+/// `Player.doSweepAttack @32-44`: `1.0f + SWEEPING_DAMAGE_RATIO * base_damage`, in float — a sword
+/// without the enchantment sweeps for exactly `1.0`.
+pub fn sweep_amount(base_damage: f32, ratio: f32) -> f32 {
+    1.0 + ratio * base_damage
+}
+
+/// A swept body's damage (`Player.doSweepAttack @163-175`): `getEnchantedDamage(body, amount,
+/// source) * strength_scale`, and `Player.getEnchantedDamage @0-1` returns the amount — the row
+/// times the charge.
+pub fn sweep_damage(base_damage: f32, ratio: f32, strength_scale: f32) -> f32 {
+    sweep_amount(base_damage, ratio) * strength_scale
+}
+
+/// Which body a sweep takes (`Player.doSweepAttack @100-162`): not the attacker, not the body the
+/// hit landed on, not an ally, not an armour stand's marker, and inside [`SWEEP_REACH_SQR`].
+pub fn is_swept(is_self: bool, is_target: bool, allied: bool, marker_armor_stand: bool,
+                distance_sqr: f64) -> bool {
+    !is_self && !is_target && !allied && !marker_armor_stand && distance_sqr < SWEEP_REACH_SQR
 }
 
 // ------------------------------------------------------------ mace smash ----
@@ -512,13 +590,32 @@ mod tests {
         let blocker = Vec3::new(0.0, 64.0, 0.0);
         let blocked = |dot: f64| {
             let src = Vec3::new((1.0 - dot * dot).sqrt(), 64.0, dot).scale(10.0);
-            SHIELD.blocked(incoming_angle(view, Some(src), blocker), 10.0).to_bits()
+            SHIELD.blocked(10.0, incoming_angle(view, Some(src), blocker), false, 0).to_bits()
         };
         assert_eq!([blocked(-0.01), blocked(0.0), blocked(0.01), blocked(1.0)],
                    [0, 10.0f32.to_bits(), 10.0f32.to_bits(), 10.0f32.to_bits()]);
         let pi = 3.1415927410125732f64;
         assert_eq!(incoming_angle(view, None, blocker).to_bits(), pi.to_bits());
-        assert_eq!(SHIELD.blocked(pi, 10.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(SHIELD.blocked(10.0, pi, false, 0).to_bits(), 0.0f32.to_bits());
+    }
+
+    #[test]
+    fn shield_gates_precede_the_angle() {
+        // applyItemBlocking @0-101: nothing to block, the item's `bypasses_shield` tag, a piercing
+        // arrow; the angle is read only after them. Explosion is not in that tag.
+        assert_eq!(SHIELD.blocked(-1.0, 0.0, false, 0), 0.0);
+        assert_eq!(SHIELD.blocked(10.0, 0.0, true, 0), 0.0);
+        assert_eq!(SHIELD.blocked(10.0, 0.0, false, 1), 0.0);
+        assert_eq!(SHIELD.blocked(10.0, 0.0, false, 0), 10.0);
+    }
+
+    #[test]
+    fn blocked_hit_wears_the_shield_from_three() {
+        // Items.lambda$static$150 @24-32: ItemDamageFunction(3.0f, 1.0f, 1.0f); apply @0-25 is
+        // `damage < threshold ? 0 : Mth.floor(base + factor * damage)`; only a player's item wears.
+        let wear = |blocked: f32| SHIELD.blocking_item_damage(blocked, true);
+        assert_eq!([wear(0.0), wear(2.9999), wear(3.0), wear(4.5), wear(20.0)], [0, 0, 4, 5, 21]);
+        assert_eq!(SHIELD.blocking_item_damage(10.0, false), 0);
     }
 
     #[test]
@@ -559,6 +656,28 @@ mod tests {
             .map(|&(s, c, k, g, sqr, sword)| is_sweep(s, c, k, g, sqr, 0.1, sword)).collect();
         assert!(swept[0]);
         assert!(!swept[1..].iter().any(|&it| it));
+    }
+
+    #[test]
+    fn sweep_amount_is_one_plus_the_ratio_times_the_base() {
+        // doSweepAttack @32-44 over sweeping_edge's n/(n+1); no enchantment is the default 0.0.
+        assert_eq!(sweeping_damage_ratio(0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(sweeping_damage_ratio(1).to_bits(), 0.5f32.to_bits());
+        assert_eq!(sweeping_damage_ratio(2).to_bits(), (2.0f32 / 3.0f32).to_bits());
+        assert_eq!(sweeping_damage_ratio(3).to_bits(), 0.75f32.to_bits());
+        // A 6-damage sword: 1.0 unenchanted, 4.0 with Sweeping Edge I, 2.0 at half the charge.
+        assert_eq!(sweep_damage(6.0, sweeping_damage_ratio(0), 1.0).to_bits(), 1.0f32.to_bits());
+        assert_eq!(sweep_damage(6.0, sweeping_damage_ratio(1), 1.0).to_bits(), 4.0f32.to_bits());
+        assert_eq!(sweep_damage(6.0, sweeping_damage_ratio(1), 0.5).to_bits(), 2.0f32.to_bits());
+    }
+
+    #[test]
+    fn swept_body_gate_is_strict_at_nine() {
+        assert!(is_swept(false, false, false, false, 8.999999));
+        assert!(!is_swept(false, false, false, false, 9.0));
+        let refused = [(true, false, false, false), (false, true, false, false),
+                       (false, false, true, false), (false, false, false, true)];
+        assert!(refused.iter().all(|&(s, t, a, m)| !is_swept(s, t, a, m, 0.0)));
     }
 
     #[test]
