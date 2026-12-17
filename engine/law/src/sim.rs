@@ -796,6 +796,114 @@ impl SimLivingEntity {
 
 }
 
+/// `EntityTypes.MINECART`'s `sized(0.98f, 0.7f)`: the box a cart's water, its landing and the bodies
+/// it picks up are read from. [`crate::minecart`] holds no boxes (its doc says so, and its tick never
+/// sweeps one), so the world names the two numbers here, as [`crate::items`] names `ItemEntity`'s.
+pub const MINECART_WIDTH: f32 = 0.98;
+pub const MINECART_HEIGHT: f32 = 0.7;
+/// `EntityTypes.ARROW`'s `sized(0.5f, 0.5f)`.
+pub const ARROW_WIDTH: f32 = 0.5;
+pub const ARROW_HEIGHT: f32 = 0.5;
+
+/// The box a cart at `at` stands in: `EntityDimensions.makeBoundingBox`, bottom-centre.
+pub fn cart_box(at: Vec3) -> Aabb {
+    Aabb::from_bottom(at, MINECART_WIDTH, MINECART_HEIGHT)
+}
+
+/// The box an arrow at `at` stands in.
+pub fn arrow_box(at: Vec3) -> Aabb {
+    Aabb::from_bottom(at, ARROW_WIDTH, ARROW_HEIGHT)
+}
+
+/// The seven carts' registry names, in [`crate::minecart::CartKind`]'s own (registration) order.
+const CART_NAMES: [&str; 7] = [
+    "minecart", "chest_minecart", "furnace_minecart", "hopper_minecart", "tnt_minecart",
+    "command_block_minecart", "spawner_minecart",
+];
+
+/// The name a cart's kind is registered under.
+pub fn cart_kind_name(kind: crate::minecart::CartKind) -> &'static str {
+    CART_NAMES[kind as usize]
+}
+
+/// The cart a `summon` names (`minecart` or `minecraft:minecart`), `None` for a body that is no cart.
+pub fn cart_kind_of(kind: &str) -> Option<crate::minecart::CartKind> {
+    let want = kind.strip_prefix("minecraft:").unwrap_or(kind);
+    crate::minecart::CartKind::all().into_iter().find(|k| cart_kind_name(*k) == want)
+}
+
+/// One `AbstractMinecart` in this world: the law's motion ([`crate::minecart`] stepped by
+/// [`crate::rail_wire`]) and what the trace prints and the law cannot derive — the tick the body's
+/// own pass first walks it, its own random, and the rail the last tick left it on.
+#[derive(Clone, Debug)]
+pub struct SimMinecart {
+    pub kind: crate::minecart::CartKind,
+    pub cart: crate::minecart::Minecart,
+    /// `Entity.getYRot` and `AbstractMinecart.isFlipped`, written by the tick's own move.
+    pub facing: crate::minecart::Facing,
+    pub removed: bool,
+    /// `Entity.onGround`, carried between ticks: `comeOffTrack` reads it after the move.
+    pub on_ground: bool,
+    /// The tick this body's pass first walks it, as [`SimItem::first_tick`] is.
+    pub first_tick: i64,
+    /// `Entity.random`: a fuelled furnace cart's smoke draws here, and so does a hit arrow's pitch.
+    pub random: crate::math::JavaRandom,
+    /// The rail the last tick read, or `None` once the cart left the track: the one fact a follower
+    /// needs of the rail it is on.
+    pub rail: Option<crate::rail_wire::RailStep>,
+}
+
+impl SimMinecart {
+    pub fn name(&self) -> &'static str {
+        cart_kind_name(self.kind)
+    }
+
+    pub fn aabb(&self) -> Aabb {
+        cart_box(self.cart.position)
+    }
+}
+
+/// One `AbstractArrow` in this world: [`crate::projectiles::ArrowState`]'s row, the rotation its
+/// move points at, its own random, and the tick it was born on.
+#[derive(Clone, Debug)]
+pub struct SimArrow {
+    pub state: crate::projectiles::ArrowState,
+    /// `Entity.getYRot`/`getXRot`, turned toward the move by `AbstractArrow.tick @398-484`.
+    pub yaw: f32,
+    pub pitch: f32,
+    pub removed: bool,
+    pub first_tick: i64,
+    pub random: crate::math::JavaRandom,
+}
+
+impl SimArrow {
+    pub fn aabb(&self) -> Aabb {
+        arrow_box(self.state.pos)
+    }
+}
+
+/// The End's fight as this world holds it: `EnderDragonFight`'s three cadences, the dragon the fight
+/// makes when it finds none, and the crystals it heals from. The arena's *cells* — the podium, the
+/// ten spikes, the exit portal — are the game's world generation or a scenario's own build: this is
+/// the fight, not the island.
+#[derive(Clone, Debug)]
+pub struct SimArena {
+    /// The podium: `ServerLevel.<init>@517` hands the fight `BlockPos.ZERO`.
+    pub origin: BlockPos,
+    pub fight: crate::dragon::Fight,
+    /// The dragon's index in `living_entities`, once the fight has made one.
+    pub dragon: Option<usize>,
+    /// The fight's crystals, in the order it found them: indices into `living_entities`. One the
+    /// level no longer lists stays here; `EndCrystal.isRemoved()` is the gate, not the list.
+    pub crystals: Vec<usize>,
+    /// `EnderDragon.nearestCrystal`: the crystal the heal reads, `None` until a scan finds one.
+    pub nearest: Option<usize>,
+    /// `EnderDragon.tickCount`.
+    pub tick_count: i32,
+    /// `EnderDragonFight.alivePlayers`: what the last player scan counted.
+    pub players: i32,
+}
+
 /// One stack a client put in a slot: the item as the law names it (`minecraft:bread`) and its
 /// count. The law holds no component data, so a stack is its item and its amount.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -899,6 +1007,12 @@ pub struct WorldTick {
     pub falling_blocks_ticked: usize,
     pub boats_ticked: usize,
     pub pearls_ticked: usize,
+    /// The carts `rail_wire::tick` ran for this tick: one per cart the world holds and walks.
+    pub carts_ticked: usize,
+    /// The arrows `projectiles::arrow_free_tick` ran for this tick.
+    pub arrows_ticked: usize,
+    /// 1 when the world has an end arena and its fight ticked, 0 otherwise.
+    pub arena_ticks: usize,
     /// The item bodies `ItemEntity.tick` ran for this tick: one row per body the world holds.
     pub items_ticked: usize,
     pub crowd_cram_damage_events: usize,
@@ -989,6 +1103,14 @@ pub struct SimWorld<'a, W: World> {
     falling_born: Vec<FallingEntity>,
     pub boats: Vec<SimBoat>,
     pub pearls: Vec<SimPearl>,
+    /// The world's carts, in the order they were summoned: one list per body kind, as the level's own
+    /// `entityTickList` holds them in one.
+    pub carts: Vec<SimMinecart>,
+    /// The world's arrows, in the order they were loosed.
+    pub arrows: Vec<SimArrow>,
+    /// The End's fight, when the world has one: the dragon, its crystals and the counters between
+    /// them. `None` in a world that never set one up, which is every world but the End's.
+    pub arena: Option<SimArena>,
     /// The world's items, in the order they were dropped: what a broken cell leaves behind.
     pub items: Vec<SimItem>,
     /// `ServerLevel.ENTITY_COUNTER`: one id for every body in the level, from 1.
@@ -1054,6 +1176,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             falling_born: Vec::new(),
             boats: Vec::new(),
             pearls: Vec::new(),
+            carts: Vec::new(),
+            arrows: Vec::new(),
+            arena: None,
             items: Vec::new(),
             next_entity_id: 0,
             uniquifier: crate::items::SEED_UNIQUIFIER_START,
@@ -3064,6 +3189,15 @@ impl<'a, W: World> SimWorld<'a, W> {
         collide_with_shapes(wanted, body, &self.collect_world_collisions(body.expand(wanted), ctx))
     }
 
+    /// `Entity.onGround` for a body whose move the world does not sweep — a cart that has left its
+    /// rail, whose `comeOffTrack` wrote the position itself: the world's collision shapes under the
+    /// box's own floor. The slab is what `Entity.move` would have stopped on, asked directly.
+    fn resting_on_ground(&self, body: Aabb) -> bool {
+        let probe = Aabb::new(body.min.x, body.min.y - 1.0e-3, body.min.z, body.max.x, body.min.y, body.max.z);
+        let ctx = CollisionContext { feet_y: probe.min.y, descending: true, fall_distance: 0.0, leather_boots: false };
+        !self.collect_world_collisions(probe, ctx).is_empty()
+    }
+
     /// `Entity.updateFluidHeightAndDoFluidPushing` for one fluid: the tallest column of `kind` a
     /// body's box stands in, above the box's floor, over the cells the box overlaps (`floor` of each
     /// low side up to `ceil` of each high side, less one). A cell whose surface is under the floor
@@ -4005,6 +4139,105 @@ impl<'a, W: World> SimWorld<'a, W> {
         idx
     }
 
+    /// The tick a body born now first takes its own pass in: this one unless it was born during the
+    /// pass (`entity_phase`) or outside any tick, which is the next one. `addFreshEntity`'s two
+    /// cases, one expression.
+    fn born_now(&self) -> i64 {
+        self.game_time + i64::from(self.entity_phase || !self.ticking)
+    }
+
+    /// `EntityTypes.<cart>.create(level, COMMAND)` and the `snapTo`/`setDeltaMovement` a `summon`
+    /// gives it: the body [`crate::minecart`] steps and [`crate::rail_wire`] reads the world's rails
+    /// for. Returns its index in [`SimWorld::carts`].
+    pub fn summon_minecart(
+        &mut self,
+        kind: crate::minecart::CartKind,
+        at: Vec3,
+        motion: Vec3,
+        yaw: f32,
+    ) -> usize {
+        self.take_entity_id();
+        let (first_tick, seed, idx) = (self.born_now(), self.unseeded_seed(), self.carts.len());
+        self.carts.push(SimMinecart {
+            kind,
+            cart: crate::minecart::Minecart { position: at, velocity: motion },
+            facing: crate::minecart::Facing::summoned(yaw),
+            removed: false,
+            on_ground: false,
+            first_tick,
+            random: crate::math::JavaRandom::new(seed),
+            rail: None,
+        });
+        idx
+    }
+
+    /// `EntityTypes.ARROW.create(level, COMMAND)` with the position, motion and rotation a `summon`
+    /// gives it: the body [`crate::projectiles`] flies. Returns its index in [`SimWorld::arrows`].
+    pub fn summon_arrow(&mut self, at: Vec3, motion: Vec3, yaw: f32, pitch: f32) -> usize {
+        self.take_entity_id();
+        let (first_tick, seed, idx) = (self.born_now(), self.unseeded_seed(), self.arrows.len());
+        self.arrows.push(SimArrow {
+            state: crate::projectiles::ArrowState { pos: at, vel: motion, ..crate::projectiles::ArrowState::default() },
+            yaw,
+            pitch,
+            removed: false,
+            first_tick,
+            random: crate::math::JavaRandom::new(seed),
+        });
+        idx
+    }
+
+    /// `EntityTypes.END_CRYSTAL.create(level, COMMAND)` at a position and motion: [`crate::crystal`]'s
+    /// box, no gravity and no push (its tick never runs `move`), so the summon's position stands and
+    /// its velocity is a field nothing spends. Returns its index in [`SimWorld::living_entities`].
+    pub fn summon_end_crystal(&mut self, at: Vec3, motion: Vec3) -> usize {
+        let mut e = SimLivingEntity::of_kind(crate::crystal::END_CRYSTAL.name)
+            .expect("crystal::ROWS holds end_crystal, so of_kind answers it");
+        e.position = at;
+        e.velocity = motion;
+        self.spawn_living(e)
+    }
+
+    /// `EnderDragonFight.<init>` and its first `trySpawnNewDragon`: the fight's counters, the crystals
+    /// already in the world (the arena a scenario built), and the dragon it makes at
+    /// `origin + (0, 128, 0)` facing one `nextFloat * 360` of the level's random. Returns the
+    /// dragon's index in [`SimWorld::living_entities`].
+    ///
+    /// The dragon it makes is [`crate::mob`]'s box with the sweep off (`EnderDragon.<init>@274`): the
+    /// world never moves it, because the flight that would (`aiStep @526-@995`) is not ported, and
+    /// what the fight owes a dragon until then is [`SimWorld`]'s arena column — the scans, the crystal
+    /// heal, and the respawn counter.
+    pub fn setup_end_arena(&mut self, origin: BlockPos) -> usize {
+        let crystals: Vec<usize> = self
+            .living_entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == crate::crystal::END_CRYSTAL.name && !e.removed)
+            .map(|(i, _)| i)
+            .collect();
+        self.arena = Some(SimArena {
+            origin,
+            fight: crate::dragon::Fight::new(),
+            dragon: None,
+            crystals,
+            nearest: None,
+            tick_count: 0,
+            players: 0,
+        });
+        let mut e = SimLivingEntity::of_kind("minecraft:ender_dragon")
+            .expect("mob::KINDS holds ender_dragon, so of_kind answers it");
+        e.position = crate::dragon::spawn_point(origin);
+        e.yaw = crate::dragon::spawn_yaw(&mut self.random);
+        e.health = crate::dragon::MAX_HEALTH;
+        e.no_physics = true;
+        e.apply_gravity = false;
+        let dragon = self.spawn_living(e);
+        if let Some(arena) = self.arena.as_mut() {
+            arena.dragon = Some(dragon);
+        }
+        dragon
+    }
+
     /// The next id nature's counter would hand out (`ServerLevel.getNextEntityId`): one counter for
     /// the whole level, every body in it, from 1. Nature resets it per scenario, so the law's first
     /// body is its first too, and `ItemEntity`'s rest cadence `(tickCount + id) % 4` reads it —
@@ -4291,6 +4524,182 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             p.removed = true;
         })
+    }
+
+    /// One `AbstractMinecart.tick` per cart: [`crate::rail_wire`]'s step, which is the law's motion
+    /// over the cells this world holds, and the two facts the law takes from the caller — whether the
+    /// body is in water (`Entity.updateFluidHeight` over the cart's box) and `Entity.onGround`, which
+    /// the tick reads only after a cart has left the track.
+    ///
+    /// A cart off the track takes its whole velocity as a move (`comeOffTrack` writes the position
+    /// itself, `@694-744`): the jar's `Entity.move` is the caller's there and this world does not
+    /// sweep a cart, so a body that has left its rail can pass through a wall. That is the law's own
+    /// row, named here rather than papered over.
+    fn tick_minecarts(&mut self) -> usize {
+        let mut ticked = 0usize;
+        for i in 0..self.carts.len() {
+            if self.carts[i].removed || self.game_time < self.carts[i].first_tick {
+                continue;
+            }
+            ticked += 1;
+            let (kind, mut cart, mut facing, on_ground) = {
+                let c = &self.carts[i];
+                (c.kind, c.cart, c.facing, c.on_ground)
+            };
+            let bounds = cart_box(cart.position);
+            let (water, _, _) = self.fluid_interaction(bounds, cart.velocity);
+            let conditions = crate::minecart::CartConditions {
+                in_water: water > 0.0,
+                kind,
+                occupied: false,
+                on_ground,
+                ..crate::minecart::CartConditions::default()
+            };
+            let rail = crate::rail_wire::tick(&*self, &mut cart, conditions, &mut facing);
+            let landed = self.resting_on_ground(bounds);
+            self.carts[i].cart = cart;
+            self.carts[i].facing = facing;
+            self.carts[i].on_ground = landed;
+            self.carts[i].rail = rail;
+        }
+        ticked
+    }
+
+    /// One `AbstractArrow.tick` per arrow, in the jar's order: the two fluid samples the move reads,
+    /// the bodies the box meets (`Projectile.tick` scans before it moves), the move, the block the
+    /// segment clips, and the rotation the move points at.
+    ///
+    /// The blast an end crystal leaves is [`crate::blast`]'s and is not wired into this world yet: the
+    /// crystal is removed, and what its burst would do to the cells and the bodies is counted as
+    /// unjudged, never guessed.
+    fn tick_arrows(&mut self) -> usize {
+        let mut ticked = 0usize;
+        for i in 0..self.arrows.len() {
+            if self.arrows[i].removed || self.game_time < self.arrows[i].first_tick {
+                continue;
+            }
+            ticked += 1;
+            let (mut state, mut yaw, mut pitch, mut removed) = {
+                let a = &self.arrows[i];
+                (a.state, a.yaw, a.pitch, a.removed)
+            };
+            // `Entity.updateFluidHeight`: the box the tick starts in, and the one the move reaches.
+            let reach = Vec3::new(state.pos.x + state.vel.x, state.pos.y + state.vel.y, state.pos.z + state.vel.z);
+            let wet = self.fluid_height(arrow_box(state.pos), FluidKind::Water) > 0.0;
+            let wet_after = self.fluid_height(arrow_box(reach), FluidKind::Water) > 0.0;
+            // `Projectile.tick`: the bodies the arrow's box meets, before the move. A crystal's own
+            // `hurtServer` removes it in one blow, and a level-0 arrow is spent on the body it hits.
+            if !state.in_ground && !removed {
+                let bounds = arrow_box(state.pos);
+                let hit = (0..self.living_entities.len()).find(|&t| {
+                    let e = &self.living_entities[t];
+                    e.kind == crate::crystal::END_CRYSTAL.name && !e.removed && e.aabb().intersects(bounds)
+                });
+                if let Some(t) = hit {
+                    let blow = crate::crystal::hurt(false, false, false);
+                    self.living_entities[t].removed = blow.destroyed;
+                    self.living_entities[t].alive = !blow.destroyed;
+                    if state.pierce_level == 0 {
+                        removed = true;
+                    }
+                }
+            }
+            if !removed {
+                let from = state.pos;
+                let alive = crate::projectiles::arrow_free_tick(&mut state, wet, wet_after);
+                // `Entity.move`'s clip over the segment the row wanted: a clip is `onHitBlock`, which
+                // backs the body off and grounds it.
+                let wanted = state.pos.minus(from);
+                let moved = self.swept_move(arrow_box(from), wanted, 0.0);
+                if moved != wanted {
+                    state.pos = from.plus(moved);
+                    crate::projectiles::arrow_hit_block(&mut state);
+                }
+                let (x, y) = crate::projectiles::arrow_face(pitch, yaw, state.vel, false);
+                pitch = x;
+                yaw = y;
+                removed = !alive;
+            }
+            self.arrows[i].state = state;
+            self.arrows[i].yaw = yaw;
+            self.arrows[i].pitch = pitch;
+            self.arrows[i].removed = removed;
+        }
+        ticked
+    }
+
+    /// `EnderDragonFight.tick` and the dragon's own crystal row, in the jar's order: the fight's three
+    /// cadences, the player scan, the dragon it makes when it has none, and then the dragon's
+    /// `checkCrystals`. Returns 1 when the world has an arena, 0 otherwise.
+    fn tick_arena(&mut self) -> usize {
+        let Some(mut arena) = self.arena.take() else {
+            return 0;
+        };
+        // `@204-@233`: a dragon that is away is not counted against, and one that is here must be
+        // found again only after `MAX_TICKS_BEFORE_DRAGON_RESPAWN`.
+        arena.fight.dragon_absent = arena.dragon.is_none();
+        let due = arena.fight.tick();
+        if due.players {
+            // `EnderDragonFight.findAlivePlayers`: a server player within `PLAYER_SCAN_RADIUS`.
+            let at = Vec3::new(arena.origin[0] as f64, arena.origin[1] as f64, arena.origin[2] as f64);
+            let reach = crate::dragon::PLAYER_SCAN_RADIUS * crate::dragon::PLAYER_SCAN_RADIUS;
+            arena.players = self
+                .player
+                .as_ref()
+                .filter(|p| p.state.position.minus(at).length_sqr() <= reach)
+                .map_or(0, |_| 1);
+        }
+        if due.dragon && arena.dragon.is_none() {
+            let mut e = SimLivingEntity::of_kind("minecraft:ender_dragon")
+                .expect("mob::KINDS holds ender_dragon, so of_kind answers it");
+            e.position = crate::dragon::spawn_point(arena.origin);
+            e.yaw = crate::dragon::spawn_yaw(&mut self.random);
+            e.health = crate::dragon::MAX_HEALTH;
+            e.no_physics = true;
+            e.apply_gravity = false;
+            arena.dragon = Some(self.spawn_living(e));
+        }
+        if arena.dragon.is_some() {
+            arena.tick_count += 1;
+            self.check_crystals(&mut arena);
+        }
+        self.arena = Some(arena);
+        1
+    }
+
+    /// `EnderDragon.checkCrystals @25-@63`: the heal first — one health on every tenth tick while the
+    /// crystal it last found is still listed and the dragon is short of its maximum — then the one
+    /// `nextInt(10)` whose zero rescans the crystals the dragon's box reaches (`bb.inflate(32)`).
+    fn check_crystals(&mut self, arena: &mut SimArena) {
+        let Some(d) = arena.dragon else { return };
+        if arena.nearest.is_some_and(|c| self.living_entities.get(c).is_none_or(|e| e.removed)) {
+            arena.nearest = None;
+        }
+        if arena.nearest.is_some() {
+            if let Some(h) = crate::crystal::heal(arena.tick_count, self.living_entities[d].health, crate::dragon::MAX_HEALTH) {
+                self.living_entities[d].health = h.min(crate::dragon::MAX_HEALTH);
+            }
+        }
+        if crate::crystal::rescans(&mut self.living_entities[d].random) {
+            let r = crate::crystal::SCAN_RADIUS;
+            let b = self.living_entities[d].aabb();
+            let scan = Aabb::new(b.min.x - r, b.min.y - r, b.min.z - r, b.max.x + r, b.max.y + r, b.max.z + r);
+            let here = self.living_entities[d].position;
+            let mut best: Option<(usize, f64)> = None;
+            for &c in &arena.crystals {
+                let Some(e) = self.living_entities.get(c) else { continue };
+                if e.removed || !e.aabb().intersects(scan) {
+                    continue;
+                }
+                let d2 = e.position.minus(here).length_sqr();
+                if best.map_or(true, |(_, best_d2)| d2 < best_d2) {
+                    best = Some((c, d2));
+                }
+            }
+            if let Some((c, _)) = best {
+                arena.nearest = Some(c);
+            }
+        }
     }
 
     fn tick_living_and_crowd_push(&mut self) -> usize {
@@ -4688,7 +5097,8 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// 2. `BlockTicks` (`MAX_TICKS_PER_TICK` cap)
     /// 3. `FluidTicks` (`MAX_TICKS_PER_TICK` cap)
     /// 4. `BlockEvents` (pistons)
-    /// 5. `Entities` (mobs, falling blocks, boats, pearls, living/crowd push, plate/tripwire hooks)
+    /// 5. `Entities` (mobs, falling blocks, boats, pearls, carts, arrows, living/crowd push, the End's
+    ///    fight, plate/tripwire hooks)
     /// 6. `BlockEntities` (moving pistons)
     ///
     /// Phases 2 and 3 are the world's own calendar read once each: `collect_due` gathered a whole
@@ -4752,8 +5162,13 @@ impl<'a, W: World> SimWorld<'a, W> {
         let falling_blocks_ticked = self.tick_falling_blocks();
         let boats_ticked = self.tick_boats();
         let pearls_ticked = self.tick_pearls();
+        let carts_ticked = self.tick_minecarts();
+        let arrows_ticked = self.tick_arrows();
         let items_ticked = self.tick_items();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
+        // The fight is the dragon's own tick and it reads the crystals the living pass just left, so
+        // it runs after that pass: `EnderDragon.checkCrystals` is the last thing a dragon's tick does.
+        let arena_ticks = self.tick_arena();
         self.check_world_hooks();
         self.entity_phase = false;
 
@@ -4775,6 +5190,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             falling_blocks_ticked,
             boats_ticked,
             pearls_ticked,
+            carts_ticked,
+            arrows_ticked,
+            arena_ticks,
             items_ticked,
             crowd_cram_damage_events,
             neighbor_stats: DrainStats::default(),
