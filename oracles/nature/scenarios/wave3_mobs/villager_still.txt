@@ -1,0 +1,8 @@
+# A villager alone on stone, twenty ticks. `EntityTypes` registers a villager under `MISC` and the law's
+# `KINDS` holds the kinds outside `MISC`, so the judge refuses the summon by name: this world judges the
+# day the row exists — its 0.6 x 1.95 body, then the walks its Brain chooses.
+box 0 -2 0 15 6 15
+ticks 20
+seed 9084512260034711137
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:villager 7.5 1 7.5 0 0 0 0

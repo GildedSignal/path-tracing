@@ -1,0 +1,10 @@
+# An enderman in a three-by-three pool, twenty ticks. Water hurts it: the game's `N` lines take a health
+# and a hurt window at the first tick (40 to 39), and at the second it teleports — 30 blocks on in `x`
+# and 61 down in `y`, out of the pool and into the dark. The law's body has none of those rows: it
+# stands in the water, so the first tick parts on the float's `y`, 1.04 against 1.0.
+box 0 -2 0 15 8 15
+ticks 20
+seed 4222738601366189653
+fill 0 0 0 15 0 15 minecraft:stone
+fill 6 1 6 8 2 8 minecraft:water
+at 0 summon minecraft:enderman 7.5 1 7.5 0 0 0 0

@@ -1,0 +1,8 @@
+# A blaze alone on stone, twenty ticks. With no target its attack goal waits, so what its tick does is
+# the schedule's draws over its own random. The law holds the row — 0.6 x 1.8, 1.53 eye — and no
+# schedule for the kind: the parting is its random.
+box 0 -2 0 15 6 15
+ticks 20
+seed 5120146777703180857
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:blaze 7.5 1 7.5 0 0 0 0
