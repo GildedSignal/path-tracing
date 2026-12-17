@@ -6,11 +6,9 @@
 //! capacity, folded back into a damage. The rows that differ are the share, which maximum it
 //! measures, and whether a merge that does not improve is refused.
 //!
-//! The charge is not a band. It is a step per thing paid for, summed, saturated to `i32`, then
-//! read against two thresholds that never clamp the number: the payer's ceiling 40 and the
-//! rename-only rewrite of 40 to 39. A carrier that clamped the number to the payable band would
-//! make "pays 39" and "cannot pay 45" the same state, so `Stock` carries the wear and not the
-//! charge (rows `COST 0 45 1` and `COST 60 1 1` are the pair that collide).
+//! The charge is not a band either: `Stock` carries the wear and not the charge, because a carrier
+//! clamped to the payable band collides rows `COST 0 45 1` and `COST 60 1 1` — the same collision
+//! `charge`'s header states for its `LEVEL` pair, which is why the read keeps three columns.
 //!
 //! Jar: 26.2 server (`META-INF/versions/26.2/server-26.2.jar`, sha256
 //! `183c0499c5f855570ee487dd38e141a53f0121f83a0b07a3bac2d8b6698823e8`). Every offset is a bytecode
@@ -63,26 +61,15 @@ pub fn fuse(a: Stock, b: Stock, rule: Fuse) -> (Stock, i32, bool) {
 /// @178-219 refuse, @223-255 the loop).
 pub fn repair_units(wear: Stock, supply: i32) -> Option<(Stock, i32)> {
     let unit = |damage: i32| damage.min(wear.hi / 4);
-    if unit(wear.amount) <= 0 {
-        return None;
-    }
     let (mut damage, mut units) = (wear.amount, 0);
-    while units < supply && unit(damage) > 0 {
-        damage -= unit(damage);
-        units += 1;
-    }
-    Some((Stock { amount: damage, ..wear }, units))
+    while units < supply && let take = unit(damage) && take > 0 { damage -= take; units += 1; }
+    (units > 0).then(|| (Stock { amount: damage, ..wear }, units))
 }
 
 /// `AnvilMenu.calculateIncreasedRepairCost` @0-15 is `basis::clock::Step::RIDE` (`min(2n + 1,
-/// i32::MAX)`); one step rides on the item after a real merge.
-pub fn increased_repair_cost(cost: i32) -> i32 {
-    Step::RIDE.once(i64::from(cost))
-}
-
-/// The same step once per surviving enchantment (`GrindstoneMenu.removeNonCursesFrom` @35-71 loops
-/// `enchantments.size()` times, from 0): `Step::times`.
-pub fn increased_repair_cost_n(cost: i32, times: u32) -> i32 {
+/// i32::MAX)`), taken once after a real merge and once per surviving enchantment by the grindstone
+/// (`GrindstoneMenu.removeNonCursesFrom` @35-71 loops `enchantments.size()` times, from 0).
+pub fn increased_repair_cost(cost: i32, times: u32) -> i32 {
     Step::RIDE.times(cost, times)
 }
 
@@ -95,22 +82,20 @@ pub fn merge_enchant(level_a: i32, level_b: i32, max_level: i32, anvil_cost: i32
     (level, step * level)
 }
 
-/// What the screen shows, the primitives it is read from: the number, whether it hands out
-/// nothing at all, and whether it refuses what it would otherwise show. The read is
-/// `charge::read` (`AnvilMenu.createResult` @846-866 the sum and the `i64` clamp, @877-884 the
+/// What the screen shows: `charge`'s read, its four fields the number, the excess, the refusal and
+/// the empty result (`AnvilMenu.createResult` @846-866 the sum and the `i64` clamp, @877-884 the
 /// empty result, @886-921 the rename rewrite, @923-948 the ceiling).
 pub use crate::charge::{Read as Charge, PAYABLE};
 
-/// The level cost of one anvil operation: `base` is the two things' repair costs summed in `i64`,
-/// `steps` the charges summed above, `rename_flag` 1 when the name differs. One call into
-/// `charge::level`.
+/// The level cost of one anvil operation: `base` the two things' repair costs summed in `i64`,
+/// `steps` the charges summed above, `rename_flag` 1 when the name differs — `charge::level` at
+/// [`PAYABLE`].
 pub fn level_cost(base: i64, steps: i32, rename_flag: i32, infinite_materials: bool) -> Charge {
     crate::charge::level(base, steps, rename_flag, PAYABLE, infinite_materials)
 }
 
 /// The repair cost the result carries away: the higher of the two, grown one step unless the
-/// operation only renamed (`AnvilMenu.createResult` @950-1051).
+/// operation only renamed, which is that step taken zero times (`AnvilMenu.createResult` @950-1051).
 pub fn result_repair_cost(cost_a: i32, cost_b: i32, rename_only: bool) -> i32 {
-    let cost = cost_a.max(cost_b);
-    if rename_only { cost } else { increased_repair_cost(cost) }
+    increased_repair_cost(cost_a.max(cost_b), u32::from(!rename_only))
 }

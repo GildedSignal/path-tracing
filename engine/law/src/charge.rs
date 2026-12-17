@@ -49,15 +49,13 @@ pub struct Read {
     pub nothing: bool,
 }
 
-/// One read of `owed` against `ceiling`.
+/// One read of `owed` against `ceiling`: the three columns a rule changes, stated once.
 pub fn read(owed: i32, ceiling: i32, rule: Ceiling) -> Read {
     let over = (owed - ceiling).max(0);
-    match rule {
-        Ceiling::Keep => Read { level: owed, ..Read::default() },
-        Ceiling::Refuse => Read { level: owed, refused: owed > ceiling, ..Read::default() },
-        Ceiling::Drop => Read { level: owed - over, ..Read::default() },
-        Ceiling::Return => Read { level: owed - over, rest: over, ..Read::default() },
-    }
+    let level = if matches!(rule, Ceiling::Drop | Ceiling::Return) { owed - over } else { owed };
+    let rest = if rule == Ceiling::Return { over } else { 0 };
+    let refused = rule == Ceiling::Refuse && owed > ceiling;
+    Read { level, rest, refused, nothing: false }
 }
 
 /// The anvil's read of a level cost: the summed charge, a rename-only operation over the ceiling
@@ -65,13 +63,10 @@ pub fn read(owed: i32, ceiling: i32, rule: Ceiling) -> Read {
 /// `rename_flag` is the rename's own step (1 when the name differs), compared with the step sum
 /// as @888 does.
 pub fn level(base: i64, steps: i32, rename_flag: i32, ceiling: i32, infinite_materials: bool) -> Read {
-    if steps <= 0 {
-        return Read { level: 0, nothing: true, ..Read::default() };
-    }
+    if steps <= 0 { return Read { level: 0, nothing: true, ..Read::default() }; }
     let rule = if rename_flag == steps && rename_flag > 0 { Ceiling::Drop } else { Ceiling::Refuse };
-    let mut answer = read(sum(base, steps), ceiling, rule);
-    answer.refused &= !infinite_materials;
-    answer
+    let answer = read(sum(base, steps), ceiling, rule);
+    Read { refused: answer.refused && !infinite_materials, ..answer }
 }
 
 /// The mending round (`ExperienceOrb.repairPlayerItems` @32-97): `modifyDurabilityToRepairFromXp`

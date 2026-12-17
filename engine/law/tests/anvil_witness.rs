@@ -11,8 +11,8 @@ mod walk;
 
 
 use law::anvil::{
-    ANVIL, Charge, Extent, GRINDSTONE, PAYABLE, fuse, increased_repair_cost,
-    increased_repair_cost_n, level_cost, merge_enchant, repair_units, result_repair_cost,
+    ANVIL, Charge, Extent, GRINDSTONE, PAYABLE, fuse, increased_repair_cost, level_cost,
+    merge_enchant, repair_units, result_repair_cost,
 };
 use law::items::Stock;
 
@@ -112,7 +112,7 @@ fn anvil_rows_hold() {
             "RECHARGE_N" => {
                 kinds[5] += 1;
                 assert_eq!(
-                    increased_repair_cost_n(number(f[1]), number(f[2]) as u32),
+                    increased_repair_cost(number(f[1]), number(f[2]) as u32),
                     number(f[3]),
                     "{at}"
                 );
@@ -142,8 +142,8 @@ fn the_charge_is_not_a_stock() {
 /// One step of the item's own charge, and the same step iterated: the two widths of one rule.
 #[test]
 fn the_charge_step_saturates_and_iterates() {
-    assert_eq!(increased_repair_cost(i32::MAX), i32::MAX);
-    assert_eq!(increased_repair_cost_n(0, 31), i32::MAX);
-    assert_eq!(increased_repair_cost_n(0, 30), 1073741823);
-    assert_eq!(increased_repair_cost_n(0, 40), i32::MAX);
+    assert_eq!(increased_repair_cost(i32::MAX, 1), i32::MAX);
+    assert_eq!(increased_repair_cost(0, 31), i32::MAX);
+    assert_eq!(increased_repair_cost(0, 30), 1073741823);
+    assert_eq!(increased_repair_cost(0, 40), i32::MAX);
 }
