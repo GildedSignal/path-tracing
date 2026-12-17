@@ -1,0 +1,13 @@
+# The soul campfire's half of the same row: the same body, the same ten-tick cadence, twice the damage.
+#
+# The amount is the block's `fireDamage`, not the damage type's: `Blocks.<clinit>`'s two campfires are
+# `CampfireBlock(spawnParticles, fireDamage, properties)` at `(true, 1)` and `(false, 2)` — the lambdas
+# `lambda$static$310` and `lambda$static$311` — so this scenario and
+# `campfire_burns_standing_player` are one row read at its two values: the bar stands at `10.833334` on
+# tick 60 here where the plain campfire's stands at `16.833334`, six hits of two against six of one.
+box -2 -2 -2 17 12 17
+ticks 60
+seed 7302000000000000011
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:soul_campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]
+at 0 player 8.5 1.4375 8.5 0 0

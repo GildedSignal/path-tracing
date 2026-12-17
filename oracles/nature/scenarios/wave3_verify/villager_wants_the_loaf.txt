@@ -1,0 +1,19 @@
+# A villager and a loaf of bread one cell apart: the villager walks away from it and the loaf stays.
+#
+# A villager's pickup is a brain behaviour, `WantToPickUpItem`, over the item tag
+# `#minecraft:villager_picks_up` (`bread`, `wheat`, `beetroot` and the four plantable seeds), and what
+# it would write is the villager's own `Inventory` — the state path this scenario is about. In this
+# box the behaviour never fires: the stroll goals walk it five cells south in a hundred ticks and the
+# loaf is still lying where it was dropped, which is the second thing the trace fixes for whoever
+# carries the row.
+#
+# The first row is the body: the law's `mob::KINDS` holds eighty-six kinds and no villager, so the
+# summon is refused by name — `summon villager: no law body` — and the scenario names the row the law
+# needs before any of the behaviour can be reached. `trading` (`trading.rs`) is the arithmetic below
+# it, kept as scenery until a body carries it.
+box -2 -2 -2 17 12 17
+ticks 100
+seed 7302000000000000006
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:villager 0 1 2 0 0 0
+at 0 cmd summon minecraft:item ~x 1 ~z {Item:{id:"minecraft:bread",count:1}}

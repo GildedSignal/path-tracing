@@ -1,0 +1,29 @@
+# A conduit with its frame and its water, a player standing in the rain inside its reach, and the
+# level's fortieth tick: the clock hands the player conduit power and draws one number on the way.
+#
+# `ConduitBlockEntity.serverTick@22-131` does its work only when `gameTime % 40 == 0`: `updateShape`
+# first (`@8-71` every one of the twenty-seven cells around the conduit must be water — the conduit's
+# own cell counts because the block is `SimpleWaterloggedBlock` and is written `waterlogged=true` —
+# then `@140-187` the cells on the three axial planes at distance two, the frame, and `@279-295`
+# sixteen of them at least), and if it is active `applyEffects@0-183`: `r = size / 7 * 16` (ninety-six
+# here), every player `pos.closerThan(p.blockPosition(), r) && p.isInWaterOrRain()` takes
+# `CONDUIT_POWER` 260 ticks at amplifier 0. The rain is what makes the second half true, and it is
+# cleared again at tick 78 so the region keeps no sky for the next scenario.
+#
+# The parting is the level's random on the first fortieth tick of the run — tick 39 in the cached
+# trace, and wherever the level's clock lands it in another batch, because the phase is the settle's
+# and not the scenario's: a conduit that turns active draws
+# `nextAmbientSoundActivation = gameTime + 60 + level.getRandom().nextInt(40)` and plays the short
+# ambient sound (`serverTick@163-210`), and the law draws nothing because it has no conduit at all. The
+# effect itself is a path no law body holds: `active_effects[0].duration`, one line a tick for the
+# forty-two ticks it lasts, is counted as unjudged, never passed over.
+box -2 -2 -2 17 12 17
+ticks 80
+seed 7302000000000000003
+fill 0 0 0 15 0 15 minecraft:stone
+fill 2 0 2 6 4 6 minecraft:prismarine
+fill 3 1 3 5 3 5 minecraft:water
+set 4 2 4 minecraft:conduit[waterlogged=true]
+at 0 player 0.5 1 0.5 0 0
+at 0 cmd weather rain 200000
+at 78 cmd weather clear

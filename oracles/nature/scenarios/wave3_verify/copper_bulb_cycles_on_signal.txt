@@ -1,0 +1,19 @@
+# The copper family's other half, and the one a redstone signal reads: a bulb flips its light on the
+# rising edge of its neighbour's signal and never on the falling one.
+#
+# `CopperBulbBlock.checkAndFlip@0-112` is `flag = hasNeighborSignal`; when `flag` disagrees with
+# `POWERED` it writes `LIT = cycle(LIT)` only if it was not powered before — the rising edge — then
+# `POWERED = flag` with `setBlock(..., 3)`, so the two writes are one cell each and the falling edge
+# carries the light along untouched. The lever is placed by the op (flags 3, what a placement does),
+# so its own neighbour update is the cause of both cells.
+#
+# The law has the row and no caller: `redstone::copper_bulb::check_and_flip` (the zero-delay crossing
+# and the rising-edge rule) sits beside the lamp's, and nothing in `SimWorld` asks it. The parting is
+# the bulb's first cell: `nature=copper_bulb[lit=true,powered=true] law=unchanged`.
+box -3 -2 -3 18 15 18
+ticks 20
+seed 7302000000000000060
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:copper_bulb[lit=false,powered=false]
+at 1 set 9 1 8 minecraft:lever[face=floor,facing=east,powered=true]
+at 12 set 9 1 8 minecraft:lever[face=floor,facing=east,powered=false]

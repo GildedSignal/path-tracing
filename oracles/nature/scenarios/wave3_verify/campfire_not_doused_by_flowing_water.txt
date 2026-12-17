@@ -1,0 +1,20 @@
+# A lit campfire with a water source put above it: the flood runs over the cell, around it and down,
+# and the fire keeps burning. Only a source *in* the cell waterlogs a container, and a spread never is
+# one.
+#
+# `CampfireBlock.placeLiquid` (`SimpleWaterloggedBlock`'s override) is the write that would put the
+# fire out: not waterlogged yet and the fluid is water, a lit campfire plays `GENERIC_EXTINGUISH_FIRE`
+# and returns `LIT = false, WATERLOGGED = true`. It is never reached here, because `FlowingFluid`
+# spreads `getFlowing()` — `water[level=1]`, a flowing write — and the gate for a `LiquidBlockContainer`
+# is `canPlaceLiquid`, which a spread fails: the water goes round the cell and the campfire's own
+# state is never printed. The source is placed at tick 1 with flags 3, so its own scheduled tick is the
+# flood's first step at tick 5, and water's five-tick delay is the cadence of every ring after it.
+#
+# The law's fluid writes `PlaceLiquid` on the same gate (`fluid::waterlogs`: water and a source), so
+# this is a PASS and a control of that gate rather than of the campfire's override.
+box -3 -2 -3 18 8 18
+ticks 30
+seed 7302000000000000012
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]
+at 1 set 8 2 8 minecraft:water
