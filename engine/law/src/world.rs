@@ -26,15 +26,32 @@ impl BlockMap {
         self.unbounded |= !block.collision_within_cell();
         self.fluids |= block.fluid.kind != FluidKind::Empty;
         self.inside_effects |= block.has_inside_effects();
-        let (lo,hi)=self.bounds.get_or_insert((p,p));
-        for a in 0..3 { lo[a]=lo[a].min(p[a]); hi[a]=hi[a].max(p[a]); }
+        self.bounds = Some(self.bounds.map_or((p,p), |bounds| grown(bounds, (p,p))));
         self.entries.insert(p,block)
     }
     pub fn get(&self, p: &BlockPos) -> Option<&Block> {
-        let (lo,hi)=self.bounds?;
-        if (0..3).any(|a| p[a]<lo[a] || p[a]>hi[a]) { return None; }
-        self.entries.get(p)
+        holds(*p, self.bounds?).then(|| self.entries.get(p))?
     }
+}
+
+/// Whether a cell is inside the inclusive box `lo..=hi`: the one membership test the map's maintained
+/// extent, a world's filled regions and every clamped box ask.
+#[inline]
+fn holds(p: BlockPos, (lo, hi): (BlockPos, BlockPos)) -> bool { (0..3).all(|a| lo[a] <= p[a] && p[a] <= hi[a]) }
+
+/// Whether an inclusive box holds at least one cell: `lo <= hi` on every axis.
+#[inline]
+fn nonempty((lo, hi): (BlockPos, BlockPos)) -> bool { (0..3).all(|a| lo[a] <= hi[a]) }
+
+/// Two inclusive boxes as the one box holding both — the extent `BlockMap` keeps on insertion, the
+/// union `collision_cell_bounds` reduces, and the common case of both being one cell.
+fn grown((lo, hi): (BlockPos, BlockPos), (min, max): (BlockPos, BlockPos)) -> (BlockPos, BlockPos) {
+    (std::array::from_fn(|a| lo[a].min(min[a])), std::array::from_fn(|a| hi[a].max(max[a])))
+}
+
+/// A box cut down to another: each corner taken to the nearer of the two.
+fn cut((lo, hi): (BlockPos, BlockPos), (min, max): (BlockPos, BlockPos)) -> (BlockPos, BlockPos) {
+    (std::array::from_fn(|a| lo[a].max(min[a])), std::array::from_fn(|a| hi[a].min(max[a])))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,15 +87,9 @@ impl Fluid {
 
     // FlowingFluid.getHeight; FlowingFluid.hasSameAbove; FlowingFluid.getOwnHeight
     pub fn surface_height(self, world: &(impl World + ?Sized), [x, y, z]: BlockPos) -> f32 {
-        if self.raw_amount.is_none() {
-            return self.height;
-        }
-        let own_height = self.raw([x, y, z]).own_height();
-        if raw_fluid_block(world, [x, y + 1, z]).fluid.kind == self.kind {
-            1.0
-        } else {
-            own_height
-        }
+        if self.raw_amount.is_none() { return self.height; }
+        let above = raw_fluid_block(world, [x, y + 1, z]).fluid.kind == self.kind;
+        if above { 1.0 } else { self.raw([x, y, z]).own_height() }
     }
 
     // FlowingFluid.getFlow; FlowingFluid.affectsFlow; FlowingFluid.isSolidFace
@@ -209,9 +220,7 @@ impl ContactDamage {
     pub fn bypasses_armor(self) -> bool { self.row().bypasses_armor }
 
     /// The table's one constant column: no contact source is a fall source.
-    pub fn is_fall(self) -> bool {
-        false
-    }
+    pub fn is_fall(self) -> bool { false }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -456,10 +465,7 @@ pub trait World {
     /// Runtime worlds override this to lend their existing shapes directly.
     fn visit_extra_collisions(&self, bounds: Aabb, context: CollisionContext,
         mut visit: impl FnMut(crate::shapes::ShapeView<'_>) -> bool) -> bool {
-        for shape in self.extra_collisions(bounds, context) {
-            if !visit(shape.view()) { return false; }
-        }
-        true
+        self.extra_collisions(bounds, context).iter().all(|shape| visit(shape.view()))
     }
 
     // BlockState.getCollisionShape; PowderSnowBlock.getCollisionShape
@@ -544,45 +550,43 @@ impl BoxWorld {
     fn clamped_boxes(&self, lo: BlockPos, hi: BlockPos, tight: (BlockPos, BlockPos)) -> impl Iterator<Item = (BlockPos, BlockPos)> + '_ {
         self.boxes().filter_map(move |(min, max, within)| clamp_to_cells(min, max, lo, hi, tight, within))
     }
+
+    /// The extra colliders — the border's and the bodies' — that meet `bounds`: the one filter the
+    /// owned query hands out and the borrowed one walks.
+    fn crossing_extra(&self, bounds: Aabb) -> impl Iterator<Item = &VoxelShape> + '_ {
+        self.extra_shapes.iter().filter(move |shape| shape.intersects(bounds))
+    }
 }
 
 /// One box clamped to the query's cells `lo..=hi` and, when its shapes stay in their own cell, to
 /// the body's own box; `None` when nothing of it is left inside.
-fn clamp_to_cells(mut min: BlockPos, mut max: BlockPos, lo: BlockPos, hi: BlockPos,
+fn clamp_to_cells(min: BlockPos, max: BlockPos, lo: BlockPos, hi: BlockPos,
     tight: (BlockPos, BlockPos), within: bool) -> Option<(BlockPos, BlockPos)> {
-    for a in 0..3 {
-        min[a] = min[a].max(lo[a]);
-        max[a] = max[a].min(hi[a]);
-        if within {
-            min[a] = min[a].max(tight.0[a]);
-            max[a] = max[a].min(tight.1[a]);
-        }
-    }
-    (0..3).all(|a| min[a] <= max[a]).then_some((min, max))
+    let inside = cut((min, max), (lo, hi));
+    let inside = if within { cut(inside, tight) } else { inside };
+    nonempty(inside).then_some(inside)
 }
+
+/// The cells a body's own box touches: the clamp every collision query makes its boxes to.
+#[inline]
+fn body_cells(bounds: Aabb) -> (BlockPos, BlockPos) { (block_pos(bounds.min), block_pos(bounds.max)) }
+
 impl World for BoxWorld {
     fn has_fluid(&self)->bool { self.blocks.fluids || self.regions.iter().any(|(_,_,b)|b.fluid.kind!=FluidKind::Empty) }
     fn has_inside_effects(&self)->bool { self.blocks.inside_effects || self.regions.iter().any(|(_,_,b)|b.has_inside_effects()) }
     fn collision_cell_bounds(&self,bounds:Aabb,lo:BlockPos,hi:BlockPos)->Option<(BlockPos,BlockPos)> {
-        let tight = (block_pos(bounds.min), block_pos(bounds.max));
-        self.clamped_boxes(lo, hi, tight).reduce(|(mut lo, mut hi), (min, max)| {
-            for a in 0..3 { lo[a] = lo[a].min(min[a]); hi[a] = hi[a].max(max[a]); }
-            (lo, hi)
-        })
+        self.clamped_boxes(lo, hi, body_cells(bounds)).reduce(grown)
     }
 
     fn visit_collision_cells(&self, bounds: Aabb, lo: BlockPos, hi: BlockPos, mut visit: impl FnMut(BlockPos)->bool) -> bool {
-        let Some((lo,hi))=self.collision_cell_bounds(bounds,lo,hi) else {return true;};
-        let tight = (block_pos(bounds.min), block_pos(bounds.max));
+        // The clamp is the same for every row, so it is taken once: the union and the row spans below
+        // read one set of boxes.
+        let boxes: Vec<(BlockPos, BlockPos)> = self.clamped_boxes(lo, hi, body_cells(bounds)).collect();
+        let Some((lo,hi))=boxes.iter().copied().reduce(grown) else {return true;};
         for z in lo[2]..=hi[2] {
             for y in lo[1]..=hi[1] {
-                let mut span: Option<(i32, i32)> = None;
-                for (min, max) in self.clamped_boxes(lo, hi, tight) {
-                    if y < min[1] || y > max[1] || z < min[2] || z > max[2] { continue; }
-                    let (left, right) = span.get_or_insert((hi[0], lo[0]));
-                    *left = (*left).min(min[0]);
-                    *right = (*right).max(max[0]);
-                }
+                let row = boxes.iter().filter(|(min, max)| min[1] <= y && y <= max[1] && min[2] <= z && z <= max[2]);
+                let span = row.map(|(min, max)| (min[0], max[0])).reduce(|(left, right), (a, b)| (left.min(a), right.max(b)));
                 if let Some((left, right)) = span {
                     for x in left..=right { if !visit([x, y, z]) { return false; } }
                 }
@@ -600,28 +604,19 @@ impl World for BoxWorld {
 
     // Level.getEntityCollisions; WorldBorder.getCollisionShape
     fn extra_collisions(&self, bounds: Aabb, _context: CollisionContext) -> Vec<VoxelShape> {
-        self.extra_shapes.iter().filter(|state|state.intersects(bounds)).cloned().collect()
+        self.crossing_extra(bounds).cloned().collect()
     }
 
     fn visit_extra_collisions(&self, bounds: Aabb, _context: CollisionContext,
         mut visit: impl FnMut(crate::shapes::ShapeView<'_>) -> bool) -> bool {
-        for shape in &self.extra_shapes {
-            if shape.intersects(bounds) && !visit(shape.view()) { return false; }
-        }
-        true
+        self.crossing_extra(bounds).all(|shape| visit(shape.view()))
     }
 
     // BlockGetter.getBlockState
     fn block(&self, pos: BlockPos) -> &Block {
-        if let Some(block) = self.blocks.get(&pos) {
-            return block;
-        }
-        for (min, max, block) in self.regions.iter().rev() {
-            if (0..3).all(|a| pos[a] >= min[a] && pos[a] <= max[a]) {
-                return block;
-            }
-        }
-        &self.air
+        self.blocks.get(&pos).or_else(|| {
+            self.regions.iter().rev().find(|(min, max, _)| holds(pos, (*min, *max))).map(|(_, _, block)| block)
+        }).unwrap_or(&self.air)
     }
 }
 

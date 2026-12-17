@@ -140,14 +140,10 @@ pub struct LevelChunkTicks<T: Copy + Eq + Hash> {
     ticks_per_pos: HashSet<(T, BlockPos), FastBuildHasher>,
 }
 
-impl<T: Copy + Eq + Hash> Default for LevelChunkTicks<T> {
-    fn default() -> Self { Self::new() }
-}
+impl<T: Copy + Eq + Hash> Default for LevelChunkTicks<T> { fn default() -> Self { Self::new() } }
 
 impl<T: Copy + Eq + Hash> LevelChunkTicks<T> {
-    pub fn new() -> Self {
-        Self { queue: BinaryHeap::new(), ticks_per_pos: HashSet::with_hasher(FastBuildHasher) }
-    }
+    pub fn new() -> Self { Self { queue: BinaryHeap::new(), ticks_per_pos: HashSet::with_hasher(FastBuildHasher) } }
 
     #[inline]
     pub fn len(&self) -> usize {
@@ -207,9 +203,7 @@ pub struct LevelTicks<T: Copy + Eq + Hash> {
     seed_scratch: Vec<(i64, ChunkPos)>,
 }
 
-impl<T: Copy + Eq + Hash> Default for LevelTicks<T> {
-    fn default() -> Self { Self::new() }
-}
+impl<T: Copy + Eq + Hash> Default for LevelTicks<T> { fn default() -> Self { Self::new() } }
 
 impl<T: Copy + Eq + Hash> LevelTicks<T> {
     pub fn new() -> Self {

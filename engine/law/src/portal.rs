@@ -263,16 +263,10 @@ impl PortalProcessState {
 
 /// Top inclusive usable Y in `PortalForcer.createPortal` (`@33-57`):
 /// `Math.min(level.getMaxY(), level.getMinY() + level.getLogicalHeight() - 1)`.
-pub const fn top_usable(dims: DimensionHeightBounds) -> i32 {
-    let logical_top = dims.min_y + dims.logical_height - 1;
-    if dims.max_y < logical_top { dims.max_y } else { logical_top }
-}
+pub const fn top_usable(dims: DimensionHeightBounds) -> i32 { let logical_top = dims.min_y + dims.logical_height - 1; if dims.max_y < logical_top { dims.max_y } else { logical_top } }
 
 /// Fallback minimum Y (`@452-459`): `Math.max(70, level.getMinY() + 1)`.
-pub const fn fallback_floor(min_y: i32) -> i32 {
-    let min_plus_one = min_y + 1;
-    if 70 > min_plus_one { 70 } else { min_plus_one }
-}
+pub const fn fallback_floor(min_y: i32) -> i32 { let min_plus_one = min_y + 1; if 70 > min_plus_one { 70 } else { min_plus_one } }
 
 /// Fallback ceiling Y (`@464-469`): `top_usable - 9`.
 pub const fn fallback_ceiling(dims: DimensionHeightBounds) -> i32 { top_usable(dims) - 9 }
