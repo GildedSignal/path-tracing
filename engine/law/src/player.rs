@@ -6,9 +6,17 @@ pub fn clear_fire_ticks(current: i32) -> i32 {
     current.min(0)
 }
 
-/// `BaseFireBlock.fireIgnite` (`@1-69`): skips `fireImmune`, charges `< 0` by `+1`,
-/// increments `ServerPlayer` `>= 0` deterministically by `+1` (`nextInt(1, 3)` min),
-/// and ignites for `8.0f * 20 = 160` ticks when `next >= 0`.
+/// `BaseFireBlock.fireIgnite` (`@1-69`): skips `fireImmune`, charges `< 0` by `+1` (`@14-24`),
+/// adds `nextInt(1, 3)` off the **level's** random for a `ServerPlayer` at `>= 0` (`@27-56`), and
+/// ignites for `8.0f * 20 = 160` ticks when the result is `>= 0` (`@59-70`).
+///
+/// The draw is the one thing this row cannot take: it is the level's, and a `PlayerState` holds no
+/// random, so the row answers with the draw's **minimum** and the caller owns the step. The ticks
+/// cannot tell 1 from 2 — `igniteForSeconds` lifts both to 160 — so only the LCG state shows it, in
+/// one step a tick for a body standing in fire. The value is not inert, though: each tick adds the
+/// draw and `Entity.baseTick` takes one off, so a 2 walks the `% 20 == 0` beat of the fire clock off
+/// the tick it would otherwise land on, and that beat's `on_fire` (exhaustion 0) is not the cells'
+/// `in_fire` (0.1) — the player's `foodExhaustionLevel` is where the difference surfaces.
 pub fn base_fire_ignite_ticks(current: i32, fire_immune: bool, is_server_player: bool) -> i32 {
     if fire_immune {
         return current;

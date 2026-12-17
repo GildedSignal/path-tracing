@@ -162,3 +162,28 @@ fn the_window_makes_a_per_tick_source_a_rate() {
     assert_eq!(accepted, vec![0, 10, 20, 30]);
     assert_eq!(s.health.to_bits(), 16.0f32.to_bits());
 }
+
+/// The table's order is a row too, because the window makes it one: of two sources that ask in the
+/// same tick only the first lands at its full amount, and the second is refused or pays its excess.
+/// The jar's order is `Entity.baseTick`'s void (`checkBelowWorld@213-217`), `LivingEntity.baseTick`'s
+/// air clock (`@206-396`), the glide collision (`handleFallFlyingCollisions@66-70`), the cell walk
+/// (`LivingEntity.aiStep@620-638`), and the freeze clock that closes `aiStep` (`@697-768`).
+#[test]
+fn the_table_runs_in_the_jars_order() {
+    // The void before the air clock: a body below the world that is also drowning pays the void's
+    // four (`ServerResourceEvent::FellOutOfWorld`), which is the raw hit the window then refuses
+    // the drown's two against.
+    let mut s = PlayerState::default();
+    let (asked, landed) = ask(&mut s, Exposure { sources: Source::OutOfWorld.bit() | Source::Drown.bit(), contact: None, wall: None, tick: 0 });
+    assert_eq!((asked, landed), (Source::OutOfWorld.bit() | Source::Drown.bit(), Source::OutOfWorld.bit()), "void then air");
+    assert_eq!((s.health, s.hurt_cooldown.last_raw_hit), (16.0, 4.0));
+
+    // The cells' own request before the freeze clock: it is not a row, so it is not in the mask, but
+    // the row the window then has no room for says where it landed. A body in soul fire on the
+    // freeze beat pays the cells' two first (`data/minecraft/damage_type/in_fire.json`: amount 2,
+    // exhaustion 0.1) and the freeze's one is refused inside that window.
+    let mut s = PlayerState::default();
+    let (asked, landed) = ask(&mut s, Exposure { sources: Source::Freeze.bit(), contact: Some(law::ContactDamage::InFire { soul: true }), wall: None, tick: 0 });
+    assert_eq!((asked, landed), (Source::Freeze.bit(), 0), "cells then freeze");
+    assert_eq!((s.health, s.exhaustion.to_bits()), (18.0, 0.1f32.to_bits()), "the cells' hit is the one that lands");
+}

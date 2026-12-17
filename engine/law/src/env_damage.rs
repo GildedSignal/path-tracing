@@ -13,7 +13,8 @@
 //! `out_of_world`, the window plus the health debit. The contact the move made
 //! (`core::Effect::contact`) arrives as [`Exposure::contact`]: it is the cell walk's own request, so
 //! it lands in the cell walk's place in the order — as its row where the table keeps one (`cactus`,
-//! `hot_floor`), and through `Hit::contact` where it keeps none.
+//! `hot_floor`), and through `Hit::contact` where it keeps none. `Entity.baseTick`'s fire clock is
+//! not here: `core::server_tick` lands it before this table runs, where the base tick runs it.
 //!
 //! **The chain has a caller now: `core::server_tick`.** It runs one server tick — the movement
 //! tick, then the breath clock, the effect book, the freeze counter, this table for the tick's
@@ -64,8 +65,9 @@ impl Source {
 
     /// The row the table keeps for a contact the cells asked for, where it keeps one. Two block
     /// hooks are rows here (`CactusBlock.entityInside`, `MagmaBlock.stepOn`); the rest
-    /// ([`crate::ContactDamage::OnFire`], `InFire`, `Campfire`, `SweetBerryBush`) are their own
-    /// amount, and `core::hurt` prices them without a row.
+    /// (`InFire`, `Campfire`, `SweetBerryBush`) are their own amount, and `core::hurt` prices them
+    /// without a row. `OnFire` is not here at all: it is `Entity.baseTick`'s own request, which
+    /// `core::server_tick` lands where the base tick runs it, before this table's first row.
     pub fn of(contact: ContactDamage) -> Option<Self> {
         match contact {
             ContactDamage::Cactus => Some(Self::Cactus),
@@ -123,8 +125,10 @@ pub struct Rate {
 }
 
 /// The table. The order is the order the sources ask within one tick, and it is the order the jar
-/// runs them in: the base-tick rules first (air), then `aiStep`'s freeze clock, then the cell walk
-/// of the move, then the two events.
+/// runs them in: `Entity.baseTick`'s void (`checkBelowWorld@213-217`, after the fire clock),
+/// `LivingEntity.baseTick`'s air clock (`@206-396`), the glide collision inside `travel`
+/// (`handleFallFlyingCollisions@66-70`), the cell walk of the move (`LivingEntity.aiStep@620-638`,
+/// `applyEffectsFromBlocks`), and the freeze clock that closes `aiStep` (`@697-768`).
 ///
 /// `in_wall` is not a row. The crate has the predicate (`collides_with_suffocating_block`, the
 /// client push-out) and no amount anywhere; no table names it and nothing in the tree can judge
@@ -132,12 +136,12 @@ pub struct Rate {
 /// capture in the `oracles/1.9a` shape with the case's block swapped for a suffocating one is the
 /// row that would bring it back, and it would also settle the damage type's flags.
 pub const RATES: [Rate; 6] = [
+    Rate { source: Source::OutOfWorld, damage: Damage::Fixed(Hit { amount: crate::player::death::FELL_OUT_OF_WORLD, ..NORMAL }), every: 0, window_only: true },
     Rate { source: Source::Drown, damage: Damage::Fixed(Hit { amount: crate::breath::DROWN_DAMAGE, ..NORMAL }), every: 0, window_only: false },
-    Rate { source: Source::Freeze, damage: Damage::Fixed(Hit { amount: 1.0, ..NORMAL }), every: 40, window_only: false },
+    Rate { source: Source::FlyIntoWall, damage: Damage::Drop, every: 0, window_only: false },
     Rate { source: Source::Cactus, damage: Damage::Contact(ContactDamage::Cactus), every: 0, window_only: false },
     Rate { source: Source::HotFloor, damage: Damage::Contact(ContactDamage::HotFloor), every: 0, window_only: false },
-    Rate { source: Source::OutOfWorld, damage: Damage::Fixed(Hit { amount: crate::player::death::FELL_OUT_OF_WORLD, ..NORMAL }), every: 0, window_only: true },
-    Rate { source: Source::FlyIntoWall, damage: Damage::Drop, every: 0, window_only: false },
+    Rate { source: Source::Freeze, damage: Damage::Fixed(Hit { amount: 1.0, ..NORMAL }), every: 40, window_only: false },
 ];
 
 /// What the body is exposed to this tick: one bit per source, set by whoever owns the fact — the
@@ -179,7 +183,12 @@ pub fn ask(s: &mut PlayerState, exposure: Exposure) -> (u8, u8) {
         }
     }
     let (mut asked, mut landed) = (0u8, 0u8);
-    for row in RATES {
+    // A contact the table does not name is not a row, but it keeps its place in the order: the cell
+    // walk's (`FireBlock`'s `in_fire`, a campfire, a berry bush), which runs after the glide
+    // collision and before the freeze clock that closes `aiStep` (`LivingEntity.aiStep@620-638`).
+    let contact_at = RATES.iter().position(|row| row.source == Source::Freeze).unwrap_or(RATES.len());
+    for (i, row) in RATES.into_iter().enumerate() {
+        if i == contact_at { if let Some(contact) = unnamed { crate::core::hurt(s, Hit::contact(contact)); } }
         let bit = row.source.bit();
         if sources & bit == 0 || !clock::in_phase(exposure.tick, row.every) { continue; }
         let Some(hit) = row.damage.hit(exposure.wall) else { continue };
@@ -187,7 +196,7 @@ pub fn ask(s: &mut PlayerState, exposure: Exposure) -> (u8, u8) {
         let accepted = if row.window_only { window_only(s, hit.amount) } else { crate::core::hurt(s, hit) };
         if accepted { landed |= bit; }
     }
-    if let Some(contact) = unnamed { crate::core::hurt(s, Hit::contact(contact)); }
+    if contact_at == RATES.len() { if let Some(contact) = unnamed { crate::core::hurt(s, Hit::contact(contact)); } }
     (asked, landed)
 }
 
