@@ -166,35 +166,25 @@ impl Default for ContactEntity {
 }
 
 impl ContactEntity {
+    /// The one construction the three kinds share: where the body is, how fast it is going, the box
+    /// its kind has, and the kind. Every other field is `Default`'s.
+    fn of(position: Vec3, velocity: Vec3, aabb: Aabb, kind: ContactKind) -> Self {
+        Self { position, velocity, aabb, kind, ..Self::default() }
+    }
+
     /// Constructs a standing living player entity (`0.6 x 1.8 x 0.6` AABB).
     pub fn player(position: Vec3, velocity: Vec3) -> Self {
-        Self {
-            position,
-            velocity,
-            aabb: Aabb::player(position, 1.8),
-            ..Self::default()
-        }
+        Self::of(position, velocity, Aabb::player(position, 1.8), ContactKind::Living)
     }
 
     /// Constructs a standard `AbstractBoat` (`1.375 x 0.5625 x 1.375` AABB).
     pub fn boat(position: Vec3, velocity: Vec3) -> Self {
-        Self {
-            position,
-            velocity,
-            aabb: crate::boat::boat_aabb(position),
-            kind: ContactKind::Boat,
-            ..Self::default()
-        }
+        Self::of(position, velocity, crate::boat::boat_aabb(position), ContactKind::Boat)
     }
 
     /// Constructs an alive `Shulker` (`1.0 x 1.0 x 1.0` AABB).
     pub fn shulker(position: Vec3) -> Self {
-        Self {
-            position,
-            aabb: Aabb::from_bottom(position, 1.0, 1.0),
-            kind: ContactKind::Shulker,
-            ..Self::default()
-        }
+        Self::of(position, Vec3::default(), Aabb::from_bottom(position, 1.0, 1.0), ContactKind::Shulker)
     }
 }
 
@@ -247,32 +237,29 @@ pub fn is_pushable(entity: &ContactEntity) -> bool {
             || (entity.alive && !entity.spectator && !entity.on_climbable))
 }
 
+/// `Team.CollisionRule.canCollide` as one row per rule: `Always` asks nothing of the alliance,
+/// `Never` refuses, `PushOwnTeam` needs the two bodies on one team and `PushOtherTeams` needs them
+/// apart. A pair passes `pushableBy` only where both sides' rules do.
+#[inline]
+fn rule_allows(rule: TeamCollisionRule, allied: bool) -> bool {
+    match rule {
+        TeamCollisionRule::Always => true,
+        TeamCollisionRule::Never => false,
+        TeamCollisionRule::PushOwnTeam => allied,
+        TeamCollisionRule::PushOtherTeams => !allied,
+    }
+}
+
 /// `EntitySelector.pushableBy(source)` (@0-47) + `lambda$pushableBy$0` (@0-141).
 #[inline]
 pub fn pushable_by(source: &ContactEntity, candidate: &ContactEntity) -> bool {
-    if source.team_rule == TeamCollisionRule::Never {
-        return false;
-    }
     if candidate.spectator || !is_pushable(candidate) {
         return false;
     }
-    if candidate.team_rule == TeamCollisionRule::Never {
-        return false;
-    }
+    // One team is the same non-null team id on both bodies: `Entity.getTeam()` is null until
+    // joined, and two null teams are not a team.
     let allied = source.team_id.is_some() && source.team_id == candidate.team_id;
-    if (source.team_rule == TeamCollisionRule::PushOwnTeam
-        || candidate.team_rule == TeamCollisionRule::PushOwnTeam)
-        && !allied
-    {
-        return false;
-    }
-    if (source.team_rule == TeamCollisionRule::PushOtherTeams
-        || candidate.team_rule == TeamCollisionRule::PushOtherTeams)
-        && allied
-    {
-        return false;
-    }
-    true
+    rule_allows(source.team_rule, allied) && rule_allows(candidate.team_rule, allied)
 }
 
 /// `AbstractBoat.push(Entity) @0-56`: receiver is `boat`, pusher is `other`.
@@ -308,6 +295,16 @@ pub fn do_push(receiver: &mut ContactEntity, pusher: &mut ContactEntity, same_ve
         }
         PushRule::Always => push_pair(receiver, pusher, same_vehicle),
     }
+}
+
+/// `do_push` on two bodies of one slice: `Entity.push` needs two `&mut`, so the slice is split once,
+/// at the later index, and the halves are handed over in the order the pair law asks.
+#[inline]
+fn push_two(entities: &mut [ContactEntity], receiver: usize, pusher: usize, same_vehicle: bool) {
+    let (lo, hi) = (receiver.min(pusher), receiver.max(pusher));
+    let (left, right) = entities.split_at_mut(hi);
+    let (a, b) = (&mut left[lo], &mut right[0]);
+    if receiver == lo { do_push(a, b, same_vehicle) } else { do_push(b, a, same_vehicle) }
 }
 
 /// `Entity.canBeCollidedWith(Entity)`: solid entity colliders in 26.2 are strictly
@@ -386,14 +383,11 @@ const NO_SLOT: u32 = u32::MAX;
 /// `spans[i]` sentinel: the body is on the oversized list and holds no bucket slot at all.
 const OVERSIZED: u8 = u8::MAX;
 
-/// The widened section box a candidate must sit in, computed once per query.
+/// The widened section box a candidate must sit in, computed once per query: three bounds on each
+/// axis, so a body's section is held or not by one comparison per axis.
 struct Frame {
-    min_sx: i32,
-    min_sy: i32,
-    min_sz: i32,
-    max_sx: i32,
-    max_sy: i32,
-    max_sz: i32,
+    min: [i32; 3],
+    max: [i32; 3],
 }
 
 impl Frame {
@@ -402,20 +396,22 @@ impl Frame {
     /// *plain* box.
     fn widen(q: Aabb) -> Self {
         Self {
-            min_sx: section_coord(q.min.x - 2.0),
-            min_sy: section_coord(q.min.y - 4.0),
-            min_sz: section_coord(q.min.z - 2.0),
-            max_sx: section_coord(q.max.x + 2.0),
-            max_sy: section_coord(q.max.y),
-            max_sz: section_coord(q.max.z + 2.0),
+            min: [section_coord(q.min.x - 2.0), section_coord(q.min.y - 4.0), section_coord(q.min.z - 2.0)],
+            max: [section_coord(q.max.x + 2.0), section_coord(q.max.y), section_coord(q.max.z + 2.0)],
         }
+    }
+
+    /// Whether a body in section `s` (`x`, `y`, `z`) is inside the widened box, bounds included.
+    #[inline]
+    fn holds(&self, s: [i32; 3]) -> bool {
+        (0..3).all(|axis| self.min[axis] <= s[axis] && s[axis] <= self.max[axis])
     }
 }
 
-/// `SectionPos.posToSectionCoord` on a position.
+/// `SectionPos.posToSectionCoord` on a position, as the `x`, `y`, `z` section `sections` holds.
 #[inline]
-fn section_of(p: Vec3) -> (i32, i32, i32) {
-    (section_coord(p.x), section_coord(p.y), section_coord(p.z))
+fn section_of(p: Vec3) -> [i32; 3] {
+    [section_coord(p.x), section_coord(p.y), section_coord(p.z)]
 }
 
 /// The 2x2-block XZ cells a box overlaps, as inclusive ranges on each axis.
@@ -427,21 +423,38 @@ fn cell_span(b: Aabb) -> ((i32, i32), (i32, i32)) {
     )
 }
 
+/// The cells `cell_span` names, `cx` then `cz` ascending: the one listing of a box's cells, read by
+/// `bin` where it writes them and by the query's probe where it looks them up.
+#[inline]
+fn cells(b: Aabb) -> impl Iterator<Item = (i32, i32)> {
+    let ((min_cx, max_cx), (min_cz, max_cz)) = cell_span(b);
+    (min_cx..=max_cx).flat_map(move |cx| (min_cz..=max_cz).map(move |cz| (cx, cz)))
+}
+
+/// One query's fixed inputs: the body list, the mover and its plain box, the widened frame a
+/// candidate must sit in, and the list being filled. `consider` and `scan_bucket` read them here
+/// instead of passing them through every call.
+struct Query<'a> {
+    entities: &'a [ContactEntity],
+    mover_idx: usize,
+    mover: &'a ContactEntity,
+    q: Aabb,
+    frame: Frame,
+    out: &'a mut Vec<usize>,
+}
+
 /// O(N) spatial index for crowd pushes, **relocatable one body at a time**.
 ///
 /// A body is binned in the 2x2-block XZ cells its box overlaps, up to `SLOTS` of them; a box wider
 /// than that is held on one `large_entities` list instead, and a box a broad phase cannot bin at
 /// all is held nowhere. Every bucket is an intrusive doubly-linked list of slots, `slot = body *
-/// SLOTS + k`, so one body's cells come out and go back in O(1).
+/// SLOTS + k`, so one body's cells come out and go back in O(1). `relocate` is `unlink` + `bin`, and
+/// `bin` is the function `rebuild` calls: a relocated index and a rebuilt one are *the same code*,
+/// not two implementations that have to agree. That is the property to keep if this type is edited.
 ///
-/// `relocate` is `unlink` + `bin`, and `bin` is the same function `rebuild` calls: a relocated
-/// index and a rebuilt one are *the same code*, not two implementations that have to agree. That
-/// is the property to keep if this type is edited again.
-///
-/// This is what makes a tick O(N). Vanilla interleaves `travel` and `pushEntities` per body, so
-/// body `i`'s position changes *between* mover `i-1`'s query and mover `i`'s — a tick that
-/// rebuilds the index per mover does O(N) work N times, O(N^2), and at 10^9 bodies that is the
-/// whole budget. Relocating the one body that moved keeps the index exact for the same O(1).
+/// That is what makes a tick O(N). Vanilla interleaves `travel` and `pushEntities` per body, so body
+/// `i`'s position changes *between* mover `i-1`'s query and mover `i`'s; rebuilding per mover is
+/// O(N) work N times, O(N^2) — at 10^9 bodies, the whole budget.
 ///
 /// Neighbours come out of `query_pushable` in exact Mojang `EntitySectionStorage` order (`sx`
 /// ascending signed, then the masked `(sz, sy)` key, then the body's index). The order is applied
@@ -479,9 +492,7 @@ impl SpatialCrowdIndex {
     pub fn new() -> Self {
         let cap = 2048usize;
         Self {
-            table_keys: vec![0; cap],
-            table_vals: vec![NO_SLOT; cap],
-            table_gen: vec![0; cap],
+            table_keys: vec![0; cap], table_vals: vec![NO_SLOT; cap], table_gen: vec![0; cap],
             generation: 1,
             heads: Vec::new(),
             next: Vec::new(),
@@ -504,9 +515,7 @@ impl SpatialCrowdIndex {
             return;
         }
         let new_cap = (self.table_keys.len() * 2).max(needed_buckets * 4).next_power_of_two();
-        self.table_keys.resize(new_cap, 0);
-        self.table_vals.resize(new_cap, NO_SLOT);
-        self.table_gen.resize(new_cap, 0);
+        self.table_keys.resize(new_cap, 0); self.table_vals.resize(new_cap, NO_SLOT); self.table_gen.resize(new_cap, 0);
     }
 
     /// Re-probes every live bucket into a table twice as large. The live set is this generation's,
@@ -514,15 +523,12 @@ impl SpatialCrowdIndex {
     /// because `rebuild` bumps the generation first and every old slot is already dead.
     fn grow_table(&mut self) {
         let new_cap = (self.table_keys.len() * 2).next_power_of_two();
-        let mut new_keys = vec![0u64; new_cap];
-        let mut new_vals = vec![NO_SLOT; new_cap];
-        let mut new_gen = vec![0u32; new_cap];
+        let (mut new_keys, mut new_vals, mut new_gen) = (vec![0u64; new_cap], vec![NO_SLOT; new_cap], vec![0u32; new_cap]);
         let mask = new_cap - 1;
         let epoch = self.generation;
         for idx in 0..self.table_keys.len() {
             if self.table_gen[idx] == epoch {
-                let k = self.table_keys[idx];
-                let v = self.table_vals[idx];
+                let (k, v) = (self.table_keys[idx], self.table_vals[idx]);
                 let mut at = hash_key(k) & mask;
                 while new_gen[at] == epoch {
                     at = (at + 1) & mask;
@@ -532,9 +538,20 @@ impl SpatialCrowdIndex {
                 new_gen[at] = epoch;
             }
         }
-        self.table_keys = new_keys;
-        self.table_vals = new_vals;
-        self.table_gen = new_gen;
+        (self.table_keys, self.table_vals, self.table_gen) = (new_keys, new_vals, new_gen);
+    }
+
+    /// The table position a cell's key sits at in this generation, or the first free position it
+    /// would take: the one probe rule, linear over a power-of-two mask, shared by the create and the
+    /// lookup so the two cannot disagree about where a cell is.
+    #[inline]
+    fn probe(&self, key: u64) -> usize {
+        let mask = self.table_keys.len() - 1;
+        let mut at = hash_key(key) & mask;
+        while self.table_gen[at] == self.generation && self.table_keys[at] != key {
+            at = (at + 1) & mask;
+        }
+        at
     }
 
     /// The bucket for a cell, created with an empty list when the cell is new.
@@ -544,80 +561,52 @@ impl SpatialCrowdIndex {
             self.grow_table();
         }
         let key = Self::pack_cell(cx, cz);
-        let mask = self.table_keys.len() - 1;
-        let mut at = hash_key(key) & mask;
-        let epoch = self.generation;
-        loop {
-            if self.table_gen[at] != epoch {
-                let id = self.heads.len() as u32;
-                self.table_gen[at] = epoch;
-                self.table_keys[at] = key;
-                self.table_vals[at] = id;
-                self.heads.push(NO_SLOT);
-                return id;
-            }
-            if self.table_keys[at] == key {
-                return self.table_vals[at];
-            }
-            at = (at + 1) & mask;
+        let at = self.probe(key);
+        if self.table_gen[at] == self.generation {
+            return self.table_vals[at];
         }
+        let id = self.heads.len() as u32;
+        self.table_gen[at] = self.generation; self.table_keys[at] = key; self.table_vals[at] = id;
+        self.heads.push(NO_SLOT);
+        id
     }
 
     #[inline]
     fn lookup_bucket(&self, cx: i32, cz: i32) -> Option<u32> {
-        let key = Self::pack_cell(cx, cz);
-        let mask = self.table_keys.len() - 1;
-        let mut at = hash_key(key) & mask;
-        let epoch = self.generation;
-        loop {
-            if self.table_gen[at] != epoch {
-                return None;
-            }
-            if self.table_keys[at] == key {
-                return Some(self.table_vals[at]);
-            }
-            at = (at + 1) & mask;
-        }
+        let at = self.probe(Self::pack_cell(cx, cz));
+        (self.table_gen[at] == self.generation).then(|| self.table_vals[at])
     }
 
     /// Bins every body. One `O(N)` pass.
     pub fn rebuild(&mut self, entities: &[ContactEntity]) {
+        // One generation per rebuild: every entry of the old one is dead without a clear, and a
+        // wrap starts the table over.
         self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.table_gen.fill(0);
-            self.generation = 1;
-        }
+        if self.generation == 0 { self.table_gen.fill(0); self.generation = 1; }
         self.heads.clear();
         self.large_entities.clear();
 
         let n = entities.len();
+        let slots = n * SLOTS;
         self.ensure_table_capacity(n * 2);
-        self.sections.clear();
-        self.sections.resize(n, [0; 3]);
-        self.spans.clear();
-        self.spans.resize(n, 0);
-        self.next.clear();
-        self.next.resize(n * SLOTS, NO_SLOT);
-        self.prev.clear();
-        self.prev.resize(n * SLOTS, NO_SLOT);
-        self.slot_bucket.clear();
-        self.slot_bucket.resize(n * SLOTS, NO_SLOT);
+        // A rebuild starts over, so every record is dropped before the same sizing gives it back
+        // its length: a body that left leaves no slot, no section and no span behind.
+        self.sections.clear(); self.sections.resize(n, [0; 3]);
+        self.spans.clear(); self.spans.resize(n, 0);
+        self.next.clear(); self.next.resize(slots, NO_SLOT);
+        self.prev.clear(); self.prev.resize(slots, NO_SLOT);
+        self.slot_bucket.clear(); self.slot_bucket.resize(slots, NO_SLOT);
 
         for i in 0..n {
             self.bin(entities, i);
         }
     }
 
-    /// Moves body `i` to where its box and position now put it, in O(1).
-    ///
-    /// Edits the index to match body `i`'s current section, box and existence, in O(1).
-    ///
-    /// One function for a move and for a spawn, because they are one edit: the index does not know
-    /// *why* a body changed, only that what it recorded for `i` is stale. A body that appeared
-    /// arrives with `i` past the old length and the arrays grow; a body that moved keeps its slots
-    /// and is re-binned. Call it once per body whose box or position changed since the last
-    /// `rebuild`/`relocate`, before any mover queries. `push_pair` writes velocity only, so a push
-    /// never needs a relocate.
+    /// Moves body `i` to where its position and box now put it, in O(1): one edit for a move and for
+    /// a spawn, because the index does not know *why* a body changed, only that what it recorded for
+    /// `i` is stale. A body that appeared arrives with `i` past the old length and the arrays grow; a
+    /// body that moved keeps its slots and is re-binned. Call it once per body whose box or position
+    /// changed, before any mover queries — `push_pair` writes velocity only, so a push needs none.
     pub fn relocate(&mut self, entities: &[ContactEntity], i: usize) {
         if i >= self.spans.len() {
             self.sections.resize(i + 1, [0; 3]);
@@ -634,41 +623,32 @@ impl SpatialCrowdIndex {
     /// one place that decides where a body lives, so `rebuild` and `relocate` cannot drift.
     fn bin(&mut self, entities: &[ContactEntity], i: usize) {
         let e = &entities[i];
-        let (sx, sy, sz) = section_of(e.position);
-        self.sections[i] = [sx, sy, sz];
+        self.sections[i] = section_of(e.position);
         let b = e.aabb;
         if !b.is_nonempty_finite() {
             return;
         }
         let ((min_cx, max_cx), (min_cz, max_cz)) = cell_span(b);
         // A non-empty finite box always spans at least one cell on each axis.
-        let cells = (max_cx as i64 - min_cx as i64 + 1) * (max_cz as i64 - min_cz as i64 + 1);
-        if cells > SLOTS as i64 {
+        let spanned = (max_cx as i64 - min_cx as i64 + 1) * (max_cz as i64 - min_cz as i64 + 1);
+        if spanned > SLOTS as i64 {
             self.spans[i] = OVERSIZED;
             self.large_entities.push(i);
             return;
         }
-        let mut k = 0usize;
-        for cx in min_cx..=max_cx {
-            for cz in min_cz..=max_cz {
-                let bucket = self.bucket(cx, cz);
-                self.link(i, k, bucket);
-                k += 1;
-            }
+        for (k, (cx, cz)) in cells(b).enumerate() {
+            let bucket = self.bucket(cx, cz);
+            self.link(i, k, bucket);
         }
-        self.spans[i] = k as u8;
+        self.spans[i] = spanned as u8;
     }
 
     #[inline]
     fn link(&mut self, i: usize, k: usize, bucket: u32) {
         let slot = (i * SLOTS + k) as u32;
         let head = self.heads[bucket as usize];
-        self.slot_bucket[slot as usize] = bucket;
-        self.next[slot as usize] = head;
-        self.prev[slot as usize] = NO_SLOT;
-        if head != NO_SLOT {
-            self.prev[head as usize] = slot;
-        }
+        self.slot_bucket[slot as usize] = bucket; self.next[slot as usize] = head; self.prev[slot as usize] = NO_SLOT;
+        if head != NO_SLOT { self.prev[head as usize] = slot; }
         self.heads[bucket as usize] = slot;
     }
 
@@ -688,66 +668,30 @@ impl SpatialCrowdIndex {
                 continue;
             }
             let (p, q) = (self.prev[slot as usize], self.next[slot as usize]);
-            if p != NO_SLOT {
-                self.next[p as usize] = q;
-            } else {
-                self.heads[bucket as usize] = q;
-            }
-            if q != NO_SLOT {
-                self.prev[q as usize] = p;
-            }
-            self.slot_bucket[slot as usize] = NO_SLOT;
-            self.next[slot as usize] = NO_SLOT;
-            self.prev[slot as usize] = NO_SLOT;
+            if p != NO_SLOT { self.next[p as usize] = q; } else { self.heads[bucket as usize] = q; }
+            if q != NO_SLOT { self.prev[q as usize] = p; }
+            self.slot_bucket[slot as usize] = NO_SLOT; self.next[slot as usize] = NO_SLOT; self.prev[slot as usize] = NO_SLOT;
         }
     }
 
-    /// The one filter all three routes feed: the widened section box, then the plain box, then
+    /// The one filter the routes feed: the widened section box, then the plain box, then
     /// `pushableBy`. The order key is applied once, afterwards, over the whole list.
     #[inline]
-    fn consider(
-        &self,
-        j: usize,
-        entities: &[ContactEntity],
-        mover_idx: usize,
-        mover: &ContactEntity,
-        q: Aabb,
-        frame: &Frame,
-        out: &mut Vec<usize>,
-    ) {
-        if j == mover_idx {
+    fn consider(&self, query: &mut Query, j: usize) {
+        if j == query.mover_idx || !query.frame.holds(self.sections[j]) {
             return;
         }
-        let [sx, sy, sz] = self.sections[j];
-        if sx < frame.min_sx
-            || sx > frame.max_sx
-            || sy < frame.min_sy
-            || sy > frame.max_sy
-            || sz < frame.min_sz
-            || sz > frame.max_sz
-        {
-            return;
-        }
-        let cand = &entities[j];
-        if q.intersects(cand.aabb) && pushable_by(mover, cand) {
-            out.push(j);
+        let cand = &query.entities[j];
+        if query.q.intersects(cand.aabb) && pushable_by(query.mover, cand) {
+            query.out.push(j);
         }
     }
 
     #[inline]
-    fn scan_bucket(
-        &self,
-        bucket: u32,
-        entities: &[ContactEntity],
-        mover_idx: usize,
-        mover: &ContactEntity,
-        q: Aabb,
-        frame: &Frame,
-        out: &mut Vec<usize>,
-    ) {
+    fn scan_bucket(&self, query: &mut Query, bucket: u32) {
         let mut slot = self.heads[bucket as usize];
         while slot != NO_SLOT {
-            self.consider((slot as usize) / SLOTS, entities, mover_idx, mover, q, frame, out);
+            self.consider(query, (slot as usize) / SLOTS);
             slot = self.next[slot as usize];
         }
     }
@@ -758,46 +702,27 @@ impl SpatialCrowdIndex {
     ///
     /// Takes `&self`: a built index is a read-only fact about where the bodies are, so one index
     /// serves every mover — the movers can be queried in any order, or at the same time.
-    pub fn query_pushable(
-        &self,
-        entities: &[ContactEntity],
-        mover_idx: usize,
-        out: &mut Vec<usize>,
-    ) {
+    pub fn query_pushable(&self, entities: &[ContactEntity], mover_idx: usize, out: &mut Vec<usize>) {
         out.clear();
         let mover = &entities[mover_idx];
         let q = mover.aabb;
         if !q.is_nonempty_finite() {
             return;
         }
-        let frame = Frame::widen(q);
+        let mut query = Query { entities, mover_idx, mover, q, frame: Frame::widen(q), out: &mut *out };
 
-        let span = self.spans[mover_idx];
-        if span != 0 && span != OVERSIZED {
-            // The mover has bucket lists of its own: walk those.
-            for k in 0..span as usize {
-                let bucket = self.slot_bucket[mover_idx * SLOTS + k];
-                if bucket != NO_SLOT {
-                    self.scan_bucket(bucket, entities, mover_idx, mover, q, &frame, out);
-                }
-            }
-        } else {
-            // No bucket list of its own, because its box is wider than `SLOTS` cells: probe the
-            // cells its own box spans. Buckets are assigned by box, so a candidate that
-            // intersects the mover always shares a cell with it, and the probe is complete.
-            let ((min_cx, max_cx), (min_cz, max_cz)) = cell_span(q);
-            for cx in min_cx..=max_cx {
-                for cz in min_cz..=max_cz {
-                    if let Some(bucket) = self.lookup_bucket(cx, cz) {
-                        self.scan_bucket(bucket, entities, mover_idx, mover, q, &frame, out);
-                    }
-                }
+        // Buckets are assigned by box, so a candidate that intersects the mover always shares a
+        // 2x2-block cell with it: the cells the mover's own box spans are the complete route,
+        // whether that is one bucket, four, or — a box too wide to bin — none.
+        for (cx, cz) in cells(q) {
+            if let Some(bucket) = self.lookup_bucket(cx, cz) {
+                self.scan_bucket(&mut query, bucket);
             }
         }
         // Oversized bodies are in no bucket, so they are candidates for every mover. Dropping this
         // route returns a *silently short* list, never a wrong velocity.
         for &j in &self.large_entities {
-            self.consider(j, entities, mover_idx, mover, q, &frame, out);
+            self.consider(&mut query, j);
         }
 
         // The order is one key over data: the section `sx`, then the masked `(sy, sz)` key, then
@@ -812,10 +737,9 @@ impl SpatialCrowdIndex {
 
     /// One step of the crowd, on an index the caller has kept current.
     ///
-    /// This does **not** re-derive the index from the positions. The certificate is that the index
-    /// is edited once per move or spawn, by `relocate`, so a step costs one query per mover and
-    /// nothing else. Between those edits the answer cannot change: the only things a query reads
-    /// are a body's section, its box, and which bucket it is in.
+    /// This does **not** re-derive the index from the positions: `relocate` is the one edit per
+    /// move or spawn, so a step is one query per mover and nothing else. Between those edits the
+    /// answer cannot change — a query reads a body's section, its box and its bucket, no more.
     pub fn push_step(
         &mut self,
         entities: &mut [ContactEntity],
@@ -824,10 +748,9 @@ impl SpatialCrowdIndex {
         mut random_next_int_4: impl FnMut(usize) -> i32,
         mut on_cram: impl FnMut(usize, f32),
     ) {
-        let n = entities.len();
         let mut neighbors = std::mem::take(&mut self.neighbor_scratch);
 
-        for i in 0..n {
+        for i in 0..entities.len() {
             if !entities[i].alive || entities[i].spectator || !entities[i].kind.row().crowd {
                 continue;
             }
@@ -848,17 +771,10 @@ impl SpatialCrowdIndex {
 
             for &j in &neighbors {
                 let sv = same_vehicle(i, j);
-                if j < i {
-                    let (left, right) = entities.split_at_mut(i);
-                    do_push(&mut left[j], &mut right[0], sv);
-                } else {
-                    let (left, right) = entities.split_at_mut(j);
-                    do_push(&mut right[0], &mut left[i], sv);
-                }
+                push_two(entities, j, i, sv);
             }
         }
 
-        neighbors.clear();
         self.neighbor_scratch = neighbors;
     }
 }
@@ -1195,10 +1111,28 @@ mod crowd_witness {
 
     const IMPULSE: f64 = 0.05_f32 as f64; // bits 3fa99999a0000000
 
+    // ---- the bodies and the draws every case below is built from ----
+
+    /// A standing player at `x`, `y`, `z`: the player box, no velocity.
+    fn body(x: f64, y: f64, z: f64) -> ContactEntity {
+        ContactEntity::player(Vec3::new(x, y, z), Vec3::default())
+    }
+
+    /// The same body on the `y = 64` ground line the pair-law cases stand on.
+    fn at(x: f64, z: f64) -> ContactEntity {
+        body(x, 64.0, z)
+    }
+
+    /// The body of a kind, there.
+    fn of(kind: ContactKind) -> ContactEntity {
+        ContactEntity { kind, ..at(0.0, 0.0) }
+    }
+
     fn boat() -> ContactEntity {
         ContactEntity::boat(Vec3::new(0.0, 64.0, 0.0), Vec3::default())
     }
 
+    /// A player whose box bottom sits at `min_y`, the field `AbstractBoat.push`'s gate reads.
     fn player(min_y: f64, x: f64) -> ContactEntity {
         let mut p = ContactEntity::player(Vec3::new(x, min_y, 0.0), Vec3::default());
         if !min_y.is_finite() {
@@ -1208,14 +1142,61 @@ mod crowd_witness {
         p
     }
 
+    /// A body's velocity by IEEE bits: the comparison every crowd case makes.
+    fn bits(e: &ContactEntity) -> (u64, u64, u64) {
+        (e.velocity.x.to_bits(), e.velocity.y.to_bits(), e.velocity.z.to_bits())
+    }
+
+    /// The `push` column of the contact table read through the pair law: a receiver at `x = 1`
+    /// beside a pusher at `x = 0`, and whether the receiver took the impulse.
+    fn moved(kind: ContactKind, sleeping: bool) -> bool {
+        let mut receiver = ContactEntity { kind, sleeping, ..at(1.0, 0.0) };
+        do_push(&mut receiver, &mut at(0.0, 0.0), false);
+        receiver.velocity.x != 0.0
+    }
+
+    /// A boat at the origin against a player standing at `x = 1` whose box starts at `min_y`: the x
+    /// velocity each side ends with, `(player, boat)`.
+    fn boat_versus_player(min_y: f64) -> (f64, f64) {
+        let (mut b, mut p) = (boat(), player(min_y, 1.0));
+        do_push(&mut b, &mut p, false);
+        (p.velocity.x, b.velocity.x)
+    }
+
+    /// The one draw the crowd scenes read: a 64-bit LCG, its high 53 bits as a fraction of `1`.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn unit(&mut self) -> f64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
+        }
+        fn between(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + self.unit() * (hi - lo)
+        }
+    }
+
+    /// The body one draw lands on at `pos`: every ninth a boat, every ninth-but-four a shulker, the
+    /// rest players — every seventh riding and every nineteenth on a climbable. One scene builder
+    /// for every crowd case, so a case differs by its positions, never by its bodies.
+    fn drawn(rng: &mut Lcg, i: usize, pos: Vec3) -> ContactEntity {
+        let (vx, vz) = (rng.between(-0.2, 0.2), rng.between(-0.2, 0.2));
+        let mut e = match i % 9 {
+            0 => ContactEntity::boat(pos, Vec3::new(vx, 0.0, vz)),
+            4 => ContactEntity::shulker(pos),
+            _ => ContactEntity::player(pos, Vec3::new(vx, 0.0, vz)),
+        };
+        e.is_passenger = i % 7 == 0;
+        e.on_climbable = i % 19 == 0;
+        e
+    }
+
     // Harness A1/A4: beside or below boat pushes both sides.
     #[test]
     fn boat_push_open_below_and_beside() {
         for min_y in [64.0, 63.0] {
-            let (mut b, mut p) = (boat(), player(min_y, 1.0));
-            do_push(&mut b, &mut p, false);
-            assert_eq!(p.velocity.x.to_bits(), IMPULSE.to_bits());
-            assert_eq!(b.velocity.x.to_bits(), (-IMPULSE).to_bits());
+            let (p, b) = boat_versus_player(min_y);
+            assert_eq!((p.to_bits(), b.to_bits()), (IMPULSE.to_bits(), (-IMPULSE).to_bits()), "min_y {min_y}");
         }
     }
 
@@ -1223,10 +1204,7 @@ mod crowd_witness {
     #[test]
     fn boat_push_gated_above() {
         for min_y in [64.4, 64.5625, f64::NAN] {
-            let (mut b, mut p) = (boat(), player(min_y, 1.0));
-            do_push(&mut b, &mut p, false);
-            assert_eq!(p.velocity.x, 0.0, "min_y {min_y}");
-            assert_eq!(b.velocity.x, 0.0, "min_y {min_y}");
+            assert_eq!(boat_versus_player(min_y), (0.0, 0.0), "min_y {min_y}");
         }
     }
 
@@ -1236,16 +1214,15 @@ mod crowd_witness {
         let (mut b, mut beside) = (boat(), boat());
         beside.position.x = 1.0;
         do_push(&mut b, &mut beside, false);
-        assert_eq!(b.velocity.x.to_bits(), (-IMPULSE).to_bits());
-        assert_eq!(beside.velocity.x.to_bits(), IMPULSE.to_bits());
+        assert_eq!((b.velocity.x.to_bits(), beside.velocity.x.to_bits()), ((-IMPULSE).to_bits(), IMPULSE.to_bits()));
 
+        // Stacked touching at `maxY`: strict, so neither moves.
         let (mut b, mut stacked) = (boat(), boat());
         stacked.position.x = 1.0;
         stacked.aabb.min.y = b.aabb.max.y;
         stacked.aabb.max.y = stacked.aabb.min.y + 0.5625;
         do_push(&mut b, &mut stacked, false);
-        assert_eq!(b.velocity.x, 0.0);
-        assert_eq!(stacked.velocity.x, 0.0);
+        assert_eq!((b.velocity.x, stacked.velocity.x), (0.0, 0.0));
     }
 
     // Harness C1: player receiver has no Y gate.
@@ -1253,8 +1230,7 @@ mod crowd_witness {
     fn player_receiver_has_no_y_gate() {
         let (mut b, mut p) = (boat(), player(64.4, 1.0));
         do_push(&mut p, &mut b, false);
-        assert_eq!(p.velocity.x.to_bits(), IMPULSE.to_bits());
-        assert_eq!(b.velocity.x.to_bits(), (-IMPULSE).to_bits());
+        assert_eq!((p.velocity.x.to_bits(), b.velocity.x.to_bits()), (IMPULSE.to_bits(), (-IMPULSE).to_bits()));
     }
 
     // Exact 0.01f32 threshold cutoff witness (`port-push-threshold`).
@@ -1290,48 +1266,31 @@ mod crowd_witness {
         assert_eq!(run(&mut this, 30, 0, 1), None);
     }
 
+    /// The life flag and the teams: `canBeCollidedWith` answers `isAlive` for a shulker, and
+    /// `EntitySelector.pushableBy` answers both sides' `Team.CollisionRule`. The kinds themselves
+    /// are the table below.
     #[test]
     fn solid_colliders_and_teams_match_26_2() {
-        let at = Vec3::new(0.0, 64.0, 0.0);
-        let solid = |kind: ContactKind, alive: bool| {
-            let e = ContactEntity {
-                kind,
-                alive,
-                ..ContactEntity::player(at, Vec3::default())
-            };
-            can_be_collided_with(&e)
-        };
-        assert!(solid(ContactKind::Boat, true));
-        assert!(solid(ContactKind::Shulker, true));
-        assert!(!solid(ContactKind::Shulker, false));
-        assert!(solid(ContactKind::HappyGhast { baby: false }, true));
-        assert!(!solid(ContactKind::HappyGhast { baby: true }, true));
-        assert!(!solid(ContactKind::Minecart, true));
-        assert!(!solid(ContactKind::Living, true));
-
         let mut s = ContactEntity::shulker(Vec3::new(0.0, 64.0, 0.0));
+        assert!(can_be_collided_with(&s));
         let mut p = player(64.0, 1.0);
         do_push(&mut s, &mut p, false);
-        assert_eq!(s.velocity.x, 0.0);
-        assert_eq!(p.velocity.x, 0.0);
-        assert!(can_be_collided_with(&s));
+        assert_eq!((s.velocity.x, p.velocity.x), (0.0, 0.0), "`Shulker.push` is a bare return");
         s.alive = false;
-        assert!(!can_be_collided_with(&s));
+        assert!(!can_be_collided_with(&s), "a dead shulker stops nothing");
 
-        // Team collision rules
-        let mut a = player(64.0, 0.0);
-        let mut b = player(64.0, 0.5);
-        a.team_id = Some(1);
-        b.team_id = Some(1);
+        // Team collision rules: one team is one non-null id on both bodies.
+        let (mut a, mut b) = (at(0.0, 0.0), at(0.5, 0.0));
+        (a.team_id, b.team_id) = (Some(1), Some(1));
         a.team_rule = TeamCollisionRule::PushOtherTeams;
-        assert!(!pushable_by(&a, &b));
+        assert!(!pushable_by(&a, &b), "other teams, so an ally is refused");
         a.team_rule = TeamCollisionRule::PushOwnTeam;
         assert!(pushable_by(&a, &b));
         b.team_id = Some(2);
-        assert!(!pushable_by(&a, &b));
-        b.on_climbable = true;
+        assert!(!pushable_by(&a, &b), "own team, so a stranger is refused");
         b.team_id = Some(1);
-        assert!(!pushable_by(&a, &b));
+        b.on_climbable = true;
+        assert!(!pushable_by(&a, &b), "a climbing body is not pushable");
     }
 
     /// The contact table itself: for every kind, the three answers its row decides, and the merge
@@ -1339,28 +1298,27 @@ mod crowd_witness {
     /// three `match`es agreeing by luck.
     #[test]
     fn the_contact_row_is_the_class_tree() {
-        let at = Vec3::new(0.0, 64.0, 0.0);
-        let of = |kind: ContactKind| ContactEntity { kind, ..ContactEntity::player(at, Vec3::default()) };
-        let solid = |kind: ContactKind| can_be_collided_with(&of(kind));
+        let living = [ContactKind::Living, ContactKind::Shulker, ContactKind::HappyGhast { baby: false }];
+        let not_living = [ContactKind::Boat, ContactKind::Minecart, ContactKind::Other];
+        let every = [
+            ContactKind::Living, ContactKind::Boat, ContactKind::Shulker,
+            ContactKind::HappyGhast { baby: false }, ContactKind::HappyGhast { baby: true },
+            ContactKind::Minecart, ContactKind::Other,
+        ];
 
         // Column `live`: a `LivingEntity` is the only kind whose `isPushable` reads the life flags.
-        let living = [ContactKind::Living, ContactKind::Shulker, ContactKind::HappyGhast { baby: false }];
         assert!(living.iter().all(|&k| of(k).kind.row().live));
-        assert!(![ContactKind::Boat, ContactKind::Minecart, ContactKind::Other]
-            .iter().any(|&k| of(k).kind.row().live));
+        assert!(!not_living.iter().any(|&k| of(k).kind.row().live));
 
         // Column `crowd`: the same three kinds run `pushEntities` as movers. Two columns, two
         // questions — `isPushable`'s gate and `aiStep`'s participation — so a kind may join one
         // without the other; on every row this law has they answer alike, and that is asserted
         // rather than assumed.
         assert!(living.iter().all(|&k| of(k).kind.row().crowd));
-        assert!(![ContactKind::Boat, ContactKind::Minecart, ContactKind::Other]
-            .iter().any(|&k| of(k).kind.row().crowd));
-        for kind in [
-            ContactKind::Living, ContactKind::Boat, ContactKind::Shulker,
-            ContactKind::HappyGhast { baby: false }, ContactKind::Minecart, ContactKind::Other,
-        ] {
-            assert_eq!(of(kind).kind.row().live, of(kind).kind.row().crowd, "{kind:?}");
+        assert!(!not_living.iter().any(|&k| of(k).kind.row().crowd));
+        for kind in every {
+            let row = of(kind).kind.row();
+            assert_eq!(row.live, row.crowd, "{kind:?}");
         }
 
         // The settle: `Minecart` and `Other` are ONE row, because the jar separates them only by
@@ -1368,62 +1326,30 @@ mod crowd_witness {
         // them means changing this line and saying why.
         assert_eq!(ContactKind::Minecart.index(), ContactKind::Other.index());
         for kind in [ContactKind::Minecart, ContactKind::Other] {
-            let row = of(kind).kind.row();
-            assert!(!row.live, "{kind:?} is not a `LivingEntity`");
+            assert!(!of(kind).kind.row().live, "{kind:?} is not a `LivingEntity`");
             assert!(!can_be_collided_with(&of(kind)), "{kind:?} is not a solid collider");
         }
 
         // Column `solid`: a boat always, a shulker and a grown ghast while alive, nothing else.
-        assert_eq!(
-            [
-                ContactKind::Boat,
-                ContactKind::Shulker,
-                ContactKind::HappyGhast { baby: false },
-                ContactKind::HappyGhast { baby: true },
-                ContactKind::Living,
-                ContactKind::Minecart,
-                ContactKind::Other,
-            ]
-            .map(solid),
-            [true, true, true, false, false, false, false]
-        );
+        assert_eq!(every.map(|k| can_be_collided_with(&of(k))), [false, true, true, true, false, false, false]);
 
         // Column `pushable`: the flag for every kind; for a living kind the life flags too.
-        assert_eq!([ContactKind::Boat, ContactKind::Minecart, ContactKind::Other].map(|k| is_pushable(&of(k))), [true, true, true]);
+        assert_eq!(not_living.map(|k| is_pushable(&of(k))), [true, true, true]);
         for kind in living {
             let mut e = of(kind);
             assert!(is_pushable(&e), "{kind:?} live");
-            e.alive = false;
-            assert!(!is_pushable(&e), "{kind:?} dead");
-            e.alive = true;
-            e.spectator = true;
-            assert!(!is_pushable(&e), "{kind:?} spectator");
-            e.spectator = false;
-            e.on_climbable = true;
-            assert!(!is_pushable(&e), "{kind:?} climbing");
-            e.on_climbable = false;
-            e.pushable = false;
-            assert!(!is_pushable(&e), "{kind:?} unpushable");
+            e.alive = false; assert!(!is_pushable(&e), "{kind:?} dead"); e.alive = true;
+            e.spectator = true; assert!(!is_pushable(&e), "{kind:?} spectator"); e.spectator = false;
+            e.on_climbable = true; assert!(!is_pushable(&e), "{kind:?} climbing"); e.on_climbable = false;
+            e.pushable = false; assert!(!is_pushable(&e), "{kind:?} unpushable");
         }
 
         // Column `push`: a shulker is a bare return, a sleeping body absorbs nothing, and the
         // other four take the pair law (the boat behind its Y gate).
-        let moved = |kind: ContactKind, sleeping: bool| {
-            let mut receiver = ContactEntity { kind, sleeping, ..ContactEntity::player(Vec3::new(1.0, 64.0, 0.0), Vec3::default()) };
-            let mut pusher = ContactEntity::player(Vec3::new(0.0, 64.0, 0.0), Vec3::default());
-            do_push(&mut receiver, &mut pusher, false);
-            receiver.velocity.x != 0.0
-        };
         assert!(!moved(ContactKind::Shulker, false));
         assert!(!moved(ContactKind::Living, true));
         assert!(!moved(ContactKind::HappyGhast { baby: false }, true));
-        for kind in [
-            ContactKind::Living,
-            ContactKind::HappyGhast { baby: true },
-            ContactKind::Boat,
-            ContactKind::Minecart,
-            ContactKind::Other,
-        ] {
+        for kind in [ContactKind::Living, ContactKind::HappyGhast { baby: true }, ContactKind::Boat, ContactKind::Minecart, ContactKind::Other] {
             assert!(moved(kind, false), "{kind:?} absorbs a push");
         }
     }
@@ -1432,31 +1358,19 @@ mod crowd_witness {
     /// exactly as one **re-derived from every position**, step after step, bit for bit.
     ///
     /// This is the row the poll is judged against. The cold path below — `rebuild` from all
-    /// positions, then `push_step` — is what `step_crowd_push` does internally; the maintained path
-    /// is `rebuild` once, then `relocate` for the one body that changed, then `push_step`. Six
-    /// steps of a walking crowd, a spawn part-way through, cramming on, and every velocity compared
-    /// by `to_bits` plus the cram events in order.
+    /// positions, then `push_step` — is what `sim` does per mover today; the maintained path is
+    /// `rebuild` once, then `relocate` for the one body that changed, then `push_step`. Six steps of
+    /// a walking crowd, a spawn part-way through, cramming on, and every velocity compared by
+    /// `to_bits` plus the cram events in order.
     #[test]
     fn a_maintained_index_answers_exactly_as_the_cold_path() {
-        let mut seed = 0x2545_F491_4F6C_DD1Du64;
-        let mut next_f = |lo: f64, hi: f64| -> f64 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            lo + (((seed >> 11) as f64) / ((1u64 << 53) as f64)) * (hi - lo)
-        };
-        let new_body = |next_f: &mut dyn FnMut(f64, f64) -> f64, i: usize| {
-            let pos = Vec3::new(next_f(-1.2, 1.2), next_f(-0.5, 0.5), next_f(-1.2, 1.2));
-            let mut e = match i % 9 {
-                0 => ContactEntity::boat(pos, Vec3::new(next_f(-0.1, 0.1), 0.0, next_f(-0.1, 0.1))),
-                4 => ContactEntity::shulker(pos),
-                _ => ContactEntity::player(pos, Vec3::new(next_f(-0.1, 0.1), 0.0, next_f(-0.1, 0.1))),
-            };
-            if i % 7 == 0 {
-                e.is_passenger = true;
-            }
-            e
-        };
-
-        let mut maintained: Vec<ContactEntity> = (0..40).map(|i| new_body(&mut next_f, i)).collect();
+        let mut rng = Lcg(0x2545_F491_4F6C_DD1D);
+        let mut maintained: Vec<ContactEntity> = (0..40)
+            .map(|i| {
+                let pos = Vec3::new(rng.between(-1.2, 1.2), rng.between(-0.5, 0.5), rng.between(-1.2, 1.2));
+                drawn(&mut rng, i, pos)
+            })
+            .collect();
         let mut index = SpatialCrowdIndex::new();
         index.rebuild(&maintained);
 
@@ -1464,7 +1378,7 @@ mod crowd_witness {
             // A spawn: the slice grows and the index learns of the new body the same way it learns
             // of a move. `relocate` is the one edit for both.
             if step == 3 {
-                let born = new_body(&mut next_f, maintained.len());
+                let born = drawn(&mut rng, maintained.len(), Vec3::default());
                 maintained.push(born);
                 index.relocate(&maintained, maintained.len() - 1);
             }
@@ -1479,87 +1393,50 @@ mod crowd_witness {
             let mut cold = maintained.clone();
             let mut cold_index = SpatialCrowdIndex::new();
             cold_index.rebuild(&cold);
-            let mut cold_crams = Vec::new();
-            cold_index.push_step(&mut cold, 24, |_, _| false, |i| (i % 4) as i32, |i, d| {
-                cold_crams.push((i, d.to_bits()))
-            });
-
-            let mut warm_crams = Vec::new();
-            index.push_step(&mut maintained, 24, |_, _| false, |i| (i % 4) as i32, |i, d| {
-                warm_crams.push((i, d.to_bits()))
-            });
+            let (mut cold_crams, mut warm_crams) = (Vec::new(), Vec::new());
+            cold_index.push_step(&mut cold, 24, |_, _| false, |i| (i % 4) as i32, |i, d| cold_crams.push((i, d.to_bits())));
+            index.push_step(&mut maintained, 24, |_, _| false, |i| (i % 4) as i32, |i, d| warm_crams.push((i, d.to_bits())));
 
             assert_eq!(warm_crams, cold_crams, "cram events on step {step}");
             for (i, (warm, cold)) in maintained.iter().zip(cold.iter()).enumerate() {
-                assert_eq!(warm.velocity.x.to_bits(), cold.velocity.x.to_bits(), "vx {i} step {step}");
-                assert_eq!(warm.velocity.y.to_bits(), cold.velocity.y.to_bits(), "vy {i} step {step}");
-                assert_eq!(warm.velocity.z.to_bits(), cold.velocity.z.to_bits(), "vz {i} step {step}");
+                assert_eq!(bits(warm), bits(cold), "velocity {i} on step {step}");
             }
         }
         assert!(!maintained.is_empty());
     }
 
-    /// Proves `push_step` on a rebuilt index is bit-identical to a literal
-    /// Mojang `EntitySectionStorage` O(N^2) scan across positive/negative X/Y/Z sections,
-    /// dense cramming clusters, boats, shulkers, and nonzero initial velocities.
+    /// Proves `push_step` on a rebuilt index is bit-identical to a literal Mojang
+    /// `EntitySectionStorage` O(N^2) scan across positive/negative X/Y/Z sections, dense cramming
+    /// clusters, boats, shulkers, and nonzero initial velocities.
     #[test]
     fn spatial_crowd_index_is_bit_identical_to_mojang_section_order() {
-        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
-        let mut next_f = |lo: f64, hi: f64| -> f64 {
-            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let u = ((rng >> 11) as f64) / ((1u64 << 53) as f64);
-            lo + u * (hi - lo)
-        };
-
-        let mut base = Vec::with_capacity(400);
-        for i in 0..400 {
-            let (px, py, pz) = if i < 60 {
-                // Dense cramming cluster straddling x=0, z=0 section borders
-                (next_f(-0.4, 0.4), next_f(-0.5, 0.5), next_f(-0.4, 0.4))
-            } else {
-                (next_f(-36.0, 36.0), next_f(-20.0, 20.0), next_f(-36.0, 36.0))
-            };
-            let vel = Vec3::new(next_f(-0.2, 0.2), 0.0, next_f(-0.2, 0.2));
-            let pos = Vec3::new(px, py, pz);
-            let mut e = match i % 10 {
-                0 => ContactEntity::boat(pos, vel),
-                1 => ContactEntity::shulker(pos),
-                _ => ContactEntity::player(pos, vel),
-            };
-            if i % 7 == 0 {
-                e.is_passenger = true;
-            }
-            if i % 19 == 0 {
-                e.on_climbable = true;
-            }
-            base.push(e);
-        }
-
-        let crams = against_mojang(base);
-        assert!(!crams.is_empty(), "test should exercise cramming");
+        let mut rng = Lcg(0x9E37_79B9_7F4A_7C15);
+        let base: Vec<ContactEntity> = (0..400)
+            .map(|i| {
+                // A dense cramming cluster straddling x = 0 and z = 0, then a spread of +-36 blocks.
+                let (xz, y) = if i < 60 { (0.4, 0.5) } else { (36.0, 20.0) };
+                let pos = Vec3::new(rng.between(-xz, xz), rng.between(-y, y), rng.between(-xz, xz));
+                drawn(&mut rng, i, pos)
+            })
+            .collect();
+        assert!(!against_mojang(base).is_empty(), "test should exercise cramming");
     }
 
-    /// A mover wider than one 2x2 cell has no bucket of its own (`blen == 0`), so only the
-    /// `lookup_bucket` probe reaches its neighbours; an oversized entity is in no bucket at all,
-    /// so only `large_entities` reaches it. Dropping either route returns a silently short list.
+    /// A mover wider than one 2x2 cell has no bucket of its own (`spans == OVERSIZED`), so only the
+    /// `lookup_bucket` probe reaches its neighbours; an oversized entity is in no bucket at all, so
+    /// only `large_entities` reaches it. Dropping either route returns a silently short list.
     #[test]
     fn wide_mover_and_oversized_candidate_take_their_routes() {
         let mut base = Vec::new();
         for (i, (x, z)) in [(0.0, 0.0), (-6.5, 2.25), (7.75, -7.5)].into_iter().enumerate() {
             let half = 3.0 + i as f64;
-            base.push(ContactEntity {
-                aabb: Aabb::new(x - half, 0.0, z - 3.0, x + half, 2.0, z + 3.0),
-                ..ContactEntity::player(Vec3::new(x, 0.0, z), Vec3::default())
-            });
+            base.push(ContactEntity { aabb: Aabb::new(x - half, 0.0, z - 3.0, x + half, 2.0, z + 3.0), ..body(x, 0.0, z) });
             for d in [-2.5, 0.0, 2.5] {
-                base.push(ContactEntity::player(Vec3::new(x + d, 0.0, z + d * 0.5), Vec3::default()));
+                base.push(body(x + d, 0.0, z + d * 0.5));
             }
         }
         // One candidate every mover is inside: no bucket holds it.
-        base.push(ContactEntity {
-            aabb: Aabb::new(-20.0, 0.0, -20.0, 20.0, 4.0, 20.0),
-            ..ContactEntity::player(Vec3::new(0.0, 0.0, 0.0), Vec3::default())
-        });
+        base.push(ContactEntity { aabb: Aabb::new(-20.0, 0.0, -20.0, 20.0, 4.0, 20.0), ..body(0.0, 0.0, 0.0) });
         against_mojang(base);
     }
 
@@ -1577,6 +1454,7 @@ mod crowd_witness {
     /// oversized, and make an oversized body bucketed again.
     #[test]
     fn relocate_one_body_equals_rebuilding_the_whole_index() {
+        let mut rng = Lcg(7);
         let mut scene: Vec<ContactEntity> = (0..26)
             .map(|i| {
                 let (x, z) = if i < 12 {
@@ -1584,20 +1462,12 @@ mod crowd_witness {
                 } else {
                     ((i * 7 % 17) as f64 - 8.0, (i * 5 % 13) as f64 - 6.0)
                 };
-                let pos = Vec3::new(x, (i % 3) as f64, z);
-                match i % 7 {
-                    0 => ContactEntity::boat(pos, Vec3::default()),
-                    3 => ContactEntity::shulker(pos),
-                    _ => ContactEntity::player(pos, Vec3::default()),
-                }
+                drawn(&mut rng, i, Vec3::new(x, (i % 3) as f64, z))
             })
             .collect();
         // One body wider than SLOTS cells, so it lives on the oversized list and takes the probe
         // route as a mover.
-        scene.push(ContactEntity {
-            aabb: Aabb::new(-5.0, 0.0, -5.0, 5.0, 2.0, 5.0),
-            ..ContactEntity::player(Vec3::new(0.0, 0.0, 0.0), Vec3::default())
-        });
+        scene.push(ContactEntity { aabb: Aabb::new(-5.0, 0.0, -5.0, 5.0, 2.0, 5.0), ..body(0.0, 0.0, 0.0) });
 
         let mut grid = SpatialCrowdIndex::new();
         grid.rebuild(&scene);
@@ -1632,8 +1502,7 @@ mod crowd_witness {
 
             let mut fresh = SpatialCrowdIndex::new();
             fresh.rebuild(&scene);
-            let (moved, rebuilt) = (queries(&grid, &scene), queries(&fresh, &scene));
-            assert_eq!(moved, rebuilt, "after relocating body {step}");
+            assert_eq!(queries(&grid, &scene), queries(&fresh, &scene), "after relocating body {step}");
         }
     }
 
@@ -1647,19 +1516,20 @@ mod crowd_witness {
         use std::time::Instant;
         let n = 4096usize;
         let mut scene: Vec<ContactEntity> = (0..n)
-            .map(|i| {
-                let x = ((i * 37) % 181) as f64 * 0.25 - 22.0;
-                let z = ((i * 53) % 197) as f64 * 0.25 - 24.0;
-                ContactEntity::player(Vec3::new(x, 0.0, z), Vec3::default())
-            })
+            .map(|i| ContactEntity::player(Vec3::new(((i * 37) % 181) as f64 * 0.25 - 22.0, 0.0, ((i * 53) % 197) as f64 * 0.25 - 24.0), Vec3::default()))
             .collect();
         let mut out = Vec::new();
-
-        let whole = Instant::now();
-        for i in 0..n {
+        // The move a tick makes: a body's position and box, from its index.
+        let place = |scene: &mut [ContactEntity], i: usize| {
             let step = i as f64 * 1.7 % 41.0 - 20.0;
             scene[i].position = Vec3::new(step, 0.0, -step);
             scene[i].aabb = Aabb::player(scene[i].position, 1.8);
+        };
+        let each = |elapsed: std::time::Duration| elapsed.as_nanos() as f64 / n as f64;
+
+        let whole = Instant::now();
+        for i in 0..n {
+            place(&mut scene, i);
             let mut index = SpatialCrowdIndex::new();
             index.rebuild(&scene);
             index.query_pushable(&scene, i, &mut out);
@@ -1670,19 +1540,14 @@ mod crowd_witness {
         let mut index = SpatialCrowdIndex::new();
         index.rebuild(&scene);
         for i in 0..n {
-            let step = i as f64 * 1.7 % 41.0 - 20.0;
-            scene[i].position = Vec3::new(step, 0.0, -step);
-            scene[i].aabb = Aabb::player(scene[i].position, 1.8);
+            place(&mut scene, i);
             index.relocate(&scene, i);
             index.query_pushable(&scene, i, &mut out);
         }
         let relocated = once.elapsed();
         println!(
             "PROBE n={n}: rebuild-per-mover {:?} ({:.1} ns/mover) | relocate {:?} ({:.1} ns/mover) | {:.1}x",
-            per_mover,
-            per_mover.as_nanos() as f64 / n as f64,
-            relocated,
-            relocated.as_nanos() as f64 / n as f64,
+            per_mover, each(per_mover), relocated, each(relocated),
             per_mover.as_secs_f64() / relocated.as_secs_f64().max(f64::MIN_POSITIVE),
         );
     }
@@ -1693,6 +1558,9 @@ mod crowd_witness {
         let mut expected = base.clone();
         let mut expected_crams = Vec::new();
         for i in 0..expected.len() {
+            // The mover gate and the widened box, written out here rather than read from `crowd`
+            // and `Frame`: the oracle states them for itself, so a wrong column or widening cannot
+            // agree with itself and pass.
             if !expected[i].alive
                 || expected[i].spectator
                 || !matches!(expected[i].kind, ContactKind::Living | ContactKind::Shulker | ContactKind::HappyGhast { .. })
@@ -1700,21 +1568,12 @@ mod crowd_witness {
                 continue;
             }
             let q = expected[i].aabb;
-            let min_sx = section_coord(q.min.x - 2.0);
-            let min_sy = section_coord(q.min.y - 4.0);
-            let min_sz = section_coord(q.min.z - 2.0);
-            let max_sx = section_coord(q.max.x + 2.0);
-            let max_sy = section_coord(q.max.y);
-            let max_sz = section_coord(q.max.z + 2.0);
-
+            let (min_sx, min_sy, min_sz) = (section_coord(q.min.x - 2.0), section_coord(q.min.y - 4.0), section_coord(q.min.z - 2.0));
+            let (max_sx, max_sy, max_sz) = (section_coord(q.max.x + 2.0), section_coord(q.max.y), section_coord(q.max.z + 2.0));
             let mut hits = Vec::new();
             for j in 0..expected.len() {
-                if i == j {
-                    continue;
-                }
-                let p = expected[j].position;
-                let (sx, sy, sz) = (section_coord(p.x), section_coord(p.y), section_coord(p.z));
-                if sx < min_sx || sx > max_sx || sy < min_sy || sy > max_sy || sz < min_sz || sz > max_sz {
+                let [sx, sy, sz] = section_of(expected[j].position);
+                if i == j || sx < min_sx || sx > max_sx || sy < min_sy || sy > max_sy || sz < min_sz || sz > max_sz {
                     continue;
                 }
                 if q.intersects(expected[j].aabb) && pushable_by(&expected[i], &expected[j]) {
@@ -1732,13 +1591,7 @@ mod crowd_witness {
                 }
             }
             for &(.., j) in &hits {
-                if j < i {
-                    let (l, r) = expected.split_at_mut(i);
-                    do_push(&mut l[j], &mut r[0], false);
-                } else {
-                    let (l, r) = expected.split_at_mut(j);
-                    do_push(&mut r[0], &mut l[i], false);
-                }
+                push_two(&mut expected, j, i, false);
             }
         }
 
@@ -1746,19 +1599,11 @@ mod crowd_witness {
         let mut actual_crams = Vec::new();
         let mut index = SpatialCrowdIndex::new();
         index.rebuild(&actual);
-        index.push_step(
-            &mut actual,
-            24,
-            |_, _| false,
-            |i| (i % 4) as i32,
-            |i, dmg| actual_crams.push((i, dmg)),
-        );
+        index.push_step(&mut actual, 24, |_, _| false, |i| (i % 4) as i32, |i, d| actual_crams.push((i, d)));
 
         assert_eq!(actual_crams, expected_crams);
         for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
-            assert_eq!(a.velocity.x.to_bits(), e.velocity.x.to_bits(), "vx mismatch at {i}");
-            assert_eq!(a.velocity.y.to_bits(), e.velocity.y.to_bits(), "vy mismatch at {i}");
-            assert_eq!(a.velocity.z.to_bits(), e.velocity.z.to_bits(), "vz mismatch at {i}");
+            assert_eq!(bits(a), bits(e), "velocity mismatch at {i}");
         }
         actual_crams
     }
