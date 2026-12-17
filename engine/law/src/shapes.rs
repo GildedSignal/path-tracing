@@ -8,51 +8,29 @@ pub struct Vec3 {
 }
 impl Vec3 {
     // Vec3.<init>
-    pub const fn new(x: f64, y: f64, z: f64) -> Self {
-        Self {
-            x,
-            y,
-            z
-        }
-    }
+    pub const fn new(x: f64, y: f64, z: f64) -> Self { Self { x, y, z } }
 
-    pub(crate) fn block_corner([x, y, z]: crate::BlockPos) -> Self {
-        Self::new(x as f64, y as f64, z as f64)
-    }
+    pub(crate) const fn block_corner([x, y, z]: crate::BlockPos) -> Self { Self::new(x as f64, y as f64, z as f64) }
 
-    pub(crate) fn block_bottom_center([x, y, z]: crate::BlockPos) -> Self {
-        Self::new(x as f64 + 0.5, y as f64, z as f64 + 0.5)
-    }
+    pub(crate) const fn block_bottom_center([x, y, z]: crate::BlockPos) -> Self { Self::new(x as f64 + 0.5, y as f64, z as f64 + 0.5) }
 
     // Vec3.lengthSqr
-    pub fn length_sqr(self) -> f64 {
-        self.x * self.x + self.y * self.y + self.z * self.z
-    }
+    pub fn length_sqr(self) -> f64 { self.x * self.x + self.y * self.y + self.z * self.z }
 
     // Vec3.horizontalDistanceSqr
-    pub fn horizontal_sqr(self) -> f64 {
-        self.x * self.x + self.z * self.z
-    }
+    pub fn horizontal_sqr(self) -> f64 { self.x * self.x + self.z * self.z }
 
     // Vec3.add
-    pub fn plus(self, b: Self) -> Self {
-        Self::new(self.x + b.x, self.y + b.y, self.z + b.z)
-    }
+    pub fn plus(self, b: Self) -> Self { Self::new(self.x + b.x, self.y + b.y, self.z + b.z) }
 
     // Vec3.subtract
-    pub fn minus(self, b: Self) -> Self {
-        Self::new(self.x - b.x, self.y - b.y, self.z - b.z)
-    }
+    pub fn minus(self, b: Self) -> Self { Self::new(self.x - b.x, self.y - b.y, self.z - b.z) }
 
     // Vec3.multiply
-    pub fn multiply(self, b: Self) -> Self {
-        Self::new(self.x * b.x, self.y * b.y, self.z * b.z)
-    }
+    pub fn multiply(self, b: Self) -> Self { Self::new(self.x * b.x, self.y * b.y, self.z * b.z) }
 
     // Vec3.scale
-    pub fn scale(self, s: f64) -> Self {
-        Self::new(self.x * s, self.y * s, self.z * s)
-    }
+    pub fn scale(self, s: f64) -> Self { Self::new(self.x * s, self.y * s, self.z * s) }
 
     // Vec3.normalize
     pub fn normalize(self) -> Self {
@@ -65,21 +43,11 @@ impl Vec3 {
     }
 
     // Vec3.get
-    pub fn get(self, axis: Axis) -> f64 {
-        match axis {
-            Axis::X => self.x,
-            Axis::Y => self.y,
-            Axis::Z => self.z
-        }
-    }
+    pub fn get(self, axis: Axis) -> f64 { match axis { Axis::X => self.x, Axis::Y => self.y, Axis::Z => self.z } }
 
     // Vec3.with
     pub const fn with(mut self, axis: Axis, value: f64) -> Self {
-        match axis {
-            Axis::X => self.x = value,
-            Axis::Y => self.y = value,
-            Axis::Z => self.z = value
-        }
+        match axis { Axis::X => self.x = value, Axis::Y => self.y = value, Axis::Z => self.z = value }
         self
     }
 }
@@ -304,14 +272,10 @@ impl VoxelShape {
     }
 
     // DiscreteVoxelShape.getSize
-    fn sizes(&self) -> [usize; 3] {
-        std::array::from_fn(|a| self.coords[a].len().saturating_sub(1))
-    }
+    fn sizes(&self) -> [usize; 3] { std::array::from_fn(|a| self.coords[a].len().saturating_sub(1)) }
 
     // VoxelShape.isEmpty
-    pub fn is_empty(&self) -> bool {
-        self.empty
-    }
+    pub fn is_empty(&self) -> bool { self.empty }
 
     // VoxelShape.move
     pub fn moved(&self, v: Vec3) -> Self {
@@ -319,13 +283,9 @@ impl VoxelShape {
         Self(std::sync::Arc::new(ShapeData::of(coords, self.full.clone())))
     }
 
-    pub fn view(&self) -> ShapeView<'_> {
-        ShapeView { shape: self, offset: None }
-    }
+    pub fn view(&self) -> ShapeView<'_> { ShapeView { shape: self, offset: None } }
 
-    pub fn at(&self, offset: Vec3) -> ShapeView<'_> {
-        ShapeView { shape: self, offset: Some(offset) }
-    }
+    pub fn at(&self, offset: Vec3) -> ShapeView<'_> { ShapeView { shape: self, offset: Some(offset) } }
 
     // DiscreteVoxelShape.isFullWide
     pub fn is_full(&self, p: [usize; 3]) -> bool {
@@ -334,21 +294,15 @@ impl VoxelShape {
     }
 
     // VoxelShape.collideX
-    pub fn collide(&self, axis: Axis, b: Aabb, distance: f64) -> f64 {
-        self.view().collide(axis, b, distance)
-    }
+    pub fn collide(&self, axis: Axis, b: Aabb, distance: f64) -> f64 { self.view().collide(axis, b, distance) }
 
     // Shapes.block
-    pub fn is_block(&self) -> bool {
-        self.block
-    }
+    pub fn is_block(&self) -> bool { self.block }
 
     pub(crate) fn within_cell(&self)->bool { self.within_cell }
 
     // Shapes.joinIsNotEmpty; BooleanOp.AND
-    pub fn intersects(&self, bounds: Aabb) -> bool {
-        self.view().intersects(bounds)
-    }
+    pub fn intersects(&self, bounds: Aabb) -> bool { self.view().intersects(bounds) }
 }
 
 /// A borrowed shape with lazy world coordinates. Add the offset to each plane,
@@ -392,14 +346,11 @@ impl<'a> ShapeView<'a> {
 
     fn indices(self) -> impl Iterator<Item = ([usize; 3], bool)> + 'a {
         let [_, ny, nz] = self.sizes();
-        self.shape.full.iter().copied().enumerate().map(move |(i, full)| {
-            ([i / nz / ny, i / nz % ny, i % nz], full)
-        })
+        self.shape.full.iter().copied().enumerate().map(move |(i, full)| ([i / nz / ny, i / nz % ny, i % nz], full))
     }
 
     pub(crate) fn max_y(self) -> f64 {
-        self.indices().filter(|&(_, full)| full)
-            .map(|(p, _)| self.coord(1, p[1] + 1)).fold(f64::NEG_INFINITY, f64::max)
+        self.indices().filter(|&(_, full)| full).map(|(p, _)| self.coord(1, p[1] + 1)).fold(f64::NEG_INFINITY, f64::max)
     }
 
     pub(crate) fn shared(self)->SharedCollider { SharedCollider { shape:self.shape.clone(),offset:self.offset } }

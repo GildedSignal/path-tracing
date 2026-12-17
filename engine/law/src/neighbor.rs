@@ -316,16 +316,11 @@ impl RedstoneSide {
 /// A wire's four sides in `Direction.Plane.HORIZONTAL` order: north, east, south, west.
 pub type WireShape = [RedstoneSide; 4];
 
-/// Where a horizontal direction sits in [`WireShape`].
+/// Where a horizontal direction sits in [`WireShape`]: the `Direction.Plane.HORIZONTAL` order, read
+/// off that table so the four sides are stated once.
 #[inline]
 pub fn horizontal_index(dir: Direction) -> usize {
-    match dir {
-        Direction::North => 0,
-        Direction::East => 1,
-        Direction::South => 2,
-        Direction::West => 3,
-        Direction::Down | Direction::Up => unreachable!("a wire's shape has horizontal sides only"),
-    }
+    Direction::HORIZONTAL.iter().position(|side| *side == dir).expect("a wire's shape has horizontal sides only")
 }
 
 /// What `RedStoneWireBlock.getConnectingSide` reads of one horizontal direction. Six answers, each
@@ -461,42 +456,13 @@ mod tests {
 
     #[test]
     fn direction_orders_match_26_2_bytecode() {
+        use Direction::{Down, East, North, South, Up, West};
         // UPDATE_ORDER = {W, E, D, U, N, S} (NeighborUpdater.<clinit>)
-        assert_eq!(
-            UPDATE_ORDER,
-            [
-                Direction::West,
-                Direction::East,
-                Direction::Down,
-                Direction::Up,
-                Direction::North,
-                Direction::South,
-            ]
-        );
+        assert_eq!(UPDATE_ORDER, [West, East, Down, Up, North, South]);
         // UPDATE_SHAPE_ORDER = {W, E, N, S, D, U} (BlockBehaviour.<clinit>)
-        assert_eq!(
-            UPDATE_SHAPE_ORDER,
-            [
-                Direction::West,
-                Direction::East,
-                Direction::North,
-                Direction::South,
-                Direction::Down,
-                Direction::Up,
-            ]
-        );
+        assert_eq!(UPDATE_SHAPE_ORDER, [West, East, North, South, Down, Up]);
         // Direction.values() = {D, U, N, S, W, E}
-        assert_eq!(
-            Direction::ALL,
-            [
-                Direction::Down,
-                Direction::Up,
-                Direction::North,
-                Direction::South,
-                Direction::West,
-                Direction::East,
-            ]
-        );
+        assert_eq!(Direction::ALL, [Down, Up, North, South, West, East]);
         // Mutant assertion: UPDATE_ORDER != UPDATE_SHAPE_ORDER
         assert_ne!(UPDATE_ORDER, UPDATE_SHAPE_ORDER);
     }
@@ -514,19 +480,10 @@ mod tests {
         assert_eq!(update_flags::propagated_shape_flags(3 | 32), 2);
         assert_eq!(update_flags::propagated_shape_flags(11), 10);
         // updateOrDestroy clears bit 32 only.
-        assert_eq!(
-            decide_update_or_destroy(true, true, 3, 511),
-            UpdateOrDestroyAction::Destroy {
-                drop_resources: true,
-                recursion_left: 511,
-            }
-        );
+        assert_eq!(decide_update_or_destroy(true, true, 3, 511), UpdateOrDestroyAction::Destroy { drop_resources: true, recursion_left: 511 });
         assert_eq!(
             decide_update_or_destroy(true, true, 3 | update_flags::SUPPRESS_DROPS, 511),
-            UpdateOrDestroyAction::Destroy {
-                drop_resources: false,
-                recursion_left: 511,
-            }
+            UpdateOrDestroyAction::Destroy { drop_resources: false, recursion_left: 511 }
         );
         assert!(update_flags::skip_shape_update_on_wire(
             update_flags::SKIP_SHAPE_UPDATE_ON_WIRE | update_flags::CLIENTS,
@@ -567,28 +524,16 @@ mod tests {
         // Lever.pull: setBlock(lever, powered=true, 3) + updateNeighborsAt
         world.insert([0, 1, 0], Cell::Lever { powered: true });
         let stats = updater.drain_with(
-            |q| {
-                q.update_neighbors_except([0, 1, 0], 1u8, None);
-            },
+            |q| { q.update_neighbors_except([0, 1, 0], 1u8, None); },
             |q, event| match event {
                 UpdateEvent::Simple { pos, .. } => {
                     visited_order.push(pos);
                     match world.get(&pos).copied().unwrap_or(Cell::Air) {
                         Cell::Wire { power } => {
-                            let lever_sig = if matches!(
-                                world.get(&[pos[0] - 1, pos[1], pos[2]]),
-                                Some(Cell::Lever { powered: true })
-                            ) {
-                                15
-                            } else {
-                                0
-                            };
+                            let lever_sig = if matches!(world.get(&[pos[0] - 1, pos[1], pos[2]]), Some(Cell::Lever { powered: true })) { 15 } else { 0 };
                             let mut incoming = [0u8; 4];
                             for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-                                let npos = dir.relative_by(pos, 1);
-                                if let Some(Cell::Wire { power: np }) = world.get(&npos) {
-                                    incoming[i] = *np;
-                                }
+                                if let Some(Cell::Wire { power: np }) = world.get(&dir.relative_by(pos, 1)) { incoming[i] = *np; }
                             }
                             let target = crate::basis::closure::wire_target(lever_sig, incoming);
                             if target != power {
@@ -603,10 +548,7 @@ mod tests {
                             let mut sig = false;
                             for check_pos in [[pos[0], 1, 0], [pos[0], 2, 0]] {
                                 for dir in Direction::ALL {
-                                    let npos = dir.relative_by(check_pos, 1);
-                                    if matches!(world.get(&npos), Some(Cell::Wire { power }) if *power > 0) {
-                                        sig = true;
-                                    }
+                                    if matches!(world.get(&dir.relative_by(check_pos, 1)), Some(Cell::Wire { power }) if *power > 0) { sig = true; }
                                 }
                             }
                             if let Some((new_state, flags)) = powered_toggle_on_signal(open, sig) {
@@ -665,13 +607,9 @@ mod tests {
                         // `SurviveRule::Attached`, asked by `WorldMut::can_survive`; what this pins
                         // is that the update arrives on that side, over all six rows.
                         assert_eq!(direction, Direction::West);
-                        let action = decide_update_or_destroy(true, true, flags, recursion_left);
                         assert_eq!(
-                            action,
-                            UpdateOrDestroyAction::Destroy {
-                                drop_resources: true,
-                                recursion_left: 511,
-                            }
+                            decide_update_or_destroy(true, true, flags, recursion_left),
+                            UpdateOrDestroyAction::Destroy { drop_resources: true, recursion_left: 511 }
                         );
                         ladder_popped = true;
                     }
@@ -680,10 +618,7 @@ mod tests {
         );
         assert!(ladder_popped);
         assert!(!stats.overflowed);
-        assert_eq!(
-            shape_order_seen,
-            UPDATE_SHAPE_ORDER.map(|d| d.relative_by([0, 64, 0], 1))
-        );
+        assert_eq!(shape_order_seen, UPDATE_SHAPE_ORDER.map(|d| d.relative_by([0, 64, 0], 1)));
         // The direction each update carries is the step back to the broken cell, so this walks
         // `ROW`'s `opposite` column over all six directions and the ladder's own side (West).
         assert_eq!(shape_dir_seen, UPDATE_SHAPE_ORDER.map(|d| d.opposite()));
@@ -691,9 +626,7 @@ mod tests {
         // Chained cap enforcement: max 3 drops the 4th update and records first_skipped_pos.
         let mut capped = NeighborQueue::new(3);
         let cap_stats = capped.drain_with(
-            |q| {
-                q.update_neighbors_except([0, 0, 0], 1u8, None);
-            },
+            |q| { q.update_neighbors_except([0, 0, 0], 1u8, None); },
             |q, _| {
                 q.neighbor_changed([9, 9, 9], 1u8, false);
                 q.neighbor_changed([10, 10, 10], 1u8, false);
