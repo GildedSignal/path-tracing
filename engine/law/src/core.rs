@@ -22,10 +22,20 @@ macro_rules! refuse { ($($rule:tt)*) => { return Err(Refusal(format!($($rule)*))
 /// landing reads (`Block.fallOn`, the bounce row). Every travel branch answers it.
 type MovedBlocks<'w> = (Option<(Vec3, Vec3)>, Option<&'w Block>);
 
-/// What one tick hands outward: the move asked of `Entity.collide` and what it gave, and the
-/// contact damage requested on the server's resource timeline, and whether the body jumped.
+/// What one tick hands outward: the move asked of `Entity.collide` and what it gave, the contact the
+/// cells asked for, the one `Entity.baseTick`'s fire clock asks, and whether the body jumped.
+///
+/// The two requests are apart because they are apart in the jar and land at different points of a
+/// server tick: the fire clock's is inside `Entity.baseTick` (`@125-187`), before the air clock and
+/// before the cells' (`LivingEntity.aiStep@620-638`). A tick that only reported one of them would
+/// price the other in the wrong place, and a body in soul fire would lose one damage a beat.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Effect { pub collision: Option<(Vec3, Vec3)>, pub contact: Option<ContactDamage>, pub jumped: bool }
+pub struct Effect {
+    pub collision: Option<(Vec3, Vec3)>,
+    pub contact: Option<ContactDamage>,
+    pub burn: Option<ContactDamage>,
+    pub jumped: bool,
+}
 
 /// The same tick as `tick`; an unported rule is returned instead of panicking.
 pub fn try_tick(s: &mut PlayerState, world: &impl World, input: &Input) -> Result<(), Refusal> { step(s, world, input).map(|_| ()) }
@@ -45,6 +55,10 @@ pub fn server_tick(s: &mut PlayerState, world: &impl World, input: &Input) -> Re
     // ServerPlayer.tick, before the connection's doTick: the hurt window's own countdown.
     COOLDOWN.cool(&mut s.hurt_cooldown.remaining_ticks);
     let effect = step_with(s, world, input, Resources::ServerChain)?;
+    // `Entity.baseTick`'s fire clock, at its own point of the tick: after `ServerPlayer.tick`'s window
+    // countdown and before `LivingEntity.baseTick`'s air clock. It is a request in its own right, not
+    // a substitute for the cells': the jar makes both, and on a soul fire the second lands its excess.
+    if let Some(burn) = effect.burn { hurt(s, Hit::contact(burn)); }
     let mut exposure = Exposure { contact: effect.contact, tick: tick_count, ..Exposure::default() };
     // LivingEntity.baseTick's air section. The fluid trackers it reads are the movement tick's
     // pre-move ones (`Entity.updateFluidInteraction`, `core::immerse`), which is the same input.
@@ -79,7 +93,11 @@ pub fn try_tick_with_collision(s: &mut PlayerState, world: &impl World, input: &
     step(s, world, input).map(|e| e.collision)
 }
 /// The tick, returning its contact damage request (resolved on the server's timeline, never here).
-pub fn tick_with_contact(s: &mut PlayerState, world: &impl World, input: &Input) -> Option<ContactDamage> { unported(s, world, input).contact }
+/// Both of them, in the jar's order: `Entity.baseTick`'s fire clock first, then the cells'.
+pub fn tick_with_contact(s: &mut PlayerState, world: &impl World, input: &Input) -> Option<ContactDamage> {
+    let effect = unported(s, world, input);
+    effect.burn.or(effect.contact)
+}
 
 fn modeled_effects(s: &PlayerState) -> bool {
     let p = &s.profile;
@@ -123,7 +141,10 @@ fn step_with(s: &mut PlayerState, world: &impl World, input: &Input, resources: 
     immerse(s, world);
     if s.in_lava { s.fall_distance *= 0.5; }
     swim(s, world);
-    // Cause: the fire clock (%20 checked before the decrement; negative grace untouched).
+    // Cause: the fire clock (%20 checked before the decrement; negative grace untouched). The hurt
+    // it asks for is `Entity.baseTick`'s, so it is handed out as [`Effect::burn`]: a server tick
+    // lands it there (`@125-187`), before the air clock and before the cells' own request; a client's
+    // branch clears the fire instead (`@113-190`) and asks for nothing.
     let fire = s.remaining_fire_ticks;
     let burn = (fire > 0 && clock::in_phase(fire, 20) && !s.in_lava).then_some(ContactDamage::OnFire);
     if fire > 0 { set_fire(s, fire - 1); }
@@ -186,7 +207,7 @@ fn step_with(s: &mut PlayerState, world: &impl World, input: &Input, resources: 
     let (collision, land_block) = travel(s, world, movement, &mut climb_cache)?;
     world.observe_sweep(start_box, s.bounding_box());
     // Cause: the cells the move crossed.
-    let contact = burn.or(cross(s, world, start, collision.map(|(wanted, _)| wanted), land_block)?);
+    let contact = cross(s, world, start, collision.map(|(wanted, _)| wanted), land_block)?;
     let before_pose = s.bounding_box();
     s.position.x = s.position.x.clamp(-29999999.0, 29999999.0);
     s.position.z = s.position.z.clamp(-29999999.0, 29999999.0);
@@ -200,7 +221,7 @@ fn step_with(s: &mut PlayerState, world: &impl World, input: &Input, resources: 
     // `server_tick`, at the phase `ServerPlayer.doTick` gives it, and this one stays out of the way.
     if resources == Resources::ClientEstimate { food(s, world); }
     s.t += 1;
-    Ok(Effect { collision, contact, jumped })
+    Ok(Effect { collision, contact, burn, jumped })
 }
 
 // Player.updateSwimming: the swim flag machine.
@@ -1172,6 +1193,35 @@ mod witnesses {
             assert!(s.in_water);
             assert_eq!(s.velocity.x.to_bits(), x.to_bits(), "flying={flying}");
         }
+    }
+
+    /// `Entity.baseTick`'s fire clock is the tick's first request, and the cells' is the second
+    /// (`BaseFireBlock.entityInside@396-431`'s `runAfter(FIRE_IGNITE, …)` → `entity.hurt(inFire,
+    /// this.fireDamage)`): a server tick on the `% 20 == 0` beat of a body standing in **soul** fire
+    /// pays the beat's one and then the cells' two, so the second lands its one-tick excess — health
+    /// 20 → 18, exhaustion 0.1 (`in_fire.json`) — where the beat alone would leave 19 and 0.
+    #[test]
+    fn the_base_ticks_burn_lands_before_the_cells_ask() {
+        let mut world = BoxWorld::default();
+        let standing = || PlayerState {
+            position: Vec3::new(0.5, 64.0, 0.5),
+            profile: crate::Profile { gravity: 0.0, ..Default::default() }.into(),
+            ..PlayerState::default()
+        };
+        // On the beat (160) the beat's one lands first and the cells' two pays its excess; off it
+        // (159) the cells' two land whole. Both leave 18 and the cells' exhaustion.
+        for (fire, soul) in [(160, true), (159, true)] {
+            world.set([0, 64, 0], Block { air: false, inside: Inside::Fire { soul }, ..Block::default() });
+            let mut s = PlayerState { remaining_fire_ticks: fire, ..standing() };
+            server_tick(&mut s, &world, &Input::default()).expect("a server tick");
+            assert_eq!((s.health, s.exhaustion.to_bits()), (18.0, 0.1f32.to_bits()), "fire ticks {fire}");
+        }
+        // A plain fire's cells' request is one, so on the beat the window refuses it: one hit, the
+        // beat's, at exhaustion 0 (`on_fire.json`).
+        world.set([0, 64, 0], Block { air: false, inside: Inside::Fire { soul: false }, ..Block::default() });
+        let mut s = PlayerState { remaining_fire_ticks: 160, ..standing() };
+        server_tick(&mut s, &world, &Input::default()).expect("a server tick");
+        assert_eq!((s.health, s.exhaustion.to_bits()), (19.0, 0.0f32.to_bits()), "one hit, the beat's");
     }
 
 }
