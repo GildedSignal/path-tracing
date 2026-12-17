@@ -60,8 +60,12 @@ fn parse_scenario(path: &str) -> Scenario {
     s
 }
 
-/// `minecraft:water[level=0]` → the law's state, or the reason it has none.
+/// `minecraft:water[level=0]` → the law's state, or the reason it has none. A block entity's tags
+/// after the state (`beacon{primary_effect:…}`, `BlockStateParser`'s `{…}`) are the block entity's,
+/// not the cell's: the law holds no block entity, so the cell is played and the game judges what the
+/// tags did.
 fn state(text: &str) -> Result<StateId, String> {
+    let text = text.split_once('{').map_or(text, |(cell, _)| cell);
     let (name, props) = match text.split_once('[') {
         Some((n, rest)) => (n, rest.trim_end_matches(']')),
         None => (text, ""),
@@ -169,7 +173,7 @@ fn flat(world: &mut SimWorld<'_, BoxWorld>, lo: BlockPos, hi: BlockPos) -> Resul
 }
 
 /// An entity the law holds, by the vector it lives in.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Held {
     Falling(usize),
     Living(usize),
@@ -188,8 +192,9 @@ enum Held {
 struct Law<'a> {
     world: SimWorld<'a, BoxWorld>,
     entities: Vec<(&'static str, Held)>,
-    falling_seen: usize,
-    items_seen: usize,
+    /// How far `adopt` has walked each vector the world bears bodies into: falling blocks, items,
+    /// TNT, pearls, arrows, mobs.
+    seen: [usize; 6],
     /// Nature's origin for this scenario: the law plays at the same absolute coordinates, because
     /// the float grid a body moves on depends on where it is.
     ox: i32,
@@ -422,7 +427,11 @@ impl<'a> Law<'a> {
             let i = self.world.summon_minecart(cart, at, motion, yaw);
             return Ok(self.push(kind, Held::Cart(i)));
         }
-        if kind == "arrow" {
+        // A spectral arrow and a thrown trident are `AbstractArrow`s: the flight, the stick and the
+        // hit are that class's `tick`, which is the law's arrow body. What is the kind's own — the
+        // trident's water drag (`0.99`, not `0.6`) and loyalty, the spectral arrow's `Glowing` — the
+        // law's body does not carry, and the game names it where it acts.
+        if matches!(kind, "arrow" | "spectral_arrow" | "trident") {
             let i = self.world.summon_arrow(at, motion, yaw, pitch);
             return Ok(self.push(kind, Held::Arrow(i)));
         }
@@ -450,11 +459,7 @@ impl<'a> Law<'a> {
                 format!("summon {kind}: no Item tag to name the law's body by")
             })?;
             let i = self.world.spawn_item_loaded(at, stack, Some(motion), Some(yaw));
-            let held = self.push(kind, Held::Item(i));
-            // The body the judge made is in the world's vector too, and `adopt` walks that vector
-            // for the drops the world makes: the count moves past it so it is listed once.
-            self.items_seen = self.world.items.len();
-            return Ok(held);
+            return Ok(self.push(kind, Held::Item(i)));
         }
         let mut e = law::sim::SimLivingEntity::of_kind(kind)
             .ok_or_else(|| format!("summon {kind}: no law body"))?;
@@ -535,9 +540,20 @@ impl<'a> Law<'a> {
                     self.hurt(i, amount, verb)?;
                 }
             }
+            // `data merge block x y z {…}` writes a block entity's tags (a furnace's slots): the law
+            // holds no block entity, so the command is played, the law holds nothing, and the game
+            // judges what the tags did — the cells they light are the parting, as `effect` on a mob is.
+            "data" if arg(1) == "merge" && arg(2) == "block" => {
+                n(3)?;
+                n(4)?;
+                n(5)?;
+                if !arg(6).starts_with('{') {
+                    return Err(format!("cmd data merge block: {} is no tag compound", arg(6)));
+                }
+            }
             "data" => {
                 if arg(1) != "merge" || arg(2) != "entity" {
-                    return Err(format!("cmd data {}: the judge plays `data merge entity` only", arg(1)));
+                    return Err(format!("cmd data {}: the judge plays `data merge entity` and `data merge block` only", arg(1)));
                 }
                 let nbt = arg(4);
                 for i in self.targets(verb, w.get(3).copied())? {
@@ -790,21 +806,51 @@ impl<'a> Law<'a> {
 
     /// New bodies the world made appear in the law's vectors; they join the appearance order at the
     /// tick's end, as nature's do (`Nature.java` numbers a body the first time `getAllEntities`
-    /// lists it). A body born and discarded inside one tick — concrete powder that falls into water
-    /// and lands as concrete in its first tick, a drop merged at once — was never listed by the
-    /// level, so it takes no number and moves no later body of its kind.
+    /// lists it, and the level lists in id order: `EntityLookup.byId` is insertion-ordered, and an id
+    /// is taken at construction). Every vector a body can be born into is walked — a pearl the hand
+    /// throws, an arrow a bow looses, TNT a fire lights, a mob the world spawns — and the tick's new
+    /// bodies join by `Entity.getId`, so an item dropped by a falling block that landed takes its
+    /// number after the falling blocks born before it and before the ones born after it. A body whose
+    /// kind holds no id in the law (a pearl, an arrow, a mob) joins first, in its
+    /// vector's order: the hands that make them act before the tick's pass, as the packets do. A body
+    /// born and discarded inside one tick — concrete powder that falls into water and lands as
+    /// concrete in its first tick, a drop merged at once — was never listed by the level, so it takes
+    /// no number and moves no later body of its kind. The bodies the scenario summoned are already
+    /// held and are skipped.
     fn adopt(&mut self) {
-        while self.falling_seen < self.world.falling_blocks.len() {
-            if !self.world.falling_blocks[self.falling_seen].removed {
-                self.entities.push(("falling_block", Held::Falling(self.falling_seen)));
+        let held: std::collections::HashSet<Held> = self.entities.iter().map(|(_, h)| *h).collect();
+        let w = &self.world;
+        let mut born: Vec<(Option<i32>, &'static str, Held)> = vec![];
+        let mut walk = |seen: &mut usize, len: usize, body: &dyn Fn(usize) -> Option<(Option<i32>, &'static str, Held)>| {
+            for i in *seen..len {
+                if let Some(b) = body(i).filter(|b| !held.contains(&b.2)) {
+                    born.push(b);
+                }
             }
-            self.falling_seen += 1;
-        }
-        while self.items_seen < self.world.items.len() {
-            if !self.world.items[self.items_seen].removed {
-                self.entities.push(("item", Held::Item(self.items_seen)));
-            }
-            self.items_seen += 1;
+            *seen = len;
+        };
+        let s = &mut self.seen;
+        walk(&mut s[0], w.falling_blocks.len(), &|i| {
+            let e = &w.falling_blocks[i];
+            (!e.removed).then_some((Some(e.id), "falling_block", Held::Falling(i)))
+        });
+        walk(&mut s[1], w.items.len(), &|i| {
+            let e = &w.items[i];
+            (!e.removed).then_some((Some(e.body.id), "item", Held::Item(i)))
+        });
+        walk(&mut s[2], w.tnt.len(), &|i| {
+            let e = &w.tnt[i];
+            (!e.removed).then_some((Some(e.id), "tnt", Held::Tnt(i)))
+        });
+        walk(&mut s[3], w.pearls.len(), &|i| (!w.pearls[i].removed).then_some((None, "ender_pearl", Held::Pearl(i))));
+        walk(&mut s[4], w.arrows.len(), &|i| (!w.arrows[i].removed).then_some((None, "arrow", Held::Arrow(i))));
+        walk(&mut s[5], w.living_entities.len(), &|i| {
+            let e = &w.living_entities[i];
+            (!e.removed).then(|| (None, leak(e.kind.trim_start_matches("minecraft:")), Held::Living(i)))
+        });
+        born.sort_by_key(|b| b.0);
+        for (_, kind, h) in born {
+            self.entities.push((kind, h));
         }
     }
 
@@ -1007,9 +1053,12 @@ fn leak(s: &str) -> &'static str {
     Box::leak(s.to_owned().into_boxed_str())
 }
 
+/// Nature's seeds by `(kind, birth)`, twins in nature's listing order.
+type Seeds = HashMap<(String, String), std::collections::VecDeque<i64>>;
+
 /// Plays the scenario on the law; the trace in nature's format, the paths the law models for each
 /// body and tick, or the refusal.
-fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String, String), i64>) -> Result<(Vec<String>, States), String> {
+fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Result<(Vec<String>, States), String> {
     let dim = match s.dim.as_str() {
         "overworld" | "minecraft:overworld" => Dim::Overworld,
         "the_nether" | "minecraft:the_nether" => Dim::Nether,
@@ -1017,7 +1066,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
         other => return Err(format!("dim {other}: the law knows the overworld, the nether and the end")),
     };
     let base = BoxWorld::default();
-    let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0, items_seen: 0, ox, oz };
+    let mut law = Law { world: SimWorld::new(&base), entities: vec![], seen: [0; 6], ox, oz };
     law.world.game_time = start_time;
     // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
     law.world.set_seed(s.seed);
@@ -1070,7 +1119,8 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
             let w: Vec<&str> = line.split_whitespace().collect();
             let birth = format!("t{t}@{},{},{}", f64_of(w[4]), f64_of(w[5]), f64_of(w[6]));
             // JUDGE_NO_SEEDS: the negative control, the law with its default seeds; it must part where a roll decides.
-            if let Some(&seed) = seeds.get(&(kind.to_owned(), birth)).filter(|_| std::env::var_os("JUDGE_NO_SEEDS").is_none()) {
+            let seed = seeds.get_mut(&(kind.to_owned(), birth)).and_then(|q| q.pop_front());
+            if let Some(seed) = seed.filter(|_| std::env::var_os("JUDGE_NO_SEEDS").is_none()) {
                 match held {
                     Held::Falling(i) => law.world.falling_blocks[i].random.set_seed(seed),
                     Held::Living(i) => law.world.living_entities[i].random.set_seed(seed),
@@ -1324,7 +1374,7 @@ fn judge_one(scenario: &str, trace: &str, print: bool) -> (String, Verdict) {
         let why = x.splitn(3, ' ').nth(2).unwrap_or("").to_owned();
         return (s.name, verdict("NO-NATURE", format!("nature could not play it: {why}"), vec![]));
     }
-    let (law, law_state) = match play(&s, start, ox, oz, &nature_seeds(&nature)) {
+    let (law, law_state) = match play(&s, start, ox, oz, nature_seeds(&nature)) {
         Err(reason) => return (s.name, verdict("REFUSED", reason, vec![])),
         Ok(law) => law,
     };
@@ -1442,10 +1492,12 @@ fn main() -> ExitCode {
 }
 
 /// Nature's seeds: each `R t n seed` names the body nature seeded when it first listed it; its first
-/// `E` line gives its type and birth, the key the law finds its own body by.
-fn nature_seeds(nature: &[String]) -> HashMap<(String, String), i64> {
+/// `E` line gives its type and birth, the key the law finds its own body by. Twins — one cow's
+/// leather and beef, dropped at one point in one tick — share a key, so each key holds its seeds in
+/// nature's listing order and the law's twins take them in its own, which `adopt` makes the same.
+fn nature_seeds(nature: &[String]) -> Seeds {
     let mut seed_of: HashMap<String, i64> = HashMap::new();
-    let mut out = HashMap::new();
+    let mut out = Seeds::new();
     for l in nature {
         let w: Vec<&str> = l.split_whitespace().collect();
         match w.first() {
@@ -1455,7 +1507,7 @@ fn nature_seeds(nature: &[String]) -> HashMap<(String, String), i64> {
             Some(&"E") => {
                 if let Some(seed) = seed_of.remove(w[2]) {
                     let birth = format!("t{}@{},{},{}", w[1], f64_of(w[4]), f64_of(w[5]), f64_of(w[6]));
-                    out.insert((w[3].to_owned(), birth), seed);
+                    out.entry((w[3].to_owned(), birth)).or_default().push_back(seed);
                 }
             }
             _ => {}
