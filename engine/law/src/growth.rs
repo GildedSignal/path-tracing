@@ -11,12 +11,24 @@
 //! order the level's random is spent in, because a draw the row skips parts the level's stream from
 //! the jar's.
 //!
-//! Jar: `CropBlock.randomTick`, `SugarCaneBlock.randomTick`, `CactusBlock.randomTick`,
-//! `GrowingPlantHeadBlock.randomTick` (kelp), `IceBlock.randomTick`, `SnowLayerBlock.randomTick`,
-//! `CocoaBlock.randomTick`, `SaplingBlock.randomTick`, `MangrovePropaguleBlock.randomTick`,
+//! Jar: `CropBlock.randomTick`, `SugarCaneBlock.randomTick`/`canSurvive`,
+//! `CactusBlock.randomTick`/`canSurvive`, `GrowingPlantHeadBlock.randomTick`/`getStateForPlacement`
+//! (kelp), `IceBlock.randomTick`, `SnowLayerBlock.randomTick`, `BambooStalkBlock.randomTick`/
+//! `growBamboo`/`performBonemeal`, `CocoaBlock.randomTick`, `SaplingBlock.randomTick`/
+//! `isBonemealSuccess`, `MangrovePropaguleBlock.randomTick`, `SweetBerryBushBlock.randomTick`/
+//! `performBonemeal`/`useWithoutItem`/`entityInside`, `VineBlock.randomTick`,
 //! `WildflowersBlock.performBonemeal`, `ShortDryGrassBlock.performBonemeal`,
 //! `ChangeOverTimeBlock.changeOverTime` and `WeatheringCopper` (the copper that weathers),
-//! `TurtleEggBlock.randomTick`, `SnifferEggBlock.onPlace`/`tick`, `FrogspawnBlock.onPlace`/`tick`.
+//! `TurtleEggBlock.randomTick`/`stepOn`/`fallOn`, `SnifferEggBlock.onPlace`/`tick`,
+//! `FrogspawnBlock.onPlace`/`tick`, `PowderSnowBlock.getCollisionShape`/`fallOn`.
+//!
+//! The other cells of the same dossier are rows of a module that already answers them, and a second
+//! copy is the duplication the law forbids: farmland's moisture, its landing and `turnToDirt` are
+//! `entity_contact`'s (its trample threshold `player`'s); a body held in a web, in powder snow or in
+//! a berry bush is `climb::Surface::keep_of`'s; the honey slide, the wither rose, the berry bush's
+//! hurt and powder snow's freeze are `core`'s `inside_block`; slime's landing and `stepOn` are
+//! `core::fall_on` and `core::apply_grounded_step`; scaffolding's field — the distance that relaxes
+//! `0..=7` — is `place::scaffolding_state`'s and its tick `sim`'s.
 //!
 //! Not this recurrence, so no row: ice and snow *forming* (`SnowAndFreezeFeature`, a worldgen step); a
 //! sapling's or a propagule's tree (`TreeGrower.growTree`, the structure generator); the cells a
@@ -31,8 +43,9 @@ use crate::basis::cell::{BlockId, StateId, WorldMut};
 use crate::basis::clock::Crossing;
 use crate::basis::scale::{self, Step};
 use crate::light::{Brightness, Channel};
-use crate::math::RandomSource;
-use crate::BlockPos;
+use crate::math::{JavaRandom, RandomSource};
+use crate::neighbor::Direction;
+use crate::{Aabb, BlockPos, Vec3};
 
 /// The wait a row draws on each random tick. The draw is the caller's, as every draw in this law
 /// is (`fluid::spread_delay`'s `random_next_int_4`): the random tick's RNG is the world model's.
@@ -67,6 +80,18 @@ impl Wait {
             Wait::NextFloat(p) => draw.next_float < p,
         }
     }
+
+    /// Whether this wait fires on a draw taken off the stream: the one place a gated row spends its
+    /// draw. [`Wait::fires`] answers the same question for a draw the caller spent itself, and a bound
+    /// of 0 or less spends nothing at all.
+    pub fn fires_on(self, r: &mut impl RandomSource) -> bool {
+        match self {
+            Wait::Every => true,
+            Wait::NextInt(bound) => bound > 0 && r.next_int(bound) == 0,
+            Wait::NextDouble(p) => r.next_double() < p,
+            Wait::NextFloat(p) => r.next_float() < p,
+        }
+    }
 }
 
 /// The light query's answers, as `around` reads them from the plane: a cell does not hold them
@@ -78,6 +103,9 @@ pub struct Light {
     pub own: i32,
     /// `getMaxLocalRawBrightness(pos.above())`: what a shoot sees.
     pub above: i32,
+    /// `getRawBrightness(pos.above(), 0)`: the same cell, undarkened — what a bamboo's or a berry
+    /// bush's shoot sees.
+    pub raw_above: i32,
     /// `getBrightness(BlockLight, pos)`: is ice or snow lit.
     pub block: i32,
     /// The cell's `getLightDampening`: ice 1, snow 0.
@@ -111,6 +139,8 @@ pub enum Need {
     OwnLight(i32),
     /// `getMaxLocalRawBrightness(pos.above()) >= n` (a shoot's cell).
     AboveLight(i32),
+    /// `getRawBrightness(pos.above(), 0) >= n` (bamboo, a berry bush: the sky's darken is not read).
+    AboveRawLight(i32),
     /// `getBrightness(BlockLight, pos) > n - getLightDampening()` (ice, snow).
     BlockLight(i32),
     /// The cell above is empty.
@@ -134,6 +164,7 @@ impl Need {
         match self {
             Need::OwnLight(n) => around.light.own >= n,
             Need::AboveLight(n) => around.light.above >= n,
+            Need::AboveRawLight(n) => around.light.raw_above >= n,
             Need::BlockLight(n) => around.light.block > n - around.light.dampening,
             Need::AboveEmpty => around.above_empty,
             Need::AboveGrowable => around.above_growable,
@@ -171,6 +202,7 @@ pub fn around(
         light: Light {
             own: i32::from(light.brightness(pos, 0)),
             above: i32::from(light.brightness(above_pos, sky_darken)),
+            raw_above: i32::from(light.brightness(above_pos, 0)),
             block: i32::from(light.level(Channel::Block, pos)),
             dampening: i32::from(light.dampening(pos)),
         },
@@ -428,6 +460,22 @@ pub const CACTUS_FLOWER_TALL: Rule = Rule {
     ..GROWS
 };
 
+/// `SugarCaneBlock.canSurvive@0-128`: a cane stands on a cane, or on `#supports_sugar_cane` with one
+/// of the four cells beside *that* block — not beside the cane — holding
+/// `#supports_sugar_cane_adjacently`, as a block or as a fluid. Its `tick@0-16` destroys the cell when
+/// this says no, and its `updateShape` books that tick one tick out.
+#[inline]
+pub const fn cane_can_survive(below_is_cane: bool, below_supports: bool, beside_supports: bool) -> bool {
+    below_is_cane || (below_supports && beside_supports)
+}
+
+/// `CactusBlock.canSurvive@0-131`: no solid block and no lava beside the cell (a cactus burns what it
+/// touches), a floor of cactus or `#supports_cactus`, and no liquid in the cell above it.
+#[inline]
+pub const fn cactus_can_survive(beside_solid_or_lava: bool, below_holds: bool, above_liquid: bool) -> bool {
+    !beside_solid_or_lava && below_holds && !above_liquid
+}
+
 /// `GrowingPlantHeadBlock.randomTick` for kelp: below age 25, `nextDouble() < 0.14`, and water
 /// above; the new head is the same block one age on, at flag 3. The old head becomes `kelp_plant`
 /// through its own shape update, not from this row.
@@ -437,6 +485,18 @@ pub const KELP: Rule = Rule {
     above: Above::NextAge(26),
     ..GROWS
 };
+
+/// `GrowingPlantHeadBlock.getStateForPlacement(random)@0-24`: a head enters the world at `nextInt(25)`
+/// — the age's twenty-six values less the last, which only the row above can reach.
+pub const KELP_PLACEMENT_BOUND: i32 = 25;
+
+/// The head a placement leaves, from that draw's value.
+pub fn kelp_placed(draw: i32) -> StateId {
+    set(BlockId::of("kelp").default_state(), "age", draw)
+}
+
+/// `KelpBlock.getBlocksToGrowWhenBonemealed@0-1` = 1, and no draw is taken for it.
+pub const KELP_MEAL_STALKS: i32 = 1;
 
 /// `IceBlock.randomTick`: block light above `11 - dampening` melts it to water. `ultraWarm`
 /// dimensions remove it instead, which the row does not carry.
@@ -461,6 +521,21 @@ pub const SAPLING: Rule = Rule {
     own_flag: 260,
     ..SET
 };
+
+/// `SaplingBlock.isBonemealSuccess@0-22`: `nextFloat() < 0.45` decides whether a bone meal spends the
+/// tree at all, and it is the meal's only draw — `performBonemeal@0-9` then runs the same
+/// `advanceTree` the random tick does.
+pub const SAPLING_MEAL_ODDS: f32 = 0.45;
+
+/// `SaplingBlock.performBonemeal@0-9` through `advanceTree@0-38`: the draw above, then the stage the
+/// shoot can hold — one stage on at flag 260. At stage 1 the same call grows the tree
+/// (`TreeGrower.growTree`), which writes no cell here, so the row stops at the stage.
+pub fn sapling_meal(cell: StateId, r: &mut impl RandomSource) -> Option<Writes> {
+    if !(r.next_float() < SAPLING_MEAL_ODDS) || value(cell, "stage") != Some(0) {
+        return None;
+    }
+    Some(Writes { own: Some(cycle(cell, "stage", 2)), above: None, own_flag: 260, above_flag: 0 })
+}
 
 /// `MangrovePropaguleBlock.randomTick@29-53`: a hanging propagule that is not fully grown cycles its
 /// age at flag 2; a grow draw is not taken at all on that branch (`@4-28`).
@@ -490,6 +565,307 @@ pub const WILDFLOWERS_MEAL: Rule = Rule {
 /// `ShortDryGrassBlock.performBonemeal@8` with `isBonemealSuccess` = `true` (`@37-41`): the short
 /// grass becomes the tall one's default state, at flag 3 (`setBlockAndUpdate`), and no draw is taken.
 pub const SHORT_DRY_GRASS_MEAL: Rule = Rule { own: Own::Block("tall_dry_grass"), ..UPDATE };
+
+// ---------------------------------------------------------------------------
+// The tall plants and the bush: a column that climbs, a bush that ripens, a vine that clings.
+// ---------------------------------------------------------------------------
+
+/// `BambooStalkBlock`'s ceiling: `getHeightAboveUpToMax` and `getHeightBelowUpToMax` both count to 16,
+/// and a stalk never enters the cell that would make a column 17 tall.
+pub const BAMBOO_MAX_HEIGHT: i32 = 16;
+
+/// `BambooStalkBlock.randomTick@19-25`: `nextInt(3)`.
+pub const BAMBOO_DRAW: i32 = 3;
+
+/// `growBamboo@191-208`: the height at which a stalk draws for its stage — `height >= 11` — and the
+/// odds it wins, `0.25`.
+pub const BAMBOO_STAGE_HEIGHT: i32 = 11;
+pub const BAMBOO_STAGE_ODDS: f32 = 0.25;
+
+/// `growBamboo@211-215`: the column's last height, a `stage` 1 whatever it drew.
+pub const BAMBOO_TOP_HEIGHT: i32 = 15;
+
+/// The three cells `growBamboo@0-278` writes, all at flag 3: the two under the new stalk that carry
+/// its leaves down (only a `large` stalk costs them) and the stalk itself at `pos.above()`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bamboo {
+    pub below: Option<StateId>,
+    pub below2: Option<StateId>,
+    pub above: StateId,
+}
+
+/// `BambooStalkBlock.growBamboo@0-278`: the stalk a column of `height` puts above it, and the leaves
+/// it costs the two cells below. `cell` is the stalk the tick ran on; `below` and `below2` are the
+/// cells the leaves come from, which is why they arrive as states and not names.
+pub fn bamboo_grow(cell: StateId, below: StateId, below2: StateId, height: i32, r: &mut impl RandomSource) -> Bamboo {
+    let bamboo = BlockId::of("bamboo");
+    let stalk = |state: StateId| state.block() == bamboo;
+    // `if (height >= 1)`: a stalk off the ground takes its leaves off the cell below it — `small`
+    // over bare bamboo, `large` over one that already has leaves.
+    let leaves = if height < 1 || !stalk(below) {
+        "none"
+    } else if below.get("leaves") == Some("none") {
+        "small"
+    } else {
+        "large"
+    };
+    // The leaves a `large` stalk costs: the cell below keeps `small`, the one below that loses them.
+    let (under, under2) = match (leaves, stalk(below2)) {
+        ("large", true) => (Some(below.with("leaves", "small")), Some(below2.with("leaves", "none"))),
+        _ => (None, None),
+    };
+    // `AGE`: thick when the old top was thick, or when a stalk stands under it at all.
+    let age = if value(cell, "age") == Some(1) || stalk(below) { 1 } else { 0 };
+    // `STAGE`: eleven high draws once (the row's only draw), and the column's last cell is a stage 1
+    // whatever it drew.
+    let stage = if height >= BAMBOO_STAGE_HEIGHT {
+        r.next_float() < BAMBOO_STAGE_ODDS || height == BAMBOO_TOP_HEIGHT
+    } else {
+        height == BAMBOO_TOP_HEIGHT
+    };
+    let (age, stage) = (age.to_string(), i32::from(stage).to_string());
+    Bamboo {
+        below: under,
+        below2: under2,
+        above: StateId::of(bamboo, &[("age", &age), ("leaves", leaves), ("stage", &stage)]),
+    }
+}
+
+/// `BambooStalkBlock.randomTick@0-80`: a thin stalk (`stage` 0) draws `nextInt(3)` and, under open sky
+/// at light 9 with fewer than fifteen stalks below it (`getHeightBelowUpToMax + 1 < 16`), grows one.
+/// The stage is asked before the draw, so a thick stalk spends none.
+pub fn bamboo_tick(cell: StateId, around: &Around, below: StateId, below2: StateId, r: &mut impl RandomSource) -> Option<Bamboo> {
+    if !Need::Is("stage", "0").holds(cell, around) || !Wait::NextInt(BAMBOO_DRAW).fires_on(r) {
+        return None;
+    }
+    let open = [Need::AboveEmpty, Need::AboveRawLight(9), Need::ColumnBelow(BAMBOO_MAX_HEIGHT - 1)];
+    holds(&open, cell, around).then(|| bamboo_grow(cell, below, below2, around.column + 1, r))
+}
+
+/// `BambooStalkBlock.performBonemeal@0-136`, its `isBonemealSuccess` being `true` (`@0-1`): `1 +
+/// nextInt(2)` stalks, the loop climbing the column and stopping at the ceiling of 16 or at a cell
+/// that cannot take one — a `stage` 1, a cell above that is not empty, a height outside the build.
+/// `takes` answers that last guard, because it reads two cells of the column; each stalk grows with
+/// [`bamboo_grow`] at its own height, which is the loop's `i` and climbs with it.
+pub fn bamboo_meal(above: i32, below: i32, mut takes: impl FnMut(i32) -> bool, r: &mut impl RandomSource) -> i32 {
+    let stalks = 1 + r.next_int(2);
+    let mut height = above + below + 1;
+    let mut grown = 0;
+    for _ in 0..stalks {
+        if height >= BAMBOO_MAX_HEIGHT || !takes(height) {
+            break;
+        }
+        grown += 1;
+        height += 1;
+    }
+    grown
+}
+
+/// `SweetBerryBushBlock.randomTick@0-87`: an age under 3 draws `nextInt(5)` and, with light 9 above it,
+/// ripens one stage at flag 2. The age is read before the draw.
+pub const BERRY_BUSH: Rule = Rule {
+    wait: Wait::NextInt(5),
+    needs: &[Need::Below("age", 3), Need::AboveRawLight(9)],
+    own: Own::Step("age"),
+    ..SET
+};
+
+/// `SweetBerryBushBlock.performBonemeal@0-44` with its `isBonemealSuccess` = `true` (`@0-1`): `min(3,
+/// age + 1)` at flag 2, and no draw. [`Need::Below`] stops the step at the third age, which is the
+/// same `min`.
+pub const BERRY_BUSH_MEAL: Rule = Rule { needs: &[Need::Below("age", 3)], own: Own::Step("age"), ..SET };
+
+/// `SweetBerryBushBlock.entityInside@116-174`: the move a body may still be hurt at, `0.003` as the
+/// jar's float widens it (`0.003000000026077032`) — under it on both axes, and the bush's thorns bite.
+pub const BERRY_BRUSH: f64 = 0.003000000026077032;
+
+/// `SweetBerryBushBlock.useWithoutItem@0-141`: a bush past its first age is picked — `age` back to 1 at
+/// flag 2 — and the sound's pitch is the row's one draw, `0.8 + 0.4 * nextFloat`. A bush at age 1 or 0
+/// hands the use to its parent (`VegetationBlock`), which is not this row.
+pub fn berry_picked(cell: StateId, r: &mut impl RandomSource) -> Option<Writes> {
+    if !value(cell, "age").is_some_and(|age| age > 1) {
+        return None;
+    }
+    let _pitch = r.next_float();
+    Some(Writes { own: Some(set(cell, "age", 1)), above: None, own_flag: 2, above_flag: 0 })
+}
+
+/// `SweetBerryBushBlock.entityInside@116-174`: a bush past age 0 hurts a body that barely moved —
+/// `x² + z² > 0` on the move it was given and both `|dx|` and `|dz|` under [`BERRY_BRUSH`], for `1.0`.
+/// The stuck multiplier `(0.8, 0.75, 0.8)` is the body's row (`climb::Surface::keep_of`), answered for
+/// every cell the body stands in; the hurt is this cell's own.
+pub fn berry_hurts(cell: StateId, moved: Vec3) -> bool {
+    value(cell, "age").is_some_and(|age| age != 0)
+        && moved.x * moved.x + moved.z * moved.z > 0.0
+        && moved.x.abs() < BERRY_BRUSH
+        && moved.z.abs() < BERRY_BRUSH
+}
+
+/// The stream a vine's tick draws from: [`RandomSource`]'s three and the one bit `nextBoolean` spends,
+/// which the law's stream trait does not carry (`BitRandomSource.nextBoolean` is `next(1) != 0`). A row
+/// that draws a bit asks for this, so the count and the order of the bits stay the law's.
+pub trait Bits: RandomSource {
+    fn next_boolean(&mut self) -> bool;
+}
+
+impl Bits for JavaRandom {
+    fn next_boolean(&mut self) -> bool { JavaRandom::next_boolean(self) }
+}
+
+/// `VineBlock.randomTick@22-31`: `nextInt(4)` gates the tick, and `Direction.getRandom` its `nextInt(6)`.
+pub const VINE_DRAW: i32 = 4;
+
+/// `VineBlock.canSpread@43-105`: five vines are the box's budget and the fifth ends the spread — the
+/// counter starts at 5, a vine takes one off it, and a count at 0 refuses.
+pub const VINE_BUDGET: i32 = 5;
+
+/// `VineBlock.randomTick@391-403`: the extra branch's `nextFloat() < 0.05`.
+pub const VINE_ODDS: f32 = 0.05;
+
+/// `VineBlock.canSpread@0-105`'s box: `(-4, -1, -4) .. (4, 1, 4)` closed about the cell.
+pub const VINE_BOX: i32 = 4;
+
+/// The one cell a vine's tick writes, and the state it leaves there: the vine's own cell (a face turned
+/// on), a neighbour (a new vine clinging to that neighbour), or the cell above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spread {
+    pub at: BlockPos,
+    pub state: StateId,
+}
+
+/// `VineBlock.getPropertyForFace@0-30`: a horizontal vine has a property per side, the one above `up`,
+/// and nothing for `down` — a vine never hangs from below.
+fn face_property(dir: Direction) -> Option<&'static str> {
+    match dir {
+        Direction::Up => Some("up"),
+        Direction::North => Some("north"),
+        Direction::South => Some("south"),
+        Direction::West => Some("west"),
+        Direction::East => Some("east"),
+        Direction::Down => None,
+    }
+}
+
+/// Whether the cell holds a face toward `dir`.
+fn face(cell: StateId, dir: Direction) -> bool {
+    face_property(dir).is_some_and(|property| cell.get(property) == Some("true"))
+}
+
+/// The cell with `dir`'s face turned on.
+fn put(cell: StateId, dir: Direction) -> StateId {
+    let property = face_property(dir).expect("a vine's face");
+    cell.with(property, "true")
+}
+
+/// The number of vines in [`VINE_BOX`] about the cell, which is the budget's one query.
+pub fn vines_in(world: &impl WorldMut, pos: BlockPos) -> i32 {
+    let vine = BlockId::of("vine");
+    let mut n = 0;
+    for dy in -1..=1 {
+        for dz in -VINE_BOX..=VINE_BOX {
+            for dx in -VINE_BOX..=VINE_BOX {
+                if world.cell([pos[0] + dx, pos[1] + dy, pos[2] + dz]).block() == vine {
+                    n += 1;
+                }
+            }
+        }
+    }
+    n
+}
+
+/// `VineBlock.canSpread@0-105`: at most four vines in the box, so the fifth ends the spread.
+pub fn vine_spreads(in_box: i32) -> bool { in_box < VINE_BUDGET }
+
+/// `VineBlock.hasHorizontalConnection@0-69`: any of the four side faces.
+fn has_side(cell: StateId) -> bool { Direction::HORIZONTAL.iter().any(|side| face(cell, *side)) }
+
+/// `VineBlock.randomTick@0-656`: one tick, one write. The vine climbs the block it holds — the face the
+/// direction names, a neighbour's face, or the cell above — and every branch is a write at flag 2.
+///
+/// `spread` is the `spread_vines` game rule (an off rule spends no draw at all); `accepts` is
+/// `MultifaceBlock.canAttachTo`, the one predicate of the row the law does not own, so the world that
+/// answers it is handed in: it says whether the block at a cell can hold a vine that faces `dir`.
+pub fn vine_tick(
+    world: &impl WorldMut,
+    pos: BlockPos,
+    spread: bool,
+    accepts: impl Fn(BlockPos, Direction) -> bool,
+    r: &mut impl Bits,
+) -> Option<Spread> {
+    if !spread || r.next_int(VINE_DRAW) != 0 {
+        return None;
+    }
+    let cell = world.cell(pos);
+    // `Direction.getRandom(random)`: one of the six, in the order `Direction.values()` names them.
+    let dir = Direction::ALL[r.next_int(Direction::ALL.len() as i32) as usize];
+    let above = Direction::Up.relative(pos);
+    if dir.is_horizontal() && !face(cell, dir) {
+        // Beside the vine: a new one, on the neighbour's face or on the face of the cell beside it.
+        if !vine_spreads(vines_in(world, pos)) {
+            return None;
+        }
+        let at = dir.relative(pos);
+        if world.cell(at).is_air() {
+            let (cw, ccw) = (dir.clockwise(), dir.counter_clock_wise());
+            let (beside_cw, beside_ccw) = (cw.relative(at), ccw.relative(at));
+            let (on_cw, on_ccw) = (face(cell, cw), face(cell, ccw));
+            let fresh = BlockId::of("vine").default_state();
+            if on_cw && accepts(beside_cw, cw) {
+                return Some(Spread { at, state: put(fresh, cw) });
+            }
+            if on_ccw && accepts(beside_ccw, ccw) {
+                return Some(Spread { at, state: put(fresh, ccw) });
+            }
+            let opposite = dir.opposite();
+            if on_cw && world.cell(beside_cw).is_air() && accepts(cw.relative(pos), opposite) {
+                return Some(Spread { at: beside_cw, state: put(fresh, opposite) });
+            }
+            if on_ccw && world.cell(beside_ccw).is_air() && accepts(ccw.relative(pos), opposite) {
+                return Some(Spread { at: beside_ccw, state: put(fresh, opposite) });
+            }
+            return (r.next_float() < VINE_ODDS && accepts(above, Direction::Up))
+                .then(|| Spread { at: above, state: put(fresh, Direction::Up) });
+        }
+        return accepts(at, dir).then(|| Spread { at: pos, state: put(cell, dir) });
+    }
+    if dir == Direction::Up && pos[1] < world.dims().max_y {
+        // The ceiling branch: the cell above holds, or a vine climbs onto it with the sides it kept.
+        if accepts(above, Direction::Up) {
+            return Some(Spread { at: pos, state: put(cell, Direction::Up) });
+        }
+        if world.cell(above).is_air() {
+            if !vine_spreads(vines_in(world, pos)) {
+                return None;
+            }
+            let mut climbing = cell;
+            for side in Direction::HORIZONTAL {
+                if !r.next_boolean() && accepts(side.relative(above), side) {
+                    continue;
+                }
+                climbing = climbing.with(face_property(side).expect("a vine's face"), "false");
+            }
+            return has_side(climbing).then(|| Spread { at: above, state: climbing });
+        }
+    }
+    // `@656-753`: the cell below, air or a vine of its own, takes the faces the bits keep.
+    if pos[1] > world.dims().min_y {
+        let below_pos = Direction::Down.relative(pos);
+        let below = world.cell(below_pos);
+        if below.is_air() || below.block() == cell.block() {
+            let target = if below.is_air() { BlockId::of("vine").default_state() } else { below };
+            let mut hanging = target;
+            for side in Direction::HORIZONTAL {
+                if r.next_boolean() && face(cell, side) {
+                    hanging = put(hanging, side);
+                }
+            }
+            if hanging != target && has_side(hanging) {
+                return Some(Spread { at: below_pos, state: hanging });
+            }
+        }
+    }
+    None
+}
 
 // ---------------------------------------------------------------------------
 // The weathering cell: `ChangeOverTimeBlock.changeOverTime`, the copper family.
@@ -799,4 +1175,110 @@ pub fn egg_tick(
         own_flag: 3,
         bodies: Some(Bodies { kind: egg.brood.kind, count, baby: egg.brood.baby }),
     })
+}
+
+// ---------------------------------------------------------------------------
+// The trampled nest: `TurtleEggBlock.stepOn` and `fallOn`, the body that breaks an egg.
+// ---------------------------------------------------------------------------
+
+/// `TurtleEggBlock.stepOn@14`: a step is one chance in a hundred, and a careful one is none at all.
+pub const TURTLE_STEP_ON: i32 = 100;
+
+/// `TurtleEggBlock.fallOn@14`: a landing is one chance in three.
+pub const TURTLE_FALL_ON: i32 = 3;
+
+/// `TurtleEggBlock.fallOn@0-5`: a zombie lands on a nest without breaking it — `!(entity instanceof
+/// Zombie)` — which is the one predicate the landing adds; the rest (`canDestroyEgg`, `mobGriefing`,
+/// the server) is `block_hooks::turtle_egg_can_destroy`'s.
+#[inline]
+pub const fn turtle_fall_tramples(is_zombie: bool) -> bool { !is_zombie }
+
+/// `TurtleEggBlock.destroyEgg@0-56` through `decreaseEggs@0-107`: one `nextInt(chance)` and, when it
+/// comes up, the break's pitch draw and one egg fewer at flag 2 — or the nest itself gone at flag 3,
+/// without its drop, when that was the last egg. `permitted` is the jar's three gates (the cell is a
+/// turtle egg, the level is a server, `canDestroyEgg` answered), so a refused trample spends no draw.
+pub fn egg_trampled(cell: StateId, chance: i32, permitted: bool, r: &mut impl RandomSource) -> Option<Writes> {
+    if !permitted || chance <= 0 || r.next_int(chance) != 0 {
+        return None;
+    }
+    // `playSound(TURTLE_EGG_BREAK, 0.7F, 0.9F + nextFloat() * 0.2F)`: the pitch is the tick's second
+    // draw, and it changes no cell.
+    let _pitch = r.next_float();
+    let eggs = value(cell, "eggs").unwrap_or(1);
+    let (own, flag) = if eggs <= 1 { (StateId::AIR, 3) } else { (set(cell, "eggs", eggs - 1), 2) };
+    Some(Writes { own: Some(own), above: None, own_flag: flag, above_flag: 0 })
+}
+
+// ---------------------------------------------------------------------------
+// The cell a body sinks into: powder snow's shape, who walks on it, and its landing.
+// ---------------------------------------------------------------------------
+
+/// `PowderSnowBlock.NUM_BLOCKS_TO_FALL_INTO_BLOCK`: a body already falling this far meets the box the
+/// snow catches it with.
+pub const POWDER_SNOW_FALL_INTO: f64 = 2.5;
+
+/// `MINIMUM_FALL_DISTANCE_FOR_SOUND` and `MINIMUM_FALL_DISTANCE_FOR_BIG_SOUND`.
+pub const POWDER_SNOW_SOUND: f64 = 4.0;
+pub const POWDER_SNOW_BIG_SOUND: f64 = 7.0;
+
+/// `PowderSnowBlock.FALLING_COLLISION_SHAPE` (`<clinit>@11-22`) = `Shapes.box(0, 0, 0, 1, 0.9, 1)`: the
+/// cell's full footprint, and the height it catches a falling body at, `(double) 0.9f`.
+pub const POWDER_SNOW_FALLING_SHAPE: Aabb = Aabb::ordered(0.0, 0.0, 0.0, 1.0, 0.8999999761581421, 1.0);
+
+/// The shape a body meets in a powder snow cell (`getCollisionShape@0-111`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Snow {
+    /// [`POWDER_SNOW_FALLING_SHAPE`]: it catches a body that is already falling.
+    Falling,
+    /// `Shapes.block()`: the cell is a floor, to a falling block or to a body that walks on snow.
+    Block,
+    /// `Shapes.empty()`: the body goes through.
+    Empty,
+}
+
+/// `PowderSnowBlock.getCollisionShape@0-111`: a placement asks nothing, a body falling more than
+/// [`POWDER_SNOW_FALL_INTO`] meets the falling box, a falling block — or a body that walks on powder
+/// snow and comes down onto a cell above it — meets the block, and everything else goes through.
+/// `getEntityInsideCollisionShape@0-30` is the same answer, a full block where it is empty.
+#[inline]
+pub const fn powder_snow_shape(placement: bool, fall_distance: f64, falling_block: bool, walks_on: bool, above: bool, descending: bool) -> Snow {
+    if placement {
+        Snow::Empty
+    } else if fall_distance > POWDER_SNOW_FALL_INTO {
+        Snow::Falling
+    } else if falling_block || (walks_on && above && !descending) {
+        Snow::Block
+    } else {
+        Snow::Empty
+    }
+}
+
+/// `PowderSnowBlock.canEntityWalkOnPowderSnow@0-39`: a mob of `#powder_snow_walkable_mobs`, or a
+/// living body with leather boots on its feet.
+#[inline]
+pub const fn powder_snow_walks_on(tagged: bool, leather_boots: bool) -> bool { tagged || leather_boots }
+
+/// The sound a landing on powder snow makes (`fallOn@0-68`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// Nothing: the fall was shorter than [`POWDER_SNOW_SOUND`], or the body was not living.
+    Silent,
+    /// The small fall sound, from [`POWDER_SNOW_SOUND`] up.
+    Small,
+    /// The big one, from [`POWDER_SNOW_BIG_SOUND`] up.
+    Big,
+}
+
+/// `PowderSnowBlock.fallOn@0-68`: a living body's landing is heard at [`POWDER_SNOW_SOUND`], small
+/// below [`POWDER_SNOW_BIG_SOUND`] and big from it. The cell takes no damage of its own: the snow's
+/// freeze is the `entityInside` row of `core`.
+#[inline]
+pub const fn powder_snow_landing(fall_distance: f64, living: bool) -> Landing {
+    if !living || fall_distance < POWDER_SNOW_SOUND {
+        Landing::Silent
+    } else if fall_distance < POWDER_SNOW_BIG_SOUND {
+        Landing::Small
+    } else {
+        Landing::Big
+    }
 }
