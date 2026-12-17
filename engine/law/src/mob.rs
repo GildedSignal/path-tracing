@@ -111,6 +111,15 @@ pub struct Row {
     /// multiplied by this. `1.0` is every other kind; the chicken's `0.6` is the jar's own number
     /// (`Vec3.multiply(1.0, 0.6, 1.0)` on `!onGround() && deltaMovement.y < 0.0`).
     pub fall_scale: f64,
+    /// `LivingEntity.aiStep`'s water sensitivity: `isSensitiveToWater() && isInWaterOrRain()` hurts
+    /// the body for `1.0` (drowning) every tick. `EnderMan` overrides the predicate to `true`;
+    /// every other kind inherits `LivingEntity`'s `false`.
+    pub water_sensitive: bool,
+    /// `EnderMan.hurtServer`'s tail: after a hurt from a non-living source, one `nextInt(bound)`
+    /// roll, and a `teleport()` on a zero. `0` is every other kind; the enderman's bound is `10`.
+    /// The teleport itself (five more draws and a move) is not landed — the roll is the draw the
+    /// trace reads.
+    pub hurt_teleport_roll: u8,
 }
 
 /// `LeapAtTargetGoal.canUse`'s distance band on the squared distance to the target: at least four
@@ -209,6 +218,8 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         attack_interval: if melee { 20 } else { 0 },
         goals,
         fall_scale: 1.0,
+        water_sensitive: false,
+        hurt_teleport_roll: 0,
     }
 }
 
@@ -314,7 +325,9 @@ pub const ELDER_GUARDIAN: Row = kind("minecraft:elder_guardian", &[]);
 /// `EntityTypes.ENDERMAN`: `EnderMan.registerGoals`'s row: `Melee` at 2.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) EnderMan$EndermanFreezeWhenLookedAt(1) WaterAvoidingRandomStrollGoal(7) LookAtPlayerGoal(8) RandomLookAroundGoal(8) EnderMan$EndermanLeaveBlockGoal(10) EnderMan$EndermanTakeBlockGoal(11).
 /// Its target goals, which the caller's foe slice stands in for: EnderMan$EndermanLookForPlayerGoal(1) HurtByTargetGoal(2) NearestAttackableTargetGoal(3) ResetUniversalAngerTargetGoal(4).
-pub const ENDERMAN: Row = kind("minecraft:enderman", &[slot(2, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })]);
+/// `EnderMan.isSensitiveToWater()` is `true` — water hurts it for `1.0` a tick — and `hurtServer`'s
+/// tail rolls `nextInt(10)` for a teleport after a non-living hurt.
+pub const ENDERMAN: Row = Row { water_sensitive: true, hurt_teleport_roll: 10, ..kind("minecraft:enderman", &[slot(2, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })]) };
 
 /// `EntityTypes.ENDERMITE`: `Endermite.registerGoals`'s rows: `Melee` at 2 and `Stroll` at 3.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) ClimbOnTopOfPowderSnowGoal(1) LookAtPlayerGoal(7) RandomLookAroundGoal(8).
