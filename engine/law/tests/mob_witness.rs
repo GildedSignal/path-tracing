@@ -214,9 +214,9 @@ fn the_kinds_are_the_jars_rows() {
     let head = text.lines().find_map(|l| l.strip_prefix("# kind\t")).expect("the column words");
     let names: Vec<&str> = std::iter::once("kind").chain(head.trim_end().split('\t')).collect();
     let table = walk::rows!("data/mob_kinds.tsv").names(&names);
-    assert_eq!(table.len(), KINDS.len(), "86 kinds outside MISC with a supplier");
+    assert_eq!(table.len(), KINDS.len(), "90 kinds whose supplier carries follow_range");
     let count = |column: &str| table.rows().iter().filter(|r| r.text(column) == "true").count();
-    assert_eq!((count("fire_immune"), count("far_spawn"), count("undead"), count("burns")), (12, 33, 17, 10));
+    assert_eq!((count("fire_immune"), count("far_spawn"), count("undead"), count("burns")), (12, 37, 17, 10));
     for (row, (name, kind)) in table.rows().iter().zip(KINDS) {
         assert_eq!(row.text("name"), name, "registry order");
         let bits = |column: &str| u64::from_str_radix(row.text(column), 16).unwrap_or_else(|_| panic!("{name} {column}"));
@@ -713,3 +713,99 @@ fn a_look_spends_its_countdown_once_a_turn() {
     assert_eq!(spent[80], 1, "an even tick: the ambient clock alone");
     assert_eq!(spent[81], 4, "the look is spent: its gate and the look-around's are asked again");
 }
+
+/// The draws a v9B kind's standing turn spends, one tick at a time: the ambient sound's `nextInt(1000)`
+/// on every tick and one per gate on the AI's parity (`Mob.serverAiStep`'s `(tickCount + id) % 2`, the
+/// first tick always). The counts are the ones nature's trace of each kind alone on stone carries —
+/// `sheep_still`, `wolf_still`, `creeper_still`, `enderman_still`, `blaze_still` — where a `nextDouble`
+/// is two LCG steps: the blaze's first turn is seven calls and nine steps, its height offset's
+/// `triangle` being the two doubles.
+#[test]
+fn a_standing_kinds_turn_is_its_own_rows_draws() {
+    fn turn(kind: &str, first: bool) -> Vec<Draw> {
+        let int = |n: usize| vec![Draw::Int(1); n];
+        // the ambient gate is drawn first and must stay a miss as the clock rises: 999 is over any
+        // tick a four-tick test reaches.
+        let clock = |n: usize| vec![Draw::Int(999); n];
+        let flt = |n: usize| vec![Draw::Float(0.5); n];
+        match kind {
+            // ambient, graze, stroll, look, look around
+            "sheep" => [clock(1), int(2), flt(2)].concat(),
+            // ambient, four hunts, stroll, look, look around
+            "wolf" => [clock(1), int(5), flt(2)].concat(),
+            // ambient, players, stroll, look, look around
+            "creeper" => [clock(1), int(2), flt(2)].concat(),
+            // ambient, endermites, stroll, look, look around, the block it takes
+            "enderman" => [clock(1), int(2), flt(2), int(1)].concat(),
+            // ambient, players, stroll, look, look around, then the height offset's two doubles
+            "blaze" => [clock(1), int(2), flt(2), if first { vec![Draw::Double(0.5); 2] } else { Vec::new() }].concat(),
+            other => panic!("{other} has no schedule to spend"),
+        }
+    }
+    for (kind, want) in [("sheep", [5, 1, 5, 1]), ("wolf", [8, 1, 8, 1]), ("creeper", [5, 1, 5, 1]),
+                         ("enderman", [6, 1, 6, 1]), ("blaze", [7, 1, 5, 1])] {
+        let world = ground();
+        let mut m = Mob::new(row_of(kind), Vec3::new(0.5, 0.0, 0.5), 1);   // id 1: ticks 1 and 3 are turns
+        m.on_ground = true;
+        let mut values = turn(kind, true);
+        values.extend([Draw::Int(999)]);                  // tick 2: the ambient clock alone
+        values.extend(turn(kind, false));                 // tick 3: the second turn
+        values.extend([Draw::Int(999)]);                  // tick 4
+        let mut draws = Record::new(&values);
+        let schedule = mob::schedule(kind).unwrap_or_else(|| panic!("no schedule for {kind}"));
+        for tick in 1..=4 {
+            let before = draws.taken();
+            m.think(schedule, &world, mob::Senses::default(), &mut draws);
+            assert_eq!(draws.taken() - before, want[tick - 1], "{kind}: tick {tick} draws");
+        }
+        assert!(m.running.iter().all(|on| !on), "{kind}: every gate was a miss");
+    }
+}
+
+/// A `Rule::Gate` is `EatBlockGoal`'s and `EndermanTakeBlockGoal`'s gate: one draw against the bound
+/// `Goal.reducedTickDelay` halves, and no start at all — the grass a sheep eats and the block an
+/// enderman carries are world edits no `Row` holds. A body asked for a hundred ticks draws a hundred
+/// gates and never runs one.
+#[test]
+fn a_gate_draws_once_a_turn_and_never_starts() {
+    const GRAZER: mob::Schedule = mob::Schedule { ambient: 120, voice: mob::Voice::Plain, burns: false, height: 0,
+        targets: &[],
+        goals: &[mob::slot(5, mob::MOVE | mob::LOOK | mob::JUMP, Rule::Gate { bound: 1000 })] };
+    let world = ground();
+    let mut m = Mob::new(&COW, Vec3::new(0.5, 0.0, 0.5), 1);
+    m.on_ground = true;
+    // a tick is the ambient's gate and, on the AI's parity, the graze's
+    let mut values = Vec::new();
+    for tick in 1..=100 {
+        values.push(Draw::Int(999));                      // under any clock: 999 misses every tick
+        if mob::ai_turn(tick, 1) { values.push(Draw::Int(1)); }
+    }
+    let mut draws = Record::new(&values);
+    for _ in 0..100 { m.think(&GRAZER, &world, mob::Senses::default(), &mut draws); }
+    assert_eq!(draws.taken(), 150, "the ambient's hundred and the gate's fifty turns");
+    assert!(m.running.iter().all(|on| !on), "the gate never starts");
+    assert!(m.route.is_empty() && m.forward == 0.0, "and nothing moves");
+}
+
+/// `Mob.baseTick`'s ambient hit spends what the kind's `getAmbientSound` costs: nothing for a silent
+/// kind (`Creeper`'s null), `getVoicePitch`'s two `nextFloat`s for one that names a sound, and the
+/// wolf's `nextInt(3)` before them — the draw that parts `wolf_still` at its seventeenth tick, where
+/// the gate fires and the jar spends one step more than a two-float pitch.
+#[test]
+fn an_ambient_hit_spends_what_the_kinds_sound_costs() {
+    let schedule = |voice| mob::Schedule { ambient: 120, voice, burns: false, height: 0, targets: &[], goals: &[] };
+    let world = ground();
+    for (voice, values) in [
+        (mob::Voice::Silent, vec![Draw::Int(0)]),
+        (mob::Voice::Plain, vec![Draw::Int(0), Draw::Float(0.5), Draw::Float(0.5)]),
+        (mob::Voice::Wolf, vec![Draw::Int(0), Draw::Int(0), Draw::Float(0.5), Draw::Float(0.5)]),
+    ] {
+        let mut m = Mob::new(&COW, Vec3::new(0.5, 0.0, 0.5), 1);
+        m.ambient = 5;                                    // a hit: `nextInt(1000)` returning zero is under it
+        let mut draws = Record::new(&values);
+        m.think(&schedule(voice), &world, mob::Senses::default(), &mut draws);
+        assert_eq!(draws.taken(), values.len(), "{voice:?}: the gate and the sound");
+        assert_eq!(m.ambient, -120, "{voice:?}: `Animal.getAmbientSoundInterval`'s reset");
+    }
+}
+
