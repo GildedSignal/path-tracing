@@ -5,16 +5,16 @@
 //! - `AbstractMinecart.<init>` (`@16-50`), `FeatureFlags.DEFAULT_FLAGS` (`@104-111`)
 //! - `AbstractMinecart.tick` (`@0-92`), `applyNaturalSlowdown` (`@946-966`),
 //!   `comeOffTrack` (`@694-744`), `getDefaultGravity` (`@476-484`), `exits` (`lambda$static$0`)
-//! - `OldMinecartBehavior.tick` (`@58-240`), `moveAlongTrack` (`@242-970`),
-//!   `getPos` (`@1140-1359`), `getPosOffs` (`@972-1138`), `getSlowdownFactor` (`@1533-1542`),
-//!   `pushAndPickupEntities` (`@0-242`)
+//! - `OldMinecartBehavior.tick` (`@58-368`, and `@173-341` is the facing), `moveAlongTrack`
+//!   (`@242-970`), `getPos` (`@1140-1359`), `getPosOffs` (`@972-1138`), `getSlowdownFactor`
+//!   (`@1533-1542`), `pushAndPickupEntities` (`@0-242`)
 //! - `AbstractMinecart.push` (`@0-202`), `pushOtherMinecart` (`@0-188`),
 //!   `activateMinecart` (`@616-620`), `getMaxSpeed` (`@608-616`)
 //! - the four `activateMinecart` overrides: `Minecart` (`@65-92`), `MinecartTNT` (`@0-17`),
 //!   `MinecartHopper` (`@0-27`), `MinecartCommandBlock` (`@0-35`)
-//! - `MinecartFurnace.tick` (`@49-110`), `getMaxSpeed` (`@105-123`),
+//! - `MinecartFurnace.tick` (`@49-110`, the fuel's one draw is `@61-110`), `getMaxSpeed` (`@105-123`),
 //!   `applyNaturalSlowdown` (`@136-177`), `calculateNewPushAlong` (`@177-208`),
-//!   `addFuel` (`@227-261`)
+//!   `addFuel` (`@227-261`), `<init>` (`@6-18`: an empty tank and a zero push)
 //!
 //! Two parts of a cart's tick are another module's and are named here so a reader does not look
 //! for them: the activator rail's *question* is this module's ([`CartKind::activation`]), but the
@@ -271,6 +271,55 @@ pub struct Minecart {
     pub velocity: Vec3,
 }
 
+/// `OldMinecartBehavior.tick` (`@173-341`): a cart's facing is its own displacement's angle, so the
+/// rail run writes it and the cart's push reads it ([`push`]'s `0.8f` gate). The two fields are
+/// `Entity`'s rotation and `AbstractMinecart.flipped`; the pitch is set to zero by the same block and
+/// read by nobody, so it is not held.
+///
+/// The about-face is the jar's own: a turn of `170` degrees or more flips the sprite instead of
+/// spinning it, which is why a cart leaving on tick 1 reads `360` (the spawn `0` turned round) and
+/// why its `FlippedRotation` goes true. A displaced cart keeps the facing it had while its move is
+/// under [`FACE_MOVE_SQR`], so the cart crawling to the top of a rise stands still long enough to
+/// turn only when it starts rolling back.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Facing {
+    /// `Entity.getYRot()` in degrees.
+    pub yaw: f32,
+    /// `AbstractMinecart.isFlipped()`: the sprite faces the other way.
+    pub flipped: bool,
+}
+
+impl Facing {
+    /// `AbstractMinecart.<init>` (`@16-50`, `flipped = false`) with the rotation a body is created
+    /// at: `EntityType.create` leaves `0`, and a `/summon`'s `Rotation` tag or the spawner's yaw
+    /// writes the other number (`Entity.snapTo`). A body therefore starts facing the way it was
+    /// placed, not the way it will move.
+    pub const fn summoned(yaw: f32) -> Self {
+        Self { yaw, flipped: false }
+    }
+
+    /// One tick's facing: `from` is the position the tick started at — `xo`/`zo`, which the level
+    /// writes before the body ticks (`ServerLevel.tickNonPassenger`) — and `to` the one it ends at.
+    pub fn turned(self, from: Vec3, to: Vec3) -> Self {
+        let (dx, dz) = (from.x - to.x, from.z - to.z);
+        let mut yaw = self.yaw;
+        if dx * dx + dz * dz > FACE_MOVE_SQR {
+            // `(float) (Mth.atan2(dz, dx) * 180.0 / PI)`, then the half turn a flipped sprite owes.
+            yaw = (math::atan2(dz, dx) * FACE_HALF_TURN as f64 / std::f64::consts::PI) as f32;
+            if self.flipped {
+                yaw += FACE_HALF_TURN;
+            }
+        }
+        let turn = math::wrap_degrees(yaw - self.yaw);
+        let mut flipped = self.flipped;
+        if turn < -FACE_TURN_GATE || turn >= FACE_TURN_GATE {
+            yaw += FACE_HALF_TURN;
+            flipped = !flipped;
+        }
+        Self { yaw: yaw % FACE_FULL_TURN, flipped }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CartConditions {
     pub in_water: bool,
@@ -332,6 +381,16 @@ pub const PUSH_SCALE: f64 = 0.10000000149011612;
 /// `AbstractMinecart.pushOtherMinecart` (`@121-127`): two carts facing each other by more than
 /// `0.8f` of the cart's own facing push; a broadside does not.
 pub const PUSH_FACING_GATE: f64 = 0.800000011920929;
+/// `OldMinecartBehavior.tick` (`@213-228`): the facing follows this tick's move only when its
+/// squared horizontal length clears `0.001`, so a cart creeping a hundredth a tick keeps the yaw it
+/// had — the gate a slow start (or the top of a climb) hides behind.
+pub const FACE_MOVE_SQR: f64 = 0.001;
+/// `OldMinecartBehavior.tick` (`@290-306`): a facing that turns by `170` degrees or more
+/// about-faces — the sprite is drawn from the other end (`flipped`) rather than spun round.
+pub const FACE_TURN_GATE: f32 = 170.0;
+/// The half turn (`180.0f`) an about-face adds, and the `360.0f` the tick ends by taking off.
+pub const FACE_HALF_TURN: f32 = 180.0;
+pub const FACE_FULL_TURN: f32 = 360.0;
 
 /// `Mth.clamp(double, double, double)`.
 #[inline]
@@ -720,7 +779,8 @@ fn push_along(push: Vec3, movement: Vec3) -> Vec3 {
 
 /// `MinecartFurnace`: the cart plus the two fields its class adds. `push` is the fuel's direction,
 /// stored as it comes — `addFuel` writes `position - player`, not a unit vector — and `fuel` is in
-/// ticks.
+/// ticks. [`Default`](FurnaceCart::default) is the body a summon makes (`<init>` `@6-18`: no fuel,
+/// no push).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FurnaceCart {
     pub cart: Minecart,
@@ -730,15 +790,33 @@ pub struct FurnaceCart {
 
 impl FurnaceCart {
     /// `MinecartFurnace.tick` (`@49-110`) on the server: the cart's own tick with the furnace's two
-    /// overrides, then the fuel burns one tick and a spent push clears.
-    pub fn tick(&mut self, world: &impl WorldMut, mut c: CartConditions) {
+    /// overrides, then the fuel burns one tick, a spent push clears, and — the last thing the tick
+    /// does — a tank that is still not empty draws the cart's own random once
+    /// (`random.nextInt(4) == 0` gates the smoke). The draw is one LCG step whatever it returns, so a
+    /// fuelled cart's random walks where an empty one's stands.
+    ///
+    /// `facing` is the body's rotation, written the way every cart's tick writes it: this tick is
+    /// `AbstractMinecart.tick` plus the tank, so a furnace cart that goes round a curve is faced by
+    /// the same [`Facing::turned`] a plain one is.
+    pub fn tick(
+        &mut self,
+        world: &impl WorldMut,
+        mut c: CartConditions,
+        facing: &mut Facing,
+        random: &mut math::JavaRandom,
+    ) {
         c.kind = CartKind::Furnace;
+        let from = self.cart.position;
         self.cart.step(world, c, Some(&mut self.push));
+        *facing = facing.turned(from, self.cart.position);
         if self.fuel > 0 {
             self.fuel -= 1;
         }
         if self.fuel <= 0 {
             self.push = Vec3::default();
+        }
+        if self.fuel > 0 {
+            random.next_int(4);
         }
     }
 
