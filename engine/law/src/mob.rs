@@ -966,6 +966,13 @@ pub enum Rule {
     /// `RemoveBlockGoal` over `MoveToBlockGoal` (a zombie's turtle egg): its wait counts down on its
     /// turns, and spent it finds no block and redraws `reduced(200 + nextInt(200))`.
     Seek,
+    /// `FleeSunGoal`: no target, bright outside, on fire, sky over the head and no helmet — then
+    /// `getHidePos` walks ten candidate cells, each three draws (`nextInt(20)`, `nextInt(6)`,
+    /// `nextInt(20)` offset from the body's cell), keeping the first that hides from the sky and
+    /// scores under `0.0` on `getWalkTargetValue`. `PathfinderMob.getWalkTargetValue` is `0.0` for
+    /// every kind here, so no candidate scores under it and the search always spends all thirty
+    /// draws and finds nothing; a kind that overrides the value is a field away.
+    FleeSun { speed_modifier: f64 },
 }
 
 /// A kind's schedule: `getAmbientSoundInterval` (`Mob` 80, `Animal` 120), what its ambient sound
@@ -1097,8 +1104,9 @@ pub const ZOMBIE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plai
     ],
 };
 
-/// `AbstractSkeleton.registerGoals`: restrict-sun 2, flee-sun 3 and avoid-wolf 3 (no draw before a
-/// fire or a wolf), the stroll 5, look 6, look around 6; the bow goal `reassessWeaponGoal` adds draws
+/// `AbstractSkeleton.registerGoals`: restrict-sun 2 (no draw — it sets the navigation's avoid-sun
+/// flag, which the law does not carry), flee-sun 3 and avoid-wolf 3 (no draw before a fire or a
+/// wolf), the stroll 5, look 6, look around 6; the bow goal `reassessWeaponGoal` adds draws
 /// nothing without a target. Its targets: hurt-by 1, then players 2, golems 3 and baby turtles 3.
 pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: true, height: 0, ai_step_draws: 0,
     targets: &[
@@ -1107,6 +1115,7 @@ pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Pl
         slot(3, TARGET, Rule::Hunt { player: false }),
     ],
     goals: &[
+        slot(3, MOVE, Rule::FleeSun { speed_modifier: 1.0 }),
         slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
         slot(6, LOOK, Rule::Look { range: 8.0 }),
         slot(6, MOVE | LOOK, Rule::LookAround),
@@ -1322,6 +1331,11 @@ pub struct Senses<'a> {
     /// reads the target falls back to the nearest body — the caller's foe slice stands in for the
     /// target selector the path does not run.
     pub has_target_selector: bool,
+    /// `LivingEntity.isOnFire` — `Entity.remainingFireTicks > 0`, read before the move.
+    pub on_fire: bool,
+    /// `Level.isBrightOutside()` and `Level.canSeeSky(blockPosition())` at the body's eye:
+    /// the day the sky leaves and the column the sky reaches.
+    pub sky: (bool, bool),
     /// The bodies `Sensing` holds, which a melee, a leap or a shot spends its target on.
     pub foes: &'a [Body],
 }
@@ -1496,6 +1510,22 @@ impl Mob {
                 if self.count[i] > 0 { self.count[i] -= 1 } else { self.count[i] = clock::reduced(200 + r.next_int(200)) }
                 false
             }
+            // FleeSunGoal.canUse: no target, bright outside, on fire, sky over the head, no helmet
+            // (the law carries no equipment, so the slot is always empty) — then getHidePos.
+            Rule::FleeSun { .. } => {
+                if self.target.is_some() || !s.sky.0 || !s.on_fire || !s.sky.1 { return false; }
+                // getHidePos: ten candidates, each three draws (nextInt(20), nextInt(6), nextInt(20)
+                // as the offset from the body's cell), kept when it hides from the sky and scores
+                // under 0.0 on getWalkTargetValue. `PathfinderMob.getWalkTargetValue` is 0.0 for
+                // every kind here and no skeleton kind overrides it, so no candidate is ever kept:
+                // the search spends all thirty draws and finds nothing.
+                for _ in 0..10 {
+                    r.next_int(20);
+                    r.next_int(6);
+                    r.next_int(20);
+                }
+                false
+            }
             Rule::Stroll { interval, xz, y, .. } => {
                 if self.no_action_time >= 100 || r.next_int(clock::reduced(interval)) != 0 { return false; }
                 let Some(point) = stroll_point(world, self.position, xz, y, s.in_water, r) else { return false };
@@ -1587,6 +1617,7 @@ impl Mob {
                 }
             }
             Rule::Seek => false,
+            Rule::FleeSun { .. } => false,               // never starts (no hide pos), so never continues
             Rule::Stroll { .. } => !self.route.is_empty(),
             // MeleeAttackGoal with `followingTargetEvenIfNotSeen` false: a live target and a path.
             Rule::Melee { .. } => target && !self.route.is_empty(),

@@ -5962,12 +5962,15 @@ impl<'a, W: World> SimWorld<'a, W> {
                 foes.push(crate::mob::player_body(p.state.position));
             }
         }
+        let eye = block_pos(e.position.plus(Vec3::new(0.0, e.eye_height as f64, 0.0)));
         let senses = crate::mob::Senses {
             in_water: water > 0.0,
             floats: water > threshold || self.fluid_tracker(e.aabb(), FluidKind::Lava).0 > 0.0,
             player: self.player.as_ref().map(|p| p.state.position.minus(e.position).length_sqr()),
             player_at,
             has_target_selector: false, // set by `Mob::think` from the schedule's targets
+            on_fire: e.fire_ticks > 0,
+            sky: crate::mob::daylight(&self.world, eye, self.max_y),
             foes: &foes,
         };
         let (at, on_ground, velocity, yaw) = (e.position, e.on_ground, e.velocity, e.yaw);
