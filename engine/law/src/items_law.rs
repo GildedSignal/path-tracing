@@ -490,6 +490,22 @@ pub fn crossbow_volley(is_firework: bool, multishot: bool, has_infinite_material
     }
 }
 
+/// `Entity.calculateViewVector @0-67` — the aim `CrossbowItem.shootProjectile @91-148` turns by the
+/// fan quaternion (the identity at one projectile's zero angle: joml's `transform` has no identity
+/// shortcut, but a zero vector part leaves every non-zero component exact) and fires through plain
+/// `Projectile.shoot`: the table cos/sin of `-yaw * 0.017453292f` and `pitch * 0.017453292f` — float
+/// ops, the negated yaw looked up at the mirrored index — multiplied in float. The components stay
+/// floats: `toVector3f` and `shoot`'s widening are exact round-trips.
+pub fn calculate_view_vector(pitch: f32, yaw: f32) -> (f32, f32, f32) {
+    let p = pitch * 0.017453292f32;
+    let y = -yaw * 0.017453292f32;
+    let cy = crate::math::cos(y as f64);
+    let sy = crate::math::sin(y as f64);
+    let cp = crate::math::cos(p as f64);
+    let sp = crate::math::sin(p as f64);
+    (sy * cp, -sp, cy * cp)
+}
+
 // =================================================================================== ender eye
 
 /// `EnderEyeItem.use @99-118`: `findNearestMapStructure(StructureTags.EYE_OF_ENDER_LOCATED,
