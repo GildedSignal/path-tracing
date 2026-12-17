@@ -1106,9 +1106,20 @@ impl SimPlayer {
         self.state.profile.use_item_speed_multiplier = Some(crate::player::USE_EFFECTS_SPEED_MULTIPLIER);
     }
 
-    /// `updatingUsingItem`'s one step: a countdown spends a tick and completes at zero
-    /// ([`crate::items::use_item_tick`]); a release-only row waits for the release.
+    /// `updatingUsingItem`'s one step: `ItemStack.onUseTick` first — a consumable's emit, asked with
+    /// the pre-decrement remaining ([`crate::items_law::should_emit_particles_and_sounds`]) — then
+    /// the countdown spends a tick and completes at zero ([`crate::items::use_item_tick`]); a
+    /// release-only row waits for the release.
     fn tick_use(&mut self) {
+        let Some(using) = self.using else { return };
+        let item = self.slots.get(&using.slot).map(|stack| stack.item);
+        if let Some(item) = item {
+            if let Some(consumable) = crate::player::held(item).consumable {
+                if crate::items_law::should_emit_particles_and_sounds(consumable.consume_ticks, using.remaining) {
+                    crate::items_law::emit_particles_and_sounds_draws(&mut self.random, 5);
+                }
+            }
+        }
         let Some(using) = self.using.as_mut() else { return };
         if !crate::items::use_item_tick(&mut using.remaining, false, using.on_release) { return; }
         let using = self.using.take().expect("a use in progress");
@@ -1131,6 +1142,9 @@ impl SimPlayer {
         let Some(stack) = self.slots.get(&using.slot).copied() else { return };
         let row = crate::items_law::row(stack.item);
         if let Some(consumable) = crate::player::held(stack.item).consumable {
+            // `Consumable.onConsume`'s completion emit and the food listener's two sounds, off the
+            // body's random, before the eat itself writes the food data.
+            crate::items_law::consume_completion_draws(&mut self.random, consumable.has_food);
             crate::items::eat(&mut self.state.food_level, &mut self.state.saturation, &consumable);
         }
         let taken = row.map_or(1, |row| row.use_cost.count);
