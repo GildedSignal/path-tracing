@@ -1,21 +1,18 @@
-//! Mojang 26.2 entity pushing (`Entity.push`, `LivingEntity.pushEntities`,
-//! `EntitySelector.pushableBy`, `AbstractBoat.push`, `Shulker`, `HappyGhast`),
-//! entity cramming, solid entity colliders, and an O(N) bit-exact `SpatialCrowdIndex`
-//! matching `EntitySectionStorage.forEachAccessibleNonEmptySection` traversal order.
+//! Mojang 26.2 entity pushing (`Entity.push`, `LivingEntity.pushEntities`, `EntitySelector.pushableBy`,
+//! `AbstractBoat.push`, `Shulker`, `HappyGhast`), entity cramming, solid entity colliders, and an O(N)
+//! bit-exact `SpatialCrowdIndex` matching `EntitySectionStorage.forEachAccessibleNonEmptySection` order.
 //!
-//! It also holds the contact **surface** the level adds to a cell: the snow a cell takes from the
-//! cell above it, farmland's tick and its landing, the sponge's search and the wet sponge's dry,
-//! and the environment attributes a dimension carries for the bed, the anchor and the sponge
+//! It also holds the contact **surface** the level adds to a cell: the snow a cell takes from the cell
+//! above it, farmland's tick and its landing, the sponge's search and the wet sponge's dry, and the
+//! environment attributes a dimension carries for the bed, the anchor and the sponge
 //! (`DimensionSurface`). The cell's own body answers stay one row elsewhere: `climb::Surface`
 //! (`models.tsv`), `core::fall_on`, and `world::ContactDamage`.
 //!
-//! Ported from:
-//! - `lab/results/local-20261118-1812-1-0-port-entity-push-and-crowd-loop/dossier.md`
-//! - `lab/results/local-20261115-1337-1-0-port-ordered-push-query/dossier.md`
-//! - `lab/results/local-20261115-1340-1-0-port-push-order-noncommuting/dossier.md`
-//! - `lab/results/local-20261115-1302-1-0-port-push-threshold/dossier.md`
-//! - the blocks dossier's §3.4 (snow, farmland, sponge), §3.5 (bed, respawn anchor) and §3.13
-//!   (the entity-interaction surfaces), read again from `server-26.2.jar` for every offset here
+//! Ported from the dossiers `lab/results/local-20261118-1812-1-0-port-entity-push-and-crowd-loop`,
+//! `local-20261115-1337-1-0-port-ordered-push-query`, `-1340-1-0-port-push-order-noncommuting` and
+//! `-1302-1-0-port-push-threshold`, and the blocks dossier's §3.4 (snow, farmland, sponge), §3.5 (bed,
+//! respawn anchor) and §3.13 (the entity-interaction surfaces), read again from `server-26.2.jar` for
+//! every offset here.
 
 use crate::basis::cell::{BlockId, StateId, WorldMut};
 use crate::cell_state::CellState;
@@ -83,17 +80,14 @@ enum SolidRule { Never, WhileAlive, WhileGrown, Always }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PushRule { Always, BoatYGate, UnlessSleeping, Never }
 
-/// One row per distinct behaviour — the facts the override classes decided, as data: `live` (the
-/// only kinds whose `isPushable` reads the life flags), `crowd` (the only kinds that run
-/// `pushEntities` as a mover), `solid`, and `push`.
+/// One row per distinct behaviour — the facts the override classes decided, as data: `live` (the only
+/// kinds whose `isPushable` reads the life flags), `crowd` (the only kinds that run `pushEntities` as a
+/// mover), `solid`, and `push`. The class tree is this table; the `match`es it replaced were the same
+/// six-way partition written three more times.
 ///
-/// The class tree is this table. The `match`es it replaced were the same six-way partition written
-/// three more times, and each one had to be kept in step with the others.
-///
-/// `live` and `crowd` coincide on every row this law has, and they are still two columns: one is
-/// `isPushable`'s gate (a property of the body), the other is `pushEntities` running (a property
-/// of `aiStep`). The jar splits them across two declarations, so a kind can join one without the
-/// other; a reader answering a new class fills both, and today's answers are the same boolean.
+/// `live` and `crowd` coincide on every row here and are still two columns: one is `isPushable`'s gate
+/// (a property of the body), the other `pushEntities` running (a property of `aiStep`), and the jar
+/// splits them across two declarations, so a kind can join one without the other.
 #[derive(Clone, Copy)]
 struct ContactRow { live: bool, crowd: bool, solid: SolidRule, push: PushRule }
 
@@ -166,8 +160,8 @@ impl Default for ContactEntity {
 }
 
 impl ContactEntity {
-    /// The one construction the three kinds share: where the body is, how fast it is going, the box
-    /// its kind has, and the kind. Every other field is `Default`'s.
+    /// The one construction the three kinds share: where the body is, how fast it is going, the box its
+    /// kind has, and the kind. Every other field is `Default`'s.
     fn of(position: Vec3, velocity: Vec3, aabb: Aabb, kind: ContactKind) -> Self {
         Self { position, velocity, aabb, kind, ..Self::default() }
     }
@@ -320,10 +314,10 @@ pub const fn can_be_collided_with(entity: &ContactEntity) -> bool {
     }
 }
 
-/// `LivingEntity.pushEntities @141-156`, the one cramming gate: fires only when the rule is on,
-/// the neighbour list reaches the cap, the 1-in-4 roll comes up zero, and enough neighbours are
-/// standing. The roll and the count are read only once the earlier gates pass, so both arrive as
-/// thunks — a roll drawn early moves every later draw.
+/// `LivingEntity.pushEntities @141-156`, the one cramming gate: fires only when the rule is on, the
+/// neighbour list reaches the cap, the 1-in-4 roll comes up zero, and enough neighbours are standing. The
+/// roll and the count are read only once the earlier gates pass, so both arrive as thunks — a roll drawn
+/// early moves every later draw.
 #[inline]
 fn crammed(
     max: i32,
@@ -376,15 +370,15 @@ fn hash_key(key: u64) -> usize {
     (h ^ (h >> 32)) as usize
 }
 
-/// Slots reserved per body: a box spans at most `2 x 2` of the 2x2-block XZ cells.
+/// Slots reserved per body: a box spans at most `2 x 2` of the 2x2-block XZ cells. `NO_SLOT` is an
+/// empty bucket head or a slot in no bucket, and `spans`' `OVERSIZED` says the body is on the oversized
+/// list and holds no bucket slot at all.
 const SLOTS: usize = 4;
-/// `NO_SLOT`: an empty bucket head, or a slot that is in no bucket.
 const NO_SLOT: u32 = u32::MAX;
-/// `spans[i]` sentinel: the body is on the oversized list and holds no bucket slot at all.
 const OVERSIZED: u8 = u8::MAX;
 
-/// The widened section box a candidate must sit in, computed once per query: three bounds on each
-/// axis, so a body's section is held or not by one comparison per axis.
+/// The widened section box a candidate must sit in, computed once per query: three bounds on each axis,
+/// so a body's section is held or not by one comparison per axis.
 struct Frame {
     min: [i32; 3],
     max: [i32; 3],
@@ -446,20 +440,16 @@ struct Query<'a> {
 /// O(N) spatial index for crowd pushes, **relocatable one body at a time**.
 ///
 /// A body is binned in the 2x2-block XZ cells its box overlaps, up to `SLOTS` of them; a box wider
-/// than that is held on one `large_entities` list instead, and a box a broad phase cannot bin at
-/// all is held nowhere. Every bucket is an intrusive doubly-linked list of slots, `slot = body *
-/// SLOTS + k`, so one body's cells come out and go back in O(1). `relocate` is `unlink` + `bin`, and
-/// `bin` is the function `rebuild` calls: a relocated index and a rebuilt one are *the same code*,
-/// not two implementations that have to agree. That is the property to keep if this type is edited.
+/// than that is held on one `large_entities` list instead, and a box a broad phase cannot bin at all is
+/// held nowhere. Every bucket is an intrusive doubly-linked list of slots, `slot = body * SLOTS + k`,
+/// so one body's cells come out and go back in O(1). `relocate` is `unlink` + `bin`, and `bin` is the
+/// function `rebuild` calls: a relocated index and a rebuilt one are *the same code*. That is what
+/// makes a tick O(N) — vanilla interleaves `travel` and `pushEntities` per body, so rebuilding per
+/// mover is O(N) work N times, and at 10^9 bodies that is the whole budget.
 ///
-/// That is what makes a tick O(N). Vanilla interleaves `travel` and `pushEntities` per body, so body
-/// `i`'s position changes *between* mover `i-1`'s query and mover `i`'s; rebuilding per mover is
-/// O(N) work N times, O(N^2) — at 10^9 bodies, the whole budget.
-///
-/// Neighbours come out of `query_pushable` in exact Mojang `EntitySectionStorage` order (`sx`
-/// ascending signed, then the masked `(sz, sy)` key, then the body's index). The order is applied
-/// by the sort at the end of the query, so a bucket's internal order never matters — which is why
-/// re-binning may append anywhere in a list.
+/// Neighbours come out of `query_pushable` in exact Mojang `EntitySectionStorage` order (`sx` ascending
+/// signed, then the masked `(sz, sy)` key, then the body's index), applied by the sort at the end of
+/// the query, so a bucket's internal order never matters and re-binning may append anywhere in a list.
 pub struct SpatialCrowdIndex {
     // Open-addressed hash table from packed `(cx, cz)` cell to bucket id; generation-stamped, one
     // generation per `rebuild`, so a rebuild never has to clear it.
@@ -696,12 +686,11 @@ impl SpatialCrowdIndex {
         }
     }
 
-    /// Queries pushable neighbors for `entities[mover_idx]` using its plain bounding box
-    /// (zero inflate) and writes body indices into `out` in exact Mojang `EntitySectionStorage`
-    /// order.
+    /// Queries pushable neighbors for `entities[mover_idx]` using its plain bounding box (zero inflate)
+    /// and writes body indices into `out` in exact Mojang `EntitySectionStorage` order.
     ///
-    /// Takes `&self`: a built index is a read-only fact about where the bodies are, so one index
-    /// serves every mover — the movers can be queried in any order, or at the same time.
+    /// Takes `&self`: a built index is a read-only fact about where the bodies are, so one index serves
+    /// every mover — the movers can be queried in any order, or at the same time.
     pub fn query_pushable(&self, entities: &[ContactEntity], mover_idx: usize, out: &mut Vec<usize>) {
         out.clear();
         let mover = &entities[mover_idx];
@@ -737,9 +726,8 @@ impl SpatialCrowdIndex {
 
     /// One step of the crowd, on an index the caller has kept current.
     ///
-    /// This does **not** re-derive the index from the positions: `relocate` is the one edit per
-    /// move or spawn, so a step is one query per mover and nothing else. Between those edits the
-    /// answer cannot change — a query reads a body's section, its box and its bucket, no more.
+    /// This does **not** re-derive the index from the positions: `relocate` is the one edit per move or
+    /// spawn, so a step is one query per mover and nothing else.
     pub fn push_step(
         &mut self,
         entities: &mut [ContactEntity],
@@ -1083,26 +1071,17 @@ pub struct DimensionSurface {
 }
 
 impl DimensionSurface {
-    /// `overworld`: `bed_rule {can_set_spawn: always, can_sleep: when_dark}`; the other two
-    /// attributes are omitted, so the defaults stand.
-    pub const OVERWORLD: Self = Self {
-        bed_rule: crate::player::death::BedRule::CAN_SLEEP_WHEN_DARK,
-        respawn_anchor_works: false,
-        water_evaporates: false,
-    };
+    /// `overworld`: `bed_rule {can_set_spawn: always, can_sleep: when_dark}`; the other two attributes are
+    /// omitted, so the registry's defaults stand.
+    pub const OVERWORLD: Self =
+        Self { bed_rule: crate::player::death::BedRule::CAN_SLEEP_WHEN_DARK, respawn_anchor_works: false, water_evaporates: false };
     /// `the_nether`: `bed_rule {can_set_spawn: never, can_sleep: never, explodes: true}`,
     /// `respawn_anchor_works: true`, `water_evaporates: true`.
-    pub const NETHER: Self = Self {
-        bed_rule: crate::player::death::BedRule::EXPLODES,
-        respawn_anchor_works: true,
-        water_evaporates: true,
-    };
+    pub const NETHER: Self =
+        Self { bed_rule: crate::player::death::BedRule::EXPLODES, respawn_anchor_works: true, water_evaporates: true };
     /// `the_end`: the nether's bed rule, and the overworld's other two.
-    pub const END: Self = Self {
-        bed_rule: crate::player::death::BedRule::EXPLODES,
-        respawn_anchor_works: false,
-        water_evaporates: false,
-    };
+    pub const END: Self =
+        Self { bed_rule: crate::player::death::BedRule::EXPLODES, respawn_anchor_works: false, water_evaporates: false };
 }
 
 #[cfg(test)]
@@ -1111,34 +1090,23 @@ mod crowd_witness {
 
     const IMPULSE: f64 = 0.05_f32 as f64; // bits 3fa99999a0000000
 
-    // ---- the bodies and the draws every case below is built from ----
-
     /// A standing player at `x`, `y`, `z`: the player box, no velocity.
     fn body(x: f64, y: f64, z: f64) -> ContactEntity {
         ContactEntity::player(Vec3::new(x, y, z), Vec3::default())
     }
 
     /// The same body on the `y = 64` ground line the pair-law cases stand on.
-    fn at(x: f64, z: f64) -> ContactEntity {
-        body(x, 64.0, z)
-    }
+    fn at(x: f64, z: f64) -> ContactEntity { body(x, 64.0, z) }
 
     /// The body of a kind, there.
-    fn of(kind: ContactKind) -> ContactEntity {
-        ContactEntity { kind, ..at(0.0, 0.0) }
-    }
+    fn of(kind: ContactKind) -> ContactEntity { ContactEntity { kind, ..at(0.0, 0.0) } }
 
-    fn boat() -> ContactEntity {
-        ContactEntity::boat(Vec3::new(0.0, 64.0, 0.0), Vec3::default())
-    }
+    fn boat() -> ContactEntity { ContactEntity::boat(Vec3::new(0.0, 64.0, 0.0), Vec3::default()) }
 
     /// A player whose box bottom sits at `min_y`, the field `AbstractBoat.push`'s gate reads.
     fn player(min_y: f64, x: f64) -> ContactEntity {
         let mut p = ContactEntity::player(Vec3::new(x, min_y, 0.0), Vec3::default());
-        if !min_y.is_finite() {
-            p.aabb.min.y = min_y;
-            p.aabb.max.y = min_y;
-        }
+        if !min_y.is_finite() { p.aabb.min.y = min_y; p.aabb.max.y = min_y; }
         p
     }
 
@@ -1147,8 +1115,8 @@ mod crowd_witness {
         (e.velocity.x.to_bits(), e.velocity.y.to_bits(), e.velocity.z.to_bits())
     }
 
-    /// The `push` column of the contact table read through the pair law: a receiver at `x = 1`
-    /// beside a pusher at `x = 0`, and whether the receiver took the impulse.
+    /// The `push` column of the contact table read through the pair law: a receiver at `x = 1` beside a
+    /// pusher at `x = 0`, and whether the receiver took the impulse.
     fn moved(kind: ContactKind, sleeping: bool) -> bool {
         let mut receiver = ContactEntity { kind, sleeping, ..at(1.0, 0.0) };
         do_push(&mut receiver, &mut at(0.0, 0.0), false);
@@ -1171,9 +1139,7 @@ mod crowd_witness {
             self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
         }
-        fn between(&mut self, lo: f64, hi: f64) -> f64 {
-            lo + self.unit() * (hi - lo)
-        }
+        fn between(&mut self, lo: f64, hi: f64) -> f64 { lo + self.unit() * (hi - lo) }
     }
 
     /// The body one draw lands on at `pos`: every ninth a boat, every ninth-but-four a shulker, the
@@ -1293,9 +1259,9 @@ mod crowd_witness {
         assert!(!pushable_by(&a, &b), "a climbing body is not pushable");
     }
 
-    /// The contact table itself: for every kind, the three answers its row decides, and the merge
-    /// that settles `Minecart` against `Other`. A wrong row fails here by name, instead of through
-    /// three `match`es agreeing by luck.
+    /// The contact table itself: for every kind, the three answers its row decides, and the merge that
+    /// settles `Minecart` against `Other`. A wrong row fails here by name, instead of through three
+    /// `match`es agreeing by luck.
     #[test]
     fn the_contact_row_is_the_class_tree() {
         let living = [ContactKind::Living, ContactKind::Shulker, ContactKind::HappyGhast { baby: false }];
@@ -1310,10 +1276,9 @@ mod crowd_witness {
         assert!(living.iter().all(|&k| of(k).kind.row().live));
         assert!(!not_living.iter().any(|&k| of(k).kind.row().live));
 
-        // Column `crowd`: the same three kinds run `pushEntities` as movers. Two columns, two
-        // questions — `isPushable`'s gate and `aiStep`'s participation — so a kind may join one
-        // without the other; on every row this law has they answer alike, and that is asserted
-        // rather than assumed.
+        // Column `crowd`: the same three kinds run `pushEntities` as movers. Two columns, two questions
+        // — `isPushable`'s gate and `aiStep`'s participation — so a kind may join one without the other;
+        // on every row this law has they answer alike, and that is asserted rather than assumed.
         assert!(living.iter().all(|&k| of(k).kind.row().crowd));
         assert!(!not_living.iter().any(|&k| of(k).kind.row().crowd));
         for kind in every {
@@ -1322,8 +1287,8 @@ mod crowd_witness {
         }
 
         // The settle: `Minecart` and `Other` are ONE row, because the jar separates them only by
-        // `canCollideWith`, which this law does not implement. Pin the identity, so re-splitting
-        // them means changing this line and saying why.
+        // `canCollideWith`, which this law does not implement. Pin the identity, so re-splitting them
+        // means changing this line and saying why.
         assert_eq!(ContactKind::Minecart.index(), ContactKind::Other.index());
         for kind in [ContactKind::Minecart, ContactKind::Other] {
             assert!(!of(kind).kind.row().live, "{kind:?} is not a `LivingEntity`");
@@ -1344,8 +1309,8 @@ mod crowd_witness {
             e.pushable = false; assert!(!is_pushable(&e), "{kind:?} unpushable");
         }
 
-        // Column `push`: a shulker is a bare return, a sleeping body absorbs nothing, and the
-        // other four take the pair law (the boat behind its Y gate).
+        // Column `push`: a shulker is a bare return, a sleeping body absorbs nothing, and the other
+        // four take the pair law (the boat behind its Y gate).
         assert!(!moved(ContactKind::Shulker, false));
         assert!(!moved(ContactKind::Living, true));
         assert!(!moved(ContactKind::HappyGhast { baby: false }, true));
@@ -1440,18 +1405,16 @@ mod crowd_witness {
         against_mojang(base);
     }
 
-    /// `relocate` and `rebuild` must give the same index. One body moves, `relocate` is called for
-    /// it alone, and **every** mover's answer must equal a fresh `rebuild` of the same data — over
-    /// a sequence of such moves, in the order a tick makes them.
+    /// `relocate` and `rebuild` must give the same index. One body moves, `relocate` is called for it
+    /// alone, and **every** mover's answer must equal a fresh `rebuild` of the same data — over a sequence
+    /// of such moves, in the order a tick makes them.
     ///
     /// `rebuild` is judged against the literal O(N^2) section scan by
-    /// `spatial_crowd_index_is_bit_identical_to_mojang_section_order`, so this test ties
-    /// `relocate` to that scan without a third oracle.
-    ///
-    /// The scene carries what the three routes and both sentinels need: a dense cluster straddling
-    /// x = 0 and z = 0, boats and shulkers, a body wider than `SLOTS` cells (oversized, on the
-    /// `large_entities` list), and moves that cross a cell, cross a section, make a bucketed body
-    /// oversized, and make an oversized body bucketed again.
+    /// `spatial_crowd_index_is_bit_identical_to_mojang_section_order`, so this test ties `relocate` to that
+    /// scan without a third oracle. The scene carries what the three routes and both sentinels need: a
+    /// dense cluster straddling x = 0 and z = 0, boats and shulkers, a body wider than `SLOTS` cells
+    /// (oversized, on the `large_entities` list), and moves that cross a cell, cross a section, make a
+    /// bucketed body oversized, and make an oversized body bucketed again.
     #[test]
     fn relocate_one_body_equals_rebuilding_the_whole_index() {
         let mut rng = Lcg(7);
@@ -1465,8 +1428,8 @@ mod crowd_witness {
                 drawn(&mut rng, i, Vec3::new(x, (i % 3) as f64, z))
             })
             .collect();
-        // One body wider than SLOTS cells, so it lives on the oversized list and takes the probe
-        // route as a mover.
+        // One body wider than SLOTS cells, so it lives on the oversized list and takes the probe route
+        // as a mover.
         scene.push(ContactEntity { aabb: Aabb::new(-5.0, 0.0, -5.0, 5.0, 2.0, 5.0), ..body(0.0, 0.0, 0.0) });
 
         let mut grid = SpatialCrowdIndex::new();
@@ -1506,9 +1469,9 @@ mod crowd_witness {
         }
     }
 
-    /// What `relocate` bought, measured: one tick of `N` movers over `N` bodies, done the two
-    /// ways a tick can do it. `rebuild` inside the mover loop is what `sim` does today (O(N) per
-    /// mover); `rebuild` once plus one `relocate` per mover is O(1) per mover. Run with
+    /// What `relocate` bought, measured: one tick of `N` movers over `N` bodies, done the two ways a
+    /// tick can do it. `rebuild` inside the mover loop is what `sim` does today (O(N) per mover);
+    /// `rebuild` once plus one `relocate` per mover is O(1) per mover. Run with
     /// `--release --ignored --nocapture`.
     #[test]
     #[ignore]
@@ -1552,55 +1515,48 @@ mod crowd_witness {
         );
     }
 
-    /// The literal Mojang reference O(N^2) section scan, route-agnostic: it judges the mover's
-    /// own buckets, the cell probe and the oversized list alike. Returns the cram events.
+    /// The literal Mojang reference O(N^2) section scan, route-agnostic: it judges the mover's own
+    /// buckets, the cell probe and the oversized list alike. Returns the cram events.
     fn against_mojang(base: Vec<ContactEntity>) -> Vec<(usize, f32)> {
         let mut expected = base.clone();
         let mut expected_crams = Vec::new();
         for i in 0..expected.len() {
-            // The mover gate and the widened box, written out here rather than read from `crowd`
-            // and `Frame`: the oracle states them for itself, so a wrong column or widening cannot
-            // agree with itself and pass.
-            if !expected[i].alive
-                || expected[i].spectator
+            // The mover gate and the widened box are written out here rather than read from `crowd` and
+            // `Frame`: the oracle states them for itself, so a wrong column or widening cannot agree with
+            // itself and pass.
+            if !expected[i].alive || expected[i].spectator
                 || !matches!(expected[i].kind, ContactKind::Living | ContactKind::Shulker | ContactKind::HappyGhast { .. })
             {
                 continue;
             }
             let q = expected[i].aabb;
-            let (min_sx, min_sy, min_sz) = (section_coord(q.min.x - 2.0), section_coord(q.min.y - 4.0), section_coord(q.min.z - 2.0));
-            let (max_sx, max_sy, max_sz) = (section_coord(q.max.x + 2.0), section_coord(q.max.y), section_coord(q.max.z + 2.0));
+            let (min, max) = (
+                [section_coord(q.min.x - 2.0), section_coord(q.min.y - 4.0), section_coord(q.min.z - 2.0)],
+                [section_coord(q.max.x + 2.0), section_coord(q.max.y), section_coord(q.max.z + 2.0)],
+            );
             let mut hits = Vec::new();
             for j in 0..expected.len() {
-                let [sx, sy, sz] = section_of(expected[j].position);
-                if i == j || sx < min_sx || sx > max_sx || sy < min_sy || sy > max_sy || sz < min_sz || sz > max_sz {
-                    continue;
+                let s = section_of(expected[j].position);
+                if i != j && (0..3).all(|axis| min[axis] <= s[axis] && s[axis] <= max[axis])
+                    && q.intersects(expected[j].aabb) && pushable_by(&expected[i], &expected[j])
+                {
+                    hits.push((s[0], mojang_section_zy_key(s[1], s[2]), j));
                 }
-                if q.intersects(expected[j].aabb) && pushable_by(&expected[i], &expected[j]) {
-                    hits.push((sx, mojang_section_zy_key(sy, sz), j));
-                }
-            }
-            if hits.is_empty() {
-                continue;
             }
             hits.sort_unstable();
-            if hits.len() >= 24 && (i % 4 == 0) {
-                let standing = hits.iter().filter(|&&(.., j)| !expected[j].is_passenger).count();
-                if standing >= 24 {
-                    expected_crams.push((i, 6.0f32));
-                }
+            let standing = hits.iter().filter(|&&(.., j)| !expected[j].is_passenger).count();
+            if hits.len() >= 24 && i % 4 == 0 && standing >= 24 {
+                expected_crams.push((i, 6.0f32));
             }
             for &(.., j) in &hits {
                 push_two(&mut expected, j, i, false);
             }
         }
 
-        let mut actual = base;
-        let mut actual_crams = Vec::new();
+        let (mut actual, mut actual_crams) = (base, Vec::new());
         let mut index = SpatialCrowdIndex::new();
         index.rebuild(&actual);
         index.push_step(&mut actual, 24, |_, _| false, |i| (i % 4) as i32, |i, d| actual_crams.push((i, d)));
-
         assert_eq!(actual_crams, expected_crams);
         for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
             assert_eq!(bits(a), bits(e), "velocity mismatch at {i}");
