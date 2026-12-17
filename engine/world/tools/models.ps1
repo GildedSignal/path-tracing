@@ -39,6 +39,8 @@ try {
     if ($McVersion -eq '26.2') {
         & "$Jdk/java.exe" -cp $classpath ModelTable --mob-kinds ([IO.Path]::GetFullPath("$PSScriptRoot/../../law/tests/data/mob_kinds.tsv"))
         if ($LASTEXITCODE -ne 0) { throw 'ModelTable mob kinds failed' }
+        & "$Jdk/java.exe" -cp $classpath ModelTable --spawn-cycle ([IO.Path]::GetFullPath("$PSScriptRoot/../../law/tests/data/spawn_cycle.tsv"))
+        if ($LASTEXITCODE -ne 0) { throw 'ModelTable spawn cycle failed' }
     }
     # One state per family the 2.1b rule admitted, for the bit-exact shape test.
     $states = @('minecraft:oak_fence[east=true,north=false,south=false,waterlogged=false,west=true]',
