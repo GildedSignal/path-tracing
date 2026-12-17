@@ -5,12 +5,15 @@
 //! names the class and the offsets it reads and the test pins the reading, which is the only thing
 //! that keeps a later edit from changing it quietly. The numbers are the jar's own constants as
 //! `f64` bits — `0.1f` widened is `0x3fb99999a0000000`, not `0.1` — because the whole point of a
-//! row like `push` is where the widened float and the double part ways.
+//! row like `push` is where the widened float and the double part ways. The asks that a scene can
+//! put in front of the server — a hopper's `Enabled`, a TNT cart's `fuse`, a furnace's draw — are
+//! judged by the game in `minecart_nature_witness.rs`.
 
 use law::basis::cell::{BlockId, StateId};
+use law::math::JavaRandom;
 use law::minecart::{
-    contact, push, Activation, CartBody, CartConditions, CartKind, Contact, FurnaceCart, Minecart,
-    RailShape,
+    contact, push, Activation, CartBody, CartConditions, CartKind, Contact, Facing, FurnaceCart,
+    Minecart, RailShape,
 };
 use law::{BlockPos, Vec3};
 use std::collections::HashMap;
@@ -228,20 +231,29 @@ fn a_furnace_cart_burns_its_push() {
         push: Vec3::new(0.1, 0.0, 0.0),
         fuel: 3600,
     };
-    fed.tick(&cells, conditions);
+    let mut random = JavaRandom::new(31);
+    fed.tick(&cells, conditions, &mut Facing::default(), &mut random);
     assert_eq!(fed.cart.velocity.x.to_bits(), 0.32639999999999997f64.to_bits(), "0.8 * 0.3 + 0.1, then the 0.96");
     assert_eq!(fed.push, Vec3::new(0.1, 0.0, 0.0), "the push lies along the movement and keeps its length");
     // The move is clamped to the furnace's `0.2`, and what the push carries afterwards is not.
     assert_eq!(fed.cart.position, Vec3::new(2.7, 0.0625, 2.5), "half of `0.4` on land, so the move is 0.2");
     assert_eq!(fed.fuel, 3599, "the fuel burns after the move");
+    // `MinecartFurnace.tick @61-110`: a tank that still holds fuel draws `nextInt(4)` once — one LCG
+    // step, whichever way the smoke's gate falls — so the cart's own random walks a step a tick.
+    let mut one_step = JavaRandom::new(31);
+    one_step.consume_count(1);
+    assert_eq!(random.next_long(), one_step.next_long(), "one draw a fuelled tick");
 
     let mut spent = FurnaceCart {
         cart: Minecart { position: Vec3::new(2.5, 0.0625, 2.5), velocity: Vec3::new(0.2, 0.0, 0.0) },
         push: Vec3::default(),
         fuel: 0,
     };
-    spent.tick(&cells, conditions);
+    let mut random = JavaRandom::new(31);
+    spent.tick(&cells, conditions, &mut Facing::default(), &mut random);
     assert_eq!(spent.cart.velocity.x.to_bits(), 0.18816f64.to_bits(), "0.98 then the 0.96, so no fuel still coasts");
+    let mut still = JavaRandom::new(31);
+    assert_eq!(random.next_long(), still.next_long(), "an empty tank draws nothing");
 
     // `MinecartFurnace.addFuel @227-261`: 3600 a can, refused whole past 32000, and the push is
     // `position - player`, not a unit vector.

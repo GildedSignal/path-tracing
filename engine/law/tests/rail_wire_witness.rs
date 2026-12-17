@@ -22,7 +22,7 @@
 mod walk;
 
 use law::basis::cell::{BlockId, StateId};
-use law::minecart::{Activation, CartConditions, CartKind, Minecart, RailShape};
+use law::minecart::{Activation, CartConditions, CartKind, Facing, Minecart, RailShape};
 use law::rail_wire::{rail_under, tick};
 use law::{BlockPos, Vec3};
 use std::collections::HashMap;
@@ -226,7 +226,7 @@ fn rail_wire_witness() {
         assert!(ticks > 0, "{name}: no jar rows");
         let mut s = scene(name);
         for t in 1..=ticks {
-            let step = tick(&s.cells, &mut s.cart, s.cond);
+            let step = tick(&s.cells, &mut s.cart, s.cond, &mut Facing::default());
             if s.clamp_floor {
                 // `Entity.move` resolves the floor at y=0 before the next tick.
                 s.cart.position.y = 0.0;
@@ -276,7 +276,8 @@ fn the_rail_asks_the_cart_its_question() {
     let mut detector: Rails = Rails::new();
     put(&mut detector, [2, 0, 2], RailShape::EastWest, "detector_rail", true);
     let mut cart = Minecart { position: Vec3::new(2.5, 0.0625, 2.5), velocity: Vec3::new(0.2, 0.0, 0.0) };
-    let step = tick(&detector, &mut cart, conditions(CartKind::Rideable)).expect("on the detector rail");
+    let step = tick(&detector, &mut cart, conditions(CartKind::Rideable), &mut Facing::default())
+        .expect("on the detector rail");
     assert_eq!(cart.velocity.x.to_bits(), 0.192f64.to_bits(), "no brake, no boost, just the 0.96");
     assert_eq!(step.rail.activator, false);
     assert_eq!(step.activation, None, "a detector rail asks the cart nothing");
@@ -285,7 +286,8 @@ fn the_rail_asks_the_cart_its_question() {
     let mut brake: Rails = Rails::new();
     put(&mut brake, [2, 0, 2], RailShape::EastWest, "powered_rail", false);
     let mut cart = Minecart { position: Vec3::new(2.5, 0.0625, 2.5), velocity: Vec3::new(0.2, 0.0, 0.0) };
-    tick(&brake, &mut cart, conditions(CartKind::Rideable)).expect("on the golden rail");
+    tick(&brake, &mut cart, conditions(CartKind::Rideable), &mut Facing::default())
+        .expect("on the golden rail");
     assert_eq!(cart.velocity.x.to_bits(), 0.096f64.to_bits(), "halved, then the 0.96");
 
     // `OldMinecartBehavior.tick @119-162`: over an activator rail the cart's kind is asked, with
@@ -301,7 +303,8 @@ fn the_rail_asks_the_cart_its_question() {
         let mut activator: Rails = Rails::new();
         put(&mut activator, [2, 0, 2], RailShape::EastWest, "activator_rail", powered);
         let mut cart = Minecart { position: Vec3::new(2.5, 0.0625, 2.5), velocity: Vec3::new(0.2, 0.0, 0.0) };
-        let step = tick(&activator, &mut cart, conditions(cart_kind)).expect("on the activator rail");
+        let step = tick(&activator, &mut cart, conditions(cart_kind), &mut Facing::default())
+            .expect("on the activator rail");
         assert_eq!(step.rail.activator, true);
         assert_eq!(step.activation, Some(want), "{cart_kind:?} on a powered={powered} activator rail");
         assert_eq!(cart.velocity.x.to_bits(), 0.192f64.to_bits(), "an activator rail brakes nothing");

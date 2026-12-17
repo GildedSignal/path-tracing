@@ -17,6 +17,9 @@
 //!   was over before the move — `OldMinecartBehavior.tick` reads its state once (`@70-93`) and
 //!   asks that state after `moveAlongTrack` (`@119-162`), so a cart that crosses onto an activator
 //!   rail this tick is asked on the next one.
+//!   The facing is written the same way and for the same reason: `@173-341` turns the cart to the
+//!   direction its own move points at, which is a body fact the caller carries between ticks
+//!   ([`Facing`]), so it is handed in and written back rather than returned.
 //!
 //! Three things are deliberately *not* answered here, because they are another generator's:
 //!
@@ -34,7 +37,9 @@
 //!   and the boost are `state.is(Blocks.POWERED_RAIL)` and not the `powered` property.
 
 use crate::basis::cell::WorldMut;
-use crate::minecart::{rail_at, rails_tag_below, Activation, CartConditions, Minecart, RailInfo};
+use crate::minecart::{
+    rail_at, rails_tag_below, Activation, CartConditions, Facing, Minecart, RailInfo,
+};
 use crate::{BlockPos, Vec3};
 
 /// The rail a cart at `position` reads. `AbstractMinecart.tick` takes `floor(position)` and then,
@@ -71,10 +76,20 @@ pub struct RailStep {
 
 /// One server tick of the rail law on a world, and the rail the cart ended on. `None` when the
 /// cart left the track, which is the law's `come_off_track` branch.
-pub fn tick(world: &impl WorldMut, cart: &mut Minecart, conditions: CartConditions) -> Option<RailStep> {
+///
+/// `facing` is the body's rotation: the tick starts from it (`yRotO`, and the base a still cart
+/// keeps) and leaves the one this tick's move points at, whichever branch the cart took.
+pub fn tick(
+    world: &impl WorldMut,
+    cart: &mut Minecart,
+    conditions: CartConditions,
+    facing: &mut Facing,
+) -> Option<RailStep> {
     // The state the tick asks the activator question of is the one it read before the move.
     let before = rail_under(world, cart.position);
+    let from = cart.position;
     cart.tick(world, conditions);
+    *facing = facing.turned(from, cart.position);
     let (cell, rail) = rail_under(world, cart.position)?;
     let activation = before
         .filter(|(_, rail)| rail.activator)
