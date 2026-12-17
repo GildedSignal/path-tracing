@@ -21,23 +21,13 @@ pub enum Pose {
     FallFlying,
 }
 impl Pose {
-    // Avatar.POSES
-    pub fn height(self) -> f32 {
-        match self {
-            Self::Standing => 1.8,
-            Self::Crouching => 1.5,
-            Self::Swimming | Self::FallFlying => 0.6
-        }
-    }
+    /// `Avatar.POSES`, one row a pose: its height, then its eye height. Swimming and FallFlying
+    /// share the row the jar gives them (`0.6f`, `0.4f`).
+    const ROW: [(f32, f32); 4] = [(1.8, 1.62), (1.5, 1.27), (0.6, 0.4), (0.6, 0.4)];
 
-    // Avatar.POSES
-    pub fn eye_height(self) -> f32 {
-        match self {
-            Self::Standing => 1.62,
-            Self::Crouching => 1.27,
-            Self::Swimming | Self::FallFlying => 0.4
-        }
-    }
+    pub fn height(self) -> f32 { Self::ROW[self as usize].0 }
+
+    pub fn eye_height(self) -> f32 { Self::ROW[self as usize].1 }
 }
 
 /// Server invulnerableTime and lastHurt, independent of the hurt animation.
