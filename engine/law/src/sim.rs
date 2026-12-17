@@ -703,6 +703,9 @@ pub struct SimLivingEntity {
     pub explosion_knockback_resistance: f64,
     pub supported_by_block: Option<BlockPos>,
     pub apply_gravity: bool,
+    /// `Chicken.aiStep`'s falling brake, from the kind's [`crate::mob::Row::fall_scale`]: after the
+    /// move, a falling body's vertical speed is multiplied by this. `1.0` is every other kind.
+    pub fall_scale: f64,
     /// The body's own random (`Entity.random`); its seed is an input, as a falling block's is.
     pub random: crate::math::JavaRandom,
     /// The AI's body, for a kind whose schedule is read ([`crate::mob::schedule`]).
@@ -748,6 +751,7 @@ impl Default for SimLivingEntity {
             explosion_knockback_resistance: 0.0,
             supported_by_block: None,
             apply_gravity: true,
+            fall_scale: 1.0,
             random: crate::math::JavaRandom::new(0),
             mind: None,
             wet: false,
@@ -784,6 +788,7 @@ impl SimLivingEntity {
             width: row.width,
             height: row.height,
             eye_height: row.eye,
+            fall_scale: row.fall_scale,
             on_ground: false,
             ..Self::default()
         })
@@ -5272,6 +5277,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                         0.0
                     };
                     let wet = self.fluid_tracker(Aabb::from_bottom(position, e.width, e.height), FluidKind::Water).0 > 0.0;
+                    // `Chicken.aiStep`'s tail, after `super.aiStep()` (the move above): a falling body's
+                    // vertical speed is multiplied by the kind's [`crate::mob::Row::fall_scale`] — the
+                    // chicken's `0.6`, every other kind's `1.0`. The scale lands on the velocity the next
+                    // tick starts with, not on the move this tick made.
+                    if !on_ground && velocity.y < 0.0 && e.fall_scale != 1.0 {
+                        velocity.y *= e.fall_scale;
+                    }
                     let em = &mut self.living_entities[i];
                     em.position = position;
                     em.velocity = velocity;

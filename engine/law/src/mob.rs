@@ -107,6 +107,10 @@ pub struct Row {
     pub attack_interval: i32,
     /// The goals that move the body, in `registerGoals`' order with the jar's priorities.
     pub goals: &'static [Slot],
+    /// `Chicken.aiStep`'s falling brake: after the move, a falling body's vertical speed is
+    /// multiplied by this. `1.0` is every other kind; the chicken's `0.6` is the jar's own number
+    /// (`Vec3.multiply(1.0, 0.6, 1.0)` on `!onGround() && deltaMovement.y < 0.0`).
+    pub fall_scale: f64,
 }
 
 /// `LeapAtTargetGoal.canUse`'s distance band on the squared distance to the target: at least four
@@ -204,6 +208,7 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         hit: if melee { Some(Hit { amount: f64::from_bits(bits(row, column(b"attack_damage"))) as f32, ..MOB_ATTACK }) } else { None },
         attack_interval: if melee { 20 } else { 0 },
         goals,
+        fall_scale: 1.0,
     }
 }
 
@@ -266,7 +271,9 @@ pub const CAVE_SPIDER: Row = kind("minecraft:cave_spider", &[slot(3, JUMP | MOVE
 
 /// `EntityTypes.CHICKEN`: `Chicken.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) PanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(7).
-pub const CHICKEN: Row = kind("minecraft:chicken", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
+/// `Chicken.aiStep` multiplies a falling body's vertical speed by `0.6` after the move
+/// (`Vec3.multiply(1.0, 0.6, 1.0)` on `!onGround() && deltaMovement.y < 0.0`).
+pub const CHICKEN: Row = Row { fall_scale: 0.6, ..kind("minecraft:chicken", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]) };
 
 /// `EntityTypes.COD`.
 /// No other goal its selectors hold has a row yet: FollowFlockLeaderGoal(5).
@@ -1180,6 +1187,7 @@ pub fn schedule(kind: &str) -> Option<&'static Schedule> {
     let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
     match kind {
         "cow" | "pig" => Some(&GRAZER),
+        "chicken" => Some(&GRAZER),
         "zombie" => Some(&ZOMBIE_SCHEDULE),
         "skeleton" => Some(&SKELETON_SCHEDULE),
         "sheep" => Some(&SHEEP_SCHEDULE),
