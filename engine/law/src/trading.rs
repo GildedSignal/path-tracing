@@ -98,23 +98,15 @@ impl<C: Copy> Offer<C> {
     /// `MerchantOffer.satisfiedBy` (`@0-85`): enough of A at the modified price, enough of B when
     /// the row has one, and an empty B slot when it does not. `a` and `b` are matched counts.
     pub fn satisfied_by(&self, a: i32, b: i32, max_stack: i32) -> bool {
-        a >= self.price(max_stack)
-            && match self.cost_b {
-                Some(cost) => b >= cost.count,
-                None => b == 0,
-            }
+        a >= self.price(max_stack) && self.cost_b.map_or(b == 0, |cost| b >= cost.count)
     }
 
     /// `MerchantOffer.take` (`@0-44`): the satisfied trade, its two costs removed. A refused trade
     /// changes nothing.
     pub fn take(&self, a: &mut i32, b: &mut i32, max_stack: i32) -> bool {
-        if !self.satisfied_by(*a, *b, max_stack) {
-            return false;
-        }
+        if !self.satisfied_by(*a, *b, max_stack) { return false; }
         *a -= self.price(max_stack);
-        if let Some(cost) = self.cost_b {
-            *b -= cost.count;
-        }
+        *b -= self.cost_b.map_or(0, |cost| cost.count);
         true
     }
 
@@ -164,45 +156,33 @@ impl<C: Copy> Offer<C> {
 /// `Villager.restock` (`@0-63`): every offer's demand settles from the uses *this pass still
 /// holds*, then the counter resets. This order is the whole of it.
 pub fn restock<C: Copy>(offers: &mut [Offer<C>]) {
-    for offer in offers.iter_mut() {
-        offer.update_demand();
-    }
-    for offer in offers.iter_mut() {
-        offer.reset_uses();
-    }
+    for offer in offers.iter_mut() { offer.update_demand(); }
+    for offer in offers.iter_mut() { offer.reset_uses(); }
 }
 
-/// `Villager.allowedToRestock` (`@0-40`) computed forward instead of polled: the tick the villager
-/// may next restock, or `None` for the rest of the day.
-///
-/// Not a gait. A gait is `first + k * period` without bound, and this is at most **two crossings
-/// inside the day's phase** — the day timeline is the period (`data/minecraft/timeline/day.json`,
-/// `period_ticks: 24000`), and `Villager.resetNumberOfRestocks` (`@0-1930`) re-arms the count at
-/// its boundary — with `2400` ticks between the two. So the entry is `Form::Crossings`: the first
-/// restock waits for nothing, the second fires the first tick after `last + 2400` (the jar's
-/// comparison is strict `>`, hence `+ 1`), and the third does not exist until the day turns.
+/// `Villager.allowedToRestock` (`@0-40`) computed forward instead of polled: the wait each restock of
+/// the day ends on, read by the count the villager holds. Not a gait — a gait is `first + k * period`
+/// without bound, and this is at most **two crossings inside the day's phase** — the day timeline is
+/// the period (`data/minecraft/timeline/day.json`, `period_ticks: 24000`), and
+/// `Villager.resetNumberOfRestocks` (`@0-1930`) re-arms the count at its boundary — with `2400` ticks
+/// between the two. So the row is the `Form::Crossings` one: the first restock waits for nothing, the
+/// second fires the first tick after `last + 2400` (the jar's comparison is strict `>`, hence `+ 1`),
+/// and the third does not exist until the day turns.
+const RESTOCK_WAIT: [i64; 2] = [0, RESTOCK_GAP_TICKS + 1];
+
 pub fn next_restock(restocks_today: i32, last_restock_game_time: i64, now: i64) -> Option<i64> {
-    match restocks_today {
-        0 => Some(now),
-        1 => Some(last_restock_game_time + RESTOCK_GAP_TICKS + 1),
-        _ => None,
-    }
+    let base = if restocks_today == 0 { now } else { last_restock_game_time };
+    RESTOCK_WAIT.get(restocks_today as usize).map(|wait| base + wait)
 }
 
 /// `Villager.catchUpDemand` (`@0-66`): the restocks missed while nobody traded are paid in demand
 /// updates — but the counter is zeroed *first*, so each missed one costs a whole `maxUses`.
 pub fn catch_up_demand<C: Copy>(offers: &mut [Offer<C>], restocks_today: i32) {
     let missed = RESTOCKS_PER_DAY - restocks_today;
-    if missed <= 0 {
-        return;
-    }
+    if missed <= 0 { return; }
     for offer in offers.iter_mut() {
         offer.reset_uses();
-    }
-    for _ in 0..missed {
-        for offer in offers.iter_mut() {
-            offer.update_demand();
-        }
+        for _ in 0..missed { offer.update_demand(); }
     }
 }
 
@@ -227,14 +207,8 @@ pub fn hero_diff(amplifier: i32, base_count: i32) -> i32 {
 /// Reputation wins over the effect, and either one is added to whatever the row already carries.
 pub fn open<C: Copy>(offers: &mut [Offer<C>], reputation: i32, hero_amplifier: Option<i32>) {
     for offer in offers.iter_mut() {
-        let diff = if reputation != 0 {
-            reputation_diff(reputation, offer.price_multiplier)
-        } else {
-            match hero_amplifier {
-                Some(amplifier) => hero_diff(amplifier, offer.cost_a.count),
-                None => 0,
-            }
-        };
+        let diff = if reputation != 0 { reputation_diff(reputation, offer.price_multiplier) }
+            else { hero_amplifier.map_or(0, |hero| hero_diff(hero, offer.cost_a.count)) };
         offer.add_to_special_price_diff(diff);
     }
 }
@@ -242,9 +216,7 @@ pub fn open<C: Copy>(offers: &mut [Offer<C>], reputation: i32, hero_amplifier: O
 /// `Villager.resetSpecialPrices` (`@0-45`), run by `stopTrading` (`@0-8`): the scale is cleared
 /// when the screen closes, so the next visit re-prices from the reputation of that day.
 pub fn close<C: Copy>(offers: &mut [Offer<C>]) {
-    for offer in offers.iter_mut() {
-        offer.reset_special_price_diff();
-    }
+    for offer in offers.iter_mut() { offer.reset_special_price_diff(); }
 }
 
 /// The offer table, ported where it proves the row's shape and no further: the farmer's level 1 in

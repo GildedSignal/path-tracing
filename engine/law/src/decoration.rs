@@ -18,7 +18,7 @@
 //! where a body is. Ported from `META-INF/versions/26.2/server-26.2.jar` with the rig's `javap`.
 
 use crate::neighbor::Direction;
-use crate::{math, Aabb, Axis, Vec3};
+use crate::{math, Aabb, Vec3};
 
 // ---------------------------------------------------------------- item frames
 
@@ -55,14 +55,8 @@ pub fn of_size(centre: Vec3, sx: f64, sy: f64, sz: f64) -> Aabb {
 /// with `0.0625` on the facing axis and `0.75` on the other two; the `1.0` sizes are the pop box a
 /// glow frame asks for, which is the same rule at `1.0f`.
 pub fn frame_box(centre: Vec3, facing: Direction, side: f32) -> Aabb {
-    let back = relative(centre, facing, FRAME_BACKING);
-    let (thin, wide) = (FRAME_DEPTH as f64, side as f64);
-    let (sx, sy, sz) = match facing.axis() {
-        Axis::X => (thin, wide, wide),
-        Axis::Y => (wide, thin, wide),
-        Axis::Z => (wide, wide, thin),
-    };
-    of_size(back, sx, sy, sz)
+    let sizes = Vec3::new(side as f64, side as f64, side as f64).with(facing.axis(), FRAME_DEPTH as f64);
+    of_size(relative(centre, facing, FRAME_BACKING), sizes.x, sizes.y, sizes.z)
 }
 
 /// `ItemFrame.setRotation @0-16`: the step is held modulo eight, in either direction.
@@ -75,7 +69,7 @@ pub const fn frame_rotation(step: i32) -> i32 {
 /// one, so the eight steps are the comparator's `1..=8`.
 #[inline]
 pub const fn frame_signal(item_empty: bool, step: i32) -> i32 {
-    if item_empty { 0 } else { frame_rotation(step) % FRAME_ROTATIONS + 1 }
+    if item_empty { 0 } else { frame_rotation(step) + 1 }
 }
 
 /// `ItemFrame.survives @0-78`: a fixed frame always survives; otherwise the pop box must be free,
@@ -100,19 +94,17 @@ pub const STAND_SMALL_EYE_HEIGHT: f32 = 0.9875;
 pub const STAND_AIM_TURN: f32 = 180.0;
 pub const STAND_AIM_STEP: f32 = 45.0;
 pub const STAND_AIM_HALF_STEP: f32 = 22.5;
-/// `ArmorStand.CLIENT_FLAG_MARKER`: a marker has `fixed(0, 0)` — no box at all.
-pub const STAND_MARKER_WIDTH: f32 = 0.0;
-pub const STAND_MARKER_HEIGHT: f32 = 0.0;
+/// `ArmorStand.getDefaultDimensions @0-25`: the three bodies its flags pick, read by `marker` first,
+/// then `small` — a marker wins, and `ArmorStand.CLIENT_FLAG_MARKER` is `fixed(0, 0)`, no box at all.
+const STAND_BOXES: [(f32, f32, f32); 3] = [
+    (STAND_WIDTH, STAND_HEIGHT, STAND_EYE_HEIGHT),
+    (STAND_WIDTH * STAND_SMALL_SCALE, STAND_HEIGHT * STAND_SMALL_SCALE, STAND_SMALL_EYE_HEIGHT),
+    (0.0, 0.0, 0.0),
+];
 
 /// The box a stand keeps, from the three flags `ArmorStand.getDefaultDimensions @0-25` reads.
 pub fn stand_size(marker: bool, small: bool) -> (f32, f32, f32) {
-    if marker {
-        return (STAND_MARKER_WIDTH, STAND_MARKER_HEIGHT, 0.0);
-    }
-    if small {
-        return (STAND_WIDTH * STAND_SMALL_SCALE, STAND_HEIGHT * STAND_SMALL_SCALE, STAND_SMALL_EYE_HEIGHT);
-    }
-    (STAND_WIDTH, STAND_HEIGHT, STAND_EYE_HEIGHT)
+    STAND_BOXES[if marker { 2 } else { small as usize }]
 }
 
 /// `ArmorStandItem.useOn @163-186`: `floor((Mth.wrapDegrees(yaw - 180.0f) + 22.5f) / 45.0f) * 45.0f`,
