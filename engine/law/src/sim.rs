@@ -2415,19 +2415,6 @@ impl<'a, W: World> SimWorld<'a, W> {
     // Redstone signals & wire evaluation (reusing interact.rs & neighbor.rs)
     // ------------------------------------------------------------------------
 
-    /// A wire's four horizontal sides, each as the three cells its connection and its power both
-    /// read: the side itself, the cell above it and the cell below it (`RedStoneWireBlock`).
-    fn wire_sides(&self, pos: BlockPos) -> [(StateId, StateId, StateId); 4] {
-        Direction::HORIZONTAL.map(|dir| {
-            let side = dir.relative_by(pos, 1);
-            (
-                self.cell(side),
-                self.cell(Direction::Up.relative_by(side, 1)),
-                self.cell(Direction::Down.relative_by(side, 1)),
-            )
-        })
-    }
-
     fn wire_has_connections(&self, pos: BlockPos) -> [bool; 4] {
         let (reads, above_is_not_conductor) = self.wire_reads(pos);
         let was_dot = neighbor::wire_is_dot(self.wire_shape(self.cell(pos)));
@@ -2660,21 +2647,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             return;
         };
         let block_sig = self.get_best_neighbor_signal(pos, false);
-        let above_conductor = self
-            .cell(Direction::Up.relative_by(pos, 1))
-            .is_redstone_conductor();
-        let wire_power = |c: StateId| match c.kind() {
-            CellState::RedstoneWire { power } => Some(power),
-            _ => None,
-        };
-        let incoming = self.wire_sides(pos).map(|(side, up, down)| {
-            crate::basis::closure::wire_edge(
-                wire_power(side),
-                side.is_redstone_conductor(),
-                above_conductor,
-                wire_power(up),
-                wire_power(down),
-            )
+        let above_conductor = self.cell(Direction::Up.relative_by(pos, 1)).is_redstone_conductor();
+        let wire_power = |c: StateId| match c.kind() { CellState::RedstoneWire { power } => Some(power), _ => None };
+        // `getIncomingWireSignal`: each side, and the cells above and below it.
+        let incoming = Direction::HORIZONTAL.map(|dir| {
+            let side = dir.relative_by(pos, 1);
+            let (c, read) = (self.cell(side), |d: Direction| wire_power(self.cell(d.relative_by(side, 1))));
+            crate::basis::closure::wire_edge(wire_power(c), c.is_redstone_conductor(), above_conductor, read(Direction::Up), read(Direction::Down))
         });
         let target = crate::basis::closure::wire_target(block_sig, incoming);
         if target != power {
@@ -2851,12 +2830,20 @@ impl<'a, W: World> SimWorld<'a, W> {
             .is_some_and(|(ak, _)| Self::same_fluid_kind(kind, ak))
             && self.can_pass_through_wall(Direction::Up, pos, above);
         let below = Direction::Down.relative_by(pos, 1);
-        let bc = self.cell(below);
-        let rules = bc.rules();
+        let rules = self.cell(below).rules();
         let solid = rules.fluid_boundary.map_or(!rules.is_air && rules.blocks_motion, |b| b.solid);
-        let below_solid_or_same_source = solid
-            || bc.fluid_info(self.fast_lava).is_some_and(|(bk, bf)| Self::same_fluid_kind(kind, bk) && bf.source);
+        let below_solid_or_same_source = solid || self.source_of(below, kind);
         Neighbours { fed_from_above, source_neighbors, strongest_side, below_solid_or_same_source }
+    }
+
+    /// A same-kind source: the cell no write of this fluid replaces.
+    fn source_of(&self, pos: BlockPos, kind: FlowKind) -> bool {
+        self.cell(pos).fluid_info(self.fast_lava).is_some_and(|(k, f)| Self::same_fluid_kind(kind, k) && f.source)
+    }
+
+    /// `canHoldSpecificFluid` and `write_lands` over one `target_block_of`: the cell takes `amount`.
+    fn holds(cell: &StateId, kind: FlowKind, amount: FluidCell) -> bool {
+        Self::can_hold_specific_fluid(cell, kind) && fluid::write_lands(Self::target_block_of(cell, kind), kind, amount)
     }
 
     /// The `Down` row's neighbourhood: the cell below's four facts and the gate over it — passable,
@@ -2865,29 +2852,26 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn fluid_below(&self, pos: BlockPos, kind: FlowKind, converts: bool) -> (Neighbours, bool) {
         let below_pos = Direction::Down.relative_by(pos, 1);
         let below_cell = self.cell(below_pos);
-        let below_fluid = below_cell.fluid_info(self.fast_lava);
         let below = self.neighbours(below_pos, kind);
         let below_new = fluid::settle_amount(kind, below, converts).unwrap_or(FluidCell::EMPTY);
         let takes = self.can_pass_through_wall(Direction::Down, pos, below_pos)
-            && !below_fluid.is_some_and(|(bk, bf)| Self::same_fluid_kind(kind, bk) && bf.source)
+            && !self.source_of(below_pos, kind)
             && Self::can_hold_any_fluid(&below_cell)
-            && Self::fluid_can_be_replaced_with(below_fluid, kind, Direction::Down)
-            && Self::can_hold_specific_fluid(&below_cell, kind)
-            && fluid::write_lands(Self::target_block_of(&below_cell, kind), kind, below_new);
+            && Self::fluid_can_be_replaced_with(below_cell.fluid_info(self.fast_lava), kind, Direction::Down)
+            && Self::holds(&below_cell, kind, below_new);
         (below, takes)
     }
 
-    /// `isWaterHole` (`FlowingFluid.spread` 56-149), read after the `Down` write landed: the wall is
-    /// passable and the cell below holds this fluid, or holds the liquid the cell *would* give it —
-    /// `getFlowing()`, never a source, which is why a dry waterloggable cell below is not a hole.
+    /// `isWaterHole` (`FlowingFluid.spread` 56-149), read after the `Down` write landed, and the slope
+    /// search's hole: the wall is passable and the cell below holds this fluid, or holds the liquid
+    /// the cell *would* give it — `getFlowing()`, never a source, which is why a dry waterloggable
+    /// cell below is not a hole.
     fn down_is_hole(&self, pos: BlockPos, kind: FlowKind) -> bool {
         let below_pos = Direction::Down.relative_by(pos, 1);
         let below_cell = self.cell(below_pos);
-        let below_fluid = below_cell.fluid_info(self.fast_lava);
         self.can_pass_through_wall(Direction::Down, pos, below_pos)
-            && (below_fluid.is_some_and(|(bk, _)| Self::same_fluid_kind(kind, bk))
-                || (Self::can_hold_specific_fluid(&below_cell, kind)
-                    && fluid::write_lands(Self::target_block_of(&below_cell, kind), kind, fluid::FLOWING)))
+            && (below_cell.fluid_info(self.fast_lava).is_some_and(|(bk, _)| Self::same_fluid_kind(kind, bk))
+                || Self::holds(&below_cell, kind, fluid::FLOWING))
     }
 
     /// The `Outward` row's neighbourhood: each side's four facts, the gate over it, and the slope
@@ -2898,17 +2882,13 @@ impl<'a, W: World> SimWorld<'a, W> {
         for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
             let np = dir.relative_by(pos, 1);
             let nc = self.cell(np);
-            let nf = nc.fluid_info(self.fast_lava);
             side[i] = self.neighbours(np, kind);
             let cand = fluid::settle_amount(kind, side[i], converts).unwrap_or(FluidCell::EMPTY);
-            let maybe = !nf.is_some_and(|(nk, nfl)| Self::same_fluid_kind(kind, nk) && nfl.source)
-                && Self::can_hold_any_fluid(&nc)
-                && self.can_pass_through_wall(dir, pos, np);
-            if maybe && cand.amount > 0 && Self::can_hold_specific_fluid(&nc, kind)
-                && fluid::write_lands(Self::target_block_of(&nc, kind), kind, cand)
+            if !self.source_of(np, kind) && Self::can_hold_any_fluid(&nc) && self.can_pass_through_wall(dir, pos, np)
+                && cand.amount > 0 && Self::holds(&nc, kind, cand)
             {
                 side_takes[i] = true;
-                side_replaceable[i] = Self::fluid_can_be_replaced_with(nf, kind, dir);
+                side_replaceable[i] = Self::fluid_can_be_replaced_with(nc.fluid_info(self.fast_lava), kind, dir);
             }
         }
         let y = pos[1];
@@ -2919,41 +2899,20 @@ impl<'a, W: World> SimWorld<'a, W> {
                 if x == pos[0] && z == pos[2] { return true; }
                 let at = [x, y, z];
                 let c = self.cell(at);
-                let target = Self::target_block_of(&c, kind);
                 // The search walks the cells this fluid may pass into. A cell that is not a
                 // waterloggable container carries `getFlowing()`, the amount the search itself
                 // moves. A container takes only a source (`canPlaceLiquid`), so it is a step
                 // exactly where the cell's own `getNewLiquid` is one: the fence a bay runs into
                 // lies on the slope the water takes, and a dry one lies off it.
-                let intake = match target {
+                let intake = match Self::target_block_of(&c, kind) {
                     TargetBlock::Container => fluid::settle_amount(kind, self.neighbours(at, kind), converts)
                         .unwrap_or(FluidCell::EMPTY),
                     _ => fluid::FLOWING,
                 };
-                !c.fluid_info(self.fast_lava)
-                    .is_some_and(|(fk, fl)| Self::same_fluid_kind(kind, fk) && fl.source)
-                    && Self::can_hold_specific_fluid(&c, kind)
-                    && fluid::write_lands(target, kind, intake)
+                !self.source_of(at, kind) && Self::holds(&c, kind, intake)
             },
-            |x, z| {
-                let (here, below) = ([x, y, z], [x, y - 1, z]);
-                let bc = self.cell(below);
-                let bf = bc.fluid_info(self.fast_lava);
-                self.can_pass_through_wall(Direction::Down, here, below)
-                    && (bf.is_some_and(|(fk, _)| Self::same_fluid_kind(kind, fk))
-                        || (Self::can_hold_specific_fluid(&bc, kind)
-                            && fluid::write_lands(Self::target_block_of(&bc, kind), kind, fluid::FLOWING)))
-            },
-            |dir| {
-                let idx = match dir {
-                    Direction::North => 0,
-                    Direction::East => 1,
-                    Direction::South => 2,
-                    Direction::West => 3,
-                    _ => return false,
-                };
-                side_takes[idx] && side_replaceable[idx]
-            },
+            |x, z| self.down_is_hole([x, y, z], kind),
+            |dir| Direction::HORIZONTAL.iter().position(|d| *d == dir).is_some_and(|i| side_takes[i] && side_replaceable[i]),
         );
         (side, side_takes, sides)
     }
