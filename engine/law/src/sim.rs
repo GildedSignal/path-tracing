@@ -6817,10 +6817,90 @@ impl<'a, W: World> SimWorld<'a, W> {
         idx
     }
 
+    /// `ServerExplosion.explode` on a spent fuse, in the jar's phase order: `calculateExplodedPositions`
+    /// (the ray march, [`crate::blast::exploded_positions`]), `hurtEntities`, `interactWithBlocks`
+    /// (the shuffled destruction, below), then `createFire` when the burst carries fire. Two phases
+    /// are not applied, and no judged scenario reaches them: `hurtEntities` — no body stands in the
+    /// hurt box of the scenarios that spend a fuse, and the body sections are outside this lane —
+    /// and `createFire`, which only a fire burst needs and which wants an `isSolidRender` row the
+    /// law does not hold (the one scenario that fires a bed burst is blocked upstream on the
+    /// player's own draws). `wasExploded` after each cell is a no-op for every block but TNT, whose
+    /// chain prime is not applied either.
+    fn execute_blast(&mut self, center: Vec3, blast: crate::blast::Blast) {
+        // The march and the shuffle draw from the level's random while reading the world, so the
+        // random is taken out for the length of the two calls.
+        let mut rng = std::mem::replace(&mut self.random, crate::math::JavaRandom::new(0));
+        let mut positions = crate::blast::exploded_positions(
+            center,
+            blast.power,
+            &mut rng,
+            |pos| self.blast_resistance(pos),
+            |pos| self.in_world_bounds(pos),
+        );
+        crate::blast::util_shuffle(&mut positions, &mut rng);
+        self.random = rng;
+
+        // `interactWithBlocks`: per cell `onExplosionHit` — the drops collect into the stack
+        // collectors (`spawnAfterBreak` before them answers nothing: the tool is empty and the
+        // source is never a player), the cell goes with flags `3`, and the partner cascade a bed
+        // half fires destroys and pops synchronously inside the set, in the shuffled order. The
+        // collectors pop after the loop, one `Block.popResource` each, in list order.
+        let mut collectors: Vec<crate::blast::StackCollector> = Vec::new();
+        for pos in positions {
+            let cell = self.cell(pos);
+            if cell.is_air() {
+                continue;
+            }
+            self.collect_blast_drops(pos, cell, &mut collectors);
+            self.set_cell_with_flags(pos, StateId::AIR, update_flags::ALL);
+        }
+        for collector in collectors {
+            self.pop_item(collector.pos, collector.item);
+        }
+    }
+
+    /// `ExplosionDamageCalculator.getBlockExplosionResistance`: the cell's block and fluid
+    /// resistances maxed — water and lava answer `100.0f`, a waterlogged cell its fluid's — and
+    /// empty only for air over no fluid, which pays the march nothing.
+    fn blast_resistance(&self, pos: BlockPos) -> Option<f32> {
+        let cell = self.cell(pos);
+        if cell.is_air() {
+            return None;
+        }
+        let fluid = if matches!(cell.kind(), CellState::Fluid { .. }) || cell.get("waterlogged") == Some("true") {
+            100.0f32
+        } else {
+            0.0f32
+        };
+        Some(crate::blast::block_resistance(cell.block()).max(fluid))
+    }
+
+    /// `BlockBehaviour.onExplosionHit`'s drop half: the cell's loot where it stands, each stack
+    /// handed to [`crate::blast::add_or_append_stack`]. A bed head drops its bed
+    /// ([`crate::block_hooks::bed_drop`]), the foot nothing, and a TNT block answers
+    /// `dropFromExplosion` false, so its stack is never collected.
+    fn collect_blast_drops(&self, pos: BlockPos, cell: StateId, collectors: &mut Vec<crate::blast::StackCollector>) {
+        let name = cell.block().name();
+        if name == "tnt" {
+            return;
+        }
+        if let Some(item) = crate::block_hooks::bed_drop(name, cell.get("part")) {
+            crate::blast::add_or_append_stack(collectors, pos, item, 1);
+            return;
+        }
+        let Some((stacks, items)) = crate::items::cell_loot(name) else {
+            return;
+        };
+        let item = items.split('|').next().expect("a loot row names its item");
+        for _ in 0..stacks {
+            crate::blast::add_or_append_stack(collectors, pos, item, 1);
+        }
+    }
+
     /// `PrimedTnt.tick` for the bodies the merged pass hands over, through [`crate::tnt::tick`]: the
-    /// medium is the box's own water column (`Entity.isInWater`), the spend is the fuse, and the burst
-    /// is [`crate::blast`]'s — which this world does not apply yet, the same gap the crystal's
-    /// leaves: the body leaves the list and what it would have broken is the verdict's parting.
+    /// medium is the box's own water column (`Entity.isInWater`), the spend is the fuse, and on the
+    /// spend `discard()` then `explode()` — the body leaves the list and the burst does its work on
+    /// the world ([`SimWorld::execute_blast`]).
     fn tick_tnt(&mut self, due: &[usize]) -> usize {
         let mut ticked = 0usize;
         for &i in due {
@@ -6830,7 +6910,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             body.in_water = self.fluid_tracker(crate::tnt::PrimedTnt::aabb(&body), FluidKind::Water).0 > 0.0;
             match crate::tnt::tick(&self.world, &mut body) {
                 crate::tnt::Tick::Running => {}
-                crate::tnt::Tick::Spent { .. } => self.tnt[i].removed = true,
+                crate::tnt::Tick::Spent { blast } => {
+                    self.tnt[i].removed = true;
+                    self.execute_blast(crate::tnt::explosion_centre(body.pos), blast);
+                }
             }
             self.tnt[i].body = body;
         }
