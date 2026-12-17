@@ -2,17 +2,16 @@
 //! `AbstractBoat.push`, `Shulker`, `HappyGhast`), entity cramming, solid entity colliders, and an O(N)
 //! bit-exact `SpatialCrowdIndex` matching `EntitySectionStorage.forEachAccessibleNonEmptySection` order.
 //!
-//! It also holds the contact **surface** the level adds to a cell: the snow a cell takes from the cell
-//! above it, farmland's tick and its landing, the sponge's search and the wet sponge's dry, and the
-//! environment attributes a dimension carries for the bed, the anchor and the sponge
-//! (`DimensionSurface`). The cell's own body answers stay one row elsewhere: `climb::Surface`
-//! (`models.tsv`), `core::fall_on`, and `world::ContactDamage`.
+//! It also holds the contact **surface** the level adds to a cell: the snow a cell takes from above,
+//! farmland's tick and its landing, the sponge's search and the wet sponge's dry, and the environment
+//! attributes a dimension carries for the bed, the anchor and the sponge (`DimensionSurface`). A cell's
+//! own body answers stay one row elsewhere: `climb::Surface` (`models.tsv`), `core::fall_on`, and
+//! `world::ContactDamage`.
 //!
-//! Ported from the dossiers `lab/results/local-20261118-1812-1-0-port-entity-push-and-crowd-loop`,
+//! Ported from `lab/results/local-20261118-1812-1-0-port-entity-push-and-crowd-loop`,
 //! `local-20261115-1337-1-0-port-ordered-push-query`, `-1340-1-0-port-push-order-noncommuting` and
 //! `-1302-1-0-port-push-threshold`, and the blocks dossier's §3.4 (snow, farmland, sponge), §3.5 (bed,
-//! respawn anchor) and §3.13 (the entity-interaction surfaces), read again from `server-26.2.jar` for
-//! every offset here.
+//! respawn anchor) and §3.13 (the entity-interaction surfaces), read again from `server-26.2.jar`.
 
 use crate::basis::cell::{BlockId, StateId, WorldMut};
 use crate::cell_state::CellState;
@@ -36,13 +35,12 @@ pub const CRAMMING_DEFAULT_MAX: i32 = 24;
 /// `LivingEntity.pushEntities @141-156`: `damageSources().cramming()` amount.
 pub const CRAMMING_DAMAGE: f32 = 6.0;
 
-/// Virtual override dispatch class for `push`, `isPushable`, and `canBeCollidedWith`.
-/// Complete jar declaration lists (`ScanOverriders`, `server-26.2.jar`):
-/// - `canBeCollidedWith(Entity)`: `Entity` (false), `HappyGhast`, `Shulker`, `AbstractBoat`.
-/// - `canCollideWith(Entity)`: `Entity`, `AbstractWindCharge`, `AbstractBoat`, `AbstractMinecart`.
-/// - `push(Entity)`: `Entity`, `LivingEntity`, `Shulker`, `AbstractCubeMob`, `AbstractBoat`, `AbstractMinecart`.
-/// - `isPushable()`: `Entity` (false), `LivingEntity`, `Bat`, `AbstractHorse`, `Parrot`,
-///   `ArmorStand`, `Creaking`, `Warden`, `AbstractBoat`, `AbstractMinecart`.
+/// Virtual override dispatch class for `push`, `isPushable` and `canBeCollidedWith`, with the jar's
+/// complete declaration lists (`ScanOverriders`, `server-26.2.jar`): `canBeCollidedWith` — `Entity`
+/// (false), `HappyGhast`, `Shulker`, `AbstractBoat`; `canCollideWith` — `Entity`, `AbstractWindCharge`,
+/// `AbstractBoat`, `AbstractMinecart`; `push` — `Entity`, `LivingEntity`, `Shulker`, `AbstractCubeMob`,
+/// `AbstractBoat`, `AbstractMinecart`; `isPushable` — `Entity` (false), `LivingEntity`, `Bat`,
+/// `AbstractHorse`, `Parrot`, `ArmorStand`, `Creaking`, `Warden`, `AbstractBoat`, `AbstractMinecart`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ContactKind {
     /// `LivingEntity`: `isPushable` = `alive && !spectator && !on_climbable`; `push` checks `!sleeping`.
@@ -70,19 +68,19 @@ pub enum TeamCollisionRule {
     PushOtherTeams,
 }
 
-/// `Entity.canBeCollidedWith`: what the kind answers when asked whether it stops a body.
-/// Only a boat is unconditionally solid; a shulker and a grown happy ghast are solid while alive.
+/// `Entity.canBeCollidedWith`: what the kind answers when asked whether it stops a body. Only a boat is
+/// unconditionally solid; a shulker and a grown happy ghast are solid while alive.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SolidRule { Never, WhileAlive, WhileGrown, Always }
 
-/// `push(Entity)`'s gate, before the pair law runs: a shulker never moves, a boat is Y-gated,
-/// a living body absorbs nothing while sleeping, everything else pushes.
+/// `push(Entity)`'s gate, before the pair law runs: a shulker never moves, a boat is Y-gated, a living
+/// body absorbs nothing while sleeping, everything else pushes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PushRule { Always, BoatYGate, UnlessSleeping, Never }
 
 /// One row per distinct behaviour — the facts the override classes decided, as data: `live` (the only
 /// kinds whose `isPushable` reads the life flags), `crowd` (the only kinds that run `pushEntities` as a
-/// mover), `solid`, and `push`. The class tree is this table; the `match`es it replaced were the same
+/// mover), `solid` and `push`. The class tree is this table; the `match`es it replaced were the same
 /// six-way partition written three more times.
 ///
 /// `live` and `crowd` coincide on every row here and are still two columns: one is `isPushable`'s gate
@@ -105,12 +103,11 @@ impl ContactKind {
     const fn is_baby(self) -> bool { matches!(self, Self::HappyGhast { baby: true }) }
 }
 
-/// Five rows for six kinds. The jar declares `AbstractMinecart` as overriding `push` and
-/// `isPushable` and `canCollideWith` relative to `Entity`; on the three columns this table carries
-/// the two land on the same value, so they are *one row*, not two rows that happen to match.
-/// The one fact that does separate them, `canCollideWith`, is not implemented anywhere in this
-/// law — there is no function, no column and no witness for it, so it cannot be the reason to
-/// keep a second row. Adding it later is one column here and one row split.
+/// Five rows for six kinds. The jar declares `AbstractMinecart` as overriding `push` and `isPushable`
+/// and `canCollideWith` relative to `Entity`; on the three columns this table carries the two land on
+/// the same value, so they are *one row*, not two rows that happen to match. The one fact that does
+/// separate them, `canCollideWith`, is implemented nowhere in this law — no function, no column and no
+/// witness — so it cannot be the reason to keep a second row. Adding it later is one column and one row.
 const CONTACT_ROWS: [ContactRow; 5] = [
     ContactRow { live: true,  crowd: true,  solid: SolidRule::Never,      push: PushRule::UnlessSleeping },
     ContactRow { live: false, crowd: false, solid: SolidRule::Always,     push: PushRule::BoatYGate },
@@ -188,31 +185,22 @@ pub fn push_pair(this: &mut ContactEntity, other: &mut ContactEntity, same_vehic
     if same_vehicle || other.no_physics || this.no_physics {
         return;
     }
-    let mut x = other.position.x - this.position.x;
-    let mut z = other.position.z - this.position.z;
-    // Mth.absMax uses Math.max(Math.abs(x), Math.abs(z)).
-    let ax = x.abs();
-    let az = z.abs();
-    let mut distance = if ax.is_nan() || az.is_nan() {
-        f64::NAN
-    } else {
-        ax.max(az)
-    };
-    // Non-strict threshold: fires when absMax >= (double) 0.01f.
+    let (mut x, mut z) = (other.position.x - this.position.x, other.position.z - this.position.z);
+    // `Mth.absMax` is `Math.max(Math.abs(x), Math.abs(z))`, NaN when either is; the threshold is
+    // non-strict, so it fires at `absMax >= (double) 0.01f`.
+    let (ax, az) = (x.abs(), z.abs());
+    let distance = if ax.is_nan() || az.is_nan() { f64::NAN } else { ax.max(az) };
     if distance < 0.01_f32 as f64 {
         return;
     }
-    distance = distance.sqrt();
-    x /= distance;
-    z /= distance;
+    let distance = distance.sqrt();
+    // The jar's `Math.min(1.0 / distance, 1.0)` written as its branch, which keeps a NaN.
     let mut scale = 1.0 / distance;
     if scale > 1.0 {
         scale = 1.0;
     }
-    x *= scale;
-    z *= scale;
-    x *= 0.05_f32 as f64;
-    z *= 0.05_f32 as f64;
+    x = x / distance * scale * 0.05_f32 as f64;
+    z = z / distance * scale * 0.05_f32 as f64;
     if x.is_finite() && z.is_finite() {
         if !this.vehicle && this.pushable {
             this.velocity = this.velocity.plus(Vec3::new(-x, 0.0, -z));
@@ -269,25 +257,20 @@ pub fn boat_push_gate(boat: &ContactEntity, other: &ContactEntity) -> bool {
     }
 }
 
-/// `LivingEntity.doPush(Entity) @0-5`: invokes `receiver.push(pusher)` where `receiver`
-/// is the neighbor and `pusher` (`this`) is the entity running `pushEntities`.
+/// `LivingEntity.doPush(Entity) @0-5`: invokes `receiver.push(pusher)` where `receiver` is the neighbor
+/// and `pusher` (`this`) is the entity running `pushEntities`. The row decides whether the pair law runs
+/// at all: a shulker's `push @0` is a bare return, a boat gates on Y, and a sleeping living body absorbs
+/// nothing.
 #[inline]
 pub fn do_push(receiver: &mut ContactEntity, pusher: &mut ContactEntity, same_vehicle: bool) {
-    match receiver.kind.row().push {
-        // Shulker.push @0: bare return.
-        PushRule::Never => {}
-        PushRule::BoatYGate => {
-            if boat_push_gate(receiver, pusher) {
-                push_pair(receiver, pusher, same_vehicle);
-            }
-        }
-        // LivingEntity.push @0-12: sleeping bodies absorb no push.
-        PushRule::UnlessSleeping => {
-            if !receiver.sleeping {
-                push_pair(receiver, pusher, same_vehicle);
-            }
-        }
-        PushRule::Always => push_pair(receiver, pusher, same_vehicle),
+    let pushes = match receiver.kind.row().push {
+        PushRule::Never => false,
+        PushRule::BoatYGate => boat_push_gate(receiver, pusher),
+        PushRule::UnlessSleeping => !receiver.sleeping,
+        PushRule::Always => true,
+    };
+    if pushes {
+        push_pair(receiver, pusher, same_vehicle);
     }
 }
 
@@ -301,9 +284,8 @@ fn push_two(entities: &mut [ContactEntity], receiver: usize, pusher: usize, same
     if receiver == lo { do_push(a, b, same_vehicle) } else { do_push(b, a, same_vehicle) }
 }
 
-/// `Entity.canBeCollidedWith(Entity)`: solid entity colliders in 26.2 are strictly
-/// `AbstractBoat` (true), `Shulker` (`isAlive`), and `HappyGhast` (grown and alive).
-/// Minecarts are NOT solid.
+/// `Entity.canBeCollidedWith(Entity)`: solid entity colliders in 26.2 are strictly `AbstractBoat`
+/// (true), `Shulker` (`isAlive`) and `HappyGhast` (grown and alive). Minecarts are NOT solid.
 #[inline]
 pub const fn can_be_collided_with(entity: &ContactEntity) -> bool {
     match entity.kind.row().solid {
@@ -316,8 +298,8 @@ pub const fn can_be_collided_with(entity: &ContactEntity) -> bool {
 
 /// `LivingEntity.pushEntities @141-156`, the one cramming gate: fires only when the rule is on, the
 /// neighbour list reaches the cap, the 1-in-4 roll comes up zero, and enough neighbours are standing. The
-/// roll and the count are read only once the earlier gates pass, so both arrive as thunks — a roll drawn
-/// early moves every later draw.
+/// roll and the count arrive as thunks, read only once the earlier gates pass — a roll drawn early moves
+/// every later draw.
 #[inline]
 fn crammed(
     max: i32,
@@ -331,11 +313,9 @@ fn crammed(
 
 /// `LivingEntity.pushEntities @0-191` (`aiStep @817`, after `travel @617`).
 ///
-/// `neighbors` must be collected using the mover's **plain** bounding box (no inflate)
-/// via `pushable_by` in vanilla section order, committing each pair in order.
-/// Returns `Some(6.0f32)` (cramming damage) BEFORE the push loop when
-/// `max_entity_cramming > 0 && neighbors.len() >= max && random_next_int_4 == 0 && non_passengers >= max`. The roll is
-/// drawn only when the box is at the cap, as the jar's `&&` draws it.
+/// `neighbors` must be collected on the mover's **plain** bounding box (no inflate) via `pushable_by`, in
+/// vanilla section order, and committed in order. `Some(6.0f32)` is the cramming damage, read before the
+/// push loop; the roll is drawn only when the box is at the cap, as the jar's `&&` draws it.
 pub fn push_entities(
     this: &mut ContactEntity,
     neighbors: &mut [(ContactEntity, bool)],
@@ -425,9 +405,8 @@ fn cells(b: Aabb) -> impl Iterator<Item = (i32, i32)> {
     (min_cx..=max_cx).flat_map(move |cx| (min_cz..=max_cz).map(move |cz| (cx, cz)))
 }
 
-/// One query's fixed inputs: the body list, the mover and its plain box, the widened frame a
-/// candidate must sit in, and the list being filled. `consider` and `scan_bucket` read them here
-/// instead of passing them through every call.
+/// One query's fixed inputs: the body list, the mover and its plain box, the widened frame a candidate must
+/// sit in, and the list being filled.
 struct Query<'a> {
     entities: &'a [ContactEntity],
     mover_idx: usize,
@@ -439,17 +418,16 @@ struct Query<'a> {
 
 /// O(N) spatial index for crowd pushes, **relocatable one body at a time**.
 ///
-/// A body is binned in the 2x2-block XZ cells its box overlaps, up to `SLOTS` of them; a box wider
-/// than that is held on one `large_entities` list instead, and a box a broad phase cannot bin at all is
-/// held nowhere. Every bucket is an intrusive doubly-linked list of slots, `slot = body * SLOTS + k`,
-/// so one body's cells come out and go back in O(1). `relocate` is `unlink` + `bin`, and `bin` is the
-/// function `rebuild` calls: a relocated index and a rebuilt one are *the same code*. That is what
-/// makes a tick O(N) — vanilla interleaves `travel` and `pushEntities` per body, so rebuilding per
-/// mover is O(N) work N times, and at 10^9 bodies that is the whole budget.
+/// A body is binned in the 2x2-block XZ cells its box overlaps, up to `SLOTS` of them; a wider box is held
+/// on one `large_entities` list instead, and a box a broad phase cannot bin at all is held nowhere. Every
+/// bucket is an intrusive doubly-linked list of slots, `slot = body * SLOTS + k`, so one body's cells come
+/// out and go back in O(1). `relocate` is `unlink` + `bin`, and `bin` is the function `rebuild` calls: a
+/// relocated index and a rebuilt one are *the same code*, which is what makes a tick O(N) — vanilla
+/// interleaves `travel` and `pushEntities` per body, so rebuilding per mover is O(N) work N times.
 ///
 /// Neighbours come out of `query_pushable` in exact Mojang `EntitySectionStorage` order (`sx` ascending
-/// signed, then the masked `(sz, sy)` key, then the body's index), applied by the sort at the end of
-/// the query, so a bucket's internal order never matters and re-binning may append anywhere in a list.
+/// signed, then the masked `(sz, sy)` key, then the body's index), applied by the sort at the end of the
+/// query, so a bucket's internal order never matters and re-binning may append anywhere in a list.
 pub struct SpatialCrowdIndex {
     // Open-addressed hash table from packed `(cx, cz)` cell to bucket id; generation-stamped, one
     // generation per `rebuild`, so a rebuild never has to clear it.
@@ -508,9 +486,9 @@ impl SpatialCrowdIndex {
         self.table_keys.resize(new_cap, 0); self.table_vals.resize(new_cap, NO_SLOT); self.table_gen.resize(new_cap, 0);
     }
 
-    /// Re-probes every live bucket into a table twice as large. The live set is this generation's,
-    /// so it must be copied — unlike `ensure_table_capacity`, which may drop the old table only
-    /// because `rebuild` bumps the generation first and every old slot is already dead.
+    /// Re-probes every live bucket into a table twice as large. The live set is this generation's, so it
+    /// must be copied — unlike `ensure_table_capacity`, which may drop the old table only because `rebuild`
+    /// bumps the generation first and every old slot is already dead.
     fn grow_table(&mut self) {
         let new_cap = (self.table_keys.len() * 2).next_power_of_two();
         let (mut new_keys, mut new_vals, mut new_gen) = (vec![0u64; new_cap], vec![NO_SLOT; new_cap], vec![0u32; new_cap]);
@@ -531,9 +509,8 @@ impl SpatialCrowdIndex {
         (self.table_keys, self.table_vals, self.table_gen) = (new_keys, new_vals, new_gen);
     }
 
-    /// The table position a cell's key sits at in this generation, or the first free position it
-    /// would take: the one probe rule, linear over a power-of-two mask, shared by the create and the
-    /// lookup so the two cannot disagree about where a cell is.
+    /// The table position a cell's key sits at in this generation, or the first free position it would take:
+    /// the one probe rule, linear over a power-of-two mask, shared by the create and the lookup.
     #[inline]
     fn probe(&self, key: u64) -> usize {
         let mask = self.table_keys.len() - 1;
@@ -569,41 +546,38 @@ impl SpatialCrowdIndex {
 
     /// Bins every body. One `O(N)` pass.
     pub fn rebuild(&mut self, entities: &[ContactEntity]) {
-        // One generation per rebuild: every entry of the old one is dead without a clear, and a
-        // wrap starts the table over.
+        // One generation per rebuild: every entry of the old one is dead without a clear, and a wrap
+        // starts the table over.
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 { self.table_gen.fill(0); self.generation = 1; }
         self.heads.clear();
         self.large_entities.clear();
-
-        let n = entities.len();
-        let slots = n * SLOTS;
-        self.ensure_table_capacity(n * 2);
-        // A rebuild starts over, so every record is dropped before the same sizing gives it back
-        // its length: a body that left leaves no slot, no section and no span behind.
-        self.sections.clear(); self.sections.resize(n, [0; 3]);
-        self.spans.clear(); self.spans.resize(n, 0);
-        self.next.clear(); self.next.resize(slots, NO_SLOT);
-        self.prev.clear(); self.prev.resize(slots, NO_SLOT);
-        self.slot_bucket.clear(); self.slot_bucket.resize(slots, NO_SLOT);
-
-        for i in 0..n {
+        self.ensure_table_capacity(entities.len() * 2);
+        self.size_rows(entities.len());
+        for i in 0..entities.len() {
             self.bin(entities, i);
         }
     }
 
-    /// Moves body `i` to where its position and box now put it, in O(1): one edit for a move and for
-    /// a spawn, because the index does not know *why* a body changed, only that what it recorded for
-    /// `i` is stale. A body that appeared arrives with `i` past the old length and the arrays grow; a
-    /// body that moved keeps its slots and is re-binned. Call it once per body whose box or position
-    /// changed, before any mover queries — `push_pair` writes velocity only, so a push needs none.
+    /// Sizes the five per-body records to `n` bodies (`SLOTS` slot records each). One place, so `rebuild`
+    /// (which starts over) and `relocate` (which grows by one) cannot size them apart.
+    fn size_rows(&mut self, n: usize) {
+        let slots = n * SLOTS;
+        self.sections.resize(n, [0; 3]);
+        self.spans.resize(n, 0);
+        self.next.resize(slots, NO_SLOT);
+        self.prev.resize(slots, NO_SLOT);
+        self.slot_bucket.resize(slots, NO_SLOT);
+    }
+
+    /// Moves body `i` to where its position and box now put it, in O(1): one edit for a move and for a
+    /// spawn, because the index does not know *why* a body changed, only that what it recorded is stale. A
+    /// body that appeared arrives with `i` past the old length and the arrays grow; a body that moved keeps
+    /// its slots and is re-binned. Call it once per body whose box or position changed, before any mover
+    /// queries — `push_pair` writes velocity only, so a push needs none.
     pub fn relocate(&mut self, entities: &[ContactEntity], i: usize) {
         if i >= self.spans.len() {
-            self.sections.resize(i + 1, [0; 3]);
-            self.spans.resize(i + 1, 0);
-            self.next.resize((i + 1) * SLOTS, NO_SLOT);
-            self.prev.resize((i + 1) * SLOTS, NO_SLOT);
-            self.slot_bucket.resize((i + 1) * SLOTS, NO_SLOT);
+            self.size_rows(i + 1);
         }
         self.unlink(i);
         self.bin(entities, i);
@@ -664,8 +638,8 @@ impl SpatialCrowdIndex {
         }
     }
 
-    /// The one filter the routes feed: the widened section box, then the plain box, then
-    /// `pushableBy`. The order key is applied once, afterwards, over the whole list.
+    /// The one filter the routes feed: the widened section box, then the plain box, then `pushableBy`. The
+    /// order key is applied once, afterwards, over the whole list.
     #[inline]
     fn consider(&self, query: &mut Query, j: usize) {
         if j == query.mover_idx || !query.frame.holds(self.sections[j]) {
@@ -686,11 +660,11 @@ impl SpatialCrowdIndex {
         }
     }
 
-    /// Queries pushable neighbors for `entities[mover_idx]` using its plain bounding box (zero inflate)
-    /// and writes body indices into `out` in exact Mojang `EntitySectionStorage` order.
+    /// Queries pushable neighbors for `entities[mover_idx]` on its plain box (zero inflate) and writes body
+    /// indices into `out` in exact Mojang `EntitySectionStorage` order.
     ///
-    /// Takes `&self`: a built index is a read-only fact about where the bodies are, so one index serves
-    /// every mover — the movers can be queried in any order, or at the same time.
+    /// Takes `&self`: a built index is a read-only fact about where the bodies are, so one index serves every
+    /// mover — the movers can be queried in any order, or at the same time.
     pub fn query_pushable(&self, entities: &[ContactEntity], mover_idx: usize, out: &mut Vec<usize>) {
         out.clear();
         let mover = &entities[mover_idx];
@@ -724,10 +698,9 @@ impl SpatialCrowdIndex {
         out.dedup();
     }
 
-    /// One step of the crowd, on an index the caller has kept current.
-    ///
-    /// This does **not** re-derive the index from the positions: `relocate` is the one edit per move or
-    /// spawn, so a step is one query per mover and nothing else.
+    /// One step of the crowd, on an index the caller has kept current. This does **not** re-derive the
+    /// index from the positions: `relocate` is the one edit per move or spawn, so a step is one query per
+    /// mover and nothing else.
     pub fn push_step(
         &mut self,
         entities: &mut [ContactEntity],
@@ -771,20 +744,17 @@ impl SpatialCrowdIndex {
 // 2. The contact surface: what a cell does to a body on it, landing on it, or inside it
 // ============================================================================
 
-// A cell's *body* answers are already one row: `climb::Surface` reads `models.tsv` (friction, the
-// speed and jump factors, the cell a body is held in), `core::fall_on` prices the landing, and
-// `world::ContactDamage`'s row prices the hurt. What is missing is the part of the surface that
-// belongs to the **level**: the property a cell takes from the cell above it (snow), the tick and
-// the landing that turn farmland to dirt, the sponge's search, the wet sponge's dry, and the three
-// environment attributes a dimension carries for them and for the bed and the anchor. The rows
-// below are those; each returns the edits the jar makes (`CellEvent`), so the caller plays them and
-// the law never draws a random or touches a world it was not handed.
-//
-// The sounds (`SPONGE_ABSORB`, `WET_SPONGE_DRIES`) and `Level.levelEvent(2009)` are the row's
-// unmodelled columns: `CellEvent`'s sound carrier is the bucket's.
+// A cell's *body* answers are already one row: `climb::Surface` reads `models.tsv` (friction, the speed
+// and jump factors, the cell a body is held in), `core::fall_on` prices the landing, and
+// `world::ContactDamage`'s row prices the hurt. What is missing is the part of the surface that belongs to
+// the **level**: the property a cell takes from above (snow), the tick and the landing that turn farmland
+// to dirt, the sponge's search, the wet sponge's dry, and the three environment attributes a dimension
+// carries for them and for the bed and the anchor. Each row returns the edits the jar makes (`CellEvent`),
+// so the caller plays them and the law never draws a random or touches a world it was not handed. The
+// sounds (`SPONGE_ABSORB`, `WET_SPONGE_DRIES`) and `Level.levelEvent(2009)` are unmodelled columns:
+// `CellEvent`'s sound carrier is the bucket's.
 
-/// `BlockTags.SNOW` in 26.2 (`data/minecraft/tags/block/snow.json`): the three states a
-/// `SnowyBlock` reads as snow.
+/// `BlockTags.SNOW` in 26.2 (`data/minecraft/tags/block/snow.json`): the three states a `SnowyBlock` reads.
 pub const SNOW_TAG: &[&str] = &["snow", "snow_block", "powder_snow"];
 
 /// `SnowyBlock.isSnowySetting(BlockState)` (`@0-7`): one tag test, `state.is(BlockTags.SNOW)`.
@@ -809,22 +779,13 @@ pub fn snowy_placement(state: StateId, above: StateId) -> StateId {
 /// the wet branch writes.
 pub const FARMLAND_MAX_MOISTURE: i32 = 7;
 
-/// `BlockTags.MAINTAINS_FARMLAND` in 26.2 (`data/minecraft/tags/block/maintains_farmland.json`):
-/// the twelve states whose presence above a dry farmland holds it, plus `#minecraft:fence_gates`,
-/// which the law asks by the name's one suffix (a gate's identity, as `basis::cell` asks it).
+/// `BlockTags.MAINTAINS_FARMLAND` in 26.2 (`data/minecraft/tags/block/maintains_farmland.json`): the states
+/// whose presence above a dry farmland holds it, plus `#minecraft:fence_gates`, which the law asks by the
+/// name's one suffix (a gate's identity, as `basis::cell` asks it).
 pub const MAINTAINS_FARMLAND: &[&str] = &[
-    "pumpkin_stem",
-    "attached_pumpkin_stem",
-    "melon_stem",
-    "attached_melon_stem",
-    "beetroots",
-    "carrots",
-    "potatoes",
-    "torchflower_crop",
-    "torchflower",
-    "pitcher_crop",
-    "wheat",
-    "moving_piston",
+    "pumpkin_stem", "attached_pumpkin_stem", "melon_stem", "attached_melon_stem",
+    "beetroots", "carrots", "potatoes", "torchflower_crop",
+    "torchflower", "pitcher_crop", "wheat", "moving_piston",
 ];
 
 /// `FarmlandBlock.shouldMaintainFarmland` (`@0-16`): the cell above is in `#maintains_farmland`.
@@ -841,10 +802,10 @@ pub fn holds_water(cell: StateId) -> bool {
     matches!(cell.fluid_info(false), Some((FlowKind::Water, _)))
 }
 
-/// `FarmlandBlock.randomTick` (`@0-113`): `wet` is `isNearWater(level, pos) ||
-/// level.isRainingAt(pos.above())`. A wet tick sets the moisture to 7, a dry one takes one off,
-/// and a dry cell at zero becomes dirt unless something above holds it. The moisture writes use
-/// flags 2 (the jar's `setBlock(..., 2)`: no neighbour update); the dirt is `turn_to_dirt`'s.
+/// `FarmlandBlock.randomTick` (`@0-113`): `wet` is `isNearWater(level, pos) || level.isRainingAt(pos.above())`.
+/// A wet tick sets the moisture to 7, a dry one takes one off, and a dry cell at zero becomes dirt unless
+/// something above holds it. The moisture writes use flags 2 (no neighbour update); the dirt is
+/// `turn_to_dirt`'s.
 pub fn farmland_random_tick(pos: BlockPos, cell: StateId, wet: bool, maintains: bool) -> Option<CellEvent> {
     let moisture: i32 = cell.get("moisture").and_then(|m| m.parse().ok()).unwrap_or(0);
     let set = |moisture: i32| Some(CellEvent::SetBlock {
@@ -863,8 +824,7 @@ pub fn farmland_random_tick(pos: BlockPos, cell: StateId, wet: bool, maintains: 
     }
 }
 
-/// `FarmlandBlock.isNearWater` (`@0-66`): any `#minecraft:water` fluid in the closed box
-/// `(-4,0,-4)..(4,1,4)` about the cell.
+/// `FarmlandBlock.isNearWater` (`@0-66`): any `#minecraft:water` fluid in the closed box `(-4,0,-4)..(4,1,4)`.
 pub fn farmland_is_near_water(world: &impl WorldMut, pos: BlockPos) -> bool {
     (pos[1]..=pos[1] + 1).any(|y| (-4..=4).any(|dz| (-4..=4).any(|dx| holds_water(world.cell([pos[0] + dx, y, pos[2] + dz])))))
 }
@@ -875,8 +835,8 @@ pub const fn farmland_can_survive(above_solid: bool, maintains: bool) -> bool {
     !above_solid || maintains
 }
 
-/// `FarmlandBlock.updateShape` (`@0-45`): a lost support on the UP face schedules the cell's own
-/// tick one tick later, and the parent's answer stands either way.
+/// `FarmlandBlock.updateShape` (`@0-45`): a lost support on the UP face schedules the cell's own tick one
+/// tick later, and the parent's answer stands either way.
 #[inline]
 pub fn farmland_update_shape(pos: BlockPos, face: Direction, can_survive: bool, farmland: BlockId) -> Option<CellEvent> {
     (face == Direction::Up && !can_survive).then_some(CellEvent::ScheduleTick {
@@ -892,11 +852,10 @@ pub fn farmland_tick(pos: BlockPos, can_survive: bool) -> Option<CellEvent> {
     (!can_survive).then(|| turn_to_dirt(pos))
 }
 
-/// `FarmlandBlock.fallOn` (`@0-111`): the one draw, and the four gates behind it — the server, a
-/// fall deeper than half a block, a living body (a player, or a mob with `MOB_GRIEFING`), and a
-/// body whose `width² · height` passes `0.512f`. `roll` is `level.getRandom().nextFloat()`, read
-/// once and only on the server, so it arrives as a thunk; the comparison widens the draw to a
-/// double, as `f2d` does.
+/// `FarmlandBlock.fallOn` (`@0-111`): the one draw and the four gates behind it — the server, a fall deeper
+/// than half a block, a living body (a player, or a mob with `MOB_GRIEFING`), and a body whose
+/// `width² · height` passes `0.512f`. `roll` is `level.getRandom().nextFloat()`, read once and only on the
+/// server, so it arrives as a thunk; the comparison widens the draw to a double, as `f2d` does.
 pub fn farmland_fall_on(
     pos: BlockPos,
     roll: impl FnOnce() -> f32,
@@ -914,8 +873,8 @@ pub fn farmland_fall_on(
     tramples.then(|| turn_to_dirt(pos))
 }
 
-/// `FarmlandBlock.turnToDirt` (`@0-36`): the dirt, written with `setBlockAndUpdate` (`3`). The
-/// entity push (`pushEntitiesUp`) is the caller's: the cell model holds no bodies.
+/// `FarmlandBlock.turnToDirt` (`@0-36`): the dirt, written with `setBlockAndUpdate` (`3`). The entity push
+/// (`pushEntitiesUp`) is the caller's: the cell model holds no bodies.
 #[inline]
 pub fn turn_to_dirt(pos: BlockPos) -> CellEvent {
     CellEvent::SetBlock {
@@ -925,13 +884,11 @@ pub fn turn_to_dirt(pos: BlockPos) -> CellEvent {
     }
 }
 
-/// `SpongeBlock.MAX_DEPTH` = 6: the bound `removeWaterBreadthFirstSearch @0-17` passes as
-/// `maxDepth`.
+/// `SpongeBlock.MAX_DEPTH` = 6: the bound `removeWaterBreadthFirstSearch @0-17` passes as `maxDepth`.
 pub const SPONGE_MAX_DEPTH: i32 = 6;
 /// `SpongeBlock.MAX_COUNT` = 64: the water cells a sponge takes at most.
 pub const SPONGE_MAX_COUNT: i32 = 64;
-/// The traversal's node bound: `MAX_COUNT` plus the sponge itself, which the walk counts
-/// (`removeWaterBreadthFirstSearch @0-20` passes `65`).
+/// The traversal's node bound: `MAX_COUNT` plus the sponge itself, which the walk counts (`@0-20`).
 pub const SPONGE_TRAVERSAL_MAX_COUNT: i32 = 65;
 
 /// `BlockPos$TraversalNodeStatus`: the three answers a breadth-first status gives.
@@ -942,10 +899,9 @@ pub enum TraversalStatus {
     Stop,
 }
 
-/// `BlockPos.breadthFirstTraversal(origin, maxDepth, maxCount, visitor, status)` (`@0-175`): the
-/// six neighbours of `Direction.values()` order, a seen set keyed by the position, the count raised
-/// per accepted node and returned once it reaches `max_count`, and a node at `max_depth` accepted
-/// but not expanded. `status` owns the world, because the jar's status writes as it walks.
+/// `BlockPos.breadthFirstTraversal(origin, maxDepth, maxCount, visitor, status)` (`@0-175`): the six
+/// neighbours of `Direction.values()` order, a seen set keyed by the position, the count raised per accepted
+/// node and returned once it reaches `max_count`, and a node at `max_depth` accepted but not expanded.
 pub fn breadth_first_traversal(
     origin: BlockPos,
     max_depth: i32,
@@ -978,18 +934,17 @@ pub fn breadth_first_traversal(
     count
 }
 
-/// `SpongeBlock.tryAbsorbWater` (`@0-36`) + `removeWaterBreadthFirstSearch` (`@0-29`): the cells a
-/// sponge takes, in traversal order, and then the sponge itself as a wet one (flags 2, the jar's
-/// `setBlock(..., 2)`). `None` is a sponge with no water beside it: the jar plays no sound and
-/// writes nothing. The status is `lambda$removeWaterBreadthFirstSearch$1` (`@0-198`): the origin is
-/// accepted; anything not holding water is skipped; a `BucketPickup` that gives a stack back is
-/// accepted with the pickup's own edits (`BucketPickup.pickupBlock`, flags 11, or a waterlogged
-/// cell dried); a liquid cell the pickup refuses is flowing water and becomes air at flags 3.
+/// `SpongeBlock.tryAbsorbWater` (`@0-36`) + `removeWaterBreadthFirstSearch` (`@0-29`): the cells a sponge
+/// takes, in traversal order, and then the sponge itself as a wet one (flags 2). `None` is a sponge with no
+/// water beside it: the jar plays no sound and writes nothing. The status is
+/// `lambda$removeWaterBreadthFirstSearch$1` (`@0-198`): the origin is accepted; anything not holding water
+/// is skipped; a `BucketPickup` that gives a stack back is accepted with the pickup's own edits (flags 11,
+/// or a waterlogged cell dried); a liquid cell the pickup refuses is flowing water and becomes air at flags 3.
 ///
-/// The jar's remaining branch (`@108-193`: `kelp`, `kelp_plant`, `seagrass`, `tall_seagrass` are
-/// dropped and replaced by air) is unreachable here: those four classes override `getFluidState` to
-/// water, and the law's one fluid reader (`StateId::fluid_info`) does not answer them, so the status
-/// skips them. The branch is the reader's debt, not the sponge's.
+/// The jar's remaining branch (`@108-193`: `kelp`, `kelp_plant`, `seagrass`, `tall_seagrass` dropped and
+/// replaced by air) is unreachable: those four override `getFluidState` to water and the law's one fluid
+/// reader (`StateId::fluid_info`) does not answer them, so the status skips them. A reader's debt, not the
+/// sponge's.
 pub fn sponge_absorb(world: &impl WorldMut, pos: BlockPos) -> Option<Vec<CellEvent>> {
     let mut edits = Vec::new();
     let count = breadth_first_traversal(pos, SPONGE_MAX_DEPTH, SPONGE_TRAVERSAL_MAX_COUNT, |at| {
@@ -1027,16 +982,15 @@ pub const fn wet_sponge_dries(water_evaporates: bool) -> bool {
     water_evaporates
 }
 
-/// `WetSpongeBlock.onPlace @42-69`: the sound's pitch, `(1.0f + nextFloat() * 0.2f) * 0.7f`,
-/// in f32 as the jar multiplies it.
+/// `WetSpongeBlock.onPlace @42-69`: the sound's pitch, `(1.0f + nextFloat() * 0.2f) * 0.7f`, in f32.
 #[inline]
 pub fn wet_sponge_pitch(next_float: f32) -> f32 {
     (1.0f32 + next_float * 0.2f32) * 0.7f32
 }
 
-/// `WetSpongeBlock.onPlace` (`@0-72`) as one row: the sponge back, flags 3, and the pitch of the
-/// sound the caller plays. The draw is read only where the gate holds, as the jar's `if` reads it;
-/// `levelEvent(2009)` is the client's column of the same row and is not a `CellEvent`.
+/// `WetSpongeBlock.onPlace` (`@0-72`) as one row: the sponge back, flags 3, and the pitch of the sound the
+/// caller plays. The draw is read only where the gate holds, as the jar's `if` reads it; `levelEvent(2009)`
+/// is the client's column and is not a `CellEvent`.
 pub fn wet_sponge_on_place(
     pos: BlockPos,
     water_evaporates: bool,
@@ -1052,14 +1006,11 @@ pub fn wet_sponge_on_place(
     ))
 }
 
-/// A level's environment attributes, the three the contact rules read. 26.2 moved most dimension
-/// game rules into the level's attribute system (`Level.environmentAttributes()`,
-/// `EnvironmentAttributes.<clinit>`); a dimension's `data/minecraft/dimension_type/*.json` names
-/// the values, and an attribute the file omits keeps the registry's default.
-///
-/// This is the row the bed's rule (`BedBlock.useWithoutItem @154-174`), the anchor's licence
-/// (`RespawnAnchorBlock.canSetSpawn @1-17`) and the wet sponge's dry (`WetSpongeBlock.onPlace @0-17`)
-/// read; `player::death::BedRule` and `player::death::respawn_anchor_use` are the consumers.
+/// A level's environment attributes, the three the contact rules read. 26.2 moved most dimension game rules
+/// into the level's attribute system (`Level.environmentAttributes()`); a dimension's
+/// `data/minecraft/dimension_type/*.json` names the values, and an attribute the file omits keeps the
+/// registry's default. The bed's rule (`BedBlock.useWithoutItem @154-174`), the anchor's licence
+/// (`RespawnAnchorBlock.canSetSpawn @1-17`) and the wet sponge's dry (`WetSpongeBlock.onPlace @0-17`) read it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DimensionSurface {
     /// `gameplay/bed_rule`: default `BedRule.CAN_SLEEP_WHEN_DARK` (`@873-891`).
@@ -1260,8 +1211,7 @@ mod crowd_witness {
     }
 
     /// The contact table itself: for every kind, the three answers its row decides, and the merge that
-    /// settles `Minecart` against `Other`. A wrong row fails here by name, instead of through three
-    /// `match`es agreeing by luck.
+    /// settles `Minecart` against `Other` — so a wrong row fails here by name.
     #[test]
     fn the_contact_row_is_the_class_tree() {
         let living = [ContactKind::Living, ContactKind::Shulker, ContactKind::HappyGhast { baby: false }];
@@ -1319,13 +1269,12 @@ mod crowd_witness {
         }
     }
 
-    /// The crowd index's certificate, as a row: an index **edited once per move or spawn** answers
-    /// exactly as one **re-derived from every position**, step after step, bit for bit.
+    /// The crowd index's certificate, as a row: an index **edited once per move or spawn** answers exactly
+    /// as one **re-derived from every position**, step after step, bit for bit.
     ///
-    /// This is the row the poll is judged against. The cold path below — `rebuild` from all
-    /// positions, then `push_step` — is what `sim` does per mover today; the maintained path is
-    /// `rebuild` once, then `relocate` for the one body that changed, then `push_step`. Six steps of
-    /// a walking crowd, a spawn part-way through, cramming on, and every velocity compared by
+    /// The cold path — `rebuild` from all positions, then `push_step` — is what `sim` does per mover today;
+    /// the maintained path is `rebuild` once, `relocate` for the one body that changed, then `push_step`.
+    /// Six steps of a walking crowd, a spawn part-way through, cramming on, every velocity compared by
     /// `to_bits` plus the cram events in order.
     #[test]
     fn a_maintained_index_answers_exactly_as_the_cold_path() {
@@ -1370,9 +1319,9 @@ mod crowd_witness {
         assert!(!maintained.is_empty());
     }
 
-    /// Proves `push_step` on a rebuilt index is bit-identical to a literal Mojang
-    /// `EntitySectionStorage` O(N^2) scan across positive/negative X/Y/Z sections, dense cramming
-    /// clusters, boats, shulkers, and nonzero initial velocities.
+    /// Proves `push_step` on a rebuilt index is bit-identical to a literal Mojang `EntitySectionStorage`
+    /// O(N^2) scan across positive/negative sections, dense cramming clusters, boats, shulkers and nonzero
+    /// initial velocities.
     #[test]
     fn spatial_crowd_index_is_bit_identical_to_mojang_section_order() {
         let mut rng = Lcg(0x9E37_79B9_7F4A_7C15);
@@ -1388,8 +1337,8 @@ mod crowd_witness {
     }
 
     /// A mover wider than one 2x2 cell has no bucket of its own (`spans == OVERSIZED`), so only the
-    /// `lookup_bucket` probe reaches its neighbours; an oversized entity is in no bucket at all, so
-    /// only `large_entities` reaches it. Dropping either route returns a silently short list.
+    /// `lookup_bucket` probe reaches its neighbours; an oversized entity is in no bucket at all, so only
+    /// `large_entities` reaches it. Either route dropped returns a silently short list.
     #[test]
     fn wide_mover_and_oversized_candidate_take_their_routes() {
         let mut base = Vec::new();
@@ -1405,16 +1354,13 @@ mod crowd_witness {
         against_mojang(base);
     }
 
-    /// `relocate` and `rebuild` must give the same index. One body moves, `relocate` is called for it
-    /// alone, and **every** mover's answer must equal a fresh `rebuild` of the same data — over a sequence
-    /// of such moves, in the order a tick makes them.
-    ///
-    /// `rebuild` is judged against the literal O(N^2) section scan by
-    /// `spatial_crowd_index_is_bit_identical_to_mojang_section_order`, so this test ties `relocate` to that
-    /// scan without a third oracle. The scene carries what the three routes and both sentinels need: a
-    /// dense cluster straddling x = 0 and z = 0, boats and shulkers, a body wider than `SLOTS` cells
-    /// (oversized, on the `large_entities` list), and moves that cross a cell, cross a section, make a
-    /// bucketed body oversized, and make an oversized body bucketed again.
+    /// `relocate` and `rebuild` must give the same index: one body moves, `relocate` is called for it alone,
+    /// and **every** mover's answer must equal a fresh `rebuild` of the same data, over a sequence of moves
+    /// in the order a tick makes them. `rebuild` is judged against the literal O(N^2) scan by
+    /// `spatial_crowd_index_is_bit_identical_to_mojang_section_order`, so this ties `relocate` to that scan
+    /// without a third oracle. The scene carries what the three routes and both sentinels need: a dense
+    /// cluster straddling `x = 0` and `z = 0`, boats and shulkers, a body wider than `SLOTS` cells, and moves
+    /// that cross a cell, cross a section, make a bucketed body oversized and make an oversized one bucketed.
     #[test]
     fn relocate_one_body_equals_rebuilding_the_whole_index() {
         let mut rng = Lcg(7);
