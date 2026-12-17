@@ -715,3 +715,66 @@ fn a_fire_climbs_a_rung_only_where_a_player_is_in_range() {
         }
     }
 }
+
+// ============================================================================
+// The hand's wax row, and the slope a bay waterlogs
+// ============================================================================
+
+/// `HoneycombItem.useOn`: `getWaxed`'s twin for the cell the block's own row passed on, written at
+/// the jar's fork `11` and paid for by one honeycomb. `honeycomb_waxes_copper-min` is where the row
+/// is read: `B 1 6 1 5 minecraft:waxed_copper_block` and the trace's `Inventory[0].count` moving
+/// from two to one. A cell with no twin answers `PASS` and spends nothing.
+#[test]
+fn a_honeycomb_waxes_the_cell_the_blocks_row_passed_on() {
+    let base = ground();
+    let mut world = SimWorld::new(&base);
+    let cell = [6, 1, 5];
+    world.set_cell_with_flags(cell, BlockId::of("copper_block").default_state(), 3);
+    let mut player = SimPlayer::at(Vec3::new(8.5, 1.0, 5.5), 90.0, 0.0);
+    player.slots.insert(0, Stack { item: "minecraft:honeycomb", count: 2 });
+    world.player = Some(player);
+    assert_eq!(law::items_law::use_on_cell("minecraft:honeycomb"), UseOnCell::Wax, "the item's own row");
+    let answer = world.use_item_on(cell, Direction::East, Hand::Main);
+    assert!(
+        matches!(answer, Some(HandUse::Wrote { flags: 11, .. })),
+        "`HoneycombItem.useOn` writes at `WAX_SET_FLAGS` 11: {answer:?}"
+    );
+    assert_eq!(world.cell(cell).block().name(), "waxed_copper_block", "`getWaxed`'s twin, property for property");
+    let held = world.player.as_ref().expect("a player").slots.get(&0).map(|s| s.count);
+    assert_eq!(held, Some(1), "one honeycomb spent, not two and not the stack");
+    // Already waxed: `getWaxed` answers nothing, so the item's row passes and the count stands.
+    assert_eq!(world.use_item_on(cell, Direction::East, Hand::Main), Some(HandUse::Pass));
+    let held = world.player.as_ref().expect("a player").slots.get(&0).map(|s| s.count);
+    assert_eq!(held, Some(1), "a cell with no twin spends nothing");
+}
+
+/// `FlowingFluid.getSpread` over a waterloggable cell: the slope search walks a container exactly
+/// where that cell's own `getNewLiquid` is a source, so the fence a bay runs into lies on the slope
+/// the water takes, and the water beside it does not flow past. Every cell and tick below is
+/// `box_17-min`'s own `B 15` lines: the fence at `(3,1,2)` waterlogged, `(3,1,3)` a source, and
+/// `(3,1,4)` never written.
+#[test]
+fn water_logs_the_fence_on_its_slope_and_never_flows_past_it() {
+    let mut base = BoxWorld::default();
+    let stone = BlockId::of("stone").default_state().model_block().clone();
+    base.fill([0, 0, 0], [15, 0, 15], stone);
+    let mut world = SimWorld::new(&base);
+    let water = StateId::liquid("water", law::fluid::FluidCell::WATER_SOURCE);
+    // The build: two sources, the fence between them and the sand, a third source behind the fence.
+    world.set_cell_with_flags([2, 1, 4], water.clone(), 3);
+    world.set_cell_with_flags([4, 1, 3], water.clone(), 3);
+    world.set_cell_with_flags([3, 1, 2], BlockId::of("oak_fence").default_state(), 3);
+    world.set_cell_with_flags([4, 1, 2], BlockId::of("sand").default_state(), 3);
+    for t in 1..=15 {
+        if t == 1 {
+            world.set_cell_with_flags([2, 1, 2], water.clone(), 3);
+        }
+        world.step_tick();
+    }
+    let fence = world.cell([3, 1, 2]);
+    assert!(fence.is_waterlogged_container(), "the fence is a waterloggable cell: {}", fence.describe());
+    assert_eq!(fence.get("waterlogged").as_deref(), Some("true"), "a source on its slope waterlogs it");
+    assert!(fence.block().name().contains("fence"), "the cell is still the fence: {}", fence.describe());
+    assert_eq!(world.cell([3, 1, 3]).get("level").as_deref(), Some("0"), "two sources make a third");
+    assert_eq!(world.cell([3, 1, 4]).block().name(), "air", "and the water never flows past the fence");
+}
