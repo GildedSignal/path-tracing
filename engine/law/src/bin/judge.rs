@@ -24,7 +24,7 @@ struct Scenario {
     seed: i64,
     /// The level the scenario plays in (`dim`), the overworld when it names none.
     dim: String,
-    /// The End's own fight at the real main island (`arena`), which the law has no machinery for.
+    /// The End's own fight at the real main island (`arena`): `SimWorld::setup_end_arena`.
     arena: bool,
     build: Vec<Vec<String>>,
     at: BTreeMap<i64, Vec<Vec<String>>>,
@@ -176,6 +176,9 @@ enum Held {
     Boat(usize),
     Pearl(usize),
     Item(usize),
+    /// A minecart in `SimWorld::carts` and an arrow in `SimWorld::arrows`.
+    Cart(usize),
+    Arrow(usize),
     /// The scenario's one server player: the law's own body in `SimWorld`.
     Player,
 }
@@ -215,7 +218,7 @@ impl<'a> Law<'a> {
                 let at = Vec3::new(f(2)? + self.ox as f64, f(3)?, f(4)? + self.oz as f64);
                 let motion = Vec3::new(f(5)?, f(6)?, f(7)?);
                 let yaw = if w.len() > 8 { w[8].parse::<f32>().map_err(|e| e.to_string())? } else { 0.0 };
-                self.summon_body(kind, at, motion, yaw, None)?;
+                self.summon_body(kind, at, motion, (yaw, 0.0), None)?;
             }
             // The server command, played as the law ops the jar's command performs.
             "cmd" => self.command(&w[1..])?,
@@ -336,19 +339,35 @@ impl<'a> Law<'a> {
     /// `summon <kind>`: the law's body for that kind, placed and moving as the command or the op
     /// names it. A mob is its [`law::mob::Row`]'s box and eye (`SimLivingEntity::of_kind`, which
     /// carries the kind, so a mob's tick reads its row from the body); a kind the law has no body for
-    /// is refused, naming it. `nbt` is the command's tag compound, empty for the op.
+    /// is refused, naming it. `nbt` is the command's tag compound, empty for the op; the turn is the
+    /// body's yaw and pitch.
     fn summon_body(
         &mut self,
         kind: &str,
         at: Vec3,
         motion: Vec3,
-        yaw: f32,
+        (yaw, pitch): (f32, f32),
         nbt: Option<&str>,
     ) -> Result<usize, String> {
         if kind.ends_with("_boat") || kind.ends_with("_raft") {
             let i = self.world.spawn_boat(at, yaw);
             self.world.boats[i].body.boat.velocity = motion;
             return Ok(self.push(kind, Held::Boat(i)));
+        }
+        // The bodies `SimWorld` summons by their own entries: a cart `law::rail_wire` runs, an arrow
+        // `law::projectiles` flies, a crystal `law::crystal` holds still.
+        if let Some(cart) = law::sim::cart_kind_of(kind) {
+            let i = self.world.summon_minecart(cart, at, motion, yaw);
+            return Ok(self.push(kind, Held::Cart(i)));
+        }
+        if kind == "arrow" {
+            let i = self.world.summon_arrow(at, motion, yaw, pitch);
+            return Ok(self.push(kind, Held::Arrow(i)));
+        }
+        if kind == "end_crystal" {
+            let i = self.world.summon_end_crystal(at, motion);
+            self.world.living_entities[i].yaw = yaw;
+            return Ok(self.push(kind, Held::Living(i)));
         }
         if kind == "ender_pearl" {
             let state = law::pearl::PearlState::new(at, motion).snapped_to(yaw);
@@ -436,8 +455,8 @@ impl<'a> Law<'a> {
                 let at = Vec3::new(d(2)?.floor() + 0.5, d(3)?, d(4)?.floor() + 0.5);
                 let nbt = w.get(5).copied().filter(|t| t.starts_with('{'));
                 let motion = nbt.and_then(|t| nbt_vec(t, "Motion")).unwrap_or_default();
-                let yaw = nbt.and_then(|t| nbt_vec(t, "Rotation")).map_or(0.0, |r| r.x as f32);
-                self.summon_body(kind, at, motion, yaw, nbt)?;
+                let turn = nbt.and_then(|t| nbt_vec(t, "Rotation")).map_or((0.0, 0.0), |r| (r.x as f32, r.y as f32));
+                self.summon_body(kind, at, motion, turn, nbt)?;
             }
             "kill" => {
                 for i in self.targets(verb, w.get(1).copied())? {
@@ -594,6 +613,8 @@ impl<'a> Law<'a> {
             Held::Boat(i) => self.world.boats[i].removed = true,
             Held::Pearl(i) => self.world.pearls[i].removed = true,
             Held::Item(i) => self.world.items[i].removed = true,
+            Held::Cart(i) => self.world.carts[i].removed = true,
+            Held::Arrow(i) => self.world.arrows[i].removed = true,
             // `Entity.kill` on a player is `hurt(genericKill, Float.MAX_VALUE)`: the health is spent
             // and the body stays listed for its death ticks, as a mob's does.
             Held::Player => {
@@ -661,6 +682,16 @@ impl<'a> Law<'a> {
                 if let Some(m) = motion { e.velocity = m; }
                 if let Some(p) = pos { e.position = p; }
             }
+            Held::Cart(b) => {
+                let e = &mut self.world.carts[b].cart;
+                if let Some(m) = motion { e.velocity = m; }
+                if let Some(p) = pos { e.position = p; }
+            }
+            Held::Arrow(b) => {
+                let e = &mut self.world.arrows[b].state;
+                if let Some(m) = motion { e.vel = m; }
+                if let Some(p) = pos { e.pos = p; }
+            }
             Held::Player => {
                 let p = self.world.player.as_mut().expect("a placed player");
                 if let Some(m) = motion { p.state.velocity = m; }
@@ -723,6 +754,14 @@ impl<'a> Law<'a> {
                 let e = &self.world.items[i];
                 (e.body.position, e.body.velocity, e.yaw, e.body.on_ground, e.removed, format!("{:x}", e.random.state()))
             }
+            Held::Cart(i) => {
+                let c = &self.world.carts[i];
+                (c.cart.position, c.cart.velocity, c.facing.yaw, c.on_ground, c.removed, format!("{:x}", c.random.state()))
+            }
+            Held::Arrow(i) => {
+                let a = &self.world.arrows[i];
+                (a.state.pos, a.state.vel, a.yaw, a.state.in_ground, a.removed, format!("{:x}", a.random.state()))
+            }
             // The player's own body: `PlayerState` carries the position, velocity, rotation, ground
             // flag and the body's random, and the tick writes them all.
             Held::Player => {
@@ -762,6 +801,8 @@ impl<'a> Law<'a> {
             Held::Item(i) => !self.world.items[i].removed,
             Held::Boat(i) => !self.world.boats[i].removed,
             Held::Pearl(i) => !self.world.pearls[i].removed,
+            Held::Cart(i) => !self.world.carts[i].removed,
+            Held::Arrow(i) => !self.world.arrows[i].removed,
             // The scenario's player is never removed: it is the level's body for the whole run.
             Held::Player => true,
         };
@@ -880,15 +921,20 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
         "the_end" | "minecraft:the_end" => Dim::End,
         other => return Err(format!("dim {other}: the law knows the overworld, the nether and the end")),
     };
-    if s.arena {
-        return Err("arena: the law has no EnderDragonFight, no dragon, no crystals and no exit portal".into());
-    }
     let base = BoxWorld::default();
     let mut law = Law { world: SimWorld::new(&base), entities: vec![], falling_seen: 0, items_seen: 0, ox, oz };
     law.world.game_time = start_time;
     // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
     law.world.set_seed(s.seed);
     let mut seeded = 0usize;
+    // `freshFight`: the End's fight at `BlockPos.ZERO`, made where nature makes it (after the level's
+    // seed, before the build), and the dragon its first `trySpawnNewDragon` makes. The island, its
+    // spikes' crystals and the arena's player are worldgen and nature's setup, which the law does not
+    // make: the game names that parting.
+    if s.arena {
+        let dragon = law.world.setup_end_arena([0, 0, 0]);
+        law.push("ender_dragon", Held::Living(dragon));
+    }
     // The flat preset is the overworld's: the nether and the end hold what the scenario builds.
     if dim == Dim::Overworld {
         flat(&mut law.world, [s.box_lo[0] + ox, 0, s.box_lo[2] + oz], [s.box_hi[0] + ox, 0, s.box_hi[2] + oz])?;
@@ -936,6 +982,8 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
                     Held::Item(i) => law.world.items[i].random.set_seed(seed),
                     Held::Boat(_) => {}
                     Held::Pearl(i) => law.world.pearls[i].random.set_seed(seed),
+                    Held::Cart(i) => law.world.carts[i].random.set_seed(seed),
+                    Held::Arrow(i) => law.world.arrows[i].random.set_seed(seed),
                     Held::Player => {
                         if let Some(p) = law.world.player.as_mut() { p.random.set_seed(seed); }
                     }
