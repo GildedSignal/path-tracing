@@ -696,6 +696,15 @@ pub struct SimLivingEntity {
     pub explosion_knockback_resistance: f64,
     pub supported_by_block: Option<BlockPos>,
     pub apply_gravity: bool,
+    /// `Chicken.aiStep`'s falling brake, from the kind's [`crate::mob::Row::fall_scale`]: after the
+    /// move, a falling body's vertical speed is multiplied by this. `1.0` is every other kind.
+    pub fall_scale: f64,
+    /// `LivingEntity.aiStep`'s water sensitivity, from the kind's [`crate::mob::Row::water_sensitive`]:
+    /// in water or rain, the body is hurt for `1.0` (drowning) every tick.
+    pub water_sensitive: bool,
+    /// `EnderMan.hurtServer`'s tail, from the kind's [`crate::mob::Row::hurt_teleport_roll`]: after a
+    /// hurt from a non-living source, one `nextInt(bound)` roll for a teleport. `0` is every other kind.
+    pub hurt_teleport_roll: u8,
     /// The body's own random (`Entity.random`); its seed is an input, as a falling block's is.
     pub random: crate::math::JavaRandom,
     /// The AI's body, for a kind whose schedule is read ([`crate::mob::schedule`]).
@@ -741,6 +750,9 @@ impl Default for SimLivingEntity {
             explosion_knockback_resistance: 0.0,
             supported_by_block: None,
             apply_gravity: true,
+            fall_scale: 1.0,
+            water_sensitive: false,
+            hurt_teleport_roll: 0,
             random: crate::math::JavaRandom::new(0),
             mind: None,
             wet: false,
@@ -777,6 +789,9 @@ impl SimLivingEntity {
             width: row.width,
             height: row.height,
             eye_height: row.eye,
+            fall_scale: row.fall_scale,
+            water_sensitive: row.water_sensitive,
+            hurt_teleport_roll: row.hurt_teleport_roll,
             on_ground: false,
             ..Self::default()
         })
@@ -5224,6 +5239,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                         0.0
                     };
                     let wet = self.fluid_tracker(Aabb::from_bottom(position, e.width, e.height), FluidKind::Water).0 > 0.0;
+                    // `Chicken.aiStep`'s tail, after `super.aiStep()` (the move above): a falling body's
+                    // vertical speed is multiplied by the kind's [`crate::mob::Row::fall_scale`] — the
+                    // chicken's `0.6`, every other kind's `1.0`. The scale lands on the velocity the next
+                    // tick starts with, not on the move this tick made.
+                    if !on_ground && velocity.y < 0.0 && e.fall_scale != 1.0 {
+                        velocity.y *= e.fall_scale;
+                    }
                     let em = &mut self.living_entities[i];
                     em.position = position;
                     em.velocity = velocity;
@@ -5265,6 +5287,26 @@ impl<'a, W: World> SimWorld<'a, W> {
                             if e.hurt(4.0) && e.alive {
                                 e.random.next_float();
                             }
+                        }
+                    }
+                }
+            }
+
+            // `LivingEntity.aiStep`'s water sensitivity, after the move: `isSensitiveToWater()` and
+            // `isInWaterOrRain()` hurts the body for `1.0` (drowning) — the enderman's `true`, every
+            // other kind's `false`. `EnderMan.hurtServer`'s tail then rolls `nextInt(bound)` for a
+            // teleport on a non-living hurt; the teleport itself is not landed, the roll is the draw.
+            {
+                let e = &self.living_entities[i];
+                if e.water_sensitive && e.alive {
+                    let in_water = self.fluid_tracker(e.aabb(), FluidKind::Water).0 > 0.0;
+                    if in_water {
+                        let roll = e.hurt_teleport_roll;
+                        let e = &mut self.living_entities[i];
+                        e.hurt(1.0);
+                        if roll > 0 && e.random.next_int(roll as i32) == 0 {
+                            // `EnderMan.teleport()`: five more draws and a move — not landed; the
+                            // roll above is the draw the trace reads, and a zero is one face in `bound`.
                         }
                     }
                 }
