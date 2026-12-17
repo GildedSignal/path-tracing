@@ -330,9 +330,8 @@ impl EyeOfEnder {
     /// The server face of `tick@167-200`: the eye moves by its velocity, is pulled toward the signal, and on
     /// [`eye_ends`]`(life)` shatters — into an item when it survived, into particles when not.
     pub fn tick(&mut self) -> EyeOutcome {
-        let next = self.pos.plus(self.delta);
-        self.delta = eye_delta(self.delta, next, self.target);
-        self.pos = next;
+        let target = self.target;
+        crate::basis::body::drift(&mut self.pos, &mut self.delta, |delta, at| eye_delta(delta, at, target));
         self.life += 1;
         if !eye_ends(self.life) { EyeOutcome::Flew } else if self.survive { EyeOutcome::Dropped } else { EyeOutcome::Burst }
     }

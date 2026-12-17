@@ -185,6 +185,16 @@ impl AffineBody {
     }
 }
 
+/// A body with the sweep off (`noPhysics`: the eye of ender, a steered flight): `setPos(position +
+/// delta)`, nothing stops it, and the velocity is what `steer` answers from the old velocity and the
+/// place the body arrived at (`EyeOfEnder.tick@167-200` → `updateDeltaMovement`).
+#[inline]
+pub fn drift(p: &mut Vec3, v: &mut Vec3, steer: impl FnOnce(Vec3, Vec3) -> Vec3) {
+    let next = p.plus(*v);
+    *v = steer(*v, next);
+    *p = next;
+}
+
 /// `LivingEntity.aiStep` before the jump: a body that is not the player drops each horizontal axis
 /// under `0.003` and the vertical under `0.003`. The player's arm holds x and z together (its
 /// horizontal distance under `0.003`) and is `core`'s line, not this one.
