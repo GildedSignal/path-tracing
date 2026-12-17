@@ -1,93 +1,85 @@
 //! An item is a row.
 //!
-//! The four questions a caller asks of an item — how many fit in a slot, whether it wears, what
-//! it does to a cell when used, whether it can be eaten — are four fields of one value. Today
-//! they are four lookups in four files: `items::SlotStack` carries a bare `u32` for identity,
-//! `elytra::GliderSlotStack` is a second spelling of the same row, `world::UseEffects` is keyed
-//! by name string, and `mining::ToolRule` holds a per-tool table with nothing tying it to an
-//! item. This file is that row.
+//! The four questions a caller asks of an item — how many fit in a slot, whether it wears, what it
+//! does to a cell when used, whether it can be eaten — are four fields of one value. Today they are
+//! four lookups in four files: `items::SlotStack` carries a bare `u32` for identity,
+//! `elytra::GliderSlotStack` is a second spelling of the same row, `world::UseEffects` is keyed by
+//! name string, and `mining::ToolRule` holds a per-tool table with nothing tying it to an item.
+//! This file is that row.
 //!
 //! **A use is the fifth question, and it is three answers.** `own_hold_ticks` is
-//! `Item.getUseDuration` where the item states its own clock; a consumable's clock is its
-//! `consume_ticks` (`Item.getUseDuration@0-45` reads that first), so `ItemRow::hold_ticks` is the
-//! one read and no row spells a clock twice. `cooldown` is the ticks a use puts the item's own
-//! group on, from the two places the jar computes one — `InstrumentItem.use@52-69` passes the
-//! hold's own length, and `UseCooldown.ticks` is `(int)(seconds * 20.0f)`. `use_cost` is what one
-//! use takes from the stack: a count, a wear, and the item a spent stack becomes —
-//! `USE_REMAINDER.convertIntoRemainder` at the count band and `hurtAndConvertOnBreak`'s convert at
-//! the wear band are that one field.
+//! `Item.getUseDuration` where the item states its own clock, and a consumable's clock is its
+//! `consume_ticks` (`getUseDuration@0-45` reads that first), so `ItemRow::hold_ticks` is the one
+//! read. `cooldown` is the ticks a use puts the item's own group on, from the jar's two sources
+//! (`InstrumentItem.use@52-69` passes the hold's length; `UseCooldown.ticks` is
+//! `(int)(seconds * 20.0f)`). `use_cost` is what one use takes — a count, a wear, and the item a
+//! spent stack becomes: `convertIntoRemainder` and `hurtAndConvertOnBreak` are that one field at the
+//! row's two bands.
 //!
-//! **A use is a window and a hand.** `Item.getUseDuration` opens the window — `72000` for the two
-//! weapons that hold a draw, `0` for a throw — `ItemStack.use` runs the item, and
-//! `ItemStack.applyAfterUseComponentSideEffects` then moves two amounts: the count the use took, and
-//! the `USE_REMAINDER` it leaves, which is `after_use`. Everything a use *launches* stays where it
-//! already lives — `projectiles.rs` holds the throw, the bow's curve, the crossbow's charge and the
-//! rocket's boost, `explosion.rs` holds the wind charge's blast — so the laws below are the two
-//! stacks a use moves, the cell it fills and the cooldown it leaves, never a second copy of a body.
+//! **A use is a window and a hand.** `getUseDuration` opens the window, `ItemStack.use` runs the
+//! item, and `applyAfterUseComponentSideEffects` moves the count it took and the `USE_REMAINDER` it
+//! leaves (`after_use`). Everything a use *launches* stays where it lives — `projectiles.rs` the
+//! throw, the bow's curve and the volley, `explosion.rs` the charge's blast — so these laws are the
+//! two stacks a use moves, the cell it fills and the cooldown it leaves, never a second copy of a
+//! body. Count and wear are one amount inside a band, `items::Stock`: `ItemRow::count` and
+//! `ItemRow::wear` return the same type, `Stock::full` is `ItemStack.isFull` for a slot and the
+//! durability read for a stack, and `elytra::next_damage_will_break` is that band read one point
+//! early.
 //!
-//! **Count and wear are one thing, and it is `items::Stock`.** Both are an amount inside a band:
-//! `ItemRow::count` and `ItemRow::wear` return the same type, `Stock::full` is `ItemStack.isFull`
-//! for a slot and the durability read for a stack (`elytra::next_damage_will_break` is that same
-//! band read one point early), and `items::band` steps it in `i32` and in `f32` alike. Nothing
-//! here invents a second amount type.
+//! **A row is data; a derivation is a function.** `ItemRow` has const builders and `REGISTRY` is one
+//! line a row, grouped by the family that registers it; `use_on_cell` derives a block's answer from
+//! the block table, `row` reads the sixteen dyes off one colour list, and a field is spelled only
+//! where the item's own registration states it.
 //!
-//! **The tool rule scan is one table with two columns.** `Tool.getMiningSpeed` and
-//! `Tool.isCorrectForDrops` each take the FIRST row that matches and sets *their own* column, so
-//! one row set answers both and a row may answer one while another row answers the other. The
-//! scan itself is `mining::evaluate_tool_rules` and this file does not wrap it: a rule's
-//! `matches` is block-tag membership, a tool item's `Tool` component is not in the law at all,
-//! and a wrapper that ignored its own row would say the data lives here when it does not. The
-//! property is witnessed in `tests/items_law_witness.rs` instead, over rows that split the two
-//! columns.
+//! **One mechanism, one file.** The fold: the lingering cloud is `world_entities::Cloud` (this file
+//! states the lingering row, `LINGERING_CLOUD`), the eye's flight is `world_entities::EyeOfEnder`
+//! (`eye_target` reads its signal, `eye_ends` its life), and the scaled duration is
+//! `world_entities::scaled_duration`; the copies of the three that stood here are gone.
 //!
-//! What the law does *not* hold, and this file therefore does not claim: any tool item's
-//! `MAX_DAMAGE`, its rule table, or a caller for the scan — `evaluate_tool_rules` is reached
-//! only by `mining.rs`'s own in-file test, and `MiningModifiers.tool_base_speed` is still a
-//! plain field a caller sets. Nor the rules behind the two cell answers that are neither a block
-//! nor a bucket: the frame's ring (which twelve frames make one, and which of them is
-//! `frontTopLeft`; the frame's own eye is `eye_in_frame` and the portal's nine cells are
-//! `portal_cells`), the crystal's body (`crystal.rs` owns it), the eye's throw (`projectiles.rs`
-//! hands it the spawn; its heading and its step are `eye_target` and `eye_step`), the rod's line
-//! (`fishing.rs` owns the hook; the retract's `0`/`3`/`5`/`1`/`2` ladder is `retrieve_use`), and the
-//! debug stick's game-master edit — `DebugStickItem.handleInteraction` writes the clicked state's one
-//! property only for a player of `canUseGameMasterBlocks`, which a survival use never is, so its
-//! cell answer is `Nothing`. A row states the item's own answer and names the gap; it never claims a
-//! mechanism the law does not have.
+//! **The tool rule scan is one table with two columns,** and it is `mining::evaluate_tool_rules`, not
+//! this file: a rule's `matches` is block-tag membership, a tool item's `Tool` component is not in the
+//! law at all, and a wrapper that ignored its own row would say the data lives here when it does not.
+//! `tests/items_law_witness.rs` holds the property, over rows that split the two columns.
+//!
+//! **What the law does not hold, and does not claim:** a tool's `MAX_DAMAGE`, its rule table or a
+//! caller for the scan, the frame's ring, the crystal's body (`crystal.rs`), the eye's throw
+//! (`projectiles.rs`), the rod's line (`fishing.rs`; the retract's ladder is `retrieve_use`), the
+//! debug stick's game-master edit (`handleInteraction` writes only for a player of
+//! `canUseGameMasterBlocks`, which a survival use never is), a bundle's stacks, a map's 16384 colour
+//! bytes, a book's recipes, the fifteen `WAXABLES` collections (`waxed` reads the twin off the block
+//! table instead) and `LeashFenceKnotEntity`'s body. A row states the item's own answer and names the
+//! gap; each family's section below carries the `Class.method@offset` its numbers were read from.
 //!
 //! **Eleven classes were one row and no law; they are five mechanisms and six gates.** The
 //! mechanisms: a distance ladder is the leash's (`leash_pull`, `can_have_leash_attached`,
-//! `lead_bind`), a rational capacity is the bundle's (`Weight`, `bundle_max_amount_to_add`,
-//! `bundle_insert`, `bundle_bar_width`), a square per scale is the map's (`map_centre`,
-//! `map_rotation`, `water_brightness`, `land_brightness`), a repeat count on a clock is the brush's
-//! (`Brush::brush`, `Brush::reset`, `brush_stroke`), and one boost window is the steering's
-//! (`boost_duration`, `boost_factor`). The gates say one thing between them: the item takes one and
-//! the body says yes — `lodestone_click`, `LodestoneTracker::tick`, `name_tag_applies`,
-//! `knowledge_book_use`, `waxed`, `dye_sheep`/`dye_collar`/`dye_sign`. Still not held, and named:
-//! the list of stacks a bundle carries and its selected index, the 16384 colour bytes a map saves,
-//! the recipe manager a book unlocks, the fifteen `WAXABLES` collections (`waxed` reads the twin off
-//! the block table instead), and `LeashFenceKnotEntity`'s own body.
+//! `lead_bind`), a rational capacity the bundle's (`Weight`, `bundle_max_amount_to_add`,
+//! `bundle_insert`, `bundle_bar_width`), a square per scale the map's (`map_centre`, `map_rotation`,
+//! `water_brightness`, `land_brightness`), a repeat count on a clock the brush's (`Brush::brush`,
+//! `Brush::reset`, `brush_stroke`), and one boost window the steering's (`boost_duration`,
+//! `boost_step`, and `mounts::boost_factor`, which the mount holds). The gates say one thing between
+//! them: the item takes one and the body says yes — `lodestone_click`, `LodestoneTracker::tick`,
+//! `name_tag_applies`, `knowledge_book_use`, `waxed`, `dye_sheep`/`dye_collar`/`dye_sign`.
 
 use crate::basis::cell::StateId;
 use crate::items::{Consumable, Stock};
 use crate::projectiles as weapons;
+use crate::world_entities::{Cloud, EyeOfEnder, CLOUD_LINGERING, CLOUD_RADIUS, CLOUD_REAPPLICATION_DELAY, EYE_LIFE};
 use crate::{Aabb, BlockPos, Vec3};
 
+// ====================================================================================== the row
+
 /// What using an item on a cell does to that cell. Five answers: two the law performs, one the
-/// block table holds the twins of, one the frame holds, and the common one — the cell is
-/// unchanged.
+/// block table holds the twins of, one the frame holds, and the common one — the cell is unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UseOnCell {
     /// The item's own name is a registry block, so a use asks `place` for a state
     /// (`BlockItem.useOn`). Derived from the block table, never spelled a second time.
     Place,
-    /// A bucket: `sim::use_bucket` moves the cell's fluid in or out — the empty bucket takes one,
-    /// the full one places it — in the two fluids the law models (`BucketContent::Water`,
-    /// `BucketContent::Lava`). A powder-snow bucket is a third content the law does not have, so
-    /// its item is not a row here rather than a row that answers `Nothing`.
+    /// A bucket: `sim::use_bucket` moves the cell's fluid in or out, in the two fluids the law
+    /// models. A powder-snow bucket is a third content the law does not have, so it is not a row.
     Fluid,
-    /// The cell's state becomes its waxed twin (`HoneycombItem.getWaxed`), paid for by one
-    /// `shrink(1)` (`useOn@40-41`). The set is not a field of this row: the honeycomb's answer is
-    /// the same state→state rule for every waxable block, and the pairing is the block table's.
+    /// The cell becomes its waxed twin (`HoneycombItem.getWaxed`) for one `shrink(1)`
+    /// (`useOn@40-41`); the pairing is the block table's, not a field of this row.
     Wax,
     /// A `minecraft:end_portal_frame` without its eye gains one (`EndPortalFrameBlock.HAS_EYE`)
     /// for one `shrink(1)` (`EnderEyeItem.useOn@105-109`), and a full ring opens the portal.
@@ -102,30 +94,27 @@ pub enum UseOnCell {
 pub enum Cooldown {
     /// The item adds no cooldown.
     None,
-    /// The hold's own length: `addCooldown(stack, getUseDuration)`, which is the same
-    /// `Mth.floor(useDuration * 20.0f)` `getUseDuration` returns (`InstrumentItem.use@52-69` and
-    /// `lambda$getUseDuration$0@0-21`).
+    /// The hold's own length: `addCooldown(stack, getUseDuration)`, the same
+    /// `Mth.floor(useDuration * 20.0f)` `getUseDuration` returns (`InstrumentItem.use@52-69`).
     UseTicks,
     /// `USE_COOLDOWN.ticks` = `(int)(seconds * 20.0f)`: a number the item's registration states.
     Ticks(i32),
 }
 
-/// What one use takes from the stack, in the two bands the row already has plus the item a spent
-/// stack becomes.
+/// What one use takes from the stack: the count band, the wear band, and the item a spent stack
+/// becomes.
 ///
 /// Three rows' costs are conditional on what the use met, and they state the answer a survival use
 /// gives: an empty bucket's fill is one of the three fluids' buckets, a glass bottle's fill is a
 /// water potion or a dragon's breath, and a compass's lodestone click is `setInPlace` on a single
-/// one and a `transmuteCopy` + `consume(1)` on a larger stack. A row never spells a number it
-/// cannot state for all of them.
+/// one and a `transmuteCopy` + `consume(1)` on a larger stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UseCost {
     /// `ItemStack.consume(1, …)` / `shrink(1)`: **0 or 1** — every use the jar makes takes one.
     pub count: i32,
     /// `hurtAndBreak(n, …)`: the wear one use takes. One class, two numbers: a pig's carrot on a
-    /// stick takes `7` and a strider's fungus `1` (`Items.lambda$static$53`/`$54`, the
-    /// `consumeItemDamage` `FoodOnAStickItem.use@77-86` spends), which is why this is a field and
-    /// not a constant of the class.
+    /// stick takes `7` and a strider's fungus `1` (`Items.lambda$static$53`/`$54`), which is why
+    /// this is a field and not a constant of the class.
     pub wear: i32,
     /// The item a spent stack becomes. `USE_REMAINDER.convertIntoRemainder` (a potion's glass
     /// bottle, a placed bucket's empty one) and `hurtAndConvertOnBreak`'s convert (an arrow on a
@@ -133,11 +122,20 @@ pub struct UseCost {
     pub becomes: Option<&'static str>,
 }
 
+impl UseCost {
+    /// The common use: one of the stack, no wear, no remainder.
+    pub const ONE: Self = Self { count: 1, wear: 0, becomes: None };
+
+    const fn keeping(self) -> Self { Self { count: 0, ..self } }
+    const fn costing(self, wear: i32) -> Self { Self { wear, ..self } }
+    const fn leaving(self, becomes: &'static str) -> Self { Self { becomes: Some(becomes), ..self } }
+}
+
 /// One item: the four questions, and the use's three answers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ItemRow {
-    /// `ItemStack.getMaxStackSize()`: the top of the count band. 26.2 makes this a data
-    /// component and an ABSENT component means 1, not 64 (`items::SlotStack` doc).
+    /// `ItemStack.getMaxStackSize()`: the top of the count band. 26.2 makes this a data component
+    /// and an ABSENT component means 1, not 64 (`items::SlotStack` doc).
     pub max_stack_size: i32,
     /// `MAX_DAMAGE`: the top of the wear band, and `0` when the item carries no band at all —
     /// "whether it wears" is `max_damage > 0`, not a second flag.
@@ -147,9 +145,8 @@ pub struct ItemRow {
     pub consumable: Option<Consumable>,
     /// What a use does to the cell it lands on.
     pub use_on_cell: UseOnCell,
-    /// `Item.getUseDuration` where the item states it, `0` where it states none. A consumable's
-    /// clock is its `consume_ticks`, so this field is only the item's own statement and
-    /// `hold_ticks` is the one read.
+    /// `Item.getUseDuration` where the item states it, `0` where it states none: a consumable's
+    /// clock is its `consume_ticks`, so `hold_ticks` is the one read.
     pub own_hold_ticks: i32,
     /// The cooldown a use adds, and where its length comes from.
     pub cooldown: Cooldown,
@@ -157,41 +154,51 @@ pub struct ItemRow {
     pub use_cost: UseCost,
 }
 
+/// A row's fields are its item's own registration; a builder states one of them.
 impl ItemRow {
-    /// The slot band: `0..=max_stack_size`, the `Stock` a `SlotStack` holds.
-    pub const fn count(self, amount: i32) -> Stock {
-        Stock::new(amount, 0, self.max_stack_size)
+    /// A row that takes one of the stack and answers nothing else — the shape of six families.
+    pub const fn new(max_stack_size: i32) -> Self {
+        Self { max_stack_size, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing,
+               own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost::ONE }
     }
 
-    /// The wear band: `0..=max_damage`, the same `Stock` a `GliderSlotStack` holds. `hi == 0`
-    /// means no band, so the stack never fills and never breaks.
-    pub const fn wear(self, damage: i32) -> Stock {
-        Stock::new(damage, 0, self.max_damage)
-    }
+    /// The cell the use writes.
+    pub const fn cell(self, use_on_cell: UseOnCell) -> Self { Self { use_on_cell, ..self } }
+    /// The `Consumable` the row carries — a food or a drink.
+    pub const fn consumable(self, consumable: Consumable) -> Self { Self { consumable: Some(consumable), ..self } }
+    /// `MAX_DAMAGE`: the top of the wear band.
+    pub const fn band(self, max_damage: i32) -> Self { Self { max_damage, ..self } }
+    /// The item's own `getUseDuration`.
+    pub const fn hold(self, ticks: i32) -> Self { Self { own_hold_ticks: ticks, ..self } }
+    /// The cooldown a use adds.
+    pub const fn cooldown(self, cooldown: Cooldown) -> Self { Self { cooldown, ..self } }
+    /// A use that takes nothing of the stack (`UseCost::NOTHING`).
+    pub const fn keeps(self) -> Self { Self { use_cost: self.use_cost.keeping(), ..self } }
+    /// The `hurtAndBreak` points one use spends.
+    pub const fn costing(self, wear: i32) -> Self { Self { use_cost: self.use_cost.costing(wear), ..self } }
+    /// The item a spent stack becomes.
+    pub const fn leaving(self, item: &'static str) -> Self { Self { use_cost: self.use_cost.leaving(item), ..self } }
+
+    /// The slot band: `0..=max_stack_size`, the `Stock` a `SlotStack` holds.
+    pub const fn count(self, amount: i32) -> Stock { Stock::new(amount, 0, self.max_stack_size) }
+
+    /// The wear band: `0..=max_damage`, the same `Stock` a `GliderSlotStack` holds. `hi == 0` means
+    /// no band, so the stack never fills and never breaks.
+    pub const fn wear(self, damage: i32) -> Stock { Stock::new(damage, 0, self.max_damage) }
 
     /// "Whether it wears": the band has room in it.
-    pub const fn wears(self) -> bool {
-        self.max_damage > 0
-    }
+    pub const fn wears(self) -> bool { self.max_damage > 0 }
 
-    /// "Whether it can be eaten": a `Consumable` with `FOOD` behind it. A potion has a
-    /// `Consumable` and is not edible, and `can_consume` says a drink is always allowed.
-    pub const fn edible(self) -> bool {
-        match self.consumable {
-            Some(item) => item.has_food,
-            None => false,
-        }
-    }
+    /// "Whether it can be eaten": a `Consumable` with `FOOD` behind it. A potion has a `Consumable`
+    /// and is not edible, and `can_consume` says a drink is always allowed.
+    pub const fn edible(self) -> bool { matches!(self.consumable, Some(item) if item.has_food) }
 
     /// "How many fit in a slot": `ItemStack.isStackable`, the same `hi > 1` that
     /// `items::SlotStack::accepts` reads before it will merge.
-    pub const fn stackable(self) -> bool {
-        self.max_stack_size > 1
-    }
+    pub const fn stackable(self) -> bool { self.max_stack_size > 1 }
 
     /// `Item.getUseDuration`: the ticks a hold lasts, and `0` for an item that holds no use. The
-    /// ender eye starts a use whose duration is literally `0` (`getUseDuration@0-1`); a consumable
-    /// is its `consume_ticks`; anything else is what the item says itself.
+    /// ender eye starts a use whose duration is literally `0` (`getUseDuration@0-1`).
     pub const fn hold_ticks(self) -> i32 {
         match self.consumable {
             Some(item) => item.consume_ticks,
@@ -209,139 +216,106 @@ impl ItemRow {
     }
 }
 
-/// The sixteen `DyeItem` ids are one row: 26.2 registers the dye from a `ColorCollection`, and
-/// there is no plain `minecraft:dye`, so the colour is the id's argument and not a field of the
-/// law. Each colour is one `shrink(1)` on a sheep, a sign or a cauldron (`DyeItem.interactLivingEntity
-/// @0-104`).
-const DYE: ItemRow = ItemRow {
-    max_stack_size: 64,
-    max_damage: 0,
-    consumable: None,
-    use_on_cell: UseOnCell::Nothing,
-    own_hold_ticks: 0,
-    cooldown: Cooldown::None,
-    use_cost: UseCost { count: 1, wear: 0, becomes: None },
-};
+// ==================================================================================== the table
 
-/// The bundle: a hold of `getUseDuration@493-496` = `200`, and not one item taken from the stack —
-/// `onUseTick@0-65` drops one of the bundle's *contents* (`TICKS_AFTER_FIRST_THROW 10`,
-/// `TICKS_BETWEEN_THROWS 2`, `TICKS_MAX_THROW_DURATION 200`). 26.2 registers a bundle per colour
-/// beside this plain id; that family is this row over the colour axis and is spelled when
-/// something asks for one.
-const BUNDLE: ItemRow = ItemRow {
-    max_stack_size: 1,
-    max_damage: 0,
-    consumable: None,
-    use_on_cell: UseOnCell::Nothing,
-    own_hold_ticks: 200,
-    cooldown: Cooldown::None,
-    use_cost: UseCost { count: 0, wear: 0, becomes: None },
-};
+/// The sixteen `DyeItem` ids are one row: 26.2 registers the dye from a `ColorCollection`, and there
+/// is no plain `minecraft:dye`, so the colour is the id's argument and not a field of the law. Each
+/// colour is one `shrink(1)` on a sheep, a sign or a cauldron (`DyeItem.interactLivingEntity@0-104`).
+const DYE: ItemRow = ItemRow::new(64);
+
+/// `DyeColor.<clinit>`'s order, which is the order the registries are built in.
+const DYE_IDS: [&str; 16] = [
+    "minecraft:white_dye", "minecraft:orange_dye", "minecraft:magenta_dye", "minecraft:light_blue_dye",
+    "minecraft:yellow_dye", "minecraft:lime_dye", "minecraft:pink_dye", "minecraft:gray_dye",
+    "minecraft:light_gray_dye", "minecraft:cyan_dye", "minecraft:purple_dye", "minecraft:blue_dye",
+    "minecraft:brown_dye", "minecraft:green_dye", "minecraft:red_dye", "minecraft:black_dye",
+];
 
 /// The item rows the law can state today, each field traced to where it already lives.
 ///
-/// Stack sizes: `16` for an ender pearl and `64` for an ordinary stack are the two the inventory
-/// and merge witnesses in `items.rs` exercise; `1` is the absent-component value. Wear: the
-/// elytra's `432` is `elytra::ELYTRA_MAX_DAMAGE`, the brush's `64` and the rods' `25`/`100`/`64`
-/// are their `durability(…)`. Every number here was read off 26.2's `Items.<clinit>` and the
-/// item class beside it, not off an older version's memory — the filled map stacks to `64`, the
-/// bucket to `16`, and the pig's stick wears `7` a boost.
-///
-/// Edible: the seven `Consumable` constants below, with their saturation bit patterns. A use's
-/// cost: `BlockItem.place@265`, `EnderpearlItem.use@96`, `EndCrystalItem.useOn@215-219`,
-/// `HoneycombItem.useOn@40-41`, `EnderEyeItem.useOn@105-109`/`use@230-232`,
-/// `EmptyMapItem.use@29-31`, `KnowledgeBookItem.use@25-27`, `NameTagItem@69-70`,
+/// Stack sizes: `16` for an ender pearl and `64` for an ordinary stack are the two the inventory and
+/// merge witnesses in `items.rs` exercise; `1` is the absent-component value. Wear: the elytra's
+/// `432` is `elytra::ELYTRA_MAX_DAMAGE`, the brush's `64` and the rods' `25`/`100`/`64` are their
+/// `durability(…)`. Every number here was read off 26.2's `Items.<clinit>` and the item class beside
+/// it, not off an older version's memory — the filled map stacks to `64`, the bucket to `16`, and
+/// the pig's stick wears `7` a boost. A use's cost: `BlockItem.place@265`, `EnderpearlItem.use@96`,
+/// `EndCrystalItem.useOn@215-219`, `HoneycombItem.useOn@40-41`,
+/// `EnderEyeItem.useOn@105-109`/`use@230-232`, `KnowledgeBookItem.use@25-27`, `NameTagItem@69-70`,
 /// `DyeItem@93-94`, `BrushItem.onUseTick@316-321`, `FoodOnAStickItem.use`,
 /// `BucketItem@210`/`PotionItem@105-111` (`createFilledResult`).
 const REGISTRY: &[(&str, ItemRow)] = &[
-    ("minecraft:stone", ItemRow { max_stack_size: 64, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Place, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:ender_pearl", ItemRow { max_stack_size: 16, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::Ticks(20), use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:elytra", ItemRow { max_stack_size: 1, max_damage: crate::elytra::ELYTRA_MAX_DAMAGE, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 0, becomes: None } }),
-    ("minecraft:water_bucket", ItemRow { max_stack_size: 1, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Fluid, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: Some("minecraft:bucket") } }),
-    ("minecraft:bucket", ItemRow { max_stack_size: 16, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Fluid, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:potion", ItemRow { max_stack_size: 1, max_damage: 0, consumable: Some(crate::items::POTION), use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: Some(GLASS_BOTTLE) } }),
-    ("minecraft:golden_carrot", ItemRow { max_stack_size: 64, max_damage: 0, consumable: Some(crate::items::GOLDEN_CARROT), use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:cooked_beef", ItemRow { max_stack_size: 64, max_damage: 0, consumable: Some(crate::items::COOKED_BEEF), use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:golden_apple", ItemRow { max_stack_size: 64, max_damage: 0, consumable: Some(crate::items::GOLDEN_APPLE), use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:dried_kelp", ItemRow { max_stack_size: 64, max_damage: 0, consumable: Some(crate::items::DRIED_KELP), use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
+    ("minecraft:stone", ItemRow::new(64).cell(UseOnCell::Place)),
+    ("minecraft:ender_pearl", ItemRow::new(16).cooldown(Cooldown::Ticks(crate::pearl::PEARL_COOLDOWN_TICKS))),
+    ("minecraft:elytra", ItemRow::new(1).band(crate::elytra::ELYTRA_MAX_DAMAGE).keeps()),
+    ("minecraft:water_bucket", ItemRow::new(1).cell(UseOnCell::Fluid).leaving("minecraft:bucket")),
+    ("minecraft:bucket", ItemRow::new(16).cell(UseOnCell::Fluid)),
+    ("minecraft:potion", ItemRow::new(1).consumable(crate::items::POTION).leaving(GLASS_BOTTLE)),
+    ("minecraft:golden_carrot", ItemRow::new(64).consumable(crate::items::GOLDEN_CARROT)),
+    ("minecraft:cooked_beef", ItemRow::new(64).consumable(crate::items::COOKED_BEEF)),
+    ("minecraft:golden_apple", ItemRow::new(64).consumable(crate::items::GOLDEN_APPLE)),
+    ("minecraft:dried_kelp", ItemRow::new(64).consumable(crate::items::DRIED_KELP)),
     // The two weapons that hold a draw: damageable, so `ItemStack.isStackable` gives them one a slot,
     // and `getUseDuration` opens the draw for the whole `72000`. A release takes nothing from the
     // weapon's own stack but its point of wear; the arrow it spends comes off the quiver, which is
     // `bow_shot`'s `ammo` and `crossbow_volley`'s, not this row's count.
-    ("minecraft:bow", ItemRow { max_stack_size: 1, max_damage: weapons::BOW_DURABILITY, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: HELD_USE_TICKS, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 1, becomes: None } }),
-    ("minecraft:crossbow", ItemRow { max_stack_size: 1, max_damage: weapons::CROSSBOW_DURABILITY, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: HELD_USE_TICKS, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 1, becomes: None } }),
+    ("minecraft:bow", ItemRow::new(1).band(weapons::BOW_DURABILITY).hold(HELD_USE_TICKS).keeps().costing(1)),
+    ("minecraft:crossbow", ItemRow::new(1).band(weapons::CROSSBOW_DURABILITY).hold(HELD_USE_TICKS).keeps().costing(1)),
     // The throwables' `stacksTo` columns are the numbers `projectiles` already carries on each row:
     // `16` for the egg and the snowball, `1` for the two potions, the absent `64` for the bottle and
     // the charge. Each use spends one of the stack; only the charge adds a cooldown, its `0.5f`.
-    ("minecraft:egg", ItemRow { max_stack_size: weapons::EGG.stack_size, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:snowball", ItemRow { max_stack_size: weapons::SNOWBALL.stack_size, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:experience_bottle", ItemRow { max_stack_size: weapons::EXPERIENCE_BOTTLE.stack_size, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:splash_potion", ItemRow { max_stack_size: weapons::SPLASH_POTION.stack_size, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:lingering_potion", ItemRow { max_stack_size: weapons::LINGERING_POTION.stack_size, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:wind_charge", ItemRow { max_stack_size: weapons::WIND_CHARGE.stack_size, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::Ticks(WIND_CHARGE_COOLDOWN_TICKS), use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
+    ("minecraft:egg", ItemRow::new(weapons::EGG.stack_size)),
+    ("minecraft:snowball", ItemRow::new(weapons::SNOWBALL.stack_size)),
+    ("minecraft:experience_bottle", ItemRow::new(weapons::EXPERIENCE_BOTTLE.stack_size)),
+    ("minecraft:splash_potion", ItemRow::new(weapons::SPLASH_POTION.stack_size)),
+    ("minecraft:lingering_potion", ItemRow::new(weapons::LINGERING_POTION.stack_size)),
+    ("minecraft:wind_charge", ItemRow::new(weapons::WIND_CHARGE.stack_size).cooldown(Cooldown::Ticks(WIND_CHARGE_COOLDOWN_TICKS))),
     // The two cell writers that are neither a block nor a bucket, and the bottle a potion leaves.
-    ("minecraft:honeycomb", ItemRow { max_stack_size: 64, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Wax, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:ender_eye", ItemRow { max_stack_size: 64, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Eye, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:glass_bottle", ItemRow { max_stack_size: 64, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    // The two items whose use spawns an entity, and the four that hold.
-    ("minecraft:end_crystal", ItemRow { max_stack_size: 64, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:lead", ItemRow { max_stack_size: 64, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 0, becomes: None } }),
-    ("minecraft:brush", ItemRow { max_stack_size: 1, max_damage: 64, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 200, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 1, becomes: None } }),
-    ("minecraft:bundle", BUNDLE),
-    ("minecraft:goat_horn", ItemRow { max_stack_size: 1, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 140, cooldown: Cooldown::UseTicks, use_cost: UseCost { count: 0, wear: 0, becomes: None } }),
-    ("minecraft:spyglass", ItemRow { max_stack_size: 1, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 1200, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 0, becomes: None } }),
+    ("minecraft:honeycomb", ItemRow::new(64).cell(UseOnCell::Wax)),
+    ("minecraft:ender_eye", ItemRow::new(64).cell(UseOnCell::Eye)),
+    ("minecraft:glass_bottle", ItemRow::new(64)),
+    // The item whose use spawns a body, the lead that ties one, and the four that hold.
+    ("minecraft:end_crystal", ItemRow::new(64)),
+    ("minecraft:lead", ItemRow::new(64).keeps()),
+    ("minecraft:brush", ItemRow::new(1).band(64).hold(200).keeps().costing(1)),
+    ("minecraft:bundle", ItemRow::new(1).hold(200).keeps()),
+    ("minecraft:goat_horn", ItemRow::new(1).hold(140).keeps().cooldown(Cooldown::UseTicks)),
+    ("minecraft:spyglass", ItemRow::new(1).hold(1200).keeps()),
     // The arrows on sticks, whose wear a boost spends and whose break hands back a rod.
-    ("minecraft:carrot_on_a_stick", ItemRow { max_stack_size: 1, max_damage: 25, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 7, becomes: Some("minecraft:fishing_rod") } }),
-    ("minecraft:warped_fungus_on_a_stick", ItemRow { max_stack_size: 1, max_damage: 100, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 1, becomes: Some("minecraft:fishing_rod") } }),
-    ("minecraft:fishing_rod", ItemRow { max_stack_size: 1, max_damage: FISHING_ROD_MAX_DAMAGE, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 0, becomes: None } }),
+    ("minecraft:carrot_on_a_stick", ItemRow::new(1).band(25).keeps().costing(7).leaving("minecraft:fishing_rod")),
+    ("minecraft:warped_fungus_on_a_stick", ItemRow::new(1).band(100).keeps().costing(1).leaving("minecraft:fishing_rod")),
+    ("minecraft:fishing_rod", ItemRow::new(1).band(FISHING_ROD_MAX_DAMAGE).keeps()),
     // The stack the use writes: a map made, a map marked, a tracker set, a name given.
-    ("minecraft:map", ItemRow { max_stack_size: 64, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: Some("minecraft:filled_map") } }),
-    ("minecraft:filled_map", ItemRow { max_stack_size: 64, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 0, becomes: None } }),
-    ("minecraft:compass", ItemRow { max_stack_size: 64, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 0, becomes: None } }),
-    ("minecraft:name_tag", ItemRow { max_stack_size: 64, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    // The stat, the GUI packet and the game-master edit: no world law, and no item taken but where
-    // the jar takes one (`consume(1)` in `KnowledgeBookItem.use`).
-    ("minecraft:debug_stick", ItemRow { max_stack_size: 1, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 0, becomes: None } }),
-    ("minecraft:knowledge_book", ItemRow { max_stack_size: 1, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 1, wear: 0, becomes: None } }),
-    ("minecraft:writable_book", ItemRow { max_stack_size: 1, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 0, becomes: None } }),
-    ("minecraft:written_book", ItemRow { max_stack_size: 16, max_damage: 0, consumable: None, use_on_cell: UseOnCell::Nothing, own_hold_ticks: 0, cooldown: Cooldown::None, use_cost: UseCost { count: 0, wear: 0, becomes: None } }),
-    // The one colour collection the table spells id by id, in `DyeColor`'s own order.
-    ("minecraft:white_dye", DYE),
-    ("minecraft:orange_dye", DYE),
-    ("minecraft:magenta_dye", DYE),
-    ("minecraft:light_blue_dye", DYE),
-    ("minecraft:yellow_dye", DYE),
-    ("minecraft:lime_dye", DYE),
-    ("minecraft:pink_dye", DYE),
-    ("minecraft:gray_dye", DYE),
-    ("minecraft:light_gray_dye", DYE),
-    ("minecraft:cyan_dye", DYE),
-    ("minecraft:purple_dye", DYE),
-    ("minecraft:blue_dye", DYE),
-    ("minecraft:brown_dye", DYE),
-    ("minecraft:green_dye", DYE),
-    ("minecraft:red_dye", DYE),
-    ("minecraft:black_dye", DYE),
+    ("minecraft:map", ItemRow::new(64).leaving("minecraft:filled_map")),
+    ("minecraft:filled_map", ItemRow::new(64).keeps()),
+    ("minecraft:compass", ItemRow::new(64).keeps()),
+    ("minecraft:name_tag", ItemRow::new(64)),
+    // The stat, the GUI packet and the game-master edit: no world law, and no item taken but where the
+    // jar takes one (`consume(1)` in `KnowledgeBookItem.use`).
+    ("minecraft:debug_stick", ItemRow::new(1).keeps()),
+    ("minecraft:knowledge_book", ItemRow::new(1)),
+    ("minecraft:writable_book", ItemRow::new(1).keeps()),
+    ("minecraft:written_book", ItemRow::new(16).keeps()),
 ];
 
 /// The row for an item, or `None` when the law states none.
 pub fn row(item: &str) -> Option<ItemRow> {
+    if DYE_IDS.contains(&item) {
+        return Some(DYE);
+    }
     REGISTRY.iter().find(|(name, _)| *name == item).map(|(_, row)| *row)
 }
 
-/// Every name the registry states a row for, in written order — so a witness can hold the data
-/// table and the registry to the same set instead of reading one of them twice.
+/// Every name the registry states a row for, in written order — so a witness can hold the data table
+/// and the registry to the same set instead of reading one of them twice.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    REGISTRY.iter().map(|(name, _)| *name)
+    REGISTRY.iter().map(|(name, _)| *name).chain(DYE_IDS)
 }
 
 /// What a use of `item` does to a cell, derived where the law can derive it and named where the
 /// answer is the item's own identity: a registry block places (`StateId::parse` over the block
-/// table — the one answer a family gives), the three bucket ids move fluid, the honeycomb waxes,
-/// the ender eye fills a frame, and everything else leaves the cell alone. The witness holds
-/// every row to this, so a row cannot claim a cell write the derivation does not give it, and the
-/// two named writers are named rather than folded into `Nothing`, which would say the cell does
-/// not change.
+/// table), the three bucket ids move fluid, the honeycomb waxes, the ender eye fills a frame, and
+/// everything else leaves the cell alone. The witness holds every row to this, so a row cannot claim
+/// a cell write the derivation does not give it.
 pub fn use_on_cell(item: &str) -> UseOnCell {
     if StateId::parse(item, |_| None).is_ok() {
         return UseOnCell::Place;
@@ -354,12 +328,10 @@ pub fn use_on_cell(item: &str) -> UseOnCell {
     }
 }
 
-// ============================================================================
-// The use: how long it holds, and what it leaves in the hand
-// ============================================================================
+// =================================================================== the use: window and hand
 
-/// `Item.getUseDuration @0-45`: `72000` for a `BLOCKS_ATTACKS` or `KINETIC_WEAPON` row, so a bow or
-/// a crossbow ends its use on a release and never on the countdown — `LivingEntity.updateUsingItem
+/// `Item.getUseDuration @0-45`: `72000` for a `BLOCKS_ATTACKS` or `KINETIC_WEAPON` row, so a bow or a
+/// crossbow ends its use on a release and never on the countdown — `LivingEntity.updateUsingItem
 /// @0-48` only calls `completeUsingItem` at zero. Both weapons state that same number, so this is
 /// `projectiles::BOW_USE_DURATION` read once rather than a second spelling of `72000`.
 pub const HELD_USE_TICKS: i32 = weapons::BOW_USE_DURATION;
@@ -389,8 +361,8 @@ pub enum Hand {
 
 /// `ItemUseRemainder.convertIntoRemainder @0-…`, reached from
 /// `ItemStack.applyAfterUseComponentSideEffects @32-59`: `hasInfiniteMaterials` returns the stack
-/// untouched; a stack of exactly the count the use took (`held <= taken`) becomes the remainder;
-/// a longer one shrinks and the remainder is added to the inventory or dropped.
+/// untouched; a stack of exactly the count the use took (`held <= taken`) becomes the remainder; a
+/// longer one shrinks and the remainder is added to the inventory or dropped.
 pub const fn after_use(held: i32, taken: i32, remainder: Option<Remainder>, has_infinite_materials: bool) -> Hand {
     if has_infinite_materials {
         return Hand::Untouched;
@@ -401,14 +373,11 @@ pub const fn after_use(held: i32, taken: i32, remainder: Option<Remainder>, has_
     }
 }
 
-// ============================================================================
-// BowItem
-// ============================================================================
+// ========================================================================================= bow
 
-/// The two stacks one release moves and the shot between them. The curve is
+/// The two stacks one release moves and the shot between them: the curve is
 /// `projectiles::bow_power_for_time`, the arrow spend `projectiles::ammo_use`, the wear
-/// `projectiles::weapon_durability_use`; no module held the three together, and `releaseUsing` is
-/// where they meet.
+/// `projectiles::weapon_durability_use`, and `releaseUsing` is where they meet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Release {
     /// `BowItem.getPowerForTime @0-26`, the release's gate and the crit's input at once.
@@ -423,10 +392,10 @@ pub struct Release {
     pub wear: i32,
 }
 
-/// `BowItem.releaseUsing @0-196`: with a projectile in hand and a power of at least `0.1` the
-/// release fires — `f = getPowerForTime(72000 - time_left)`, `shoot(..., f * 3.0f, 1.0f, f == 1.0f)`,
-/// then the bow wears one point and the ammo one arrow. `None` is the `false` it returns: no
-/// projectile, or a draw under three ticks (the curve is `0.07` at two and `0.1075` at three).
+/// `BowItem.releaseUsing @0-196`: with a projectile in hand and a power of at least `0.1` the release
+/// fires — `f = getPowerForTime(72000 - time_left)`, `shoot(..., f * 3.0f, 1.0f, f == 1.0f)`, then the
+/// bow wears one point and the ammo one arrow. `None` is the `false` it returns: no projectile, or a
+/// draw under three ticks (the curve is `0.07` at two and `0.1075` at three).
 pub fn bow_shot(
     draw_ticks: i32,
     has_projectile: bool,
@@ -447,15 +416,13 @@ pub fn bow_shot(
     })
 }
 
-// ============================================================================
-// CrossbowItem
-// ============================================================================
+// ===================================================================================== crossbow
 
 /// `data/minecraft/enchantment/multishot.json`: `projectile_spread add 10.0`.
 pub const MULTISHOT_SPREAD_DEGREES: f32 = 10.0;
 
-/// One `performShooting`: the speed the loaded ammo shoots at, how many projectiles it makes, the
-/// ammo they cost, the wear the crossbow takes, and the fan in spawn order.
+/// One `performShooting`: the speed the loaded ammo shoots at, how many projectiles it makes, the ammo
+/// they cost, the wear the crossbow takes, and the fan in spawn order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Volley {
     pub power: f32,
@@ -466,10 +433,10 @@ pub struct Volley {
 }
 
 /// `CrossbowItem.performShooting @0-111` with `getShootingPower @0-15`, `getDurabilityUse @0-15`,
-/// `ProjectileWeaponItem.useAmmo @0-123` and `draw`'s `processProjectileCount`: `1.6f` for a
-/// firework rocket and `3.15f` for an arrow; the Multishot copies are `INTANGIBLE_PROJECTILE`
-/// copies, so three arrows cost one arrow and one point, while a firework costs three points.
-/// `shoot @0-200` fans them by `f1 = 2f / (size - 1)` around `0`.
+/// `ProjectileWeaponItem.useAmmo @0-123` and `draw`'s `processProjectileCount`: `1.6f` for a firework
+/// rocket and `3.15f` for an arrow; the Multishot copies are `INTANGIBLE_PROJECTILE` copies, so three
+/// arrows cost one arrow and one point, while a firework costs three points. `shoot @0-200` fans them
+/// by `f1 = 2f / (size - 1)` around `0`.
 pub fn crossbow_volley(is_firework: bool, multishot: bool, has_infinite_materials: bool, is_server: bool) -> Volley {
     let count = weapons::projectile_count(u8::from(multishot));
     let spread = if multishot { MULTISHOT_SPREAD_DEGREES } else { 0.0f32 };
@@ -482,9 +449,7 @@ pub fn crossbow_volley(is_firework: bool, multishot: bool, has_infinite_material
     }
 }
 
-// ============================================================================
-// EnderEyeItem and EyeOfEnder
-// ============================================================================
+// =================================================================================== ender eye
 
 /// `EnderEyeItem.use @99-118`: `findNearestMapStructure(StructureTags.EYE_OF_ENDER_LOCATED,
 /// blockPosition, 100, false)` — the stronghold search, and the reason a throw with no structure in
@@ -513,21 +478,11 @@ pub fn portal_cells(front_top_left: BlockPos) -> [BlockPos; 9] {
 }
 
 /// `EyeOfEnder.signalTo @0-91`: the eye flies at the structure's origin, but never more than twelve
-/// blocks of it horizontally and eight above where it was thrown.
-pub const EYE_SIGNAL_RANGE: f64 = 12.0;
-pub const EYE_SIGNAL_RISE: f64 = 8.0;
-
-/// `EyeOfEnder.signalTo @0-91`: over twelve blocks the target is shortened to the range's own
-/// heading, `pos + (dir.x / d * 12, 8, dir.z / d * 12)`; inside it the target is the structure.
+/// blocks of it horizontally and eight above where it was thrown. The flight is
+/// `world_entities::EyeOfEnder`, so this reads its signal rather than computing a second heading; its
+/// step is `world_entities::eye_delta` and its life `world_entities::EYE_LIFE`.
 pub fn eye_target(from: Vec3, to: Vec3) -> Vec3 {
-    let reach = Vec3::new(to.x - from.x, 0.0, to.z - from.z);
-    let distance = reach.horizontal_sqr().sqrt();
-    if distance > EYE_SIGNAL_RANGE {
-        let scale = EYE_SIGNAL_RANGE / distance;
-        Vec3::new(from.x + reach.x * scale, from.y + EYE_SIGNAL_RISE, from.z + reach.z * scale)
-    } else {
-        to
-    }
+    EyeOfEnder::signal_to(from, to, false).target
 }
 
 /// `EnderEyeItem.use @155-166`: `Mth.lerp(level.random.nextFloat(), 0.33f, 0.5f)` — one draw on the
@@ -537,60 +492,23 @@ pub fn eye_sound_pitch(draw: f32) -> f32 {
 }
 
 /// `EyeOfEnder.signalTo @80-91`: `surviveAfterDeath = random.nextInt(5) > 0` — one draw on the eye's
-/// own random, four times in five leaving the eye on the ground when its flight ends.
+/// own random, four times in five leaving the eye on the ground when its flight ends. The draw is
+/// `world_entities::eye_survives`; this is the predicate it applies.
 pub const fn eye_survives(roll: i32) -> bool {
     roll > 0
 }
 
 /// `EyeOfEnder.tick @0-200`: `life++`, and past eighty the eye either drops itself as an `ItemEntity`
 /// (surviving) or bursts (`levelEvent(2003)`).
-pub const EYE_LIFETIME: i32 = 80;
-
 pub const fn eye_ends(life: i32) -> bool {
-    life > EYE_LIFETIME
+    life > EYE_LIFE
 }
 
-/// The three constants `EyeOfEnder.updateDeltaMovement @0-128` pushes a velocity with.
-pub const EYE_STEP_MIN: f64 = 0.0025;
-pub const EYE_STEP_DAMPED: f64 = 0.8;
-pub const EYE_STEP_LIFT: f64 = 0.015;
-
-/// `EyeOfEnder.updateDeltaMovement @0-128`, as `tick @33-43` calls it:
-/// `updateDeltaMovement(deltaMovement, position().add(deltaMovement), target)`.
-///
-/// The heading is `reach = (target.x - moved.x, 0, target.z - moved.z)`, `len = reach.length()`; the
-/// grip is `Mth.lerp(0.0025, delta.horizontalDistance(), len)` — the current horizontal speed moved
-/// a quarter of a percent of the way toward `len`; **a reach of one block or more damps the grip and
-/// the fall by `0.8`** (`dcmpg len, 1.0; iflt` skips the damping); the vertical term settles toward
-/// `-1` while the eye is below its target and `+1` while it is above (`moved.y - delta.y < target.y`,
-/// which is `position().y` up to the one addition's rounding), through `fall + (settle - fall) *
-/// 0.015`; and the horizontal step is `reach.scale(grip / len)`.
-///
-/// `moved` is the position the jar hands over, not the eye's position: the caller adds the velocity
-/// first. Nothing here guards `len == 0`; the jar divides by it too.
-pub fn eye_step(moved: Vec3, target: Vec3, delta: Vec3) -> Vec3 {
-    let reach = Vec3::new(target.x - moved.x, 0.0, target.z - moved.z);
-    let len = reach.horizontal_sqr().sqrt();
-    let mut grip = crate::math::lerp(EYE_STEP_MIN, delta.horizontal_sqr().sqrt(), len);
-    let mut fall = delta.y;
-    if len >= 1.0 {
-        grip *= EYE_STEP_DAMPED;
-        fall *= EYE_STEP_DAMPED;
-    }
-    let settle = if moved.y - delta.y < target.y { -1.0 } else { 1.0 };
-    let step = grip / len;
-    Vec3::new(reach.x * step, fall + (settle - fall) * EYE_STEP_LIFT, reach.z * step)
-}
-
-// ============================================================================
-// EndCrystalItem
-// ============================================================================
+// ================================================================================ end crystal
 
 /// `EndCrystalItem.useOn @17-42`: the crystal stands on obsidian or bedrock and nothing else.
-pub const CRYSTAL_BASES: [&str; 2] = ["minecraft:obsidian", "minecraft:bedrock"];
-
 pub fn crystal_base_ok(block: &str) -> bool {
-    CRYSTAL_BASES.contains(&block)
+    matches!(block, "minecraft:obsidian" | "minecraft:bedrock")
 }
 
 /// `EndCrystalItem.useOn @0-225`: three gates before the spawn — the block, the cell above it
@@ -614,14 +532,11 @@ pub fn crystal_spawn(above: BlockPos) -> Vec3 {
     Vec3::new(x as f64 + 0.5, y as f64, z as f64 + 0.5)
 }
 
-// ============================================================================
-// BottleItem and PotionItem
-// ============================================================================
+// ======================================================================== bottle and potion
 
 /// `BottleItem.use @0-151`: the dragon's cloud — the first living `AreaEffectCloud` in
 /// `boundingBox.inflate(2)` whose owner is an `EnderDragon`. The bottle takes `0.5` of its radius and
 /// the hand becomes a dragon's breath.
-pub const BOTTLE_CLOUD_REACH: f64 = 2.0;
 pub const BOTTLE_CLOUD_COST: f32 = 0.5;
 pub const DRAGON_BREATH: &str = "minecraft:dragon_breath";
 
@@ -640,43 +555,35 @@ pub fn water_fill(block_hit: bool, may_interact: bool, is_water: bool) -> Option
     (block_hit && may_interact && is_water).then_some(POTION_OF_WATER)
 }
 
-/// `PotionItem.useOn @0-238`: a water potion on a `#convertable_to_mud` block, clicked on any face
-/// but the block's bottom (`getClickedFace() != Direction.DOWN`, so mud is never made underfoot),
-/// sets the cell to mud and leaves a glass bottle in the hand through `createFilledResult`.
-pub const MUD: &str = "minecraft:mud";
-
+/// `PotionItem.useOn @0-238`: a water potion on a `#convertable_to_mud` block, clicked on any face but
+/// the block's bottom (`getClickedFace() != Direction.DOWN`, so mud is never made underfoot), sets the
+/// cell to `minecraft:mud` and leaves a glass bottle in the hand through `createFilledResult`.
 pub const fn potion_makes_mud(clicked_bottom: bool, convertable: bool, is_water: bool) -> bool {
     !clicked_bottom && convertable && is_water
 }
 
-// ============================================================================
-// WindChargeItem
-// ============================================================================
+// ================================================================================= wind charge
 
 /// `Items.<clinit> @15061`: `useCooldown(0.5f)` — the charge is the only row of the throwable family
-/// with a cooldown, ten ticks by `UseCooldown.ticks`' truncation. The seconds are the throwable
-/// row's own field, so `projectiles::WIND_CHARGE` states them once and the ticks are its
-/// `use_cooldown_ticks`.
+/// with a cooldown, ten ticks by `UseCooldown.ticks`' truncation. The seconds are the throwable row's
+/// own field, so `projectiles::WIND_CHARGE` states them once and the ticks are its `use_cooldown_ticks`.
 pub const WIND_CHARGE_COOLDOWN_SECONDS: f32 = weapons::WIND_CHARGE.cooldown_seconds;
 pub const WIND_CHARGE_COOLDOWN_TICKS: i32 = weapons::use_cooldown_ticks(WIND_CHARGE_COOLDOWN_SECONDS);
 
-/// `AbstractWindCharge.shoot(DDDFF) @0`: the override returns at once, so a player's throw spends
-/// none of the six `nextDouble` a `Projectile.shoot` takes for its spread — the charge's own random
-/// is still where its constructor left it when its first tick runs. The sound is played after the
-/// spawn (`WindChargeItem.use @40-80`), the reverse of the other five rows.
-///
-/// Not stated here: the charge's initial velocity. `WindChargeItem.lambda$use$0 @0-30` builds
-/// `new WindCharge(player, level, x, eyeY, z)`, and the `(EntityType, Entity, Level, DDD)`
-/// constructor chain in `AbstractHurtingProjectile` was not read; the spawn point is
-/// `projectiles::throw_spawn` and the velocity is still that chain's.
+/// `AbstractWindCharge.shoot(DDDFF) @0`: the override returns at once, so a player's throw spends none
+/// of the six `nextDouble` a `Projectile.shoot` takes for its spread — the charge's own random is
+/// still where its constructor left it when its first tick runs, and its sound plays after the spawn
+/// (`WindChargeItem.use @40-80`), the reverse of the other five rows. Not stated here: the charge's
+/// initial velocity — `lambda$use$0 @0-30` builds `new WindCharge(player, level, x, eyeY, z)` and the
+/// `(EntityType, Entity, Level, DDD)` constructor chain in `AbstractHurtingProjectile` was not read;
+/// the spawn point is `projectiles::throw_spawn` and the velocity is still that chain's.
 pub const WIND_CHARGE_SPREAD_DRAWS: usize = 0;
 
-// ============================================================================
-// FishingRodItem
-// ============================================================================
+// ================================================================================= fishing rod
 
-/// `Items.<clinit>`: `durability(64)` on the rod — one point a retract, and none for a cast.
-pub const FISHING_ROD_MAX_DAMAGE: i32 = 64;
+/// `Items.<clinit>`: `durability(64)` on the rod — one point a retract, and none for a cast. The row
+/// is `fishing::ROD_MAX_DAMAGE` read, not a second spelling of the 64.
+pub const FISHING_ROD_MAX_DAMAGE: i32 = crate::fishing::ROD_MAX_DAMAGE;
 
 /// `FishingRodItem.use @7-95`: with a hook out the use retracts it — `hurtAndBreak(retrieve(stack))`
 /// — and otherwise casts one through `spawnProjectile` for `ITEM_USED`. The rod states no
@@ -704,57 +611,44 @@ pub fn retrieve_use(stop: bool, item_entity: bool, entity: bool, nibble: bool, o
     }
 }
 
-// ============================================================================
-// FireworkRocketItem
-// ============================================================================
+// ================================================================================= firework rocket
 
-/// `FireworkRocketItem.useOn @10-24`: a player already fall-flying answers `PASS` — a standing
-/// player places the rocket, and the flying player's own rocket is `projectiles::firework_use`.
+/// `FireworkRocketItem.useOn @10-24`: a player already fall-flying answers `PASS` — a standing player
+/// places the rocket, and the flying player's own rocket is `projectiles::firework_use`. The census
+/// names this row (`port.map.tsv`: `FireworkRocketItem`), so the gate stays beside the item.
 pub const fn firework_places(is_fall_flying: bool) -> bool {
     !is_fall_flying
 }
 
-// ============================================================================
-// The lingering potion's cloud
-// ============================================================================
+// =========================================================================== the lingering cloud
 
-/// `ThrownLingeringPotion.onHitAsPotion @0-112` on the `AreaEffectCloud.<init> @0-62` defaults.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cloud {
-    pub radius: f32,
-    pub radius_on_use: f32,
-    pub duration: i32,
-    pub wait_time: i32,
-}
+/// `ThrownLingeringPotion.onHitAsPotion @55-97`: the cloud a lingering potion leaves, on
+/// `AreaEffectCloud.<init>`'s own record — `setRadius(3.0f)`, `setRadiusOnUse(-0.5f)`,
+/// `setDuration(600)`, `setWaitTime(10)`, and `radiusPerTick = -getRadius() / getDuration()`. The cloud
+/// is `world_entities::Cloud` and its tick `world_entities::cloud_tick`; this file states the potion
+/// row's five numbers only.
+pub const LINGERING_CLOUD: Cloud = Cloud {
+    radius: CLOUD_RADIUS,
+    duration: CLOUD_LINGERING,
+    wait_time: 10,
+    reapplication_delay: CLOUD_REAPPLICATION_DELAY,
+    duration_on_use: 0,
+    radius_on_use: -0.5,
+    radius_per_tick: -CLOUD_RADIUS / CLOUD_LINGERING as f32,
+    waiting: false,
+};
 
-pub const LINGERING_CLOUD: Cloud = Cloud { radius: 3.0, radius_on_use: -0.5, duration: 600, wait_time: 10 };
-
-/// `ThrownLingeringPotion.onHitAsPotion @95-110`: `radiusPerTick = -radius / duration`, so the cloud
-/// dies of its own shrink exactly at `duration`.
-pub fn cloud_radius_per_tick(cloud: Cloud) -> f32 {
-    -cloud.radius / cloud.duration as f32
-}
-
-/// `AreaEffectCloud.serverTick @72-107`: the cloud discards itself under a radius of `0.5`.
-pub const CLOUD_MIN_RADIUS: f32 = 0.5;
-
-/// `Items.<clinit> @16538-16559`: `POTION_DURATION_SCALE 0.25f` on the lingering row — the cloud's
-/// scale, not the throw's.
+/// `Items.<clinit> @16538-16559`: `potionDurationScale 0.25f` on the lingering row — the cloud's
+/// scale, not the throw's, and the `scale` of `world_entities::scaled_duration`
+/// (`MobEffectInstance.withScaledDuration`: `max(floor(duration * scale), 1)`).
 pub const LINGERING_DURATION_SCALE: f32 = 0.25;
 
-/// `MobEffectInstance.withScaledDuration @0-…`: `max(floor(duration * scale), 1)`.
-pub fn scaled_duration(duration: i32, scale: f32) -> i32 {
-    crate::math::floor_f32(duration as f32 * scale).max(1)
-}
-
-// ============================================================================
-// Leashable and LeadItem: three distances, and the knot a lead ties to
-// ============================================================================
+// ========================================================================================= leash
 
 /// `Leashable.leashSnapDistance@0-3` and `leashElasticDistance@0-3`: twelve breaks a lead, six pulls.
+/// `Leashable.leashableInArea@0-60` is `AABB.ofSize(pos, 32, 32, 32)`, the box a fence's click sweeps.
 pub const LEASH_SNAP_DISTANCE: f64 = 12.0;
 pub const LEASH_ELASTIC_DISTANCE: f64 = 6.0;
-/// `Leashable.leashableInArea@0-60`: `AABB.ofSize(pos, 32, 32, 32)`, the box a fence's click sweeps.
 pub const LEASH_AREA: f64 = 32.0;
 
 /// What `tickLeash@142-252` does at a distance: break the lead, pull it, or nothing.
@@ -804,13 +698,11 @@ pub fn lead_bind(leashables: &[(f64, bool)], knot_exists: bool) -> LeadBind {
     LeadBind { tied, knot_kept: tied > 0 || knot_exists }
 }
 
-// ============================================================================
-// CompassItem and LodestoneTracker: a lock, and a target that stops being there
-// ============================================================================
+// ======================================================================================= compass
 
 /// The `LODESTONE_TRACKER` component: the `GlobalPos` a compass points at, and whether it is still
-/// tracked. 26.2's `CompassItem` has no spawn-point logic, so this record is the compass's whole
-/// state and `RECOVERY_COMPASS` is a plain `Item`.
+/// tracked. 26.2's `CompassItem` has no spawn-point logic, so this record is the compass's whole state
+/// and `RECOVERY_COMPASS` is a plain `Item`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LodestoneTracker {
     /// `target`: the lodestone's dimension and cell, once a click locked one.
@@ -820,9 +712,9 @@ pub struct LodestoneTracker {
 }
 
 impl LodestoneTracker {
-    /// `LodestoneTracker.tick@0-89`: an untracked tracker, one with no target, and a target in
-    /// another dimension all stand; a target outside the world's bounds or on a cell whose POI is no
-    /// lodestone becomes `(empty, tracked)`. No RNG.
+    /// `LodestoneTracker.tick@0-89`: an untracked tracker, one with no target, and a target in another
+    /// dimension all stand; a target outside the world's bounds or on a cell whose POI is no lodestone
+    /// becomes `(empty, tracked)`. No RNG.
     pub fn tick(self, dimension: &str, in_world_bounds: bool, lodestone: bool) -> Self {
         match (self.target, self.tracked) {
             (Some((target_dimension, _)), true) if target_dimension == dimension => {
@@ -839,11 +731,11 @@ pub const LODESTONE_BLOCK: &str = "minecraft:lodestone";
 /// What a click on a lodestone does to the compass in hand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LodestoneClick {
-    /// `hasInfiniteMaterials || getCount() == 1` (`CompassItem.useOn@50-72`): the tracker is set on
-    /// the stack itself and nothing is taken — the row's `count: 0`.
+    /// `hasInfiniteMaterials || getCount() == 1` (`CompassItem.useOn@50-72`): the tracker is set on the
+    /// stack itself and nothing is taken — the row's `count: 0`.
     InPlace,
-    /// Otherwise `transmuteCopy(Items.COMPASS, 1)` then `consume(1, …)` (`@114-130`): one compass of
-    /// the stack becomes one compass with the tracker, so the row's remainder is a compass.
+    /// Otherwise `transmuteCopy(Items.COMPASS, 1)` then `consume(1, …)` (`@114-130`): one compass of the
+    /// stack becomes one compass with the tracker, so the row's remainder is a compass.
     Transmute,
 }
 
@@ -851,17 +743,15 @@ pub const fn lodestone_click(has_infinite_materials: bool, count: i32) -> Lodest
     if has_infinite_materials || count == 1 { LodestoneClick::InPlace } else { LodestoneClick::Transmute }
 }
 
-// ============================================================================
-// EmptyMapItem and MapItem: one square of 128 cells per scale
-// ============================================================================
+// =========================================================================================== map
 
-/// `MapItemSavedData.createFresh@0-88`: the square is `128 * (1 << scale)` cells wide, and a map
-/// zooms by one scale at a time up to `4` (`scaled@14-23`, `Mth.clamp(scale + 1, 0, 4)`).
+/// `MapItemSavedData.createFresh@0-88`: the square is `128 * (1 << scale)` cells wide, and a map zooms
+/// by one scale at a time up to `4` (`scaled@14-23`, `Mth.clamp(scale + 1, 0, 4)`). `i = 128 << scale`,
+/// `j = floor((x + 64) / i)`, centre `j * i + i / 2 - 64` on each axis — the square the map draws, which
+/// is not the point the map was made at.
 pub const MAP_SIDE: i32 = 128;
 pub const MAP_SCALE_MAX: i8 = 4;
 
-/// `createFresh@0-88`: `i = 128 << scale`, `j = floor((x + 64) / i)`, centre `j * i + i / 2 - 64` on
-/// each axis — the square the map draws, which is not the point the map was made at.
 pub const fn map_side(scale: i8) -> i32 {
     MAP_SIDE * (1 << scale)
 }
@@ -915,8 +805,8 @@ pub fn map_rotation(dimension: &str, game_time: i64, rot: f64) -> i8 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Brightness { Low, Normal, High }
 
-/// `MapItem.update@755-824`: over water `f = t * 0.1 + ((o + p) & 1) * 0.2`, `t` being the fluid
-/// depth over the square's cells — `f < 0.5` is high, `f > 0.9` low, the band between is normal.
+/// `MapItem.update@755-824`: over water `f = t * 0.1 + ((o + p) & 1) * 0.2`, `t` being the fluid depth
+/// over the square's cells — `f < 0.5` is high, `f > 0.9` low, the band between is normal.
 pub fn water_brightness(fluid_depth: i32, cells: i32, o: i32, p: i32) -> Brightness {
     let f = (fluid_depth / cells) as f64 * 0.1 + ((o + p) & 1) as f64 * 0.2;
     if f < 0.5 { Brightness::High } else if f > 0.9 { Brightness::Low } else { Brightness::Normal }
@@ -939,16 +829,14 @@ pub const fn banner_in_reach(dx: f64, dz: f64) -> bool {
     dx >= -BANNER_RANGE && dz >= -BANNER_RANGE && dx <= BANNER_RANGE && dz <= BANNER_RANGE
 }
 
-// ============================================================================
-// BrushItem and BrushableBlockEntity: ten strokes, ten ticks apart
-// ============================================================================
+// ========================================================================================= brush
 
 /// `BrushItem.onUseTick@65-96`: the stroke is `i = getUseDuration - remaining + 1`, and only
 /// `i % 10 == 5` touches the block — a brush ticks every tick and brushes every tenth.
 pub const BRUSH_STROKE_PERIOD: i32 = 10;
 pub const BRUSH_STROKE_PHASE: i32 = 5;
-/// `BrushableBlockEntity`'s three: one stroke per ten ticks, the count decaying after forty, and
-/// ten strokes to break the block. `BrushableBlock.TICK_DELAY` is the two-tick re-arm.
+/// `BrushableBlockEntity`'s three: one stroke per ten ticks, the count decaying after forty, and ten
+/// strokes to break the block. `BrushableBlock.TICK_DELAY` is the two-tick re-arm.
 pub const BRUSH_COOLDOWN_TICKS: i64 = 10;
 pub const BRUSH_RESET_TICKS: i64 = 40;
 pub const REQUIRED_BRUSHES: i32 = 10;
@@ -960,18 +848,17 @@ pub const fn brush_holds(remaining: i32) -> bool {
     remaining >= 0
 }
 
-/// `onUseTick@65-76`: the stroke's index in the hold.
+/// `onUseTick@65-76`: the stroke's index in the hold, and `i % 10 == 5` at `@78-92`.
 pub const fn brush_elapsed(duration: i32, remaining: i32) -> i32 {
     duration - remaining + 1
 }
 
-/// `onUseTick@78-92`: `i % 10 == 5`.
 pub const fn brush_stroke(elapsed: i32) -> bool {
     elapsed % BRUSH_STROKE_PERIOD == BRUSH_STROKE_PHASE
 }
 
-/// `BrushableBlockEntity.getCompletionState@0-31`: `0` at no brushes, `1` under three, `2` under
-/// six, `3` from six to nine — four `DUSTED` stages for ten strokes.
+/// `BrushableBlockEntity.getCompletionState@0-31`: `0` at no brushes, `1` under three, `2` under six,
+/// `3` from six to nine — four `DUSTED` stages for ten strokes.
 pub const fn brush_stage(count: i32) -> i32 {
     if count == 0 { 0 } else if count < 3 { 1 } else if count < 6 { 2 } else { 3 }
 }
@@ -1019,8 +906,8 @@ impl Brush {
     }
 
     /// `checkReset@0-131`: forty ticks after the last stroke the count falls by two and the clock
-    /// re-arms for four; at zero the direction and both clocks are cleared. `Some(stage)` is a
-    /// `DUSTED` write, and only when the stage moved.
+    /// re-arms for four; at zero both clocks are cleared. `Some(stage)` is a `DUSTED` write, and only
+    /// when the stage moved.
     pub fn reset(&mut self, now: i64) -> Option<i32> {
         if self.count == 0 || now < self.resets_at {
             return None;
@@ -1037,9 +924,7 @@ impl Brush {
     }
 }
 
-// ============================================================================
-// BundleItem and BundleContents: one capacity, counted in fractions of a stack
-// ============================================================================
+// ======================================================================================== bundle
 
 /// `org.apache.commons.lang3.math.Fraction`, reduced: a bundle's weight is exact rational arithmetic
 /// and never a float, because `weight >= 1` decides whether a stack still fits.
@@ -1072,6 +957,7 @@ impl Weight {
         Self { numerator: n / g, denominator: d / g }
     }
 
+    /// `Fraction.add` / `subtract` / `multiplyBy` / `divideBy` / `intValue`, in that order below.
     pub fn add(self, other: Self) -> Self {
         Self::new(self.numerator * other.denominator + other.numerator * self.denominator, self.denominator * other.denominator)
     }
@@ -1084,12 +970,12 @@ impl Weight {
         Self::new(self.numerator * times, self.denominator)
     }
 
-    /// `Fraction.divideBy`; `None` where the jar throws instead.
+    /// `None` where the jar throws instead.
     pub fn divide_by(self, other: Self) -> Option<Self> {
         (other.numerator != 0).then(|| Self::new(self.numerator * other.denominator, self.denominator * other.numerator))
     }
 
-    /// `Fraction.intValue`: truncated toward zero.
+    /// Truncated toward zero.
     pub fn int_value(self) -> i64 {
         self.numerator / self.denominator
     }
@@ -1105,12 +991,11 @@ impl Weight {
 }
 
 /// `BundleContents.<clinit>@68-83`: an empty bundle inside a bundle weighs `1/16`, and a body that
-/// carries bees weighs one whatever its stack size (`getWeight@32-63`).
+/// carries bees weighs one whatever its stack size (`getWeight@32-63`). `getWeight@64-77` is
+/// `1 / getMaxStackSize()`, so 64 of a 64-stack fills the bundle and one bee item fills it alone.
 pub const BUNDLE_IN_BUNDLE_WEIGHT: Weight = Weight::new(1, 16);
 pub const BEEHIVE_WEIGHT: Weight = Weight::ONE;
 
-/// `BundleContents.getWeight@64-77`: `1 / getMaxStackSize()` — so 64 of a 64-stack fills the bundle,
-/// and one bee item fills it alone.
 pub const fn bundle_unit_weight(max_stack_size: i32) -> Weight {
     Weight::new(1, max_stack_size as i64)
 }
@@ -1120,14 +1005,14 @@ pub fn bundle_content_weight(entries: &[(Weight, i32)]) -> Weight {
     entries.iter().fold(Weight::ZERO, |total, (unit, count)| total.add(unit.multiply_by(i64::from(*count))))
 }
 
-/// `Mutable.getMaxAmountToAdd@0-23`: `max(0, (ONE - weight).divideBy(unit).intValue())` — how many of
-/// an item of that unit weight still fit.
+/// `Mutable.getMaxAmountToAdd@0-23`: `max(0, (ONE - weight).divideBy(unit).intValue())` — how many of an
+/// item of that unit weight still fit. `tryInsert@0-160`'s arithmetic is `bundle_insert`: of `count`
+/// offered, how many went in, and the weight after.
 pub fn bundle_max_amount_to_add(weight: Weight, unit: Weight) -> i32 {
     let room = Weight::ONE.subtract(weight).divide_by(unit).map(Weight::int_value).unwrap_or(0);
     room.max(0) as i32
 }
 
-/// `Mutable.tryInsert@0-160`'s arithmetic: of `count` offered, how many went in, and the weight after.
 pub fn bundle_insert(weight: Weight, unit: Weight, count: i32) -> (i32, Weight) {
     let taken = count.min(bundle_max_amount_to_add(weight, unit));
     if taken == 0 { (0, weight) } else { (taken, weight.add(unit.multiply_by(i64::from(taken)))) }
@@ -1169,9 +1054,7 @@ pub const fn bundle_items_shown(count: i32) -> i32 {
     if count < max - pad { count } else { max - pad }
 }
 
-// ============================================================================
-// NameTagItem: a name, on a body that can keep it
-// ============================================================================
+// ===================================================================================== name tag
 
 /// `NameTagItem.interactLivingEntity@0-80`: a `CUSTOM_NAME` on the stack, a body whose type
 /// `canSerialize`, a server call, and a live body — then the name is set, a `Mob` is made persistent,
@@ -1181,9 +1064,7 @@ pub const fn name_tag_applies(has_custom_name: bool, can_serialize: bool, is_cli
     has_custom_name && can_serialize && !is_client_side && alive
 }
 
-// ============================================================================
-// FoodOnAStickItem and ItemBasedSteering: one boost, and the nine hundred ticks it can last
-// ============================================================================
+// ===================================================================================== steering
 
 /// `ItemBasedSteering.boost@19-43`: `boostTime = random.nextInt(841) + 140`. `MAX_BOOST_TIME` (`700`)
 /// is a field `boost` never reads, so the band is `140..=980` and not `140..=700`.
@@ -1209,17 +1090,11 @@ pub fn boost_step(boosting: bool, boost_time: i32, total: i32) -> (bool, i32) {
     (next <= total, next)
 }
 
-/// `boostFactor@0-32`: `1.0f + 1.15f * Mth.sin((boostTime / boostTimeTotal) * PI)`, and `1.0f` while
-/// nothing is boosting — the one speed multiplier the stick's boost applies.
-pub fn boost_factor(boosting: bool, boost_time: i32, total: i32) -> f32 {
-    if !boosting { return 1.0 }
-    let phase = boost_time as f32 / total as f32 * std::f32::consts::PI;
-    1.0 + 1.15 * crate::math::sin(phase as f64)
-}
+// The third steer read, `boostFactor@0-32`, is `mounts::boost_factor` — the mount is where
+// `ItemBasedSteering`'s state lives and `tests/jar.rs` holds it to the jar's rows, so this file does
+// not spell the sine twice.
 
-// ============================================================================
-// HoneycombItem: the waxed twin of a copper block
-// ============================================================================
+// ===================================================================================== honeycomb
 
 /// `HoneycombItem.getWaxed@0-35`: the waxed twin of a copper block, carrying the clicked state's
 /// property values (`withPropertiesOf`). The pairing is derived — every waxed twin is `waxed_` plus
@@ -1244,9 +1119,7 @@ pub const fn waxes_second_half(chest_type_single: bool) -> bool {
     !chest_type_single
 }
 
-// ============================================================================
-// KnowledgeBookItem: the recipe list, or a shouted error
-// ============================================================================
+// =============================================================================== knowledge book
 
 /// `KnowledgeBookItem.use@0-183`, after the count is already taken (`consume(1)` at `@23-29`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1272,9 +1145,7 @@ pub const fn knowledge_book_use(has_recipes: bool, all_resolved: bool, is_client
     }
 }
 
-// ============================================================================
-// DyeItem: one shrink, three bodies
-// ============================================================================
+// =========================================================================================== dye
 
 /// `DyeItem.interactLivingEntity@0-104`: a live, un-sheared sheep whose colour is not the dye's takes
 /// it. The `setColor` and the `shrink(1)` are both inside the server gate (`@79-94`) and the sound is
