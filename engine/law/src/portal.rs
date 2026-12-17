@@ -1,8 +1,7 @@
-//! Nether-portal creation bounds, destination scaling/clamping, transit geometry,
-//! and cooldown handling (Mojang 26.2 `PortalForcer`, `NetherPortalBlock`, `PortalShape`,
-//! `PositionMoveRotation`, `Entity.handlePortal`), and the two ends of a run's route: the End's
-//! arrival and the platform it builds, the stronghold rings an eye is thrown at, and the gold a
-//! piglin barters for that eye's pearl.
+//! Nether-portal creation bounds, destination scaling and clamping, transit geometry and cooldown
+//! (`PortalForcer`, `NetherPortalBlock`, `PortalShape`, `PositionMoveRotation`, `Entity.handlePortal`),
+//! and the two ends of a run's route: the End's arrival and the platform it builds, the stronghold
+//! rings an eye is thrown at, and the gold a piglin barters for that eye's pearl.
 
 use std::sync::OnceLock;
 use crate::basis::cell::{BlockId, StateId, WorldMut};
@@ -41,57 +40,42 @@ impl DimensionHeightBounds {
 }
 
 impl WorldBorderBounds {
+    /// The level's own border: `±DEFAULT_WORLD_BORDER_RADIUS` on both horizontal axes.
     pub const fn default_mc() -> Self {
-        Self {
-            min_x: -DEFAULT_WORLD_BORDER_RADIUS,
-            max_x: DEFAULT_WORLD_BORDER_RADIUS,
-            min_z: -DEFAULT_WORLD_BORDER_RADIUS,
-            max_z: DEFAULT_WORLD_BORDER_RADIUS,
-        }
+        let r = DEFAULT_WORLD_BORDER_RADIUS;
+        Self { min_x: -r, max_x: r, min_z: -r, max_z: r }
     }
 
+    /// A square border of `size` about `(center_x, center_z)`.
     pub fn from_center_size(center_x: f64, center_z: f64, size: f64) -> Self {
         let half = size / 2.0;
-        Self {
-            min_x: center_x - half,
-            max_x: center_x + half,
-            min_z: center_z - half,
-            max_z: center_z + half,
-        }
+        Self { min_x: center_x - half, max_x: center_x + half, min_z: center_z - half, max_z: center_z + half }
     }
 
-    /// `WorldBorder.clampToBounds(double, double, double)` -> `BlockPos.containing`.
-    /// Clamps X and Z into `[min, max - BORDER_CLAMP_EPS]` and leaves Y untouched before flooring.
+    /// `WorldBorder.clampToBounds(double, double, double)` -> `BlockPos.containing`: X and Z into
+    /// `[min, max - BORDER_CLAMP_EPS]`, Y untouched, then floored.
     pub fn clamp_vec_to_bounds(self, pos: Vec3) -> BlockPos {
         let x = pos.x.clamp(self.min_x, self.max_x - BORDER_CLAMP_EPS);
         let z = pos.z.clamp(self.min_z, self.max_z - BORDER_CLAMP_EPS);
         [math::floor(x), math::floor(pos.y), math::floor(z)]
     }
 
-    /// `WorldBorder.clampToBounds(BlockPos)` (`BlockPos.containing` via `Mth.floor`).
-    /// Note: does not alter Y; runs AFTER fallback Y-clamping in `PortalForcer.createPortal`.
+    /// `WorldBorder.clampToBounds(BlockPos)`. Y is not altered: this runs AFTER the fallback's
+    /// Y-clamp in `PortalForcer.createPortal`.
     pub fn clamp_to_bounds(self, pos: BlockPos) -> BlockPos {
         self.clamp_vec_to_bounds(Vec3::block_corner(pos))
     }
 }
 
-/// `Entity.getDimensionChangingDelay`, `Player.getDimensionChangingDelay`, `VehicleEntity.getDimensionChangingDelay`.
-pub const fn dimension_changing_delay(
-    is_player_or_vehicle: bool,
-    first_passenger_is_server_player: bool,
-) -> i32 {
-    if is_player_or_vehicle || first_passenger_is_server_player {
-        PORTAL_COOLDOWN_PLAYER
-    } else {
-        PORTAL_COOLDOWN_ENTITY
-    }
+/// `Entity.getDimensionChangingDelay`, `Player.getDimensionChangingDelay`,
+/// `VehicleEntity.getDimensionChangingDelay`.
+pub const fn dimension_changing_delay(is_player_or_vehicle: bool, first_passenger_is_server_player: bool) -> i32 {
+    if is_player_or_vehicle || first_passenger_is_server_player { PORTAL_COOLDOWN_PLAYER } else { PORTAL_COOLDOWN_ENTITY }
 }
 
 /// `DimensionType.getTeleportationScale @170-181`: `from.coordinateScale / to.coordinateScale`.
 /// Overworld (`1.0`) -> Nether (`8.0`) is `0.125`; Nether -> Overworld is `8.0`.
-pub fn teleportation_scale(from_scale: f64, to_scale: f64) -> f64 {
-    from_scale / to_scale
-}
+pub fn teleportation_scale(from_scale: f64, to_scale: f64) -> f64 { from_scale / to_scale }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortalAxis {
@@ -103,20 +87,10 @@ pub enum PortalAxis {
 /// `rightDir`, the property string, and the axis's own coordinate of a vector. `portal_wire` reads
 /// all of it from here, so no second table of the two axes exists.
 impl PortalAxis {
-    pub const fn other(self) -> Self {
-        match self {
-            Self::X => Self::Z,
-            Self::Z => Self::X,
-        }
-    }
+    pub const fn other(self) -> Self { match self { Self::X => Self::Z, Self::Z => Self::X } }
 
     /// `Direction.get(AxisDirection.POSITIVE, axis)`: the way the inside runs.
-    pub const fn along(self) -> Direction {
-        match self {
-            Self::X => Direction::East,
-            Self::Z => Direction::South,
-        }
-    }
+    pub const fn along(self) -> Direction { match self { Self::X => Direction::East, Self::Z => Direction::South } }
 
     /// `Direction.get(POSITIVE, axis).getClockWise()`: EAST->SOUTH, SOUTH->WEST.
     pub const fn clockwise(self) -> Direction { self.along().clockwise() }
@@ -125,21 +99,10 @@ impl PortalAxis {
     pub const fn right(self) -> Direction { self.other().clockwise() }
 
     /// `BlockStateProperties.HORIZONTAL_AXIS`'s value: the string the cell carries.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::X => "x",
-            Self::Z => "z",
-        }
-    }
+    pub const fn name(self) -> &'static str { match self { Self::X => "x", Self::Z => "z" } }
 
     /// The axis that property names, `None` for a state without one.
-    pub fn of_name(name: &str) -> Option<Self> {
-        match name {
-            "x" => Some(Self::X),
-            "z" => Some(Self::Z),
-            _ => None,
-        }
-    }
+    pub fn of_name(name: &str) -> Option<Self> { match name { "x" => Some(Self::X), "z" => Some(Self::Z), _ => None } }
 
     /// The axis's own coordinate of a position: `x` for X, `z` for Z.
     fn of_pos(self, p: BlockPos) -> i32 { match self { Self::X => p[0], Self::Z => p[2] } }
@@ -157,26 +120,16 @@ pub struct FoundRectangle {
 }
 
 /// `PortalShape.getRelativePosition @0-185`: relative `(across, up, deep)` in the entry portal.
-pub fn relative_position(
-    rect: FoundRectangle,
-    axis: PortalAxis,
-    pos: Vec3,
-    width: f32,
-    height: f32,
-) -> Vec3 {
-    let across_room = rect.axis1_size as f64 - width as f64;
-    let up_room = rect.axis2_size as f64 - height as f64;
+pub fn relative_position(rect: FoundRectangle, axis: PortalAxis, pos: Vec3, width: f32, height: f32) -> Vec3 {
+    let (w, h) = (width as f64, height as f64);
+    let (across_room, up_room) = (rect.axis1_size as f64 - w, rect.axis2_size as f64 - h);
+    // `pos - (min + w/2)`, grouped as the jar groups it: reassociating the subtraction moves bits.
+    let origin = axis.of_pos(rect.min_corner) as f64 + w / 2.0;
     let across = if across_room > 0.0 {
-        let origin = axis.of_pos(rect.min_corner) as f64 + width as f64 / 2.0;
-        ((axis.of_vec(pos) - origin - 0.0) / (across_room - 0.0)).clamp(0.0, 1.0)
-    } else {
-        0.5
-    };
-    let up = if up_room > 0.0 {
-        ((pos.y - rect.min_corner[1] as f64 - 0.0) / (up_room - 0.0)).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+        ((axis.of_vec(pos) - origin) / across_room).clamp(0.0, 1.0)
+    } else { 0.5 };
+    let up_base = rect.min_corner[1] as f64;
+    let up = if up_room > 0.0 { ((pos.y - up_base) / up_room).clamp(0.0, 1.0) } else { 0.0 };
     let other = axis.other();
     let deep = other.of_vec(pos) - (other.of_pos(rect.min_corner) as f64 + 0.5);
     Vec3::new(across, up, deep)
@@ -184,30 +137,21 @@ pub fn relative_position(
 
 /// `NetherPortalBlock.createDimensionTransition @73-195`: candidate exit feet position
 /// inside the target `FoundRectangle` (identical to final on a collision-free portal).
-pub fn exit_position(
-    rect: FoundRectangle,
-    exit_axis: PortalAxis,
-    rel: Vec3,
-    width: f32,
-    height: f32,
-) -> Vec3 {
-    let across = width as f64 / 2.0 + (rect.axis1_size as f64 - width as f64) * rel.x;
-    let up = (rect.axis2_size as f64 - height as f64) * rel.y;
+pub fn exit_position(rect: FoundRectangle, exit_axis: PortalAxis, rel: Vec3, width: f32, height: f32) -> Vec3 {
+    let (w, h) = (width as f64, height as f64);
+    let across = w / 2.0 + (rect.axis1_size as f64 - w) * rel.x;
+    let up = (rect.axis2_size as f64 - h) * rel.y;
     let deep = 0.5 + rel.z;
     let [mx, my, mz] = rect.min_corner;
-    if exit_axis == PortalAxis::X {
-        Vec3::new(mx as f64 + across, my as f64 + up, mz as f64 + deep)
-    } else {
-        Vec3::new(mx as f64 + deep, my as f64 + up, mz as f64 + across)
+    match exit_axis {
+        PortalAxis::X => Vec3::new(mx as f64 + across, my as f64 + up, mz as f64 + deep),
+        PortalAxis::Z => Vec3::new(mx as f64 + deep, my as f64 + up, mz as f64 + across),
     }
 }
 
 /// `NetherPortalBlock.createDimensionTransition @59-71`: `0.0f` when axes match, `90.0f` on `X <-> Z`.
 pub const fn yaw_offset(entry_axis: PortalAxis, exit_axis: PortalAxis) -> f32 {
-    match (entry_axis, exit_axis) {
-        (PortalAxis::X, PortalAxis::X) | (PortalAxis::Z, PortalAxis::Z) => 0.0,
-        (PortalAxis::X, PortalAxis::Z) | (PortalAxis::Z, PortalAxis::X) => 90.0,
-    }
+    if entry_axis as usize == exit_axis as usize { 0.0 } else { 90.0 }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -237,23 +181,13 @@ fn rotate(v: Vec3, angle: f32, (b, c): (usize, usize)) -> Vec3 {
 /// `PositionMoveRotation.calculateAbsolute @92-240` for `Relative.union(DELTA, ROTATION)`:
 /// unwrapped `yaw + yaw_offset`, clamped `pitch.clamp(-90, 90)`, velocity rotated via
 /// `xRot(toRadians(oldPitch - newPitch)).yRot(toRadians(oldYaw - newYaw))`.
-pub fn transit(
-    entry: PortalTransit,
-    entry_axis: PortalAxis,
-    exit_axis: PortalAxis,
-    exit_pos: Vec3,
-) -> PortalTransit {
+pub fn transit(entry: PortalTransit, entry_axis: PortalAxis, exit_axis: PortalAxis, exit_pos: Vec3) -> PortalTransit {
     let yaw = entry.yaw + yaw_offset(entry_axis, exit_axis);
     let pitch = entry.pitch.clamp(-90.0, 90.0);
     let x_rot_angle = to_radians((entry.pitch - pitch) as f64) as f32;
     let y_rot_angle = to_radians((entry.yaw - yaw) as f64) as f32;
     let velocity = rotate(rotate(entry.velocity, x_rot_angle, (1, 2)), y_rot_angle, (0, 2));
-    PortalTransit {
-        position: exit_pos,
-        velocity,
-        yaw,
-        pitch,
-    }
+    PortalTransit { position: exit_pos, velocity, yaw, pitch }
 }
 
 /// `PortalProcessor` + `Entity.portalCooldown` state (`Entity.setAsInsidePortal @0-78`,
@@ -298,47 +232,32 @@ impl PortalProcessState {
         }
     }
 
-    /// `Entity.handlePortal`: decrements cooldown, steps `PortalProcessor`, and on threshold
-    /// sets `portal_cooldown = cooldown_delay` EVEN if `destination_exists` is `false` (leaving
+    /// `Entity.handlePortal`: decrements cooldown, steps `PortalProcessor`, and on threshold sets
+    /// `portal_cooldown = cooldown_delay` EVEN if `destination_exists` is `false` (leaving
     /// `has_processor = true` so the entity retries after cooldown expires).
-    pub fn handle_portal(
-        &mut self,
-        can_use_portal: bool,
-        transition_time: i32,
-        cooldown_delay: i32,
-        destination_exists: bool,
-    ) -> PortalHandleOutcome {
+    pub fn handle_portal(&mut self, can_use_portal: bool, transition_time: i32, cooldown_delay: i32, destination_exists: bool) -> PortalHandleOutcome {
         COOLDOWN.cool(&mut self.portal_cooldown);
         if !self.has_processor {
             return PortalHandleOutcome::Idle;
         }
-        if self.inside_this_tick {
-            self.inside_this_tick = false;
-            if can_use_portal {
-                let prev = self.portal_time;
-                self.portal_time += 1;
-                if prev >= transition_time {
-                    self.portal_cooldown = cooldown_delay;
-                    return if destination_exists {
-                        PortalHandleOutcome::Teleported
-                    } else {
-                        PortalHandleOutcome::NullDestinationLockedOut
-                    };
-                }
-            }
-            return PortalHandleOutcome::Counting {
-                portal_time: self.portal_time,
-            };
+        if !self.inside_this_tick {
+            self.portal_time = PORTAL_DECAY.once(i64::from(self.portal_time));
+            let expired = self.portal_time <= 0;
+            self.has_processor = !expired;
+            return PortalHandleOutcome::Decayed { portal_time: self.portal_time, expired };
         }
-        self.portal_time = PORTAL_DECAY.once(i64::from(self.portal_time));
-        let expired = self.portal_time <= 0;
-        if expired {
-            self.has_processor = false;
+        self.inside_this_tick = false;
+        let counting = |portal_time| PortalHandleOutcome::Counting { portal_time };
+        if !can_use_portal {
+            return counting(self.portal_time);
         }
-        PortalHandleOutcome::Decayed {
-            portal_time: self.portal_time,
-            expired,
+        let prev = self.portal_time;
+        self.portal_time += 1;
+        if prev < transition_time {
+            return counting(self.portal_time);
         }
+        self.portal_cooldown = cooldown_delay;
+        if destination_exists { PortalHandleOutcome::Teleported } else { PortalHandleOutcome::NullDestinationLockedOut }
     }
 }
 
@@ -356,41 +275,29 @@ pub const fn fallback_floor(min_y: i32) -> i32 {
 }
 
 /// Fallback ceiling Y (`@464-469`): `top_usable - 9`.
-pub const fn fallback_ceiling(dims: DimensionHeightBounds) -> i32 {
-    top_usable(dims) - 9
-}
+pub const fn fallback_ceiling(dims: DimensionHeightBounds) -> i32 { top_usable(dims) - 9 }
 
-/// `PortalForcer.createPortal` fallback loop base (`@443-497`).
-/// Assumes the primary search found no valid slot (`bestPos == null`).
-/// Returns `None` without touching `border` if `ceiling < floor`.
-pub fn create_portal_fallback_base(
-    entry_pos: BlockPos,
-    axis: PortalAxis,
-    dims: DimensionHeightBounds,
-    border: WorldBorderBounds,
-) -> Option<BlockPos> {
-    let floor_y = fallback_floor(dims.min_y);
-    let ceil_y = fallback_ceiling(dims);
+/// `PortalForcer.createPortal` fallback loop base (`@443-497`), taken when the primary search found
+/// no valid slot (`bestPos == null`). `None`, without reading `border`, if `ceiling < floor`.
+pub fn create_portal_fallback_base(entry_pos: BlockPos, axis: PortalAxis, dims: DimensionHeightBounds,
+    border: WorldBorderBounds) -> Option<BlockPos> {
+    let (floor_y, ceil_y) = (fallback_floor(dims.min_y), fallback_ceiling(dims));
     if ceil_y < floor_y {
         return None;
     }
-    let clamped_y = entry_pos[1].clamp(floor_y, ceil_y);
     let [ax, _, az] = axis.along().step();
-    Some(border.clamp_to_bounds([entry_pos[0] - ax, clamped_y, entry_pos[2] - az]))
+    Some(border.clamp_to_bounds([entry_pos[0] - ax, entry_pos[1].clamp(floor_y, ceil_y), entry_pos[2] - az]))
 }
 
-
 // ---------------------------------------------------------------------------
-// PortalForcer.findClosestPortalPosition / createPortal (26.2 spiral rewrite).
+// `findClosestPortalPosition` and `createPortal` (26.2 spiral rewrite).
 //
-// `findClosestPortalPosition(pos, isNether, border)`: radius `isNether ? 16 : 128`;
-// `PoiManager.getInSquare` keeps records with `|dx| <= r && |dz| <= r`; then
-// `.filter(border::isWithinBounds).filter(hasProperty(HORIZONTAL_AXIS))` and
-// `.min(comparingDouble(distSqr).thenComparingInt(getY))` (no getLargestRectangleAround).
-// `createPortal(pos, axis)`: `BlockPos.spiralAround(pos, 16, EAST, SOUTH)` (1089 columns),
-// `canHostFrame` at offsets 0 (candidate) and -1/+1 (full candidate), `distSqr` decides;
-// no candidate -> emergency fallback box; then the 4x5 obsidian ring (setBlock flag 3) and
-// the 2x3 portal (flag 18). The fallback base reuses `create_portal_fallback_base`.
+// The search: radius `isNether ? 16 : 128`; `PoiManager.getInSquare` keeps `|dx| <= r && |dz| <= r`;
+// then `.filter(isWithinBounds).filter(hasProperty(HORIZONTAL_AXIS))` and
+// `.min(comparingDouble(distSqr).thenComparingInt(getY))`. The build: `BlockPos.spiralAround(pos,
+// 16, EAST, SOUTH)` (1089 columns), `canHostFrame` at offsets 0 (candidate) and -1/+1 (full
+// candidate), `distSqr` decides; no candidate -> the emergency fallback box; then the 4x5 obsidian
+// ring (flag 3) and the 2x3 portal (flag 18), all three through one `fill` walk.
 // ---------------------------------------------------------------------------
 
 pub const NETHER_PORTAL_SEARCH_RADIUS: i32 = 16;
@@ -402,6 +309,19 @@ pub fn dist_sqr(a: BlockPos, b: BlockPos) -> f64 {
     Vec3::new((a[0] - b[0]) as f64, (a[1] - b[1]) as f64, (a[2] - b[2]) as f64).length_sqr()
 }
 
+/// `Stream.min(comparator)`: the first item whose key is least, a tie keeping the earlier one — the
+/// shape every "keep the nearest" scan in this law takes.
+fn least_by<T: Copy, K: PartialOrd>(items: impl Iterator<Item = T>, key: impl Fn(T) -> K) -> Option<T> {
+    let mut best: Option<(K, T)> = None;
+    for item in items {
+        let k = key(item);
+        if best.as_ref().is_none_or(|(held, _)| k < *held) {
+            best = Some((k, item));
+        }
+    }
+    best.map(|(_, item)| item)
+}
+
 /// The inside cell a `createPortal` writes and a `PortalShape` fills: NETHER_PORTAL carrying the
 /// frame's axis. The two states are a row indexed by the axis, resolved once: `BlockId::of` formats
 /// its key and hashes it, so building the cell per call allocates on every portal write.
@@ -411,42 +331,30 @@ pub fn portal_cell(axis: PortalAxis) -> StateId {
 }
 
 /// `candidates` are the NETHER_PORTAL POI records of the engine's store.
-pub fn find_closest_portal_position(
-    world: &impl WorldMut,
-    pos: BlockPos,
-    is_nether: bool,
-    candidates: &[BlockPos],
-) -> Option<BlockPos> {
+pub fn find_closest_portal_position(world: &impl WorldMut, pos: BlockPos, is_nether: bool, candidates: &[BlockPos]) -> Option<BlockPos> {
     let radius = if is_nether { NETHER_PORTAL_SEARCH_RADIUS } else { OVERWORLD_PORTAL_SEARCH_RADIUS };
-    let mut best: Option<BlockPos> = None;
-    for &p in candidates {
-        if !within_square(pos, radius, p) { continue; }
-        if !world.within_border(p) || !world.has_horizontal_axis(p) { continue; }
-        // `.min(comparingDouble(distSqr).thenComparingInt(getY))`, and `Stream.min` keeps the first
-        // on a tie: the pair is the jar's comparator, read as one key.
-        if best.is_none_or(|b| (dist_sqr(p, pos), p[1]) < (dist_sqr(b, pos), b[1])) { best = Some(p); }
-    }
-    best
+    let kept = candidates.iter().copied().filter(|&p| {
+        within_square(pos, radius, p) && world.within_border(p) && world.has_horizontal_axis(p)
+    });
+    least_by(kept, |p| (dist_sqr(p, pos), p[1]))
 }
 
 /// `BlockPos.spiralAround(center, radius, EAST, SOUTH)`: start one step SOUTH, legs
 /// [EAST, SOUTH, WEST, NORTH] with sizes 1,1,2,2,3,3,...
 pub fn spiral_around(center: BlockPos, radius: i32) -> Vec<BlockPos> {
     let (mut x, mut z) = (center[0], center[2] + 1);
-    let mut leg: i32 = -1;
-    let mut leg_size: i32 = 0;
-    let mut leg_index: i32 = 0;
-    let legs = 4 * radius;
+    let (mut leg, mut leg_size, mut leg_index) = (-1, 0, 0);
     let mut out = Vec::new();
     loop {
-        match ((leg + 4) % 4 + 4) % 4 {
+        // `leg + 4` is positive for every leg this walk takes, so the remainder is the jar's `% 4`.
+        match (leg + 4) % 4 {
             3 => z -= 1,
             0 => x += 1,
             1 => z += 1,
             _ => x -= 1,
         }
         if leg_index >= leg_size {
-            if leg >= legs {
+            if leg >= 4 * radius {
                 break;
             }
             leg += 1;
@@ -468,16 +376,17 @@ fn can_host_frame(world: &impl WorldMut, pos: BlockPos, axis: PortalAxis, offset
         .all(|p| if p[1] < pos[1] { world.solid(p) } else { world.replaceable(p) })
 }
 
-/// `NetherPortalBlock.getExitPortal`: the caller reconstructs the existing POI's
-/// rectangle. Only an admitted entity without an existing exit can request a build.
-pub fn nether_exit(
-    world: &mut impl WorldMut, existing: Option<FoundRectangle>, destination: BlockPos,
-    entry_axis: PortalAxis, spectator: bool,
-) -> Option<FoundRectangle> {
-    existing.or_else(|| {
-        if spectator && crate::basis::cell::DATA_VERSION == 5023 { None }
-        else { create_portal(world, destination, entry_axis) }
-    })
+/// `NetherPortalBlock.getExitPortal`: the caller reconstructs the existing POI's rectangle. Only an
+/// admitted entity without an existing exit can request a build.
+pub fn nether_exit(world: &mut impl WorldMut, existing: Option<FoundRectangle>, destination: BlockPos,
+    entry_axis: PortalAxis, spectator: bool) -> Option<FoundRectangle> {
+    if existing.is_some() {
+        return existing;
+    }
+    if spectator && crate::basis::cell::DATA_VERSION == 5023 {
+        return None;
+    }
+    create_portal(world, destination, entry_axis)
 }
 
 /// One of `createPortal`'s three boxes: `along` columns of the frame, `up` rows, `out` cells on the
@@ -494,15 +403,38 @@ fn fill(world: &mut impl WorldMut, base: BlockPos, axis: PortalAxis,
     }}}
 }
 
+/// One rung of `createPortal`'s Y descent: the floor a column settles on from the rung `k`, and
+/// whether that floor hosts the frame — the walk down over replaceable cells, the `k + 4 > top`
+/// refusal and the one-or-two-cell pocket refusal, in the jar's order. A rung that is not
+/// replaceable returns the rung itself, which is what the jar's `continue` steps from.
+fn settle_column(world: &impl WorldMut, at: BlockPos, k: i32, min_y: i32, top: i32) -> (i32, bool) {
+    if !world.replaceable(at) {
+        return (k, false);
+    }
+    let [x, _, z] = at;
+    let mut floor = k;
+    while floor > min_y && world.replaceable([x, floor - 1, z]) {
+        floor -= 1;
+    }
+    let d = k - floor;
+    (floor, floor + 4 <= top && !(d > 0 && d < 3))
+}
+
+/// `createPortal`'s two candidate tiers: `Slot.min` keeps the first strictly nearer, so a tie keeps
+/// the earlier column. The jar's `-1.0` sentinel is the `Option`.
+fn keep_nearest(slot: &mut Option<(f64, BlockPos)>, dist: f64, at: BlockPos) {
+    if slot.is_none_or(|(held, _)| held > dist) {
+        *slot = Some((dist, at));
+    }
+}
+
 /// `PortalForcer.createPortal(BlockPos, Axis)`: every block write in the jar's order.
 pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis) -> Option<FoundRectangle> {
     let [dx, _, dz] = axis.along().step();
     let dims = world.dims();
-    let mut d0 = -1.0f64;
-    let mut best: Option<BlockPos> = None;
-    let mut d1 = -1.0f64;
-    let mut fallback_best: Option<BlockPos> = None;
     let top = top_usable(dims);
+    let mut best: Option<(f64, BlockPos)> = None;
+    let mut fallback: Option<(f64, BlockPos)> = None;
     for m in spiral_around(pos, CREATE_PORTAL_SPIRAL_RADIUS) {
         let j = top.min(world.column_top(m[0], m[2]));
         if !world.within_border(m) || !world.within_border([m[0] + dx, m[1], m[2] + dz]) {
@@ -512,45 +444,25 @@ pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis)
         let mut k = j;
         while k >= dims.min_y {
             m[1] = k;
-            if !world.replaceable(m) {
-                k -= 1;
-                continue;
-            }
-            let orig_y = k;
-            while k > dims.min_y && world.replaceable([m[0], k - 1, m[2]]) {
-                k -= 1;
-            }
-            if k + 4 > top {
-                k -= 1;
-                continue;
-            }
-            let d = orig_y - k;
-            if d > 0 && d < 3 {
-                k -= 1;
-                continue;
-            }
-            m[1] = k;
-            if !can_host_frame(world, m, axis, 0) {
-                k -= 1;
-                continue;
-            }
-            let dist = dist_sqr(pos, m);
-            if can_host_frame(world, m, axis, -1) && can_host_frame(world, m, axis, 1) && (d0 == -1.0 || d0 > dist) {
-                d0 = dist;
-                best = Some(m);
-            }
-            if d0 == -1.0 && (d1 == -1.0 || d1 > dist) {
-                d1 = dist;
-                fallback_best = Some(m);
+            let (floor, hosts) = settle_column(world, m, k, dims.min_y, top);
+            k = floor;
+            if hosts {
+                m[1] = k;
+                if can_host_frame(world, m, axis, 0) {
+                    let dist = dist_sqr(pos, m);
+                    if can_host_frame(world, m, axis, -1) && can_host_frame(world, m, axis, 1) {
+                        keep_nearest(&mut best, dist, m);
+                    }
+                    if best.is_none() {
+                        keep_nearest(&mut fallback, dist, m);
+                    }
+                }
             }
             k -= 1;
         }
     }
-    if d0 == -1.0 && d1 != -1.0 {
-        best = fallback_best;
-    }
     let obsidian = BlockId::of("obsidian").default_state();
-    let base = match best {
+    let base = match best.or(fallback).map(|(_, at)| at) {
         Some(b) => b,
         None => {
             let p = create_portal_fallback_base(pos, axis, dims, world.border())?;
@@ -565,15 +477,12 @@ pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis)
     fill(world, base, axis, (0..2, 0..3, 0..1), |_, _| Some(inside), 18);
     Some(FoundRectangle { min_corner: base, axis1_size: 2, axis2_size: 3 })
 }
+
 // ---------------------------------------------------------------------------
 // The portal record store: the two chunk rings `findClosestPortalPosition` reads, and the ticket a
-// crossing leaves behind.
-//
-// `PoiManager.getInSquare` scans `floorDiv(radius, 16) + 1` chunks either way (9 for the overworld's
-// 128, 2 for the nether's 16) and keeps a record from the block square `|dx| <= radius && |dz| <=
-// radius`; `ensureLoadedAndValid` loads one ring less. `Entity.placePortalTicket` then holds the
-// crossing's chunk with radius 3 for 300 ticks. The engine's candidate list is the store, so these
-// two spans are what a caller can be handed instead of a whole-store scan.
+// crossing leaves behind — `PoiManager.getInSquare`'s scan ring (`floorDiv(radius, 16) + 1`, 9 for
+// the overworld's 128 and 2 for the nether's 16), the one ring less `ensureLoadedAndValid` loads,
+// and `Entity.placePortalTicket`'s radius-3, 300-tick hold on the crossing's chunk.
 // ---------------------------------------------------------------------------
 
 /// `PortalForcer.TICKET_RADIUS` (`3`) and `TicketType.PORTAL`'s timeout (`300`): the chunk a crossing
@@ -614,12 +523,10 @@ pub const PORTAL_INSIDE: (i32, i32) = (2, 3);
 // `EndPlatformFeature.createEndPlatform`: the floor the first arrival stands on.
 //
 // `ServerLevel.END_SPAWN_POINT` is `(100, 50, 0)`; `EndPortalBlock.getPortalDestination` passes
-// `BlockPos.containing(atBottomCenterOf(that)).below()` = `(100, 49, 0)` and `drop = true`. The
-// feature then walks `i, j ∈ [-2, 2]` and `k ∈ [-1, 3)` writing `move(j, k, i)` — the outer index is
-// the Z offset, the middle the X offset, the inner the Y offset — with `k == -1` obsidian and the
-// three above it air, each cell written only where it differs, at flag 3. So the floor is at
-// `origin.y - 1` (48) and the clear at 49..=51: a body landed one block under the spawn point has its
-// feet at 49, standing on the obsidian.
+// `atBottomCenterOf(that).below()` = `(100, 49, 0)` and `drop = true`. The feature walks `i, j ∈
+// [-2, 2]` and `k ∈ [-1, 3)` writing `move(j, k, i)` — the outer index the Z offset, the middle X,
+// the inner Y — with `k == -1` obsidian and the three above it air, each cell written only where it
+// differs, at flag 3. So the floor is at `origin.y - 1` (48) and the clear at 49..=51.
 // ---------------------------------------------------------------------------
 
 /// `ServerLevel.END_SPAWN_POINT` (`<clinit>@0-12`: `ldc 100, 50, 0`).
@@ -679,28 +586,21 @@ pub const END_ARRIVAL_YAW: f32 = 90.0;
 /// lower for a `ServerPlayer` (`subtract(0, 1, 0)` at `@149-157`), no velocity, pitch 0.
 pub fn end_arrival(player: bool) -> PortalTransit {
     let position = Vec3::block_bottom_center(END_SPAWN_POINT);
-    PortalTransit {
-        position: if player { position.minus(Vec3::new(0.0, 1.0, 0.0)) } else { position },
-        velocity: Vec3::default(),
-        yaw: END_ARRIVAL_YAW,
-        pitch: 0.0,
-    }
+    let position = if player { position.minus(Vec3::new(0.0, 1.0, 0.0)) } else { position };
+    PortalTransit { position, velocity: Vec3::default(), yaw: END_ARRIVAL_YAW, pitch: 0.0 }
 }
 
 // ---------------------------------------------------------------------------
 // `ConcentricRingsStructurePlacement`: where a seed's 128 strongholds stand.
 //
-// The set is jar data (`structure_set/strongholds.json`: `concentric_rings`, count 128, distance 32,
-// spread 3, salt 0) and the walk is `ChunkGeneratorStructureState.generateRingPositions`: one
-// `LegacyRandomSource` seeded with the level seed, `angle = nextDouble() * 2π`, then per stronghold
-// `d = 4·distance + distance·ring·6 + (nextDouble() - 0.5)·distance·2.5`, `(round(cos·d),
-// round(sin·d))`, a `fork` handed to the biome search, `angle += 2π/spread`; every `spread` points a
-// ring closes (`spread += 2·spread/(ring + 1)`, clamped to the strongholds left) and the angle is
-// kicked by `nextDouble() · 2π`.
-//
-// The biome step is the one input the law cannot hold: `findBiomeHorizontal(centre, 0, centre, 112,
-// #stronghold_biased_to, fork, sampler)` needs a biome source, and the engine has none. So it is the
-// caller's, passed as a function; with none, the ring point stands as the stronghold's chunk.
+// Jar data (`structure_set/strongholds.json`: `concentric_rings`, count 128, distance 32, spread 3,
+// salt 0) walked as `ChunkGeneratorStructureState.generateRingPositions`: one `LegacyRandomSource`
+// seeded with the level seed, `angle = nextDouble() * 2π`, then per stronghold `d = 4·distance +
+// distance·ring·6 + (nextDouble() - 0.5)·distance·2.5`, `(round(cos·d), round(sin·d))`, a `fork`
+// handed to the biome search, `angle += 2π/spread`; every `spread` points a ring closes (`spread +=
+// 2·spread/(ring + 1)`, clamped to the strongholds left) and the angle is kicked by `nextDouble() ·
+// 2π`. The biome step needs a biome source the engine has none of, so it is the caller's function;
+// with none, the ring point stands as the stronghold's chunk.
 // ---------------------------------------------------------------------------
 
 /// `data/minecraft/worldgen/structure_set/strongholds.json`.
@@ -723,34 +623,29 @@ pub fn stronghold_rings(seed: i64) -> Vec<[i32; 2]> {
 /// The same walk with the placement's three numbers and the biome step given: `biome` is called with
 /// each ring point and the point's own `fork`, and answers the chunk the preferred biome was found in
 /// (`None` keeps the ring point — the jar's `Pair == null` branch).
-pub fn concentric_rings(
-    seed: i64,
-    count: i32,
-    distance: i32,
-    spread: i32,
-    mut biome: impl FnMut([i32; 2], &mut JavaRandom) -> Option<[i32; 2]>,
-) -> Vec<[i32; 2]> {
+pub fn concentric_rings(seed: i64, count: i32, distance: i32, spread: i32,
+    mut biome: impl FnMut([i32; 2], &mut JavaRandom) -> Option<[i32; 2]>) -> Vec<[i32; 2]> {
     if count == 0 {
         return Vec::new();
     }
+    let two_pi = std::f64::consts::PI * 2.0;
     let mut random = JavaRandom::new(seed);
-    let mut angle = random.next_double() * std::f64::consts::PI * 2.0;
+    let mut angle = random.next_double() * two_pi;
     let (mut placed, mut ring) = (0, 0);
     let mut spread = spread;
     let mut out = Vec::with_capacity(count as usize);
     for i in 0..count {
-        let radius = (4 * distance + distance * ring * 6) as f64 + (random.next_double() - 0.5) * distance as f64 * 2.5;
-        let point = [java_round(angle.cos() * radius), java_round(angle.sin() * radius)];
+        let d = (4 * distance + distance * ring * 6) as f64 + (random.next_double() - 0.5) * distance as f64 * 2.5;
+        let point = [java_round(angle.cos() * d), java_round(angle.sin() * d)];
         let mut fork = random.fork();
         out.push(biome(point, &mut fork).unwrap_or(point));
-        angle += std::f64::consts::PI * 2.0 / spread as f64;
+        angle += two_pi / spread as f64;
         placed += 1;
         if placed == spread {
             ring += 1;
             placed = 0;
-            spread += 2 * spread / (ring + 1);
-            spread = spread.min(count - i);
-            angle += random.next_double() * std::f64::consts::PI * 2.0;
+            spread = (spread + 2 * spread / (ring + 1)).min(count - i);
+            angle += random.next_double() * two_pi;
         }
     }
     out
@@ -758,8 +653,8 @@ pub fn concentric_rings(
 
 /// `ChunkGenerator.getNearestGeneratedStructure(ConcentricRingsStructurePlacement...) @78-104`: a ring
 /// chunk's candidate point is its centre at Y 32, and the record is kept by a strict `distSqr`
-/// improvement, so the list's own order settles a tie (and Y, being the same 32 for every candidate,
-/// only shifts the distance).
+/// improvement, so the list's own order settles a tie (Y, the same 32 for every candidate, only
+/// shifts the distance).
 pub const fn stronghold_point([x, z]: [i32; 2]) -> BlockPos { [x * 16 + 8, 32, z * 16 + 8] }
 
 /// `StructurePlacement.getLocatePos @0-23` with the stronghold set's zero `locate_offset`: the chunk's
@@ -769,16 +664,7 @@ pub const fn stronghold_locate_pos([x, z]: [i32; 2]) -> BlockPos { [x * 16, 0, z
 /// `ChunkGenerator.getNearestGeneratedStructure @38-170`: one pass over the ring chunks in list order,
 /// the first strict improvement keeping the record.
 pub fn nearest_stronghold_chunk(rings: &[[i32; 2]], from: BlockPos) -> Option<[i32; 2]> {
-    let mut best: Option<[i32; 2]> = None;
-    let mut best_dist = f64::INFINITY;
-    for &chunk in rings {
-        let dist = dist_sqr(stronghold_point(chunk), from);
-        if best.is_none() || dist < best_dist {
-            best = Some(chunk);
-            best_dist = dist;
-        }
-    }
-    best
+    least_by(rings.iter().copied(), |chunk| dist_sqr(stronghold_point(chunk), from))
 }
 
 /// `ConcentricRingsStructurePlacement.isPlacementChunk @0-30`: a stronghold chunk is one of the ring's,
@@ -804,11 +690,11 @@ pub fn throw_eye(feet: Vec3, body_height: f64, aim: BlockPos, survive: bool) -> 
 // ---------------------------------------------------------------------------
 // `PiglinAi`: the gold that pays for the eye.
 //
-// An adult piglin picks a bartering item up into its off hand and admires it for 119 ticks; when the
-// admire ends and the item is the barter currency (a gold ingot), it throws one roll of the barter
-// table — 19 rows, weight 469, the item's own `set_count` as a second draw. Gold worn as armour makes
-// it calm instead: any one of the four `#piglin_safe_armor` pieces is enough, which is what a run
-// crossing the nether buys.
+// An adult piglin picks the barter currency up into its off hand and admires it for 119 ticks; when
+// the admire ends and the item is a gold ingot it throws one roll of the barter table — 19 rows,
+// weight 469, the item's own `set_count` as a second draw. Gold worn as armour makes it calm
+// instead: any one of the four `#piglin_safe_armor` pieces is enough, which is what a run crossing
+// the nether buys.
 // ---------------------------------------------------------------------------
 
 /// `PiglinAi`'s field constants: the admire's 119 ticks, an anger's 600, and a hit by a player
@@ -878,13 +764,10 @@ pub const BARTER_TOTAL_WEIGHT: i32 = 469;
 /// `Optional.empty`.
 pub fn barter_row(roll: i32) -> Option<&'static BarterRow> {
     let mut left = roll;
-    for row in &BARTER_TABLE {
+    BARTER_TABLE.iter().find(|row| {
         left -= row.weight;
-        if left < 0 {
-            return Some(row);
-        }
-    }
-    None
+        left < 0
+    })
 }
 
 /// `LootPool`'s single roll, then the row's `set_count`: `nextInt(469)`, and then, only for a row whose
@@ -910,12 +793,11 @@ pub enum OffHandEnd {
 }
 
 pub const fn off_hand_end(adult: bool, barter_currency: bool, admire_finished: bool) -> OffHandEnd {
-    if !adult {
-        OffHandEnd::Baby
-    } else if barter_currency {
-        if admire_finished { OffHandEnd::Bartered } else { OffHandEnd::Vanished }
-    } else {
-        OffHandEnd::Equipped
+    match (adult, barter_currency, admire_finished) {
+        (false, ..) => OffHandEnd::Baby,
+        (true, true, true) => OffHandEnd::Bartered,
+        (true, true, false) => OffHandEnd::Vanished,
+        (true, false, _) => OffHandEnd::Equipped,
     }
 }
 
