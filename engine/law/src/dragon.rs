@@ -59,15 +59,10 @@ pub const PHASES: [Row; 11] = [
 ];
 
 impl Phase {
-    pub const ALL: [Phase; 11] = [
-        Phase::HoldingPattern, Phase::StrafePlayer, Phase::LandingApproach, Phase::Landing,
-        Phase::Takeoff, Phase::SittingFlaming, Phase::SittingScanning, Phase::SittingAttacking,
-        Phase::ChargingPlayer, Phase::Dying, Phase::Hover,
-    ];
-
-    /// `EnderDragonPhase.getById @0-@15`: out of range lands on `HOLDING_PATTERN`.
+    /// `EnderDragonPhase.getById @0-@15`: out of range lands on `HOLDING_PATTERN`. [`PHASES`] is the
+    /// eleven in `getId`'s order, so the table is the list and the enum keeps no second copy of it.
     pub fn of(id: i32) -> Self {
-        usize::try_from(id).ok().and_then(|i| Self::ALL.get(i).copied()).unwrap_or(Self::HoldingPattern)
+        usize::try_from(id).ok().and_then(|i| PHASES.get(i)).map_or(Self::HoldingPattern, |row| row.phase)
     }
     pub fn id(self) -> u8 { self as u8 }
     pub fn row(self) -> &'static Row { &PHASES[self as usize] }
@@ -131,16 +126,13 @@ pub fn transition(from: Phase, cause: Cause) -> Option<Phase> {
 }
 
 /// `findNewTarget@64`: `random.nextInt(aliveCrystals + 3) == 0`, one draw per new target wanted.
-pub fn draws_landing(rng: &mut JavaRandom, alive_crystals: usize) -> bool {
-    rng.next_int(alive_crystals as i32 + 3) == 0
-}
+pub fn draws_landing(rng: &mut JavaRandom, alive_crystals: usize) -> bool { rng.next_int(alive_crystals as i32 + 3) == 0 }
 
 /// `findNewTarget@148-@196`: with a player found, `nextInt((int)(f + 2.0)) == 0` and then — only if that
 /// came up zero — `nextInt(aliveCrystals + 2) == 0`, `f` being the podium's `distToCenterSqr` over the
 /// player divided by 512.
 pub fn draws_strafe(rng: &mut JavaRandom, alive_crystals: usize, podium_dist_sqr: f64) -> bool {
-    rng.next_int((podium_dist_sqr / 512.0 + 2.0) as i32) == 0
-        && rng.next_int(alive_crystals as i32 + 2) == 0
+    rng.next_int((podium_dist_sqr / 512.0 + 2.0) as i32) == 0 && rng.next_int(alive_crystals as i32 + 2) == 0
 }
 
 /// The counters a phase's own `begin()` clears (`@0` of each class). `SittingFlaming` is the one that
@@ -201,10 +193,7 @@ pub const FLOOR_Y: i32 = 73;
 /// The ring a station belongs to, and where its angles start.
 fn ring(index: usize) -> (usize, &'static Band) {
     let (mut base, mut i) = (0, 0);
-    while i + 1 < BANDS.len() && index >= base + BANDS[i].count {
-        base += BANDS[i].count;
-        i += 1;
-    }
+    while i + 1 < BANDS.len() && index >= base + BANDS[i].count { base += BANDS[i].count; i += 1; }
     (base, &BANDS[i])
 }
 /// One station: `Mth.floor(radius * Mth.cos(2 * (-π + step * k)))`, its sine twin, and
@@ -213,16 +202,13 @@ fn ring(index: usize) -> (usize, &'static Band) {
 pub fn station(index: usize, heights: impl Fn(i32, i32) -> i32) -> BlockPos {
     let (base, band) = ring(index);
     let angle = 2.0f32 * (-3.1415927f32 + band.step * (index - base) as f32);
-    let x = math::floor_f32(band.radius * math::cos(angle as f64));
-    let z = math::floor_f32(band.radius * math::sin(angle as f64));
+    let (x, z) = (math::floor_f32(band.radius * math::cos(angle as f64)), math::floor_f32(band.radius * math::sin(angle as f64)));
     [x, FLOOR_Y.max(heights(x, z) + band.dy), z]
 }
 
 /// The whole ring, built once per arena: `heights` is `Level.getHeightmapPos(MOTION_BLOCKING_NO_LEAVES,
 /// (x, 0, z))`'s `y`.
-pub fn stations(heights: impl Fn(i32, i32) -> i32) -> [BlockPos; STATIONS] {
-    std::array::from_fn(|i| station(i, &heights))
-}
+pub fn stations(heights: impl Fn(i32, i32) -> i32) -> [BlockPos; STATIONS] { std::array::from_fn(|i| station(i, &heights)) }
 
 /// `nodeAdjacency`, read at `@257-@490`: bit `j` of row `i` is an arm between stations `i` and `j`.
 pub const ADJACENCY: [i32; STATIONS] = [
@@ -234,9 +220,7 @@ pub const ADJACENCY: [i32; STATIONS] = [
 pub fn adjacent(a: usize, b: usize) -> bool { ADJACENCY[a] & (1 << b) != 0 }
 
 /// The stations one arm away from `index`.
-pub fn neighbours(index: usize) -> impl Iterator<Item = usize> {
-    (0..STATIONS).filter(move |&j| adjacent(index, j))
-}
+pub fn neighbours(index: usize) -> impl Iterator<Item = usize> { (0..STATIONS).filter(move |&j| adjacent(index, j)) }
 
 /// `Node.distanceToSqr`: the three differences squared in `f32`, in that order.
 fn distance_sqr(a: BlockPos, b: BlockPos) -> f32 {
@@ -252,10 +236,7 @@ pub fn closest_station(stations: &[BlockPos; STATIONS], at: Vec3, outer_ring: bo
     let (mut best, mut nearest) = (0usize, 10000.0f32);
     for (i, station) in stations.iter().enumerate().skip(if outer_ring { 0 } else { 12 }) {
         let d = distance_sqr(*station, here);
-        if d < nearest {
-            nearest = d;
-            best = i;
-        }
+        if d < nearest { (nearest, best) = (d, i); }
     }
     best
 }
@@ -317,34 +298,29 @@ pub struct Due { pub players: bool, pub crystals: bool, pub dragon: bool }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fight { pub dragon_killed: bool, pub dragon_absent: bool, pub players: i32, pub crystals: i32, pub dragon: i32 }
 
+/// One counter stepped and wrapped: `tick @19-@261`'s three cadences are this one rule with three
+/// periods, and the player scan's counter starts at `21` so a fresh fight scans on its first tick.
+fn cadence(counter: &mut i32, period: i32) -> bool {
+    *counter += 1;
+    if *counter < period { return false; }
+    *counter = 0;
+    true
+}
+
 impl Fight {
-    pub fn new() -> Self {
-        Self { dragon_killed: false, dragon_absent: true, players: 21, crystals: 0, dragon: 0 }
-    }
+    pub fn new() -> Self { Self { dragon_killed: false, dragon_absent: true, players: 21, crystals: 0, dragon: 0 } }
     /// One tick, in the jar's order: the player scan, then the dragon, then the crystal count. A dragon
-    /// that is away is not counted against (`@204-@233` increments only one that is here).
+    /// that is away is not counted against (`@204-@233` increments only one that is here), and a fight
+    /// that was killed looks for none.
     pub fn tick(&mut self) -> Due {
-        let mut due = Due::default();
-        self.players += 1;
-        if self.players >= TIME_BETWEEN_PLAYER_SCANS {
-            due.players = true;
-            self.players = 0;
-        }
-        if !self.dragon_killed && self.dragon_absent {
-            due.dragon = true;
-        } else if !self.dragon_killed {
-            self.dragon += 1;
-            if self.dragon >= MAX_TICKS_BEFORE_DRAGON_RESPAWN {
-                due.dragon = true;
-                self.dragon = 0;
-            }
-        }
-        self.crystals += 1;
-        if self.crystals >= TIME_BETWEEN_CRYSTAL_SCANS {
-            due.crystals = true;
-            self.crystals = 0;
-        }
-        due
+        let players = cadence(&mut self.players, TIME_BETWEEN_PLAYER_SCANS);
+        let dragon = match (self.dragon_killed, self.dragon_absent) {
+            (false, true) => true,
+            (false, false) => cadence(&mut self.dragon, MAX_TICKS_BEFORE_DRAGON_RESPAWN),
+            (true, _) => false,
+        };
+        let crystals = cadence(&mut self.crystals, TIME_BETWEEN_CRYSTAL_SCANS);
+        Due { players, crystals, dragon }
     }
 }
 
@@ -354,9 +330,7 @@ pub const HEAD: usize = 0;
 
 /// `Entity.move`'s `noPhysics` branch (`@0-@58`): the body takes the whole delta, no clip is asked and
 /// all four collision flags stay false.
-pub fn move_no_physics(p: Vec3, delta: Vec3) -> (Vec3, Moved) {
-    (p.plus(delta), Moved::new(delta, delta))
-}
+pub fn move_no_physics(p: Vec3, delta: Vec3) -> (Vec3, Moved) { (p.plus(delta), Moved::new(delta, delta)) }
 
 /// The direct entity of a blow, as far as a sitting dragon cares (`AbstractDragonSittingPhase.onHurt
 /// @0-@30`): an arrow or a wind charge is set alight and does nothing to the boss.
@@ -376,20 +350,14 @@ pub enum Attacker { Player, Explosion, Other }
 /// (`@70-@87`). The jar answers `true` from that last gate and `false` from the two refusals before it;
 /// both are `None` here, because what the health row is handed is the same nothing.
 pub fn hurt(phase: Phase, part: usize, blow: Blow, attacker: Attacker, amount: f32) -> Option<f32> {
-    if phase == Phase::Dying || (phase.is_sitting() && blow != Blow::Other) {
-        return None;
-    }
+    if phase == Phase::Dying || (phase.is_sitting() && blow != Blow::Other) { return None; }
     let amount = if part == HEAD { amount } else { amount / 4.0 + amount.min(1.0) };
     (amount >= MIN_HURT && attacker != Attacker::Other).then_some(amount)
 }
 
 /// `@119-@163`: a sitting dragon takes off once its seat has taken over a quarter of its health.
-pub fn sitting_takeoff(sitting_damage: f32, max_health: f32) -> bool {
-    sitting_damage > SITTING_TAKEOFF_FRACTION * max_health
-}
+pub fn sitting_takeoff(sitting_damage: f32, max_health: f32) -> bool { sitting_damage > SITTING_TAKEOFF_FRACTION * max_health }
 
 /// `handleKillingBlow @0-@30`: a blow that would kill a standing dragon leaves it at one and dying; a
 /// sitting one is spared (the jar's `isSitting` gate).
-pub fn killing_blow(phase: Phase) -> Option<f32> {
-    (!phase.is_sitting()).then_some(1.0)
-}
+pub fn killing_blow(phase: Phase) -> Option<f32> { (!phase.is_sitting()).then_some(1.0) }

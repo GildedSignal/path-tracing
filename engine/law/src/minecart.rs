@@ -86,10 +86,7 @@ impl RailShape {
 
     /// `AbstractMinecart.lambda$static$0` (`EXITS` map):
     /// exit pairs from unit horizontal vectors and their `.below()` variants.
-    pub const fn exits(self) -> (BlockPos, BlockPos) {
-        let row = self.row();
-        (row.a, row.b)
-    }
+    pub const fn exits(self) -> (BlockPos, BlockPos) { let row = self.row(); (row.a, row.b) }
 
     /// `RailShape.isSlope()`: true for the four ascending shapes.
     #[inline]
@@ -345,13 +342,7 @@ pub const FACE_FULL_TURN: f32 = 360.0;
 
 /// `Mth.clamp(double, double, double)`.
 #[inline]
-fn clamp_f64(v: f64, min: f64, max: f64) -> f64 {
-    if v < min {
-        min
-    } else {
-        v.min(max)
-    }
-}
+fn clamp_f64(v: f64, min: f64, max: f64) -> f64 { if v < min { min } else { v.min(max) } }
 
 /// `AbstractMinecart.tick`'s rail lookup, which `rail_wire` is the only caller of: `floor(position)`
 /// and then, when the cell *below* that one is in `BlockTags.RAILS` (`BaseRailBlock.isRail`), the
@@ -359,9 +350,7 @@ fn clamp_f64(v: f64, min: f64, max: f64) -> f64 {
 /// reads the rail and a cart on a rail reads the rail it stands in.
 pub fn rail_at_position(world: &impl WorldMut, position: Vec3) -> (BlockPos, Option<RailInfo>) {
     let mut pos = crate::world::block_pos(position);
-    if rails_tag_below(world, pos) {
-        pos[1] -= 1;
-    }
+    if rails_tag_below(world, pos) { pos[1] -= 1; }
     (pos, rail_at(world, pos))
 }
 
@@ -389,12 +378,12 @@ pub fn rails_tag_below(world: &impl WorldMut, pos: BlockPos) -> bool { rail_at(w
 /// The rail line's two ends in world space: `blockX + 0.5 + a[0]/2` on x and z, and
 /// `blockY + 0.0625 + a[1]/2` on y — the straight run a cart is snapped to and sampled along.
 fn line([bx, by, bz]: BlockPos, shape: RailShape) -> (Vec3, Vec3) {
-    let (a, b) = shape.exits();
     let end = |e: BlockPos| Vec3::new(
         bx as f64 + 0.5 + e[0] as f64 * 0.5,
         by as f64 + RAIL_TOP_OFFSET + e[1] as f64 * 0.5,
         bz as f64 + 0.5 + e[2] as f64 * 0.5,
     );
+    let (a, b) = shape.exits();
     (end(a), end(b))
 }
 
@@ -403,26 +392,15 @@ fn line([bx, by, bz]: BlockPos, shape: RailShape) -> (Vec3, Vec3) {
 /// reads the doubled dot product.
 fn line_t(x: f64, z: f64, (a, b): (Vec3, Vec3), [bx, _, bz]: BlockPos) -> f64 {
     let (dx, dz) = (b.x - a.x, b.z - a.z);
-    if dx == 0.0 {
-        z - bz as f64
-    } else if dz == 0.0 {
-        x - bx as f64
-    } else {
-        ((x - a.x) * dx + (z - a.z) * dz) * 2.0
-    }
+    if dx == 0.0 { z - bz as f64 } else if dz == 0.0 { x - bx as f64 } else { ((x - a.x) * dx + (z - a.z) * dz) * 2.0 }
 }
 
 /// `moveAlongTrack @922-1094` and `getPosOffs @75-100`: the lift a slope's high exit gives the body
-/// whose own cell is that exit's, and `0.0` for every other cell.
-fn slope_exit_lift([bx, _, bz]: BlockPos, (a, b): (BlockPos, BlockPos), x: f64, z: f64) -> f64 {
+/// whose own cell is that exit's, and `0.0` for every other cell — one rule over the two exits.
+fn slope_exit_lift([bx, _, bz]: BlockPos, exits: (BlockPos, BlockPos), x: f64, z: f64) -> f64 {
     let (cx, cz) = (math::floor(x) - bx, math::floor(z) - bz);
-    if a[1] != 0 && (cx, cz) == (a[0], a[2]) {
-        a[1] as f64
-    } else if b[1] != 0 && (cx, cz) == (b[0], b[2]) {
-        b[1] as f64
-    } else {
-        0.0
-    }
+    let (a, b) = exits;
+    [a, b].into_iter().find(|e| e[1] != 0 && (cx, cz) == (e[0], e[2])).map_or(0.0, |e| e[1] as f64)
 }
 
 /// The cart's own row: the speed its move is clamped to (`getMaxSpeed`), the friction it keeps
@@ -435,13 +413,12 @@ struct CartRow {
 
 impl CartConditions {
     fn row(self) -> CartRow {
-        let kind = self.kind.row();
+        let speed = self.kind.row().speed[self.in_water as usize];
         // `getMaxSpeed` is virtual and `MinecartFurnace` scales it (`0.75` in water, `0.5` on
         // land), so the factor multiplies the cart's own speed *after* the medium chose it: the
         // jar multiplies there too, and `0.2 * 0.75` is not `0.15`.
-        let factor = kind.speed[self.in_water as usize];
         CartRow {
-            max_speed: (if self.in_water { MAX_SPEED_WATER } else { MAX_SPEED_LAND }) * factor,
+            max_speed: (if self.in_water { MAX_SPEED_WATER } else { MAX_SPEED_LAND }) * speed,
             slowdown: if self.occupied { SLOWDOWN_OCCUPIED } else { SLOWDOWN_EMPTY },
             move_scale: if self.occupied { 0.75 } else { 1.0 },
         }
@@ -456,9 +433,7 @@ impl Minecart {
     /// The tick with the one thing a furnace cart adds: the push its `applyNaturalSlowdown`
     /// carries and rewrites ([`FurnaceCart`]).
     fn step(&mut self, world: &impl WorldMut, c: CartConditions, push: Option<&mut Vec3>) {
-        if !c.no_gravity {
-            crate::basis::body::MINECART.gravity(&mut self.velocity, c.in_water);
-        }
+        if !c.no_gravity { crate::basis::body::MINECART.gravity(&mut self.velocity, c.in_water); }
         let (rail_pos, rail) = rail_at_position(world, self.position);
         match rail {
             Some(rail) => self.move_along_track(world, rail, rail_pos, c, push),
@@ -467,14 +442,7 @@ impl Minecart {
     }
 
     /// `OldMinecartBehavior.moveAlongTrack` (`@242-970`).
-    fn move_along_track(
-        &mut self,
-        world: &impl WorldMut,
-        rail: RailInfo,
-        rail_pos: BlockPos,
-        c: CartConditions,
-        push: Option<&mut Vec3>,
-    ) {
+    fn move_along_track(&mut self, world: &impl WorldMut, rail: RailInfo, rail_pos: BlockPos, c: CartConditions, push: Option<&mut Vec3>) {
         let [bx, by, bz] = rail_pos;
         let pre = self.get_pos(world, self.position.x, self.position.y, self.position.z);
         let mut target_y = by as f64;
@@ -526,11 +494,8 @@ impl Minecart {
 
         // Clamped move (@837-919): occupied carts move at 0.75x; velocity itself is NOT clamped.
         let row = c.row();
-        let mv = Vec3::new(
-            clamp_f64(row.move_scale * self.velocity.x, -row.max_speed, row.max_speed), 0.0,
-            clamp_f64(row.move_scale * self.velocity.z, -row.max_speed, row.max_speed),
-        );
-        self.position = self.position.plus(mv);
+        let clamp = |v: f64| clamp_f64(row.move_scale * v, -row.max_speed, row.max_speed);
+        self.position = self.position.plus(Vec3::new(clamp(self.velocity.x), 0.0, clamp(self.velocity.z)));
 
         // Raised slope-exit y snap (@922-1094).
         self.position.y += slope_exit_lift(rail_pos, (a, b), self.position.x, self.position.z);
@@ -543,11 +508,15 @@ impl Minecart {
         let post = self.get_pos(world, self.position.x, self.position.y, self.position.z);
         if let (Some(post), Some(pre)) = (post, pre) {
             let (dy, h) = ((pre.y - post.y) * 0.05, self.velocity.horizontal_sqr().sqrt());
-            if h > 0.0 {
-                self.velocity.x *= (h + dy) / h;
-                self.velocity.z *= (h + dy) / h;
-            }
+            if h > 0.0 { self.velocity.x *= (h + dy) / h; self.velocity.z *= (h + dy) / h; }
             self.position.y = post.y;
+        }
+
+        // Block-crossing velocity redirect (@1235-1320).
+        let (nx, nz) = (math::floor(self.position.x), math::floor(self.position.z));
+        if nx != bx || nz != bz {
+            let h = self.velocity.horizontal_sqr().sqrt();
+            self.velocity = Vec3::new(h * (nx - bx) as f64, self.velocity.y, h * (nz - bz) as f64);
         }
 
         // Block-crossing velocity redirect (@1235-1320).
@@ -579,14 +548,12 @@ impl Minecart {
 
     /// `AbstractMinecart.comeOffTrack` (`@694-744`).
     pub fn come_off_track(&mut self, c: CartConditions) {
-        let max_speed = c.row().max_speed;
-        self.velocity.x = clamp_f64(self.velocity.x, -max_speed, max_speed);
-        self.velocity.z = clamp_f64(self.velocity.z, -max_speed, max_speed);
+        let max = c.row().max_speed;
+        let clamp = |v: f64| clamp_f64(v, -max, max);
+        self.velocity = Vec3::new(clamp(self.velocity.x), self.velocity.y, clamp(self.velocity.z));
         if c.on_ground { self.velocity = self.velocity.scale(0.5); }
         self.position = self.position.plus(self.velocity);
-        if !c.on_ground {
-            self.velocity = crate::basis::body::MINECART.friction_drag(self.velocity, self.velocity.y, 1.0);
-        }
+        if !c.on_ground { self.velocity = crate::basis::body::MINECART.friction_drag(self.velocity, self.velocity.y, 1.0); }
     }
 
     /// `OldMinecartBehavior.getPos` (`@1140-1359`): projects `(x, y, z)` onto the rail line at
@@ -605,13 +572,11 @@ impl Minecart {
     pub fn get_pos_offs(&self, world: &impl WorldMut, mut x: f64, mut y: f64, mut z: f64, offset: f64) -> Option<Vec3> {
         let (pos, rail) = rail_at_position(world, Vec3::new(x, y, z));
         let rail = rail?;
-        let by = pos[1];
-        y = if rail.shape.is_slope() { (by + 1) as f64 } else { by as f64 };
         let (a, b) = rail.shape.exits();
+        y = if rail.shape.is_slope() { (pos[1] + 1) as f64 } else { pos[1] as f64 };
         let (dx, dz) = ((b[0] - a[0]) as f64, (b[2] - a[2]) as f64);
         let len = (dx * dx + dz * dz).sqrt();
-        x += dx / len * offset;
-        z += dz / len * offset;
+        (x, z) = (x + dx / len * offset, z + dz / len * offset);
         y += slope_exit_lift(pos, (a, b), x, z);
         self.get_pos(world, x, y, z)
     }
@@ -632,13 +597,10 @@ fn natural_slowdown(movement: Vec3, slowdown: f64, in_water: bool, push: Option<
 /// the push is added to it (a tenth of the whole in water); with no push the cart decays at `0.98`
 /// — which is why a furnace cart rolls further than the `0.96` of an empty one even on no fuel.
 fn furnace_slowdown(movement: Vec3, push: &mut Vec3, in_water: bool) -> Vec3 {
-    if push.length_sqr() > FURNACE_PUSH_SQR {
-        *push = push_along(*push, movement);
-        let carried = Vec3::new(movement.x * FURNACE_PUSH_KEEP, 0.0, movement.z * FURNACE_PUSH_KEEP).plus(*push);
-        if in_water { carried.scale(FURNACE_PUSH_WATER) } else { carried }
-    } else {
-        Vec3::new(movement.x * FURNACE_DECAY, 0.0, movement.z * FURNACE_DECAY)
-    }
+    if push.length_sqr() <= FURNACE_PUSH_SQR { return Vec3::new(movement.x * FURNACE_DECAY, 0.0, movement.z * FURNACE_DECAY); }
+    *push = push_along(*push, movement);
+    let carried = Vec3::new(movement.x * FURNACE_PUSH_KEEP, 0.0, movement.z * FURNACE_PUSH_KEEP).plus(*push);
+    if in_water { carried.scale(FURNACE_PUSH_WATER) } else { carried }
 }
 
 /// `MinecartFurnace.calculateNewPushAlong` (`@177-208`): once both the push and the movement have a
@@ -646,16 +608,10 @@ fn furnace_slowdown(movement: Vec3, push: &mut Vec3, in_water: bool) -> Vec3 {
 /// `Vec3.projectedOn`, three-dimensional and normalized, so a cart falling through the air bends
 /// its push downward too — that is the jar's arithmetic, not a slip here.
 fn push_along(push: Vec3, movement: Vec3) -> Vec3 {
-    if push.horizontal_sqr() <= FURNACE_PUSH_GATE || movement.horizontal_sqr() <= FURNACE_MOVE_GATE {
-        return push;
-    }
+    if push.horizontal_sqr() <= FURNACE_PUSH_GATE || movement.horizontal_sqr() <= FURNACE_MOVE_GATE { return push; }
     let length_sqr = movement.length_sqr();
-    let projected = if length_sqr == 0.0 {
-        Vec3::default()
-    } else {
-        let dot = push.x * movement.x + push.y * movement.y + push.z * movement.z;
-        movement.scale(dot / length_sqr)
-    };
+    let dot = push.x * movement.x + push.y * movement.y + push.z * movement.z;
+    let projected = if length_sqr == 0.0 { Vec3::default() } else { movement.scale(dot / length_sqr) };
     projected.normalize().scale(push.length_sqr().sqrt())
 }
 
@@ -686,20 +642,15 @@ impl FurnaceCart {
         self.cart.step(world, c, Some(&mut self.push));
         *facing = facing.turned(from, self.cart.position);
         if self.fuel > 0 { self.fuel -= 1; }
-        if self.fuel <= 0 { self.push = Vec3::default(); }
-        if self.fuel > 0 { random.next_int(4); }
+        if self.fuel <= 0 { self.push = Vec3::default(); } else { random.next_int(4); }
     }
 
     /// `MinecartFurnace.addFuel` (`@227-261`): one item of `ItemTags.FURNACE_MINECART_FUEL`, and
     /// room in the tank for it. The push points from `from` (the player who fed it) to the cart.
     pub fn add_fuel(&mut self, from: Vec3, is_fuel: bool) -> bool {
-        if !(is_fuel && self.fuel + FURNACE_FUEL_PER_ITEM <= FURNACE_FUEL_MAX) {
-            return false;
-        }
+        if !(is_fuel && self.fuel + FURNACE_FUEL_PER_ITEM <= FURNACE_FUEL_MAX) { return false; }
         self.fuel += FURNACE_FUEL_PER_ITEM;
-        if self.fuel > 0 {
-            self.push = Vec3::new(self.cart.position.x - from.x, 0.0, self.cart.position.z - from.z);
-        }
+        self.push = Vec3::new(self.cart.position.x - from.x, 0.0, self.cart.position.z - from.z);
         true
     }
 }
@@ -746,11 +697,8 @@ pub enum Contact {
 pub fn contact(kind: CartKind, occupied: bool, horizontal_sqr: f64, body: CartBody) -> Option<Contact> {
     if kind.is_rideable() && horizontal_sqr >= 0.01 {
         if !body.pushable_by { return None; }
-        if body.player || body.iron_golem || body.cart.is_some() || occupied || body.passenger {
-            Some(Contact::Push)
-        } else {
-            Some(Contact::Ride)
-        }
+        let shoved = body.player || body.iron_golem || body.cart.is_some() || occupied || body.passenger;
+        Some(if shoved { Contact::Push } else { Contact::Ride })
     } else if !body.riding && body.pushable && body.cart.is_some() {
         Some(Contact::Push)
     } else {
@@ -767,18 +715,12 @@ pub fn contact(kind: CartKind, occupied: bool, horizontal_sqr: f64, body: CartBo
 /// replaces it — a euclidean distance where the base takes `Mth.absMax`, a `1e-4` gate where the
 /// base takes `0.01f`, and a body that is not a cart gets a quarter of what a cart gets.
 pub fn push(cart: CartBody, body: CartBody, yaw: f32) -> Option<(Vec3, Vec3)> {
-    if body.riding {
-        return None;
-    }
     let (dx, dz) = (body.position.x - cart.position.x, body.position.z - cart.position.z);
     let dist2 = dx * dx + dz * dz;
-    if dist2 < PUSH_GATE_SQR {
-        return None;
-    }
+    if body.riding || dist2 < PUSH_GATE_SQR { return None; }
     let dist = dist2.sqrt();
     let keep = (1.0 / dist).min(1.0);
-    let (dx, dz) = (dx / dist * keep, dz / dist * keep);
-    let (dx, dz) = (dx * PUSH_SCALE * 0.5, dz * PUSH_SCALE * 0.5);
+    let (dx, dz) = (dx / dist * keep * PUSH_SCALE * 0.5, dz / dist * keep * PUSH_SCALE * 0.5);
     match body.cart {
         Some(kind) => push_other_cart(cart, body, kind, dx, dz, yaw),
         None => Some((
@@ -788,34 +730,36 @@ pub fn push(cart: CartBody, body: CartBody, yaw: f32) -> Option<(Vec3, Vec3)> {
     }
 }
 
-/// `AbstractMinecart.pushOtherMinecart` (`@0-188`): the cart-cart branch. A furnace cart keeps
-/// `0.95` of its speed and shoves the other with the rest, a cart shoved by a furnace cart loses
-/// four fifths of its speed and takes the furnace's, and any other pair splits the two velocities
-/// evenly. `None` when the carts are more than `0.8f` off the cart's own facing: a broadside is
-/// silent, which is what makes a cart run into another from behind.
+/// `AbstractMinecart.pushOtherMinecart` (`@0-188`): the cart-cart branch. A furnace in the pair
+/// keeps `0.95` of its own speed and adds nothing; any other cart keeps a fifth and takes the pair's
+/// mid-velocity too — the shoved cart along the push, the shover against it, and the midpoint the
+/// furnace's own velocity when one of the two is a furnace. `None` when the carts are more than
+/// `0.8f` off the cart's own facing: a broadside is silent, which is what makes a cart run into
+/// another from behind.
 fn push_other_cart(cart: CartBody, body: CartBody, kind: CartKind, dx: f64, dz: f64, yaw: f32) -> Option<(Vec3, Vec3)> {
     // Old behaviour: the direction is the two positions', not the pushing cart's movement.
     let dir = Vec3::new(body.position.x - cart.position.x, 0.0, body.position.z - cart.position.z).normalize();
     let radians = yaw * 0.017453292_f32;
     let facing = Vec3::new(math::cos(radians as f64) as f64, 0.0, math::sin(radians as f64) as f64).normalize();
-    let dot = (dir.x * facing.x + dir.z * facing.z).abs();
-    if dot < PUSH_FACING_GATE {
-        return None;
-    }
+    if (dir.x * facing.x + dir.z * facing.z).abs() < PUSH_FACING_GATE { return None; }
     let (mine, theirs) = (cart.velocity, body.velocity);
-    let mine_slow = Vec3::new(mine.x * 0.2, mine.y, mine.z * 0.2);
-    let theirs_slow = Vec3::new(theirs.x * 0.2, theirs.y, theirs.z * 0.2);
-    let furnace = kind.is_furnace();
-    let cart_furnace = cart.cart.is_some_and(CartKind::is_furnace);
-    if furnace && !cart_furnace {
-        Some((mine_slow.plus(Vec3::new(theirs.x - dx, 0.0, theirs.z - dz)),
-              Vec3::new(theirs.x * 0.95, theirs.y, theirs.z * 0.95)))
-    } else if !furnace && cart_furnace {
-        Some((Vec3::new(mine.x * 0.95, mine.y, mine.z * 0.95),
-              theirs_slow.plus(Vec3::new(mine.x + dx, 0.0, mine.z + dz))))
+    // A furnace that pushes a plain cart, or a plain cart that pushes a furnace: the furnace is the
+    // one that adds nothing, and the pair's midpoint is the furnace's own velocity.
+    let (shoved_furnace, shover_furnace) = (kind.is_furnace() && !cart.cart.is_some_and(CartKind::is_furnace),
+                                             cart.cart.is_some_and(CartKind::is_furnace) && !kind.is_furnace());
+    let (cx, cz) = if shoved_furnace {
+        (theirs.x, theirs.z)
+    } else if shover_furnace {
+        (mine.x, mine.z)
     } else {
-        let (ax, az) = ((theirs.x + mine.x) / 2.0, (theirs.z + mine.z) / 2.0);
-        Some((mine_slow.plus(Vec3::new(ax - dx, 0.0, az - dz)),
-              theirs_slow.plus(Vec3::new(ax + dx, 0.0, az + dz))))
-    }
+        ((mine.x + theirs.x) / 2.0, (mine.z + theirs.z) / 2.0)
+    };
+    let kept = |v: Vec3, furnace: bool, ax: f64, az: f64| {
+        if furnace {
+            Vec3::new(v.x * 0.95, v.y, v.z * 0.95)
+        } else {
+            Vec3::new(v.x * 0.2, v.y, v.z * 0.2).plus(Vec3::new(ax, 0.0, az))
+        }
+    };
+    Some((kept(mine, shover_furnace, cx - dx, cz - dz), kept(theirs, shoved_furnace, cx + dx, cz + dz)))
 }

@@ -65,7 +65,7 @@ fn turn_speed_reads_the_two_rows() {
 fn the_phase_graph_is_the_jars() {
     assert_eq!(dragon::TRANSITIONS.len(), 18);
     // The "any phase" rows: the killing blow and a seated dragon's quarter.
-    for phase in Phase::ALL {
+    for phase in dragon::PHASES.iter().map(|row| row.phase) {
         assert_eq!(dragon::transition(phase, Cause::KillingBlow), Some(Phase::Dying), "{phase:?}");
         assert_eq!(dragon::transition(phase, Cause::SittingHurt), Some(Phase::Takeoff), "{phase:?}");
         assert_eq!(dragon::transition(phase, Cause::Spawned), Some(Phase::HoldingPattern), "{phase:?}");
@@ -93,7 +93,7 @@ fn the_phase_graph_is_the_jars() {
     assert_eq!(dragon::transition(Phase::HoldingPattern, Cause::ScanSawPlayer), None);
     // Every destination is a phase the table has, and every row cites a site.
     for step in dragon::TRANSITIONS {
-        assert!(Phase::ALL.contains(&step.to), "{:?} lands nowhere", step.cause);
+        assert!(dragon::PHASES.iter().any(|row| row.phase == step.to), "{:?} lands nowhere", step.cause);
         assert!(step.site.contains('@'), "{:?} cites nothing", step.cause);
     }
 }

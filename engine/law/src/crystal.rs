@@ -37,10 +37,7 @@ pub const ROWS: &[Row] = &[END_CRYSTAL];
 
 /// The row for a kind, by the name a scenario or a command spells it (`end_crystal` or
 /// `minecraft:end_crystal`).
-pub fn row(kind: &str) -> Option<&'static Row> {
-    let want = kind.strip_prefix("minecraft:").unwrap_or(kind);
-    ROWS.iter().find(|r| r.name == want)
-}
+pub fn row(kind: &str) -> Option<&'static Row> { ROWS.iter().find(|r| r.name == kind.strip_prefix("minecraft:").unwrap_or(kind)) }
 
 pub const HEAL_TICKS: i32 = 10;
 pub const HEAL: f32 = 1.0;
@@ -53,18 +50,14 @@ pub const FIRE: bool = false;
 pub const BLAST: ExplosionProfile = ExplosionProfile { radius: RADIUS, damages_entities: true, knockback_multiplier: 1.0, zero_kb_for_flying_player: false };
 
 /// The heal: every tenth tick, one health, and only while the health row is short of its maximum.
-pub fn heal(tick_count: i32, health: f32, max_health: f32) -> Option<f32> {
-    (tick_count % HEAL_TICKS == 0 && health < max_health).then(|| health + HEAL)
-}
+pub fn heal(tick_count: i32, health: f32, max_health: f32) -> Option<f32> { (tick_count % HEAL_TICKS == 0 && health < max_health).then(|| health + HEAL) }
 
 /// The tick's draw: one `nextInt(10)`, a zero rescanning [`SCAN_RADIUS`] for the nearest crystal.
 pub fn rescans(rng: &mut JavaRandom) -> bool { rng.next_int(10) == 0 }
 
 /// The burst's damage on one body: its distance squared from the centre and the share of its rays that
 /// reach it (`blast::exposure`).
-pub fn damage(dist_sqr: f64, exposure: f32) -> f32 {
-    explosion::entity_damage_amount(RADIUS, dist_sqr, exposure)
-}
+pub fn damage(dist_sqr: f64, exposure: f32) -> f32 { explosion::entity_damage_amount(RADIUS, dist_sqr, exposure) }
 
 /// What one blow leaves of a crystal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
