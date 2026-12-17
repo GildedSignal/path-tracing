@@ -4513,6 +4513,60 @@ impl<'a, W: World> SimWorld<'a, W> {
         (block.bounce * 0.8f32) as f64
     }
 
+    /// `CollisionGetter.findSupportingBlock`: of the cells whose collision shape meets `plane`, the one
+    /// whose centre is nearest `at`, and on a tie the greatest cell — `BlockPos.compareTo`'s order, x
+    /// then y then z. A body that only grazes a cell's corner therefore stands on that cell.
+    fn supporting_block(&self, at: Vec3, plane: Aabb) -> Option<BlockPos> {
+        let ctx = CollisionContext { feet_y: at.y, descending: false, fall_distance: 0.0, leather_boots: false };
+        let (mut best, mut nearest) = (None, f64::MAX);
+        for x in (plane.min.x.floor() as i32)..(plane.max.x.ceil() as i32) {
+            for y in (plane.min.y.floor() as i32)..(plane.max.y.ceil() as i32) {
+                for z in (plane.min.z.floor() as i32)..(plane.max.z.ceil() as i32) {
+                    let p = [x, y, z];
+                    let corner = Vec3::block_corner(p);
+                    let shape = self.world.collision_shape(p, ctx);
+                    // `Shapes.joinIsNotEmpty`: a full cell off its own box, anything else in its planes.
+                    let meets = if shape.is_block() {
+                        plane.intersects(Aabb::new(corner.x, corner.y, corner.z, corner.x + 1.0, corner.y + 1.0, corner.z + 1.0))
+                    } else {
+                        shape.at(corner).intersects(plane)
+                    };
+                    if !meets { continue; }
+                    let (dx, dy, dz) = (x as f64 + 0.5 - at.x, y as f64 + 0.5 - at.y, z as f64 + 0.5 - at.z);
+                    let d = dx * dx + dy * dy + dz * dz;
+                    if d < nearest || (d == nearest && best.is_none_or(|q: BlockPos| q < p)) {
+                        (best, nearest) = (Some(p), d);
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// `ItemEntity.getBlockPosBelowThatAffectsMyMovement`, which is `Entity.getOnPos(0.999999f)`: the
+    /// **main supporting block**'s column, its y the body's own under the feet — the cell `@285-304`
+    /// reads the friction of. `getOnPos` answers the supporting cell itself for a wall and a fence
+    /// gate, and the body's own middle when it has no support under its feet at all. `Entity.move`
+    /// names that support after the move (`checkSupportingBlock`), and when the feet found none it
+    /// scans again from where the body was before the move, so a body that walked off the lead of a
+    /// cell keeps reading it for this tick.
+    fn item_friction_cell(&self, from: Vec3, to: Vec3) -> BlockPos {
+        let plane = |at: Vec3| {
+            let b = crate::items::aabb(at);
+            Aabb::new(b.min.x, b.min.y - 1.0e-6, b.min.z, b.max.x, b.min.y, b.max.z)
+        };
+        let support = self.supporting_block(to, plane(to)).or_else(|| {
+            self.supporting_block(from, plane(Vec3::new(from.x, to.y, from.z)))
+        });
+        let below = crate::world::block_pos(Vec3::new(to.x, to.y - 0.9999989867210388, to.z));
+        match support {
+            Some(p) if matches!(self.cell(p).kind(), CellState::FenceGate { .. }) => p,
+            Some(p) if self.cell(p).block().name().ends_with("_wall") => p,
+            Some(p) => [p[0], below[1], p[2]],
+            None => below,
+        }
+    }
+
     /// `ItemEntity.tick` for every body the merged entity pass hands over
     /// ([`Self::tick_loose_bodies`]). `items::tick` is the row (its schedule, its fluid float, its
     /// move, its drag, its bounce, its age); the world here reads what the row cannot: the fluid the
@@ -4558,7 +4612,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             } else {
                 crate::items::Fluid::None
             };
-            let friction = self.world().block(crate::basis::body::below_cell(it.body.position)).friction;
+            let friction = |from: Vec3, to: Vec3| self.world().block(self.item_friction_cell(from, to)).friction;
             // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
             // `tickCount` grows: the body's first walk reads 1, so its clock is one past
             // `first_tick` however long it waited to be walked.
@@ -4566,15 +4620,19 @@ impl<'a, W: World> SimWorld<'a, W> {
             let random = &mut it.random;
             // The sweep `Entity.move` was handed and the one it gave back: the row reads both.
             let mut swept = None;
+            // `noPhysics`, the flag the escape below sets: a body whose box clashes is pushed out
+            // instead of swept, and it is what `Entity.isAffectedByBlocks` refuses the tick's walk for.
+            let mut no_physics = false;
             let escape = |at: Vec3, v: Vec3| {
                 // `ItemEntity.tick` 153-218: `noPhysics = !noCollision(bb.deflate(1e-7))`.
                 let b = crate::items::aabb(at);
                 let ctx = CollisionContext { feet_y: b.min.y, descending: false, fall_distance: 0.0, leather_boots: false };
                 if self.collect_world_collisions(b.deflate(1.0e-7), ctx).is_empty() { return None; }
                 let centre = Vec3::new(at.x, (b.min.y + b.max.y) / 2.0, at.z);
+                no_physics = true;
                 Some(crate::basis::body::closest_space(centre, v, random.next_float(), |p| self.world.collision_shape(p, ctx).is_block()))
             };
-            let events = crate::items::tick(&mut it.body, now, fluid, friction, escape, |at, wanted| {
+            let events = crate::items::tick_at(&mut it.body, now, fluid, friction, escape, |at, wanted| {
                 // `AbstractBoat.maxUpStep() == 0.0f`'s cousin: a non-living body never steps up, so
                 // the move is the sweep alone (`Entity.collide` with no candidate heights).
                 let moved = self.swept_move(crate::items::aabb(at), wanted, 0.0);
@@ -4595,13 +4653,15 @@ impl<'a, W: World> SimWorld<'a, W> {
                     it.body.velocity.y = v.y * crate::basis::body::ITEM.drag_y as f64;
                 }
             }
+            // `Entity.applyEffectsFromBlocks 0-7` asks `isAffectedByBlocks` first: a body the push
+            // took (`noPhysics`) meets no block and no fluid at all this tick.
             // `LavaFluid.entityInside`: the tick's walk burns a body its box crosses, one
             // `Entity.lavaHurt` per lava cell (`runAfter(LAVA_IGNITE)` queues one per cell the walk
             // visited), each paid from the body's own random. The walk is the move's own segment, or
             // the last one walked again on a tick the rest skip takes; the box swept is the one at
             // the segment's start (`Entity.collidedWithShapeMovingFrom`), the cells the box at its
             // end crosses (`Entity.checkInsideBlocks`' `makeBoundingBox(to).deflate(1e-5)`).
-            if let Some((from, to)) = it.body.walk {
+            if let Some((from, to)) = it.body.walk.filter(|_| !no_physics) {
                 let movement = to.minus(from);
                 let swept = crate::items::aabb(from);
                 let mut burns = 0usize;
@@ -4923,7 +4983,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                     // schedule ([`crate::mob::row`] has none) strokes nothing. The medium is the
                     // tracker's answer (`isInWater` and `isInLava`, set in `Entity.baseTick` from the
                     // box the tick begins with) and not a fresh read of the eye's cell.
-                    let medium = crate::basis::body::fluid(self.fluid_tracker(bounds, FluidKind::Water).0, self.fluid_tracker(bounds, FluidKind::Lava).0, e.eye_height);
+                    let (water, water_current) = self.fluid_tracker(bounds, FluidKind::Water);
+                    let (lava, lava_current) = self.fluid_tracker(bounds, FluidKind::Lava);
+                    let medium = crate::basis::body::fluid(water, lava, e.eye_height);
                     // `LivingEntity.onClimbable`, the water arm's `horizontalCollision && …` half.
                     let here = block_pos(e.position);
                     let grip = crate::climb::Surface::of(&self.cell(here).model_block(), &ground, &self.cell([here[0], here[1] - 1, here[2]]).model_block(), false).grip;
@@ -4934,6 +4996,12 @@ impl<'a, W: World> SimWorld<'a, W> {
                         input = crate::mob::stroke(mind, medium, e.on_ground, friction);
                         yaw = mind.y_rot;
                     }
+                    // `Entity.baseTick` → `updateFluidInteraction` → `Tracker.applyCurrentTo 0-137`: a
+                    // current pushes the body it stands in before the body's own tick reads its speed,
+                    // water at `0.014` and lava at the Nether's `0.0023333333`, and a body the current
+                    // can barely move is lifted to `0.0045`.
+                    velocity = Self::apply_current(water_current, velocity, 0.014);
+                    velocity = Self::apply_current(lava_current, velocity, if self.fast_lava { 0.007 } else { 0.0023333333333333335 });
                     if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
                     velocity = velocity.plus(input);
                     let moved = crate::basis::body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut position, &mut velocity, medium, friction, grip,

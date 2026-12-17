@@ -8,6 +8,10 @@
 //!   The row a reader gets wrong is the counter: an item given its own numbers moves before a
 //!   falling block that was made first, and the four `box_*` scenarios that part on a block's
 //!   landing against an item's sweep are where nature catches it.
+//! - **the cell a body reads.** An item's friction is `getBlockPosBelowThatAffectsMyMovement`'s
+//!   answer, which is the **main supporting block** (a cell the box only grazes the corner of
+//!   counts) and not the cell under the box's middle; the fluid current pushes a living body before
+//!   its own tick; and a body the `noPhysics` push took meets no fluid at all.
 //! - **the hands.** `use`, `use on`, `release` and `attack` are `player.rs`'s and `interact`/
 //!   `place`/`combat`'s rows, driven by the body `SimWorld` holds.
 //! - **the primed block and the bed.** `tnt.rs`'s fuse and body, and `interact::bed_use` over the
@@ -98,6 +102,78 @@ fn one_tick_walks_every_list_of_the_level() {
         (1, 1, 1),
         "one tick, three lists, one entity phase"
     );
+}
+
+// ============================================================================
+// The cell a body reads: the support under its box, the current it stands in
+// ============================================================================
+
+/// `ItemEntity.getBlockPosBelowThatAffectsMyMovement` is `getOnPos(0.999999f)`, and its answer is
+/// `Entity.mainSupportingBlockPos` — the nearest cell the feet's plane meets, whatever the box's
+/// *middle* is over. A body resting one corner of its box on ice therefore reads the ice's `0.98`
+/// and not the `0.6` of the air cell under its centre: `box_02`'s item is the corner case that part
+/// the `vx` of eleven `box_*` scenarios until the support was read.
+#[test]
+fn an_item_reads_the_friction_of_the_cell_its_box_rests_on() {
+    let base = ground();
+    let mut world = SimWorld::new(&base);
+    world.set_cell_raw([1, 0, 1], BlockId::of("ice").default_state());
+    // x and z both at 2.01: the box (1.885..2.135) hangs over the ice at (1,0,1) by a tenth of a
+    // block, and the cell under the body's middle - (2,0,2), air - is not the cell it stands on.
+    let item = world.spawn_item_loaded(Vec3::new(2.01, 1.0, 2.01), "minecraft:stone", None, None);
+    world.items[item].body.velocity = Vec3::new(0.1, 0.0, 0.0);
+    world.step_tick();
+    let body = &world.items[item].body;
+    assert!(body.on_ground, "the ice's top face is where the box comes to rest");
+    // `ItemEntity.tick 285-304`: f = getAirDrag() = 0.98f, f *= getFriction() = 0.98f for ice, the
+    // product in `f32` — 0.9604000449180603 — then applied to the horizontal speed.
+    assert_eq!(body.velocity.x.to_bits(), (0.1 * 0.9604000449180603f64).to_bits(), "the ice's friction, not air's 0.6");
+    assert!(body.velocity.x > 0.09, "a 0.6 read would have cut it to 0.0588");
+}
+
+/// `LavaFluid.entityInside` runs only for a body `Entity.isAffectedByBlocks` accepts, and that is
+/// `!noPhysics`: a body whose box clashes is pushed out (`moveTowardsClosestSpace`) and meets no
+/// fluid on the way. `box_23-min`'s item is buried in the stone it landed inside and rises through
+/// a lava cell above it; the law burned it three times and `Health 5` is what nature kept.
+#[test]
+fn a_body_the_push_took_meets_no_lava() {
+    let base = ground();
+    let mut world = SimWorld::new(&base);
+    let stone = BlockId::of("stone").default_state();
+    for y in 1..=3 {
+        world.set_cell_raw([1, y, 1], stone.clone());
+    }
+    let lava = StateId::of(BlockId::of("lava"), &[("level", "0")]);
+    for y in 1..=3 {
+        for (dx, dz) in [(1, 0), (0, 1)] {
+            world.set_cell_raw([1 + dx, y, 1 + dz], lava.clone());
+        }
+    }
+    // The box (0.875..1.125 of x and z) is inside the stone column at (1,1,1): `noPhysics` is true,
+    // so the tick pushes it out and `applyEffectsFromBlocks` reads nothing.
+    let item = world.spawn_item_loaded(Vec3::new(1.0, 1.1, 1.0), "minecraft:redstone", None, None);
+    assert_eq!(world.items[item].body.health, 5, "`ItemEntity.health` starts at five");
+    world.step_tick();
+    assert_eq!(world.items[item].body.health, 5, "a pushed body is inside no block and no fluid");
+    assert!(!world.items[item].removed, "and it is not discarded");
+}
+
+/// `Entity.baseTick` → `updateFluidInteraction` → `Tracker.applyCurrentTo 0-137` runs for every body,
+/// living ones included: a current pushes before the body's own tick reads its speed. `smoke`'s cow
+/// is the witness — the water that reached it at tick 30 carries it -0.0079 a tick, and the law that
+/// read the tracker's height and not its current stood still.
+#[test]
+fn a_current_carries_a_living_body_before_its_own_tick() {
+    let base = ground();
+    let mut world = SimWorld::new(&base);
+    let source = StateId::of(BlockId::of("water"), &[("level", "0")]);
+    let flowing = StateId::of(BlockId::of("water"), &[("level", "1")]);
+    world.set_cell_raw([1, 1, 1], source);
+    world.set_cell_raw([2, 1, 1], flowing);
+    let cow = world.spawn_living(body("minecraft:cow", Vec3::new(2.5, 1.0, 1.5)));
+    world.step_tick();
+    let pushed = world.living_entities[cow].velocity.x;
+    assert!(pushed > 0.0, "the flow runs away from the source at x=1, so the body is pushed +x: {pushed}");
 }
 
 // ============================================================================
