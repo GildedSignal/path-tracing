@@ -80,12 +80,7 @@ pub enum Pivot {
 /// A place that faces a container which refuses the item keeps it, dropper or not
 /// (`DropperBlock.dispenseFrom` @125-193: the world is reached only when there is no container).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub slots: usize,
-    pub pivot: Pivot,
-    pub rate: Option<i32>,
-    pub to_world: bool,
-}
+pub struct Place { pub slots: usize, pub pivot: Pivot, pub rate: Option<i32>, pub to_world: bool }
 
 /// `ChestBlockEntity.getContainerSize` @0-2: `27`.
 pub const CHEST: Place = Place { slots: 27, pivot: Pivot::First, rate: None, to_world: false };
@@ -184,11 +179,7 @@ pub fn receiver_rate(receiver_was_empty: bool, receiver_left: i32, receiver_tick
 /// The side that runs a place's ticker. `BaseEntityBlock.getTicker` is asked once per block, so the
 /// side belongs to the block, not to the tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    Client,
-    Server,
-    Both,
-}
+pub enum Side { Client, Server, Both }
 
 /// Where a place's draws come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,11 +194,7 @@ pub enum Stream {
 
 /// One place's body as one row: its seats, the side that ticks it, and its stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Body {
-    pub seats: usize,
-    pub side: Side,
-    pub stream: Stream,
-}
+pub struct Body { pub seats: usize, pub side: Side, pub stream: Stream }
 
 /// `BrewingStandBlock.getTicker@0-23`: the client is handed no ticker at all, the server one that
 /// runs `serverTick` every tick. Five seats, and the ticker itself draws nothing: the stand's smoke
@@ -237,11 +224,7 @@ pub const ENCHANTING_TABLE: Body = Body { seats: 0, side: Side::Client, stream: 
 
 /// The face a neighbour reads a place's seats through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Face {
-    Up,
-    Down,
-    Side,
-}
+pub enum Face { Up, Down, Side }
 
 /// The stand's slots: the bottles `0..=2`, the ingredient `INGREDIENT_SLOT` and the fuel
 /// `FUEL_SLOT`, in the jar's own field order.
@@ -264,11 +247,7 @@ pub const BREW_TICKS: i32 = 400;
 /// The stand's clock: the ticks left in the running brew, the charges left in the fuel, and the item
 /// the running brew belongs to (`ingredient` is the jar's `Item`, kept to notice a swapped slot).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Brew {
-    pub time: i32,
-    pub fuel: i32,
-    pub ingredient: Option<u32>,
-}
+pub struct Brew { pub time: i32, pub fuel: i32, pub ingredient: Option<u32> }
 
 impl Brew {
     /// `serverTick@13-212`, one tick. A fuel item tops the charges up to twenty (@13-46); a running
@@ -314,34 +293,27 @@ pub const EVENT_SET_OPEN_COUNT: i32 = 1;
 
 /// Who has a box open, as the count its block event carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Viewer {
-    pub count: i32,
-}
+pub struct Viewer { pub count: i32 }
 
 /// One view change: the count to send with `blockEvent(..., EVENT_SET_OPEN_COUNT, count)`, and
 /// whether the level's random is asked once for the sound's pitch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct View {
-    pub count: i32,
-    pub sound: bool,
-}
+pub struct View { pub count: i32, pub sound: bool }
 
 impl Viewer {
-    /// `startOpen@0-131`: a viewer who is not a spectator starts. A count below zero is lifted to
-    /// zero first, then raised, and the event carries the new count; the sound — with
-    /// `CONTAINER_OPEN` — belongs to the first viewer alone (@64-128).
-    pub fn start(&mut self) -> View {
-        if self.count < 0 { self.count = 0; }
-        self.count += 1;
-        View { count: self.count, sound: self.count == 1 }
+    /// `startOpen@0-131` and `stopOpen@0-118`: the count moves by one and the event carries it. The
+    /// sound — with `CONTAINER_OPEN` / `CONTAINER_CLOSE` — belongs to the first viewer alone (@64-128)
+    /// and to the count reaching zero and below (@52-115), so a close on a box nobody has open draws
+    /// one too. A count below zero is lifted to zero before a viewer starts.
+    pub fn shift(&mut self, open: bool) -> View {
+        if open && self.count < 0 { self.count = 0; }
+        self.count += if open { 1 } else { -1 };
+        View { count: self.count, sound: if open { self.count == 1 } else { self.count <= 0 } }
     }
 
-    /// `stopOpen@0-118`: the count falls and the event carries it; the sound is the count reaching
-    /// zero and below (@52-115), so a close on a box nobody has open draws one too.
-    pub fn stop(&mut self) -> View {
-        self.count -= 1;
-        View { count: self.count, sound: self.count <= 0 }
-    }
+    pub fn start(&mut self) -> View { self.shift(true) }
+
+    pub fn stop(&mut self) -> View { self.shift(false) }
 }
 
 /// `triggerEvent@0-41`: `(EVENT_SET_OPEN_COUNT, count)` writes the count, and `0` closes the lid
@@ -396,10 +368,7 @@ pub fn song_tick(ticks: &mut i64, length: i64) -> Beat {
 
 /// What a seat's stack does to a jukebox: the block state's record bit, and whether a song plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Record {
-    pub has: bool,
-    pub plays: bool,
-}
+pub struct Record { pub has: bool, pub plays: bool }
 
 /// `setTheItem@0-81`: the seat decides `HAS_RECORD` — any stack, record or not (@15-31) — and a song
 /// plays only when the seat holds one that is playable (@34-63); anything else stops the song.
@@ -422,10 +391,7 @@ pub fn song_signal(song: Option<i32>) -> i32 { song.unwrap_or(0) }
 
 /// A sign's text metrics: the width a line wraps at, and the height a line takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Text {
-    pub line_width: u16,
-    pub line_height: u8,
-}
+pub struct Text { pub line_width: u16, pub line_height: u8 }
 
 /// `SignBlockEntity.getMaxTextLineWidth@0-2` = `90` and `getTextLineHeight@0-2` = `10`.
 pub const SIGN_TEXT: Text = Text { line_width: 90, line_height: 10 };
@@ -438,10 +404,7 @@ pub const HANGING_SIGN_TEXT: Text = Text { line_width: 60, line_height: 9 };
 /// four added to the player's own `block_interaction_range` (`4.5` by default), never the four. A
 /// player who is not in the level at all has left the sign too.
 pub fn editor_dropped(reach: f64, eye_distance_sqr: Option<f64>) -> bool {
-    match eye_distance_sqr {
-        None => true,
-        Some(distance) => distance >= (reach + 4.0) * (reach + 4.0),
-    }
+    eye_distance_sqr.map_or(true, |distance| distance >= (reach + 4.0) * (reach + 4.0))
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -489,10 +452,7 @@ pub fn book_tick(open: &mut f32, near: bool, mut draw: impl FnMut(i32) -> i32) -
 /// The seats a place divides one face into: the two dimensions its `getRows` and `getColumns` give,
 /// and the count those imply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Grid {
-    pub rows: usize,
-    pub columns: usize,
-}
+pub struct Grid { pub rows: usize, pub columns: usize }
 
 impl Grid {
     /// The seats a place has: `getRows * getColumns`, the container size both shelves report.
@@ -561,11 +521,7 @@ pub const fn hotbar_reaches(index: i32, inventory: usize) -> bool { index >= 0 &
 /// must be behind the shelf — the comparator's own side is `FACING.getOpposite()` or the answer is
 /// nothing at all (`@21-28`). Three seats therefore say `0..=7`, not a fill level.
 pub fn shelf_signal(occupied: [bool; 3]) -> i32 {
-    let mut bits = 0;
-    for (seat, filled) in occupied.iter().enumerate() {
-        if *filled { bits |= 1 << seat; }
-    }
-    bits
+    occupied.iter().enumerate().filter(|(_seat, filled)| **filled).map(|(seat, _filled)| 1 << seat).sum()
 }
 
 /// `ChiseledBookShelfBlock.getAnalogOutputSignal@0-40`: the seat last touched plus one, so a shelf
@@ -642,10 +598,7 @@ pub const fn sign_use(has_command: bool, waxed: bool, other_editor: bool, may_bu
 /// weathered, oxidised — and whether a honeycomb has been on it. Wax is not an oxidation level, it
 /// hides one, so the two travel together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Copper {
-    pub oxidised: u8,
-    pub waxed: bool,
-}
+pub struct Copper { pub oxidised: u8, pub waxed: bool }
 
 /// `CopperChestBlock.getLeastOxidizedChestOfConnectedBlocks@0-168`: a copper chest placed against a
 /// chest of another weather becomes the **least oxidised** of the two, carrying its own properties —
@@ -776,11 +729,7 @@ pub const fn catalyst_pulse_clears(pulse: bool) -> bool { pulse }
 
 /// `SculkSensorPhase`, in the enum's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SensorPhase {
-    Inactive,
-    Active,
-    Cooldown,
-}
+pub enum SensorPhase { Inactive, Active, Cooldown }
 
 /// `SculkSensorBlock.getActiveTicks@0-2` = `30`: how long a heard vibration sounds for.
 pub const SENSOR_ACTIVE_TICKS: i32 = 30;
@@ -789,11 +738,7 @@ pub const SENSOR_COOLDOWN_TICKS: i32 = 10;
 
 /// A sensor's state: the phase, the level it is holding, and the frequency it last heard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sensor {
-    pub phase: SensorPhase,
-    pub power: i32,
-    pub frequency: i32,
-}
+pub struct Sensor { pub phase: SensorPhase, pub power: i32, pub frequency: i32 }
 
 /// What a sensor's scheduled tick did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -879,10 +824,7 @@ pub enum Shriek {
 /// A shrieker's own state: the warning level its tracker is raising, and whether the state still says
 /// `CAN_SUMMON`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shrieker {
-    pub warning: i32,
-    pub can_summon: bool,
-}
+pub struct Shrieker { pub warning: i32, pub can_summon: bool }
 
 impl Shrieker {
     /// `tryShriek@0-56`: with `CAN_SUMMON` up and a shrieker that can respond, the player is handed to
