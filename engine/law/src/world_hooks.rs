@@ -1541,6 +1541,72 @@ pub fn beacon_scan_cells(cursor_y: i32, top: i32) -> i32 {
     (top - cursor_y + 1).clamp(0, BEACON_BLOCKS_CHECK_PER_TICK)
 }
 
+/// `BeaconBeamOwner.Section` (`<init>@0-14`, `increaseHeight@0-10`): a colour and the cells it spans.
+/// A section starts at height one, so the heights count the cells the scan accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeamSection {
+    pub color: u32,
+    pub height: i32,
+}
+
+/// `ARGB.average` (`@0-47`): the four channels halved one at a time, then recombined — integer
+/// division, so white over black is `#7f7f7f` and not `#808080`.
+pub fn argb_average(a: u32, b: u32) -> u32 {
+    let half = |shift: u32| (((a >> shift) & 0xff) + ((b >> shift) & 0xff)) / 2;
+    half(24) << 24 | half(16) << 16 | half(8) << 8 | half(0)
+}
+
+/// One cell of the beam's scan, as `BeaconBlockEntity.tick@147-334` tests it. `Clear` is the jar's
+/// second test — `getLightDampening() < 15 || is(Blocks.BEDROCK)` (`@290-310`), a cell that lets the
+/// last section grow without naming a colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeamCell {
+    /// `block instanceof BeaconBeamBlock` (`@162-167`): the `getTextureDiffuseColor` it names.
+    Beam(u32),
+    /// It does not damp the light, or it is bedrock.
+    Clear,
+    /// Anything else: the scan clears its list, sets `lastCheckY` to the surface and stops.
+    Blocked,
+}
+
+/// `BeaconBlockEntity.tick@147-357`, one cell: `false` when the scan stops here. The jar reads the
+/// list's **size** before the last section (`size() <= 1`, `@189-199`), so the first two beam cells
+/// are two sections even when they share a colour and only from the third does a matching colour grow
+/// the last one; a different colour pushes the average of the two (`@251-276`). A non-beam cell with
+/// no section yet stops the scan exactly as a solid one does (`@285-334`), so the list the commit
+/// keeps is non-empty only when the first cell the scan read was a beam — the beacon's own cell, on a
+/// restart, is one.
+pub fn beacon_beam_cell(sections: &mut Vec<BeamSection>, cell: BeamCell) -> bool {
+    match cell {
+        BeamCell::Beam(color) => {
+            let last = sections.last().copied();
+            if sections.len() <= 1 {
+                sections.push(BeamSection { color, height: 1 });
+            } else if let Some(section) = last {
+                if section.color == color {
+                    if let Some(grown) = sections.last_mut() {
+                        grown.height += 1;
+                    }
+                } else {
+                    sections.push(BeamSection { color: argb_average(section.color, color), height: 1 });
+                }
+            }
+            true
+        }
+        BeamCell::Clear => match sections.last_mut() {
+            Some(section) => {
+                section.height += 1;
+                true
+            }
+            None => false,
+        },
+        BeamCell::Blocked => {
+            sections.clear();
+            false
+        }
+    }
+}
+
 /// What one beacon turn does (`tick@360-449`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BeaconTurn {
@@ -1557,14 +1623,50 @@ pub struct BeaconTurn {
 /// starts at the beacon already holds one section: `beam_committed` is false only while the first
 /// scan runs, and the gate is then "the pyramid was read at least once".
 ///
-/// The level the same turn reads does not feed the effects — the jar tests `levels` at `@406` before
-/// the re-read assigns it, so a pyramid that has just risen lands its effects one turn later.
+/// `levels` is the field after the re-read — `@405` loads what `@402` stored — so a pyramid that
+/// rises on a turn lands its effects on that same turn, and the caller that does not re-read passes
+/// the level it holds. The edge the commit plays is the other reading: the level the tick began with
+/// (`@360-364`), which is what `beacon_commit` takes apart.
 pub fn beacon_turn(game_time: u64, beam_committed: bool, levels: i32) -> BeaconTurn {
     let turn = game_time % BEACON_TURN_TICKS == 0;
     BeaconTurn {
         rereads_base: turn && beam_committed,
         lands_effects: turn && beam_committed && levels > 0,
     }
+}
+
+/// What a finished scan owes (`tick@449-634`): `lastCheckY >= top` commits the scanned list over the
+/// committed one and drops the cursor back to `minY - 1`, and the level's edge plays one sound — the
+/// activation also fires `CONSTRUCT_BEACON` at the players in `beacon_construct_box`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeaconCommit {
+    /// `@449-467`: the scan reached the surface, so this tick ends one.
+    pub commits: bool,
+    /// `@509-616`: `!was && is`: not active before, active now.
+    pub activates: bool,
+    /// `@619-634`: `was && !is`.
+    pub deactivates: bool,
+}
+
+/// `BeaconBlockEntity.tick@449-634`: the commit and its edge. `before` is the level the tick read at
+/// its start, `after` the level this turn's re-read left; only the server writes the sound, the
+/// client's tick plays its own straight from the state.
+pub fn beacon_commit(last_check_y: i32, top: i32, levels_before: i32, levels_after: i32, client_side: bool) -> BeaconCommit {
+    let commits = last_check_y >= top;
+    let server = commits && !client_side;
+    BeaconCommit {
+        commits,
+        activates: server && levels_before <= 0 && levels_after > 0,
+        deactivates: server && levels_before > 0 && levels_after <= 0,
+    }
+}
+
+/// `tick@530-566`: the box the activation triggers `CONSTRUCT_BEACON` in — `AABB(pos, pos.below(4))`
+/// inflated by ten across and five up, so it reaches `y - 9` to `y + 5` around the beacon's cell.
+pub fn beacon_construct_box(pos: BlockPos) -> Aabb {
+    let [x, y, z] = pos;
+    let (x, y, z) = (x as f64, y as f64, z as f64);
+    Aabb::ordered(x - 10.0, y - 9.0, z - 10.0, x + 10.0, y + 5.0, z + 10.0)
 }
 
 // ============================================================================
@@ -1619,6 +1721,56 @@ pub fn conduit_hunting(size: usize) -> bool {
 /// 48, and the full frame reaches 96.
 pub fn conduit_effect_range(size: usize) -> i32 {
     (size / 7 * 16) as i32
+}
+
+/// `ConduitBlockEntity.updateShape` (`@0-295`): the frame's count. The twenty-seven cells inside the
+/// shell are read first (`isWaterAt`, `@8-71`) and one dry cell answers `false` before a frame cell is
+/// looked at — a frame of nothing. Then the 42 shell cells are counted, one entry per `VALID_BLOCKS`
+/// match (`@190-258`): a state names one block, so the entries are the matching cells, at most 42.
+pub fn conduit_frame_size(all_flooded: bool, frame_blocks: usize) -> usize {
+    if all_flooded {
+        frame_blocks
+    } else {
+        0
+    }
+}
+
+/// `applyEffects@135-155`: the last gate before the power lands — `pos.closerThan(player.blockPosition(),
+/// range)` (`@135-147`) and `isInWaterOrRain` (`@150-155`). `closerThan` compares the squared
+/// integer distance as a double against `range * range`, strictly, so the corner of the reach is out.
+pub fn conduit_powers_player(range: i32, distance_sqr: f64, in_water_or_rain: bool) -> bool {
+    in_water_or_rain && distance_sqr < (range as f64) * (range as f64)
+}
+
+/// `updateAndAttackTarget@54-70`: the blow is `4.0F` of `damageSources().magic()` — no armor term
+/// enters the call, the hurt chain reads it.
+pub const CONDUIT_ATTACK_DAMAGE: f32 = 4.0;
+
+/// What one hunting turn owes (`updateAndAttackTarget@0-97`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConduitStrike {
+    /// `@26-70`: `CONDUIT_ATTACK_TARGET` at the body, then `hurtServer(..., magic(), 4.0F)`.
+    pub damage: f32,
+    /// `@71-94`: the reference moved, so `sendBlockUpdated(pos, state, state, 2)` tells the clients.
+    pub announces: bool,
+}
+
+/// `updateAndAttackTarget` (`@0-97`): `before` and `after` are the reference's body as
+/// `EntityReference.equals` reads it — the id, `None` for no reference. The reference moves on a fresh
+/// pick, on a body that died or left the eight-block cube (`updateDestroyTarget@23-52`), and on a
+/// frame that stopped hunting, which answers `null` before it reads anything (`@0-5`).
+pub fn conduit_strike(before: Option<u32>, after: Option<u32>) -> ConduitStrike {
+    ConduitStrike {
+        damage: if after.is_some() { CONDUIT_ATTACK_DAMAGE } else { 0.0 },
+        announces: before != after,
+    }
+}
+
+/// `selectNewTarget@0-42` and its predicate (`lambda$selectNewTarget$0@0-19`): the body a hunting
+/// conduit may take is a `monster/Enemy` standing in water or rain, and the one it takes is
+/// `Util.getRandom` over them — one draw on the level's random, only when the list is not empty.
+pub fn conduit_huntable(enemy: bool, in_water_or_rain: bool) -> bool {
+    enemy && in_water_or_rain
 }
 
 /// The conduit's clocks (`serverTick@0-210`): the frame on `gameTime % 40 == 0`, the ambient sound
@@ -1780,7 +1932,9 @@ pub struct CommandTick {
 
 /// `CommandBlock.tick` (`@0-181`): the tick reads `wasConditionMet()` — never the flag it writes in
 /// the same turn — and `AUTO` re-books itself while it is powered or automatic; `REDSTONE` runs on
-/// the edge that scheduled it; `SEQUENCE` does nothing, because only the chain walk runs it.
+/// the edge that scheduled it; `SEQUENCE` does nothing, because only the chain walk runs it. Every
+/// tick ends by asking the comparator to re-read (`@175-178`) whichever mode ran, and
+/// `getAnalogOutputSignal@22-30` answers the raw success count.
 pub fn command_block_tick(
     mode: CommandMode,
     condition_met: bool,
@@ -1800,6 +1954,90 @@ pub fn command_block_tick(
         CommandMode::Redstone => CommandTick { executes: condition_met, zero_success, reschedules: false, condition_met },
         CommandMode::Sequence => CommandTick { executes: false, zero_success: false, reschedules: false, condition_met },
     }
+}
+
+/// `BaseCommandBlock`'s one command it answers itself (`performCommand@14-41`): the text, and the
+/// output it leaves behind.
+pub const COMMAND_SEARGE: &str = "Searge";
+pub const COMMAND_SEARGE_OUTPUT: &str = "#itzlipofutzli";
+
+/// What the tick hands `performCommand` (`CommandBlock.tick@29-45`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandText {
+    /// `StringUtil.isNullOrEmpty(command)`: the count is zeroed and the chain still walks.
+    Empty,
+    /// `"Searge".equalsIgnoreCase(command)`.
+    Searge,
+    /// Any other command: its report is the count.
+    Plain,
+}
+
+/// The three fields one `performCommand` writes. `success` is also the analog signal (`@22-30`);
+/// `last_output` is the command's feedback, which this row only ever clears or answers itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandBook {
+    pub success: i32,
+    pub last_execution: i64,
+    pub last_output: Option<&'static str>,
+}
+
+/// `BaseCommandBlock.performCommand` (`@0-233`): `None` is the tick guard's refusal
+/// (`gameTime == lastExecution`, `@0-13`) — nothing moves and the chain stops there. `Searge` answers
+/// `true` from `@40`, before `lastExecution` is written, so the guard never trips on it and it runs
+/// again every tick. Otherwise the count is zeroed and re-earned: an empty or disabled command keeps
+/// zero, a real one reports its result through the callback (`@93-98`, `successCount += n`) and
+/// clears the output first (`@65-66`), and the stamp is `updateLastExecution ? gameTime : -1`
+/// (`@208-233`) — `-1` never equals a game time.
+pub fn command_run(
+    book: CommandBook,
+    game_time: i64,
+    update_last_execution: bool,
+    enabled: bool,
+    text: CommandText,
+    reported: i32,
+) -> Option<CommandBook> {
+    if game_time == book.last_execution {
+        return None;
+    }
+    let last_execution = if update_last_execution { game_time } else { -1 };
+    Some(match text {
+        CommandText::Searge => CommandBook { success: 1, last_output: Some(COMMAND_SEARGE_OUTPUT), ..book },
+        CommandText::Plain if enabled => CommandBook { success: reported, last_execution, last_output: None },
+        CommandText::Empty | CommandText::Plain => CommandBook { success: 0, last_execution, last_output: book.last_output },
+    })
+}
+
+/// `CommandBlockEntity.setAutomatic` (`@10-46`): turning the automatic flag on while the block is
+/// unpowered banks a delay-1 tick through `scheduleTick()` (`@0-33`), which marks the condition first;
+/// a chain block never does, because only the walk runs it. `CommandBlock.setPlacedBy@79-86` is the
+/// first such turn — a repeating block placed unpowered is set automatic and books its tick — and the
+/// jar's `level != null` test guards a block entity built from NBT, which one in a world always passes.
+pub fn command_auto_schedules(was_automatic: bool, automatic: bool, powered: bool, mode: CommandMode) -> bool {
+    !was_automatic && automatic && !powered && mode != CommandMode::Sequence
+}
+
+/// `CommandBlockEntity.onModeSwitch` (`@5-33`): switching a block to `AUTO` while it is powered or
+/// automatic banks the same tick, so a repeating block runs the moment it is switched to.
+pub fn command_mode_switch_schedules(mode: CommandMode, powered: bool, automatic: bool) -> bool {
+    mode == CommandMode::Auto && (powered || automatic)
+}
+
+/// What a chain walk cost (`CommandBlock.executeChain@27-224`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainWalk {
+    /// The cells the walk read: one `move(facing)` and one lookup each.
+    pub steps: i32,
+    /// `@184-224`: `n <= 0`, the logger's "tried to execute more than {} steps!".
+    pub warned: bool,
+}
+
+/// `CommandBlock.executeChain@27-224`: the budget. The loop's condition is `n-- > 0`, so the counter
+/// is tested before it drops: a walk that stopped on its last allowed cell leaves `n == 0` and warns
+/// anyway, a rule of zero warns before the first cell is read, and only a walk with budget to spare
+/// ends quietly. Each cell the walk reads also names the facing the next one is found along
+/// (`@169-180`), so the chain turns where its cells turn.
+pub fn command_chain_walk(rule: i32, steps: i32) -> ChainWalk {
+    ChainWalk { steps, warned: rule - steps <= 0 }
 }
 
 /// `CommandBlockEntity.markConditionMet` (`@0-112`): the flag a turn leaves — always true unless
