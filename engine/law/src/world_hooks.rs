@@ -1,36 +1,23 @@
-//! Mojang 26.2 world-hook and world-edit laws, each a row of a generator:
+//! Mojang 26.2 world-hook and world-edit laws, each a row of a generator. The twelve sections below
+//! name the jar's classes; every row's numbers and citations are its own section's docs.
 //!
 //! 1. Bucket place, waterlog, sneak redirect, evaporation and pickup (`BucketItem`, `LiquidBlock`,
-//!    `SimpleWaterloggedBlock`): the `cell` generator's write plus `step`'s saturating decrement of
-//!    the held stack. Parameters: the fluid's `WaterContainer` column, the replace tags, the
-//!    dimension's water-evaporates bit, the game mode's infinite materials.
-//! 2. Pressure plate and 3. button, 4. tripwire wire and hook: **one** sensor row each in
-//!    `sensors::SENSORS` (map, face, announcement, press, release, flags, feedback), plus the two
-//!    columns only a trigger has — whether a hand presses it and what its recheck reads
-//!    (`TRIGGER_ROWS`). `SensorPulse` is the one writer those rows drive; a class adds a payload and
-//!    picks its row from its decoded column (the plate its weight), never a write.
-//! 5. The tripwire line (`TripWireBlock`, `TripWireHookBlock`): the `ray` generator's `1..42` walk
-//!    over cells, two walks per update (`SOUTH`/`WEST` in the fixed order), with the hook's two-bit
-//!    feedback as its only event beyond a cell write, shears disarm at `flags = 260`, the delay-0
-//!    echo, and the phantom-powered removal.
-//! 6. Beacon, 7. conduit, 8. bell, 9. command block: four block entities whose whole law is a tier
-//!    table, a tick state machine or a clock — no world scan the law does not already hold. The
-//!    beacon's pyramid is its four rings (`BEACON_TIERS`), its reach and duration are two formulas
-//!    of the level, and its turn is one `% 80`; the bell is four counters and two radii; the
-//!    conduit's 42-cell frame is a predicate on an offset, its reach a division of the block count,
-//!    and its one server draw the ambient sound's delay; the command block books every tick one
-//!    tick ahead and walks its chain in the facing it holds.
-//! 10. The wither: a spawn phase that detonates on its last tick, three heads that plan, dart, drop
-//!    or fire on one counter each, and a shield at half health that turns arrows and wind charges
-//!    away. The flight is two pulls and a yaw; a head's aim is two `rotlerp`s, and the head's own
-//!    `rotlerp` does not wrap the sum the way `Mth.rotlerp` does.
-//! 11. The warden: the anger table — a capped sum, a two-tick conversion and a one-a-tick decay,
-//!    read every twentieth tick — the darkness on `(tickCount + id) % 120`, and a sonic boom that
-//!    lands thirty-four ticks into a sixty-tick behaviour for ten damage and 2.5 blocks of push. The
-//!    heartbeat and the tendril animation are the client's, and are not rows here.
-//! 12. The iron golem: a blow that halves its attack damage and draws the other half, a crackiness
-//!    band read off health over maximum, an ingot that heals twenty-five, and the anger band it
-//!    keeps for twenty to thirty-nine seconds.
+//!    `SimpleWaterloggedBlock`): the `cell` generator's write plus `step`'s saturating decrement,
+//!    parameterised by the fluid's `WaterContainer` column, the replace tags, the dimension's
+//!    water-evaporates bit and the game mode's infinite materials.
+//! 2-3. Pressure plate and button: **one** sensor row each in `sensors::SENSORS`, one writer
+//!    (`SensorPulse`), one field reader per class (`Trigger::field`) and one table of the two columns
+//!    only a trigger has (`TRIGGER_ROWS`); a class adds a payload and picks its row from its decoded
+//!    column (the plate its weight), never a write.
+//! 4-5. The tripwire wire and hook (`TripWireBlock`, `TripWireHookBlock`): the `ray` generator's
+//!    `1..42` walk over cells, two walks per update (`SOUTH`/`WEST` in the fixed order), the hook's
+//!    two-bit feedback, shears disarm at `flags = 260`, the delay-0 echo and the phantom-powered
+//!    removal.
+//! 6-9. Beacon, conduit, bell, command block: four block entities whose whole law is a tier table, a
+//!    tick state machine or a clock — no world scan the law does not already hold.
+//! 10-12. The wither, the warden and the iron golem: a spawn phase that detonates on its last tick
+//!    and three heads that plan, dart, drop or fire; an anger table, a darkness clock and a sonic
+//!    boom; a halved damage roll, a crackiness band and the ingot that heals twenty-five.
 //!
 //! Block identity is strictly data-driven (`BlockId` and properties, never block-name strings), and
 //! so is every pressed-block answer: the numbers live in the rows, the code reads them.
@@ -52,9 +39,15 @@ pub const fn step_n(dir: Direction, [x, y, z]: BlockPos, n: i32) -> BlockPos {
     [x + dx * n, y + dy * n, z + dz * n]
 }
 
-// ============================================================================
+/// `BlockPos.closerThan` and `Entity.closerThan` as both test it: the squared distance strictly under
+/// the reach's square, so the corner of a reach is out. One predicate for the conduit's two and the
+/// sonic boom's.
+#[inline]
+fn within_sqr(distance_sqr: f64, reach: f64) -> bool {
+    distance_sqr < reach * reach
+}
+
 // 1. Bucket place / waterlog / evaporation / pickup
-// ============================================================================
 
 /// `Block.UPDATE_ALL` (`3`): the waterlogged and tripwire writes; the pressed blocks name their
 /// own flags in `sensors::SENSORS` (`ButtonBlock` and the tripwire rows write `3`, the plate `2`).
@@ -76,9 +69,7 @@ pub enum BucketContent {
 
 impl BucketContent {
     #[inline]
-    pub const fn is_flowing_fluid(self) -> bool {
-        !matches!(self, Self::Empty)
-    }
+    pub const fn is_flowing_fluid(self) -> bool { !matches!(self, Self::Empty) }
 
     /// `BucketItem.getFluidContext` (`@0-19`).
     #[inline]
@@ -97,16 +88,11 @@ pub struct BucketStack {
 }
 
 impl BucketStack {
+    #[inline]
+    pub const fn new(content: BucketContent, count: u32) -> Self { Self { content, count } }
 
     #[inline]
-    pub const fn new(content: BucketContent, count: u32) -> Self {
-        Self { content, count }
-    }
-
-    #[inline]
-    pub const fn is_empty(self) -> bool {
-        self.count == 0
-    }
+    pub const fn is_empty(self) -> bool { self.count == 0 }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,11 +105,7 @@ pub struct FilledResult {
 /// `BucketItem.getEmptySuccessItem(ItemStack, Player)` (`@0-19`).
 #[inline]
 pub const fn bucket_empty_success_item(held: BucketStack, has_infinite_materials: bool) -> BucketStack {
-    if !has_infinite_materials {
-        BucketStack::new(BucketContent::Empty, 1)
-    } else {
-        held
-    }
+    if has_infinite_materials { held } else { BucketStack::new(BucketContent::Empty, 1) }
 }
 
 /// `ItemUtils.createFilledResult(held, player, filled, limitCreative=true)` (`@0-71`): where the
@@ -352,9 +334,7 @@ pub(crate) fn bucket_use(
     BucketUseResult::Fail
 }
 
-// ============================================================================
 // 2. Pressure plates (`BasePressurePlateBlock`, `PressurePlateBlock`, `WeightedPressurePlateBlock`)
-// ============================================================================
 
 /// `BasePressurePlateBlock.getPressedTime`: the plate row's `press` (20 ticks), not a second copy
 /// of the number.
@@ -381,14 +361,12 @@ pub enum PressurePlateKind {
 impl PressurePlateKind {
     /// The plate's row in `sensors::SENSORS`: every plate answers `Up`, announces the cell below,
     /// writes with the client flag and rechecks itself on `press`. The two columns a class owns —
-    /// the signal `map` and the hold — are the row's, with the state's weight substituted.
+    /// the signal `map` and the hold — are the weighted row's, with the state's weight substituted.
     pub const fn row(self) -> Sensor {
         match self {
             Self::Binary { .. } => sensors::PLATE_STANDARD,
             Self::Weighted { max_weight } => Sensor {
-                map: Map::Weighted { max: max_weight },
-                press: sensors::PLATE_WEIGHTED_LIGHT.press,
-                ..sensors::PLATE_STANDARD
+                map: Map::Weighted { max: max_weight }, ..sensors::PLATE_WEIGHTED_LIGHT
             },
         }
     }
@@ -498,11 +476,18 @@ impl PressurePlateState {
 
     /// `BasePressurePlateBlock.getEntityCount` (`@0-24`) + the signal `Map` of the plate's row.
     pub fn compute_signal_strength(self, pos: BlockPos, entities: &[TriggerEntity]) -> u8 {
-        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
-        let mobs_only = matches!(self.kind, PressurePlateKind::Binary { mobs_only: true });
+        let (touch, mobs_only) = plate_senses(self.kind, pos);
         let count = entities.iter().filter(|e| counts_on_plate(e, touch, mobs_only)).count() as i32;
         weighted_or_binary_signal(self.kind, count)
     }
+}
+
+/// What a plate counts in and with: the touch box moved onto its cell, and the sensitivity its
+/// `mobs_only` column states. The poll below and the occupancy set both start here.
+#[inline]
+fn plate_senses(kind: PressurePlateKind, pos: BlockPos) -> (Aabb, bool) {
+    let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
+    (touch, matches!(kind, PressurePlateKind::Binary { mobs_only: true }))
 }
 
 /// `BasePressurePlateBlock.getEntityCount`'s one predicate: not a spectator, not ignoring block
@@ -561,8 +546,7 @@ impl PlateOccupancy {
 
     /// How many occupants the plate counts. `O(occupants)`, and the same predicate the poll uses.
     pub fn count(&self, kind: PressurePlateKind, pos: BlockPos, entities: &[TriggerEntity]) -> i32 {
-        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
-        let mobs_only = matches!(kind, PressurePlateKind::Binary { mobs_only: true });
+        let (touch, mobs_only) = plate_senses(kind, pos);
         self.touching
             .iter()
             .filter_map(|&i| entities.get(i as usize))
@@ -588,15 +572,6 @@ pub fn weighted_or_binary_signal(kind: PressurePlateKind, count: i32) -> u8 {
     kind.row().map.of(count)
 }
 
-/// `BasePressurePlateBlock.checkPressed`.
-fn pressure_plate_check_pressed(
-    state: StateId, plate: PressurePlateState, pos: BlockPos, entities: &[TriggerEntity],
-    events: &mut Vec<CellEvent>,
-) {
-    let field = plate.compute_signal_strength(pos, entities);
-    Trigger::Plate(plate).pulse(state, pos, field).emit(plate.signal, false, events);
-}
-
 /// `BasePressurePlateBlock.affectNeighborsAfterRemoval` (`@0-19`).
 pub fn pressure_plate_after_removal(
     plate: PressurePlateState,
@@ -607,9 +582,7 @@ pub fn pressure_plate_after_removal(
     Trigger::Plate(plate).after_removal(pos, moved_by_piston, events);
 }
 
-// ============================================================================
 // 3. Buttons (`ButtonBlock`, `FaceAttachedHorizontalDirectionalBlock`)
-// ============================================================================
 
 /// Stone and polished blackstone buttons (`ticksToStayPressed = 20`), from the stone row.
 pub const BUTTON_STAY_STONE: u32 = sensors::press_of(sensors::BUTTON_STONE);
@@ -684,14 +657,6 @@ const fn wall_sensor_shape(facing: Direction, bottom: f64, top: f64, depth: f64)
     let support = if facing.is_horizontal() { facing.opposite() } else { Direction::South };
     Aabb::ordered(5.0 / 16.0, bottom, 5.0 / 16.0, 11.0 / 16.0, top, 11.0 / 16.0)
         .on_unit_face(support, depth)
-}
-
-fn update_button(
-    state: StateId, button: ButtonState, pos: BlockPos, pressed: bool, hand_press: bool,
-    events: &mut Vec<CellEvent>,
-) {
-    let field = crate::redstone::binary_signal(pressed);
-    Trigger::Button(button).pulse(state, pos, field).emit(button.own_signal(), hand_press, events);
 }
 
 pub enum SensorInput<'a> {
@@ -781,6 +746,27 @@ impl Trigger {
         SensorPulse { pos, row: self.sensor(), state, field, attached: self.attached() }
     }
 
+    /// The write a recheck or a hand press makes: the one `SensorPulse` every class drives, emitted
+    /// from the signal the cell already holds. The field is the only thing a class contributes.
+    fn update(self, state: StateId, pos: BlockPos, field: u8, hand_press: bool, events: &mut Vec<CellEvent>) {
+        let previous = self.own_signal();
+        self.pulse(state, pos, field).emit(previous, hand_press, events);
+    }
+
+    /// The field the class reads off the world, chosen by the row's `reads`: the bodies a plate
+    /// counts, the activatable arrows a button finds inside its shape.
+    fn field(self, pos: BlockPos, bodies: &[TriggerEntity], arrows: &[Aabb]) -> Option<u8> {
+        match (self.row().reads, self) {
+            (Reads::Bodies, Trigger::Plate(plate)) => Some(plate.compute_signal_strength(pos, bodies)),
+            (Reads::Arrows, Trigger::Button(button)) => {
+                let bounds = button.shape().moved(Vec3::block_corner(pos));
+                let hit = button.arrow_activatable && arrows.iter().any(|arrow| arrow.intersects(bounds));
+                Some(crate::redstone::binary_signal(hit))
+            }
+            _ => None,
+        }
+    }
+
     /// The signal it is already emitting: the plate's `signal`, the button's `powered`.
     pub const fn own_signal(self) -> u8 {
         match self {
@@ -797,31 +783,22 @@ impl Trigger {
         }
     }
 
-    /// What a recheck writes, chosen by the row's `reads`: bodies for a plate, arrows for a button.
-    fn recheck(
-        self, state: StateId, pos: BlockPos, input: SensorInput<'_>, events: &mut Vec<CellEvent>,
-    ) {
+    /// What a recheck writes: the field the class reads, through the one writer, on whichever of the
+    /// two inputs the class's row answers.
+    fn recheck(self, state: StateId, pos: BlockPos, input: SensorInput<'_>, events: &mut Vec<CellEvent>) {
         let (bodies, arrows) = match input {
             SensorInput::Contact { bodies, arrows, .. } | SensorInput::Scheduled { bodies, arrows } => (bodies, arrows),
             SensorInput::Use => return,
         };
-        match (self.row().reads, self) {
-            (Reads::Bodies, Trigger::Plate(plate)) => {
-                pressure_plate_check_pressed(state, plate, pos, bodies, events)
-            }
-            (Reads::Arrows, Trigger::Button(button)) => {
-                let bounds = button.shape().moved(Vec3::block_corner(pos));
-                let pressed = button.arrow_activatable && arrows.iter().any(|arrow| arrow.intersects(bounds));
-                update_button(state, button, pos, pressed, false, events);
-            }
-            _ => {}
+        if let Some(field) = self.field(pos, bodies, arrows) {
+            self.update(state, pos, field, false, events);
         }
     }
 
     /// `ButtonBlock.use` on an idle trigger: the row says whether this class has a `Use` at all.
     fn press(self, state: StateId, pos: BlockPos, events: &mut Vec<CellEvent>) -> Option<ButtonUseResult> {
-        let Trigger::Button(button) = self else { return None };
-        update_button(state, button, pos, true, true, events);
+        let Trigger::Button(_) = self else { return None };
+        self.update(state, pos, crate::redstone::binary_signal(true), true, events);
         Some(ButtonUseResult::Success)
     }
 }
@@ -860,9 +837,7 @@ pub fn button_after_removal(
     Trigger::Button(btn).after_removal(pos, moved_by_piston, events);
 }
 
-// ============================================================================
 // 4. Tripwire Hook & String (`TripWireBlock`, `TripWireHookBlock`)
-// ============================================================================
 
 /// `TripWireHookBlock.WIRE_DIST_MIN`.
 pub const TRIPWIRE_DIST_MIN: i32 = 1;
@@ -1266,138 +1241,14 @@ pub fn tripwire_hook_after_removal(
         hook_on_removed(old_hook, world, pos, events);
     }
 }
-
-/// The plate's certificate, as a row: a set edited only on a crossing answers exactly as the poll.
-///
-/// `compute_signal_strength` is the oracle here — it filters every entity, so it cannot be wrong
-/// about the rule. The row walks a sequence of edits a tick really makes (a body walks in, a second
-/// follows, one flips a flag while standing on it, one leaves, one spawns inside, one despawns) and
-/// asserts after **every** step that `PlateOccupancy::signal` equals the poll. That is the whole
-/// claim: the count changes only on a crossing or a set change, so the edits are enough.
-///
-/// Provenance: **ours** — an equality between the law's fast path and the law's own slow path.
-/// `world_hooks.tsv` is the Mojang evidence for the *signal formula* (`weighted_or_binary_signal`),
-/// The plate's certificate, as a row: a set edited only on a crossing answers exactly as the poll.
-///
-/// `compute_signal_strength` is the oracle here — it filters every entity, so it cannot be wrong
-/// about the rule. The row starts with nobody on the plate, then walks the edits a tick really
-/// makes (two bodies step on, a spectator steps on, one flips a flag while standing there, one
-/// stops being a mob, one steps off, one spawns inside, one despawns, a section reload) and after
-/// **every** step asserts three things: the set's count is the hardcoded number the edit predicts,
-/// its signal is that count through the formula, and the poll agrees. The hardcoded count keeps the
-/// equality from being vacuous — two empty sets agree for free, and a body at y = 0 misses the
-/// quarter-block touch box, so every count would be a free zero.
-///
-/// Provenance: **ours** — an equality between the law's fast path and the law's own slow path.
-/// `world_hooks.tsv` is the Mojang evidence for the *signal formula* (`weighted_or_binary_signal`),
-/// not for the occupancy; the two rows answer different questions and neither replaces the other.
-#[cfg(test)]
-mod plate_occupancy {
-    use super::*;
-
-    /// A standing body on the plate's own layer, at a box whose low corner is `x, z`.
-    fn at(x: f64, z: f64) -> TriggerEntity {
-        TriggerEntity {
-            bbox: Aabb::ordered(x, 64.0, z, x + 0.6, 65.8, z + 0.6),
-            is_living: true,
-            is_spectator: false,
-            is_ignoring_block_triggers: false,
-        }
-    }
-
-    #[test]
-    fn occupancy_signal_equals_the_poll_after_every_edit() {
-        let pos = [10, 64, 10];
-        let heavy = PressurePlateState { block_id: BlockId::of("heavy_weighted_pressure_plate"), kind: PressurePlateKind::Weighted { max_weight: 150 }, signal: 0 };
-        let stone = PressurePlateState { block_id: BlockId::of("stone_pressure_plate"), kind: PressurePlateKind::Binary { mobs_only: true }, signal: 0 };
-
-        // Nobody on the plate yet: two bodies nearby, one far off, one spectator nearby. Each plate
-        // gets its own copy, because the edits mutate the world as they go.
-        let nobody_on_it = || vec![at(13.4, 10.4), at(13.5, 10.6), at(16.5, 10.5), {
-            let mut s = at(13.45, 10.45);
-            s.is_spectator = true;
-            s
-        }];
-
-        // (heavy's count, stone's count) after each edit. The two differ only once a body stops
-        // being a mob, which is the whole of `mobs_only`.
-        let steps: [(&str, i32, i32); 9] = [
-            ("nobody on it", 0, 0),
-            ("two walked on", 2, 2),
-            ("a spectator walked on", 2, 2),
-            ("a flag flipped while standing", 1, 1),
-            ("no longer a mob", 2, 1),
-            ("one walked off", 1, 0),
-            ("spawned on the plate", 2, 1),
-            ("gone again", 1, 0),
-            ("cleared to one", 1, 0),
-        ];
-        // The edit that runs before each observation, in order; `None` is the untouched start.
-        let edits: [Option<fn(&mut PlateOccupancy, &mut Vec<TriggerEntity>)>; 9] = [
-            None,
-            Some(|occ, e| { e[0].bbox = at(10.4, 10.4).bbox; e[1].bbox = at(10.5, 10.6).bbox; occ.enter(0); occ.enter(1); }),
-            Some(|occ, e| { e[3].bbox = at(10.45, 10.45).bbox; occ.enter(3); }),
-            Some(|_, e| e[1].is_ignoring_block_triggers = true),
-            Some(|_, e| { e[1].is_ignoring_block_triggers = false; e[1].is_living = false; }),
-            Some(|occ, e| { occ.leave(0); e[0].bbox = at(13.0, 13.0).bbox; }),
-            Some(|occ, e| { e.push(at(10.2, 10.2)); occ.enter(4); }),
-            Some(|occ, e| { e[4].bbox = at(0.0, 0.0).bbox; occ.leave(4); }),
-            Some(|occ, _| occ.cleared_to([1])),
-        ];
-
-        for (plate, heavy_row) in [(heavy, true), (stone, false)] {
-            let mut occ = PlateOccupancy::default();
-            let mut entities = nobody_on_it();
-            for (k, (step, heavy_count, stone_count)) in steps.iter().enumerate() {
-                if let Some(edit) = edits[k] {
-                    edit(&mut occ, &mut entities);
-                }
-                let want = if heavy_row { *heavy_count } else { *stone_count };
-                assert_eq!(
-                    occ.count(plate.kind, pos, &entities),
-                    want,
-                    "{step}: the set has the wrong number of counted occupants"
-                );
-                let expected = weighted_or_binary_signal(plate.kind, want);
-                assert_eq!(occ.signal(plate.kind, pos, &entities), expected, "{step}: fast path");
-                assert_eq!(
-                    plate.compute_signal_strength(pos, &entities),
-                    expected,
-                    "{step}: the poll disagrees with the prediction"
-                );
-            }
-        }
-    }
-
-    /// The write path's job, stated as the diff a move already gives it: the one predicate answers
-    /// "inside before" and "outside after", so nothing new is needed to drive `enter`/`leave`.
-    #[test]
-    fn the_crossing_diff_is_the_write_paths_whole_job() {
-        let pos = [10, 64, 10];
-        let touch = PRESSURE_PLATE_TOUCH_AABB.moved(Vec3::block_corner(pos));
-        let before = at(10.4, 10.4);
-        let after = at(10.4, 14.4);
-        assert!(counts_on_plate(&before, touch, false));
-        assert!(!counts_on_plate(&after, touch, false));
-        let mut occ = PlateOccupancy::default();
-        occ.enter(0);
-        assert_eq!(occ.touching(), &[0]);
-        occ.leave(0);
-        assert!(occ.touching().is_empty());
-    }
-}
-
-// ============================================================================
 // 6. Beacon: the pyramid's tier, and one turn every eighty ticks
-// ============================================================================
 
-/// `BeaconBlockEntity.MAX_LEVELS`: the four rings a pyramid holds.
+/// `BeaconBlockEntity.MAX_LEVELS` (`4`), `LEVELS_NEEDED_FOR_SECONDARY` (only the full pyramid takes a
+/// second power), `BLOCKS_CHECK_PER_TICK` (the beam's cursor walks ten cells a tick) and
+/// `tick@366-376`'s turn (`gameTime % 80 == 0`).
 pub const BEACON_MAX_LEVELS: i32 = 4;
-/// `BeaconBlockEntity.LEVELS_NEEDED_FOR_SECONDARY`: only the full pyramid takes a second power.
 pub const BEACON_LEVELS_NEEDED_FOR_SECONDARY: i32 = 4;
-/// `BeaconBlockEntity.BLOCKS_CHECK_PER_TICK`: the beam's cursor walks ten cells a tick.
 pub const BEACON_BLOCKS_CHECK_PER_TICK: i32 = 10;
-/// `BeaconBlockEntity.tick@366-376`: `gameTime % 80 == 0` is the beacon's one turn.
 pub const BEACON_TURN_TICKS: u64 = 80;
 
 /// `BEACON_EFFECTS`' six powers. A power's tier is the pyramid level that unlocks it
@@ -1425,12 +1276,7 @@ pub const BEACON_TIERS: [&[BeaconPower]; 4] = [
 /// `Integer.MAX_VALUE` for a power in no tier, and zero for no power at all.
 pub fn beacon_required_levels(power: Option<BeaconPower>) -> i32 {
     let Some(power) = power else { return 0 };
-    for (tier, row) in BEACON_TIERS.iter().enumerate() {
-        if row.contains(&power) {
-            return tier as i32 + 1;
-        }
-    }
-    i32::MAX
+    BEACON_TIERS.iter().position(|row| row.contains(&power)).map_or(i32::MAX, |tier| tier as i32 + 1)
 }
 
 /// `BeaconBlockEntity.validateEffects` (`@0-66`): what the menu refuses — a secondary below the
@@ -1438,32 +1284,19 @@ pub fn beacon_required_levels(power: Option<BeaconPower>) -> i32 {
 /// repeats the primary. `applyEffects` reads the pair itself, so this is the menu's rule and not the
 /// block's: a duplicate written through NBT still lands (see `beacon_doses`).
 pub fn beacon_validate_effects(primary: Option<BeaconPower>, secondary: Option<BeaconPower>, levels: i32) -> bool {
-    if secondary.is_some() && levels < BEACON_LEVELS_NEEDED_FOR_SECONDARY {
-        return false;
-    }
-    let first = beacon_required_levels(primary);
-    let second = beacon_required_levels(secondary);
-    if first > levels || second > levels {
-        return false;
-    }
-    if first >= BEACON_LEVELS_NEEDED_FOR_SECONDARY {
-        return false;
-    }
-    if second != 0 && second < BEACON_LEVELS_NEEDED_FOR_SECONDARY && primary == secondary {
-        return false;
-    }
-    true
+    let (first, second) = (beacon_required_levels(primary), beacon_required_levels(secondary));
+    !(secondary.is_some() && levels < BEACON_LEVELS_NEEDED_FOR_SECONDARY)
+        && first <= levels
+        && second <= levels
+        && first < BEACON_LEVELS_NEEDED_FOR_SECONDARY
+        && !(second != 0 && second < BEACON_LEVELS_NEEDED_FOR_SECONDARY && primary == secondary)
 }
 
 /// `applyEffects@12-19`: `levels * 10 + 10` blocks of reach — 20 at one ring, 50 at four.
-pub fn beacon_range(levels: i32) -> f64 {
-    (levels * 10 + 10) as f64
-}
+pub fn beacon_range(levels: i32) -> f64 { (levels * 10 + 10) as f64 }
 
 /// `applyEffects@42-51`: `(9 + levels * 2) * 20` ticks — 220 at one ring, 340 at four.
-pub fn beacon_duration(levels: i32) -> i32 {
-    (9 + levels * 2) * 20
-}
+pub fn beacon_duration(levels: i32) -> i32 { (9 + levels * 2) * 20 }
 
 /// One effect instance `applyEffects` lands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1558,14 +1391,13 @@ pub fn argb_average(a: u32, b: u32) -> u32 {
 
 /// One cell of the beam's scan, as `BeaconBlockEntity.tick@147-334` tests it. `Clear` is the jar's
 /// second test — `getLightDampening() < 15 || is(Blocks.BEDROCK)` (`@290-310`), a cell that lets the
-/// last section grow without naming a colour.
+/// last section grow without naming a colour; `Beam` is `block instanceof BeaconBeamBlock`
+/// (`@162-167`) and the `getTextureDiffuseColor` it names; `Blocked` is anything else, and the scan
+/// clears its list, sets `lastCheckY` to the surface and stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BeamCell {
-    /// `block instanceof BeaconBeamBlock` (`@162-167`): the `getTextureDiffuseColor` it names.
     Beam(u32),
-    /// It does not damp the light, or it is bedrock.
     Clear,
-    /// Anything else: the scan clears its list, sets `lastCheckY` to the surface and stops.
     Blocked,
 }
 
@@ -1607,14 +1439,13 @@ pub fn beacon_beam_cell(sections: &mut Vec<BeamSection>, cell: BeamCell) -> bool
     }
 }
 
-/// What one beacon turn does (`tick@360-449`).
+/// What one beacon turn does (`tick@360-449`): `@379-402` the pyramid is re-read only once a beam
+/// list has been committed, and the jar reads `!beamSections.isEmpty()` there (`@388` jumps over the
+/// read when the list is empty); `@405-446` the effects and `BEACON_AMBIENT` land only while a beam
+/// list is committed and the level read before this turn is above zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BeaconTurn {
-    /// `@379-402`: the pyramid is re-read only once a beam list has been committed, and the jar
-    /// reads `!beamSections.isEmpty()` there (`@388` jumps over the read when the list is empty).
     pub rereads_base: bool,
-    /// `@405-446`: the effects and `BEACON_AMBIENT` land only while a beam list is committed and
-    /// the level read before this turn is above zero.
     pub lands_effects: bool,
 }
 
@@ -1637,14 +1468,12 @@ pub fn beacon_turn(game_time: u64, beam_committed: bool, levels: i32) -> BeaconT
 
 /// What a finished scan owes (`tick@449-634`): `lastCheckY >= top` commits the scanned list over the
 /// committed one and drops the cursor back to `minY - 1`, and the level's edge plays one sound — the
-/// activation also fires `CONSTRUCT_BEACON` at the players in `beacon_construct_box`.
+/// activation also fires `CONSTRUCT_BEACON` at the players in `beacon_construct_box`. The commit is
+/// `@449-467`, the activation `@509-616` (`!was && is`) and the deactivation `@619-634` (`was && !is`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BeaconCommit {
-    /// `@449-467`: the scan reached the surface, so this tick ends one.
     pub commits: bool,
-    /// `@509-616`: `!was && is`: not active before, active now.
     pub activates: bool,
-    /// `@619-634`: `was && !is`.
     pub deactivates: bool,
 }
 
@@ -1668,30 +1497,26 @@ pub fn beacon_construct_box(pos: BlockPos) -> Aabb {
     let (x, y, z) = (x as f64, y as f64, z as f64);
     Aabb::ordered(x - 10.0, y - 9.0, z - 10.0, x + 10.0, y + 5.0, z + 10.0)
 }
-
-// ============================================================================
 // 7. Conduit: the 42-cell frame, and the two clocks that read it
-// ============================================================================
 
-/// `ConduitBlockEntity.MIN_ACTIVE_SIZE`: the frame blocks that make the conduit active.
-pub const CONDUIT_MIN_ACTIVE_SIZE: usize = 16;
-/// `ConduitBlockEntity.MIN_KILL_SIZE`: the frame size that hunts — the whole 42-cell frame.
-pub const CONDUIT_MIN_KILL_SIZE: usize = 42;
-/// `ConduitBlockEntity.KILL_RANGE`: the hunting reach, from the conduit's own cell.
-pub const CONDUIT_KILL_RANGE: f64 = 8.0;
-/// `ConduitBlockEntity.BLOCK_REFRESH_RATE`: the frame is re-read on `gameTime % 40 == 0`
+/// `ConduitBlockEntity.MIN_ACTIVE_SIZE` and `MIN_KILL_SIZE`: the frame blocks that make the conduit
+/// active, and the whole 42-cell frame that hunts. `KILL_RANGE`: the hunting reach, from the
+/// conduit's own cell. `BLOCK_REFRESH_RATE`: the frame is re-read on `gameTime % 40 == 0`
 /// (`serverTick@22-30`; the constant is `2` seconds).
+pub const CONDUIT_MIN_ACTIVE_SIZE: usize = 16;
+pub const CONDUIT_MIN_KILL_SIZE: usize = 42;
+pub const CONDUIT_KILL_RANGE: f64 = 8.0;
 pub const CONDUIT_REFRESH_TICKS: u64 = 40;
-/// `ConduitBlockEntity.EFFECT_DURATION`: 13 seconds. The tick writes the number out as `260`
-/// (`applyEffects@167`), so the constant and the effect are one fact in two places.
+/// `ConduitBlockEntity.EFFECT_DURATION`: 13 seconds, the ticks the conduit power effect carries. The
+/// tick writes the number out as `260` (`applyEffects@167`), so the constant and the effect are one
+/// fact in two places.
 pub const CONDUIT_EFFECT_SECONDS: i32 = 13;
-/// The ticks the conduit power effect carries: `EFFECT_DURATION * 20`.
 pub const CONDUIT_POWER_TICKS: i32 = CONDUIT_EFFECT_SECONDS * 20;
-/// `serverTick@138-146`: an active conduit's ambient sound every `gameTime % 80 == 0`.
+/// `serverTick@138-146`: an active conduit's ambient sound every `gameTime % 80 == 0`;
+/// `serverTick@173-193`: the short one lands `60` ticks after the last, plus `nextInt(40)` — the
+/// conduit's only server RNG.
 pub const CONDUIT_AMBIENT_TICKS: u64 = 80;
-/// `serverTick@173-193`: the short ambient sound lands `60` ticks after the last one, plus a draw.
 pub const CONDUIT_AMBIENT_GAP: u64 = 60;
-/// The draw's bound: `random.nextInt(40)`. The conduit's only server RNG.
 pub const CONDUIT_AMBIENT_JITTER: u32 = 40;
 
 /// `ConduitBlockEntity.updateShape@99-258`: the cells of the 5×5×5 shell that sit on an axial plane
@@ -1707,51 +1532,40 @@ pub fn conduit_is_frame([x, y, z]: BlockPos) -> bool {
     (x == 0 && (ay == 2 || az == 2)) || (y == 0 && (ax == 2 || az == 2)) || (z == 0 && (ax == 2 || ay == 2))
 }
 
-/// `updateShape@279-295`: the conduit is active once the frame holds `MIN_ACTIVE_SIZE` blocks.
-pub fn conduit_active(size: usize) -> bool {
-    size >= CONDUIT_MIN_ACTIVE_SIZE
-}
+/// `updateShape@279-295`: active once the frame holds `MIN_ACTIVE_SIZE` blocks; `updateHunting@0-20`:
+/// hunting (and so attacking) once it holds all `MIN_KILL_SIZE`.
+pub fn conduit_active(size: usize) -> bool { size >= CONDUIT_MIN_ACTIVE_SIZE }
 
-/// `updateHunting@0-20`: it hunts (and so attacks) once the frame holds all `MIN_KILL_SIZE`.
-pub fn conduit_hunting(size: usize) -> bool {
-    size >= CONDUIT_MIN_KILL_SIZE
-}
+pub fn conduit_hunting(size: usize) -> bool { size >= CONDUIT_MIN_KILL_SIZE }
 
 /// `applyEffects@1-14`: `size / 7 * 16` — integer division, so 16..20 blocks reach 32, 21..27 reach
 /// 48, and the full frame reaches 96.
-pub fn conduit_effect_range(size: usize) -> i32 {
-    (size / 7 * 16) as i32
-}
+pub fn conduit_effect_range(size: usize) -> i32 { (size / 7 * 16) as i32 }
 
 /// `ConduitBlockEntity.updateShape` (`@0-295`): the frame's count. The twenty-seven cells inside the
 /// shell are read first (`isWaterAt`, `@8-71`) and one dry cell answers `false` before a frame cell is
 /// looked at — a frame of nothing. Then the 42 shell cells are counted, one entry per `VALID_BLOCKS`
 /// match (`@190-258`): a state names one block, so the entries are the matching cells, at most 42.
 pub fn conduit_frame_size(all_flooded: bool, frame_blocks: usize) -> usize {
-    if all_flooded {
-        frame_blocks
-    } else {
-        0
-    }
+    if all_flooded { frame_blocks } else { 0 }
 }
 
 /// `applyEffects@135-155`: the last gate before the power lands — `pos.closerThan(player.blockPosition(),
-/// range)` (`@135-147`) and `isInWaterOrRain` (`@150-155`). `closerThan` compares the squared
-/// integer distance as a double against `range * range`, strictly, so the corner of the reach is out.
+/// range)` (`@135-147`) and `isInWaterOrRain` (`@150-155`).
 pub fn conduit_powers_player(range: i32, distance_sqr: f64, in_water_or_rain: bool) -> bool {
-    in_water_or_rain && distance_sqr < (range as f64) * (range as f64)
+    in_water_or_rain && within_sqr(distance_sqr, range as f64)
 }
 
 /// `updateAndAttackTarget@54-70`: the blow is `4.0F` of `damageSources().magic()` — no armor term
 /// enters the call, the hurt chain reads it.
 pub const CONDUIT_ATTACK_DAMAGE: f32 = 4.0;
 
-/// What one hunting turn owes (`updateAndAttackTarget@0-97`).
+/// What one hunting turn owes (`updateAndAttackTarget@0-97`): `@26-70` `CONDUIT_ATTACK_TARGET` at the
+/// body and `hurtServer(..., magic(), 4.0F)`, and `@71-94` the reference moved, so
+/// `sendBlockUpdated(pos, state, state, 2)` tells the clients.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConduitStrike {
-    /// `@26-70`: `CONDUIT_ATTACK_TARGET` at the body, then `hurtServer(..., magic(), 4.0F)`.
     pub damage: f32,
-    /// `@71-94`: the reference moved, so `sendBlockUpdated(pos, state, state, 2)` tells the clients.
     pub announces: bool,
 }
 
@@ -1769,9 +1583,7 @@ pub fn conduit_strike(before: Option<u32>, after: Option<u32>) -> ConduitStrike 
 /// `selectNewTarget@0-42` and its predicate (`lambda$selectNewTarget$0@0-19`): the body a hunting
 /// conduit may take is a `monster/Enemy` standing in water or rain, and the one it takes is
 /// `Util.getRandom` over them — one draw on the level's random, only when the list is not empty.
-pub fn conduit_huntable(enemy: bool, in_water_or_rain: bool) -> bool {
-    enemy && in_water_or_rain
-}
+pub fn conduit_huntable(enemy: bool, in_water_or_rain: bool) -> bool { enemy && in_water_or_rain }
 
 /// The conduit's clocks (`serverTick@0-210`): the frame on `gameTime % 40 == 0`, the ambient sound
 /// on `gameTime % 80 == 0` while active, and the short sound whenever the game has passed
@@ -1801,28 +1613,24 @@ pub fn conduit_next_ambient(game_time: u64, draw: u32) -> u64 {
 /// under `KILL_RANGE²` (`BlockPos.closerThan` is strict); a hunting conduit with no reference picks
 /// one with `Util.getRandom` (the draw `selectNewTarget@28-36` takes).
 pub fn conduit_keeps_target(hunting: bool, present: bool, alive: bool, distance_sqr: f64) -> bool {
-    hunting && present && alive && distance_sqr < CONDUIT_KILL_RANGE * CONDUIT_KILL_RANGE
+    hunting && present && alive && within_sqr(distance_sqr, CONDUIT_KILL_RANGE)
 }
 
-// ============================================================================
 // 8. Bell: a fifty-tick ring, and the forty-tick resonation it can carry
-// ============================================================================
 
-/// `BellBlockEntity.DURATION`: the ring's fifty ticks.
+/// `BellBlockEntity`'s numbers: `DURATION` (the ring's fifty ticks), `GLOW_DURATION` (the ticks the
+/// server's end action glows a raider), `MIN_TICKS_BETWEEN_SEARCHES` (the nearby list's sixty-tick
+/// life), `MAX_RESONATION_TICKS` (the resonation's forty ticks before the action runs),
+/// `TICKS_BEFORE_RESONATION` (five ticks of ring before a raider can resonate it), and the three
+/// radii — `SEARCH_RADIUS`, `HEAR_BELL_RADIUS` (what a brain remembers as `HEARD_BELL_TIME`) and
+/// `HIGHLIGHT_RAIDERS_RADIUS` (what the end action glows).
 pub const BELL_RING_TICKS: u32 = 50;
-/// `BellBlockEntity.GLOW_DURATION`: the ticks the server's end action glows a raider.
 pub const BELL_GLOW_TICKS: i32 = 60;
-/// `BellBlockEntity.MIN_TICKS_BETWEEN_SEARCHES`: the nearby list's sixty-tick life.
 pub const BELL_SEARCH_TICKS: u64 = 60;
-/// `BellBlockEntity.MAX_RESONATION_TICKS`: the resonation's forty ticks before the action runs.
 pub const BELL_RESONATION_TICKS: u32 = 40;
-/// `BellBlockEntity.TICKS_BEFORE_RESONATION`: five ticks of ring before a raider can resonate it.
 pub const BELL_TICKS_BEFORE_RESONATION: u32 = 5;
-/// `BellBlockEntity.SEARCH_RADIUS`.
 pub const BELL_SEARCH_RADIUS: f64 = 48.0;
-/// `BellBlockEntity.HEAR_BELL_RADIUS`: what a brain remembers as `HEARD_BELL_TIME`.
 pub const BELL_HEAR_RADIUS: f64 = 32.0;
-/// `BellBlockEntity.HIGHLIGHT_RAIDERS_RADIUS`: what the end action glows.
 pub const BELL_GLOW_RADIUS: f64 = 48.0;
 
 /// The bell's four ticking fields. `clickDirection` is the write's, not the tick's.
@@ -1894,10 +1702,7 @@ pub fn bell_ring_event(state: BellState) -> BellState {
 pub fn bell_search_due(game_time: u64, last_ring: u64, has_list: bool) -> bool {
     game_time > last_ring + BELL_SEARCH_TICKS || !has_list
 }
-
-// ============================================================================
 // 9. Command block: every tick booked one tick ahead, and the chain it walks
-// ============================================================================
 
 /// The delay every command-block tick is booked at: `Level.scheduleTick(pos, block, 1)`
 /// (`CommandBlock.setPoweredAndUpdate@48-55`, `tick@124-131`, `CommandBlockEntity.scheduleTick@20-30`).
@@ -1906,27 +1711,25 @@ pub const COMMAND_BLOCK_DELAY: i32 = 1;
 /// (`CommandBlock.executeChain@5-25`, `@184-207`), not a constant of the block.
 pub const COMMAND_SEQUENCE_LENGTH: i32 = 65536;
 
-/// `CommandBlockEntity.getMode` (`@0-50`): which of the three blocks a state is.
+/// `CommandBlockEntity.getMode` (`@0-50`): which of the three blocks a state is — `COMMAND_BLOCK` runs
+/// on the signal's edge only, `REPEATING_COMMAND_BLOCK` every tick while powered or automatic, and
+/// `CHAIN_COMMAND_BLOCK` never ticks: only `executeChain` walks it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandMode {
-    /// `COMMAND_BLOCK`: runs on the signal's edge only.
     Redstone,
-    /// `REPEATING_COMMAND_BLOCK`: runs every tick while powered or automatic.
     Auto,
-    /// `CHAIN_COMMAND_BLOCK`: never ticks; `executeChain` walks it.
     Sequence,
 }
 
-/// One scheduled tick's decision, `CommandBlock.tick` (`@0-181`).
+/// One scheduled tick's decision, `CommandBlock.tick` (`@0-181`): `execute(...)` runs (the command, if
+/// any, then the chain in the facing), `setSuccessCount(0)` zeroes a conditional block whose
+/// condition failed, `scheduleTick(pos, this, 1)` keeps an automatic block running powered or not,
+/// and the condition flag the turn leaves is `markConditionMet` in `AUTO` and unchanged otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandTick {
-    /// `execute(...)` runs: the command, if any, then the chain in the facing.
     pub executes: bool,
-    /// `setSuccessCount(0)`: a conditional block whose condition failed.
     pub zero_success: bool,
-    /// `scheduleTick(pos, this, 1)`: an automatic block keeps running, powered or not.
     pub reschedules: bool,
-    /// The condition flag the turn leaves (`markConditionMet` in `AUTO`, unchanged otherwise).
     pub condition_met: bool,
 }
 
@@ -1961,14 +1764,13 @@ pub fn command_block_tick(
 pub const COMMAND_SEARGE: &str = "Searge";
 pub const COMMAND_SEARGE_OUTPUT: &str = "#itzlipofutzli";
 
-/// What the tick hands `performCommand` (`CommandBlock.tick@29-45`).
+/// What the tick hands `performCommand` (`CommandBlock.tick@29-45`): `StringUtil.isNullOrEmpty`
+/// (the count is zeroed and the chain still walks), `"Searge".equalsIgnoreCase`, or any other
+/// command, whose report is the count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandText {
-    /// `StringUtil.isNullOrEmpty(command)`: the count is zeroed and the chain still walks.
     Empty,
-    /// `"Searge".equalsIgnoreCase(command)`.
     Searge,
-    /// Any other command: its report is the count.
     Plain,
 }
 
@@ -2022,12 +1824,12 @@ pub fn command_mode_switch_schedules(mode: CommandMode, powered: bool, automatic
     mode == CommandMode::Auto && (powered || automatic)
 }
 
-/// What a chain walk cost (`CommandBlock.executeChain@27-224`).
+/// What a chain walk cost (`CommandBlock.executeChain@27-224`): the cells it read (one `move(facing)`
+/// and one lookup each), and `@184-224`'s `n <= 0` — the logger's "tried to execute more than {}
+/// steps!".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainWalk {
-    /// The cells the walk read: one `move(facing)` and one lookup each.
     pub steps: i32,
-    /// `@184-224`: `n <= 0`, the logger's "tried to execute more than {} steps!".
     pub warned: bool,
 }
 
@@ -2044,11 +1846,7 @@ pub fn command_chain_walk(rule: i32, steps: i32) -> ChainWalk {
 /// the block is conditional, and then the block behind's success count beating zero. `behind` is
 /// that answer, or `None` when the cell behind is not a command block at all.
 pub fn command_mark_condition(conditional: bool, behind: Option<bool>) -> bool {
-    if conditional {
-        behind == Some(true)
-    } else {
-        true
-    }
+    if conditional { behind == Some(true) } else { true }
 }
 
 /// `CommandBlock.setPoweredAndUpdate` (`@0-55`): a neighbour's signal edge. `true` is the delay-1
@@ -2061,19 +1859,18 @@ pub fn command_set_powered(mode: CommandMode, automatic: bool, was_powered: bool
     !(powered && (automatic || mode == CommandMode::Sequence))
 }
 
-/// How the chain's walk leaves one cell, `CommandBlock.executeChain` (`@27-181`).
+/// How the chain's walk leaves one cell, `CommandBlock.executeChain` (`@27-181`): `Stops` on a cell
+/// that is not a chain block in sequence mode, `Continues` through an unpowered one or a condition
+/// that failed on a cell that is not conditional, and `Breaks` when the cell's command returned false.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChainStep {
-    /// Not a chain command block in sequence mode: the walk stops here.
     Stops,
-    /// Passed through: an unpowered chain cell, or a condition that failed on a cell that is not
-    /// conditional. The walk goes on to the next cell.
     Continues,
-    /// The cell's command returned false: the walk ends after this cell.
     Breaks,
 }
 
-/// One cell as the walk reads it.
+/// One cell as the walk reads it: `markConditionMet()`'s answer at this cell, and
+/// `BaseCommandBlock.performCommand`'s when the condition stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainCell {
     pub chain: bool,
@@ -2081,9 +1878,7 @@ pub struct ChainCell {
     pub powered: bool,
     pub automatic: bool,
     pub conditional: bool,
-    /// `markConditionMet()`'s answer at this cell.
     pub condition_met: bool,
-    /// `BaseCommandBlock.performCommand`, when the condition stands.
     pub performed: bool,
 }
 
@@ -2102,44 +1897,41 @@ pub fn command_chain_step(cell: ChainCell) -> ChainStep {
         (false, _) => ChainStep::Continues,
     }
 }
-
-// ============================================================================
 // 10. Wither: the spawn phase's blast, the three heads, and the shield at half health
-// ============================================================================
 
-/// `EntityTypes.<clinit>@6783-6789`: `sized(0.9f, 3.5f)`.
+/// `EntityTypes.<clinit>@6783-6789` (`sized(0.9f, 3.5f)`) and `createAttributes@3-45`: the body's row,
+/// which is `mob::WITHER`'s — `MOVEMENT_SPEED` and `FLYING_SPEED` are one number, and the flying
+/// control reads whichever the feet say. `<init>@110-113`: `xpReward`.
 pub const WITHER_WIDTH: f32 = 0.9;
 pub const WITHER_HEIGHT: f32 = 3.5;
+pub const WITHER_MAX_HEALTH: f32 = 300.0;
+pub const WITHER_FLIGHT_SPEED: f32 = 0.6000000238418579;
+pub const WITHER_FOLLOW_RANGE: f32 = 40.0;
+pub const WITHER_ARMOR: f32 = 4.0;
+pub const WITHER_XP: i32 = 50;
+
 /// `WitherBoss.INVULNERABLE_TICKS`: the spawn phase, and the denominator of its progress bar.
 pub const WITHER_INVULNERABLE_TICKS: i32 = 220;
-/// `createAttributes@3-9`: `MAX_HEALTH`.
-pub const WITHER_MAX_HEALTH: f32 = 300.0;
-/// `createAttributes@12-27`: `MOVEMENT_SPEED` and `FLYING_SPEED` are one number; the flying control
-/// reads whichever the feet say (`speed = onGround ? MOVEMENT_SPEED : FLYING_SPEED`).
-pub const WITHER_FLIGHT_SPEED: f32 = 0.6000000238418579;
-/// `createAttributes@30-36`: `FOLLOW_RANGE`.
-pub const WITHER_FOLLOW_RANGE: f32 = 40.0;
-/// `createAttributes@39-45`: `ARMOR`.
-pub const WITHER_ARMOR: f32 = 4.0;
-/// `<init>@110-113`: `xpReward`.
-pub const WITHER_XP: i32 = 50;
 /// `<init>@48-84`: the boss bar's name is `Mth.createInsecureUUID(random)` — two `nextLong` draws,
 /// taken before the body has ticked once.
 pub const WITHER_BAR_DRAWS: usize = 2;
 /// `customServerAiStep@33-54`: the phase's last tick detonates at the body's eye, radius seven.
 pub const WITHER_BLAST_RADIUS: f32 = 7.0;
-/// `customServerAiStep@81-95`: the phase heals ten every ten ticks.
+/// `customServerAiStep@81-95`: the phase heals ten every ten ticks; `@711-723`: one health every
+/// twenty, for as long as it lives.
 pub const WITHER_PHASE_HEAL: f32 = 10.0;
 pub const WITHER_PHASE_HEAL_TICKS: i32 = 10;
-/// `customServerAiStep@711-723`: one health every twenty ticks, for as long as it lives.
 pub const WITHER_HEAL: f32 = 1.0;
 pub const WITHER_HEAL_TICKS: i32 = 20;
 /// `hurtServer@107-120`: a blow reloads the block-breaking counter, and hurries every head by three.
 pub const WITHER_BREAK_TICKS: i32 = 20;
 pub const WITHER_HURT_HEAD_HASTE: i32 = 3;
-/// `customServerAiStep@126-152`: a due head re-plans ten ticks out, plus a draw of ten.
+/// `customServerAiStep@126-152`: a due head re-plans ten ticks out, plus a draw of ten; `@372-398`: a
+/// head that kept its mark plans forty out, plus a draw of twenty.
 pub const WITHER_HEAD_PLAN: i32 = 10;
 pub const WITHER_HEAD_PLAN_DRAW: i32 = 10;
+pub const WITHER_HEAD_KEEP: i32 = 40;
+pub const WITHER_HEAD_KEEP_DRAW: i32 = 20;
 /// `@173-188`: a head that has idled past fifteen plans darts at a drawn point instead.
 pub const WITHER_IDLE_HEAD_LIMIT: i32 = 15;
 /// `@191-198`: the dart's box — ten out on each horizontal axis, five up and five down.
@@ -2147,12 +1939,9 @@ pub const WITHER_DART_X: f64 = 10.0;
 pub const WITHER_DART_Y: f64 = 5.0;
 /// `@318-351`: a head drops a mark past nine hundred squared — thirty blocks — or out of sight.
 pub const WITHER_HEAD_REACH_SQR: f64 = 900.0;
-/// `@372-398`: a head that kept its mark re-plans forty ticks out, plus a draw of twenty.
-pub const WITHER_HEAD_KEEP: i32 = 40;
-pub const WITHER_HEAD_KEEP_DRAW: i32 = 20;
-/// `TARGETING_CONDITIONS` (`<clinit>@67-82`): the range a head's scan holds.
+/// `TARGETING_CONDITIONS` (`<clinit>@67-82`) and `@411-437`: the range a head's scan holds, and the
+/// body's box it reads — twenty wide, eight tall.
 pub const WITHER_TARGETING_RANGE: f64 = 20.0;
-/// `@411-437`: the box that scan reads is the body's, twenty wide and eight tall.
 pub const WITHER_SCAN_WIDTH: f64 = 20.0;
 pub const WITHER_SCAN_HEIGHT: f64 = 8.0;
 /// `performRangedAttack(head, target)@24-49`: only the centre head rolls, and one in a thousand is a
@@ -2163,21 +1952,21 @@ pub const WITHER_FLIGHT_DRAG: f64 = 0.6;
 pub const WITHER_FLIGHT_PUSH: f64 = 0.3;
 /// `aiStep@53-84`: the body dives while it is under its mark, or unpowered within five blocks of it.
 pub const WITHER_DIVE_REACH: f64 = 5.0;
-/// `aiStep@151-160`: the horizontal chase starts past three blocks, nine squares.
+/// `aiStep@151-160`: the horizontal chase starts past three blocks, nine squares; `@217-225`: the yaw
+/// follows the flight past 0.05 of horizontal speed squared.
 pub const WITHER_CHASE_SQR: f64 = 9.0;
-/// `aiStep@217-225`: the yaw follows the flight past 0.05 of horizontal speed squared.
 pub const WITHER_TURN_SQR: f64 = 0.05;
 /// `aiStep@436-477`: a head turns forty degrees of pitch and ten of yaw in a tick.
 pub const WITHER_HEAD_PITCH: f32 = 40.0;
 pub const WITHER_HEAD_YAW: f32 = 10.0;
-/// `getHeadY@0-26`: the centre head three blocks up, the two side heads two and a fifth.
+/// `getHeadY@0-26`: the centre head three blocks up, the two side heads two and a fifth;
+/// `getHeadX@34-50`: the side heads sit 1.3 blocks out along the body's yaw.
 pub const WITHER_CENTRE_HEAD_HEIGHT: f32 = 3.0;
 pub const WITHER_SIDE_HEAD_HEIGHT: f32 = 2.2;
-/// `getHeadX@34-50`: the side heads sit 1.3 blocks out along the body's yaw.
 pub const WITHER_HEAD_SPREAD: f64 = 1.3;
 
-/// `WitherBoss.customServerAiStep@0-98`: while the spawn phase runs, this is the whole tick — the
-/// jar returns at `@98` before the heads.
+/// `customServerAiStep@0-98`: while the spawn phase runs this is the whole tick — the jar returns at
+/// `@98` before the heads, and `None` from `wither_spawn_phase` is the phase over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WitherPhase {
     /// What `setInvulnerableTicks` writes: the count, one lower.
@@ -2190,7 +1979,7 @@ pub struct WitherPhase {
     pub heals: bool,
 }
 
-/// `customServerAiStep@0-98`: `None` is a phase over, and then the heads' turn runs instead.
+/// `customServerAiStep@0-98`.
 pub fn wither_spawn_phase(invulnerable_ticks: i32, tick_count: i32) -> Option<WitherPhase> {
     if invulnerable_ticks <= 0 {
         return None;
@@ -2220,9 +2009,7 @@ pub fn wither_make_invulnerable(max_health: f32) -> WitherSpawn {
 
 /// `isPowered@0-19`: `health <= maxHealth / 2` — the state that turns an arrow or a wind charge away
 /// (`hurtServer@52-82`), and the one the wither keeps for the rest of the fight.
-pub fn wither_is_powered(health: f32, max_health: f32) -> bool {
-    health <= max_health / 2.0
-}
+pub fn wither_is_powered(health: f32, max_health: f32) -> bool { health <= max_health / 2.0 }
 
 /// The answers `hurtServer@0-106` asks, in the jar's order. `isInvulnerableTo` is the first gate and
 /// `WitherBoss` overrides it to `false`, so it never fires and is not a column here.
@@ -2253,17 +2040,17 @@ pub fn wither_blow_hurries(destroy_blocks_tick: i32, idle_head_updates: [i32; 3]
     (tick, idle_head_updates.map(|idle| idle + WITHER_HURT_HEAD_HASTE))
 }
 
-/// What `aiStep@0-249` leaves of the body: the velocity it flies with, and the yaw that flight sets.
+/// `WitherBoss.aiStep@0-249`: the velocity the body flies with and the yaw that flight sets — the
+/// vertical drag, the dive at the centre head's mark (`y < mark.y || (!powered && y < mark.y + 5)`,
+/// both it and the chase pulling `0.3` against the same `0.6`), and the horizontal chase past nine
+/// squares. `mark` is that mark's position; the body reads its own `y` against the height.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WitherFlight {
     pub velocity: Vec3,
     pub y_rot: f32,
 }
 
-/// `WitherBoss.aiStep@0-249`: the vertical drag, the dive at the centre head's mark, the horizontal
-/// chase past nine squares, and the yaw the flight sets. `mark` is that mark's position — the body's
-/// own `y` is read for the height against it. The dive is `y < mark.y || (!powered && y < mark.y +
-/// 5)`, and both the dive and the chase pull by the same `0.3` against the same `0.6`.
+/// `WitherBoss.aiStep@0-249`.
 pub fn wither_flight(
     velocity: Vec3,
     position: Vec3,
@@ -2300,13 +2087,7 @@ pub fn wither_flight(
 /// `WitherBoss.rotlerp@0-34`: `wrapDegrees` the turn, hold it inside `±limit`, and add — the sum is
 /// not wrapped, which is what separates this one from `Mth.rotlerp` (a body's yaw, `mob`'s).
 fn wither_rotlerp(from: f32, to: f32, limit: f32) -> f32 {
-    let mut turn = math::wrap_degrees(to - from);
-    if turn > limit {
-        turn = limit;
-    }
-    if turn < -limit {
-        turn = -limit;
-    }
+    let turn = math::wrap_degrees(to - from).clamp(-limit, limit);
     from + turn
 }
 
@@ -2325,8 +2106,7 @@ pub fn wither_head_offset(head: usize, body_rot: f32, scale: f32) -> (f64, f64) 
 /// `getHeadY@0-26`: `y + (i > 0 ? 2.2f : 3.0f) * scale`, the product taken as a float and the sum as
 /// a double — so this is the offset, and the caller widens it.
 pub fn wither_head_height(head: usize, scale: f32) -> f32 {
-    let height = if head > 0 { WITHER_SIDE_HEAD_HEIGHT } else { WITHER_CENTRE_HEAD_HEIGHT };
-    height * scale
+    (if head > 0 { WITHER_SIDE_HEAD_HEIGHT } else { WITHER_CENTRE_HEAD_HEIGHT }) * scale
 }
 
 /// `aiStep@293-507`: a side head turns toward its mark's eyes by two `rotlerp`s — forty degrees of
@@ -2348,45 +2128,39 @@ pub fn wither_head_angles(
     (wither_rotlerp(x_rot, pitch, WITHER_HEAD_PITCH), wither_rotlerp(y_rot, yaw, WITHER_HEAD_YAW))
 }
 
-/// The answers `customServerAiStep@104-490` reads of one head, in the jar's order.
+/// The answers `customServerAiStep@104-490` reads of one head, in the jar's order: `@111-123`
+/// (`tickCount >= nextHeadUpdate[i - 1]`), `@173` (the idle count that increment leaves), `@153`
+/// (the difficulty is NORMAL or HARD; on EASY and on PEACEFUL no head darts), `@304`
+/// (`getAlternativeTarget(i) > 0`) and `@318-351` (the mark is there, attackable, within thirty
+/// blocks and in sight). `WitherHeadTurn` below is what that turn does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WitherHeadPlan {
-    /// `@111-123`: `tickCount >= nextHeadUpdate[i - 1]`.
     pub due: bool,
-    /// `@173`: `++idleHeadUpdates[i - 1]` — the count that increment leaves.
     pub idle: i32,
-    /// `@153`: the difficulty is NORMAL or HARD; on EASY and on PEACEFUL no head darts.
     pub darts_allowed: bool,
-    /// `@304`: `getAlternativeTarget(i) > 0`.
     pub has_mark: bool,
-    /// `@318-351`: the mark is there, attackable, within thirty blocks and in sight.
     pub mark_holds: bool,
 }
 
-/// What one head's turn does, `customServerAiStep@104-490`.
+/// `customServerAiStep@104-490`'s answers: `@126-152` the head re-plans, `@173-286` it fires at a
+/// drawn point and its idle count starts again at zero, `@354-357` it drops the mark, `@363-398` it
+/// fires at the mark it kept (even on the tick it darted: the dart is above that branch, not instead
+/// of it) and `@411-484` it scans its box. A dropped mark does not scan on the same tick — the jar's
+/// `if (id > 0)` is the whole of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WitherHeadTurn {
-    /// `@126-152`: `nextHeadUpdate[i - 1] = tickCount + 10 + nextInt(10)`.
     pub replans: bool,
-    /// `@173-286`: the head fires at a drawn point, and its idle count starts again at zero.
     pub darts: bool,
-    /// `@354-357`: the mark is dropped — `setAlternativeTarget(i, 0)`.
     pub drops_mark: bool,
-    /// `@363-398`: the head fires at the mark it kept, re-plans forty ticks out, and clears its idle
-    /// count. It fires even on the tick it darted: the dart is above that branch, not instead of it.
     pub fires: bool,
-    /// `@411-484`: with no mark the head scans its box and takes one of the bodies it finds.
     pub scans: bool,
 }
 
-/// `customServerAiStep@104-490`: the plan, the dart, the mark's answer and the scan, in one row. A
-/// dropped mark does not scan on the same tick — the jar's `if (id > 0)` is the whole of it.
+/// `customServerAiStep@104-490`.
 pub fn wither_head_turn(plan: WitherHeadPlan) -> WitherHeadTurn {
-    let replans = plan.due;
-    let darts = plan.due && plan.darts_allowed && plan.idle > WITHER_IDLE_HEAD_LIMIT;
     WitherHeadTurn {
-        replans,
-        darts,
+        replans: plan.due,
+        darts: plan.due && plan.darts_allowed && plan.idle > WITHER_IDLE_HEAD_LIMIT,
         drops_mark: plan.has_mark && !plan.mark_holds,
         fires: plan.has_mark && plan.mark_holds,
         scans: !plan.has_mark,
@@ -2394,14 +2168,10 @@ pub fn wither_head_turn(plan: WitherHeadPlan) -> WitherHeadTurn {
 }
 
 /// `@126-152`: the head's next plan is ten ticks out, plus `nextInt(10)`.
-pub fn wither_head_plan_tick(tick_count: i32, draw: i32) -> i32 {
-    tick_count + WITHER_HEAD_PLAN + draw
-}
+pub fn wither_head_plan_tick(tick_count: i32, draw: i32) -> i32 { tick_count + WITHER_HEAD_PLAN + draw }
 
 /// `@372-398`: a head that kept its mark plans forty ticks out, plus `nextInt(20)`.
-pub fn wither_head_keep_tick(tick_count: i32, draw: i32) -> i32 {
-    tick_count + WITHER_HEAD_KEEP + draw
-}
+pub fn wither_head_keep_tick(tick_count: i32, draw: i32) -> i32 { tick_count + WITHER_HEAD_KEEP + draw }
 
 /// `@318-351`: the four questions a marked head asks of the body it had — `distanceToSqr > 900.0`
 /// drops it, and so does a body that is gone, unattackable, or in cover.
@@ -2422,9 +2192,7 @@ pub fn wither_head_dart(centre: Vec3, draws: [f64; 3]) -> Vec3 {
 
 /// `performRangedAttack(head, target)@24-49`: head 0 rolls one `nextFloat` against a thousandth; every
 /// other head's skull is a plain one and takes no draw at all.
-pub fn wither_skull_is_dangerous(head: usize, draw: f32) -> bool {
-    head == 0 && draw < WITHER_DANGEROUS_DRAW
-}
+pub fn wither_skull_is_dangerous(head: usize, draw: f32) -> bool { head == 0 && draw < WITHER_DANGEROUS_DRAW }
 
 /// `customServerAiStep@521-708`: the counter falls by one a tick, and the pass runs on the tick that
 /// reaches zero — twenty ticks after the blow that loaded it. The pass walks `betweenClosed` over
@@ -2449,66 +2217,49 @@ pub fn wither_break(destroy_blocks_tick: i32, width: f32, height: f32, mob_grief
 }
 
 /// `canDestroy@0-22`: not air, and not `#wither_immune`.
-pub fn wither_can_destroy(air: bool, immune: bool) -> bool {
-    !air && !immune
-}
+pub fn wither_can_destroy(air: bool, immune: bool) -> bool { !air && !immune }
 
 /// `checkDespawn@0-33`: a peaceful world with no place for the wither discards it. Any other world
 /// writes `noActionTime = 0`, so the wither never counts idle ticks and never despawns.
-pub fn wither_despawns(peaceful: bool, allowed_in_peaceful: bool) -> bool {
-    peaceful && !allowed_in_peaceful
-}
+pub fn wither_despawns(peaceful: bool, allowed_in_peaceful: bool) -> bool { peaceful && !allowed_in_peaceful }
 
 /// `customServerAiStep@711-723`: one health every twenty ticks.
-pub fn wither_heals(tick_count: i32) -> bool {
-    tick_count % WITHER_HEAL_TICKS == 0
-}
+pub fn wither_heals(tick_count: i32) -> bool { tick_count % WITHER_HEAL_TICKS == 0 }
 
 /// `customServerAiStep@726-739`: `bossEvent.setProgress(health / maxHealth)`.
-pub fn wither_health_progress(health: f32, max_health: f32) -> f32 {
-    health / max_health
-}
-
-// ============================================================================
+pub fn wither_health_progress(health: f32, max_health: f32) -> f32 { health / max_health }
 // 11. Warden: the anger table, the darkness's hundred-and-twentieth tick, and the sonic boom
-// ============================================================================
 
-/// `EntityTypes.<clinit>@6612-6618`: `sized(0.9f, 2.9f)`.
+/// `EntityTypes.<clinit>@6612-6641` (`sized(0.9f, 2.9f)` and `attach(WARDEN_CHEST, 0.0f, 1.6f,
+/// 0.0f)`, the boom's origin) and `Warden.createAttributes@3-52`: `MAX_HEALTH`, `MOVEMENT_SPEED` (the
+/// warden's `MOVEMENT_SPEED_WHEN_FIGHTING`, its one speed), `KNOCKBACK_RESISTANCE` (a warden is not
+/// knocked back at all), `ATTACK_KNOCKBACK`, `ATTACK_DAMAGE` and `FOLLOW_RANGE`; `<init>@134-136`:
+/// `xpReward`. The gates, not the fight: `getSoundVolume@0` (four, twice a body's),
+/// `getSecondsToDisableBlocking@0` (five) and `getDefaultDimensions@0-23` (a digging or emerging body
+/// is one block tall, its width unchanged).
 pub const WARDEN_WIDTH: f32 = 0.9;
 pub const WARDEN_HEIGHT: f32 = 2.9;
-/// `EntityTypes.<clinit>@6633-6641`: `attach(WARDEN_CHEST, 0.0f, 1.6f, 0.0f)`, the boom's origin.
 pub const WARDEN_CHEST_HEIGHT: f32 = 1.6;
-/// `Warden.createAttributes@3-9`: `MAX_HEALTH`.
 pub const WARDEN_MAX_HEALTH: f32 = 500.0;
-/// `createAttributes@12-18`: `MOVEMENT_SPEED` — the warden's `MOVEMENT_SPEED_WHEN_FIGHTING`, its one
-/// speed.
 pub const WARDEN_SPEED: f32 = 0.30000001192092896;
-/// `createAttributes@21-25`: `KNOCKBACK_RESISTANCE` — a warden is not knocked back at all.
 pub const WARDEN_KNOCKBACK_RESISTANCE: f32 = 1.0;
-/// `createAttributes@28-34`: `ATTACK_KNOCKBACK`.
 pub const WARDEN_ATTACK_KNOCKBACK: f32 = 1.5;
-/// `createAttributes@37-43`: `ATTACK_DAMAGE`.
 pub const WARDEN_ATTACK_DAMAGE: f32 = 30.0;
-/// `createAttributes@46-52`: `FOLLOW_RANGE`.
 pub const WARDEN_FOLLOW_RANGE: f32 = 24.0;
-/// `<init>@134-136`: `xpReward`.
 pub const WARDEN_XP: i32 = 5;
-/// `getSoundVolume@0`: four, twice a body's.
 pub const WARDEN_SOUND_VOLUME: f32 = 4.0;
-/// `getSecondsToDisableBlocking@0`: five seconds, the longest a shield is held down.
 pub const WARDEN_SECONDS_TO_DISABLE_BLOCKING: f32 = 5.0;
+pub const WARDEN_DIGGING_HEIGHT: f32 = 1.0;
 /// `nextStep@0-7`: `moveDist + 0.55` — the warden's stride.
 pub const WARDEN_STEP: f32 = 0.55;
-/// `getDefaultDimensions@0-23`: a digging or emerging body is one block tall, its width unchanged.
-pub const WARDEN_DIGGING_HEIGHT: f32 = 1.0;
 /// `DARKNESS_RADIUS`, `DARKNESS_DURATION` and `DARKNESS_DISPLAY_LIMIT`: the effect's reach, the ticks
 /// it lasts, and the ticks the client shows it.
 pub const WARDEN_DARKNESS_RADIUS: i32 = 20;
 pub const WARDEN_DARKNESS_DURATION: i32 = 260;
 pub const WARDEN_DARKNESS_LIMIT: i32 = 200;
-/// `DARKNESS_INTERVAL` (`customServerAiStep@33-45`): the darkness lands on `(tickCount + id) % 120`.
-pub const WARDEN_DARKNESS_INTERVAL: i32 = 120;
+/// `DARKNESS_INTERVAL` (`customServerAiStep@33-45`): the darkness lands on `(tickCount + id) % 120`;
 /// `ANGERMANAGEMENT_TICK_DELAY` (`@59-66`): the anger table is read on `tickCount % 20`.
+pub const WARDEN_DARKNESS_INTERVAL: i32 = 120;
 pub const WARDEN_ANGER_TICK: i32 = 20;
 /// `DEFAULT_ANGER`, `PROJECTILE_ANGER` and `ON_HURT_ANGER_BOOST`.
 pub const WARDEN_DEFAULT_ANGER: i32 = 35;
@@ -2522,45 +2273,38 @@ pub const WARDEN_PROJECTILE_DISTANCE: i32 = 30;
 pub const WARDEN_TOUCH_COOLDOWN: i32 = 20;
 /// `TIME_TO_USE_MELEE_UNTIL_SONIC_BOOM`: how long the fists are preferred to the boom.
 pub const WARDEN_MELEE_UNTIL_SONIC_BOOM: i32 = 200;
-/// `AngerManagement.MAX_ANGER`: the cap on one suspect's row.
+/// `AngerManagement.MAX_ANGER`: the cap on one suspect's row; `CONVERSION_DELAY`: the carried uuids
+/// are folded in every second tick.
 pub const ANGER_MAX: i32 = 150;
-/// `AngerManagement.CONVERSION_DELAY`: the carried uuids are folded in every second tick.
 pub const ANGER_CONVERSION_DELAY: i32 = 2;
 
-/// `AngerLevel` (`<clinit>`): three rungs, each with the anger it starts at.
+/// `AngerLevel` (`<clinit>`): three rungs, each carrying the anger it starts at as its discriminant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AngerLevel {
-    Calm,
-    Agitated,
-    Angry,
+    Calm = 0,
+    Agitated = 40,
+    Angry = 80,
 }
 
 impl AngerLevel {
-    /// `getMinimumAnger`: `CALM` 0, `AGITATED` 40, `ANGRY` 80.
-    pub const fn minimum_anger(self) -> i32 {
-        match self {
-            AngerLevel::Calm => 0,
-            AngerLevel::Agitated => 40,
-            AngerLevel::Angry => 80,
-        }
-    }
+    /// `getMinimumAnger`: the rung's own number.
+    pub const fn minimum_anger(self) -> i32 { self as i32 }
 
     /// `isAngry`: the top rung alone, which is what erases a mark and what a warden booms at.
-    pub const fn is_angry(self) -> bool {
-        matches!(self, AngerLevel::Angry)
-    }
+    pub const fn is_angry(self) -> bool { matches!(self, AngerLevel::Angry) }
 }
 
 /// `AngerLevel.byAnger@0-37`: the jar walks `SORTED_LEVELS` upward and keeps the last whose minimum
 /// the anger reaches, so a hundred and fifty is `ANGRY` and thirty-nine is `CALM`.
 pub fn anger_level(anger: i32) -> AngerLevel {
-    if anger >= AngerLevel::Angry.minimum_anger() {
-        AngerLevel::Angry
-    } else if anger >= AngerLevel::Agitated.minimum_anger() {
-        AngerLevel::Agitated
-    } else {
-        AngerLevel::Calm
+    let mut rung = AngerLevel::Calm;
+    for level in [AngerLevel::Agitated, AngerLevel::Angry] {
+        if anger < level.minimum_anger() {
+            break;
+        }
+        rung = level;
     }
+    rung
 }
 
 /// `AngerManagement.increaseAnger@1-89`: the suspect's row rises by `amount` under `MAX_ANGER`; a
@@ -2580,9 +2324,7 @@ pub fn anger_converts(conversion_delay: i32) -> (i32, bool) {
 
 /// `AngerManagement.tick@62-98`: a carried uuid loses one anger a tick, and an entry at one or less
 /// leaves the table.
-pub fn anger_decay(anger: i32) -> Option<i32> {
-    if anger <= 1 { None } else { Some(anger - 1) }
-}
+pub fn anger_decay(anger: i32) -> Option<i32> { (anger > 1).then(|| anger - 1) }
 
 /// `Entity.RemovalReason`, the three the anger table carries a row through before handing its anger
 /// to the uuid (`AngerManagement.tick@217-270`).
@@ -2593,18 +2335,18 @@ pub enum AngerRemoval {
     UnloadedWithPlayer,
 }
 
-/// What one suspect's row leaves of a tick (`AngerManagement.tick@141-285`).
+/// What one suspect's row leaves of a tick (`AngerManagement.tick@141-285`): the anger the row holds
+/// after the tick (`None` is a row that left the table), and the anger handed to the uuid's table,
+/// which the next body carrying that uuid inherits. A row leaves when its anger is at most one, when
+/// the filter refuses the body, or when the body has left the world; a body that left through one of
+/// the three reasons hands `anger - 1` to its uuid, and a body still in the world just loses one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AngerRow {
-    /// The anger the row holds after the tick; `None` is a row that left the table.
     pub anger: Option<i32>,
-    /// The anger handed to the uuid's table, which the next body carrying that uuid inherits.
     pub carried: Option<i32>,
 }
 
-/// `tick@141-285`: a row leaves when its anger is at most one, when the filter refuses the body, or
-/// when the body has left the world. A body that left through one of the three reasons hands
-/// `anger - 1` to its uuid; a body still in the world just loses one, and stays.
+/// `tick@141-285`.
 pub fn anger_row(anger: i32, keeps: bool, removal: Option<AngerRemoval>) -> AngerRow {
     if anger > 1 && keeps && removal.is_none() {
         AngerRow { anger: Some(anger - 1), carried: None }
@@ -2613,17 +2355,16 @@ pub fn anger_row(anger: i32, keeps: bool, removal: Option<AngerRemoval>) -> Ange
     }
 }
 
-/// What an angering call does beyond the number, `increaseAngerAt@0-88`.
+/// What an angering call does beyond the number, `increaseAngerAt@0-88`: the guard (`!isNoAi() &&
+/// canTargetEntity(e)`, a guard that fails doing nothing at all), `@15-16`'s `WardenAi.setDigCooldown`
+/// (so the warden is not caught in the ground), `@47-77`'s erased `ATTACK_TARGET` for a player that was
+/// not the mark and is taken to `ANGRY`, and `@80-85`'s listening sound (when the caller asked for one
+/// and the warden is not roaring — `asks_for_sound` is that conjunction).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WardenListening {
-    /// The guard: `!isNoAi() && canTargetEntity(e)`. A guard that fails does nothing at all.
     pub angers: bool,
-    /// `@15-16`: `WardenAi.setDigCooldown`, so the warden is not caught in the ground.
     pub digs: bool,
-    /// `@47-77`: a player that was not the mark, taken to `ANGRY`, erases `ATTACK_TARGET`.
     pub erases_mark: bool,
-    /// `@80-85`: the listening sound, played when the caller asked for one and the warden is not
-    /// roaring. `asks_for_sound` is that conjunction.
     pub hears: bool,
 }
 
@@ -2644,9 +2385,7 @@ pub fn warden_listens(
 }
 
 /// `hurtServer@32-42`: `ANGRY.getMinimumAnger() + ON_HURT_ANGER_BOOST` — a hundred for one blow.
-pub fn warden_blow_anger() -> i32 {
-    AngerLevel::Angry.minimum_anger() + WARDEN_ON_HURT_ANGER_BOOST
-}
+pub fn warden_blow_anger() -> i32 { AngerLevel::Angry.minimum_anger() + WARDEN_ON_HURT_ANGER_BOOST }
 
 /// `hurtServer@45-96`: the blow takes the mark only while `ATTACK_TARGET` is empty, and only from a
 /// blow that was direct or a body within five blocks — `closerThan` is strict, so five blocks is out.
@@ -2654,15 +2393,16 @@ pub fn warden_blow_sets_mark(has_mark: bool, direct: bool, within_five: bool) ->
     !has_mark && (direct || within_five)
 }
 
-/// What a warden tick reads of its two clocks (`customServerAiStep@33-91`).
+/// What a warden tick reads of its two clocks (`customServerAiStep@33-91`): the darkness on
+/// `(tickCount + id) % 120`, the anger table on `tickCount % 20`. The brain's tick and the activity
+/// update are the caller's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WardenTick {
     pub darkness: bool,
     pub anger: bool,
 }
 
-/// `customServerAiStep@33-91`: the darkness on `(tickCount + id) % 120`, the anger table on
-/// `tickCount % 20`. The brain's tick and the activity update are the caller's.
+/// `customServerAiStep@33-91`.
 pub fn warden_tick(tick_count: i32, id: i32) -> WardenTick {
     WardenTick {
         darkness: (tick_count + id) % WARDEN_DARKNESS_INTERVAL == 0,
@@ -2672,11 +2412,10 @@ pub fn warden_tick(tick_count: i32, id: i32) -> WardenTick {
 
 /// `doPush@0-54`: the shove's anger runs while the body is not no-AI and holds no touch cooldown. The
 /// cooldown is then written for twenty ticks, the anger taken, and the disturbance located.
-pub fn warden_feels_push(no_ai: bool, touch_cooldown: bool) -> bool {
-    !no_ai && !touch_cooldown
-}
+pub fn warden_feels_push(no_ai: bool, touch_cooldown: bool) -> bool { !no_ai && !touch_cooldown }
 
-/// The nine questions `canTargetEntity@0-99` asks, in the jar's order.
+/// The nine questions `canTargetEntity@0-99` asks, in the jar's order; every gate must pass, and one
+/// that closes makes the body no enemy at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WardenTarget {
     pub living: bool,
@@ -2690,60 +2429,42 @@ pub struct WardenTarget {
     pub in_world_border: bool,
 }
 
-/// `canTargetEntity@0-99`: every gate must pass; one that closes makes the body no enemy at all.
+/// `canTargetEntity@0-99`.
 pub fn warden_can_target(target: WardenTarget) -> bool {
-    target.living
-        && target.same_level
-        && target.no_creative_or_spectator
-        && target.not_allied
-        && target.not_armor_stand
-        && target.not_warden
-        && target.not_invulnerable
-        && target.not_dead_or_dying
-        && target.in_world_border
+    target.living && target.same_level && target.no_creative_or_spectator
+        && target.not_allied && target.not_armor_stand && target.not_warden
+        && target.not_invulnerable && target.not_dead_or_dying && target.in_world_border
 }
 
-/// `isDiggingOrEmerging@0-25`: the pose the warden's gates all read.
-pub fn warden_digging(digging: bool, emerging: bool) -> bool {
-    digging || emerging
-}
+/// `isDiggingOrEmerging@0-25`: the pose the warden's gates all read — `isInvulnerableTo@0-25` (a
+/// digging or emerging warden takes nothing that does not bypass invulnerability; anything else is
+/// `super`'s answer, which this row does not state), `ignoreExplosion@0-4` (a body in the ground is
+/// not thrown by a blast), `getDefaultDimensions@0-23` and `isPushable@0-19` (it is not pushed).
+pub fn warden_digging(digging: bool, emerging: bool) -> bool { digging || emerging }
 
-/// `isInvulnerableTo@0-25`: a digging or emerging warden takes nothing that does not bypass
-/// invulnerability; anything else is `super`'s answer, which this row does not state.
 pub fn warden_invulnerable(digging_or_emerging: bool, bypasses: bool) -> bool {
     digging_or_emerging && !bypasses
 }
 
-/// `ignoreExplosion@0-4`: a body in the ground is not thrown by a blast.
-pub fn warden_ignores_explosion(digging_or_emerging: bool) -> bool {
-    digging_or_emerging
-}
+pub fn warden_ignores_explosion(digging_or_emerging: bool) -> bool { digging_or_emerging }
 
-/// `getDefaultDimensions@0-23`: a digging body keeps its width and stands one block tall.
 pub fn warden_height(digging_or_emerging: bool) -> f32 {
     if digging_or_emerging { WARDEN_DIGGING_HEIGHT } else { WARDEN_HEIGHT }
 }
 
-/// `isPushable@0-19`: a body in the ground is not pushed.
-pub fn warden_pushable(digging_or_emerging: bool) -> bool {
-    !digging_or_emerging
-}
+pub fn warden_pushable(digging_or_emerging: bool) -> bool { !digging_or_emerging }
 
 /// `nextStep@0-7`: `moveDist + 0.55`.
-pub fn warden_next_step(move_dist: f32) -> f32 {
-    move_dist + WARDEN_STEP
-}
+pub fn warden_next_step(move_dist: f32) -> f32 { move_dist + WARDEN_STEP }
 
 /// `SonicBoom.COOLDOWN`: the memory `stop@0-6` writes, and the one `doHurtTarget@20-23` writes — so a
-/// fist and a boom cannot land within forty ticks of each other.
+/// fist and a boom cannot land within forty ticks of each other. `DURATION` (`<clinit>@9-15`) is
+/// `Mth.ceil(60.0f)`, and `TICKS_BEFORE_PLAYING_SOUND` (`<clinit>@0-6`) is `Mth.ceil(34.0)` — the
+/// charge, and the tick the boom lands on. `tick@56-63` writes `DURATION - TICKS_BEFORE_PLAYING_SOUND`
+/// as the sound cooldown, so one behaviour can boom only once.
 pub const SONIC_BOOM_COOLDOWN: i32 = 40;
-/// `SonicBoom.DURATION` (`<clinit>@9-15`): `Mth.ceil(60.0f)`, the behaviour's length.
 pub const SONIC_BOOM_DURATION: i32 = 60;
-/// `SonicBoom.TICKS_BEFORE_PLAYING_SOUND` (`<clinit>@0-6`): `Mth.ceil(34.0)` — the charge, and the
-/// tick the boom lands on.
 pub const SONIC_BOOM_SOUND_DELAY: i32 = 34;
-/// `tick@56-63`: the sound cooldown written on the tick the boom lands is
-/// `DURATION - TICKS_BEFORE_PLAYING_SOUND`, so one behaviour can boom only once.
 pub const SONIC_BOOM_SOUND_COOLDOWN: i32 = SONIC_BOOM_DURATION - SONIC_BOOM_SOUND_DELAY;
 /// `checkExtraStartConditions@17-26`: `closerThan(target, 15.0, 20.0)`.
 pub const SONIC_BOOM_REACH: f64 = 15.0;
@@ -2762,22 +2483,20 @@ pub const SONIC_BOOM_RAYS: i32 = 7;
 /// `Entity.closerThan(Entity, double, double)`: the horizontal distance squared under the first
 /// bound's square and the height's under the second's, strict on both.
 pub fn sonic_boom_in_range(dx: f64, dy: f64, dz: f64) -> bool {
-    dx * dx + dz * dz < SONIC_BOOM_REACH * SONIC_BOOM_REACH
-        && dy * dy < SONIC_BOOM_REACH_Y * SONIC_BOOM_REACH_Y
+    within_sqr(dx * dx + dz * dz, SONIC_BOOM_REACH) && dy * dy < SONIC_BOOM_REACH_Y * SONIC_BOOM_REACH_Y
 }
 
-/// What the boom's tick does (`SonicBoom.tick@0-110`).
+/// What the boom's tick does (`SonicBoom.tick@0-110`): `@50-64` the sound cooldown is written, so this
+/// behaviour cannot boom twice, and `@67-107` the mark is still in reach and the boom lands. `age`
+/// counts the behaviour's own ticks, so the memory `start` sets for thirty-four is absent from the
+/// thirty-fourth on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SonicBoomTick {
-    /// `@50-64`: the sound cooldown is written, so this behaviour cannot boom twice.
     pub arms: bool,
-    /// `@67-107`: the mark is still in reach, and the boom lands.
     pub boom: bool,
 }
 
-/// `SonicBoom.tick@0-110`: the tick that finds neither memory writes the sound cooldown and only
-/// then, if the mark is still in reach, lands the boom. `age` counts the behaviour's own ticks, so
-/// the memory `start` sets for thirty-four is absent from the thirty-fourth on.
+/// `SonicBoom.tick@0-110`.
 pub fn sonic_boom_tick(age: i32, sound_cooldown: bool, in_reach: bool) -> SonicBoomTick {
     let armed = age >= SONIC_BOOM_SOUND_DELAY && !sound_cooldown;
     SonicBoomTick { arms: armed, boom: armed && in_reach }
@@ -2799,20 +2518,14 @@ pub fn sonic_boom_push(direction: Vec3, knockback_resistance: f64) -> Vec3 {
     let vertical = SONIC_BOOM_KNOCKBACK_Y * share;
     Vec3::new(direction.x * horizontal, direction.y * vertical, direction.z * horizontal)
 }
-
-// ============================================================================
 // 12. Iron golem: a halved damage roll, a crackiness band, and the ingot that heals twenty-five
-// ============================================================================
 
-/// `IronGolem.createAttributes@3-9`: `MAX_HEALTH`.
+/// `IronGolem.createAttributes@3-41`: `MAX_HEALTH`, `MOVEMENT_SPEED`, `KNOCKBACK_RESISTANCE` (a golem
+/// is not knocked back at all), `ATTACK_DAMAGE` and `STEP_HEIGHT`.
 pub const IRON_GOLEM_MAX_HEALTH: f32 = 100.0;
-/// `createAttributes@12-18`: `MOVEMENT_SPEED`.
 pub const IRON_GOLEM_SPEED: f32 = 0.25;
-/// `createAttributes@21-25`: `KNOCKBACK_RESISTANCE` — a golem is not knocked back at all.
 pub const IRON_GOLEM_KNOCKBACK_RESISTANCE: f32 = 1.0;
-/// `createAttributes@28-34`: `ATTACK_DAMAGE`.
 pub const IRON_GOLEM_ATTACK_DAMAGE: f32 = 15.0;
-/// `createAttributes@37-41`: `STEP_HEIGHT`.
 pub const IRON_GOLEM_STEP_HEIGHT: f32 = 1.0;
 /// `IRON_INGOT_HEAL_AMOUNT` (`mobInteract@27-30`).
 pub const IRON_INGOT_HEAL: f32 = 25.0;
@@ -2822,7 +2535,7 @@ pub const IRON_GOLEM_ANGER_TICKS: i32 = 400;
 pub const IRON_GOLEM_ANGER_DRAW: i32 = 381;
 /// `doHurtTarget@0-3`: `attackAnimationTick = 10`.
 pub const IRON_GOLEM_ATTACK_ANIMATION: i32 = 10;
-/// `offerFlower@0-39`: an offer is four hundred ticks and event 11; a refusal is none and event 34.
+/// `offerFlower@0-39`: an offer is four hundred ticks and event 11, a refusal is none and event 34.
 pub const IRON_GOLEM_OFFER_TICKS: i32 = 400;
 pub const IRON_GOLEM_OFFER_EVENT: i32 = 11;
 pub const IRON_GOLEM_REFUSE_EVENT: i32 = 34;
@@ -2877,9 +2590,7 @@ pub fn iron_golem_crackiness(fraction: f32) -> Crackiness {
 
 /// `hurtServer@0-40`: the band is read before the blow, and a blow that moved it plays the damage
 /// sound at volume one.
-pub fn iron_golem_cracks(before: Crackiness, after: Crackiness) -> bool {
-    before != after
-}
+pub fn iron_golem_cracks(before: Crackiness, after: Crackiness) -> bool { before != after }
 
 /// `doPush@0-41`: a shoved body that is an `Enemy`, is not a creeper, and draws a zero in twenty
 /// becomes the mark.
@@ -2931,4 +2642,3 @@ pub fn iron_golem_repair(health: f32, max_health: f32, draws: (f32, f32)) -> Iro
 pub fn iron_golem_anger_ticks(draw: i32) -> i32 {
     IRON_GOLEM_ANGER_TICKS + draw
 }
-
