@@ -173,6 +173,9 @@ brush_high.txt PASS
 brush_into_water.txt PASS
 brush_onto_slab.txt PASS
 brush_plain.txt PASS
+brush_suspicious_sand.txt FAIL
+campfire_burns_standing_player.txt PASS
+campfire_not_doused_by_flowing_water.txt PASS
 carried_and_head.txt PASS
 chain_of_three.txt PASS
 chipped_anvil_h1.txt PASS
@@ -208,6 +211,9 @@ concrete_powder_into_still_pool.txt PASS
 concrete_powder_into_water-min.txt PASS
 concrete_powder_into_water.txt PASS
 concrete_powder_onto_slab_in_water.txt PASS
+conduit_power_in_rain.txt FAIL
+copper_bulb_cycles_on_signal.txt FAIL
+copper_oxidation_lone_blocks.txt INERT
 corner.txt PASS
 cow_drop_3-min.txt PASS
 cow_drop_3.txt PASS
@@ -284,6 +290,7 @@ fire_outside.txt PASS
 floor_hopper_stays.txt PASS
 follows_lever.txt PASS
 frame_replaced.txt PASS
+furnace_lit_then_dark.txt REFUSED
 gravel_column.txt PASS
 gravel_h1.txt PASS
 gravel_h16.txt PASS
@@ -296,6 +303,7 @@ gravel_short_drop.txt PASS
 gravel_through_water_column-min.txt PASS
 gravel_through_water_column.txt PASS
 half_way_contact.txt PASS
+honeycomb_waxes_copper.txt FAIL
 infinite_source.txt PASS
 inside_obstructed.txt PASS
 into_wire.txt PASS
@@ -374,6 +382,7 @@ player_pearl_throw.txt FAIL
 player_shield_arrow-min.txt PASS
 player_shield_arrow.txt FAIL
 player_stand.txt PASS
+player_takes_bread.txt FAIL
 player_teleport.txt PASS
 player_totem_lethal-min.txt PASS
 player_totem_lethal.txt PASS
@@ -424,6 +433,8 @@ sand_onto_torch.txt PASS
 sand_through_water.txt PASS
 sand_tower_10.txt PASS
 short_pulse.txt PASS
+shulker_box_broken_by_piston.txt REFUSED
+shulker_box_lid_lifts_cow.txt REFUSED
 signal_returns.txt PASS
 skeleton_in_daylight-min-min.txt PASS
 skeleton_in_daylight-min.txt PASS
@@ -433,6 +444,7 @@ slime_structure.txt PASS
 smoke.txt PASS
 snowball_hurts_blaze.txt FAIL
 snowball_throw_arc.txt FAIL
+soul_campfire_burns_double.txt PASS
 source_beside_wire.txt PASS
 step_up.txt PASS
 sticky_pull.txt PASS
@@ -460,6 +472,7 @@ two_bodies.txt PASS
 up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
+villager_wants_the_loaf.txt REFUSED
 w7-10-min-min.txt INERT
 w7-10-min.txt INERT
 wall_arm_under_stone.txt PASS
