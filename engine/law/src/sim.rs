@@ -656,6 +656,12 @@ pub struct SimLivingEntity {
     pub team_rule: TeamCollisionRule,
     pub health: f32,
     pub fall_distance: f64,
+    /// `Entity.remainingFireTicks`: the fire a body carries; the sun lights 160, lava 300, `% 20 == 0`
+    /// is the burn. `LivingEntity.invulnerableTime` is the twenty-tick hold a landed hit takes and
+    /// `lastHurt` the amount it carries, so a smaller hit inside it passes only the excess.
+    pub fire_ticks: i32,
+    pub invulnerable_time: i32,
+    pub last_hurt: f32,
     pub knockback_resistance: f64,
     pub explosion_knockback_resistance: f64,
     pub supported_by_block: Option<BlockPos>,
@@ -697,6 +703,9 @@ impl Default for SimLivingEntity {
             team_rule: TeamCollisionRule::Always,
             health: 20.0,
             fall_distance: 0.0,
+            fire_ticks: 0,
+            invulnerable_time: 0,
+            last_hurt: 0.0,
             knockback_resistance: 0.0,
             explosion_knockback_resistance: 0.0,
             supported_by_block: None,
@@ -740,6 +749,50 @@ impl SimLivingEntity {
             on_ground: false,
             ..Self::default()
         })
+    }
+
+    /// `LivingEntity.hurtServer` for one hit whose amount the law has already resolved: the twenty-tick
+    /// hold, the health, and the draws a sound spends. Every cause that lands on a body the law carries
+    /// goes through here — the fire's own hit, a falling block's, the crowd's.
+    ///
+    /// A hit inside the hold whose amount is no larger than the last one is absorbed and draws
+    /// nothing, which is why a burning body pays one hit a second. A hit that lands spends two:
+    /// `Mob.playHurtSound` resets the ambient clock and `LivingEntity.playHurtSound` plays
+    /// `getHurtSound` at `getVoicePitch`, `(nextFloat() - nextFloat()) * 0.2f + 1.0f`; a hit that
+    /// kills spends the death sound's same two.
+    ///
+    /// What a body wears or blocks with is not a row the law holds, and none of it spends a random, so
+    /// the stream is right without it. The health is not: the armour is [`crate::mob::armor`]'s,
+    /// because it would keep alive a body the law kills.
+    pub fn hurt(&mut self, amount: f32) -> bool {
+        if !self.alive {
+            return false;                                   // isDeadOrDying
+        }
+        let amount = crate::mob::absorb(amount.max(0.0), crate::mob::armor(self.kind));
+        let landed = if self.invulnerable_time > 10 {
+            if amount <= self.last_hurt {
+                return false;                               // inside the hold: absorbed whole
+            }
+            self.health = (self.health - (amount - self.last_hurt)).max(0.0);
+            self.last_hurt = amount;
+            false
+        } else {
+            self.last_hurt = amount;
+            self.invulnerable_time = 20;
+            self.health = (self.health - amount).max(0.0);
+            true
+        };
+        if self.health == 0.0 {
+            self.alive = false;
+        }
+        if landed {
+            if let (Some(mind), Some(schedule)) = (self.mind.as_mut(), crate::mob::schedule(self.kind)) {
+                mind.ambient = -schedule.ambient;           // resetAmbientSoundTime
+            }
+            self.random.next_float();
+            self.random.next_float();
+        }
+        landed
     }
 
     pub fn aabb(&self) -> Aabb {
@@ -3198,34 +3251,6 @@ impl<'a, W: World> SimWorld<'a, W> {
         !self.collect_world_collisions(probe, ctx).is_empty()
     }
 
-    /// `Entity.updateFluidHeightAndDoFluidPushing` for one fluid: the tallest column of `kind` a
-    /// body's box stands in, above the box's floor, over the cells the box overlaps (`floor` of each
-    /// low side up to `ceil` of each high side, less one). A cell whose surface is under the floor
-    /// contributes nothing; `0.0` is a box that touches none of the fluid.
-    fn fluid_height(&self, body: Aabb, kind: FluidKind) -> f64 {
-        let floor = |v: f64| v.floor() as i32;
-        let ceil = |v: f64| v.ceil() as i32;
-        let (lo, hi) = (body.min, body.max);
-        let mut height = 0.0f64;
-        for x in floor(lo.x)..ceil(hi.x) {
-            for y in floor(lo.y)..ceil(hi.y) {
-                for z in floor(lo.z)..ceil(hi.z) {
-                    let fluid = self.cell([x, y, z]).model_block().fluid;
-                    if fluid.kind != kind {
-                        continue;
-                    }
-                    // `FluidState.getHeight`: the fluid's own surface, or the whole cell when the
-                    // column continues above it.
-                    let surface = y as f64 + fluid.surface_height(&self.world, [x, y, z]) as f64;
-                    if surface >= lo.y {
-                        height = height.max(surface - lo.y);
-                    }
-                }
-            }
-        }
-        height
-    }
-
     /// `EntityFluidInteraction.update 33-423` for one fluid: the tracker's `height` over the cells
     /// a body's box stands in, and the current those cells carry. The bounds are
     /// `Entity.getFluidInteractionBox 0-34` (the body's own box less a thousandth, so a face lying
@@ -3902,10 +3927,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         let fbb = fb.aabb();
                         for ent in &mut self.living_entities {
                             if ent.alive && !ent.spectator && ent.aabb().intersects(fbb) {
-                                ent.health = (ent.health - dmg).max(0.0);
-                                if ent.health == 0.0 {
-                                    ent.alive = false;
-                                }
+                                ent.hurt(dmg);
                             }
                         }
                         if let CellState::Falling(FallingKind::Anvil {
@@ -4585,8 +4607,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             };
             // `Entity.updateFluidHeight`: the box the tick starts in, and the one the move reaches.
             let reach = Vec3::new(state.pos.x + state.vel.x, state.pos.y + state.vel.y, state.pos.z + state.vel.z);
-            let wet = self.fluid_height(arrow_box(state.pos), FluidKind::Water) > 0.0;
-            let wet_after = self.fluid_height(arrow_box(reach), FluidKind::Water) > 0.0;
+            let wet = self.fluid_tracker(arrow_box(state.pos), FluidKind::Water).0 > 0.0;
+            let wet_after = self.fluid_tracker(arrow_box(reach), FluidKind::Water).0 > 0.0;
             // `Projectile.tick`: the bodies the arrow's box meets, before the move. A crystal's own
             // `hurtServer` removes it in one blow, and a level-0 arrow is spent on the body it hits.
             if !state.in_ground && !removed {
@@ -4726,6 +4748,19 @@ impl<'a, W: World> SimWorld<'a, W> {
                 if !self.living_entities[i].alive || self.living_entities[i].spectator {
                     continue;
                 }
+                // `Entity.baseTick`'s fire, before the ambient clock and the AI: a body alight is hurt
+                // once on each twentieth fire tick and never in lava, and the fire burns down by one
+                // whatever the hit's hold makes of it. The hold's own decrement is the same pass.
+                let fire = self.living_entities[i].fire_ticks;
+                if fire > 0 {
+                    let in_lava = self.fluid_tracker(self.living_entities[i].aabb(), FluidKind::Lava).0 > 0.0;
+                    if fire % 20 == 0 && !in_lava {
+                        self.living_entities[i].hurt(1.0);
+                    }
+                    self.living_entities[i].fire_ticks = fire - 1;
+                }
+                let e = &mut self.living_entities[i];
+                e.invulnerable_time = (e.invulnerable_time - 1).max(0);
                 // `LivingEntity.aiStep`'s first body line, before the AI and the jump: a living body
                 // that is not the player drops each axis under `0.003`.
                 crate::basis::body::drop_small_motion(&mut self.living_entities[i].velocity);
@@ -4735,12 +4770,18 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let bounds = e.aabb();
                     // `LivingEntity.travelInAir` reads the friction of the block under the body
                     // before the move, from the ground it stood on at the tick's start.
-                    let under = self.cell(crate::basis::body::below_cell(e.position)).model_block();
-                    let friction = if e.on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
+                    let under = crate::basis::body::below_cell(e.position);
+                    let ground = self.cell(under).model_block();
+                    let friction = if e.on_ground { crate::math::modified_friction(ground.friction, 1.0) } else { 1.0 };
                     // `LivingEntity.travel`: the body's own mind strokes the medium with the vector
                     // `MoveControl` wrote, on the velocity the jump gate left; a body with no
-                    // schedule ([`crate::mob::row`] has none) strokes nothing.
-                    let medium = crate::basis::body::fluid(self.fluid_height(bounds, FluidKind::Water), self.fluid_height(bounds, FluidKind::Lava), e.eye_height);
+                    // schedule ([`crate::mob::row`] has none) strokes nothing. The medium is the
+                    // tracker's answer (`isInWater` and `isInLava`, set in `Entity.baseTick` from the
+                    // box the tick begins with) and not a fresh read of the eye's cell.
+                    let medium = crate::basis::body::fluid(self.fluid_tracker(bounds, FluidKind::Water).0, self.fluid_tracker(bounds, FluidKind::Lava).0, e.eye_height);
+                    // `LivingEntity.onClimbable`, the water arm's `horizontalCollision && …` half.
+                    let here = block_pos(e.position);
+                    let grip = crate::climb::Surface::of(&self.cell(here).model_block(), &ground, &self.cell([here[0], here[1] - 1, here[2]]).model_block(), false).grip;
                     let (mut position, mut velocity, fall) = (e.position, e.velocity, e.fall_distance);
                     let (mut input, mut yaw) = (Vec3::default(), e.yaw);
                     if let Some(mind) = &e.mind {
@@ -4750,11 +4791,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                     if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
                     velocity = velocity.plus(input);
-                    let moved = crate::basis::body::travel(&mut position, &mut velocity, medium, friction,
+                    let moved = crate::basis::body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut position, &mut velocity, medium, friction, grip,
                         |w| self.swept_move(bounds, w, fall),
                         |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
                         // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy`, after the move.
                         |p| { let b = self.cell(block_pos(Vec3::new(p.x, p.y - 0.2, p.z))).model_block(); (b.bounce as f64, b.suppresses_bounce) },
+                        // `Entity.isFree`, which `jumpOutOfFluid` asks of the box the hop would land in.
+                        |offset| crate::basis::body::is_free(&self.world, bounds, offset),
                     );
                     let on_ground = moved.below();
                     // `Entity.move`'s tail, `checkFallDamage`: the fall this move added (`dy < 0` and dry,
@@ -4771,7 +4814,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         crate::math::floor((distance + 1.0e-6 - 3.0) * multiplier as f64) >= 1
                     };
                     let ambient = crate::mob::schedule(e.kind).map_or(80, |s| s.ambient);
-                    let wet = self.fluid_height(Aabb::from_bottom(position, e.width, e.height), FluidKind::Water) > 0.0;
+                    let wet = self.fluid_tracker(Aabb::from_bottom(position, e.width, e.height), FluidKind::Water).0 > 0.0;
                     let em = &mut self.living_entities[i];
                     em.position = position;
                     em.velocity = velocity;
@@ -4790,6 +4833,31 @@ impl<'a, W: World> SimWorld<'a, W> {
                     // first finds itself in water (never its first tick).
                     if wet && !em.wet && em.mind.as_ref().is_some_and(|m| m.tick_count > 1) { crate::items::water_splash_draws(&mut em.random, em.width); }
                     em.wet = wet;
+                }
+            }
+
+            // `Entity.move`'s `checkInsideBlocks`, on the box the move ended in, deflated by `1e-5`:
+            // every lava cell the body is inside lights it (`LavaFluid.entityInside`'s `LAVA_IGNITE`)
+            // and then hurts it for four (`Entity.lavaHurt`), once per cell, so a pool pays the hit's
+            // hold rather than its depth. The burn sound is the living body's: `applyEffectsFromBlocks`
+            // stops its ops once the health is gone (`core`'s collector breaks on the same line).
+            {
+                let bb = self.living_entities[i].aabb().deflate(1.0e-5);
+                let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
+                for x in lo[0]..=hi[0] {
+                    for y in lo[1]..=hi[1] {
+                        for z in lo[2]..=hi[2] {
+                            let fluid = self.cell([x, y, z]).model_block().fluid;
+                            if !matches!(fluid.kind, FluidKind::Lava { .. }) {
+                                continue;
+                            }
+                            let e = &mut self.living_entities[i];
+                            e.fire_ticks = e.fire_ticks.max(crate::mob::LAVA_FIRE_TICKS);
+                            if e.hurt(4.0) && e.alive {
+                                e.random.next_float();
+                            }
+                        }
+                    }
                 }
             }
 
@@ -4818,11 +4886,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     max_cram,
                     || random.next_int(4),
                 ) {
-                    let e = &mut self.living_entities[i];
-                    e.health = (e.health - dmg).max(0.0);
-                    if e.health == 0.0 {
-                        e.alive = false;
-                    }
+                    self.living_entities[i].hurt(dmg);
                     cram_events += 1;
                 }
                 self.living_entities[i].velocity = me.velocity;
@@ -4835,13 +4899,18 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                 }
             }
-            // `Mob.aiStep`'s `burnUndead`, after the move and the push: the overworld's day is the
-            // only sky a scenario has, so the open column over the eye is the light it reads.
+            // `Mob.aiStep`'s `burnUndead`, after the move and the push: `isSunBurnTick` reads the
+            // brightness over the eye first and the sight after the roll, so the roll is spent
+            // whatever the body stands in. The roll that lands lights the body for eight seconds,
+            // which `Entity.baseTick` above then burns.
             let e = &self.living_entities[i];
             if let Some(schedule) = crate::mob::schedule(e.kind).filter(|s| s.burns && e.mind.is_some()) {
                 let eye = block_pos(e.position.plus(Vec3::new(0.0, e.eye_height as f64, 0.0)));
-                let sky = (eye[1] + 1..=self.max_y).all(|y| self.cell([eye[0], y, eye[2]]).model_block().air);
-                schedule.burn(sky, &mut self.living_entities[i].random);
+                let day = crate::mob::daylight(&self.world, eye, self.max_y);
+                if schedule.burn(day, &mut self.living_entities[i].random) {
+                    let e = &mut self.living_entities[i];
+                    e.fire_ticks = e.fire_ticks.max(crate::mob::SUN_FIRE_TICKS);
+                }
             }
         }
 
@@ -4855,11 +4924,11 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn think(&mut self, i: usize) -> bool {
         let e = &self.living_entities[i];
         let (Some(_), Some(schedule)) = (&e.mind, crate::mob::schedule(e.kind)) else { return false };
-        let water = self.fluid_height(e.aabb(), FluidKind::Water);
+        let water = self.fluid_tracker(e.aabb(), FluidKind::Water).0;
         let threshold = if e.eye_height < 0.4 { 0.0 } else { 0.4 };     // Entity.getFluidJumpThreshold
         let senses = crate::mob::Senses {
             in_water: water > 0.0,
-            floats: water > threshold || self.fluid_height(e.aabb(), FluidKind::Lava) > 0.0,
+            floats: water > threshold || self.fluid_tracker(e.aabb(), FluidKind::Lava).0 > 0.0,
             player: self.player.as_ref().map(|p| p.state.position.minus(e.position).length_sqr()),
             foes: &[],
         };

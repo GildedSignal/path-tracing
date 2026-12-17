@@ -216,11 +216,37 @@ pub fn lava_drag(v: Vec3, gravity: f64, falling: bool, shallow: bool) -> Vec3 {
 /// widened (`isSprinting`'s `0.9f`, depth strider's `0.54600006f` lerp and dolphin's grace's `0.96f`
 /// have no row here, and no mob in the law sprints or wears boots) — then the sink. The stroke is
 /// the jar's own `0.02f` because every row's `water_movement_efficiency` is that attribute's
-/// default `0.0`; the lerp it would add is the row it would be.
+/// default `0.0`; the lerp it would add is the row it would be. `climb` is the jar's
+/// `horizontalCollision && onClimbable` (`@124-158`): `0.2f` **before** the inertia, ridden at `0.16`.
 #[inline]
-pub fn water_drag(v: Vec3, gravity: f64, falling: bool) -> Vec3 {
-    let sunk = v.scale(LIVING.water_drag as f64);
+pub fn water_drag(v: Vec3, gravity: f64, falling: bool, climb: bool) -> Vec3 {
+    let sunk = (if climb { Vec3::new(v.x, 0.2, v.z) } else { v }).scale(LIVING.water_drag as f64);
     Vec3::new(sunk.x, fluid_falling(sunk.y, gravity, falling), sunk.z)
+}
+
+/// `LivingEntity.jumpOutOfFluid(y0)` (`@6779-6811`): a body whose move hit a wall flatly leaves the
+/// fluid on `0.3f` when its box, at the velocity's flat travel and `vy + 0.6f - y1 + y0`, is free — so
+/// a body pressed against a bank hops out instead of sinking. `y0` is the `getY()` the tick began with
+/// (`travelInFluid @18-22`), `y1` the one the move left.
+#[inline]
+pub fn jump_out_of_fluid(v: &mut Vec3, horizontal_collision: bool, y0: f64, y1: f64, free: impl FnOnce(Vec3) -> bool) {
+    if horizontal_collision && free(Vec3::new(v.x, v.y + 0.6f32 as f64 - y1 + y0, v.z)) {
+        *v = Vec3::new(v.x, 0.3f32 as f64, v.z);
+    }
+}
+
+/// `Level.containsAnyLiquid` (`Entity.isFree`'s second half): any cell the box overlaps holds a fluid.
+pub fn any_liquid(world: &impl crate::World, b: crate::Aabb) -> bool {
+    let (lo, hi) = (crate::world::block_pos(b.min), crate::world::block_pos(b.max));
+    (lo[0]..=hi[0]).any(|x| (lo[1]..=hi[1]).any(|y| (lo[2]..=hi[2]).any(|z| world.fluid_block([x, y, z]).fluid.kind != crate::FluidKind::Empty)))
+}
+
+/// `Entity.isFree(x, y, z)` (`@1287-1310`): the box `makeBoundingBox` would give that origin meets no
+/// collision and no liquid.
+#[inline]
+pub fn is_free(world: &impl crate::World, bounds: crate::Aabb, offset: Vec3) -> bool {
+    let moved = bounds.moved(offset);
+    world.no_collision(moved, crate::CollisionContext::empty(moved.min.y)) && !any_liquid(world, moved)
 }
 
 /// `LivingEntity.travel`'s medium question, `shouldTravelInFluid` narrowed to the arms the law has:
@@ -243,7 +269,8 @@ pub fn fluid(water: f64, lava: f64, eye: f32) -> Fluid {
 /// bounces kicks back, `ground` answering that block as `(bounce, suppressesBounce)`), then
 /// `Entity.move`'s `getBlockSpeedFactor` read where the move left the body (`factor`), then the
 /// medium's drag — water's ([`water_drag`]), lava's ([`lava_drag`]) or the air's ([`LIVING`]'s drag
-/// with the ground's `friction` and gravity).
+/// with the ground's `friction` and gravity). A caller that knows no world rides no climb, hops
+/// nowhere: [`travel_in`]'s two fluid inputs are `false`.
 pub fn travel(p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32, ground: impl FnOnce(Vec3) -> (f64, bool)) -> Moved {
     travel_at(crate::basis::sweep::BUILD_DELTA, p, v, medium, friction, swept, factor, ground)
 }
@@ -251,7 +278,14 @@ pub fn travel(p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, swept: i
 /// [`travel`] at an explicit release: the bounce floor is the release's (26.3 refuses the vertical
 /// bounce at one gravity too, see [`crate::basis::sweep::Delta::refuses_bounce`]).
 pub fn travel_at(delta: crate::basis::sweep::Delta, p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32, ground: impl FnOnce(Vec3) -> (f64, bool)) -> Moved {
-    let falling = v.y <= 0.0;
+    travel_in(delta, p, v, medium, friction, false, swept, factor, ground, |_| false)
+}
+
+/// [`travel_at`] with the world's two answers in it: `climbable` (the body's own `onClimbable`, which
+/// [`water_drag`] needs) and `free` (`isFree` at the call site's world and box, which
+/// [`jump_out_of_fluid`] asks before it lifts a body out).
+pub fn travel_in(delta: crate::basis::sweep::Delta, p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, climbable: bool, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32, ground: impl FnOnce(Vec3) -> (f64, bool), free: impl FnOnce(Vec3) -> bool) -> Moved {
+    let (falling, y0) = (v.y <= 0.0, p.y);
     let moved = Moved::new(*v, swept(*v));
     if moved.applies() { *p = p.plus(moved.moved); }
     let vertical = if !moved.below() { 0.0 } else {
@@ -262,10 +296,11 @@ pub fn travel_at(delta: crate::basis::sweep::Delta, p: &mut Vec3, v: &mut Vec3, 
     let f = factor(*p) as f64;
     let s = if f != 1.0 { v.multiply(Vec3::new(f, 1.0, f)) } else { *v };
     *v = match medium {
-        Fluid::Water => water_drag(s, LIVING.gravity, falling),
+        Fluid::Water => water_drag(s, LIVING.gravity, falling, climbable && moved.horizontal()),
         Fluid::Lava { shallow } => lava_drag(s, LIVING.gravity, falling, shallow),
         Fluid::Air => LIVING.after_move(s, friction, |v| v.y -= LIVING.gravity),   // Attributes.GRAVITY
     };
+    if medium != Fluid::Air { jump_out_of_fluid(v, moved.horizontal(), y0, p.y, free); }
     moved
 }
 
