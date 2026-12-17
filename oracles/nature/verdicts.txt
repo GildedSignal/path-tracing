@@ -120,6 +120,7 @@ blaze_still.txt PASS
 boat_drop.txt PASS
 boat_on_water.txt PASS
 bow_full_draw.txt FAIL
+bow_threshold_shot-min.txt FAIL
 bow_threshold_shot.txt FAIL
 box_01-min.txt PASS
 box_01.txt FAIL
@@ -244,6 +245,7 @@ cow_under_anvil.txt FAIL
 cows_crammed.txt PASS
 creeper_still-min.txt PASS
 creeper_still.txt PASS
+crossbow_charge_then_fire-min.txt FAIL
 crossbow_charge_then_fire.txt FAIL
 crystal_alone.txt PASS
 crystal_destroy.txt FAIL
@@ -411,6 +413,7 @@ player_hold.txt PASS
 player_hunger-min.txt PASS
 player_hunger.txt PASS
 player_look.txt PASS
+player_pearl_throw-min-min.txt FAIL
 player_pearl_throw-min.txt FAIL
 player_pearl_throw.txt FAIL
 player_shield_arrow-min.txt PASS
@@ -420,7 +423,7 @@ player_takes_bread.txt FAIL
 player_teleport.txt PASS
 player_totem_lethal-min.txt PASS
 player_totem_lethal.txt PASS
-player_use_on_torch-min.txt NO-NATURE
+player_use_on_torch-min.txt PASS
 player_use_on_torch.txt PASS
 player_walk-min.txt PASS
 player_walk.txt PASS
@@ -469,13 +472,13 @@ sand_tower_10.txt PASS
 sheep_still-min.txt PASS
 sheep_still.txt PASS
 short_pulse.txt PASS
-shulker_box_broken_by_piston-min.txt REFUSED
-shulker_box_broken_by_piston.txt REFUSED
-shulker_box_lid_lifts_cow.txt REFUSED
-shulker_bullet_arc-min.txt REFUSED
-shulker_bullet_arc.txt REFUSED
-shulker_bullet_levitate-min.txt REFUSED
-shulker_bullet_levitate.txt REFUSED
+shulker_box_broken_by_piston-min.txt INERT
+shulker_box_broken_by_piston.txt PASS
+shulker_box_lid_lifts_cow.txt FAIL
+shulker_bullet_arc-min.txt PASS
+shulker_bullet_arc.txt PASS
+shulker_bullet_levitate-min.txt PASS
+shulker_bullet_levitate.txt FAIL
 signal_returns.txt PASS
 skeleton_in_daylight-min-min.txt PASS
 skeleton_in_daylight-min.txt PASS
