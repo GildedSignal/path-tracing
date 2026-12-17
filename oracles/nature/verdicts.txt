@@ -405,7 +405,7 @@ piston_rand_two_pistons.txt PASS
 piston_rand_zero_tick.txt PASS
 plate_forced_pressed.txt PASS
 player_eat_bread-min.txt PASS
-player_eat_bread.txt FAIL
+player_eat_bread.txt PASS
 player_fall.txt PASS
 player_hold.txt PASS
 player_hunger-min.txt PASS
