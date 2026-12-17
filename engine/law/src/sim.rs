@@ -957,6 +957,18 @@ impl SimMinecart {
     }
 }
 
+/// One `ShulkerBullet` in this world: [`crate::projectiles::ShulkerBullet`]'s row, the facing its
+/// move turns ([`crate::projectiles::rotate_towards_movement`]), its own random and its birth tick.
+#[derive(Clone, Debug)]
+pub struct SimBullet {
+    pub bullet: crate::projectiles::ShulkerBullet,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub removed: bool,
+    pub first_tick: i64,
+    pub random: crate::math::JavaRandom,
+}
+
 /// One `AbstractArrow` in this world: [`crate::projectiles::ArrowState`]'s row, the rotation its
 /// move points at, its own random, and the tick it was born on.
 #[derive(Clone, Debug)]
@@ -1294,6 +1306,8 @@ pub struct SimWorld<'a, W: World> {
     pub carts: Vec<SimMinecart>,
     /// The world's arrows, in the order they were loosed.
     pub arrows: Vec<SimArrow>,
+    /// The world's shulker bullets, in the order they were made.
+    pub bullets: Vec<SimBullet>,
     /// The End's fight, when the world has one: the dragon, its crystals and the counters between
     /// them. `None` in a world that never set one up, which is every world but the End's.
     pub arena: Option<SimArena>,
@@ -1378,6 +1392,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             pearls: Vec::new(),
             carts: Vec::new(),
             arrows: Vec::new(),
+            bullets: Vec::new(),
             arena: None,
             items: Vec::new(),
             tnt: Vec::new(),
@@ -4493,6 +4508,60 @@ impl<'a, W: World> SimWorld<'a, W> {
         idx
     }
 
+    /// `EntityTypes.SHULKER_BULLET.create(level, COMMAND)` and the `summon`'s position, motion and yaw:
+    /// the constructor's `noPhysics` body with no owner and no target, so nothing selects a direction
+    /// until a shulker hands it one. Returns its index in [`SimWorld::bullets`].
+    pub fn summon_shulker_bullet(&mut self, at: Vec3, motion: Vec3, yaw: f32) -> usize {
+        self.take_entity_id();
+        let (first_tick, seed, idx) = (self.born_now(), self.unseeded_seed(), self.bullets.len());
+        let bullet = crate::projectiles::ShulkerBullet { pos: at, vel: motion, ..Default::default() };
+        let random = crate::math::JavaRandom::new(seed);
+        self.bullets.push(SimBullet { bullet, yaw, pitch: 0.0, removed: false, first_tick, random });
+        idx
+    }
+
+    /// `ShulkerBullet.tick` for a bullet with no target (the only kind a `summon` makes): the steer,
+    /// which is gravity alone, the move along the segment the sweep only asks about, the hit — a block
+    /// or a body ends the bullet (`onHit` → `destroy`), a living body taking `hurtOrSimulate`'s four
+    /// first — and the half-turn toward the move. The levitation `onHitEntity` leaves is an effect, and
+    /// the law's bodies hold none: the game names it where it lifts the body.
+    fn tick_bullets(&mut self) -> usize {
+        let targets: Vec<crate::basis::body::Target> = self
+            .living_entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.alive && !e.removed && !e.no_physics)
+            .map(|(i, e)| crate::basis::body::Target { id: i as u64, aabb: e.aabb(), can_hit: true })
+            .collect();
+        let mut ticked = 0usize;
+        for i in 0..self.bullets.len() {
+            if self.bullets[i].removed || self.game_time < self.bullets[i].first_tick {
+                continue;
+            }
+            ticked += 1;
+            let mut b = self.bullets[i].clone();
+            crate::projectiles::shulker_bullet_steer(&mut b.bullet, None);
+            match crate::projectiles::shulker_bullet_move(&self.world, &mut b.bullet, &targets) {
+                crate::basis::body::Hit::Miss => {}
+                crate::basis::body::Hit::Block { .. } => b.removed = true,
+                // `LivingEntity.dealDefaultKnockback`: a projectile's push is its own velocity,
+                // negated, at the `0.4f` the jar widens.
+                crate::basis::body::Hit::Entity { id, .. } => {
+                    let e = &mut self.living_entities[id as usize];
+                    if e.hurt(crate::projectiles::SHULKER_BULLET_DAMAGE) {
+                        let (v, ground, resist, random) = (e.velocity, e.on_ground, e.knockback_resistance, &mut e.random);
+                        let push = crate::combat::living_knockback(v, ground, 0.4f32 as f64, -b.bullet.vel.x, -b.bullet.vel.z, resist, || random.next_double());
+                        e.velocity = push.unwrap_or(v);
+                    }
+                    b.removed = true;
+                }
+            }
+            (b.pitch, b.yaw) = crate::projectiles::rotate_towards_movement(b.pitch, b.yaw, b.bullet.vel, 0.5);
+            self.bullets[i] = b;
+        }
+        ticked
+    }
+
     /// `EntityTypes.ARROW.create(level, COMMAND)` with the position, motion and rotation a `summon`
     /// gives it: the body [`crate::projectiles`] flies. Returns its index in [`SimWorld::arrows`].
     pub fn summon_arrow(&mut self, at: Vec3, motion: Vec3, yaw: f32, pitch: f32) -> usize {
@@ -6106,6 +6175,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let carts_ticked = self.tick_minecarts();
         let arrows_ticked = self.tick_arrows();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
+        self.tick_bullets();
         // The fight is the dragon's own tick and it reads the crystals the living pass just left, so
         // it runs after that pass: `EnderDragon.checkCrystals` is the last thing a dragon's tick does.
         let arena_ticks = self.tick_arena();
