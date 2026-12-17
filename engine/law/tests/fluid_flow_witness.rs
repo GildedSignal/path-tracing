@@ -295,7 +295,7 @@ fn one_turn_in_order() {
                 "keep" => Level::Keeps,
                 "dries" => Level::Dries,
                 "src" => Level::Takes(Amount::WATER_SOURCE),
-                "fall" => Level::Takes(Amount { source: false, amount: 8, falling: true }),
+                "fall" => Level::Takes(Amount::FED),
                 number => Level::Takes(Amount { source: false, amount: number.parse().expect("level"), falling: false }),
             },
             down: carried(fields[22]),
@@ -311,8 +311,8 @@ fn one_turn_in_order() {
 fn one_decrement_two_absences() {
     let flow = |amount| Amount { source: false, amount, falling: false };
     for amount_ in 1..=8u8 {
-        assert_eq!(after_drop(flow(amount_), 1), if amount_ > 1 { Some(flow(amount_ - 1)) } else { None });
-        assert_eq!(side_amount(flow(amount_), FlowKind::Water), after_drop(flow(amount_), 1));
+        assert_eq!(after_drop(flow(amount_), FlowKind::Water.row()), if amount_ > 1 { Some(flow(amount_ - 1)) } else { None });
+        assert_eq!(side_amount(flow(amount_), FlowKind::Water), after_drop(flow(amount_), FlowKind::Water.row()));
     }
     let side = |strongest| Neighbours { strongest_side: strongest, ..Default::default() };
     assert_eq!(settle_amount(FlowKind::Water, side(1), false), None);

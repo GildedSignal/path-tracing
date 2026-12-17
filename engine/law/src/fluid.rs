@@ -25,10 +25,17 @@ pub struct Amount {
 pub type FluidCell = Amount;
 
 impl Amount {
-    /// The capacity of a level: the strongest amount, and the row's cap.
+    /// The capacity of a level: the strongest amount, and every fluid row's cap.
     pub const CAP: u8 = 8;
-    pub const EMPTY: Self = Self { amount: 0, falling: false, source: false };
+    pub const EMPTY: Self = Self::at(0);
     pub const WATER_SOURCE: Self = Self { amount: 8, falling: false, source: true };
+    /// Fed from above: full and falling, never a source — `getNewLiquid`'s early arm, a scar.
+    pub const FED: Self = Self { amount: 8, falling: true, source: false };
+
+    /// A flowing amount: what a drop or a side write carries.
+    const fn at(amount: u8) -> Self {
+        Self { amount, falling: false, source: false }
+    }
 
     /// `FlowingFluid.getOwnHeight 0-9`: `amount as f32 / 9.0f`.
     #[inline]
@@ -36,13 +43,14 @@ impl Amount {
         self.amount as f32 / 9.0f32
     }
 
-    /// `FlowingFluid.getLegacyLevel 0-44`: source 0, else `8 - min(8, amount) + 8 * falling`.
+    /// `FlowingFluid.getLegacyLevel 0-44`: source 0, else `8 - min(8, amount) + 8 * falling` — the
+    /// closure's step down from the cap.
     #[inline]
     pub const fn legacy_level(self) -> u8 {
         if self.source {
             0
         } else {
-            Self::CAP.saturating_sub(self.amount) + if self.falling { 8 } else { 0 }
+            step(Self::CAP, self.amount, Self::CAP) + if self.falling { 8 } else { 0 }
         }
     }
 }
@@ -60,16 +68,12 @@ impl FlowKind {
     /// or fast 10). The mutants move water's cost to 2 and its delay to 6.
     #[inline]
     pub const fn row(self) -> Row {
-        match self {
-            Self::Water => Row {
-                cost: if cfg!(feature = "mutant-fluid-drop-off") { 2 } else { 1 },
-                cap: Amount::CAP,
-                depth: 4,
-                delay: if cfg!(feature = "mutant-fluid-tick-delay") { 6 } else { 5 },
-            },
-            Self::Lava { fast: true } => Row { cost: 1, cap: Amount::CAP, depth: 4, delay: 10 },
-            Self::Lava { fast: false } => Row { cost: 2, cap: Amount::CAP, depth: 2, delay: 30 },
-        }
+        let (cost, depth, delay) = match self {
+            Self::Water => (if cfg!(feature = "mutant-fluid-drop-off") { 2 } else { 1 }, 4, if cfg!(feature = "mutant-fluid-tick-delay") { 6 } else { 5 }),
+            Self::Lava { fast: true } => (1, 4, 10),
+            Self::Lava { fast: false } => (2, 2, 30),
+        };
+        Row { cost, cap: Amount::CAP, depth, delay }
     }
 
     /// Scar `LavaFluid.getSpreadDelay 55-89`: the delay times `4` with `P = 3/4` (`next_int_4 != 0`,
@@ -186,13 +190,11 @@ pub struct Around {
 
 /// The contact row: what a lava cell meets, and the block it becomes. `LiquidBlock`'s
 /// `shouldSpreadLiquid` is a place or a neighbour change, not the scheduled tick, so a world that
-/// runs this in a tick hands it `false` for the three contact facts.
-pub fn contact_row(kind: FlowKind, cell: Amount, around: Around) -> Option<LavaContact> {
-    if !matches!(kind, FlowKind::Lava { .. }) {
-        return None;
-    }
-    let (conversion, _) = should_spread_liquid(true, cell.source, around.water_touches,
-        around.soul_soil_below, around.blue_ice_touches);
+/// runs this in a tick hands it `false` for the three contact facts. The `lava` the jar's rule asks
+/// about is the kind's, so a non-lava row answers `None` there and nowhere else.
+pub fn contact_row(kind: FlowKind, cell: Amount, around: &Around) -> Option<LavaContact> {
+    let (conversion, _) = should_spread_liquid(matches!(kind, FlowKind::Lava { .. }), cell.source,
+        around.water_touches, around.soul_soil_below, around.blue_ice_touches);
     (conversion != LavaContact::None).then_some(conversion)
 }
 
@@ -224,7 +226,7 @@ pub fn outward_row(kind: FlowKind, cell: Amount, down_taken: bool, down_is_hole:
 /// This is the composition a witness drives; a world calls the rows itself, writing between them.
 pub fn relax(kind: FlowKind, cell: Amount, around: Around) -> Turn {
     let mut turn = Turn::default();
-    if let Some(contact) = contact_row(kind, cell, around) {
+    if let Some(contact) = contact_row(kind, cell, &around) {
         turn.contact = Some(contact);
         return turn;
     }
@@ -254,45 +256,30 @@ pub fn settle(kind: FlowKind, cell: Amount, around: Neighbours, converts: bool) 
         return Level::Takes(Amount::WATER_SOURCE);
     }
     if around.fed_from_above {
-        return Level::Takes(Amount { amount: 8, falling: true, source: false });
+        return Level::Takes(Amount::FED);
     }
-    match after_drop(Amount { amount: around.strongest_side, falling: false, source: false }, kind.row().cost) {
-        Some(next) => Level::Takes(next),
-        None => Level::Dries,
-    }
+    after_drop(Amount::at(around.strongest_side), kind.row()).map_or(Level::Dries, Level::Takes)
 }
 
 /// The settle row's answer as the amount written, or `None` when the cell dries: the `Down` and
 /// `Outward` form of the same row, asked of another cell.
 #[inline]
 pub fn settle_amount(kind: FlowKind, around: Neighbours, converts: bool) -> Option<Amount> {
-    match settle(kind, Amount::EMPTY, around, converts) {
-        Level::Takes(next) => Some(next),
-        _ => None,
-    }
+    match settle(kind, Amount::EMPTY, around, converts) { Level::Takes(next) => Some(next), _ => None }
 }
 
-/// The closure step on an amount: `None` when nothing is left to give. Both the level (`settle`)
-/// and the outward carry (`side_amount`) are this function.
+/// The closure step on an amount, by the row's cost and cap: `None` when nothing is left to give.
+/// Both the level (`settle`) and the outward carry (`side_amount`) are this function.
 #[inline]
-pub const fn after_drop(amount: Amount, drop_off: u8) -> Option<Amount> {
-    let level = step(amount.amount, drop_off, Amount::CAP);
-    if level > 0 {
-        Some(Amount { amount: level, falling: false, source: false })
-    } else {
-        None
-    }
+pub const fn after_drop(amount: Amount, row: Row) -> Option<Amount> {
+    match step(amount.amount, row.cost, row.cap) { 0 => None, level => Some(Amount::at(level)) }
 }
 
 /// `FlowingFluid.spreadToSides 0-10`: the amount spread sideways into an open cell, or `None` when
 /// the cell does not spread. Scar `@28`: a falling cell carries `7` (`bipush 7`), not `8 - cost`.
 #[inline]
 pub const fn side_amount(from: Amount, kind: FlowKind) -> Option<Amount> {
-    if from.falling {
-        Some(Amount { amount: 7, falling: false, source: false })
-    } else {
-        after_drop(from, kind.row().cost)
-    }
+    if from.falling { Some(Amount::at(7)) } else { after_drop(from, kind.row()) }
 }
 
 /// `FlowingFluid.spread 23-149`: downhill before outward. With downhill taken, the sides spread only
@@ -313,11 +300,10 @@ pub fn spread_write(lava: bool, direction: Direction, target: TargetCell) -> Spr
     if lava && direction == Direction::Down && target.fluid_is_water {
         return if target.block_is_liquid { SpreadWrite::Stone } else { SpreadWrite::FizzOnly };
     }
-    match target.block {
-        TargetBlock::Container => SpreadWrite::PlaceLiquid,
-        TargetBlock::Air | TargetBlock::Solid | TargetBlock::Destroyable => SpreadWrite::ReplaceFluid {
-            legacy_level: target.new_legacy_level,
-        },
+    if matches!(target.block, TargetBlock::Container) {
+        SpreadWrite::PlaceLiquid
+    } else {
+        SpreadWrite::ReplaceFluid { legacy_level: target.new_legacy_level }
     }
 }
 
@@ -331,17 +317,14 @@ pub const fn waterlogs(kind: FlowKind, amount: Amount) -> bool {
 /// `FlowingFluid.getFlowing()`'s default state: `water[level=1]`, seven levels and not falling. The
 /// two gates the jar asks about *a particular* liquid ask about this one — `canPassThroughWall`'s
 /// slope search and `isWaterHole` both hand `getFlowing()` to `canHoldFluid`.
-pub const FLOWING: Amount = Amount { amount: 7, falling: false, source: false };
+pub const FLOWING: Amount = Amount::at(7);
 
 /// `FlowingFluid.spreadTo`'s gate: does the cell take this write **at all**? For a
 /// `LiquidBlockContainer` the jar's `canHoldSpecificFluid` is `canPlaceLiquid` — a water source —
 /// so the gate and the write cannot part.
 #[inline]
 pub const fn write_lands(target: TargetBlock, kind: FlowKind, incoming: Amount) -> bool {
-    match target {
-        TargetBlock::Container => waterlogs(kind, incoming),
-        TargetBlock::Air | TargetBlock::Solid | TargetBlock::Destroyable => true,
-    }
+    !matches!(target, TargetBlock::Container) || waterlogs(kind, incoming)
 }
 
 /// `LavaFluid.canBeReplacedWith 0-28`: water can enter lava only when `lava_height >= 4.0f / 9.0f`.
@@ -394,7 +377,7 @@ mod tests {
         assert_eq!(row(FlowKind::Lava { fast: true }), (1, 4, 10));
 
         // Flat channel length 7 flowing + 1 source (B)
-        let flow = |amount| Amount { amount, falling: false, source: false };
+        let flow = Amount::at;
         let mut cell = FluidCell::WATER_SOURCE;
         let mut levels = vec![cell.legacy_level()];
         while let Some(next) = side_amount(cell, FlowKind::Water) {
@@ -408,12 +391,12 @@ mod tests {
         // falling cell spreads sideways at the forced level 7 (lava's cost 2 would give 6).
         let above = Neighbours { fed_from_above: true, ..Default::default() };
         let falling = settle_amount(FlowKind::Water, above, false).expect("a fed cell takes a level");
-        assert_eq!(falling, Amount { amount: 8, falling: true, source: false });
+        assert_eq!(falling, Amount::FED);
         assert_eq!(falling.legacy_level(), 8);
         assert_eq!(side_amount(falling, FlowKind::Lava { fast: false }), Some(flow(7)));
         assert_eq!(side_amount(flow(1), FlowKind::Water), None);
-        assert_eq!(after_drop(flow(3), 1), Some(flow(2)));
-        assert_eq!(after_drop(flow(2), 2), None);
+        assert_eq!(after_drop(flow(3), FlowKind::Water.row()), Some(flow(2)));
+        assert_eq!(after_drop(flow(2), FlowKind::Lava { fast: false }.row()), None);
 
         // Slope distance 1..4 pulls, 5 = NO_HOLE (1000) (C); a hole at x is x - 1 steps from (1,0).
         for hole_x in 1..=5i32 {
