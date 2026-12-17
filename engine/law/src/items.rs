@@ -461,6 +461,20 @@ pub fn tick(
     escape: impl FnOnce(Vec3, Vec3) -> Option<Vec3>,
     move_body: impl FnOnce(Vec3, Vec3) -> Vec3,
 ) -> TickEvents {
+    tick_at(body, now, fluid, |_, _| friction, escape, move_body)
+}
+
+/// [`tick`] with the friction read where the jar reads it: `ItemEntity.tick 285-304` asks the cell
+/// under the feet *after* the move, so a body whose move landed it (or landed it on the corner of a
+/// cell its box only grazes) reads the cell it now stands over, not the one under its middle.
+pub fn tick_at(
+    body: &mut ItemBody,
+    now: i32,
+    fluid: Fluid,
+    friction: impl FnOnce(Vec3, Vec3) -> f32,
+    escape: impl FnOnce(Vec3, Vec3) -> Option<Vec3>,
+    move_body: impl FnOnce(Vec3, Vec3) -> Vec3,
+) -> TickEvents {
     // The four crossings are read from the schedule the item carries, not counted down here:
     // no `tickCount += 1`, no `pickup_delay -= 1`, no `age += 1`, and the gait and merge come
     // from the arithmetic progression rather than a modulo of a counter maintained per tick.
@@ -497,7 +511,8 @@ pub fn tick(
         // `Entity.move` hands `checkInsideBlocks` the segment it walked, `Movement(from, to)`; the
         // walk is read after the move, so `to` is the position the body landed at.
         body.walk = Some((at, body.position));
-        body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, if body.on_ground { friction } else { 1.0 });
+        let contact = if body.on_ground { friction(at, body.position) } else { 1.0 };
+        body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, contact);
         if body.on_ground && body.velocity.y < 0.0 {
             body.velocity.y *= -0.5;
         }
