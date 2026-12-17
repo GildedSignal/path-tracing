@@ -1067,6 +1067,10 @@ pub struct SimPlayer {
     /// `LivingEntity`'s use in progress: `useItemRemaining`, the hand it came out of, and whether the
     /// row finishes on the countdown or on the release.
     pub using: Option<Using>,
+    /// `CrossbowItem`'s loaded charge, as the slot whose crossbow holds it: `CHARGED_PROJECTILES` is
+    /// a stack component the law's `Stack` does not carry, and the charge outlives the use that
+    /// loaded it — the release ends the use, the next click fires it.
+    pub charged_crossbow: Option<usize>,
     /// `Player.attackStrengthTicker`: `Player.tick` adds one a tick and `Player.onAttack` spends it.
     pub attack_charge: crate::combat::AttackCharge,
     /// The rule the body's tick refused, by name. The law's own body stops there rather than run
@@ -1094,10 +1098,20 @@ impl Default for SimPlayer {
             removed: false,
             random: crate::math::JavaRandom::new(0),
             using: None,
+            charged_crossbow: None,
             attack_charge: crate::combat::AttackCharge::default(),
             refused: None,
         }
     }
+}
+
+/// The aim a shot fires along: `BowItem.shootProjectile @0-21` into `Projectile.shootFromRotation
+/// @0-113` (the aim's own sin/cos direction, the thrower's known movement added after the facing is
+/// taken), or `CrossbowItem.shootProjectile @91-173` — the view vector through the fan quaternion
+/// into plain `Projectile.shoot`, which adds no known movement.
+enum ShotAim {
+    FromRotation { power: f32, inaccuracy: f32 },
+    ViewVector { power: f32, inaccuracy: f32 },
 }
 
 impl SimPlayer {
@@ -1109,10 +1123,15 @@ impl SimPlayer {
         Self { state: crate::PlayerState { position, yaw, pitch, ..Default::default() }, input, ..Self::default() }
     }
 
-    /// The slots the inventory holds, in the order `Inventory.save` writes them (slot index),
-    /// indexed from 0 as the trace's `Inventory[i]` paths are.
+    /// The slots the inventory holds, in the order the trace's `Inventory[i]` paths are indexed:
+    /// `Inventory.save` writes them by slot, but the listing's `named` sorts any list whose entries
+    /// all carry an `id` string by that id (stable), so the paths are ordered by item, ties keeping
+    /// the slot order.
     pub fn inventory(&self) -> Vec<(usize, Stack)> {
-        self.slots.iter().filter(|(_, s)| s.count > 0).map(|(slot, s)| (*slot, *s)).collect()
+        let mut stacks: Vec<(usize, Stack)> =
+            self.slots.iter().filter(|(_, s)| s.count > 0).map(|(slot, s)| (*slot, *s)).collect();
+        stacks.sort_by(|a, b| a.1.item.cmp(b.1.item));
+        stacks
     }
 
     /// `InteractionHand.values()`: the selected hotbar slot's stack and the off hand's (slot 40).
@@ -1143,9 +1162,20 @@ impl SimPlayer {
         self.state.profile.use_item_speed_multiplier = Some(crate::player::USE_EFFECTS_SPEED_MULTIPLIER);
     }
 
-    /// `updatingUsingItem`'s one step: a countdown spends a tick and completes at zero
-    /// ([`crate::items::use_item_tick`]); a release-only row waits for the release.
+    /// `updatingUsingItem`'s one step: `ItemStack.onUseTick` first — a consumable's emit, asked with
+    /// the pre-decrement remaining ([`crate::items_law::should_emit_particles_and_sounds`]) — then
+    /// the countdown spends a tick and completes at zero ([`crate::items::use_item_tick`]); a
+    /// release-only row waits for the release.
     fn tick_use(&mut self) {
+        let Some(using) = self.using else { return };
+        let item = self.slots.get(&using.slot).map(|stack| stack.item);
+        if let Some(item) = item {
+            if let Some(consumable) = crate::player::held(item).consumable {
+                if crate::items_law::should_emit_particles_and_sounds(consumable.consume_ticks, using.remaining) {
+                    crate::items_law::emit_particles_and_sounds_draws(&mut self.random, 5);
+                }
+            }
+        }
         let Some(using) = self.using.as_mut() else { return };
         if !crate::items::use_item_tick(&mut using.remaining, false, using.on_release) { return; }
         let using = self.using.take().expect("a use in progress");
@@ -1168,6 +1198,9 @@ impl SimPlayer {
         let Some(stack) = self.slots.get(&using.slot).copied() else { return };
         let row = crate::items_law::row(stack.item);
         if let Some(consumable) = crate::player::held(stack.item).consumable {
+            // `Consumable.onConsume`'s completion emit and the food listener's two sounds, off the
+            // body's random, before the eat itself writes the food data.
+            crate::items_law::consume_completion_draws(&mut self.random, consumable.has_food);
             crate::items::eat(&mut self.state.food_level, &mut self.state.saturation, &consumable);
         }
         let taken = row.map_or(1, |row| row.use_cost.count);
@@ -5994,6 +6027,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         if let Some(remaining) = brush {
             self.brush_on_use_tick(remaining);
         }
+        // `CrossbowItem.onUseTick`'s loading row runs inside the body's tick at the same
+        // pre-decrement remaining `SimPlayer::tick_use` reads for the consumable emit.
+        self.crossbow_use_tick();
         let Some(player) = self.player.as_mut() else { return };
         // `LivingEntity.tick`'s `updatingUsingItem`, which the jar runs inside the body's tick and
         // before the food's own (`Player.tick`'s `foodData.tick` is the last thing it does).
@@ -6139,6 +6175,14 @@ impl<'a, W: World> SimWorld<'a, W> {
         if item == ENDER_PEARL {
             return self.throw_pearl(hand);
         }
+        // The two kinetic weapons are rows of their own too: `player::held` marks no item
+        // `kinetic_weapon`, so `interact::item_use` would pass the click on.
+        if item == "minecraft:bow" {
+            return self.bow_use(hand);
+        }
+        if item == "minecraft:crossbow" {
+            return self.crossbow_use(hand);
+        }
         let Some(player) = self.player.as_mut() else { return crate::interact::UseStart::Pass };
         let row = crate::player::held(item);
         let start = crate::interact::item_use(row, player.state.food_level, player.state.profile.invulnerable);
@@ -6184,17 +6228,25 @@ impl<'a, W: World> SimWorld<'a, W> {
             return crate::interact::UseStart::Pass;
         }
         self.random.next_float();
+        // `Entity(EntityType, Level)@43-100`: the pearl's own random is created, and
+        // `Mth.createInsecureUUID(this.random)` spends its first two `nextLong` (four LCG steps) on
+        // the body's uuid before `Entity.shoot`'s six `nextDouble` — the same construction draws
+        // [`Self::spawn_item`] makes, and without them the six land one uuid off the jar's stream.
         let mut source = crate::math::JavaRandom::new(self.unseeded_seed());
+        crate::items::body_identity_draws(&mut source);
         let mut draws = [0.0f64; 6];
         for draw in &mut draws {
             *draw = source.next_double();
         }
-        let crate::pearl::PearlUseResult::Thrown { state, remaining_stack, .. } =
+        let crate::pearl::PearlUseResult::Thrown { state, y_rot, remaining_stack, .. } =
             crate::pearl::use_ender_pearl(&crate::pearl::PearlUseInput { draws, ..gate })
         else {
             return crate::interact::UseStart::Pass;
         };
-        let state = state.snapped_to(yaw);
+        // `Projectile.shoot@32-86`: the shot writes the motion's facing into `yRot` and `yRotO`
+        // before the thrower's known movement is added, so the pearl is born holding the launch's
+        // facing in both — not the player's yaw, which only aimed the shot.
+        let state = state.snapped_to(y_rot);
         if let Some(player) = self.player.as_mut() {
             if remaining_stack <= 0 {
                 player.slots.remove(&slot);
@@ -6204,6 +6256,196 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         self.pearls.push(SimPearl { state, owner_idx: Some(PLAYER_OWNER), removed: false, random: source });
         crate::interact::UseStart::Pass
+    }
+
+    /// `Player.getProjectile @0-120`'s search for a weapon's ammo: the held projectiles first —
+    /// `ProjectileWeaponItem.getHeldProjectile @0-47` asks the off hand, then the main hand — then
+    /// the inventory slots in order, and a creative player's phantom arrow last (callers read that
+    /// as `instabuild` beside this answer). The supported projectiles are the arrows; the firework
+    /// rockets a crossbow also takes are not in the corpus.
+    fn ammo_slot(&self) -> Option<usize> {
+        let player = self.player.as_ref()?;
+        let is_arrow = |stack: &Stack| stack.count > 0 && stack.item == "minecraft:arrow";
+        for slot in [crate::items::SLOT_OFFHAND as usize, player.selected] {
+            if player.slots.get(&slot).is_some_and(is_arrow) {
+                return Some(slot);
+            }
+        }
+        player.slots.iter().find(|(_, stack)| is_arrow(stack)).map(|(slot, _)| *slot)
+    }
+
+    /// The arrow one shot spawns: `ProjectileWeaponItem.createProjectile` into `ArrowItem.createArrow`
+    /// — the `Entity` constructor's own random (one unseeded source) and its uuid's four steps, the
+    /// id from the level's counter, the spawn at the owner's eye less a tenth — then the six
+    /// `triangle` doubles `getMovementToShoot` draws off the arrow's own random, and the aim's
+    /// launch. Returns the arrow's index in [`SimWorld::arrows`].
+    fn shot_arrow(&mut self, aim: ShotAim) -> usize {
+        let Some(player) = self.player.as_ref() else { return usize::MAX };
+        let (pos, eye, pitch, yaw) =
+            (player.state.position, player.state.pose.eye_height(), player.state.pitch, player.state.yaw);
+        let (known, on_ground) = (player.state.movement_this_tick.unwrap_or_default(), player.state.on_ground);
+        self.take_entity_id();
+        let mut source = crate::math::JavaRandom::new(self.unseeded_seed());
+        crate::items::body_identity_draws(&mut source);
+        let mut draws = [0.0f64; 6];
+        for draw in &mut draws {
+            *draw = source.next_double();
+        }
+        let spawn = Vec3::new(pos.x, crate::interact::get_eye_position(pos, eye).y - 0.1f32 as f64, pos.z);
+        let launch = match aim {
+            ShotAim::FromRotation { power, inaccuracy } => {
+                crate::basis::body::launch(pitch, yaw, 0.0, power, inaccuracy, draws, known, on_ground)
+            }
+            ShotAim::ViewVector { power, inaccuracy } => {
+                let (dx, dy, dz) = crate::items_law::calculate_view_vector(pitch, yaw);
+                crate::basis::body::Launch::along(Vec3::new(dx as f64, dy as f64, dz as f64), power, inaccuracy, draws)
+            }
+        };
+        let first_tick = self.born_now();
+        self.arrows.push(SimArrow {
+            state: crate::projectiles::ArrowState {
+                pos: spawn,
+                vel: launch.velocity,
+                ..crate::projectiles::ArrowState::default()
+            },
+            yaw: launch.y_rot,
+            pitch: launch.x_rot,
+            removed: false,
+            first_tick,
+            random: source,
+        });
+        self.arrows.len() - 1
+    }
+
+    /// `BowItem.use @0-50`: infinite materials or a projectile in reach starts the hold; anything
+    /// else answers FAIL, and the click is spent.
+    fn bow_use(&mut self, hand: crate::interact::Hand) -> crate::interact::UseStart {
+        let instabuild = self.player.as_ref().is_some_and(|p| p.state.profile.instabuild);
+        if !instabuild && self.ammo_slot().is_none() {
+            return crate::interact::UseStart::Refused;
+        }
+        let Some(player) = self.player.as_mut() else { return crate::interact::UseStart::Pass };
+        player.start_use(hand, crate::projectiles::BOW_USE_DURATION, false);
+        crate::interact::UseStart::Holding { ticks: crate::projectiles::BOW_USE_DURATION }
+    }
+
+    /// `BowItem.releaseUsing @0-196`: the projectile, the draw `getUseDuration - timeLeft`, the
+    /// `0.1` power gate — under it no shot and no sound — then `draw` spends the ammo, `shoot` looses
+    /// the arrow at `power * 3.0`, and the shot's sound takes one draw on the level's random. The bow
+    /// wears a point (`hurtAndBreak`), which no judged path reads. `releaseUsingItem` stops the use
+    /// whatever the row answered.
+    fn bow_release(&mut self, using: Using) {
+        let draw_ticks = crate::projectiles::BOW_USE_DURATION - using.remaining;
+        let instabuild = self.player.as_ref().is_some_and(|p| p.state.profile.instabuild);
+        let ammo = self.ammo_slot();
+        let shot = crate::items_law::bow_shot(draw_ticks, instabuild || ammo.is_some(), instabuild, true, false);
+        if let Some(player) = self.player.as_mut() {
+            player.using = None;
+            player.state.profile.using_item = false;
+        }
+        let Some(shot) = shot else { return };
+        if shot.ammo > 0 {
+            if let Some(slot) = ammo {
+                if let Some(player) = self.player.as_mut() {
+                    if let Some(stack) = player.slots.get_mut(&slot) {
+                        stack.count -= shot.ammo;
+                        if stack.count <= 0 {
+                            player.slots.remove(&slot);
+                        }
+                    }
+                }
+            }
+        }
+        self.shot_arrow(ShotAim::FromRotation { power: shot.speed, inaccuracy: 1.0 });
+        self.random.next_float();
+    }
+
+    /// `CrossbowItem.use @0-87`: a charged crossbow shoots on the click itself (`performShooting` —
+    /// the loaded arrow at the crossbow's power, the charge spent, no ammo moved, no level draw);
+    /// else a projectile in reach starts the charge; else FAIL.
+    fn crossbow_use(&mut self, hand: crate::interact::Hand) -> crate::interact::UseStart {
+        let Some(player) = self.player.as_ref() else { return crate::interact::UseStart::Pass };
+        let slot = player.hand_slot(hand);
+        let instabuild = player.state.profile.instabuild;
+        if player.charged_crossbow == Some(slot) {
+            self.shot_arrow(ShotAim::ViewVector {
+                power: crate::projectiles::crossbow_shooting_power(false),
+                inaccuracy: 1.0,
+            });
+            if let Some(player) = self.player.as_mut() {
+                player.charged_crossbow = None;
+            }
+            return crate::interact::UseStart::Consumed;
+        }
+        if !instabuild && self.ammo_slot().is_none() {
+            return crate::interact::UseStart::Refused;
+        }
+        let Some(player) = self.player.as_mut() else { return crate::interact::UseStart::Pass };
+        player.start_use(hand, crate::projectiles::CROSSBOW_USE_DURATION, true);
+        crate::interact::UseStart::Holding { ticks: crate::projectiles::CROSSBOW_USE_DURATION }
+    }
+
+    /// `CrossbowItem.onUseTick @0-159`'s loading row, run inside the body's tick at the pre-decrement
+    /// remaining: `f = (getUseDuration - remaining) / getChargeDuration`, and at `f >= 1` an
+    /// uncharged crossbow with a projectile in reach loads it — `tryLoadProjectiles` spends the ammo
+    /// — and the loading-end sound takes one draw on the level's random. The start and mid sounds
+    /// draw nothing, so their flags are not modelled.
+    fn crossbow_use_tick(&mut self) {
+        let (slot, remaining, charged, instabuild, is_crossbow) = {
+            let Some(player) = self.player.as_ref() else { return };
+            if player.removed || player.refused.is_some() {
+                return;
+            }
+            let Some(using) = player.using else { return };
+            (
+                using.slot,
+                using.remaining,
+                player.charged_crossbow,
+                player.state.profile.instabuild,
+                player.slots.get(&using.slot).map(|stack| stack.item) == Some("minecraft:crossbow"),
+            )
+        };
+        if !is_crossbow || charged == Some(slot) {
+            return;
+        }
+        let charge = crate::projectiles::crossbow_charge_duration(0);
+        let f = (crate::projectiles::CROSSBOW_USE_DURATION - remaining) as f32 / charge as f32;
+        if f < 1.0 {
+            return;
+        }
+        let ammo = self.ammo_slot();
+        if ammo.is_none() && !instabuild {
+            return;
+        }
+        let volley = crate::items_law::crossbow_volley(false, false, instabuild, true);
+        if let Some(player) = self.player.as_mut() {
+            if volley.ammo > 0 {
+                if let Some(slot) = ammo {
+                    if let Some(stack) = player.slots.get_mut(&slot) {
+                        stack.count -= volley.ammo;
+                        if stack.count <= 0 {
+                            player.slots.remove(&slot);
+                        }
+                    }
+                }
+            }
+            player.charged_crossbow = Some(slot);
+        }
+        self.random.next_float();
+    }
+
+    /// `CrossbowItem.releaseUsing @0-35` is a pure boolean, but `useOnRelease` is true for a
+    /// crossbow, so `releaseUsingItem @48-66` runs one more `updatingUsingItem` — the loading row at
+    /// the current remaining, then the decrement — before `stopUsingItem` ends the use.
+    fn crossbow_release(&mut self) {
+        self.crossbow_use_tick();
+        if let Some(player) = self.player.as_mut() {
+            if let Some(using) = player.using.as_mut() {
+                crate::items::use_item_tick(&mut using.remaining, false, true);
+            }
+            player.using = None;
+            player.state.profile.using_item = false;
+        }
     }
 
     /// `ServerPlayerGameMode.useItemOn` for one click on a cell: `BlockItem.place` for the hand's
@@ -6390,9 +6632,21 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// `ServerPlayerGameMode.releaseUsingItem` → `LivingEntity.releaseUsingItem`: the countdown is
     /// abandoned, or the release-only row completes. True when a use was running.
     pub fn release_use(&mut self) -> bool {
-        match self.player.as_mut() {
-            Some(player) => player.release_use(),
-            None => false,
+        let Some(player) = self.player.as_ref() else { return false };
+        let Some(using) = player.using else { return false };
+        match player.slots.get(&using.slot).map(|stack| stack.item) {
+            Some("minecraft:bow") => {
+                self.bow_release(using);
+                true
+            }
+            Some("minecraft:crossbow") => {
+                self.crossbow_release();
+                true
+            }
+            _ => match self.player.as_mut() {
+                Some(player) => player.release_use(),
+                None => false,
+            },
         }
     }
 
