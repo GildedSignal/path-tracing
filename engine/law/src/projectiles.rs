@@ -23,9 +23,7 @@ pub fn calculate_view_vector(x_rot: f32, y_rot: f32) -> (f32, f32, f32) {
 
 /// `Entity.calculateUpVector @0-10`: `calculateViewVector(x_rot - 90.0f, y_rot)`.
 #[inline]
-pub fn calculate_up_vector(x_rot: f32, y_rot: f32) -> (f32, f32, f32) {
-    calculate_view_vector(x_rot - 90.0f32, y_rot)
-}
+pub fn calculate_up_vector(x_rot: f32, y_rot: f32) -> (f32, f32, f32) { calculate_view_vector(x_rot - 90.0f32, y_rot) }
 
 // ============================================================================
 // BowItem
@@ -56,21 +54,15 @@ pub fn bow_power_for_time(draw_ticks: i32) -> f32 {
 
 /// `BowItem.releaseUsing @54-65`: releases iff `(double)power >= 0.1d`.
 #[inline]
-pub const fn bow_releases(power: f32) -> bool {
-    (power as f64) >= BOW_MIN_RELEASE_POWER
-}
+pub const fn bow_releases(power: f32) -> bool { (power as f64) >= BOW_MIN_RELEASE_POWER }
 
 /// `BowItem.releaseUsing @112-116`: `power * 3.0f`.
 #[inline]
-pub const fn bow_launch_speed(power: f32) -> f32 {
-    power * BOW_VELOCITY_SCALE
-}
+pub const fn bow_launch_speed(power: f32) -> f32 { power * BOW_VELOCITY_SCALE }
 
 /// `BowItem.releaseUsing @117-121`: crit arrow iff `power == 1.0f`.
 #[inline]
-pub const fn bow_is_crit(power: f32) -> bool {
-    power == 1.0f32
-}
+pub const fn bow_is_crit(power: f32) -> bool { power == 1.0f32 }
 
 /// Evaluates `BowItem.releaseUsing` for `charge_ticks = 72000 - time_left`.
 #[inline]
@@ -121,9 +113,7 @@ pub const fn bow_use(has_projectile: bool, has_infinite_materials: bool) -> UseO
 /// 0.5f` — one draw on the level's random, taken after the shot, so the projectile's own six come
 /// first.
 #[inline]
-pub fn bow_sound_pitch(draw: f32, power: f32) -> f32 {
-    1.0f32 / (draw * 0.4f32 + 1.2f32) + power * 0.5f32
-}
+pub fn bow_sound_pitch(draw: f32, power: f32) -> f32 { 1.0f32 / (draw * 0.4f32 + 1.2f32) + power * 0.5f32 }
 
 
 // ============================================================================
@@ -152,19 +142,11 @@ pub fn crossbow_charging_time_seconds(quick_charge_level: u8) -> f32 {
 /// `CrossbowItem.getChargeDuration @0-17`: `Mth.floor(modifyCrossbowChargingTime * 20.0f)`.
 /// Quick Charge `0..=3` -> `25 / 20 / 15 / 10` ticks.
 #[inline]
-pub fn crossbow_charge_duration(quick_charge_level: u8) -> i32 {
-    math::floor_f32(crossbow_charging_time_seconds(quick_charge_level) * 20.0f32)
-}
+pub fn crossbow_charge_duration(quick_charge_level: u8) -> i32 { math::floor_f32(crossbow_charging_time_seconds(quick_charge_level) * 20.0f32) }
 
 /// `CrossbowItem.getShootingPower @0-15`: `1.6f` if firework rocket is loaded, else `3.15f`.
 #[inline]
-pub const fn crossbow_shooting_power(is_firework: bool) -> f32 {
-    if is_firework {
-        CROSSBOW_FIREWORK_POWER
-    } else {
-        CROSSBOW_ARROW_POWER
-    }
-}
+pub const fn crossbow_shooting_power(is_firework: bool) -> f32 { if is_firework { CROSSBOW_FIREWORK_POWER } else { CROSSBOW_ARROW_POWER } }
 
 /// `CrossbowItem.getUseDuration @0-2`: `72000`.
 pub const CROSSBOW_USE_DURATION: i32 = 72000;
@@ -203,17 +185,13 @@ pub fn crossbow_charge_progress(charge_ticks: i32, charge_duration: i32) -> f32 
 /// `CrossbowItem.releaseUsing @0-35`: it releases iff the charge is full and the crossbow is loaded —
 /// the shot itself is the next `use`, not the release.
 #[inline]
-pub const fn crossbow_releases(progress: f32, is_charged: bool) -> bool {
-    progress >= 1.0f32 && is_charged
-}
+pub const fn crossbow_releases(progress: f32, is_charged: bool) -> bool { progress >= 1.0f32 && is_charged }
 
 /// `CrossbowItem.onUseTick @122-159` with `tryLoadProjectiles @0-35`: a full charge draws the ammo
 /// into `CHARGED_PROJECTILES` when the crossbow was not already loaded, and the end sound plays only
 /// when that draw held something.
 #[inline]
-pub const fn crossbow_loads(progress: f32, is_charged: bool) -> bool {
-    progress >= 1.0f32 && !is_charged
-}
+pub const fn crossbow_loads(progress: f32, is_charged: bool) -> bool { progress >= 1.0f32 && !is_charged }
 
 /// `CrossbowItem.getShotPitch @0-22` and `getRandomShotPitch @0-32`: the fan's first projectile is
 /// `1.0f`; each later one takes one draw on the shooter's random — `0.63f` on an odd index, `0.43f` on
@@ -231,9 +209,7 @@ pub fn crossbow_shot_pitch(index: usize, draw: f32) -> f32 {
 /// (three for a firework rocket): what one projectile takes off the weapon, through
 /// `items::durability_change`.
 #[inline]
-pub const fn weapon_durability_use(is_firework: bool) -> i32 {
-    if is_firework { 3 } else { 1 }
-}
+pub const fn weapon_durability_use(is_firework: bool) -> i32 { if is_firework { 3 } else { 1 } }
 
 /// `ProjectileWeaponItem.useAmmo @0-123`: what one projectile takes from the ammo stack — none for
 /// the intangible copies `draw` hands every projectile after the first, for an infinite-materials
@@ -251,9 +227,7 @@ pub const fn ammo_use(
 /// `EnchantmentHelper.processProjectileCount` with `multishot.json`'s `projectile_count add 2.0`: a
 /// `draw` hands two more copies than the one it starts from.
 #[inline]
-pub const fn projectile_count(multishot_level: u8) -> i32 {
-    if multishot_level > 0 { 3 } else { 1 }
-}
+pub const fn projectile_count(multishot_level: u8) -> i32 { if multishot_level > 0 { 3 } else { 1 } }
 
 /// `ProjectileWeaponItem.shoot @10-125`:
 /// computes the yaw/axis fan angle (degrees) for the `index`-th of `count` projectiles.
@@ -272,9 +246,7 @@ pub fn projectile_fan_angle(index: usize, count: usize, spread_degrees: f32) -> 
 
 /// Multishot fan angles `[0.0, -spread_degrees, +spread_degrees]` in spawn order (`[0.0, -10.0, 10.0]` for Multishot I).
 #[inline]
-pub fn crossbow_multishot_angles(spread_degrees: f32) -> [f32; 3] {
-    std::array::from_fn(|index| projectile_fan_angle(index, 3, spread_degrees))
-}
+pub fn crossbow_multishot_angles(spread_degrees: f32) -> [f32; 3] { std::array::from_fn(|index| projectile_fan_angle(index, 3, spread_degrees)) }
 
 /// `org.joml.Quaternionf.setAngleAxis(DDDD) @0-54` with `org.joml.Math.cosFromSinInternal(DD)`.
 fn joml_quaternion_axis_angle(angle: f64, ax: f64, ay: f64, az: f64) -> (f32, f32, f32, f32) {
@@ -318,22 +290,10 @@ fn joml_rotate_vec3f(v: (f32, f32, f32), q: (f32, f32, f32, f32)) -> (f32, f32, 
 /// radians around `up = calculateUpVector(xRot, yRot)` via JOML `Quaternionf`,
 /// then calls `Projectile.shoot(shot.x, shot.y, shot.z, speed, inaccuracy)`
 /// (note: crossbow does NOT add shooter `knownMovement`).
-pub fn crossbow_launch(
-    x_rot: f32,
-    y_rot: f32,
-    angle_deg: f32,
-    speed: f32,
-    inaccuracy: f32,
-    draws: [f64; 6],
-) -> Launch {
+pub fn crossbow_launch(x_rot: f32, y_rot: f32, angle_deg: f32, speed: f32, inaccuracy: f32, draws: [f64; 6]) -> Launch {
     let up = calculate_up_vector(x_rot, y_rot);
     let view = calculate_view_vector(x_rot, y_rot);
-    let q = joml_quaternion_axis_angle(
-        (angle_deg * 0.017453292f32) as f64,
-        up.0 as f64,
-        up.1 as f64,
-        up.2 as f64,
-    );
+    let q = joml_quaternion_axis_angle((angle_deg * 0.017453292f32) as f64, up.0 as f64, up.1 as f64, up.2 as f64);
     let shot = joml_rotate_vec3f(view, q);
     Launch::along(Vec3::new(shot.0 as f64, shot.1 as f64, shot.2 as f64), speed, inaccuracy, draws)
 }
@@ -368,17 +328,8 @@ pub struct ArrowState {
 
 impl Default for ArrowState {
     fn default() -> Self {
-        Self {
-            pos: Vec3::default(),
-            vel: Vec3::default(),
-            in_ground: false,
-            in_ground_time: 0,
-            shake_time: 0,
-            life: 0,
-            crit: false,
-            pierce_level: 0,
-            base_damage: ARROW_BASE_DAMAGE,
-        }
+        Self { pos: Vec3::default(), vel: Vec3::default(), in_ground: false, in_ground_time: 0,
+               shake_time: 0, life: 0, crit: false, pierce_level: 0, base_damage: ARROW_BASE_DAMAGE }
     }
 }
 
@@ -391,11 +342,7 @@ impl Default for ArrowState {
 ///   air drag `0.99f` applies AFTER the move when `!in_water_after` (`@549-561`),
 ///   and gravity `0.05d` applies last (`@564-576`).
 /// Returns `true` if still alive (not despawned).
-pub fn arrow_free_tick(
-    arrow: &mut ArrowState,
-    in_water_before: bool,
-    in_water_after: bool,
-) -> bool {
+pub fn arrow_free_tick(arrow: &mut ArrowState, in_water_before: bool, in_water_after: bool) -> bool {
     crate::basis::clock::COOLDOWN.cool(&mut arrow.shake_time);
     if arrow.in_ground {
         arrow.life += 1;
@@ -425,12 +372,7 @@ fn java_signum(d: f64) -> f64 {
 /// backs off `(float)0.05f` (`0.05000000074505806`) along each `Math.signum(vel)` axis,
 /// zeroes velocity, sets `in_ground = true`, `shake_time = 7`, clears `crit` and `pierce_level`.
 pub fn arrow_hit_block(arrow: &mut ArrowState) {
-    let back = Vec3::new(
-        java_signum(arrow.vel.x),
-        java_signum(arrow.vel.y),
-        java_signum(arrow.vel.z),
-    )
-    .scale(ARROW_STICK_BACKOFF);
+    let back = Vec3::new(java_signum(arrow.vel.x), java_signum(arrow.vel.y), java_signum(arrow.vel.z)).scale(ARROW_STICK_BACKOFF);
     arrow.pos = arrow.pos.minus(back);
     arrow.vel = Vec3::default();
     arrow.in_ground = true;
@@ -464,53 +406,32 @@ pub fn arrow_damage(vel: Vec3, base_damage: f64) -> i32 {
 
 /// `AbstractArrow.onHitEntity @203-208`: exclusive upper bound for `random.nextInt(damage / 2 + 2)`.
 #[inline]
-pub const fn arrow_crit_bonus_bound(damage: i32) -> i32 {
-    damage / 2 + 2
-}
+pub const fn arrow_crit_bonus_bound(damage: i32) -> i32 { damage / 2 + 2 }
 
 /// `AbstractArrow.onHitEntity @199-230`: `Math.min((long)crit_roll + (long)damage, 2147483647L)`.
 #[inline]
-pub fn arrow_crit_damage(damage: i32, crit_roll: i32) -> i32 {
-    ((crit_roll as i64) + (damage as i64)).min(2_147_483_647) as i32
-}
+pub fn arrow_crit_damage(damage: i32, crit_roll: i32) -> i32 { ((crit_roll as i64) + (damage as i64)).min(2_147_483_647) as i32 }
 
 /// `AbstractArrow.doKnockback @28-44` with `punch.json` (`add`, `linear { base: 1.0, per_level_above_first: 1.0 }`).
 #[inline]
-pub fn arrow_punch_knockback(punch_level: u8) -> f32 {
-    if punch_level == 0 { 0.0f32 } else { linear(1.0, 1.0, punch_level as i32) }
-}
+pub fn arrow_punch_knockback(punch_level: u8) -> f32 { if punch_level == 0 { 0.0f32 } else { linear(1.0, 1.0, punch_level as i32) } }
 
 /// `AbstractArrow.doKnockback @46-120`:
 /// `imp = normalize(v * (1, 0, 1)) * (knockback * 0.6 * max(0, 1 - knockback_resistance))`;
 /// when `knockback > 0 && imp.lengthSqr() > 0`, applies `target.push(imp.x, 0.1, imp.z)`.
-pub fn arrow_punch_push(
-    velocity: Vec3,
-    knockback: f32,
-    knockback_resistance: f64,
-) -> Option<Vec3> {
+pub fn arrow_punch_push(velocity: Vec3, knockback: f32, knockback_resistance: f64) -> Option<Vec3> {
     let kb = knockback as f64;
-    if kb <= 0.0f64 {
-        return None;
-    }
+    if kb <= 0.0 { return None; }
     let resist = (1.0f64 - knockback_resistance).max(0.0f64);
-    let imp = velocity
-        .multiply(Vec3::new(1.0, 0.0, 1.0))
-        .normalize()
-        .scale(kb * 0.6f64 * resist);
-    if imp.length_sqr() > 0.0f64 {
-        Some(Vec3::new(imp.x, 0.1f64, imp.z))
-    } else {
-        None
-    }
+    let imp = velocity.multiply(Vec3::new(1.0, 0.0, 1.0)).normalize().scale(kb * 0.6f64 * resist);
+    (imp.length_sqr() > 0.0f64).then(|| Vec3::new(imp.x, 0.1f64, imp.z))
 }
 
 /// `AbstractArrow.onHitBlock @123-148` and `onHitEntity @552-578`: the hit's own sound is pitched
 /// `1.2f / (nextFloat() * 0.2f + 0.9f)` — one draw on the arrow's own random, taken when the hit
 /// lands.
 #[inline]
-pub fn arrow_hit_pitch(draw: f32) -> f32 {
-    1.2f32 / (draw * 0.2f32 + 0.9f32)
-}
+pub fn arrow_hit_pitch(draw: f32) -> f32 { 1.2f32 / (draw * 0.2f32 + 0.9f32) }
 
 /// `AbstractArrow.onHitEntity @268-284`: a burning arrow ignites what it hits for `5.0f` seconds —
 /// an enderman excepted, which takes the damage and no fire.
@@ -520,15 +441,11 @@ pub const ARROW_IGNITE_SECONDS: f32 = 5.0;
 /// the jar compares `size() >= pierceLevel + 1`, and it compares it *before* adding the body it
 /// has just hit, so a level-1 arrow stops at the second body.
 #[inline]
-pub const fn arrow_pierce_spent(ignored: usize, pierce_level: u8) -> bool {
-    ignored >= pierce_level as usize + 1
-}
+pub const fn arrow_pierce_spent(ignored: usize, pierce_level: u8) -> bool { ignored >= pierce_level as usize + 1 }
 
 /// `AbstractArrow.canHitEntity @42-76`: a body the pierce set already holds is not hit again.
 #[inline]
-pub fn arrow_pierce_hits(ignored: &[u64], id: u64) -> bool {
-    !ignored.contains(&id)
-}
+pub fn arrow_pierce_hits(ignored: &[u64], id: u64) -> bool { !ignored.contains(&id) }
 
 /// `AbstractArrow.tick @398-484`: the facing a flying arrow turns toward — `yRot` toward
 /// `Mth.atan2(vx, vz) * 57.2957763671875` (both components negated while the arrow is
@@ -551,18 +468,12 @@ pub const ARROW_FALL_INFLATE: f64 = 0.06;
 /// `AbstractArrow.shouldFall @0-43`: `isInGround() && level.noCollision(aabb.inflate(0.06))`; the
 /// collision answer is the caller's, the gate is the row's.
 #[inline]
-pub const fn arrow_should_fall(in_ground: bool, collides: bool) -> bool {
-    in_ground && !collides
-}
+pub const fn arrow_should_fall(in_ground: bool, collides: bool) -> bool { in_ground && !collides }
 
 /// `AbstractArrow.startFalling @0-65`: `velocity.multiply(nextFloat() * 0.2f, …)` per axis in x, y,
 /// z order — each product taken in `f32` and widened, three draws on the arrow's own random.
 pub fn arrow_start_falling(vel: Vec3, draws: [f32; 3]) -> Vec3 {
-    Vec3::new(
-        vel.x * (draws[0] * 0.2f32) as f64,
-        vel.y * (draws[1] * 0.2f32) as f64,
-        vel.z * (draws[2] * 0.2f32) as f64,
-    )
+    Vec3::new(vel.x * (draws[0] * 0.2f32) as f64, vel.y * (draws[1] * 0.2f32) as f64, vel.z * (draws[2] * 0.2f32) as f64)
 }
 
 /// `Arrow.EXPOSED_POTION_DECAY_TIME`: a potion arrow that has lain this long in the ground turns
@@ -588,9 +499,7 @@ pub const SPECTRAL_GLOW_AMPLIFIER: u8 = 0;
 /// `SpectralArrow.doPostHurtEffects @0-31`: the effect one spectral hit leaves, `(ticks, amplifier)`
 /// — the arrow's whole difference from an arrow of the same flight.
 #[inline]
-pub const fn spectral_glow() -> (i32, u8) {
-    (SPECTRAL_GLOW_DURATION, SPECTRAL_GLOW_AMPLIFIER)
-}
+pub const fn spectral_glow() -> (i32, u8) { (SPECTRAL_GLOW_DURATION, SPECTRAL_GLOW_AMPLIFIER) }
 
 // ============================================================================
 // ThrownTrident
@@ -620,20 +529,12 @@ pub const TRIDENT: AffineBody =
 /// on the server, `0` off it.
 #[inline]
 pub const fn trident_loyalty(acceleration: i32) -> u8 {
-    if acceleration < 0 {
-        0
-    } else if acceleration > TRIDENT_LOYALTY_MAX {
-        TRIDENT_LOYALTY_MAX as u8
-    } else {
-        acceleration as u8
-    }
+    if acceleration < 0 { 0 } else if acceleration > TRIDENT_LOYALTY_MAX { TRIDENT_LOYALTY_MAX as u8 } else { acceleration as u8 }
 }
 
 /// `ThrownTrident.tick @0-10`: `inGroundTime > 4`.
 #[inline]
-pub const fn trident_settled(in_ground_time: i32) -> bool {
-    in_ground_time > TRIDENT_SETTLED_TICKS
-}
+pub const fn trident_settled(in_ground_time: i32) -> bool { in_ground_time > TRIDENT_SETTLED_TICKS }
 
 /// `ThrownTrident.tick @35-57`: the return runs for a loyal trident once it has dealt damage or
 /// lost its physics, and only while it still has an owner.
@@ -660,23 +561,11 @@ pub struct TridentReturn {
 /// `vec.y * 0.015 * loyalty` above the owner's feet, and its velocity becomes
 /// `v * 0.95 + normalize(vec) * (0.05 * loyalty)`, where `vec` is the owner's eye less the position
 /// the trident held before the tick.
-pub fn trident_return_step(
-    pos: Vec3,
-    vel: Vec3,
-    owner_feet: Vec3,
-    owner_eye: Vec3,
-    loyalty: u8,
-) -> TridentReturn {
+pub fn trident_return_step(pos: Vec3, vel: Vec3, owner_feet: Vec3, owner_eye: Vec3, loyalty: u8) -> TridentReturn {
     let vec = owner_eye.minus(pos);
     let speed = TRIDENT_RETURN_SPEED * loyalty as f64;
-    TridentReturn {
-        pos: Vec3::new(
-            owner_feet.x,
-            owner_feet.y + vec.y * TRIDENT_RETURN_RISE * loyalty as f64,
-            owner_feet.z,
-        ),
-        vel: vel.scale(TRIDENT_RETURN_DRAG).plus(vec.normalize().scale(speed)),
-    }
+    let lifted = owner_feet.y + vec.y * TRIDENT_RETURN_RISE * loyalty as f64;
+    TridentReturn { pos: Vec3::new(owner_feet.x, lifted, owner_feet.z), vel: vel.scale(TRIDENT_RETURN_DRAG).plus(vec.normalize().scale(speed)) }
 }
 
 /// `ThrownTrident.tick @120-146`: a trident whose owner is not a player is consumed once its eye
@@ -688,34 +577,23 @@ pub fn trident_within_reach(pos: Vec3, owner_eye: Vec3, owner_width: f32) -> boo
 /// `ThrownTrident.onHitEntity @164-195`: after the hit the trident deflects and its velocity keeps
 /// `(0.02, 0.2, 0.02)`.
 #[inline]
-pub fn trident_deflected(vel: Vec3) -> Vec3 {
-    vel.multiply(Vec3::new(0.02, 0.2, 0.02))
-}
+pub fn trident_deflected(vel: Vec3) -> Vec3 { vel.multiply(Vec3::new(0.02, 0.2, 0.02)) }
 
 /// `ThrownTrident.tickDespawn @0-35`: `super.tickDespawn()` runs unless the trident is collectable
 /// and loyal — a loyal trident never times out of the world.
 #[inline]
-pub const fn trident_despawns(pickup_allowed: bool, loyalty: u8) -> bool {
-    !(pickup_allowed && loyalty > 0)
-}
+pub const fn trident_despawns(pickup_allowed: bool, loyalty: u8) -> bool { !(pickup_allowed && loyalty > 0) }
 
 /// `ThrownTrident.tryPickup @0-42`: the arrow's own pickup, or — no-physics and still owned by the
 /// player touching it — straight into that player's inventory.
-pub fn trident_try_pickup(
-    super_pickup: bool,
-    no_physics: bool,
-    owned_by_player: bool,
-    add: impl FnOnce() -> bool,
-) -> bool {
+pub fn trident_try_pickup(super_pickup: bool, no_physics: bool, owned_by_player: bool, add: impl FnOnce() -> bool) -> bool {
     super_pickup || (no_physics && owned_by_player && add())
 }
 
 /// `ThrownTrident.playerTouch @0-20`: a trident answers the touch of its owner only, and of anyone
 /// while it has no owner at all.
 #[inline]
-pub const fn trident_takes_touch(owned_by_player: bool, has_owner: bool) -> bool {
-    owned_by_player || !has_owner
-}
+pub const fn trident_takes_touch(owned_by_player: bool, has_owner: bool) -> bool { owned_by_player || !has_owner }
 
 // ============================================================================
 // ThrowableProjectile (Snowball, ThrownEgg, shared with EnderPearl)
@@ -767,84 +645,44 @@ pub struct Throwable {
 /// `EggItem.use @73-76`: `(0.0f, 1.5f, 1.0f)`; gravity `0.03d` (`ThrowableProjectile`); `stacksTo(16)`
 /// (`Items.<clinit> @12854`).
 pub const EGG: Throwable = Throwable {
-    pitch_rotation: 0.0,
-    power: SNOWBALL_SHOOT_POWER,
-    inaccuracy: 1.0,
-    body: THROWABLE,
-    eye_drop: THROWABLE_SPAWN_EYE_DROP,
-    cooldown_seconds: 0.0,
-    stack_size: 16,
+    pitch_rotation: 0.0, power: SNOWBALL_SHOOT_POWER, inaccuracy: 1.0, body: THROWABLE,
+    eye_drop: THROWABLE_SPAWN_EYE_DROP, cooldown_seconds: 0.0, stack_size: 16,
 };
 /// `SnowballItem.use @73-76`: the egg's row, `stacksTo(16)` (`Items.<clinit> @12436`).
-pub const SNOWBALL: Throwable = Throwable {
-    pitch_rotation: 0.0,
-    power: SNOWBALL_SHOOT_POWER,
-    inaccuracy: 1.0,
-    body: THROWABLE,
-    eye_drop: THROWABLE_SPAWN_EYE_DROP,
-    cooldown_seconds: 0.0,
-    stack_size: 16,
-};
+pub const SNOWBALL: Throwable = EGG;
 /// `ExperienceBottleItem.use @73-77`: `(-20.0f, 0.7f, 1.0f)`, gravity `0.07d`, no `stacksTo`
 /// (`Items.<clinit> @15003-15023` states rarity and glint only).
 pub const EXPERIENCE_BOTTLE: Throwable = Throwable {
-    pitch_rotation: -20.0,
-    power: 0.7,
-    inaccuracy: 1.0,
-    body: EXPERIENCE_BOTTLE_BODY,
-    eye_drop: THROWABLE_SPAWN_EYE_DROP,
-    cooldown_seconds: 0.0,
-    stack_size: 64,
+    pitch_rotation: -20.0, power: 0.7, inaccuracy: 1.0, body: EXPERIENCE_BOTTLE_BODY,
+    eye_drop: THROWABLE_SPAWN_EYE_DROP, cooldown_seconds: 0.0, stack_size: 64,
 };
 /// `ThrowablePotionItem.use @31-35`: `(-20.0f, 0.5f, 1.0f)`, gravity `0.05d`, `stacksTo(1)`
 /// (`Items.<clinit> @16448`). `SplashPotionItem.use @20-40` plays its sound first and then hands the
 /// use to this row.
 pub const SPLASH_POTION: Throwable = Throwable {
-    pitch_rotation: -20.0,
-    power: 0.5,
-    inaccuracy: 1.0,
-    body: POTION_BODY,
-    eye_drop: THROWABLE_SPAWN_EYE_DROP,
-    cooldown_seconds: 0.0,
-    stack_size: 1,
+    pitch_rotation: -20.0, power: 0.5, inaccuracy: 1.0, body: POTION_BODY,
+    eye_drop: THROWABLE_SPAWN_EYE_DROP, cooldown_seconds: 0.0, stack_size: 1,
 };
 /// `LingeringPotionItem`: the splash's throw exactly (`Items.<clinit> @16538-16559` differs only in
 /// `POTION_DURATION_SCALE 0.25f`, which is the cloud's row, not the throw's).
-pub const LINGERING_POTION: Throwable = Throwable {
-    pitch_rotation: -20.0,
-    power: 0.5,
-    inaccuracy: 1.0,
-    body: POTION_BODY,
-    eye_drop: THROWABLE_SPAWN_EYE_DROP,
-    cooldown_seconds: 0.0,
-    stack_size: 1,
-};
+pub const LINGERING_POTION: Throwable = SPLASH_POTION;
 /// `WindChargeItem.use @32-36`: `(0.0f, 1.5f, 1.0f)` like the egg's, spawned at the eye and not the
 /// eye minus a drop; `getInertia` `1.0f`; `useCooldown(0.5f)` (`Items.<clinit> @15061`) = 10 ticks;
 /// no `stacksTo`. Its sound is played **after** the spawn (the other five play theirs first), which
 /// changes no state: the two draws are on two randoms.
 pub const WIND_CHARGE: Throwable = Throwable {
-    pitch_rotation: 0.0,
-    power: SNOWBALL_SHOOT_POWER,
-    inaccuracy: 1.0,
-    body: WIND_CHARGE_BODY,
-    eye_drop: 0.0,
-    cooldown_seconds: 0.5,
-    stack_size: 64,
+    pitch_rotation: 0.0, power: SNOWBALL_SHOOT_POWER, inaccuracy: 1.0, body: WIND_CHARGE_BODY,
+    eye_drop: 0.0, cooldown_seconds: 0.5, stack_size: 64,
 };
 
 /// `UseCooldown.ticks @0-7`: `(int)(seconds * 20.0f)` — `f2i`, so it truncates toward zero.
 #[inline]
-pub const fn use_cooldown_ticks(seconds: f32) -> i32 {
-    (seconds * 20.0f32) as i32
-}
+pub const fn use_cooldown_ticks(seconds: f32) -> i32 { (seconds * 20.0f32) as i32 }
 
 /// `EggItem.use @21-47`: the throw's pitch, `0.4f / (draw * 0.4f + 0.8f)`, off one `nextFloat` on the
 /// level's random.
 #[inline]
-pub fn throw_sound_pitch(draw: f32) -> f32 {
-    0.4f32 / (draw * 0.4f32 + 0.8f32)
-}
+pub fn throw_sound_pitch(draw: f32) -> f32 { 0.4f32 / (draw * 0.4f32 + 0.8f32) }
 
 /// `ThrowableItemProjectile.<init> @30-36` and `WindChargeItem.lambda$use$0 @0-30`: the spawn point
 /// is the owner's feet on x and z and its eye less the row's drop on y.
@@ -895,56 +733,37 @@ pub struct Thrown {
 /// `None` is `PASS`: a spectator, an empty hand, or the item's own cooldown still running. The
 /// ender pearl is this row with a 20-tick cooldown and its own hit handler (`pearl::use_ender_pearl`).
 pub fn throw_item(input: &ThrowUse) -> Option<Thrown> {
-    if input.is_spectator
-        || input.stack_count <= 0
-        || is_on_cooldown(input.cooldown_end_tick, input.tick_count)
-    {
+    if input.is_spectator || input.stack_count <= 0 || is_on_cooldown(input.cooldown_end_tick, input.tick_count) {
         return None;
     }
     let item = input.item;
+    let cooldown = (item.cooldown_seconds > 0.0f32)
+        .then(|| add_cooldown_end_tick(input.tick_count, use_cooldown_ticks(item.cooldown_seconds)));
     Some(Thrown {
         spawn: throw_spawn(item, input.owner_pos, input.eye_height),
         launch: launch(
-            math::wrap_degrees(input.x_rot),
-            math::wrap_degrees(input.y_rot),
-            item.pitch_rotation,
-            item.power,
-            item.inaccuracy,
-            input.draws,
-            input.known_movement,
-            input.on_ground,
+            math::wrap_degrees(input.x_rot), math::wrap_degrees(input.y_rot), item.pitch_rotation,
+            item.power, item.inaccuracy, input.draws, input.known_movement, input.on_ground,
         ),
         sound_pitch: throw_sound_pitch(input.sound_draw),
-        remaining_stack: if input.has_infinite_materials {
-            input.stack_count
-        } else {
-            input.stack_count - 1
-        },
-        cooldown_end_tick: (item.cooldown_seconds > 0.0f32).then(|| {
-            add_cooldown_end_tick(input.tick_count, use_cooldown_ticks(item.cooldown_seconds))
-        }),
+        remaining_stack: if input.has_infinite_materials { input.stack_count } else { input.stack_count - 1 },
+        cooldown_end_tick: cooldown,
     })
 }
 
 /// `ThrownEgg.onHit @15-46`: `nextInt(8) == 0` lays one chick and then, on that branch only,
 /// `nextInt(32) == 0` raises it to four — so the second draw happens only inside the first's.
 #[inline]
-pub fn egg_chicks(roll8: i32, roll32: impl FnOnce() -> i32) -> i32 {
-    if roll8 != 0 { 0 } else if roll32() == 0 { 4 } else { 1 }
-}
+pub fn egg_chicks(roll8: i32, roll32: impl FnOnce() -> i32) -> i32 { if roll8 != 0 { 0 } else if roll32() == 0 { 4 } else { 1 } }
 
 /// `ThrownExperienceBottle.onHit @35-58`: `3 + nextInt(5) + nextInt(5)` orbs — two draws on the
 /// bottle's own random, and `2002` as the level event.
 #[inline]
-pub const fn experience_bottle_orbs(draws: [i32; 2]) -> i32 {
-    3 + draws[0] + draws[1]
-}
+pub const fn experience_bottle_orbs(draws: [i32; 2]) -> i32 { 3 + draws[0] + draws[1] }
 
 /// `Snowball.onHitEntity @0-41`: `3` against a blaze, `0` against anything else.
 #[inline]
-pub const fn snowball_damage(is_blaze: bool) -> f32 {
-    if is_blaze { 3.0f32 } else { 0.0f32 }
-}
+pub const fn snowball_damage(is_blaze: bool) -> f32 { if is_blaze { 3.0f32 } else { 0.0f32 } }
 
 
 // ============================================================================
@@ -967,20 +786,15 @@ pub const FIREWORK_DEFAULT_FLIGHT_DURATION: i32 = 1;
 /// `lifetime = 10 * f + random.nextInt(6) + random.nextInt(7)` — two draws on the rocket's own random,
 /// after the two triangles of its velocity.
 #[inline]
-pub fn firework_lifetime(flight_duration: i32, draws: [i32; 2]) -> i32 {
-    FIREWORK_LIFETIME_PER_FLIGHT * (1 + flight_duration) + draws[0] + draws[1]
-}
+pub fn firework_lifetime(flight_duration: i32, draws: [i32; 2]) -> i32 { FIREWORK_LIFETIME_PER_FLIGHT * (1 + flight_duration) + draws[0] + draws[1] }
 
 /// `FireworkRocketEntity.<init> @78-108`:
 /// `(triangle(0.0, 0.002297), 0.05, triangle(0.0, 0.002297))` — two triangles, four `nextDouble` on
 /// the rocket's own random.
 #[inline]
 pub fn firework_spawn_velocity(draws: [f64; 4]) -> Vec3 {
-    Vec3::new(
-        triangle(0.0, 0.002297, [draws[0], draws[1]]),
-        0.05,
-        triangle(0.0, 0.002297, [draws[2], draws[3]]),
-    )
+    let axis = |i: usize| triangle(0.0, 0.002297, [draws[2 * i], draws[2 * i + 1]]);
+    Vec3::new(axis(0), 0.05, axis(1))
 }
 
 /// `FireworkRocketEntity.tick @57-174`: an attached rocket pushes its rider every tick it fall-flies,
@@ -988,32 +802,20 @@ pub fn firework_spawn_velocity(draws: [f64; 4]) -> Vec3 {
 /// velocity's own growth: the second term pulls the velocity back toward `look * 1.5`.
 #[inline]
 pub fn firework_boost(delta: Vec3, look: Vec3) -> Vec3 {
-    delta.plus(Vec3::new(
-        look.x * 0.1 + (look.x * 1.5 - delta.x) * 0.5,
-        look.y * 0.1 + (look.y * 1.5 - delta.y) * 0.5,
-        look.z * 0.1 + (look.z * 1.5 - delta.z) * 0.5,
-    ))
+    let axis = |d: f64, l: f64| l * 0.1 + (l * 1.5 - d) * 0.5;
+    delta.plus(Vec3::new(axis(delta.x, look.x), axis(delta.y, look.y), axis(delta.z, look.z)))
 }
 
 /// `FireworkRocketItem.useOn @44-129`: the rocket is placed at the click moved
 /// `ROCKET_PLACEMENT_OFFSET` along the clicked face's step, and the stack shrinks by one.
 #[inline]
-pub fn firework_placed_at(click: Vec3, step: [i32; 3]) -> Vec3 {
-    let offset = FIREWORK_PLACEMENT_OFFSET;
-    click.plus(Vec3::new(
-        step[0] as f64 * offset,
-        step[1] as f64 * offset,
-        step[2] as f64 * offset,
-    ))
-}
+pub fn firework_placed_at(click: Vec3, step: [i32; 3]) -> Vec3 { click.plus(Vec3::block_corner(step).scale(FIREWORK_PLACEMENT_OFFSET)) }
 
 /// `FireworkRocketItem.use @0-93`: below a fall-flying player the use fires — the rocket is attached,
 /// the leash connections drop (`LEAD_BREAK`), the stack consumes one and `ITEM_USED` is awarded; it
 /// answers `PASS` on anyone else.
 #[inline]
-pub const fn firework_use(is_fall_flying: bool) -> bool {
-    is_fall_flying
-}
+pub const fn firework_use(is_fall_flying: bool) -> bool { is_fall_flying }
 
 /// `ProjectileItem.DispenseConfig`: the power and uncertainty a dispenser shoots a row with.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1040,12 +842,7 @@ pub const DISPENSE_FIREWORK: Dispense = Dispense { uncertainty: 1.0, power: 0.5 
 /// uncertainty)` — a shot along the face, with the row's own power and uncertainty, then `shrink(1)`.
 #[inline]
 pub fn dispense_shot(step: [i32; 3], row: Dispense, draws: [f64; 6]) -> Launch {
-    Launch::along(
-        Vec3::new(step[0] as f64, step[1] as f64, step[2] as f64),
-        row.power,
-        row.uncertainty,
-        draws,
-    )
+    Launch::along(Vec3::block_corner(step), row.power, row.uncertainty, draws)
 }
 
 /// `WindChargeItem.asProjectile @0-58`: three `level.random.triangle(step, 0.11485000000000001)`
@@ -1054,11 +851,8 @@ pub fn dispense_shot(step: [i32; 3], row: Dispense, draws: [f64; 6]) -> Launch {
 #[inline]
 pub fn wind_charge_dispense_velocity(step: [i32; 3], draws: [f64; 6]) -> Vec3 {
     let spread = 0.11485000000000001;
-    Vec3::new(
-        triangle(step[0] as f64, spread, [draws[0], draws[1]]),
-        triangle(step[1] as f64, spread, [draws[2], draws[3]]),
-        triangle(step[2] as f64, spread, [draws[4], draws[5]]),
-    )
+    let axis = |i: usize| triangle(step[i] as f64, spread, [draws[2 * i], draws[2 * i + 1]]);
+    Vec3::new(axis(0), axis(1), axis(2))
 }
 
 
@@ -1077,20 +871,13 @@ pub const FISHING_PULL_SCALE: f64 = 0.1;
 /// returns `(spawn_pos, initial_velocity)`.
 /// `tri_draws` are the three per-axis `random.triangle(0.5d, 0.0103365d)` draws
 /// (pass `[0.5; 3]` for deterministic mode).
-pub fn fishing_cast(
-    x_rot: f32,
-    y_rot: f32,
-    owner_pos: Vec3,
-    owner_eye_y: f64,
-    tri_draws: [f64; 3],
-) -> (Vec3, Vec3) {
+pub fn fishing_cast(x_rot: f32, y_rot: f32, owner_pos: Vec3, owner_eye_y: f64, tri_draws: [f64; 3]) -> (Vec3, Vec3) {
     let yaw_rad = (-y_rot * 0.017453292f32 - 3.1415927f32) as f64;
     let f7 = math::cos(yaw_rad);
     let f8 = math::sin(yaw_rad);
     let pitch_rad = (-x_rot * 0.017453292f32) as f64;
     let f9 = -math::cos(pitch_rad);
     let f10 = math::sin(pitch_rad);
-
     let spawn = Vec3::new(
         owner_pos.x - (f8 as f64) * FISHING_CAST_SPAWN_BACK_OFFSET,
         owner_eye_y,
@@ -1098,28 +885,19 @@ pub fn fishing_cast(
     );
     let dy = crate::math::clamp_f32(-(f10 / f9), -5.0f32, 5.0f32);
     let dir = Vec3::new((-f8) as f64, dy as f64, (-f7) as f64);
-    let len = dir.length_sqr().sqrt();
-    let base = FISHING_CAST_SPEED_BASE / len;
-    let vel = dir.multiply(Vec3::new(
-        base + tri_draws[0],
-        base + tri_draws[1],
-        base + tri_draws[2],
-    ));
+    let base = FISHING_CAST_SPEED_BASE / dir.length_sqr().sqrt();
+    let vel = dir.multiply(Vec3::new(base + tri_draws[0], base + tri_draws[1], base + tri_draws[2]));
     (spawn, vel)
 }
 
 /// `FishingHook.pullEntity @10-47`:
 /// `(owner.position - hook.position) * 0.1` — taken from the HOOK's position, NOT the target's!
 #[inline]
-pub fn fishing_pull_impulse(owner_pos: Vec3, hook_pos: Vec3) -> Vec3 {
-    owner_pos.minus(hook_pos).scale(FISHING_PULL_SCALE)
-}
+pub fn fishing_pull_impulse(owner_pos: Vec3, hook_pos: Vec3) -> Vec3 { owner_pos.minus(hook_pos).scale(FISHING_PULL_SCALE) }
 
 /// `FishingHook.pullEntity @51-60`: `target_vel + (owner_pos - hook_pos) * 0.1`.
 #[inline]
-pub fn fishing_pull_velocity(owner_pos: Vec3, hook_pos: Vec3, target_vel: Vec3) -> Vec3 {
-    target_vel.plus(fishing_pull_impulse(owner_pos, hook_pos))
-}
+pub fn fishing_pull_velocity(owner_pos: Vec3, hook_pos: Vec3, target_vel: Vec3) -> Vec3 { target_vel.plus(fishing_pull_impulse(owner_pos, hook_pos)) }
 
 
 // ============================================================================
@@ -1180,61 +958,40 @@ pub const WITHER_SKULL_DANGEROUS: AffineBody =
 
 /// `WitherSkull.getInertia @0-16`: the row a skull of either kind flies.
 #[inline]
-pub const fn wither_skull_body(dangerous: bool) -> AffineBody {
-    if dangerous { WITHER_SKULL_DANGEROUS } else { WITHER_SKULL }
-}
+pub const fn wither_skull_body(dangerous: bool) -> AffineBody { if dangerous { WITHER_SKULL_DANGEROUS } else { WITHER_SKULL } }
 
 /// `DragonFireball.onHit @40-65`: the box the burst looks for living bodies in — the body's own,
 /// grown by `4.0` on x and z and `2.0` on y on both sides (`AABB.inflate`).
 #[inline]
 pub fn dragon_fireball_splash(body: crate::Aabb) -> crate::Aabb {
-    let (dx, dy) = (DRAGON_FIREBALL_SPLASH_RANGE as f64, DRAGON_FIREBALL_SPLASH_LIFT);
-    crate::Aabb {
-        min: Vec3::new(body.min.x - dx, body.min.y - dy, body.min.z - dx),
-        max: Vec3::new(body.max.x + dx, body.max.y + dy, body.max.z + dx),
-    }
+    let grow = Vec3::new(DRAGON_FIREBALL_SPLASH_RANGE as f64, DRAGON_FIREBALL_SPLASH_LIFT, DRAGON_FIREBALL_SPLASH_RANGE as f64);
+    crate::Aabb { min: body.min.minus(grow), max: body.max.plus(grow) }
 }
 
 /// `DragonFireball.onHit @141-155`: `(7.0f - 3.0f) / 600.0f`, the whole division taken in `f32` —
 /// the cloud grows by this each tick until it reaches `7.0f` on its last.
 #[inline]
-pub fn dragon_fireball_radius_per_tick() -> f32 {
-    (DRAGON_BREATH_FINAL_RADIUS - DRAGON_BREATH_RADIUS) / DRAGON_BREATH_DURATION as f32
-}
+pub fn dragon_fireball_radius_per_tick() -> f32 { (DRAGON_BREATH_FINAL_RADIUS - DRAGON_BREATH_RADIUS) / DRAGON_BREATH_DURATION as f32 }
 
 /// `DragonFireball.onHit @261-284`: `levelEvent(2006, blockPosition, isSilent ? -1 : 1)`.
 #[inline]
-pub const fn dragon_fireball_event_data(silent: bool) -> i32 {
-    if silent { -1 } else { 1 }
-}
+pub const fn dragon_fireball_event_data(silent: bool) -> i32 { if silent { -1 } else { 1 } }
 
 /// `DragonFireball.onHit @180-258`: the cloud lands on the first living body of the list whose own
 /// position is within `16.0` squared of the cloud's; with none it stays where the fireball died.
-pub fn dragon_fireball_cloud_lands_at(
-    cloud: Vec3,
-    candidates: impl IntoIterator<Item = Vec3>,
-) -> Vec3 {
-    for candidate in candidates {
-        if cloud.minus(candidate).length_sqr() < DRAGON_BREATH_REPOSITION_SQR {
-            return candidate;
-        }
-    }
-    cloud
+pub fn dragon_fireball_cloud_lands_at(cloud: Vec3, candidates: impl IntoIterator<Item = Vec3>) -> Vec3 {
+    candidates.into_iter().find(|c| cloud.minus(*c).length_sqr() < DRAGON_BREATH_REPOSITION_SQR).unwrap_or(cloud)
 }
 
 /// `WitherSkull.onHitEntity @37-121`: the damage a living owner's skull deals, and the magic damage
 /// every other owner's does.
 #[inline]
-pub const fn wither_skull_damage(owner_living: bool) -> f32 {
-    if owner_living { WITHER_SKULL_DAMAGE } else { WITHER_SKULL_MAGIC_DAMAGE }
-}
+pub const fn wither_skull_damage(owner_living: bool) -> f32 { if owner_living { WITHER_SKULL_DAMAGE } else { WITHER_SKULL_MAGIC_DAMAGE } }
 
 /// `WitherSkull.onHitEntity @75-101`: the living owner heals `5.0f` when the hurt killed the
 /// target, and nothing when the target survived.
 #[inline]
-pub const fn wither_skull_heal(target_alive: bool) -> f32 {
-    if target_alive { 0.0 } else { WITHER_SKULL_HEAL }
-}
+pub const fn wither_skull_heal(target_alive: bool) -> f32 { if target_alive { 0.0 } else { WITHER_SKULL_HEAL } }
 
 /// `WitherSkull.onHitEntity @135-211`: `20 * seconds` ticks of wither at amplifier `1`, `0` ticks
 /// where the difficulty grants none (`EASY` and `PEACEFUL` both fall to the zero).
@@ -1315,14 +1072,8 @@ pub struct ShulkerBullet {
 
 impl Default for ShulkerBullet {
     fn default() -> Self {
-        Self {
-            pos: Vec3::default(),
-            vel: Vec3::default(),
-            target_delta: Vec3::default(),
-            move_direction: Some(Direction::Up),
-            flight_steps: 0,
-            tick_count: 0,
-        }
+        Self { pos: Vec3::default(), vel: Vec3::default(), target_delta: Vec3::default(),
+               move_direction: Some(Direction::Up), flight_steps: 0, tick_count: 0 }
     }
 }
 
@@ -1357,16 +1108,8 @@ pub fn shulker_bullet_closer_than(cell: BlockPos, p: Vec3, distance: f64) -> boo
 /// `ShulkerBullet.tick @77-130`: `Mth.clamp(d * 1.025, -1.0, 1.0)` per axis.
 #[inline]
 pub fn shulker_bullet_grow(delta: Vec3) -> Vec3 {
-    let axis = |d: f64| {
-        let grown = d * SHULKER_BULLET_TARGET_GROWTH;
-        if grown < -SHULKER_BULLET_TARGET_LIMIT {
-            -SHULKER_BULLET_TARGET_LIMIT
-        } else if grown > SHULKER_BULLET_TARGET_LIMIT {
-            SHULKER_BULLET_TARGET_LIMIT
-        } else {
-            grown
-        }
-    };
+    let limit = SHULKER_BULLET_TARGET_LIMIT;
+    let axis = |d: f64| (d * SHULKER_BULLET_TARGET_GROWTH).clamp(-limit, limit);
     Vec3::new(axis(delta.x), axis(delta.y), axis(delta.z))
 }
 
@@ -1397,20 +1140,9 @@ pub fn shulker_bullet_steer(bullet: &mut ShulkerBullet, target: Option<ShulkerTa
 
 /// `ShulkerBullet.tick @193-217`: the tick's move, which is `pos + velocity` — the sweep is only
 /// asked what it ran into, and the bullet lands on the ray's hit only by not using it.
-pub fn shulker_bullet_move(
-    world: &impl crate::World,
-    bullet: &mut ShulkerBullet,
-    targets: &[crate::basis::body::Target],
-) -> crate::basis::body::Hit {
+pub fn shulker_bullet_move(world: &impl crate::World, bullet: &mut ShulkerBullet, targets: &[crate::basis::body::Target]) -> crate::basis::body::Hit {
     bullet.tick_count += 1;
-    let (hit, _) = crate::basis::body::trace(
-        world,
-        bullet.pos,
-        bullet.vel,
-        bullet.tick_count,
-        SHULKER_BULLET_SIZE,
-        targets,
-    );
+    let (hit, _) = crate::basis::body::trace(world, bullet.pos, bullet.vel, bullet.tick_count, SHULKER_BULLET_SIZE, targets);
     bullet.pos = bullet.pos.plus(bullet.vel);
     hit
 }
@@ -1428,42 +1160,34 @@ pub fn shulker_bullet_select<R: crate::math::RandomSource + ?Sized>(
     rng: &mut R,
     empty: impl Fn(BlockPos) -> bool,
 ) {
-    let mut d = 0.5f64;
-    let at = match target {
+    let (at, d) = match target {
         None => {
             let [x, y, z] = crate::world::block_pos(bullet.pos);
-            [x, y - 1, z]
+            ([x, y - 1, z], 0.5f64)
         }
         Some(t) => {
-            d = t.height as f64 * 0.5;
-            crate::world::block_pos(Vec3::new(t.pos.x, t.pos.y + d, t.pos.z))
+            let d = t.height as f64 * 0.5;
+            (crate::world::block_pos(Vec3::new(t.pos.x, t.pos.y + d, t.pos.z)), d)
         }
     };
     let (mut e, mut f, mut g) = (at[0] as f64 + 0.5, at[1] as f64 + d, at[2] as f64 + 0.5);
     let mut direction: Option<Direction> = None;
     if !shulker_bullet_closer_than(at, bullet.pos, SHULKER_BULLET_ARRIVAL) {
         let here = crate::world::block_pos(bullet.pos);
-        let open = match axis {
-            Some(crate::Axis::X) if here[0] < at[0] && empty([here[0] + 1, here[1], here[2]]) => {
-                Some(Direction::East)
-            }
-            Some(crate::Axis::X) if here[0] > at[0] && empty([here[0] - 1, here[1], here[2]]) => {
-                Some(Direction::West)
-            }
-            Some(crate::Axis::Y) if here[1] < at[1] && empty([here[0], here[1] + 1, here[2]]) => {
-                Some(Direction::Up)
-            }
-            Some(crate::Axis::Y) if here[1] > at[1] && empty([here[0], here[1] - 1, here[2]]) => {
-                Some(Direction::Down)
-            }
-            Some(crate::Axis::Z) if here[2] < at[2] && empty([here[0], here[1], here[2] + 1]) => {
-                Some(Direction::South)
-            }
-            Some(crate::Axis::Z) if here[2] > at[2] && empty([here[0], here[1], here[2] - 1]) => {
-                Some(Direction::North)
-            }
-            _ => None,
+        // The face beside the target along the axis being replaced, taken when the bullet is still
+        // short of the target on that axis and the cell beside it is open.
+        let faces = |axis: crate::Axis| match axis {
+            crate::Axis::X => (Direction::West, Direction::East),
+            crate::Axis::Y => (Direction::Down, Direction::Up),
+            crate::Axis::Z => (Direction::North, Direction::South),
         };
+        let open = axis
+            .and_then(|axis| {
+                let (back, forward) = faces(axis);
+                let i = axis as usize;
+                if here[i] < at[i] { Some(forward) } else if here[i] > at[i] { Some(back) } else { None }
+            })
+            .filter(|face| empty(face.relative_by(here, 1)));
         // `Direction.getRandom(random)`: `VALUES[nextInt(6)]`, the 3D data order. The jar draws it
         // even when a face beside the target is open, and then draws again to pick that face.
         let mut dir = Direction::ALL[rng.next_int(6) as usize];
@@ -1495,17 +1219,9 @@ pub fn shulker_bullet_select<R: crate::math::RandomSource + ?Sized>(
     bullet.move_direction = direction;
     let (h, i, j) = (e - bullet.pos.x, f - bullet.pos.y, g - bullet.pos.z);
     let k = (h * h + i * i + j * j).sqrt();
-    bullet.target_delta = if k == 0.0 {
-        Vec3::default()
-    } else {
-        Vec3::new(
-            h / k * SHULKER_BULLET_SPEED,
-            i / k * SHULKER_BULLET_SPEED,
-            j / k * SHULKER_BULLET_SPEED,
-        )
-    };
-    bullet.flight_steps = SHULKER_BULLET_FLIGHT_STEPS
-        + rng.next_int(SHULKER_BULLET_FLIGHT_STEPS_BOUND) * SHULKER_BULLET_FLIGHT_STEPS;
+    let scaled = |d: f64| d / k * SHULKER_BULLET_SPEED;
+    bullet.target_delta = if k == 0.0 { Vec3::default() } else { Vec3::new(scaled(h), scaled(i), scaled(j)) };
+    bullet.flight_steps = SHULKER_BULLET_FLIGHT_STEPS + rng.next_int(SHULKER_BULLET_FLIGHT_STEPS_BOUND) * SHULKER_BULLET_FLIGHT_STEPS;
 }
 
 /// `ShulkerBullet.<init> @0-71`: the bullet starts at its owner's box centre — its facing is the
@@ -1528,11 +1244,8 @@ pub fn shulker_bullet_spawn<R: crate::math::RandomSource + ?Sized>(
 /// cell it is flying into (`loadedAndEntityCanStandOn`) and against the target's own plane along
 /// that axis. Either test may choose again, so one tick can draw twice.
 pub fn shulker_bullet_maintain<R: crate::math::RandomSource + ?Sized>(
-    bullet: &mut ShulkerBullet,
-    target: Option<ShulkerTarget>,
-    rng: &mut R,
-    empty: impl Fn(BlockPos) -> bool,
-    stands_on: impl Fn(BlockPos) -> bool,
+    bullet: &mut ShulkerBullet, target: Option<ShulkerTarget>, rng: &mut R,
+    empty: impl Fn(BlockPos) -> bool, stands_on: impl Fn(BlockPos) -> bool,
 ) {
     let Some(target) = target else { return };
     if bullet.flight_steps > 0 {
@@ -1544,8 +1257,7 @@ pub fn shulker_bullet_maintain<R: crate::math::RandomSource + ?Sized>(
     }
     let Some(direction) = bullet.move_direction else { return };
     let axis = direction.axis();
-    let here = crate::world::block_pos(bullet.pos);
-    let there = crate::world::block_pos(target.pos);
+    let (here, there) = (crate::world::block_pos(bullet.pos), crate::world::block_pos(target.pos));
     let blocked = stands_on(direction.relative_by(here, 1));
     let alongside = here[axis as usize] == there[axis as usize];
     if blocked || alongside {
@@ -1556,19 +1268,13 @@ pub fn shulker_bullet_maintain<R: crate::math::RandomSource + ?Sized>(
 /// `ShulkerBullet.canHitEntity @0-20`: the projectile's own test, and a target of no physics is
 /// still not hit.
 #[inline]
-pub const fn shulker_bullet_can_hit(projectile_can_hit: bool, target_no_physics: bool) -> bool {
-    projectile_can_hit && !target_no_physics
-}
+pub const fn shulker_bullet_can_hit(projectile_can_hit: bool, target_no_physics: bool) -> bool { projectile_can_hit && !target_no_physics }
 
 /// `ShulkerBullet.onHitEntity @93-132`: a living target takes `LEVITATION` `200` ticks at amplifier
 /// `0` when the hurt landed.
 #[inline]
-pub const fn shulker_bullet_levitates(hurt_landed: bool) -> bool {
-    hurt_landed
-}
+pub const fn shulker_bullet_levitates(hurt_landed: bool) -> bool { hurt_landed }
 
 /// `ShulkerBullet.checkDespawn @0-17`: on `PEACEFUL` the bullet removes itself at once.
 #[inline]
-pub const fn shulker_bullet_despawns(peaceful: bool) -> bool {
-    peaceful
-}
+pub const fn shulker_bullet_despawns(peaceful: bool) -> bool { peaceful }
