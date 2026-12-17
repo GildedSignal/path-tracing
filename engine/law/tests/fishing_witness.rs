@@ -99,17 +99,17 @@ fn fishing_rows_hold() {
             // LURE <draw> <lure speed> <time until lured>
             "LURE" => {
                 kinds[2] += 1;
-                assert_eq!(fishing::next_lured(number(f[1]), number(f[2])), number(f[3]), "{at}");
+                assert_eq!(fishing::countdown(number(f[1]), fishing::LURE_MIN, fishing::LURE_MAX) - number(f[2]), number(f[3]), "{at}");
             }
             // TICK <draw> <time until hooked>
             "TICK" => {
                 kinds[3] += 1;
-                assert_eq!(fishing::next_hooked(number(f[1])), number(f[2]), "{at}");
+                assert_eq!(fishing::countdown(number(f[1]), fishing::HOOK_MIN, fishing::HOOK_MAX), number(f[2]), "{at}");
             }
             // NIBBLE <draw> <nibble>
             "NIBBLE" => {
                 kinds[4] += 1;
-                assert_eq!(fishing::next_nibble(number(f[1])), number(f[2]), "{at}");
+                assert_eq!(fishing::countdown(number(f[1]), fishing::NIBBLE_MIN, fishing::NIBBLE_MAX), number(f[2]), "{at}");
             }
             // ANGLE <draw bits> <angle bits>
             "ANGLE" => {

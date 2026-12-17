@@ -70,6 +70,13 @@ pub const MINECART: AffineBody = AffineBody { gravity: 0.04, water_gravity: Some
 /// friction, vertical 0.98f, both after the move (`AIR_DRAG_MODIFIER` scales the two drags; the
 /// ground friction and the vertical term are the call site's, so `after_move` is its face).
 pub const LIVING: AffineBody = AffineBody { gravity: 0.08, water_gravity: None, air_drag: 0.91, drag_y: 0.98, water_drag: 0.8 };
+/// `PrimedTnt`: `getDefaultGravity` `0.04` (`@203-206`), `Entity.getAirDrag` `0.98f` on the whole
+/// velocity after the move (`@23-36`), with no water branch and no friction: the same `0.98` in air,
+/// in water and on ice, so the water column states it again. Its ground damp is `tnt::GROUND_DAMP`.
+pub const PRIMED: AffineBody = AffineBody { gravity: 0.04, water_gravity: None, air_drag: 0.98, drag_y: 0.98, water_drag: 0.98 };
+/// `FishingHook`: gravity `0.03` taken only while free ([`AffineBody::free_sink`]), and one drag of
+/// `0.92` on every axis in every medium, not the `0.98f` of a free item.
+pub const HOOK: AffineBody = AffineBody { gravity: 0.03, water_gravity: None, air_drag: 0.92, drag_y: 0.92, water_drag: 0.92 };
 
 pub(crate) enum Medium {
     Steady(bool),

@@ -108,8 +108,8 @@ item	silo	module:engine/law/src/items.rs::tick	why-not-a-row: an item's clock (p
 experience_orb	row	table:experience.tsv#experience_witness	a value row of the experience generator
 ender_pearl	row	module:engine/law/src/pearl.rs::pearl_tick	the body row `THROWABLE` (gravity 0.03, drag 0.99, 0.8 in water) advanced with `body::trace` as its move; what stays is the landing row (teleport to `old_pos`, reset fall, 5.0) and its 0.25 box
 falling_block	row	table:falling_kind.tsv#falling_witness	a kind row: the delay and the damage are rows (falling.tsv, falling_kind.tsv)
-tnt	silo	table:tnt.tsv#tnt_witness	why-not-a-row: a primed fuse and a blast are its own rule. folds when clock carries a fuse and the blast becomes a row of explosion
-fishing_bobber	silo	table:fishing.tsv#fishing_witness	why-not-a-row: a bobber is a body with a lure clock and a draw. folds when body takes a floating body and the lure is a clock
+tnt	row	module:engine/law/src/basis/body.rs::PRIMED	a row of body: PRIMED (gravity 0.04, 0.98 on every axis, no friction) through AffineBody::settling with the sweep, tnt::GROUND_DAMP on the ground; the fuse is a clock row (tnt::FUSE) and the burst a row of blast (Blast::TNT); tnt_witness holds 34 rows, climb_witness the row
+fishing_bobber	row	module:engine/law/src/basis/body.rs::HOOK	a row of body: HOOK (gravity 0.03 gated by AffineBody::free_sink, 0.92 on every axis) swept by body::moves, the flying stop on the settled flags; the lure is clock rows (fishing::DRY, SOAK) and one countdown draw (fishing::countdown); fishing_witness holds 26 rows, climb_witness the row
 item_frame	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
 glow_item_frame	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
 painting	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
@@ -614,6 +614,7 @@ NameTagItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb tab
 # unplaced: engine/law/tests/data/crowd.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/env_damage.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/epsilons.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/fishing.tsv — the bobber is a row of body::HOOK; this is its witness (fishing_witness)
 # unplaced: engine/law/tests/data/intersections.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/items_rest.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/judge.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
@@ -658,6 +659,7 @@ NameTagItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb tab
 # unplaced: engine/law/tests/data/rays.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/shapes.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/sprint.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
+# unplaced: engine/law/tests/data/tnt.tsv — the primed body is a row of body::PRIMED; this is its witness (tnt_witness)
 # unplaced: engine/law/tests/data/trading.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/world_items_vehicles.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/world_sim.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
