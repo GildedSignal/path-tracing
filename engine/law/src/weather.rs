@@ -2,14 +2,16 @@
 //!
 //! `Sky::advance` is **clock** rows — two timers count down a tick and toggle their switch on the
 //! tick they land on 0 (`Crossing`), the clear-weather timer cools onto its pin (`Cooldown`), the two
-//! levels ramp `0.01f` a tick and rest on the bound their switch names — written as Mojang writes
-//! them, because the basis' row costs a line more than the arithmetic it replaces. `precipitation_at`
-//! and `effect_at` are **cell** rows over a column: rain is global, but whether a *cell* gets it is
-//! the sky above it, an unobstructed column and the biome's temperature at that height. The rest is
-//! one cell's row of "what it does when the sky says Rain or Snow".
+//! levels ramp `0.01f` a tick and rest on the bound their switch names (`Crossing<f32>`).
+//! `precipitation_at` and `effect_at` are **cell** rows over a column: rain is global, but whether a
+//! *cell* gets it is the sky above it, an unobstructed column and the biome's temperature at that
+//! height. The rest is one cell's row of "what it does when the sky says Rain or Snow".
 //!
 //! Jar: every constant and comparison below is read from `minecraft-26.2-server.jar`
-//! (`META-INF/versions/26.2/server-26.2.jar`, class major 69), cited as `Class.method@offset`.
+//! (`META-INF/versions/26.2/server-26.2.jar`, class major 69), cited as `Class.method@offset`; the
+//! rows those citations answer are `tests/data/weather.tsv`, played by `tests/weather_witness.rs`.
+
+use crate::basis::clock::{Crossing, COOLDOWN};
 
 /// `ServerLevel.<clinit>@15-24`: `RAIN_DELAY = UniformInt.of(12000, 180000)`.
 pub const RAIN_DELAY: (i32, i32) = (12000, 180000);
@@ -78,17 +80,25 @@ pub struct SkyRules {
 impl SkyRules {
     /// A sky-lit dimension with the vanilla rules: weather advances, snow piles to 8.
     pub const OVERWORLD: Self = Self { can_have_weather: true, advance_weather: true, max_snow_height: SNOW_LAYERS_MAX };
-    /// The Nether and the End: `canHaveWeather() == false`, so the clock never runs and the levels
-    /// stay at zero (`advanceWeatherCycle@5-9` returns before the ramps).
+    /// The Nether and the End: the clock never runs and the levels stay at zero
+    /// (`advanceWeatherCycle@5-9` returns before the ramps).
     pub const NO_SKY: Self = Self { can_have_weather: false, advance_weather: true, max_snow_height: SNOW_LAYERS_MAX };
+
+    /// `Level.isRaining`/`isThundering`'s gate: weather in this dimension, and the level past a
+    /// threshold the jar compares as a `double`, so a level exactly on it is not weather.
+    #[inline]
+    fn weather(self, level: f32, threshold: f64) -> bool {
+        self.can_have_weather && f64::from(level) > threshold
+    }
 }
 
-/// The biome's precipitation; `NONE` is a warm or dry biome, not "no weather".
+/// The biome's precipitation; `NONE` is a warm or dry biome, not "no weather". The discriminant is
+/// the row the cauldron's chance table is indexed by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Precipitation {
-    None,
-    Rain,
-    Snow,
+    None = 0,
+    Rain = 1,
+    Snow = 2,
 }
 
 /// The sky's nine numbers: three countdowns, two switches, and the level pair the ramp lerps. A
@@ -106,6 +116,40 @@ pub struct Sky {
     pub o_thunder_level: f32,
 }
 
+/// The inclusive `UniformInt` bounds `IntProvider.sample` is handed, `(lo, hi)` as `of(lo, hi)`.
+type Bounds = (i32, i32);
+
+/// A countdown row: `-1` a tick, the fire on the tick it lands on zero, and there it stays.
+const TIMER: Crossing<i32> = Crossing { step: -1, at: 0, land: 0 };
+
+/// One countdown, one tick: above zero it steps and fires on the tick it lands on zero (`Crossing`),
+/// toggling its switch; at zero the sampler primes it off the switch — a duration while the switch
+/// is on, a delay while it is off (`advanceWeatherCycle@101-131`/`@136-166`). The jar's `if > 0` is
+/// the guard, not a clamp, so a timer at zero is primed and never stepped negative.
+#[inline]
+fn countdown(
+    timer: &mut i32,
+    lit: &mut bool,
+    (delay, duration): (Bounds, Bounds),
+    sample: &mut impl FnMut(Bounds) -> i32,
+) {
+    if *timer > 0 {
+        if TIMER.tick(timer) {
+            *lit = !*lit;
+        }
+    } else {
+        *timer = sample(if *lit { duration } else { delay });
+    }
+}
+
+/// The two ramp rows, indexed by the switch they read: dark falls to `LEVEL_MIN`, lit climbs to
+/// `LEVEL_MAX` (`advanceWeatherCycle@282`/`@297` and `@337`/`@352`), landing on the bound exactly as
+/// `Mth.clamp` does — the 100th step lands one ULP short, the 101st on the bound.
+const RAMPS: [Crossing<f32>; 2] = [
+    Crossing { step: -LEVEL_STEP, at: LEVEL_MIN, land: LEVEL_MIN },
+    Crossing { step: LEVEL_STEP, at: LEVEL_MAX, land: LEVEL_MAX },
+];
+
 impl Sky {
     /// `ServerLevel.advanceWeatherCycle@0-558`, one tick: the clock rows, then the two ramps.
     /// `sample` is `IntProvider.sample` — it gets the inclusive `UniformInt` bounds the jar asks for
@@ -113,51 +157,30 @@ impl Sky {
     /// primed timers before the switches clear; a switch toggles only on the tick its timer reaches
     /// zero; and the ramps run even on a tick the rules froze the timers, because they read the
     /// stored switch (`@266`/`@325`).
-    pub fn advance(&mut self, rules: SkyRules, mut sample: impl FnMut((i32, i32)) -> i32) {
+    pub fn advance(&mut self, rules: SkyRules, mut sample: impl FnMut(Bounds) -> i32) {
         if !rules.can_have_weather {
             return;
         }
         if rules.advance_weather {
             if self.clear_weather_time > 0 {
-                self.clear_weather_time -= 1;
-                self.thunder_time = if self.thundering { 0 } else { 1 };
-                self.rain_time = if self.raining { 0 } else { 1 };
-                self.thundering = false;
-                self.raining = false;
+                COOLDOWN.cool(&mut self.clear_weather_time);
+                self.thunder_time = i32::from(!self.thundering);
+                self.rain_time = i32::from(!self.raining);
+                (self.thundering, self.raining) = (false, false);
             } else {
-                if self.thunder_time > 0 {
-                    self.thunder_time -= 1;
-                    if self.thunder_time == 0 {
-                        self.thundering = !self.thundering;
-                    }
-                } else {
-                    let bounds = if self.thundering { THUNDER_DURATION } else { THUNDER_DELAY };
-                    self.thunder_time = sample(bounds);
-                }
-                if self.rain_time > 0 {
-                    self.rain_time -= 1;
-                    if self.rain_time == 0 {
-                        self.raining = !self.raining;
-                    }
-                } else {
-                    let bounds = if self.raining { RAIN_DURATION } else { RAIN_DELAY };
-                    self.rain_time = sample(bounds);
-                }
+                countdown(&mut self.thunder_time, &mut self.thundering, (THUNDER_DELAY, THUNDER_DURATION), &mut sample);
+                countdown(&mut self.rain_time, &mut self.raining, (RAIN_DELAY, RAIN_DURATION), &mut sample);
             }
         }
         self.o_thunder_level = self.thunder_level;
-        let step = if self.thundering { LEVEL_STEP } else { -LEVEL_STEP };
-        self.thunder_level = (self.thunder_level + step).clamp(LEVEL_MIN, LEVEL_MAX);
+        self.thunder_level = RAMPS[usize::from(self.thundering)].next(self.thunder_level).0;
         self.o_rain_level = self.rain_level;
-        let step = if self.raining { LEVEL_STEP } else { -LEVEL_STEP };
-        self.rain_level = (self.rain_level + step).clamp(LEVEL_MIN, LEVEL_MAX);
+        self.rain_level = RAMPS[usize::from(self.raining)].next(self.rain_level).0;
     }
 
     /// `Level.getRainLevel(delta)` (`@0-13`): `Mth.lerp(delta, oRainLevel, rainLevel)`.
     #[inline]
-    pub fn rain_level_at(&self, delta: f32) -> f32 {
-        lerp(delta, self.o_rain_level, self.rain_level)
-    }
+    pub fn rain_level_at(&self, delta: f32) -> f32 { lerp(delta, self.o_rain_level, self.rain_level) }
 
     /// `Level.getThunderLevel(delta)` (`@0-19`): the thunder lerp times the rain lerp.
     #[inline]
@@ -167,22 +190,18 @@ impl Sky {
 
     /// `Level.isRaining@0-26`: `canHaveWeather && (double) getRainLevel(1.0f) > 0.2`.
     #[inline]
-    pub fn is_raining(&self, rules: SkyRules) -> bool {
-        rules.can_have_weather && f64::from(self.rain_level_at(1.0f32)) > RAINING_LEVEL
-    }
+    pub fn is_raining(&self, rules: SkyRules) -> bool { rules.weather(self.rain_level_at(1.0f32), RAINING_LEVEL) }
 
     /// `Level.isThundering@0-26`: `canHaveWeather && (double) getThunderLevel(1.0f) > 0.9`.
     #[inline]
     pub fn is_thundering(&self, rules: SkyRules) -> bool {
-        rules.can_have_weather && f64::from(self.thunder_level_at(1.0f32)) > THUNDERING_LEVEL
+        rules.weather(self.thunder_level_at(1.0f32), THUNDERING_LEVEL)
     }
 }
 
 /// `Mth.lerp(FFF)` (`@0-8`): `start + delta * (end - start)`, one rounding per operation.
 #[inline]
-pub fn lerp(delta: f32, start: f32, end: f32) -> f32 {
-    start + delta * (end - start)
-}
+pub fn lerp(delta: f32, start: f32, end: f32) -> f32 { start + delta * (end - start) }
 
 /// `Biome.getHeightAdjustedTemperature(pos, seaLevel)` (`@0-86`): above `seaLevel + 17` the jar adds
 /// the height term to the noise *before* the falloff —
@@ -200,27 +219,20 @@ pub fn temperature_at(base: f32, noise: f64, y: i32, sea_level: i32) -> f32 {
 
 /// `Biome.warmEnoughToRain` (`@0-18`): `temperature >= 0.15f`, so exactly 0.15 is rain.
 #[inline]
-pub fn warm_enough_to_rain(temperature: f32) -> bool {
-    temperature >= SNOW_TEMPERATURE
-}
+pub fn warm_enough_to_rain(temperature: f32) -> bool { temperature >= SNOW_TEMPERATURE }
 
 /// `Biome.coldEnoughToSnow` (`@0-15`): the negation, so exactly 0.15 is rain, not snow.
 #[inline]
-pub fn cold_enough_to_snow(temperature: f32) -> bool {
-    !warm_enough_to_rain(temperature)
-}
+pub fn cold_enough_to_snow(temperature: f32) -> bool { !warm_enough_to_rain(temperature) }
 
 /// `Biome.getPrecipitationAt(pos, seaLevel)` (`@0-30`): the biome's own precipitation, split by
 /// temperature. `None` when the biome has none.
 #[inline]
 pub fn biome_precipitation(has_precipitation: bool, temperature: f32) -> Precipitation {
-    if !has_precipitation {
-        return Precipitation::None;
-    }
-    if cold_enough_to_snow(temperature) {
-        Precipitation::Snow
-    } else {
-        Precipitation::Rain
+    match (has_precipitation, cold_enough_to_snow(temperature)) {
+        (false, _) => Precipitation::None,
+        (true, true) => Precipitation::Snow,
+        (true, false) => Precipitation::Rain,
     }
 }
 
@@ -311,8 +323,7 @@ impl Sky {
             && column.below_liquid_block
             && !column.below_open_water
             && cold_enough_to_snow(below_temperature);
-        let raining = self.is_raining(rules);
-        if !raining {
+        if !self.is_raining(rules) {
             return Effect { freeze_below, snow: SnowStep::None, below: Precipitation::None };
         }
         let mut snow = SnowStep::None;
@@ -325,8 +336,8 @@ impl Sky {
                 && matches!(column.top, TopState::Air | TopState::Snow(_));
             if snows {
                 snow = match column.top {
-                    TopState::Snow(layers) if i32::from(layers) < rules.max_snow_height.min(SNOW_LAYERS_MAX) => {
-                        SnowStep::Layer(layers + 1)
+                    TopState::Snow(n) if i32::from(n) < rules.max_snow_height.min(SNOW_LAYERS_MAX) => {
+                        SnowStep::Layer(n + 1)
                     }
                     TopState::Snow(_) => SnowStep::None,
                     _ => SnowStep::Place,
@@ -343,16 +354,16 @@ pub fn ice_melts(block_light: u8, light_dampening: u8) -> bool {
     i32::from(block_light) > ICE_MELT_LIGHT - i32::from(light_dampening)
 }
 
+/// The cauldron's chance per precipitation row (`CauldronBlock.shouldHandlePrecipitation@16-47`),
+/// indexed by the enum: `NONE` never fills.
+const CAULDRON_CHANCE: [Option<f32>; 3] = [None, Some(CAULDRON_RAIN_CHANCE), Some(CAULDRON_SNOW_CHANCE)];
+
 /// `CauldronBlock.shouldHandlePrecipitation@0-58`: one `nextFloat` roll, `0.05f` for rain and
 /// `0.1f` for snow; `NONE` never fills. `fcmpg`/`ifge` makes the test strict, so exactly `0.05f`
 /// does not fill.
 #[inline]
 pub fn cauldron_fills(precipitation: Precipitation, roll: f32) -> bool {
-    match precipitation {
-        Precipitation::Rain => roll < CAULDRON_RAIN_CHANCE,
-        Precipitation::Snow => roll < CAULDRON_SNOW_CHANCE,
-        Precipitation::None => false,
-    }
+    CAULDRON_CHANCE[precipitation as usize].is_some_and(|chance| roll < chance)
 }
 
 /// `LayeredCauldronBlock.handlePrecipitation@0-70`: a layered cauldron takes one more level only
@@ -370,26 +381,23 @@ pub fn cauldron_level_fills(level: u8, held: Precipitation, precipitation: Preci
 
 /// `ServerLevel.tickThunder@37-60`: a strike needs rain, thunder, and one `nextInt(100000) == 0`.
 #[inline]
-pub fn lightning_strikes(raining: bool, thundering: bool, roll: i32) -> bool {
-    raining && thundering && roll == 0
-}
+pub fn lightning_strikes(raining: bool, thundering: bool, roll: i32) -> bool { raining && thundering && roll == 0 }
 
-/// `LightningBolt.tick@111-134`: the fire a strike asks for, `4` on normal or hard, else none.
+/// The fire row per difficulty (`LightningBolt.tick@111-134`): `4` on normal or hard, else none.
+const FIRE_SPREAD: [u32; 4] = [0, 0, LIGHTNING_FIRE_SPREAD, LIGHTNING_FIRE_SPREAD];
+
+/// `LightningBolt.tick@111-134`: the fire a strike asks for, one row of `FIRE_SPREAD`.
 #[inline]
-pub fn strike_fire_spread(difficulty: Difficulty) -> u32 {
-    match difficulty {
-        Difficulty::Normal | Difficulty::Hard => LIGHTNING_FIRE_SPREAD,
-        _ => 0,
-    }
-}
+pub fn strike_fire_spread(difficulty: Difficulty) -> u32 { FIRE_SPREAD[difficulty as usize] }
 
-/// The three difficulties the strike's fire depends on (`Difficulty.NORMAL`/`HARD` at `@119-129`).
+/// The four difficulties the strike's fire depends on (`Difficulty.NORMAL`/`HARD` at `@119-129`),
+/// numbered as `FIRE_SPREAD` is indexed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Difficulty {
-    Peaceful,
-    Easy,
-    Normal,
-    Hard,
+    Peaceful = 0,
+    Easy = 1,
+    Normal = 2,
+    Hard = 3,
 }
 
 /// `LightningBolt.spawnFire@0-77`: the strike writes fire at its own cell when the ground lets fire
@@ -398,52 +406,4 @@ pub enum Difficulty {
 #[inline]
 pub fn strike_ignites(visual_only: bool, can_spread_fire: bool, air: bool, fire_survives: bool) -> bool {
     !visual_only && can_spread_fire && air && fire_survives
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One tick with a scripted sampler: the bounds it is handed are part of the observation.
-    fn tick(sky: &mut Sky, rules: SkyRules, returns: &mut dyn Iterator<Item = i32>, bounds: &mut Vec<(i32, i32)>) {
-        sky.advance(rules, |b| {
-            bounds.push(b);
-            returns.next().expect("sampler ran dry")
-        });
-    }
-
-    #[test]
-    fn the_clock_toggles_on_the_tick_a_timer_reaches_zero() {
-        let mut sky = Sky { rain_time: 2, ..Sky::default() };
-        let mut one = std::iter::once(7);
-        let mut bounds = Vec::new();
-        // thunder_time is 0, so the thunder timer is drawn first (THUNDER_DELAY), then rain 2 -> 1.
-        tick(&mut sky, SkyRules::OVERWORLD, &mut one, &mut bounds);
-        assert_eq!(sky.thunder_time, 7);
-        assert_eq!(sky.rain_time, 1);
-        assert!(!sky.raining);
-        assert_eq!(bounds, vec![THUNDER_DELAY]);
-        // rain 1 -> 0: the switch toggles, and nothing is drawn.
-        let mut bounds = Vec::new();
-        sky.advance(SkyRules::OVERWORLD, |b| {
-            bounds.push(b);
-            panic!("no draw expected")
-        });
-        assert_eq!(sky.rain_time, 0);
-        assert!(sky.raining, "rain toggles the tick it reaches zero");
-        assert!(!sky.thundering, "the thunder timer is still counting");
-        assert_eq!(bounds, Vec::new());
-    }
-
-    #[test]
-    fn a_skyless_dimension_never_advances() {
-        let mut sky = Sky { rain_time: 5, raining: true, rain_level: 1.0, o_rain_level: 1.0, ..Sky::default() };
-        let before = sky;
-        let mut none = std::iter::empty();
-        let mut bounds = Vec::new();
-        tick(&mut sky, SkyRules::NO_SKY, &mut none, &mut bounds);
-        assert_eq!(sky, before);
-        assert!(bounds.is_empty());
-        assert!(!sky.is_raining(SkyRules::NO_SKY), "canHaveWeather gates isRaining");
-    }
 }
