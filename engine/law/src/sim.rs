@@ -2415,19 +2415,6 @@ impl<'a, W: World> SimWorld<'a, W> {
     // Redstone signals & wire evaluation (reusing interact.rs & neighbor.rs)
     // ------------------------------------------------------------------------
 
-    /// A wire's four horizontal sides, each as the three cells its connection and its power both
-    /// read: the side itself, the cell above it and the cell below it (`RedStoneWireBlock`).
-    fn wire_sides(&self, pos: BlockPos) -> [(StateId, StateId, StateId); 4] {
-        Direction::HORIZONTAL.map(|dir| {
-            let side = dir.relative_by(pos, 1);
-            (
-                self.cell(side),
-                self.cell(Direction::Up.relative_by(side, 1)),
-                self.cell(Direction::Down.relative_by(side, 1)),
-            )
-        })
-    }
-
     fn wire_has_connections(&self, pos: BlockPos) -> [bool; 4] {
         let (reads, above_is_not_conductor) = self.wire_reads(pos);
         let was_dot = neighbor::wire_is_dot(self.wire_shape(self.cell(pos)));
@@ -2660,21 +2647,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             return;
         };
         let block_sig = self.get_best_neighbor_signal(pos, false);
-        let above_conductor = self
-            .cell(Direction::Up.relative_by(pos, 1))
-            .is_redstone_conductor();
-        let wire_power = |c: StateId| match c.kind() {
-            CellState::RedstoneWire { power } => Some(power),
-            _ => None,
-        };
-        let incoming = self.wire_sides(pos).map(|(side, up, down)| {
-            crate::basis::closure::wire_edge(
-                wire_power(side),
-                side.is_redstone_conductor(),
-                above_conductor,
-                wire_power(up),
-                wire_power(down),
-            )
+        let above_conductor = self.cell(Direction::Up.relative_by(pos, 1)).is_redstone_conductor();
+        let wire_power = |c: StateId| match c.kind() { CellState::RedstoneWire { power } => Some(power), _ => None };
+        // `getIncomingWireSignal`: each side, and the cells above and below it.
+        let incoming = Direction::HORIZONTAL.map(|dir| {
+            let side = dir.relative_by(pos, 1);
+            let (c, read) = (self.cell(side), |d: Direction| wire_power(self.cell(d.relative_by(side, 1))));
+            crate::basis::closure::wire_edge(wire_power(c), c.is_redstone_conductor(), above_conductor, read(Direction::Up), read(Direction::Down))
         });
         let target = crate::basis::closure::wire_target(block_sig, incoming);
         if target != power {
