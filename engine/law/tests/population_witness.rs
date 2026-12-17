@@ -470,3 +470,46 @@ fn population_witness() {
     }
     assert!(rows >= 190, "the table lost rows: {rows}");
 }
+
+/// `data/spawn_cycle.tsv` is the natural cycle as `ModelTable --spawn-cycle` read it off the 26.2 jar:
+/// every `MobCategory` is a row of `CATEGORIES` in its order, every `NaturalSpawner` static and
+/// `Mob.checkDespawn` operand is the crate's constant, and every `cap` row — the jar's own
+/// `SpawnState.canSpawnForCategoryGlobal`, run — is `Category::spawns` on the same counts.
+#[test]
+fn the_spawn_cycle_is_the_jars() {
+    use law::population as p;
+    let (mut categories, mut constants, mut caps) = (0usize, 0usize, 0usize);
+    for row in walk::rows!("data/spawn_cycle.tsv", kinds) {
+        let category = |name: &str| *p::CATEGORIES.iter().find(|c| c.name == name.to_lowercase()).unwrap_or_else(|| panic!("{row}: {name}"));
+        let yes = |i: usize| match row.get(i) { "true" => true, "false" => false, s => panic!("{row}: {s}") };
+        match row.kind() {
+            "category" => {
+                let c = p::CATEGORIES[categories];
+                assert_eq!(c.name, row.get(2), "{row}: declaration order");
+                assert_eq!((c.max, c.friendly, c.persistent), (num(row.get(3)), yes(4), yes(5)), "{row}");
+                assert_eq!((c.despawn, c.no_despawn, c.spawning), (num(row.get(6)), num(row.get(7)), yes(8)), "{row}");
+                categories += 1;
+            }
+            "const" => {
+                let law = match row.get(1) {
+                    "MIN_SPAWN_DISTANCE" => p::MIN_SPAWN_DISTANCE,
+                    "SPAWN_DISTANCE_CHUNK" => p::SPAWN_DISTANCE_CHUNK,
+                    "SPAWN_DISTANCE_BLOCK" => p::SPAWN_DISTANCE_BLOCK,
+                    "INSCRIBED_SQUARE_SPAWN_DISTANCE_CHUNK" => p::INSCRIBED_SQUARE_SPAWN_DISTANCE_CHUNK,
+                    "MAGIC_NUMBER" => p::MAGIC_NUMBER,
+                    "NO_ACTION_TIME" => p::NO_ACTION_TIME,
+                    "DESPAWN_CHANCE" => p::DESPAWN_CHANCE,
+                    other => panic!("{row}: a constant the law does not hold: {other}"),
+                };
+                assert_eq!(law, num::<i32>(row.get(2)), "{row}");
+                constants += 1;
+            }
+            "cap" => {
+                assert_eq!(category(row.get(1)).spawns(num(row.get(2)), num(row.get(3))), yes(4), "{row}");
+                caps += 1;
+            }
+            kind => panic!("{row}: row kind {kind}"),
+        }
+    }
+    assert_eq!((categories, constants, caps), (p::CATEGORIES.len(), 7, 115), "the table holds every row");
+}

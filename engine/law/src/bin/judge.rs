@@ -183,6 +183,8 @@ enum Held {
     /// A minecart in `SimWorld::carts` and an arrow in `SimWorld::arrows`.
     Cart(usize),
     Arrow(usize),
+    /// A shulker bullet in `SimWorld::bullets`.
+    Bullet(usize),
     /// A primed TNT in `SimWorld::tnt`.
     Tnt(usize),
     /// The scenario's one server player: the law's own body in `SimWorld`.
@@ -193,8 +195,8 @@ struct Law<'a> {
     world: SimWorld<'a, BoxWorld>,
     entities: Vec<(&'static str, Held)>,
     /// How far `adopt` has walked each vector the world bears bodies into: falling blocks, items,
-    /// TNT, pearls, arrows, mobs.
-    seen: [usize; 6],
+    /// TNT, pearls, arrows, mobs, shulker bullets.
+    seen: [usize; 7],
     /// Nature's origin for this scenario: the law plays at the same absolute coordinates, because
     /// the float grid a body moves on depends on where it is.
     ox: i32,
@@ -434,6 +436,10 @@ impl<'a> Law<'a> {
         if matches!(kind, "arrow" | "spectral_arrow" | "trident") {
             let i = self.world.summon_arrow(at, motion, yaw, pitch);
             return Ok(self.push(kind, Held::Arrow(i)));
+        }
+        if kind == "shulker_bullet" {
+            let i = self.world.summon_shulker_bullet(at, motion, yaw);
+            return Ok(self.push(kind, Held::Bullet(i)));
         }
         if kind == "tnt" {
             let i = self.world.summon_tnt(at, motion);
@@ -706,6 +712,7 @@ impl<'a> Law<'a> {
             Held::Cart(i) => self.world.carts[i].removed = true,
             Held::Arrow(i) => self.world.arrows[i].removed = true,
             Held::Tnt(i) => self.world.tnt[i].removed = true,
+            Held::Bullet(i) => self.world.bullets[i].removed = true,
             // `Entity.kill` on a player is `hurt(genericKill, Float.MAX_VALUE)`: the health is spent
             // and the body stays listed for its death ticks, as a mob's does.
             Held::Player => {
@@ -788,6 +795,11 @@ impl<'a> Law<'a> {
                 if let Some(m) = motion { e.vel = m; }
                 if let Some(p) = pos { e.pos = p; }
             }
+            Held::Bullet(b) => {
+                let e = &mut self.world.bullets[b].bullet;
+                if let Some(m) = motion { e.vel = m; }
+                if let Some(p) = pos { e.pos = p; }
+            }
             Held::Player => {
                 let p = self.world.player.as_mut().expect("a placed player");
                 if let Some(m) = motion { p.state.velocity = m; }
@@ -848,6 +860,7 @@ impl<'a> Law<'a> {
             let e = &w.living_entities[i];
             (!e.removed).then(|| (None, leak(e.kind.trim_start_matches("minecraft:")), Held::Living(i)))
         });
+        walk(&mut s[6], w.bullets.len(), &|i| (!w.bullets[i].removed).then_some((None, "shulker_bullet", Held::Bullet(i))));
         born.sort_by_key(|b| b.0);
         for (_, kind, h) in born {
             self.entities.push((kind, h));
@@ -887,6 +900,10 @@ impl<'a> Law<'a> {
             Held::Arrow(i) => {
                 let a = &self.world.arrows[i];
                 (a.state.pos, a.state.vel, a.yaw, a.state.in_ground, a.removed, format!("{:x}", a.random.state()))
+            }
+            Held::Bullet(i) => {
+                let b = &self.world.bullets[i];
+                (b.bullet.pos, b.bullet.vel, b.yaw, false, b.removed, format!("{:x}", b.random.state()))
             }
             // `PrimedTnt` holds no rotation: its yaw is the constructor's zero.
             Held::Tnt(i) => {
@@ -935,6 +952,7 @@ impl<'a> Law<'a> {
             Held::Cart(i) => !self.world.carts[i].removed,
             Held::Arrow(i) => !self.world.arrows[i].removed,
             Held::Tnt(i) => !self.world.tnt[i].removed,
+            Held::Bullet(i) => !self.world.bullets[i].removed,
             // The scenario's player is never removed: it is the level's body for the whole run.
             Held::Player => true,
         };
@@ -1066,7 +1084,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Re
         other => return Err(format!("dim {other}: the law knows the overworld, the nether and the end")),
     };
     let base = BoxWorld::default();
-    let mut law = Law { world: SimWorld::new(&base), entities: vec![], seen: [0; 6], ox, oz };
+    let mut law = Law { world: SimWorld::new(&base), entities: vec![], seen: [0; 7], ox, oz };
     law.world.game_time = start_time;
     // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
     law.world.set_seed(s.seed);
@@ -1130,6 +1148,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Re
                     Held::Cart(i) => law.world.carts[i].random.set_seed(seed),
                     Held::Arrow(i) => law.world.arrows[i].random.set_seed(seed),
                     Held::Tnt(i) => law.world.tnt[i].random.set_seed(seed),
+                    Held::Bullet(i) => law.world.bullets[i].random.set_seed(seed),
                     Held::Player => {
                         if let Some(p) = law.world.player.as_mut() { p.random.set_seed(seed); }
                     }

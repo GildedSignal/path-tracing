@@ -90,7 +90,7 @@ minecraft:black_carpet	modeled	1
 minecraft:black_concrete	modeled	1
 minecraft:black_concrete_powder	modeled	1
 minecraft:black_glazed_terracotta	modeled	4
-minecraft:black_shulker_box	non-local shape	6
+minecraft:black_shulker_box	modeled	6
 minecraft:black_stained_glass	modeled	1
 minecraft:black_stained_glass_pane	modeled	32
 minecraft:black_terracotta	modeled	1
@@ -111,7 +111,7 @@ minecraft:blue_concrete_powder	modeled	1
 minecraft:blue_glazed_terracotta	modeled	4
 minecraft:blue_ice	modeled	1
 minecraft:blue_orchid	modeled	1
-minecraft:blue_shulker_box	non-local shape	6
+minecraft:blue_shulker_box	modeled	6
 minecraft:blue_stained_glass	modeled	1
 minecraft:blue_stained_glass_pane	modeled	32
 minecraft:blue_terracotta	modeled	1
@@ -138,7 +138,7 @@ minecraft:brown_concrete_powder	modeled	1
 minecraft:brown_glazed_terracotta	modeled	4
 minecraft:brown_mushroom	modeled	1
 minecraft:brown_mushroom_block	modeled	64
-minecraft:brown_shulker_box	non-local shape	6
+minecraft:brown_shulker_box	modeled	6
 minecraft:brown_stained_glass	modeled	1
 minecraft:brown_stained_glass_pane	modeled	32
 minecraft:brown_terracotta	modeled	1
@@ -289,7 +289,7 @@ minecraft:cyan_carpet	modeled	1
 minecraft:cyan_concrete	modeled	1
 minecraft:cyan_concrete_powder	modeled	1
 minecraft:cyan_glazed_terracotta	modeled	4
-minecraft:cyan_shulker_box	non-local shape	6
+minecraft:cyan_shulker_box	modeled	6
 minecraft:cyan_stained_glass	modeled	1
 minecraft:cyan_stained_glass_pane	modeled	32
 minecraft:cyan_terracotta	modeled	1
@@ -440,7 +440,7 @@ minecraft:gray_carpet	modeled	1
 minecraft:gray_concrete	modeled	1
 minecraft:gray_concrete_powder	modeled	1
 minecraft:gray_glazed_terracotta	modeled	4
-minecraft:gray_shulker_box	non-local shape	6
+minecraft:gray_shulker_box	modeled	6
 minecraft:gray_stained_glass	modeled	1
 minecraft:gray_stained_glass_pane	modeled	32
 minecraft:gray_terracotta	modeled	1
@@ -454,7 +454,7 @@ minecraft:green_carpet	modeled	1
 minecraft:green_concrete	modeled	1
 minecraft:green_concrete_powder	modeled	1
 minecraft:green_glazed_terracotta	modeled	4
-minecraft:green_shulker_box	non-local shape	6
+minecraft:green_shulker_box	modeled	6
 minecraft:green_stained_glass	modeled	1
 minecraft:green_stained_glass_pane	modeled	32
 minecraft:green_terracotta	modeled	1
@@ -529,7 +529,7 @@ minecraft:light_blue_carpet	modeled	1
 minecraft:light_blue_concrete	modeled	1
 minecraft:light_blue_concrete_powder	modeled	1
 minecraft:light_blue_glazed_terracotta	modeled	4
-minecraft:light_blue_shulker_box	non-local shape	6
+minecraft:light_blue_shulker_box	modeled	6
 minecraft:light_blue_stained_glass	modeled	1
 minecraft:light_blue_stained_glass_pane	modeled	32
 minecraft:light_blue_terracotta	modeled	1
@@ -543,7 +543,7 @@ minecraft:light_gray_carpet	modeled	1
 minecraft:light_gray_concrete	modeled	1
 minecraft:light_gray_concrete_powder	modeled	1
 minecraft:light_gray_glazed_terracotta	modeled	4
-minecraft:light_gray_shulker_box	non-local shape	6
+minecraft:light_gray_shulker_box	modeled	6
 minecraft:light_gray_stained_glass	modeled	1
 minecraft:light_gray_stained_glass_pane	modeled	32
 minecraft:light_gray_terracotta	modeled	1
@@ -562,7 +562,7 @@ minecraft:lime_carpet	modeled	1
 minecraft:lime_concrete	modeled	1
 minecraft:lime_concrete_powder	modeled	1
 minecraft:lime_glazed_terracotta	modeled	4
-minecraft:lime_shulker_box	non-local shape	6
+minecraft:lime_shulker_box	modeled	6
 minecraft:lime_stained_glass	modeled	1
 minecraft:lime_stained_glass_pane	modeled	32
 minecraft:lime_terracotta	modeled	1
@@ -578,7 +578,7 @@ minecraft:magenta_carpet	modeled	1
 minecraft:magenta_concrete	modeled	1
 minecraft:magenta_concrete_powder	modeled	1
 minecraft:magenta_glazed_terracotta	modeled	4
-minecraft:magenta_shulker_box	non-local shape	6
+minecraft:magenta_shulker_box	modeled	6
 minecraft:magenta_stained_glass	modeled	1
 minecraft:magenta_stained_glass_pane	modeled	32
 minecraft:magenta_terracotta	modeled	1
@@ -670,7 +670,7 @@ minecraft:orange_carpet	modeled	1
 minecraft:orange_concrete	modeled	1
 minecraft:orange_concrete_powder	modeled	1
 minecraft:orange_glazed_terracotta	modeled	4
-minecraft:orange_shulker_box	non-local shape	6
+minecraft:orange_shulker_box	modeled	6
 minecraft:orange_stained_glass	modeled	1
 minecraft:orange_stained_glass_pane	modeled	32
 minecraft:orange_terracotta	modeled	1
@@ -730,7 +730,7 @@ minecraft:pink_concrete	modeled	1
 minecraft:pink_concrete_powder	modeled	1
 minecraft:pink_glazed_terracotta	modeled	4
 minecraft:pink_petals	modeled	16
-minecraft:pink_shulker_box	non-local shape	6
+minecraft:pink_shulker_box	modeled	6
 minecraft:pink_stained_glass	modeled	1
 minecraft:pink_stained_glass_pane	modeled	32
 minecraft:pink_terracotta	modeled	1
@@ -842,7 +842,7 @@ minecraft:purple_carpet	modeled	1
 minecraft:purple_concrete	modeled	1
 minecraft:purple_concrete_powder	modeled	1
 minecraft:purple_glazed_terracotta	modeled	4
-minecraft:purple_shulker_box	non-local shape	6
+minecraft:purple_shulker_box	modeled	6
 minecraft:purple_stained_glass	modeled	1
 minecraft:purple_stained_glass_pane	modeled	32
 minecraft:purple_terracotta	modeled	1
@@ -880,7 +880,7 @@ minecraft:red_sandstone	modeled	1
 minecraft:red_sandstone_slab	modeled	6
 minecraft:red_sandstone_stairs	modeled	80
 minecraft:red_sandstone_wall	modeled	324
-minecraft:red_shulker_box	non-local shape	6
+minecraft:red_shulker_box	modeled	6
 minecraft:red_stained_glass	modeled	1
 minecraft:red_stained_glass_pane	modeled	32
 minecraft:red_terracotta	modeled	1
@@ -922,7 +922,7 @@ minecraft:seagrass	modeled	1
 minecraft:short_dry_grass	modeled	1
 minecraft:short_grass	modeled	1
 minecraft:shroomlight	modeled	1
-minecraft:shulker_box	non-local shape	6
+minecraft:shulker_box	modeled	6
 minecraft:skeleton_skull	modeled	32
 minecraft:skeleton_wall_skull	modeled	8
 minecraft:slime_block	modeled	1
@@ -1168,7 +1168,7 @@ minecraft:white_carpet	modeled	1
 minecraft:white_concrete	modeled	1
 minecraft:white_concrete_powder	modeled	1
 minecraft:white_glazed_terracotta	modeled	4
-minecraft:white_shulker_box	non-local shape	6
+minecraft:white_shulker_box	modeled	6
 minecraft:white_stained_glass	modeled	1
 minecraft:white_stained_glass_pane	modeled	32
 minecraft:white_terracotta	modeled	1
@@ -1187,7 +1187,7 @@ minecraft:yellow_carpet	modeled	1
 minecraft:yellow_concrete	modeled	1
 minecraft:yellow_concrete_powder	modeled	1
 minecraft:yellow_glazed_terracotta	modeled	4
-minecraft:yellow_shulker_box	non-local shape	6
+minecraft:yellow_shulker_box	modeled	6
 minecraft:yellow_stained_glass	modeled	1
 minecraft:yellow_stained_glass_pane	modeled	32
 minecraft:yellow_terracotta	modeled	1

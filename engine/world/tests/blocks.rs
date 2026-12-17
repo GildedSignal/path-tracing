@@ -106,7 +106,8 @@ fn rule_flags_and_reasons() {
     assert_eq!(lava.fluid.kind, FluidKind::Lava);
     assert_eq!(lava.fluid.raw_amount, Some(8));
     assert_eq!(model(&state("moving_piston[facing=north,type=normal]")).err().as_deref(), Some("non-local shape"));
-    assert_eq!(model(&state("shulker_box[facing=up]")).err().as_deref(), Some("non-local shape"));
+    // A closed shulker box is the shape its block entity makes at rest: the unit cube.
+    assert!(std::ptr::eq(model(&state("shulker_box[facing=up]")).unwrap(), model(&state("stone")).unwrap()));
     // A button's powered and face never change its model; an unknown value still names the block.
     assert!(std::ptr::eq(model(&state("stone_button[face=wall,facing=east,powered=true]")).unwrap(), model(&state("stone_button[face=floor,facing=north,powered=false]")).unwrap()));
     assert_eq!(model(&state("oak_fence[east=maybe,north=false,south=false,waterlogged=false,west=false]")).unwrap_err(),

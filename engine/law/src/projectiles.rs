@@ -1334,6 +1334,25 @@ pub fn shulker_bullet_maintain<R: crate::math::RandomSource + ?Sized>(
     }
 }
 
+/// `ProjectileUtil.rotateTowardsMovement(entity, speed)`: `yRot` toward `atan2(vz, vx) * 57.2957763671875 + 90` and `xRot` toward
+/// `atan2(horizontalDistance, vy) * 57.2957763671875 - 90`, each old facing first brought within half a turn, then `Mth.lerp(speed, old, new)`;
+/// a body that does not move keeps its facing. Answers `(xRot, yRot)`.
+pub fn rotate_towards_movement(x_rot: f32, y_rot: f32, vel: Vec3, speed: f32) -> (f32, f32) {
+    if vel.length_sqr() == 0.0 {
+        return (x_rot, y_rot);
+    }
+    let deg = 57.295_776_367_187_5f64;
+    let turn = |old: f32, new: f32| {
+        let mut from = old;
+        while new - from < -180.0 { from -= 360.0; }
+        while new - from >= 180.0 { from += 360.0; }
+        from + speed * (new - from)
+    };
+    let y = (math::atan2(vel.z, vel.x) * deg) as f32 + 90.0;
+    let x = (math::atan2(vel.horizontal_sqr().sqrt(), vel.y) * deg) as f32 - 90.0;
+    (turn(x_rot, x), turn(y_rot, y))
+}
+
 /// `ShulkerBullet.canHitEntity @0-20`: the projectile's own test, and a target of no physics is still not hit.
 #[inline]
 pub const fn shulker_bullet_can_hit(projectile_can_hit: bool, target_no_physics: bool) -> bool { projectile_can_hit && !target_no_physics }

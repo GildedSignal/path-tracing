@@ -19,12 +19,12 @@
 //! cell (`at_rest` stays false); with no expiry it stops changing outright. Both are the fixed point
 //! of the same recurrence.
 //!
-//! Not judged here: the relaxation's own numbers. No dossier, harness output, recording or jar table
-//! for natural spawning exists under `lab/results/`, so `attempts`, `cap` and `lifetime` are
-//! arguments, and every row that fixes one is rebuilt from an implementation already in this crate —
-//! the item despawn timer (`items.rs:377,471,474`) and the cramming cap
-//! (`entity_contact.rs:23-28,270-278`). The distance-to-player despawn, the light and heightmap gates
-//! and the per-category caps are the caller's. The four sources below are the jar's own.
+//! The natural cycle's numbers are the jar's: each `MobCategory`'s cap per chunk and despawn
+//! distances, `NaturalSpawner`'s radii and its `MAGIC_NUMBER`, `Mob.checkDespawn`'s idle clock
+//! ([`CATEGORIES`], [`Category::cap`]), held to `tests/data/spawn_cycle.tsv`, which the jar wrote. The
+//! light and heightmap gates and which cell a draw names are the caller's; `relax`'s other rows are
+//! rebuilt from the item despawn timer (`items.rs:377,471,474`) and the cramming cap
+//! (`entity_contact.rs:23-28,270-278`). The four sources below are the jar's own.
 
 use crate::math;
 use crate::shapes::{Aabb, Vec3};
@@ -124,6 +124,67 @@ pub fn relax(
         out.spawns += 1;
     }
     (keep, out)
+}
+
+// The natural cycle: `NaturalSpawner`'s numbers, the region's `Rule` per category. The cap is the
+// attempt pass's bound — `relax` stops at `held >= cap`, the jar's `SpawnState.canSpawnForCategoryGlobal`
+// at `count >= max * chunks / MAGIC_NUMBER` — and the despawn distances and the idle clock are the timer
+// pass's inputs for a body the player has walked away from. `tests/data/spawn_cycle.tsv` is these rows
+// as `ModelTable --spawn-cycle` reads them off the jar, the cap run on the jar's own `SpawnState`.
+
+/// One `MobCategory` (`MobCategory.<clinit>`): its cap per loaded chunk, whether it is friendly and
+/// persistent, the distance past which a body goes at once, the distance inside which its idle clock
+/// rests, and whether `NaturalSpawner.SPAWNING_CATEGORIES` spawns it at all (`MISC`, whose cap is `-1`,
+/// it does not).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Category {
+    pub name: &'static str,
+    pub max: i32,
+    pub friendly: bool,
+    pub persistent: bool,
+    pub despawn: i32,
+    pub no_despawn: i32,
+    pub spawning: bool,
+}
+
+const fn category(name: &'static str, max: i32, friendly: bool, persistent: bool, despawn: i32) -> Category {
+    Category { name, max, friendly, persistent, despawn, no_despawn: 32, spawning: max > 0 }
+}
+
+/// `MobCategory.values()`, in declaration order.
+pub const CATEGORIES: [Category; 8] = [
+    category("monster", 70, false, false, 128),
+    category("creature", 10, true, true, 128),
+    category("ambient", 15, true, false, 128),
+    category("axolotls", 5, true, false, 128),
+    category("underground_water_creature", 5, true, false, 128),
+    category("water_creature", 5, true, false, 128),
+    category("water_ambient", 20, true, false, 64),
+    category("misc", -1, true, true, 128),
+];
+
+/// `NaturalSpawner`'s statics: the closest a spawn may be to a player, the chunk and block radius a
+/// player loads spawning in, the square inscribed in it, and `(int) Math.pow(17, 2)`, the chunks one
+/// player's square holds, which the cap divides by.
+pub const MIN_SPAWN_DISTANCE: i32 = 24;
+pub const SPAWN_DISTANCE_CHUNK: i32 = 8;
+pub const SPAWN_DISTANCE_BLOCK: i32 = 128;
+pub const INSCRIBED_SQUARE_SPAWN_DISTANCE_CHUNK: i32 = 5;
+pub const MAGIC_NUMBER: i32 = 289;
+/// `Mob.checkDespawn`: past `600` idle ticks a body between the two distances goes on one
+/// `nextInt(800)` in its own random.
+pub const NO_ACTION_TIME: i32 = 600;
+pub const DESPAWN_CHANCE: i32 = 800;
+
+impl Category {
+    /// `SpawnState.canSpawnForCategoryGlobal`: the region's cap over `chunks` spawnable chunks, the
+    /// bound `relax`'s attempt pass stops at (`Rule::cap`), integer division as the jar's `idiv`.
+    #[inline(always)]
+    pub const fn cap(self, chunks: i32) -> i32 { self.max * chunks / MAGIC_NUMBER }
+
+    /// Whether the region still spawns this category with `count` of it alive.
+    #[inline(always)]
+    pub const fn spawns(self, chunks: i32, count: i32) -> bool { count < self.cap(chunks) }
 }
 
 // The sources: the four block entities whose server tick adds a body or spends a charge.

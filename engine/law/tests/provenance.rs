@@ -388,16 +388,16 @@ fn every_table_names_its_source() {
     let heads = heads();
     let count = |kind: Kind| heads.iter().filter(|c| c.kind == kind).count();
     // N as the tree stands. A new table with no header fails above; a deleted header fails here.
-    assert_eq!(tables().len(), 102, "101 tables and the track gate");
+    assert_eq!(tables().len(), 103, "102 tables and the track gate");
     assert_eq!(
         (count(Kind::Jar), count(Kind::Recording), count(Kind::Derived)),
-        (39, 3, 60),
+        (40, 3, 60),
         "tables by the kind of their head cite"
     );
     assert_eq!(
         sources.len(),
-        292,
-        "102 tables; 119 cites before the row census, and 173 members named by a row and cited \
+        296,
+        "103 tables; 123 cites before the row census, and 173 members named by a row and cited \
          by none — one line each, read from the jar"
     );
     let divided: Vec<&Cite> = sources.iter().filter(|cite| !cite.rows.is_empty()).collect();
