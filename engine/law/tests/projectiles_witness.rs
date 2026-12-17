@@ -95,6 +95,83 @@ fn provenance(token: &str, row: &str) {
     );
 }
 
+/// The cells a row states as solid: `-` for none, otherwise `x/y/z` cells split by commas.
+fn cells(field: &str) -> Vec<law::BlockPos> {
+    if field == "-" {
+        return Vec::new();
+    }
+    field
+        .split(',')
+        .map(|cell| {
+            let parts: Vec<i32> = cell.split('/').map(|n| n.parse().unwrap()).collect();
+            [parts[0], parts[1], parts[2]]
+        })
+        .collect()
+}
+
+fn direction(name: &str) -> Option<law::neighbor::Direction> {
+    use law::neighbor::Direction::*;
+    match name {
+        "-" => None,
+        "down" => Some(Down),
+        "up" => Some(Up),
+        "north" => Some(North),
+        "south" => Some(South),
+        "west" => Some(West),
+        "east" => Some(East),
+        other => panic!("unknown direction {other}"),
+    }
+}
+
+fn direction_name(d: law::neighbor::Direction) -> &'static str {
+    use law::neighbor::Direction::*;
+    match d {
+        Down => "down",
+        Up => "up",
+        North => "north",
+        South => "south",
+        West => "west",
+        East => "east",
+    }
+}
+
+fn axis(name: &str) -> Option<law::Axis> {
+    match name {
+        "X" => Some(law::Axis::X),
+        "Y" => Some(law::Axis::Y),
+        "Z" => Some(law::Axis::Z),
+        "-" => None,
+        other => panic!("unknown axis {other}"),
+    }
+}
+
+fn difficulty(name: &str) -> law::weather::Difficulty {
+    use law::weather::Difficulty::*;
+    match name {
+        "PEACEFUL" => Peaceful,
+        "EASY" => Easy,
+        "NORMAL" => Normal,
+        "HARD" => Hard,
+        other => panic!("unknown difficulty {other}"),
+    }
+}
+
+/// The `AffineBody` row a hurting projectile flies.
+fn hurting(name: &str) -> law::basis::body::AffineBody {
+    match name {
+        "DRAGON_FIREBALL" => p::DRAGON_FIREBALL,
+        "WITHER_SKULL" => p::WITHER_SKULL,
+        "WITHER_SKULL_DANGEROUS" => p::WITHER_SKULL_DANGEROUS,
+        "SHULKER_BULLET_BODY" => p::SHULKER_BULLET_BODY,
+        other => panic!("unknown hurting row {other}"),
+    }
+}
+
+/// A row field that may be `-`: nothing, or a hex `f64`.
+fn optional_vec3(fields: &[&str]) -> Option<Vec3> {
+    if fields[0] == "-" { None } else { Some(vec3(fields[0], fields[1], fields[2])) }
+}
+
 /// A throwable `use` with every fact but the row's own held fixed: a player standing at
 /// `(0.5, 64.0, 0.5)`, eye height `1.62`, aimed `(-30.5, 17.0)`, moving nowhere, one item in hand.
 fn throw_use(item: Throwable) -> ThrowUse {
@@ -119,7 +196,7 @@ fn throw_use(item: Throwable) -> ThrowUse {
 #[test]
 fn projectile_rows_hold() {
     let mut rows = 0usize;
-    let mut kinds = [0usize; 30];
+    let mut kinds = [0usize; 59];
     for row in walk::Table::kinds("data/projectiles.tsv", ROWS) {
         let f = row.fields();
         let at = format!("{row:?}");
@@ -358,10 +435,267 @@ fn projectile_rows_hold() {
                 assert_eq!(h64(p::THROWABLE_SPAWN_EYE_DROP), f[5], "{at} eye drop");
                 assert_eq!(h32(p::THROW_SOUND_VOLUME), f[6], "{at} volume");
             }
+            // ARROW_FACE <x rot> <y rot> <no physics> <vx> <vy> <vz> <x rot'> <y rot'>
+            "ARROW_FACE" => {
+                kinds[30] += 1;
+                let (x, y) = p::arrow_face(f32b(f[1]), f32b(f[2]), vec3(f[4], f[5], f[6]), flag(f[3]));
+                assert_eq!([h32(x), h32(y)], [f[7].to_string(), f[8].to_string()], "{at}");
+            }
+            // ARROW_FALL <in ground> <collides> <falls>
+            "ARROW_FALL" => {
+                kinds[31] += 1;
+                assert_eq!(p::arrow_should_fall(flag(f[1]), flag(f[2])), flag(f[3]), "{at}");
+            }
+            // ARROW_START_FALL <vx> <vy> <vz> <d0>..<d2> <vx'> <vy'> <vz'>
+            "ARROW_START_FALL" => {
+                kinds[32] += 1;
+                let draws: [f32; 3] = std::array::from_fn(|i| f32b(f[4 + i]));
+                let out = p::arrow_start_falling(vec3(f[1], f[2], f[3]), draws);
+                assert_vec3(out, &f[7..10], &at);
+            }
+            // ARROW_POTION <in ground> <in ground time> <has potion> <wears off>
+            "ARROW_POTION" => {
+                kinds[33] += 1;
+                assert_eq!(
+                    p::arrow_potion_wears_off(flag(f[1]), number(f[2]), flag(f[3])),
+                    flag(f[4]),
+                    "{at}"
+                );
+            }
+            // ARROW_PITCH <draw> <pitch>
+            "ARROW_PITCH" => {
+                kinds[34] += 1;
+                assert_eq!(h32(p::arrow_hit_pitch(f32b(f[1]))), f[2], "{at}");
+            }
+            // PIERCE <level> <ignored> <an unseen id is hit> <spent>
+            "PIERCE" => {
+                kinds[35] += 1;
+                let level: u8 = number(f[1]) as u8;
+                let ignored: usize = number(f[2]) as usize;
+                let ids: Vec<u64> = (0..ignored as u64).collect();
+                assert_eq!(p::arrow_pierce_hits(&ids, 7), flag(f[3]), "{at} hits");
+                assert_eq!(p::arrow_pierce_spent(ignored, level), flag(f[4]), "{at} spent");
+            }
+            // SPECTRAL <ticks> <amplifier>
+            "SPECTRAL" => {
+                kinds[36] += 1;
+                assert_eq!(p::spectral_glow(), (number(f[1]), number(f[2]) as u8), "{at}");
+            }
+            // TRIDENT_LOYALTY <acceleration> <loyalty>
+            "TRIDENT_LOYALTY" => {
+                kinds[37] += 1;
+                assert_eq!(p::trident_loyalty(number(f[1])), number(f[2]) as u8, "{at}");
+            }
+            // TRIDENT_RETURN <pos x y z> <vel x y z> <feet x y z> <eye x y z> <loyalty> <pos' x y z> <vel' x y z>
+            "TRIDENT_RETURN" => {
+                kinds[38] += 1;
+                let out = p::trident_return_step(
+                    vec3(f[1], f[2], f[3]),
+                    vec3(f[4], f[5], f[6]),
+                    vec3(f[7], f[8], f[9]),
+                    vec3(f[10], f[11], f[12]),
+                    number(f[13]) as u8,
+                );
+                assert_vec3(out.pos, &f[14..17], &format!("{at} pos"));
+                assert_vec3(out.vel, &f[17..20], &format!("{at} vel"));
+            }
+            // TRIDENT_REACH <pos x y z> <eye x y z> <width> <within>
+            "TRIDENT_REACH" => {
+                kinds[39] += 1;
+                assert_eq!(
+                    p::trident_within_reach(vec3(f[1], f[2], f[3]), vec3(f[4], f[5], f[6]), f32b(f[7])),
+                    flag(f[8]),
+                    "{at}"
+                );
+            }
+            // TRIDENT_DESPAWN <pickup allowed> <loyalty> <despawns>
+            "TRIDENT_DESPAWN" => {
+                kinds[40] += 1;
+                assert_eq!(p::trident_despawns(flag(f[1]), number(f[2]) as u8), flag(f[3]), "{at}");
+            }
+            // TRIDENT_SETTLED <in ground time> <settled>
+            "TRIDENT_SETTLED" => {
+                kinds[41] += 1;
+                assert_eq!(p::trident_settled(number(f[1])), flag(f[2]), "{at}");
+            }
+            // TRIDENT_DEFLECT <vx> <vy> <vz> <vx'> <vy'> <vz'>
+            "TRIDENT_DEFLECT" => {
+                kinds[42] += 1;
+                assert_vec3(p::trident_deflected(vec3(f[1], f[2], f[3])), &f[4..7], &at);
+            }
+            // TRIDENT_TOUCH <owned by player> <has owner> <takes>
+            "TRIDENT_TOUCH" => {
+                kinds[43] += 1;
+                assert_eq!(p::trident_takes_touch(flag(f[1]), flag(f[2])), flag(f[3]), "{at}");
+            }
+            // TRIDENT_PICKUP <super pickup> <no physics> <owned> <inventory adds> <picks up>
+            "TRIDENT_PICKUP" => {
+                kinds[44] += 1;
+                let picked = p::trident_try_pickup(flag(f[1]), flag(f[2]), flag(f[3]), || flag(f[4]));
+                assert_eq!(picked, flag(f[5]), "{at}");
+            }
+            // HURTING_ROW <row> <gravity> <air drag> <water drag>
+            "HURTING_ROW" => {
+                kinds[45] += 1;
+                let body = hurting(f[1]);
+                assert_eq!(h64(body.gravity), f[2], "{at} gravity");
+                assert_eq!(h32(body.air_drag), f[3], "{at} air drag");
+                assert_eq!(h32(body.water_drag), f[4], "{at} water drag");
+            }
+            // SKULL <dangerous> <owner living> <target alive> <difficulty> <damage> <heal> <wither ticks> <inertia> <wither amplifier>
+            "SKULL" => {
+                kinds[46] += 1;
+                assert_eq!(h32(p::wither_skull_damage(flag(f[2]))), f[5], "{at} damage");
+                assert_eq!(h32(p::wither_skull_heal(flag(f[3]))), f[6], "{at} heal");
+                assert_eq!(
+                    p::wither_skull_wither_ticks(difficulty(f[4])),
+                    number(f[7]),
+                    "{at} wither"
+                );
+                assert_eq!(h32(p::wither_skull_body(flag(f[1])).air_drag), f[8], "{at} inertia");
+                assert_eq!(p::WITHER_SKULL_WITHER_AMPLIFIER, number(f[9]) as u8, "{at} amplifier");
+            }
+            // SKULL_RESIST <dangerous> <wither can destroy> <resistance> <after>
+            "SKULL_RESIST" => {
+                kinds[47] += 1;
+                assert_eq!(
+                    h32(p::wither_skull_resistance(flag(f[1]), flag(f[2]), f32b(f[3]))),
+                    f[4],
+                    "{at}"
+                );
+            }
+            // SKULL_BLAST <power> <fire> <source>
+            "SKULL_BLAST" => {
+                kinds[48] += 1;
+                let blast = p::wither_skull_blast();
+                assert_eq!(h32(blast.power), f[1], "{at} power");
+                assert_eq!(blast.fire, flag(f[2]), "{at} fire");
+                assert_eq!(blast.source, law::blast::Source::Mob, "{at} source");
+            }
+            // DRAGON_CLOUD <radius per tick> <duration> <radius> <potion scale> <effect ticks> <effect amplifier>
+            "DRAGON_CLOUD" => {
+                kinds[49] += 1;
+                assert_eq!(h32(p::dragon_fireball_radius_per_tick()), f[1], "{at} radius per tick");
+                assert_eq!(
+                    (p::DRAGON_BREATH_DURATION, p::DRAGON_BREATH_POTION_SCALE, p::DRAGON_BREATH_EFFECT),
+                    (number(f[2]), f32b(f[4]), (number(f[5]), number(f[6]) as u8)),
+                    "{at}"
+                );
+                assert_eq!(h32(p::DRAGON_BREATH_RADIUS), f[3], "{at} radius");
+            }
+            // DRAGON_LAND <at x y z> <c0 x y z|--> <c1 x y z|--> <landed x y z>
+            "DRAGON_LAND" => {
+                kinds[50] += 1;
+                let candidates: Vec<Vec3> = [optional_vec3(&f[4..7]), optional_vec3(&f[7..10])]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                let landed = p::dragon_fireball_cloud_lands_at(vec3(f[1], f[2], f[3]), candidates);
+                assert_vec3(landed, &f[10..13], &at);
+            }
+            // DRAGON_SPLASH <min x y z> <max x y z> <out min x y z> <out max x y z>
+            "DRAGON_SPLASH" => {
+                kinds[51] += 1;
+                let body = law::Aabb { min: vec3(f[1], f[2], f[3]), max: vec3(f[4], f[5], f[6]) };
+                let out = p::dragon_fireball_splash(body);
+                assert_vec3(out.min, &f[7..10], &format!("{at} min"));
+                assert_vec3(out.max, &f[10..13], &format!("{at} max"));
+            }
+            // DRAGON_EVENT <silent> <data>
+            "DRAGON_EVENT" => {
+                kinds[52] += 1;
+                assert_eq!(p::dragon_fireball_event_data(flag(f[1])), number(f[2]), "{at}");
+            }
+            // SHULKER_CHASE <vx> <vy> <vz> <dx> <dy> <dz> <vx'> <vy'> <vz'>
+            "SHULKER_CHASE" => {
+                kinds[53] += 1;
+                let out = p::shulker_bullet_chase(vec3(f[1], f[2], f[3]), vec3(f[4], f[5], f[6]));
+                assert_vec3(out, &f[7..10], &at);
+            }
+            // SHULKER_GROW <dx> <dy> <dz> <dx'> <dy'> <dz'>
+            "SHULKER_GROW" => {
+                kinds[54] += 1;
+                assert_vec3(p::shulker_bullet_grow(vec3(f[1], f[2], f[3])), &f[4..7], &at);
+            }
+            // SHULKER_FALL <vy> <vy'>
+            "SHULKER_FALL" => {
+                kinds[55] += 1;
+                let mut vel = Vec3::new(0.0, f64b(f[1]), 0.0);
+                p::shulker_bullet_fall(&mut vel);
+                assert_eq!(h64(vel.y), f[2], "{at}");
+            }
+            // SHULKER_SELECT <pos x y z> <target x y z|--> <height> <axis|-> <solid cells|-> <seed> <dir|-> <delta x y z> <steps>
+            "SHULKER_SELECT" => {
+                kinds[56] += 1;
+                let target = optional_vec3(&f[4..7]).map(|pos| p::ShulkerTarget {
+                    pos,
+                    height: f32b(f[7]),
+                    alive: true,
+                    spectator: false,
+                });
+                let solid = cells(f[9]);
+                let mut rng = law::math::JavaRandom::new(f[10].parse().expect("a seed"));
+                let mut bullet =
+                    p::ShulkerBullet { pos: vec3(f[1], f[2], f[3]), ..Default::default() };
+                p::shulker_bullet_select(
+                    &mut bullet,
+                    axis(f[8]),
+                    target,
+                    &mut rng,
+                    |cell| !solid.contains(&cell),
+                );
+                assert_eq!(
+                    bullet.move_direction.map(direction_name),
+                    direction(f[11]).map(direction_name),
+                    "{at} direction"
+                );
+                assert_vec3(bullet.target_delta, &f[12..15], &at);
+                assert_eq!(bullet.flight_steps, number(f[15]), "{at} flight steps");
+            }
+            // SHULKER_MAINTAIN <pos x y z> <target x y z> <height> <dir|-> <steps> <stands on> <solid|-> <seed> <dir'|-> <delta x y z> <steps'>
+            "SHULKER_MAINTAIN" => {
+                kinds[57] += 1;
+                let target = p::ShulkerTarget {
+                    pos: vec3(f[4], f[5], f[6]),
+                    height: f32b(f[7]),
+                    alive: true,
+                    spectator: false,
+                };
+                let solid = cells(f[11]);
+                let mut rng = law::math::JavaRandom::new(f[12].parse().expect("a seed"));
+                let mut bullet = p::ShulkerBullet {
+                    pos: vec3(f[1], f[2], f[3]),
+                    move_direction: direction(f[8]),
+                    flight_steps: number(f[9]),
+                    ..Default::default()
+                };
+                let stands = flag(f[10]);
+                p::shulker_bullet_maintain(
+                    &mut bullet,
+                    Some(target),
+                    &mut rng,
+                    |cell| !solid.contains(&cell),
+                    |_| stands,
+                );
+                assert_eq!(
+                    bullet.move_direction.map(direction_name),
+                    direction(f[13]).map(direction_name),
+                    "{at} direction"
+                );
+                assert_vec3(bullet.target_delta, &f[14..17], &at);
+                assert_eq!(bullet.flight_steps, number(f[17]), "{at} flight steps");
+            }
+            // SHULKER_HIT <projectile can hit> <target no physics> <hits> <peaceful> <despawns> <hurt landed> <levitates>
+            "SHULKER_HIT" => {
+                kinds[58] += 1;
+                assert_eq!(p::shulker_bullet_can_hit(flag(f[1]), flag(f[2])), flag(f[3]), "{at} hit");
+                assert_eq!(p::shulker_bullet_despawns(flag(f[4])), flag(f[5]), "{at} despawn");
+                assert_eq!(p::shulker_bullet_levitates(flag(f[6])), flag(f[7]), "{at} levitation");
+            }
             other => panic!("{at}: unknown row kind {other}"),
         }
     }
-    assert_eq!(rows, 119, "expected all 119 projectile rows executed");
+    assert_eq!(rows, 215, "expected all 215 projectile rows executed");
     assert!(kinds.iter().all(|&seen| seen > 0), "a row kind was never exercised: {kinds:?}");
 }
 
@@ -659,4 +993,136 @@ DISPENSE_SHOT	0	1	0	DEFAULT	3fb999999999999a	3feccccccccccccd	3fc999999999999a	3
 DISPENSE_SHOT	0	0	1	WIND_CHARGE	3fb999999999999a	3feccccccccccccd	3fc999999999999a	3fe999999999999a	3fd3333333333333	3fe6666666666666	bfb7857291bf7ad5	bfb1a415ed4f9c20	3fee87a8d6e40853	c0b0080f	c0839687	derived:projectiles.rs:dispense_shot+jar:ProjectileDispenseBehavior.execute@56-89
 DISPENSE_SHOT	0	1	0	BOTTLE	3fe0000000000000	3fe0000000000000	3fe0000000000000	3fe0000000000000	3fe0000000000000	3fe0000000000000	0000000000000000	3ff6000000000000	0000000000000000	00000000	42b3ffff	derived:projectiles.rs:dispense_shot+jar:ProjectileDispenseBehavior.execute@56-89
 WIND_DISPENSE	0	1	0	3fb999999999999a	3feccccccccccccd	3fc999999999999a	3fe999999999999a	3fd3333333333333	3fe6666666666666	bfb785729b280f14	3fedcb7d41743e96	bfa785729b280f13	jar:WindChargeItem.asProjectile@0-58
+# The arrow family, the two hurting projectiles whose rows differ from a fireball's, and the
+# shulker bullet: the 26.2 rows of `AbstractArrow`, `SpectralArrow`, `ThrownTrident`,
+# `DragonFireball`, `WitherSkull` and `ShulkerBullet`, in that order. Each row's numbers are
+# the jar's own arithmetic (`Mth.atan2`, `Mth.lerp`, `Vec3`, `Direction.getRandom`,
+# `RandomSource.create`) for the law's inputs.
+#
+#   ARROW_FACE       <x rot> <y rot> <no physics> <vx> <vy> <vz> <x rot'> <y rot'>
+#   ARROW_FALL       <in ground> <collides> <falls>
+#   ARROW_START_FALL <vx> <vy> <vz> <d0>..<d2> <vx'> <vy'> <vz'>
+#   ARROW_POTION     <in ground> <in ground time> <has potion> <wears off>
+#   ARROW_PITCH      <draw> <pitch>
+#   PIERCE           <level> <ignored> <an unseen id is hit> <spent>
+#   SPECTRAL         <glow ticks> <glow amplifier>
+#   TRIDENT_LOYALTY  <acceleration> <loyalty>
+#   TRIDENT_RETURN   <pos x y z> <vel x y z> <feet x y z> <eye x y z> <loyalty> <pos' x y z> <vel' x y z>
+#   TRIDENT_REACH    <pos x y z> <eye x y z> <width> <within reach>
+#   TRIDENT_DESPAWN  <pickup allowed> <loyalty> <despawns>
+#   TRIDENT_SETTLED  <in ground time> <settled>
+#   TRIDENT_DEFLECT  <vx> <vy> <vz> <vx'> <vy'> <vz'>
+#   TRIDENT_TOUCH    <owned by player> <has owner> <takes the touch>
+#   TRIDENT_PICKUP   <super pickup> <no physics> <owned> <inventory adds> <picks up>
+#   HURTING_ROW      <row> <gravity> <air drag> <water drag>
+#   SKULL            <dangerous> <owner living> <target alive> <difficulty> <damage> <heal> <wither ticks> <inertia> <amplifier>
+#   SKULL_RESIST     <dangerous> <wither can destroy> <resistance> <after>
+#   SKULL_BLAST      <power> <fire> <source>
+#   DRAGON_CLOUD     <radius per tick> <duration> <radius> <potion scale> <effect ticks> <effect amplifier>
+#   DRAGON_LAND      <at x y z> <c0 x y z|--> <c1 x y z|--> <landed x y z>
+#   DRAGON_SPLASH    <min x y z> <max x y z> <out min x y z> <out max x y z>
+#   DRAGON_EVENT     <silent> <data>
+#   SHULKER_CHASE    <vx> <vy> <vz> <dx> <dy> <dz> <vx'> <vy'> <vz'>
+#   SHULKER_GROW     <dx> <dy> <dz> <dx'> <dy'> <dz'>
+#   SHULKER_FALL     <vy> <vy'>
+#   SHULKER_SELECT   <pos x y z> <target x y z|--> <height> <axis|-> <solid cells|-> <seed> <dir|-> <delta x y z> <steps>
+#   SHULKER_MAINTAIN <pos x y z> <target x y z> <height> <dir|-> <steps> <stands on> <solid|-> <seed> <dir'|-> <delta x y z> <steps'>
+#   SHULKER_HIT      <projectile can hit> <target no physics> <hits> <peaceful> <despawns> <hurt landed> <levitates>
+#
+ARROW_FACE	00000000	00000000	1	3fd3333333333333	bfe6666666666666	3fc999999999999a	c148cb36	c1c5e773	derived:projectiles.rs:arrow_face+jar:AbstractArrow.tick@398-484
+ARROW_FACE	42060000	c32a0000	0	bff6666666666666	4000cccccccccccd	bfe3333333333333	42166fe2	c31ea3c5	derived:projectiles.rs:arrow_face+jar:AbstractArrow.tick@398-484
+ARROW_FACE	42b40000	42340000	1	3fd0000000000000	bfe0000000000000	bfe8000000000000	4283134c	42014085	derived:projectiles.rs:arrow_face+jar:AbstractArrow.tick@398-484
+ARROW_FACE	c1440000	43338000	0	4004000000000000	bfe0000000000000	3ff4000000000000	c13d4135	431c4979	derived:projectiles.rs:arrow_face+jar:AbstractArrow.tick@398-484
+ARROW_FALL	1	1	0	jar:AbstractArrow.shouldFall@0-43
+ARROW_FALL	1	0	1	jar:AbstractArrow.shouldFall@0-43
+ARROW_FALL	0	0	0	jar:AbstractArrow.shouldFall@0-43
+ARROW_START_FALL	4008000000000000	bfa99999a0000000	3fd99999a0000000	3f000000	3e800000	00000000	3fd3333338000000	bf647ae151eb8520	0000000000000000	jar:AbstractArrow.startFalling@0-65
+ARROW_START_FALL	bff3333340000000	4004000000000000	0000000000000000	3e000000	3f600000	3f000000	bf9eb85207ae1480	3fdbfffff8000000	0000000000000000	jar:AbstractArrow.startFalling@0-65
+ARROW_START_FALL	0000000000000000	bfc99999a0000000	3ff0000000000000	3f7ff972	00000000	3f400000	0000000000000000	8000000000000000	3fc3333340000000	jar:AbstractArrow.startFalling@0-65
+ARROW_POTION	1	0	1	0	jar:Arrow.tick@46-106
+ARROW_POTION	1	600	1	1	jar:Arrow.tick@46-106
+ARROW_POTION	1	599	1	0	jar:Arrow.tick@46-106
+ARROW_POTION	1	700	0	0	jar:Arrow.tick@46-106
+ARROW_POTION	0	700	1	0	jar:Arrow.tick@46-106
+ARROW_PITCH	00000000	3faaaaab	jar:AbstractArrow.onHitBlock@123-148
+ARROW_PITCH	3f000000	3f99999a	jar:AbstractArrow.onHitBlock@123-148
+ARROW_PITCH	3f7ff972	3f8ba390	jar:AbstractArrow.onHitBlock@123-148
+PIERCE	0	0	1	0	jar:AbstractArrow.onHitEntity@156-191
+PIERCE	1	0	1	0	jar:AbstractArrow.onHitEntity@156-191
+PIERCE	1	1	1	0	jar:AbstractArrow.onHitEntity@156-191
+PIERCE	2	2	1	0	jar:AbstractArrow.onHitEntity@156-191
+PIERCE	3	3	1	0	jar:AbstractArrow.onHitEntity@156-191
+PIERCE	3	4	1	1	jar:AbstractArrow.onHitEntity@156-191
+SPECTRAL	200	0	jar:SpectralArrow.doPostHurtEffects@0-31
+TRIDENT_LOYALTY	-5	0	jar:ThrownTrident.getLoyaltyFromItem@0-32
+TRIDENT_LOYALTY	0	0	jar:ThrownTrident.getLoyaltyFromItem@0-32
+TRIDENT_LOYALTY	3	3	jar:ThrownTrident.getLoyaltyFromItem@0-32
+TRIDENT_LOYALTY	200	127	jar:ThrownTrident.getLoyaltyFromItem@0-32
+TRIDENT_RETURN	4024000000000000	4051800000000000	4024000000000000	bfc999999999999a	3fb999999999999a	3fd3333333333333	4025000000000000	4050000000000000	4025000000000000	4025000000000000	405067ae147ae148	4025000000000000	1	4025000000000000	404ff7972474538f	4025000000000000	bfc7994758c84d9f	3fa75e024054ea71	3fd299c2ba023f96	derived:projectiles.rs:trident_return_step+jar:ThrownTrident.tick@147-223
+TRIDENT_RETURN	c00a000000000000	4050000000000000	401e000000000000	3fe0000000000000	bfd0000000000000	0000000000000000	3fe0000000000000	4050000000000000	3fe0000000000000	3fe0000000000000	405067ae147ae148	3fe0000000000000	2	3fe0000000000000	4050031c432ca57a	3fe0000000000000	3fe0ae3cb8bc4a64	bfcbd76c7981b30d	bfb61c49ec437c75	derived:projectiles.rs:trident_return_step+jar:ThrownTrident.tick@147-223
+TRIDENT_RETURN	0000000000000000	4059000000000000	0000000000000000	0000000000000000	0000000000000000	0000000000000000	0000000000000000	4050000000000000	0000000000000000	0000000000000000	405067ae147ae148	0000000000000000	3	0000000000000000	404f39f8a0902de0	0000000000000000	0000000000000000	bfc3333333333334	0000000000000000	derived:projectiles.rs:trident_return_step+jar:ThrownTrident.tick@147-223
+TRIDENT_REACH	0000000000000000	4050000000000000	0000000000000000	3fe0000000000000	4050000000000000	3fe0000000000000	3f000000	1	jar:ThrownTrident.tick@120-146
+TRIDENT_REACH	3ff3333333333333	405019999999999a	0000000000000000	3fe0000000000000	405067ae147ae148	3fe0000000000000	3f19999a	1	jar:ThrownTrident.tick@120-146
+TRIDENT_REACH	4008000000000000	4050000000000000	0000000000000000	3fe0000000000000	4050000000000000	3fe0000000000000	3f000000	0	jar:ThrownTrident.tick@120-146
+TRIDENT_REACH	3ff6666666666666	4050000000000000	0000000000000000	3fe0000000000000	4050000000000000	3fe0000000000000	3f19999a	1	jar:ThrownTrident.tick@120-146
+TRIDENT_DESPAWN	1	2	0	jar:ThrownTrident.tickDespawn@0-35
+TRIDENT_DESPAWN	0	2	1	jar:ThrownTrident.tickDespawn@0-35
+TRIDENT_DESPAWN	1	0	1	jar:ThrownTrident.tickDespawn@0-35
+TRIDENT_DESPAWN	0	0	1	jar:ThrownTrident.tickDespawn@0-35
+TRIDENT_SETTLED	0	0	jar:ThrownTrident.tick@0-10
+TRIDENT_SETTLED	4	0	jar:ThrownTrident.tick@0-10
+TRIDENT_SETTLED	5	1	jar:ThrownTrident.tick@0-10
+TRIDENT_DEFLECT	3ff0000000000000	c000000000000000	3fe0000000000000	3f947ae147ae147b	bfd999999999999a	3f847ae147ae147b	jar:ThrownTrident.onHitEntity@164-195
+TRIDENT_DEFLECT	0000000000000000	bfd3333333333333	0000000000000000	0000000000000000	bfaeb851eb851eb8	0000000000000000	jar:ThrownTrident.onHitEntity@164-195
+TRIDENT_TOUCH	1	1	1	jar:ThrownTrident.playerTouch@0-20
+TRIDENT_TOUCH	0	1	0	jar:ThrownTrident.playerTouch@0-20
+TRIDENT_TOUCH	0	0	1	jar:ThrownTrident.playerTouch@0-20
+TRIDENT_PICKUP	1	0	0	0	1	jar:ThrownTrident.tryPickup@0-42
+TRIDENT_PICKUP	0	1	1	1	1	jar:ThrownTrident.tryPickup@0-42
+TRIDENT_PICKUP	0	1	0	1	0	jar:ThrownTrident.tryPickup@0-42
+TRIDENT_PICKUP	0	0	1	1	0	jar:ThrownTrident.tryPickup@0-42
+HURTING_ROW	DRAGON_FIREBALL	0000000000000000	3f733333	3f4ccccd	jar:WitherSkull.getInertia@0-16+AbstractHurtingProjectile.getInertia@0-5
+HURTING_ROW	WITHER_SKULL	0000000000000000	3f733333	3f4ccccd	jar:WitherSkull.getInertia@0-16+AbstractHurtingProjectile.getInertia@0-5
+HURTING_ROW	WITHER_SKULL_DANGEROUS	0000000000000000	3f3ae148	3f4ccccd	jar:WitherSkull.getInertia@0-16+AbstractHurtingProjectile.getInertia@0-5
+HURTING_ROW	SHULKER_BULLET_BODY	3fa47ae147ae147b	3f800000	3f800000	jar:WitherSkull.getInertia@0-16+AbstractHurtingProjectile.getInertia@0-5
+SKULL	1	1	1	NORMAL	41000000	00000000	200	3f3ae148	1	jar:WitherSkull.onHitEntity@0-212
+SKULL	1	1	0	HARD	41000000	40a00000	800	3f3ae148	1	jar:WitherSkull.onHitEntity@0-212
+SKULL	0	1	1	HARD	41000000	00000000	800	3f733333	1	jar:WitherSkull.onHitEntity@0-212
+SKULL	1	0	1	EASY	40a00000	00000000	0	3f3ae148	1	jar:WitherSkull.onHitEntity@0-212
+SKULL	0	0	0	PEACEFUL	40a00000	40a00000	0	3f733333	1	jar:WitherSkull.onHitEntity@0-212
+SKULL_RESIST	1	1	3f666666	3f4ccccd	jar:WitherSkull.getBlockExplosionResistance@0-25
+SKULL_RESIST	1	1	3e99999a	3e99999a	jar:WitherSkull.getBlockExplosionResistance@0-25
+SKULL_RESIST	1	0	3f666666	3f666666	jar:WitherSkull.getBlockExplosionResistance@0-25
+SKULL_RESIST	0	1	3f666666	3f666666	jar:WitherSkull.getBlockExplosionResistance@0-25
+SKULL_BLAST	3f800000	0	MOB	jar:WitherSkull.onHit@0-44
+DRAGON_CLOUD	3bda740e	600	40400000	3e800000	1	1	jar:DragonFireball.onHit@117-177
+DRAGON_LAND	3fe0000000000000	4050000000000000	3fe0000000000000	3fe0000000000000	4050000000000000	3fe0000000000000	-	-	-	3fe0000000000000	4050000000000000	3fe0000000000000	derived:projectiles.rs:dragon_fireball_cloud_lands_at+jar:DragonFireball.onHit@180-258
+DRAGON_LAND	3fe0000000000000	4050000000000000	3fe0000000000000	4014000000000000	4050000000000000	3fe0000000000000	3ff8000000000000	4050000000000000	3fe0000000000000	3ff8000000000000	4050000000000000	3fe0000000000000	derived:projectiles.rs:dragon_fireball_cloud_lands_at+jar:DragonFireball.onHit@180-258
+DRAGON_LAND	3fe0000000000000	4050000000000000	3fe0000000000000	-	-	-	-	-	-	3fe0000000000000	4050000000000000	3fe0000000000000	derived:projectiles.rs:dragon_fireball_cloud_lands_at+jar:DragonFireball.onHit@180-258
+DRAGON_LAND	0000000000000000	4050000000000000	0000000000000000	400f333333333333	4050f9999999999a	0000000000000000	-	-	-	0000000000000000	4050000000000000	0000000000000000	derived:projectiles.rs:dragon_fireball_cloud_lands_at+jar:DragonFireball.onHit@180-258
+DRAGON_LAND	0000000000000000	4050000000000000	0000000000000000	4010666666666666	4050000000000000	0000000000000000	-	-	-	0000000000000000	4050000000000000	0000000000000000	derived:projectiles.rs:dragon_fireball_cloud_lands_at+jar:DragonFireball.onHit@180-258
+DRAGON_SPLASH	0000000000000000	4050000000000000	0000000000000000	3ff0000000000000	4050400000000000	3ff0000000000000	c010000000000000	404f000000000000	c010000000000000	4014000000000000	4050c00000000000	4014000000000000	jar:DragonFireball.onHit@40-65
+DRAGON_SPLASH	c004000000000000	4051900000000000	400c000000000000	c004000000000000	4051900000000000	400c000000000000	c01a000000000000	4051100000000000	bfe0000000000000	3ff8000000000000	4052100000000000	401e000000000000	jar:DragonFireball.onHit@40-65
+DRAGON_EVENT	0	1	jar:DragonFireball.onHit@261-284
+DRAGON_EVENT	1	-1	jar:DragonFireball.onHit@261-284
+SHULKER_CHASE	3fd3333333333333	bfb999999999999a	0000000000000000	3feccccccccccccd	bfe3333333333333	3fc999999999999a	3fdae147ae147ae2	bfc999999999999a	3fa47ae147ae147c	jar:ShulkerBullet.tick@134-182
+SHULKER_CHASE	0000000000000000	0000000000000000	0000000000000000	bff0000000000000	3ff0000000000000	0000000000000000	bfc999999999999a	3fc999999999999a	0000000000000000	jar:ShulkerBullet.tick@134-182
+SHULKER_GROW	3feccccccccccccd	bfeccccccccccccd	0000000000000000	3fed851eb851eb85	bfed851eb851eb85	0000000000000000	jar:ShulkerBullet.tick@77-130
+SHULKER_GROW	3fc999999999999a	bfb999999999999a	3fc3333333333333	3fca3d70a3d70a3d	bfba3d70a3d70a3d	3fc3ae147ae147ad	jar:ShulkerBullet.tick@77-130
+SHULKER_GROW	3ff0000000000000	bff0000000000000	0000000000000000	3ff0000000000000	bff0000000000000	0000000000000000	jar:ShulkerBullet.tick@77-130
+SHULKER_FALL	3fd3333333333333	3fd0a3d70a3d70a4	derived:projectiles.rs:shulker_bullet_fall+jar:ShulkerBullet.getDefaultGravity@0
+SHULKER_FALL	bfa47ae147ae147b	bfb47ae147ae147b	derived:projectiles.rs:shulker_bullet_fall+jar:ShulkerBullet.getDefaultGravity@0
+SHULKER_SELECT	3fd3333333333333	4050200000000000	3fd3333333333333	3fe0000000000000	4050000000000000	3fe0000000000000	3fe66666	Y	-	7	-	3faf5a7d01c26648	3fbf5a7ce267e945	3faf5a7d01c26648	20	derived:projectiles.rs:shulker_bullet_select+jar:ShulkerBullet.selectNextMoveDirection@0-641
+SHULKER_SELECT	3fe0000000000000	4050200000000000	3fe0000000000000	4023000000000000	4050000000000000	3fe0000000000000	3fe66666	Y	-	7	west	bfc3333333333333	0000000000000000	0000000000000000	50	derived:projectiles.rs:shulker_bullet_select+jar:ShulkerBullet.selectNextMoveDirection@0-641
+SHULKER_SELECT	3fe0000000000000	4050200000000000	3fe0000000000000	4016000000000000	4050000000000000	4016000000000000	3fe66666	X	4/64/5,5/63/5,5/65/5,5/64/4,5/64/6,6/64/5	99	east	3fc3333333333333	0000000000000000	0000000000000000	50	derived:projectiles.rs:shulker_bullet_select+jar:ShulkerBullet.selectNextMoveDirection@0-641
+SHULKER_SELECT	3fe0000000000000	4050200000000000	3fe0000000000000	-	-	-	00000000	-	-	12345	-	0000000000000000	bfc3333333333333	0000000000000000	20	derived:projectiles.rs:shulker_bullet_select+jar:ShulkerBullet.selectNextMoveDirection@0-641
+SHULKER_SELECT	3fe0000000000000	4050200000000000	3fe0000000000000	401a000000000000	4050000000000000	3fe0000000000000	3fe66666	X	-	31	east	3fc3333333333333	0000000000000000	0000000000000000	50	derived:projectiles.rs:shulker_bullet_select+jar:ShulkerBullet.selectNextMoveDirection@0-641
+SHULKER_SELECT	3fe0000000000000	4050200000000000	3fe0000000000000	3fe0000000000000	4051800000000000	3fe0000000000000	3fe66666	Y	0/65/0,0/66/0,0/64/0	2024	down	0000000000000000	bfc3333333333333	0000000000000000	20	derived:projectiles.rs:shulker_bullet_select+jar:ShulkerBullet.selectNextMoveDirection@0-641
+SHULKER_MAINTAIN	3fe0000000000000	4050200000000000	3fe0000000000000	3fe0000000000000	4050000000000000	4012000000000000	3fe66666	up	1	0	-	5	north	0000000000000000	0000000000000000	bfc3333333333333	50	derived:projectiles.rs:shulker_bullet_maintain+jar:ShulkerBullet.tick@336-515
+SHULKER_MAINTAIN	3fe0000000000000	4050200000000000	3fe0000000000000	3fe0000000000000	4050000000000000	401a000000000000	3fe66666	south	4	1	1/64/6,0/65/6,0/63/6,0/64/5,0/64/7,-1/64/6	77	south	0000000000000000	0000000000000000	3fc3333333333333	40	derived:projectiles.rs:shulker_bullet_maintain+jar:ShulkerBullet.tick@336-515
+SHULKER_MAINTAIN	3fe0000000000000	4050200000000000	3fe0000000000000	4023000000000000	4050000000000000	4012000000000000	3fe66666	south	3	0	-	5	south	0000000000000000	0000000000000000	0000000000000000	2	derived:projectiles.rs:shulker_bullet_maintain+jar:ShulkerBullet.tick@336-515
+SHULKER_MAINTAIN	3fe0000000000000	4050200000000000	3fe0000000000000	3fe0000000000000	4050000000000000	3ff8000000000000	3fe66666	up	2	0	-	13	-	0000000000000000	3fac85d6621afdc0	3fc1d3a60f2484a7	30	derived:projectiles.rs:shulker_bullet_maintain+jar:ShulkerBullet.tick@336-515
+SHULKER_HIT	1	0	1	0	0	1	1	jar:ShulkerBullet.canHitEntity@0-20+checkDespawn@0-17
+SHULKER_HIT	1	1	0	1	1	0	0	jar:ShulkerBullet.canHitEntity@0-20+checkDespawn@0-17
+SHULKER_HIT	0	0	0	0	0	0	0	jar:ShulkerBullet.canHitEntity@0-20+checkDespawn@0-17
 "#;
