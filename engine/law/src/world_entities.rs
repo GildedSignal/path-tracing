@@ -11,6 +11,7 @@
 //! the ghast's float and charge, the blaze's hover and burst, the enderman's stare and teleports, the
 //! villager's day, the creeper's fuse and the piglin's barter — one clock each, in the jar's own order.
 
+use crate::basis::clock::{self, Crossing};
 use crate::effects::{EffectKind, MobEffectInstance, TickRule};
 use crate::math::{self, JavaRandom};
 use crate::weather::Difficulty;
@@ -155,7 +156,7 @@ pub fn cloud_tick(cloud: &mut Cloud, tick: i32, effects: &[MobEffectInstance], v
     if cloud.radius_per_tick != 0.0 && !step_radius(cloud, &mut radius, cloud.radius_per_tick) {
         return CloudTick::Consumed(Vec::new());
     }
-    if tick % CLOUD_SWEEP != 0 { return CloudTick::Swept(Vec::new()); }
+    if !clock::in_phase(tick, CLOUD_SWEEP) { return CloudTick::Swept(Vec::new()); }
     // `@119-159`: the purge on a due deadline (`tickCount >= value`), then the outright clear an
     // empty effect list takes.
     let empty = effects.is_empty();
@@ -217,13 +218,11 @@ pub const FANGS_WIDTH: f64 = 0.5;
 pub const FANGS_HEIGHT: f64 = 0.8;
 pub const FANGS_RISE: f32 = 20.0;
 
-/// The fangs' server state: `warmupDelayTicks`, `lifeTicks`, `sentSpikeEvent` (`@305-323`).
+/// The fangs' one count, `warmupDelayTicks`: `lifeTicks` and `sentSpikeEvent` (`@305-323`) are readings of
+/// it, and [`FANGS`] steps it to the discard, `lifeTicks` under zero 23 ticks past its end (`@326-341`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fangs {
-    pub warmup: i32,
-    pub life: i32,
-    pub announced: bool,
-}
+pub struct Fangs { pub warmup: i32 }
+pub const FANGS: Crossing<i32> = Crossing { step: -1, at: -FANGS_LIFE - 1, land: -FANGS_LIFE - 1 };
 
 /// What one server tick of fangs did (`tick@224-344`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,16 +237,13 @@ pub struct FangsTick {
 
 impl Fangs {
     /// `<init>(Level, x, y, z, yRot, warmupDelayTicks, owner)@8-11`: the warmup is the caster's.
-    pub const fn new(warmup: i32) -> Self { Self { warmup, life: FANGS_LIFE, announced: false } }
+    pub const fn new(warmup: i32) -> Self { Self { warmup } }
 
     /// The server half of `tick@224-344`: the warmup counts down and does nothing at or above zero, the bite
     /// fires once on `-8`, the spike event goes out once below zero, and `lifeTicks` runs out 23 ticks after.
     pub fn tick(&mut self) -> FangsTick {
-        self.warmup -= 1;
-        if self.warmup >= 0 { return FangsTick { bite: false, announced: false, gone: false }; }
-        let announced = !std::mem::replace(&mut self.announced, true);
-        self.life -= 1;
-        FangsTick { bite: self.warmup == FANGS_BITE, announced, gone: self.life < 0 }
+        let gone = FANGS.tick(&mut self.warmup);
+        FangsTick { bite: self.warmup == FANGS_BITE, announced: self.warmup == -1, gone }
     }
 
     /// The bite's reach at `pos` (`@247-267`): the fangs' `0.5` by `0.8` box, inflated by `0.2` sideways.

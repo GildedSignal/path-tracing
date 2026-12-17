@@ -1034,20 +1034,27 @@ impl Schedule {
 /// passes `0.5f` at a light level of thirteen — `12` sits exactly on it and does not pass.
 pub const DAYLIGHT: i32 = 13;
 
-/// `isSunBurnTick`'s two questions of the column over the eye, walked from the top of the world down:
-/// the brightness the sky's own level still leaves (`getMaxLocalRawBrightness`, fifteen and each cell
-/// of a fluid one less — `getLightDampening`), and `canSeeSky`, the sight the ignite also needs. Air
-/// costs the sky nothing, a fluid its one, any other cell is the roof that ends both, and the closure
-/// that lights a shadow from its rim is what this does not carry.
-pub fn daylight(world: &impl World, eye: BlockPos, top: i32) -> (bool, bool) {
-    let mut level = crate::light::MAX as i32;
+/// The sky's level over a cell, walked from the top of the world down: the brightness the sky's own
+/// level still leaves (`getMaxLocalRawBrightness`, fifteen and each cell of a fluid one less —
+/// `getLightDampening`). Air costs the sky nothing, any other cell is the roof that ends it at `0`,
+/// and the closure that lights a shadow from its rim is what this does not carry. A daylight
+/// detector reads it as `Level.getBrightness(SKY, pos)`.
+pub fn sky_level(world: &impl World, eye: BlockPos, top: i32) -> u8 {
+    let mut level = crate::light::MAX;
     for y in eye[1] + 1..=top {
         let block = world.fluid_block([eye[0], y, eye[2]]);
         if block.air { continue }
-        if block.fluid.kind == crate::FluidKind::Empty { return (false, false) }
-        level -= 1;
+        if block.fluid.kind == crate::FluidKind::Empty { return 0 }
+        level = level.saturating_sub(1);
     }
-    (level >= DAYLIGHT, level == crate::light::MAX as i32)
+    level
+}
+
+/// `isSunBurnTick`'s two questions of [`sky_level`]: the brightness, and `canSeeSky` — the sight the
+/// ignite also needs, a column that took nothing.
+pub fn daylight(world: &impl World, eye: BlockPos, top: i32) -> (bool, bool) {
+    let level = sky_level(world, eye, top);
+    (i32::from(level) >= DAYLIGHT, level == crate::light::MAX)
 }
 
 /// `Entity.igniteForSeconds(8.0f)` as `igniteForTicks(Mth.floor(8.0f * 20.0f))` spells it: the fire
