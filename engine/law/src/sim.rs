@@ -1325,6 +1325,10 @@ pub struct SimWorld<'a, W: World> {
     /// and the stand's three bottle bits are written from them. `Level.tickBlockEntities` walks the
     /// block entities in the order they were created, which is this list's order.
     pub places: Vec<(BlockPos, SimPlace)>,
+    /// The conduits the world holds, in the order they were made: `ConduitBlock.getTicker` installs
+    /// `serverTick` on the server, and the body is the active bit the last shape read made plus the
+    /// tick the next short ambient sound is due ([`crate::block_hooks::ConduitBody`]).
+    pub conduits: Vec<(BlockPos, crate::block_hooks::ConduitBody)>,
     /// The daylight detectors the world holds: the one class whose field moves on a clock rather
     /// than on an edit, so the block-entity phase walks them on the sky's beat
     /// ([`Self::tick_daylight`]).
@@ -1396,6 +1400,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
             places: Vec::new(),
+            conduits: Vec::new(),
             daylight_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
@@ -3360,12 +3365,20 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// and discarded when the cell stops being one. A state of the *same* block keeps its body,
     /// which is why the caller only asks when the block changed.
     fn place_written(&mut self, pos: BlockPos, new_cell: &StateId) {
-        if new_cell.block().name() == "brewing_stand" {
+        let name = new_cell.block().name();
+        if name == "brewing_stand" {
             if !self.places.iter().any(|(at, _)| *at == pos) {
                 self.places.push((pos, SimPlace::default()));
             }
         } else if let Some(at) = self.places.iter().position(|(at, _)| *at == pos) {
             self.places.remove(at);
+        }
+        if name == "conduit" {
+            if !self.conduits.iter().any(|(at, _)| *at == pos) {
+                self.conduits.push((pos, crate::block_hooks::ConduitBody::default()));
+            }
+        } else if let Some(at) = self.conduits.iter().position(|(at, _)| *at == pos) {
+            self.conduits.remove(at);
         }
     }
 
@@ -3394,6 +3407,46 @@ impl<'a, W: World> SimWorld<'a, W> {
                 state = state.with(&format!("has_bottle_{bit}"), if *on { "true" } else { "false" });
             }
             self.set_cell_with_flags(pos, state, 2);
+        }
+        ticked
+    }
+
+    /// `Level.tickBlockEntities` for the conduits: `ConduitBlockEntity.serverTick` (`@0-210`). The
+    /// shape work runs when the game time turns forty; the short ambient sound's draw — the
+    /// level's one `nextInt(40)` — is due whenever the game time has **passed**
+    /// `nextAmbientSoundActivation`, which starts at zero, so the very tick the conduit first reads
+    /// active already draws. The activate and ambient sounds play and draw nothing;
+    /// `applyEffects` and the attack targeting are named holes — the law holds no sky for
+    /// `isInWaterOrRain`, no `conduit_power` row in the player's book, and no candidate body the
+    /// targeting would draw a random pick for.
+    fn tick_conduits(&mut self) -> usize {
+        use crate::block_hooks::{CONDUIT_ACTIVE_MIN, CONDUIT_AMBIENT_BOUND, CONDUIT_AMBIENT_DELAY, CONDUIT_AMBIENT_EVERY, CONDUIT_FRAME_BLOCKS, CONDUIT_SHAPE_EVERY};
+        let order: Vec<BlockPos> = self.conduits.iter().map(|(pos, _)| *pos).collect();
+        let mut ticked = 0usize;
+        for pos in order {
+            if self.cell(pos).block().name() != "conduit" {
+                continue;
+            }
+            ticked += 1;
+            let now = self.game_time;
+            let Some(at) = self.conduits.iter().position(|(at, _)| *at == pos) else { continue };
+            if now % CONDUIT_SHAPE_EVERY == 0 {
+                let count = crate::block_hooks::conduit_shape(
+                    pos,
+                    |at| self.is_water(self.cell(at)),
+                    |at| CONDUIT_FRAME_BLOCKS.contains(&self.cell(at).block().name()),
+                );
+                self.conduits[at].1.active = count.is_some_and(|c| c >= CONDUIT_ACTIVE_MIN);
+            }
+            if self.conduits[at].1.active {
+                if now % CONDUIT_AMBIENT_EVERY == 0 {
+                    // `serverTick@138-160`: the long ambient sound, which draws nothing.
+                }
+                if now > self.conduits[at].1.next_ambient {
+                    let draw = i64::from(self.random.next_int(CONDUIT_AMBIENT_BOUND));
+                    self.conduits[at].1.next_ambient = now + CONDUIT_AMBIENT_DELAY + draw;
+                }
+            }
         }
         ticked
     }
@@ -6186,8 +6239,9 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         // Phase 5: BlockEntities (moving pistons), then the one class whose field moves on the sky's
         // clock rather than on an edit: the daylight detector's block entity, on its own beat. The
-        // places with seats tick in the same pass — one `tickBlockEntities` list in the jar.
-        let block_entities_ticked = self.tick_block_entities() + self.tick_places();
+        // places with seats tick in the same pass — one `tickBlockEntities` list in the jar — and
+        // so do the conduits, whose clock is the game time's own fortieth.
+        let block_entities_ticked = self.tick_block_entities() + self.tick_places() + self.tick_conduits();
         let daylight_ticked = self.tick_daylight();
         self.ticking = false;
 

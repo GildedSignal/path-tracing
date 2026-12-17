@@ -3275,3 +3275,69 @@ pub fn summon_cell(start: BlockPos, mut stands_on: impl FnMut(BlockPos) -> bool)
 /// box `WARDEN_SPAWN_RANGE_Y` tall, `ON_TOP_OF_COLLIDER`, with the spawn's own AABB check off.
 #[inline]
 pub const fn warden_summon_reached(warning: i32) -> bool { warning >= crate::containers::WARNING_MAX }
+
+// ---- 8.7 ConduitBlockEntity: the shape that makes it active, and the clock that draws -----------
+
+/// `ConduitBlockEntity.serverTick@22-30`: the shape work runs when the game time turns forty.
+pub const CONDUIT_SHAPE_EVERY: i64 = 40;
+/// `serverTick@138-146`: the long ambient sound plays on the eightieth tick while active.
+pub const CONDUIT_AMBIENT_EVERY: i64 = 80;
+/// `serverTick@173-193`: the short ambient sound is due `60 + nextInt(40)` ticks on, and that
+/// `nextInt` is the level's one draw of the whole tick.
+pub const CONDUIT_AMBIENT_DELAY: i64 = 60;
+pub const CONDUIT_AMBIENT_BOUND: i32 = 40;
+/// `updateShape@279-295`: sixteen frame blocks make the conduit active.
+pub const CONDUIT_ACTIVE_MIN: usize = 16;
+/// `updateHunting@0-17`: forty-two — the whole frame — makes it hunt.
+pub const CONDUIT_HUNTING_MIN: usize = 42;
+/// `ConduitBlockEntity.VALID_BLOCKS` (`<clinit>`): the four blocks a frame cell may be.
+pub const CONDUIT_FRAME_BLOCKS: [&str; 4] =
+    ["prismarine", "prismarine_bricks", "sea_lantern", "dark_prismarine"];
+
+/// One conduit's body: whether the last shape read made it active (`isActive`), and the tick the
+/// next short ambient sound is due (`nextAmbientSoundActivation`, `0` until the first draw).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConduitBody {
+    pub active: bool,
+    pub next_ambient: i64,
+}
+
+/// `ConduitBlockEntity.updateShape@0-295`: the twenty-seven cells around the conduit must all hold
+/// water (`Level.isWaterAt` — the conduit's own waterlogged cell counts), or the answer is `None`;
+/// then the frame cells are counted where they are one of [`CONDUIT_FRAME_BLOCKS`]. The kept set
+/// is the bytecode's fall-through read as one predicate: of the shell at distance two (the inner
+/// twenty-seven skipped first), a cell is kept when one of its offsets is zero and another is two
+/// — the three axial planes through the conduit, at distance two.
+pub fn conduit_shape(
+    pos: BlockPos,
+    mut water_at: impl FnMut(BlockPos) -> bool,
+    mut frame_at: impl FnMut(BlockPos) -> bool,
+) -> Option<usize> {
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                if !water_at([pos[0] + dx, pos[1] + dy, pos[2] + dz]) {
+                    return None;
+                }
+            }
+        }
+    }
+    let mut count = 0;
+    for dx in -2i32..=2 {
+        for dy in -2i32..=2 {
+            for dz in -2i32..=2 {
+                let (ax, ay, az) = (dx.abs(), dy.abs(), dz.abs());
+                if ax <= 1 && ay <= 1 && az <= 1 {
+                    continue;
+                }
+                let kept = (dx == 0 && (ay == 2 || az == 2))
+                    || (dy == 0 && (ax == 2 || az == 2))
+                    || (dz == 0 && (ax == 2 || ay == 2));
+                if kept && frame_at([pos[0] + dx, pos[1] + dy, pos[2] + dz]) {
+                    count += 1;
+                }
+            }
+        }
+    }
+    Some(count)
+}
