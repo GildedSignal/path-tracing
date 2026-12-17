@@ -427,6 +427,40 @@ mod tests {
         assert!(touches_liquid(true, [false, false, false, false, false, true]), "water east of a powder standing in water");
     }
 
+    /// `FallingBlockEntity.tick 400-451`: the landing writes `WATERLOGGED = true` only when the
+    /// carried state *has* the property (`@401-410`) and the landing cell's own fluid is water
+    /// (`@413-427`) — the write is the gate's, so a sand lands dry in a lake and a waterlogged slab
+    /// landed on stone keeps `waterlogged=false`.
+    #[test]
+    fn a_landing_waterlogs_only_the_state_that_can_hold_water() {
+        let eligible = LandingContext {
+            on_ground: true,
+            in_water: false,
+            landing_is_moving_piston: false,
+            cancel_drop: false,
+            landing_can_be_replaced: true,
+            carried_can_survive: true,
+            below_is_free: false,
+            is_concrete_powder: false,
+            carried_has_waterlogged: true,
+            landing_fluid_is_water: true,
+            drop_item: true,
+            entity_drops_gamerule: true,
+            set_block_succeeded: true,
+        };
+        assert_eq!(resolve_landing(eligible), LandingOutcome::Placed { flags: 3, waterlogged: true });
+        assert_eq!(
+            resolve_landing(LandingContext { landing_fluid_is_water: false, ..eligible }),
+            LandingOutcome::Placed { flags: 3, waterlogged: false },
+            "a dry cell never waterlogs what lands in it"
+        );
+        assert_eq!(
+            resolve_landing(LandingContext { carried_has_waterlogged: false, ..eligible }),
+            LandingOutcome::Placed { flags: 3, waterlogged: false },
+            "sand has no WATERLOGGED property to set"
+        );
+    }
+
     /// `FallingBlock.getDelayAfterPlace @0-1` is the family's two, and the egg its own five
     /// (`DragonEggBlock.getDelayAfterPlace @0-1`): the only override in the jar's block package.
     #[test]

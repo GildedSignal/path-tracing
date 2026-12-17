@@ -438,6 +438,29 @@ mod tests {
         assert_eq!(lava.spread_delay(flow(2), flow(4), || 0), 30);
     }
 
+    /// `SimpleWaterloggedBlock.canPlaceLiquid 0-13` is a **reference comparison with the source
+    /// fluid**: `Fluids.WATER` is `WaterFluid$Source` (`Fluids.<clinit> 35-51`), so a container takes
+    /// a source and refuses every flowing write. `getSpread 89-116` asks it of `getNewLiquid`'s type,
+    /// and `getNewLiquid 259-284` only ever answers `getSource()` through the two-source arm — a dry
+    /// fence beside one source gets `getFlowing`, whose type is `FLOWING_WATER`, and stays dry.
+    ///
+    /// Widening this gate is the trap: water flowing into a bay would waterlog the slabs and stairs
+    /// beside it, and nature answers with six scenarios (`water_on_slabs`, `water_on_slabs-min`,
+    /// `waterlogged_stairs`, `water_against_doors`, `water_beside_dry_slab`,
+    /// `concrete_powder_onto_slab_in_water`), all of which passed before the widening.
+    #[test]
+    fn only_a_water_source_waterlogs_a_container() {
+        assert!(waterlogs(FlowKind::Water, FluidCell::WATER_SOURCE));
+        assert!(!waterlogs(FlowKind::Water, FLOWING), "flowing water is no source");
+        assert!(!waterlogs(FlowKind::Water, FluidCell::FED), "a cell fed from above is still flowing");
+        assert!(!waterlogs(FlowKind::Lava { fast: false }, FluidCell::WATER_SOURCE), "lava never waterlogs");
+        // The write and the gate are one answer, so a container cannot take what `write_lands` refuses,
+        // and the slope search's ask — `getFlowing()`, always flowing — never finds one there.
+        assert!(!write_lands(TargetBlock::Container, FlowKind::Water, FLOWING));
+        assert!(write_lands(TargetBlock::Container, FlowKind::Water, FluidCell::WATER_SOURCE));
+        assert!(write_lands(TargetBlock::Air, FlowKind::Water, FLOWING));
+    }
+
     /// The turn's order: a lava cell touching water converts and does nothing else, even with a hole
     /// below and three source neighbours beside it.
     #[test]
