@@ -46,22 +46,14 @@ pub const FRAME_BACKING: f64 = -0.46875;
 
 /// `Vec3.relative(Direction, double)` (`Vec3 @0-12`): one step of `d` along a face's normal.
 #[inline]
-pub fn relative(pos: Vec3, facing: Direction, d: f64) -> Vec3 {
-    pos.plus(facing.vector(d))
-}
+pub fn relative(pos: Vec3, facing: Direction, d: f64) -> Vec3 { pos.plus(facing.vector(d)) }
 
 /// `AABB.ofSize(Vec3, double, double, double)`: the box of each size around a centre, in the jar's
 /// own operation order (`c - s / 2`, `c + s / 2` per axis).
 #[inline]
 pub fn of_size(centre: Vec3, sx: f64, sy: f64, sz: f64) -> Aabb {
-    Aabb::ordered(
-        centre.x - sx / 2.0,
-        centre.y - sy / 2.0,
-        centre.z - sz / 2.0,
-        centre.x + sx / 2.0,
-        centre.y + sy / 2.0,
-        centre.z + sz / 2.0,
-    )
+    let (x, y, z, hx, hy, hz) = (centre.x, centre.y, centre.z, sx / 2.0, sy / 2.0, sz / 2.0);
+    Aabb::ordered(x - hx, y - hy, z - hz, x + hx, y + hy, z + hz)
 }
 
 /// `ItemFrame.createBoundingBox @0-115`: `AABB.ofSize(centre.relative(dir, -0.46875), sx, sy, sz)`
@@ -74,24 +66,19 @@ pub fn frame_box(centre: Vec3, facing: Direction, side: f32) -> Aabb {
 
 /// `ItemFrame.setRotation @0-16`: the step is held modulo eight, in either direction.
 #[inline]
-pub const fn frame_rotation(step: i32) -> i32 {
-    step.rem_euclid(FRAME_ROTATIONS)
-}
+pub const fn frame_rotation(step: i32) -> i32 { step.rem_euclid(FRAME_ROTATIONS) }
 
 /// `ItemFrame.getAnalogOutput @0-21`: nothing framed reads `0`; a framed item reads the step plus
 /// one, so the eight steps are the comparator's `1..=8`.
 #[inline]
-pub const fn frame_signal(item_empty: bool, step: i32) -> i32 {
-    if item_empty { 0 } else { frame_rotation(step) + 1 }
-}
+pub const fn frame_signal(item_empty: bool, step: i32) -> i32 { if item_empty { 0 } else { frame_rotation(step) + 1 } }
 
 /// `ItemFrame.survives @0-78`: a fixed frame always survives; otherwise the pop box must be free,
 /// the cell behind must be solid (or, for a horizontal frame, a diode), and the frame must be able
 /// to coexist with what else stands on that cell.
 #[inline]
 pub fn frame_survives(fixed: bool, pop_box_free: bool, support_solid: bool, support_diode: bool, horizontal: bool, can_coexist: bool) -> bool {
-    if fixed { return true; }
-    pop_box_free && (support_solid || (horizontal && support_diode)) && can_coexist
+    fixed || (pop_box_free && (support_solid || (horizontal && support_diode)) && can_coexist)
 }
 
 // ---------------------------------------------------------------- armour stands
@@ -116,9 +103,7 @@ const STAND_BOXES: [(f32, f32, f32); 3] = [
 ];
 
 /// The box a stand keeps, from the three flags `ArmorStand.getDefaultDimensions @0-25` reads.
-pub fn stand_size(marker: bool, small: bool) -> (f32, f32, f32) {
-    STAND_BOXES[if marker { 2 } else { small as usize }]
-}
+pub fn stand_size(marker: bool, small: bool) -> (f32, f32, f32) { STAND_BOXES[if marker { 2 } else { small as usize }] }
 
 /// `ArmorStandItem.useOn @163-186`: `floor((Mth.wrapDegrees(yaw - 180.0f) + 22.5f) / 45.0f) * 45.0f`,
 /// all in `f32`. The placement is the aim's, not the player's: a stand cannot stand at 7 degrees.
@@ -131,16 +116,11 @@ pub fn stand_yaw(yaw: f32) -> f32 {
 /// `ArmorStandItem.useOn @77-105`: the item is only spent when the box at the clicked cell's bottom
 /// centre is free of collisions and holds no entity. Returned as the answer, not a verdict.
 #[inline]
-pub const fn stand_placement_gate(no_collision: bool, no_entities: bool) -> bool {
-    no_collision && no_entities
-}
+pub const fn stand_placement_gate(no_collision: bool, no_entities: bool) -> bool { no_collision && no_entities }
 
 /// The box a stand occupies: `EntityDimensions.makeBoundingBox` at the cell's bottom centre.
 #[inline]
-pub fn stand_box(pos: Vec3, marker: bool, small: bool) -> Aabb {
-    let (w, h, _) = stand_size(marker, small);
-    Aabb::from_bottom(pos, w, h)
-}
+pub fn stand_box(pos: Vec3, marker: bool, small: bool) -> Aabb { let (w, h, _) = stand_size(marker, small); Aabb::from_bottom(pos, w, h) }
 
 // =================================================================================================
 // 2. The block classes (Mojang 26.2): one row per census row the law still owed. A table where the
@@ -155,45 +135,26 @@ pub fn stand_box(pos: Vec3, marker: bool, small: bool) -> Aabb {
 /// `JigsawBlock` (`useWithoutItem@30-37`), `TestBlock` (`useWithoutItem@42-52`) and
 /// `TestInstanceBlock` (`useWithoutItem@41-56`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Menu {
-    CartographyTable,
-    Beacon,
-    Jigsaw,
-    Test,
-    TestInstance,
-}
+pub enum Menu { CartographyTable, Beacon, Jigsaw, Test, TestInstance }
 
-/// The side a menu opens on. The cartography table and the beacon open on the **server** (`@0-4`
-/// refuses the client and answers `SUCCESS` anyway); the jigsaw on both (`@30` has no side test);
-/// the two test blocks on the **client** (`TestBlock@42-45`, `TestInstance@46-49`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuSide {
-    Server,
-    Client,
-    Both,
-}
+/// The side a menu opens on — `containers::Side`, the same three values a place's ticker answers with.
+/// The cartography table and the beacon open on the **server** (`@0-4` refuses the client and answers
+/// `SUCCESS` anyway); the jigsaw on both (`@30` has no side test); the two test blocks on the
+/// **client** (`TestBlock@42-45`, `TestInstance@46-49`).
+pub use crate::containers::Side as MenuSide;
 
 /// One menu's gates: whether a block entity of its kind must stand there, whether the clicker must
 /// hold the game-master right (`Player.canUseGameMasterBlocks`), and the side the open happens on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MenuRow {
-    pub block_entity: bool,
-    pub game_master: bool,
-    pub side: MenuSide,
-}
+pub struct MenuRow { pub block_entity: bool, pub game_master: bool, pub side: MenuSide }
 
 /// The five rows, in `Menu`'s order.
 pub const MENUS: [MenuRow; 5] = [
-    // `CartographyTableBlock.useWithoutItem@0-30`: no block entity is read at all.
-    MenuRow { block_entity: false, game_master: false, side: MenuSide::Server },
-    // `BeaconBlock.useWithoutItem@0-48`: its own block entity, no game-master gate.
-    MenuRow { block_entity: true, game_master: false, side: MenuSide::Server },
-    // `JigsawBlock.useWithoutItem@0-44`: a `JigsawBlockEntity` and the right.
-    MenuRow { block_entity: true, game_master: true, side: MenuSide::Both },
-    // `TestBlock.useWithoutItem@0-58`: a `TestBlockEntity` and the right.
-    MenuRow { block_entity: true, game_master: true, side: MenuSide::Client },
-    // `TestInstanceBlock.useWithoutItem@0-62`.
-    MenuRow { block_entity: true, game_master: true, side: MenuSide::Client },
+    MenuRow { block_entity: false, game_master: false, side: MenuSide::Server }, // `CartographyTableBlock@0-30`: no block entity read
+    MenuRow { block_entity: true, game_master: false, side: MenuSide::Server }, // `BeaconBlock@0-48`: its own block entity, no right
+    MenuRow { block_entity: true, game_master: true, side: MenuSide::Both }, // `JigsawBlock@0-44`: a `JigsawBlockEntity` and the right
+    MenuRow { block_entity: true, game_master: true, side: MenuSide::Client }, // `TestBlock@0-58`: a `TestBlockEntity`, the right
+    MenuRow { block_entity: true, game_master: true, side: MenuSide::Client }, // `TestInstanceBlock@0-62`
 ];
 
 /// What the click answers, and whether it opened the menu on this side.
@@ -204,16 +165,12 @@ pub struct MenuClick { pub pass: bool, pub opens: bool }
 /// `TestBlock@2-12`), then the game-master right (`@22-27`), then the side (`BeaconBlock@0-4`).
 ///
 /// Only the game-master rows refuse with `PASS`: a beacon whose block entity is not its own answers
-/// `SUCCESS` with nothing opened (`@14-19-45`), and the cartography table has no gate at all.
+/// `SUCCESS` with nothing opened (`@14-19-45`), and the cartography table has no gate at all. The
+/// side is `Side::runs`, the same question a container's own ticker asks of the same three values.
 pub fn menu_click(menu: Menu, block_entity: bool, may_use_game_master: bool, is_client: bool) -> MenuClick {
     let row = MENUS[menu as usize];
     let allowed = (!row.block_entity || block_entity) && (!row.game_master || may_use_game_master);
-    let side = match row.side {
-        MenuSide::Server => !is_client,
-        MenuSide::Client => is_client,
-        MenuSide::Both => true,
-    };
-    MenuClick { pass: row.game_master && !allowed, opens: allowed && side }
+    MenuClick { pass: row.game_master && !allowed, opens: allowed && row.side.runs(is_client) }
 }
 
 // ---- 2.2 JigsawBlock: the ORIENTATION table and the joint that reads it -------------------------
@@ -223,10 +180,7 @@ pub fn menu_click(menu: Menu, block_entity: bool, may_use_game_master: bool, is_
 /// EAST_UP, NORTH_UP, SOUTH_UP` (`FrontAndTop.$values@0-...`). A vertical `front` carries a
 /// horizontal `top`; a horizontal `front` carries `UP`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FrontTop {
-    pub front: Direction,
-    pub top: Direction,
-}
+pub struct FrontTop { pub front: Direction, pub top: Direction }
 
 /// `JigsawBlock`'s default state (`<init>@16-28`): `FrontAndTop.NORTH_UP`.
 pub const JIGSAW_DEFAULT: FrontTop = FrontTop { front: Direction::North, top: Direction::Up };
@@ -235,41 +189,26 @@ pub const JIGSAW_DEFAULT: FrontTop = FrontTop { front: Direction::North, top: Di
 /// placer's horizontal direction turned around when the click is vertical, `UP` otherwise
 /// (`@5-29`).
 pub fn jigsaw_placement(clicked: Direction, horizontal: Direction) -> FrontTop {
-    let top = if clicked.is_horizontal() { Direction::Up } else { horizontal.opposite() };
-    FrontTop { front: clicked, top }
+    FrontTop { front: clicked, top: if clicked.is_horizontal() { Direction::Up } else { horizontal.opposite() } }
 }
 
 /// `Rotation.rotate(Direction)@0-66`: `getAxis() == Y` returns the direction first (`@0-11`); the
-/// three quarter turns are then `CLOCKWISE_90` (`getClockWise`), `CLOCKWISE_180` (`getOpposite`) and
-/// `COUNTERCLOCKWISE_90` (`getCounterClockWise`), and `NONE` is the identity.
+/// quarter turns are then `getClockWise` once per turn — `CLOCKWISE_180` is `getOpposite` and
+/// `COUNTERCLOCKWISE_90` the third — and `NONE` is the identity.
 pub const fn turned(dir: Direction, rotation: u8) -> Direction {
-    if !dir.is_horizontal() {
-        return dir;
-    }
-    match rotation % 4 {
-        1 => dir.clockwise(),
-        2 => dir.opposite(),
-        3 => dir.clockwise().clockwise().clockwise(),
-        _ => dir,
-    }
+    let (mut turned, mut left) = (dir, rotation % 4);
+    while left > 0 && dir.is_horizontal() { turned = turned.clockwise(); left -= 1; }
+    turned
 }
 
 /// `Mirror`, whose three values are the jar's `NONE`, `LEFT_RIGHT` and `FRONT_BACK`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mirror {
-    None,
-    LeftRight,
-    FrontBack,
-}
+pub enum Mirror { None, LeftRight, FrontBack }
 
 /// `Mirror.mirror(Direction)@0-45`: `FRONT_BACK` turns an `X` direction around, `LEFT_RIGHT` a `Z`
 /// one, and `NONE` nothing.
 pub const fn mirrored(dir: Direction, mirror: Mirror) -> Direction {
-    let flips = match mirror {
-        Mirror::None => false,
-        Mirror::FrontBack => matches!(dir.axis(), Axis::X),
-        Mirror::LeftRight => matches!(dir.axis(), Axis::Z),
-    };
+    let flips = matches!((mirror, dir.axis()), (Mirror::FrontBack, Axis::X) | (Mirror::LeftRight, Axis::Z));
     if flips { dir.opposite() } else { dir }
 }
 
@@ -287,16 +226,9 @@ pub const fn jigsaw_mirror(orientation: FrontTop, mirror: Mirror) -> FrontTop {
 /// the tops agree unless this jigsaw is `ROLLABLE` (`@52-84`), and this jigsaw's `target` is the
 /// other's `name` (`@87-98`). The target is passed as the comparison, not the two strings.
 pub const fn jigsaw_can_attach(
-    front: Direction,
-    top: Direction,
-    rollable: bool,
-    target_is_name: bool,
-    other_front: Direction,
-    other_top: Direction,
+    front: Direction, top: Direction, rollable: bool, target_is_name: bool, other_front: Direction, other_top: Direction,
 ) -> bool {
-    front as u8 == other_front.opposite() as u8
-        && (rollable || top as u8 == other_top as u8)
-        && target_is_name
+    front as u8 == other_front.opposite() as u8 && (rollable || top as u8 == other_top as u8) && target_is_name
 }
 
 // ---- 2.3 InfestedRotatedPillarBlock: a pillar whose break calls a silverfish --------------------
@@ -322,65 +254,41 @@ pub type MushroomFaces = [bool; 6];
 
 /// `HugeMushroomBlock.getStateForPlacement@0-218`: every face is `!neighbour.is(this)` — a cap beside
 /// its own kind joins it.
-pub fn mushroom_faces(neighbour_is_self: [bool; 6]) -> MushroomFaces {
-    let mut faces = [false; 6];
-    for (face, joined) in faces.iter_mut().zip(neighbour_is_self) {
-        *face = !joined;
-    }
-    faces
-}
+pub fn mushroom_faces(neighbour_is_self: [bool; 6]) -> MushroomFaces { neighbour_is_self.map(|joined| !joined) }
 
 /// `HugeMushroomBlock.updateShape@0-51`: a neighbour that is this block clears that one face and
 /// answers the new state; anything else is the parent's answer, which this law does not own. `None`
 /// is "the parent's".
 pub fn mushroom_update(faces: MushroomFaces, dir: Direction, neighbour_is_self: bool) -> Option<MushroomFaces> {
-    if !neighbour_is_self { return None; }
-    let mut next = faces;
-    next[dir as usize] = false;
-    Some(next)
+    neighbour_is_self.then(|| { let mut next = faces; next[dir as usize] = false; next })
 }
 
-/// `HugeMushroomBlock.rotate@0-205` and `mirror@0-205`: `new[rotate(d)] = old[d]` for all six —
-/// the jar writes each face's value to the property of the turned direction, in the order
-/// `NORTH, SOUTH, EAST, WEST, UP, DOWN`.
-pub fn mushroom_rotated(faces: MushroomFaces, rotation: u8) -> MushroomFaces {
+/// `HugeMushroomBlock.rotate@0-205` and `mirror@0-205`: `new[moved(d)] = old[d]` for all six — the
+/// jar writes each face's value to the property of the moved direction, in the order
+/// `NORTH, SOUTH, EAST, WEST, UP, DOWN`. One remap, its two moves being `turned` and `mirrored`.
+fn mushroom_moved(faces: MushroomFaces, move_face: impl Fn(Direction) -> Direction) -> MushroomFaces {
     let mut next = [false; 6];
-    for (i, face) in faces.iter().enumerate() {
-        next[turned(Direction::from_3d_data(i as u8), rotation) as usize] = *face;
-    }
+    for (i, face) in faces.iter().enumerate() { next[move_face(Direction::from_3d_data(i as u8)) as usize] = *face; }
     next
 }
 
-pub fn mushroom_mirrored(faces: MushroomFaces, mirror: Mirror) -> MushroomFaces {
-    let mut next = [false; 6];
-    for (i, face) in faces.iter().enumerate() {
-        next[mirrored(Direction::from_3d_data(i as u8), mirror) as usize] = *face;
-    }
-    next
-}
+pub fn mushroom_rotated(faces: MushroomFaces, rotation: u8) -> MushroomFaces { mushroom_moved(faces, |dir| turned(dir, rotation)) }
+
+pub fn mushroom_mirrored(faces: MushroomFaces, mirror: Mirror) -> MushroomFaces { mushroom_moved(faces, |dir| mirrored(dir, mirror)) }
 
 // ---- 2.5 MossyCarpetBlock: a base, four sides, and the pale topper above ------------------------
 
 /// `WallSide`: `NONE`, `LOW`, `TALL`, the three a mossy carpet's side can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WallSide {
-    None,
-    Low,
-    Tall,
-}
+pub enum WallSide { None, Low, Tall }
 
 /// A pale moss carpet read from another cell: its `BASE` flag and its four sides, in
 /// `Direction::HORIZONTAL`'s order (`NORTH, EAST, SOUTH, WEST`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Carpet {
-    pub base: bool,
-    pub sides: [WallSide; 4],
-}
+pub struct Carpet { pub base: bool, pub sides: [WallSide; 4] }
 
 /// `MossyCarpetBlock.hasFaces@0-68`: any side that is not `NONE`.
-pub fn mossy_has_faces(sides: [WallSide; 4]) -> bool {
-    sides.iter().any(|side| *side != WallSide::None)
-}
+pub fn mossy_has_faces(sides: [WallSide; 4]) -> bool { sides.iter().any(|side| *side != WallSide::None) }
 
 /// `MossyCarpetBlock.canSurvive@0-73`: a base stands on a cell that is not air; anything else stands
 /// on its own kind's base — one cell of a carpet that is itself a side.
@@ -400,31 +308,18 @@ pub const fn mossy_carpet_supports(dir: Direction, multiface_can_attach: bool) -
 /// carpet's occupied side is `TALL` (`@104-165`); and anything but a base whose pale neighbour below
 /// has that side empty is `NONE` again (`@167-227`).
 pub fn mossy_carpet_updated(
-    base: bool,
-    force_low: bool,
-    sides: [WallSide; 4],
-    supports: [bool; 4],
-    above: Option<Carpet>,
-    below: Option<[WallSide; 4]>,
+    base: bool, force_low: bool, sides: [WallSide; 4], supports: [bool; 4], above: Option<Carpet>, below: Option<[WallSide; 4]>,
 ) -> [WallSide; 4] {
-    let mut out = sides;
-    for i in 0..4 {
-        let mut side = if supports[i] {
-            if force_low || base { WallSide::Low } else { sides[i] }
-        } else {
-            WallSide::None
-        };
-        if side == WallSide::Low {
-            if let Some(above) = above {
-                if above.sides[i] != WallSide::None && !above.base {
-                    side = WallSide::Tall;
-                }
-            }
-            if !base && below.is_some_and(|below| below[i] == WallSide::None) {
-                side = WallSide::None;
-            }
-        }
-        out[i] = side;
+    let mut out = [WallSide::None; 4];
+    for (i, at) in out.iter_mut().enumerate() {
+        let mut side = if !supports[i] { WallSide::None } else if force_low || base { WallSide::Low } else { sides[i] };
+        // The two later reads are the ones the state was already `LOW` for: a `TALL` the pale carpet
+        // above makes is still put through the base's own below read (`@167-227`), so `low` is taken
+        // before the `TALL` is written.
+        let low = side == WallSide::Low;
+        if low && above.is_some_and(|carpet| !carpet.base && carpet.sides[i] != WallSide::None) { side = WallSide::Tall; }
+        if low && !base && below.is_some_and(|under| under[i] == WallSide::None) { side = WallSide::None; }
+        *at = side;
     }
     out
 }
@@ -432,7 +327,7 @@ pub fn mossy_carpet_updated(
 /// `MossyCarpetBlock.updateShape@0-44`: a carpet that cannot survive, or whose updated state has no
 /// face at all, becomes air; otherwise the update is the write.
 pub fn mossy_carpet_update_shape(survives: bool, updated: [WallSide; 4]) -> Option<[WallSide; 4]> {
-    if survives && mossy_has_faces(updated) { Some(updated) } else { None }
+    (survives && mossy_has_faces(updated)).then_some(updated)
 }
 
 /// `MossyCarpetBlock.createTopperWithSideChance@0-201`, the cell above: it takes a pale carpet
@@ -443,28 +338,12 @@ pub fn mossy_carpet_update_shape(survives: bool, updated: [WallSide; 4]) -> Opti
 /// the cell above, `below` is **this** carpet's sides (the topper's own `below` read), and
 /// `above_above` is the pale carpet two cells up, if any.
 pub fn mossy_carpet_topper(
-    above: Option<Carpet>,
-    above_replaceable: bool,
-    below: [WallSide; 4],
-    supports: [bool; 4],
-    above_above: Option<Carpet>,
-    keep: [bool; 4],
+    above: Option<Carpet>, above_replaceable: bool, below: [WallSide; 4], supports: [bool; 4], above_above: Option<Carpet>, keep: [bool; 4],
 ) -> Option<[WallSide; 4]> {
-    match above {
-        Some(carpet) if carpet.base => return None,
-        None if !above_replaceable => return None,
-        _ => {}
-    }
+    if above.is_some_and(|carpet| carpet.base) || (above.is_none() && !above_replaceable) { return None; }
     let mut sides = mossy_carpet_updated(false, true, [WallSide::None; 4], supports, above_above, Some(below));
-    for i in 0..4 {
-        if sides[i] != WallSide::None && !keep[i] {
-            sides[i] = WallSide::None;
-        }
-    }
-    if !mossy_has_faces(sides) || above.is_some_and(|carpet| carpet.sides == sides) {
-        return None;
-    }
-    Some(sides)
+    for (side, keep) in sides.iter_mut().zip(keep) { *side = if keep { *side } else { WallSide::None }; }
+    (mossy_has_faces(sides) && !above.is_some_and(|carpet| carpet.sides == sides)).then_some(sides)
 }
 
 // ---- 2.6 The dry vegetation: DryVegetation, TallDryGrass, FireflyBush ---------------------------
@@ -485,10 +364,7 @@ pub const DRY_VEGETATION_FLOOR: &str = "#supports_dry_vegetation";
 /// order `NORTH, EAST, SOUTH, WEST` (`Direction$Plane.<clinit>@13-34`) is the one shuffled.
 pub fn shuffled_horizontal(r: &mut impl RandomSource) -> [Direction; 4] {
     let mut order = Direction::HORIZONTAL;
-    for i in (2..=4).rev() {
-        let j = r.next_int(i as i32) as usize;
-        order.swap(i - 1, j);
-    }
+    for i in (2..=4).rev() { order.swap(i - 1, r.next_int(i as i32) as usize); }
     order
 }
 
@@ -518,20 +394,14 @@ pub const DRIED_GHAST_TICK_DELAY: u32 = 5000;
 /// One tick's answer, `DriedGhastBlock.tick@0-74` and `tickWaterlogged@0-71`: dry, one level down;
 /// wet, one level up; the third wet level spawns instead of climbing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GhastTick {
-    Nothing,
-    Dry(u8),
-    Wet(u8),
-    Spawn,
-}
+pub enum GhastTick { Nothing, Dry(u8), Wet(u8), Spawn }
 
 pub const fn dried_ghast_tick(waterlogged: bool, hydration: u8) -> GhastTick {
-    if waterlogged {
-        if hydration >= DRIED_GHAST_MAX_HYDRATION { GhastTick::Spawn } else { GhastTick::Wet(hydration + 1) }
-    } else if hydration > 0 {
-        GhastTick::Dry(hydration - 1)
-    } else {
-        GhastTick::Nothing
+    match (waterlogged, hydration) {
+        (true, DRIED_GHAST_MAX_HYDRATION..) => GhastTick::Spawn,
+        (true, level) => GhastTick::Wet(level + 1),
+        (false, 1..) => GhastTick::Dry(hydration - 1),
+        (false, _) => GhastTick::Nothing,
     }
 }
 
@@ -558,13 +428,7 @@ pub const fn dried_ghast_place_liquid(waterlogged: bool, is_water: bool) -> bool
 
 /// `PotentSulfurState`: `DRY`, `CONTINUOUS`, `ERUPTING`, `DORMANT`, `WET` — five states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SulfurState {
-    Dry,
-    Continuous,
-    Erupting,
-    Dormant,
-    Wet,
-}
+pub enum SulfurState { Dry, Continuous, Erupting, Dormant, Wet }
 
 /// `PotentSulfurBlock.ALLOWED_WATER_BLOCKS_ABOVE = 4` — the geyser's column, which the block entity
 /// spends.
@@ -576,10 +440,7 @@ pub const fn sulfur_source_if_fluid(fluid_empty: bool, fluid_source: bool) -> bo
 /// What `validBlockState` reads: the water above, the two tags below, and the state's own fluid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SulfurRead {
-    pub water_source_above: bool,
-    pub below_continuous: bool,
-    pub below_periodic: bool,
-    pub source_if_fluid: bool,
+    pub water_source_above: bool, pub below_continuous: bool, pub below_periodic: bool, pub source_if_fluid: bool,
 }
 
 /// The new state, and whether the block entity's countdown is reset (`@125-156`).
@@ -593,26 +454,23 @@ pub struct SulfurUpdate { pub state: SulfurState, pub reset_countdown: bool }
 /// everything else is `WET` (`@188-201`).
 pub fn sulfur_valid(state: SulfurState, read: SulfurRead) -> SulfurUpdate {
     use SulfurState::*;
+    let held = matches!(state, Erupting | Dormant);
+    let geyser = read.source_if_fluid;
     if !read.water_source_above {
-        return SulfurUpdate { state: Dry, reset_countdown: false };
+        SulfurUpdate { state: Dry, reset_countdown: false }
+    } else if read.below_continuous && geyser {
+        SulfurUpdate { state: Continuous, reset_countdown: false }
+    } else if read.below_periodic && geyser {
+        SulfurUpdate { state: if state == Erupting { state } else { Dormant }, reset_countdown: !held }
+    } else {
+        SulfurUpdate { state: Wet, reset_countdown: false }
     }
-    if read.below_continuous && read.source_if_fluid {
-        return SulfurUpdate { state: Continuous, reset_countdown: false };
-    }
-    if read.below_periodic && read.source_if_fluid {
-        let held = matches!(state, Erupting | Dormant);
-        let next = if state == Erupting { state } else { Dormant };
-        return SulfurUpdate { state: next, reset_countdown: !held };
-    }
-    SulfurUpdate { state: Wet, reset_countdown: false }
 }
 
 /// `PotentSulfurBlock.onPlace@12-90`: a state that is already `ERUPTING` or `CONTINUOUS` fires block
 /// event `(0, 0)`, plays the geyser's start sound and raises `BLOCK_ACTIVATE`; a dead one does
 /// nothing.
-pub const fn sulfur_starts(state: SulfurState) -> bool {
-    matches!(state, SulfurState::Erupting | SulfurState::Continuous)
-}
+pub const fn sulfur_starts(state: SulfurState) -> bool { matches!(state, SulfurState::Erupting | SulfurState::Continuous) }
 
 // ---- 2.9 The coral wall fans: BaseCoralWallFanBlock and CoralWallFanBlock ------------------------
 
@@ -652,10 +510,7 @@ pub const EYEBLOSSOM_WALK: (i32, i32, i32) = (3, 2, 3);
 /// `EyeblossomBlock.tryChangingState@0-24`: `EnvironmentAttributes.EYEBLOSSOM_OPEN` is a `TriState`,
 /// and `toBoolean(type.open)` is the answer when the attribute says nothing.
 pub const fn eyeblossom_open(attribute: Option<bool>, fallback: bool) -> bool {
-    match attribute {
-        Some(open) => open,
-        None => fallback,
-    }
+    match attribute { Some(open) => open, None => fallback }
 }
 
 /// `EyeblossomBlock.tryChangingState@26-39`: nothing happens while the blossom already agrees with
@@ -667,9 +522,7 @@ pub const fn eyeblossom_turns(open: bool, type_open: bool) -> bool {
 /// `EyeblossomBlock.lambda$tryChangingState$0@14-56`: every cell of the walk that holds the block
 /// just transformed books a tick at `nextIntBetweenInclusive((int)(d * 5), (int)(d * 10))`, `d` the
 /// distance from the transform — far blossoms wake later, and the box is the whole neighbourhood.
-pub fn eyeblossom_wake_bounds(distance: f64) -> (i32, i32) {
-    ((distance * 5.0) as i32, (distance * 10.0) as i32)
-}
+pub fn eyeblossom_wake_bounds(distance: f64) -> (i32, i32) { ((distance * 5.0) as i32, (distance * 10.0) as i32) }
 
 // ---- 2.11 PumpkinBlock: shears carve, and the seeds fall before the pumpkin is gone --------------
 
@@ -679,9 +532,7 @@ pub const fn pumpkin_carve_gate(shears: bool, is_server: bool) -> bool { shears 
 
 /// `PumpkinBlock.useItemOn@46-77`: `hit.getDirection()`, or the placer's direction turned around when
 /// the hit is vertical — the carved face looks away from the carver.
-pub const fn pumpkin_carve_facing(hit: Direction, player: Direction) -> Direction {
-    if hit.is_horizontal() { hit } else { player.opposite() }
-}
+pub const fn pumpkin_carve_facing(hit: Direction, player: Direction) -> Direction { if hit.is_horizontal() { hit } else { player.opposite() } }
 
 /// `PumpkinBlock.useItemOn@108-145`: the write is `CARVED_PUMPKIN` with that `FACING` at flags `11`,
 /// and the `CARVE_PUMPKIN` loot table runs **first** (`@79-107`) — the seeds fall from a pumpkin that
@@ -713,14 +564,10 @@ pub const CONDUIT_CUBE: f64 = 6.0;
 /// `place::light_level_cycle`; this row is the emission the light channel reads.
 pub const LIGHT_MAX_LEVEL: i32 = 15;
 
-pub const fn light_emission(level: u8) -> i32 {
-    level as i32
-}
+pub const fn light_emission(level: u8) -> i32 { level as i32 }
 
 /// `GlazedTerracottaBlock.getStateForPlacement@0-20`: `getHorizontalDirection().getOpposite()` and
 /// nothing else — `HorizontalDirectionalBlock`'s `FACING`, the same expression as
 /// `place::workstation_facing`, which names the loom, the stonecutter and the grindstone but not this
 /// class. Carried here so the row is not left unplaced; the witness pins the two agree.
-pub const fn glazed_terracotta_facing(horizontal: Direction) -> Direction {
-    horizontal.opposite()
-}
+pub const fn glazed_terracotta_facing(horizontal: Direction) -> Direction { horizontal.opposite() }

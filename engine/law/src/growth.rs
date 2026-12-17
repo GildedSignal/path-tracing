@@ -179,27 +179,18 @@ impl Need {
 /// [`crate::basis::cell::WorldMut`], the four light numbers by [`Brightness`] (`sky_darken` is the
 /// level's darken, which only the "above" question sees).
 pub fn around(world: &impl WorldMut, pos: BlockPos, sky_darken: i32, light: &impl Brightness) -> Around {
-    let cell = world.cell(pos);
-    let above_pos = Direction::Up.relative(pos);
+    let (cell, above_pos, below_pos) = (world.cell(pos), Direction::Up.relative(pos), Direction::Down.relative(pos));
     let above = world.cell(above_pos);
-    let below_pos = Direction::Down.relative(pos);
     let (mut column, mut at) = (0, below_pos);
-    while at[1] >= world.dims().min_y && world.cell(at).block() == cell.block() {
-        column += 1;
-        at = Direction::Down.relative(at);
-    }
+    while at[1] >= world.dims().min_y && world.cell(at).block() == cell.block() { column += 1; at = Direction::Down.relative(at); }
+    let read = Light {
+        own: i32::from(light.brightness(pos, 0)), above: i32::from(light.brightness(above_pos, sky_darken)),
+        raw_above: i32::from(light.brightness(above_pos, 0)), block: i32::from(light.level(Channel::Block, pos)),
+        dampening: i32::from(light.dampening(pos)),
+    };
     Around {
-        light: Light {
-            own: i32::from(light.brightness(pos, 0)),
-            above: i32::from(light.brightness(above_pos, sky_darken)),
-            raw_above: i32::from(light.brightness(above_pos, 0)),
-            block: i32::from(light.level(Channel::Block, pos)),
-            dampening: i32::from(light.dampening(pos)),
-        },
-        below: world.cell(below_pos).block().name(),
-        column,
-        above_empty: above.is_air(),
-        above_growable: above.is_air() || above.fluid_info(false).is_some(),
+        light: read, below: world.cell(below_pos).block().name(), column,
+        above_empty: above.is_air(), above_growable: above.is_air() || above.fluid_info(false).is_some(),
     }
 }
 
@@ -278,38 +269,24 @@ pub struct Rule {
 pub struct Writes { pub own: Option<StateId>, pub above: Option<StateId>, pub own_flag: i32, pub above_flag: i32 }
 
 /// `BlockState.getValue(property)`, as a number: `None` when the cell has no such property.
-pub fn value(cell: StateId, property: &str) -> Option<i32> {
-    cell.get(property).and_then(|value| value.parse().ok())
-}
+pub fn value(cell: StateId, property: &str) -> Option<i32> { cell.get(property).and_then(|value| value.parse().ok()) }
 
 /// The cell with `property` set to `n`.
-pub fn set(cell: StateId, property: &str, n: i32) -> StateId {
-    cell.with(property, &n.to_string())
-}
+pub fn set(cell: StateId, property: &str, n: i32) -> StateId { cell.with(property, &n.to_string()) }
 
 /// The cell one step on: a row's [`Own::Step`], and `CropBlock`'s age. A row's `Below` stops it at
 /// its maximum; without one, the property's last value is the jar's own to clamp.
-pub fn step(cell: StateId, property: &str) -> StateId {
-    match value(cell, property) {
-        Some(n) => set(cell, property, n + 1),
-        None => cell,
-    }
-}
+pub fn step(cell: StateId, property: &str) -> StateId { value(cell, property).map_or(cell, |n| set(cell, property, n + 1)) }
 
 /// The cell whose property cycles at `values` (`Property.cycle`): kelp's head at 25 goes back to 0,
 /// a sapling's stage at 1 back to 0.
 pub fn cycle(cell: StateId, property: &str, values: i32) -> StateId {
-    match value(cell, property) {
-        Some(n) if values > 0 => set(cell, property, (n + 1) % values),
-        _ => cell,
-    }
+    value(cell, property).filter(|_| values > 0).map_or(cell, |n| set(cell, property, (n + 1) % values))
 }
 
 /// The cell whose `age` cycles at `values` (`Property.cycle`): kelp's head at 25 goes back to 0. A row
 /// that writes the cell above is this call ([`Above::NextAge`]), so the name stays the age's.
-pub fn age_cycle(cell: StateId, values: i32) -> StateId {
-    cycle(cell, "age", values)
-}
+pub fn age_cycle(cell: StateId, values: i32) -> StateId { cycle(cell, "age", values) }
 
 /// `Block.withPropertiesOf(state)`: block `name` at the cell's own property values, the properties it
 /// does not have taking the new block's default. `WeatheringCopper.getNext` is this call
@@ -322,9 +299,7 @@ pub fn becoming(cell: StateId, name: &str) -> StateId {
 }
 
 /// The cell's `age` value, when it has the property.
-pub fn age(cell: StateId) -> Option<i32> {
-    value(cell, "age")
-}
+pub fn age(cell: StateId) -> Option<i32> { value(cell, "age") }
 
 /// One cell event at one cell: the writes the row makes, or nothing.
 pub fn act(cell: StateId, around: &Around, rule: &Rule, draw: Draw) -> Option<Writes> {
@@ -457,9 +432,7 @@ pub const KELP: Rule = Rule {
 pub const KELP_PLACEMENT_BOUND: i32 = 25;
 
 /// The head a placement leaves, from that draw's value.
-pub fn kelp_placed(draw: i32) -> StateId {
-    set(BlockId::of("kelp").default_state(), "age", draw)
-}
+pub fn kelp_placed(draw: i32) -> StateId { set(BlockId::of("kelp").default_state(), "age", draw) }
 
 /// `KelpBlock.getBlocksToGrowWhenBonemealed@0-1` = 1, and no draw is taken for it.
 pub const KELP_MEAL_STALKS: i32 = 1;
@@ -553,9 +526,10 @@ pub fn bamboo_grow(cell: StateId, below: StateId, below2: StateId, height: i32, 
     // over bare bamboo, `large` over one that already has leaves. A `large` stalk costs the two cells
     // under it their leaves: the one below keeps `small`, the one below that loses them.
     let leaves = if height < 1 || !stalk(below) { "none" } else if below.get("leaves") == Some("none") { "small" } else { "large" };
-    let (under, under2) = match (leaves, stalk(below2)) {
-        ("large", true) => (Some(below.with("leaves", "small")), Some(below2.with("leaves", "none"))),
-        _ => (None, None),
+    let (under, under2) = if leaves == "large" && stalk(below2) {
+        (Some(below.with("leaves", "small")), Some(below2.with("leaves", "none")))
+    } else {
+        (None, None)
     };
     // `AGE`: thick when the old top was thick, or when a stalk stands under it at all. `STAGE`: eleven
     // high draws once (the row's only draw), and the column's last cell is a stage 1 whatever it drew.
@@ -580,22 +554,15 @@ pub fn bamboo_tick(cell: StateId, around: &Around, below: StateId, below2: State
 /// `takes` answers that last guard, because it reads two cells of the column; each stalk grows with
 /// [`bamboo_grow`] at its own height, which is the loop's `i` and climbs with it.
 pub fn bamboo_meal(above: i32, below: i32, mut takes: impl FnMut(i32) -> bool, r: &mut impl RandomSource) -> i32 {
-    let (mut grown, stalks) = (0, 1 + r.next_int(2));
-    let mut height = above + below + 1;
-    while grown < stalks && height < BAMBOO_MAX_HEIGHT && takes(height) {
-        grown += 1;
-        height += 1;
-    }
+    let (mut grown, stalks, mut height) = (0, 1 + r.next_int(2), above + below + 1);
+    while grown < stalks && height < BAMBOO_MAX_HEIGHT && takes(height) { grown += 1; height += 1; }
     grown
 }
 
 /// `SweetBerryBushBlock.randomTick@0-87`: an age under 3 draws `nextInt(5)` and, with light 9 above it,
 /// ripens one stage at flag 2. The age is read before the draw.
 pub const BERRY_BUSH: Rule = Rule {
-    wait: Wait::NextInt(5),
-    needs: &[Need::Below("age", 3), Need::AboveRawLight(9)],
-    own: Own::Step("age"),
-    ..SET
+    wait: Wait::NextInt(5), needs: &[Need::Below("age", 3), Need::AboveRawLight(9)], own: Own::Step("age"), ..SET
 };
 
 /// `SweetBerryBushBlock.performBonemeal@0-44` with its `isBonemealSuccess` = `true` (`@0-1`): `min(3,
@@ -621,22 +588,16 @@ pub fn berry_picked(cell: StateId, r: &mut impl RandomSource) -> Option<Writes> 
 /// The stuck multiplier `(0.8, 0.75, 0.8)` is the body's row (`climb::Surface::keep_of`), answered for
 /// every cell the body stands in; the hurt is this cell's own.
 pub fn berry_hurts(cell: StateId, moved: Vec3) -> bool {
-    value(cell, "age").is_some_and(|age| age != 0)
-        && moved.x * moved.x + moved.z * moved.z > 0.0
-        && moved.x.abs() < BERRY_BRUSH
-        && moved.z.abs() < BERRY_BRUSH
+    let (x, z) = (moved.x, moved.z);
+    value(cell, "age").is_some_and(|age| age != 0) && x * x + z * z > 0.0 && x.abs() < BERRY_BRUSH && z.abs() < BERRY_BRUSH
 }
 
 /// The stream a vine's tick draws from: [`RandomSource`]'s three and the one bit `nextBoolean` spends,
 /// which the law's stream trait does not carry (`BitRandomSource.nextBoolean` is `next(1) != 0`). A row
 /// that draws a bit asks for this, so the count and the order of the bits stay the law's.
-pub trait Bits: RandomSource {
-    fn next_boolean(&mut self) -> bool;
-}
+pub trait Bits: RandomSource { fn next_boolean(&mut self) -> bool; }
 
-impl Bits for JavaRandom {
-    fn next_boolean(&mut self) -> bool { JavaRandom::next_boolean(self) }
-}
+impl Bits for JavaRandom { fn next_boolean(&mut self) -> bool { JavaRandom::next_boolean(self) } }
 
 /// `VineBlock.randomTick@22-31`: `nextInt(4)` gates the tick, and `Direction.getRandom` its `nextInt(6)`.
 pub const VINE_DRAW: i32 = 4;
@@ -659,19 +620,13 @@ pub struct Spread { pub at: BlockPos, pub state: StateId }
 /// `VineBlock.getPropertyForFace@0-30`: a vine has a property per side, named after the direction,
 /// and none for `down` — a vine never hangs from below. The names are `DIRECTION`'s, the same table
 /// the state's properties are read through.
-fn face_property(dir: Direction) -> Option<&'static str> {
-    (dir != Direction::Down).then(|| DIRECTION[dir as usize])
-}
+fn face_property(dir: Direction) -> Option<&'static str> { (dir != Direction::Down).then(|| DIRECTION[dir as usize]) }
 
 /// Whether the cell holds a face toward `dir`.
-fn face(cell: StateId, dir: Direction) -> bool {
-    face_property(dir).is_some_and(|property| cell.get(property) == Some("true"))
-}
+fn face(cell: StateId, dir: Direction) -> bool { face_property(dir).is_some_and(|property| cell.get(property) == Some("true")) }
 
 /// The cell with `dir`'s face turned on.
-fn put(cell: StateId, dir: Direction) -> StateId {
-    cell.with(face_property(dir).expect("a vine's face"), "true")
-}
+fn put(cell: StateId, dir: Direction) -> StateId { cell.with(face_property(dir).expect("a vine's face"), "true") }
 
 /// Every cell of the box `(±x, ±y, ±z)` about `pos`, the cell itself included: the vine's budget and
 /// the weathering scan are the two walks over it, one counting its own block and the other reading
@@ -714,20 +669,17 @@ pub fn vine_tick(world: &impl WorldMut, pos: BlockPos, spread: bool, accepts: im
             return accepts(at, dir).then(|| Spread { at: pos, state: put(cell, dir) });
         }
         let (cw, ccw) = (dir.clockwise(), dir.counter_clock_wise());
-        let (cw_at, ccw_at) = (cw.relative(at), ccw.relative(at));
-        let (on_cw, on_ccw) = (face(cell, cw), face(cell, ccw));
         let opposite = dir.opposite();
-        if on_cw && accepts(cw_at, cw) {
-            return Some(Spread { at, state: onward(cw) });
+        // `@391-500`: the two quarter-turns in the jar's order — first the face the vine already has,
+        // then the cell beside it, whose own face points back at the vine.
+        let beside = [(cw, cw.relative(at), face(cell, cw)), (ccw, ccw.relative(at), face(cell, ccw))];
+        if let Some((turn, _, _)) = beside.iter().find(|(turn, beside_at, on)| *on && accepts(*beside_at, *turn)) {
+            return Some(Spread { at, state: onward(*turn) });
         }
-        if on_ccw && accepts(ccw_at, ccw) {
-            return Some(Spread { at, state: onward(ccw) });
-        }
-        if on_cw && world.cell(cw_at).is_air() && accepts(cw.relative(pos), opposite) {
-            return Some(Spread { at: cw_at, state: onward(opposite) });
-        }
-        if on_ccw && world.cell(ccw_at).is_air() && accepts(ccw.relative(pos), opposite) {
-            return Some(Spread { at: ccw_at, state: onward(opposite) });
+        let climbs = |(turn, beside_at, on): &&(Direction, BlockPos, bool)|
+            *on && world.cell(*beside_at).is_air() && accepts(turn.relative(pos), opposite);
+        if let Some((_, beside_at, _)) = beside.iter().find(climbs) {
+            return Some(Spread { at: *beside_at, state: onward(opposite) });
         }
         return (r.next_float() < VINE_ODDS && accepts(above, Direction::Up))
             .then(|| Spread { at: above, state: onward(Direction::Up) });
@@ -855,8 +807,7 @@ pub fn aged(world: &impl WorldMut, pos: BlockPos) -> Aged {
     let Some(mine) = weather_of(world.cell(pos).block().name()) else { return Aged::default() };
     let mut aged = Aged::default();
     for at in box_cells(pos, [SCAN; 3]) {
-        let [dx, dy, dz] = [at[0] - pos[0], at[1] - pos[1], at[2] - pos[2]];
-        let distance = dx.abs() + dy.abs() + dz.abs();
+        let distance: i32 = (0..3).map(|axis| (at[axis] - pos[axis]).abs()).sum();
         if distance == 0 || distance > SCAN { continue; }
         let Some(theirs) = weather_of(world.cell(at).block().name()) else { continue; };
         if theirs < mine { aged.younger = true; } else if theirs > mine { aged.older += 1; } else { aged.same += 1; }
@@ -900,9 +851,7 @@ pub enum Delay {
 
 impl Delay {
     /// The bound of the draw `onPlace` takes: one `nextInt` of it, whatever the cell below.
-    pub fn bound(self) -> i32 {
-        match self { Delay::Sniffer => 300, Delay::Frogspawn => 8401 }
-    }
+    pub fn bound(self) -> i32 { match self { Delay::Sniffer => 300, Delay::Frogspawn => 8401 } }
 
     /// The ticks the delay books, from that draw's value and the cell below.
     pub fn ticks(self, boost: bool, draw: i32) -> i32 {
@@ -967,28 +916,16 @@ pub const SAND: &[&str] = &["sand", "red_sand", "suspicious_sand"];
 /// holds the nest; below `hatch` 2 the egg cracks (`setBlock`, flag 2), at 2 it hatches one turtle per
 /// `eggs`, each a baby at `age -24000` (`snapTo(x + 0.3 + 0.2j, y, z + 0.3, 0, 0)`).
 pub const TURTLE_EGG: Egg = Egg {
-    booked: None,
-    hatch: Some("hatch"),
-    ready: 2,
-    needs: &[Need::BelowIn(SAND)],
-    kind: "turtle",
-    count: Count::Property("eggs"),
-    baby: true,
-    yaw: false,
+    booked: None, hatch: Some("hatch"), ready: 2, needs: &[Need::BelowIn(SAND)],
+    kind: "turtle", count: Count::Property("eggs"), baby: true, yaw: false,
 };
 
 /// `SnifferEggBlock.tick@0-172`: below `hatch` 2 the tick cracks the egg (sound at `0.9 + nextFloat *
 /// 0.2`, `setBlock`, flag 2); at 2 it is destroyed and one baby sniffer stands at the cell's centre,
 /// its yaw the tick's second draw.
 pub const SNIFFER_EGG: Egg = Egg {
-    booked: Some(Delay::Sniffer),
-    hatch: Some("hatch"),
-    ready: 2,
-    needs: &[],
-    kind: "sniffer",
-    count: Count::One,
-    baby: true,
-    yaw: true,
+    booked: Some(Delay::Sniffer), hatch: Some("hatch"), ready: 2, needs: &[],
+    kind: "sniffer", count: Count::One, baby: true, yaw: true,
 };
 
 /// `FrogspawnBlock.tick@0-25` and `spawnTadpoles@0-119`: no counter — the booked tick destroys the
@@ -996,14 +933,8 @@ pub const SNIFFER_EGG: Egg = Egg {
 /// fluid below to be `#supports_frogspawn` (water) and the fluid above to be empty; the law asks the
 /// block below, so a waterlogged cell below is not this row.
 pub const FROGSPAWN: Egg = Egg {
-    booked: Some(Delay::Frogspawn),
-    hatch: None,
-    ready: 0,
-    needs: &[Need::BelowIn(&["water"])],
-    kind: "tadpole",
-    count: Count::Draw(2, 5),
-    baby: false,
-    yaw: false,
+    booked: Some(Delay::Frogspawn), hatch: None, ready: 0, needs: &[Need::BelowIn(&["water"])],
+    kind: "tadpole", count: Count::Draw(2, 5), baby: false, yaw: false,
 };
 
 /// One hatch tick at one cell: the draws it takes in the jar's order, then the cell it leaves and the
@@ -1028,9 +959,7 @@ pub fn egg_tick(cell: StateId, egg: &Egg, around: &Around, chance: f32, r: &mut 
     }
     if egg.yaw { let _yaw = r.next_float(); }
     let count = match egg.count {
-        Count::One => 1,
-        Count::Property(property) => value(cell, property).unwrap_or(1),
-        Count::Draw(origin, span) => origin + r.next_int(span),
+        Count::One => 1, Count::Property(property) => value(cell, property).unwrap_or(1), Count::Draw(origin, span) => origin + r.next_int(span),
     };
     Some(Hatched { own: StateId::AIR, own_flag: 3, bodies: Some(Bodies { kind: egg.kind, count, baby: egg.baby }) })
 }
