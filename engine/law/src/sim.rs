@@ -282,6 +282,9 @@ pub enum BlockTickKind {
     Torch,
     /// `RedstoneLampBlock`: a lamp follows `hasNeighborSignal`, and its darkening is a turn.
     Lamp,
+    /// `CopperBulbBlock`: the crossing writes in the tick the disagreement arrives (delay zero),
+    /// so the bulb owes no scheduled turn — the kind exists for the `neighborChanged` dispatch.
+    CopperBulb,
     /// `FireBlock`: a burning cell names its own next turn, `30 + nextInt(10)` on.
     Fire,
 }
@@ -304,6 +307,7 @@ impl BlockTickKind {
             "dispenser" | "dropper" => Self::Dispenser,
             "redstone_torch" | "redstone_wall_torch" => Self::Torch,
             "redstone_lamp" => Self::Lamp,
+            "copper_bulb" => Self::CopperBulb,
             "tripwire_hook" => Self::TripwireHook,
             "tripwire" => Self::TripwireWire,
             "fire" => Self::Fire,
@@ -376,6 +380,7 @@ impl Machine {
             Machine::Block(BlockTickKind::Dispenser) => 9,
             Machine::Block(BlockTickKind::Torch) => 10,
             Machine::Block(BlockTickKind::Lamp) => 11,
+            Machine::Block(BlockTickKind::CopperBulb) => 13,
             Machine::Block(BlockTickKind::Fire) => 12,
             Machine::Fluid(FluidTickKind::Water) => 8,
             Machine::Fluid(FluidTickKind::Lava) => 9,
@@ -1946,6 +1951,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         | BlockTickKind::Observer
                         | BlockTickKind::Dispenser
                         | BlockTickKind::Torch
+                        | BlockTickKind::CopperBulb
                 ) {
                     self.device_neighbor(queue.as_deref_mut(), pos, cell);
                 }
@@ -3736,6 +3742,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 self.sensor_input(pos, SensorInput::Scheduled { bodies: &bodies, arrows: &[] });
             }
             BlockTickKind::Button | BlockTickKind::PressurePlate => {}
+            // A bulb owes no scheduled turn (its crossing is delay zero); a turn that somehow
+            // lands on one runs the block's default `tick`, which writes nothing.
+            BlockTickKind::CopperBulb => {}
 
             BlockTickKind::TripwireWire => {
                 let triggers = self.trigger_entities();
@@ -4112,6 +4121,28 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                     crate::redstone::LampEdge::NoChange => None,
                 }
+            }
+            // `CopperBulbBlock.neighborChanged` → `checkAndFlip` (`@0-117`): the same zero-delay
+            // crossing as the lamp's lighting, but the write lands in the tick that hears it — the
+            // bulb owes no turn — and only the rising edge cycles `LIT`; the falling edge carries
+            // the light along (`redstone::copper_bulb::check_and_flip`). The sound the flip plays
+            // draws nothing, so the row's third field is spent here unheard.
+            BlockTickKind::CopperBulb => {
+                let lit = cell.get("lit") == Some("true");
+                let powered = cell.get("powered") == Some("true");
+                if let Some((lit, powered, _sound)) =
+                    crate::block_hooks::copper_bulb_flip(lit, powered, self.has_neighbor_signal(pos))
+                {
+                    let next = cell.with_bool("lit", lit).with_bool("powered", powered);
+                    self.apply_set_cell(
+                        queue.as_deref_mut(),
+                        pos,
+                        next,
+                        update_flags::ALL,
+                        update_flags::DEFAULT_LIMIT,
+                    );
+                }
+                None
             }
             _ => None,
         };
