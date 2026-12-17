@@ -123,3 +123,4 @@ pub mod sensors;
 
 pub mod solve_meter;
 pub mod sim;
+pub mod world_entities;
