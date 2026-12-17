@@ -27,7 +27,7 @@
 //! behind the loot) and the advancement triggers live outside the law, which keeps no stat store.
 //! Ported from `META-INF/versions/26.2/server-26.2.jar` with the rig's `javap`.
 
-use crate::basis::body::AffineBody;
+use crate::basis::body::HOOK;
 use crate::basis::clock::{Cooldown, Crossing};
 use crate::items::{self, Stock};
 use crate::Vec3;
@@ -41,7 +41,7 @@ pub const HOOK_DRAG: f64 = 0.92;
 pub const DRY: Crossing<i32> = Crossing { step: 1, at: MAX_OUT_OF_WATER_TIME, land: MAX_OUT_OF_WATER_TIME };
 pub const SOAK: Cooldown = Cooldown { step: -1, pin: 0 };
 /// `FishingHook.tick @615-628`: the sink, applied only while it is free.
-pub const HOOK_GRAVITY: f64 = 0.03;
+pub const HOOK_GRAVITY: f64 = HOOK.gravity;
 /// `FishingHook.catchingFish @443-446`: `timeUntilLured` is `nextInt(100, 600)`.
 pub const LURE_MIN: i32 = 100;
 pub const LURE_MAX: i32 = 600;
@@ -57,11 +57,6 @@ pub const FISH_ANGLE_MAX: f32 = 360.0;
 /// takes one when its draw is under `0.5f`.
 pub const RAIN_ODDS: f32 = 0.25;
 pub const SKY_ODDS: f32 = 0.5;
-
-/// `FishingHook`: `getDefaultGravity` is `Entity`'s column here because the hook is not a living
-/// body; the `-0.03` is its own line and the drag is `0.92`, not the `0.98f` of a free item.
-pub const HOOK: AffineBody =
-    AffineBody { gravity: HOOK_GRAVITY, water_gravity: None, air_drag: 0.92, drag_y: 0.92, water_drag: 0.92 };
 
 /// `FishingHook$FishHookState`: the two states whose difference the body's stop rule reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,17 +136,11 @@ pub fn lure_speed(draw_rain: f32, raining: bool, draw_sky: f32, can_see_sky: boo
     speed
 }
 
-/// `timeUntilLured = Mth.nextInt(random, 100, 600) - lureSpeed`: `draw` is the `nextInt` value.
+/// `Mth.nextInt(random, lo, hi)` for one of the bite clock's three countdowns — `timeUntilLured`
+/// ([`LURE_MIN`]..[`LURE_MAX`], less the lure speed), `timeUntilHooked` ([`HOOK_MIN`]..[`HOOK_MAX`]) and
+/// `nibble` ([`NIBBLE_MIN`]..[`NIBBLE_MAX`]): `draw` is the `nextInt` value, already inside its range.
 #[inline]
-pub fn next_lured(draw: i32, lure_speed: i32) -> i32 { debug_assert!((LURE_MIN..LURE_MAX).contains(&draw), "a nextInt(100, 600) draw is inside its range"); draw - lure_speed }
-
-/// `timeUntilHooked = Mth.nextInt(random, 20, 80)`.
-#[inline]
-pub fn next_hooked(draw: i32) -> i32 { debug_assert!((HOOK_MIN..HOOK_MAX).contains(&draw), "a nextInt(20, 80) draw is inside its range"); draw }
-
-/// `nibble = Mth.nextInt(random, 20, 40)`.
-#[inline]
-pub fn next_nibble(draw: i32) -> i32 { debug_assert!((NIBBLE_MIN..NIBBLE_MAX).contains(&draw), "a nextInt(20, 40) draw is inside its range"); draw }
+pub fn countdown(draw: i32, lo: i32, hi: i32) -> i32 { debug_assert!((lo..hi).contains(&draw), "a nextInt(lo, hi) draw is inside its range"); draw }
 
 /// `fishAngle = Mth.nextFloat(random, 0.0f, 360.0f)`: `Mth.nextFloat` is
 /// `min + draw * (max - min)` in `f32`.

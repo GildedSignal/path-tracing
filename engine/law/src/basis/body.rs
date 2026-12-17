@@ -70,6 +70,13 @@ pub const MINECART: AffineBody = AffineBody { gravity: 0.04, water_gravity: Some
 /// friction, vertical 0.98f, both after the move (`AIR_DRAG_MODIFIER` scales the two drags; the
 /// ground friction and the vertical term are the call site's, so `after_move` is its face).
 pub const LIVING: AffineBody = AffineBody { gravity: 0.08, water_gravity: None, air_drag: 0.91, drag_y: 0.98, water_drag: 0.8 };
+/// `PrimedTnt`: `getDefaultGravity` `0.04` (`@203-206`), `Entity.getAirDrag` `0.98f` on the whole
+/// velocity after the move (`@23-36`), with no water branch and no friction: the same `0.98` in air,
+/// in water and on ice, so the water column states it again. Its ground damp is `tnt::GROUND_DAMP`.
+pub const PRIMED: AffineBody = AffineBody { gravity: 0.04, water_gravity: None, air_drag: 0.98, drag_y: 0.98, water_drag: 0.98 };
+/// `FishingHook`: gravity `0.03` taken only while free ([`AffineBody::free_sink`]), and one drag of
+/// `0.92` on every axis in every medium, not the `0.98f` of a free item.
+pub const HOOK: AffineBody = AffineBody { gravity: 0.03, water_gravity: None, air_drag: 0.92, drag_y: 0.92, water_drag: 0.92 };
 
 pub(crate) enum Medium {
     Steady(bool),
@@ -176,6 +183,16 @@ impl AffineBody {
     pub fn tick(&self, order: Order, p: &mut Vec3, v: &mut Vec3, in_water: bool) {
         *p = self.advance(order, v, Medium::Steady(in_water), 1.0, |delta| p.plus(delta));
     }
+}
+
+/// A body with the sweep off (`noPhysics`: the eye of ender, a steered flight): `setPos(position +
+/// delta)`, nothing stops it, and the velocity is what `steer` answers from the old velocity and the
+/// place the body arrived at (`EyeOfEnder.tick@167-200` → `updateDeltaMovement`).
+#[inline]
+pub fn drift(p: &mut Vec3, v: &mut Vec3, steer: impl FnOnce(Vec3, Vec3) -> Vec3) {
+    let next = p.plus(*v);
+    *v = steer(*v, next);
+    *p = next;
 }
 
 /// `LivingEntity.aiStep` before the jump: a body that is not the player drops each horizontal axis
@@ -304,22 +321,52 @@ pub fn travel_in(delta: crate::basis::sweep::Delta, p: &mut Vec3, v: &mut Vec3, 
     moved
 }
 
+/// `AbstractBoat`: `getDefaultGravity` 0.04; `floatBoat`'s drag 0.9 in water and air, 0.45 submerged.
+/// `drag_y` is 1: a hull has no vertical drag — its vertical term is its [`Surface`]'s.
+pub const BOAT: AffineBody = AffineBody { gravity: 0.04, water_gravity: None, air_drag: 0.9, drag_y: 1.0, water_drag: 0.45 };
+
 /// `AbstractBoat.floatBoat @138-167`: the buoyant coefficient the spring is multiplied by, and the
 /// damp the whole vertical takes after it. A hull's lift is not gravity's — the water pushes back.
 pub const BUOYANCY: f64 = 0.04 / 0.65;
 pub const FLOAT_DAMP: f64 = 0.75;
 
-/// `AbstractBoat.floatBoat @110-167`: the recurrence of a body a surface carries — the drag `f` on
-/// the two flat axes *and* on the turn it is holding, the `lift` on `vy`, then the buoyant term of
-/// the spring, damped. A `spring` of `0.0` is a hull with nothing under it and takes no buoyant term
-/// at all, not a zeroed one. The three numbers per status are the caller's row; the shape is this.
-#[inline]
-pub fn floating(v: &mut Vec3, turn: &mut f32, f: f32, lift: f64, spring: f64) {
-    v.x *= f as f64;
-    v.y += lift;
-    v.z *= f as f64;
-    *turn *= f;
-    if spring > 0.0 { v.y = (v.y + spring * BUOYANCY) * FLOAT_DAMP; }
+/// Where a carried body's buoyant spring (`floatBoat`'s `d3`) comes from: the hull's depth under the
+/// water level over its height, a fixed push, or nothing under it.
+#[derive(Clone, Copy, Debug)]
+pub enum Spring { None, Level, Fixed(f64) }
+
+/// One row of a surface that carries a body (`AbstractBoat.floatBoat @110-167`, one per status): the
+/// vertical term that stands where gravity does (`None` is the row's own), the spring, the drag
+/// (`None` is the friction of the ground under it), and whether the hull is under (the out-of-control
+/// count reads it). A new status is a line of [`SURFACES`], not a branch.
+#[derive(Clone, Copy, Debug)]
+pub struct Surface { pub gravity: Option<f64>, pub spring: Spring, pub drag: Option<f32>, pub submerged: bool }
+
+/// The boat's five statuses in `AbstractBoat.Status` ordinal order: in water, under water, under
+/// flowing water, on land, in the air.
+pub const SURFACES: [Surface; 5] = [
+    Surface { gravity: None, spring: Spring::Level, drag: Some(BOAT.air_drag), submerged: false },
+    Surface { gravity: None, spring: Spring::Fixed(0.01f32 as f64), drag: Some(BOAT.water_drag), submerged: true },
+    Surface { gravity: Some(-7.0e-4), spring: Spring::None, drag: Some(BOAT.air_drag), submerged: true },
+    Surface { gravity: None, spring: Spring::None, drag: None, submerged: false },
+    Surface { gravity: None, spring: Spring::None, drag: Some(BOAT.air_drag), submerged: false },
+];
+
+impl Surface {
+    /// `AbstractBoat.floatBoat @110-167`: the recurrence of a body a surface carries — the drag on the
+    /// two flat axes *and* on the turn it is holding, the lift on `vy`, then the buoyant term of the
+    /// spring, damped. A spring of `0.0` is a hull with nothing under it and takes no buoyant term at
+    /// all, not a zeroed one. `depth` is [`Spring::Level`]'s spring, `friction` the ground's.
+    #[inline]
+    pub fn float(self, v: &mut Vec3, turn: &mut f32, depth: f64, no_gravity: bool, friction: f32) {
+        let f = self.drag.unwrap_or(friction);
+        let spring = match self.spring { Spring::Level => depth, Spring::Fixed(k) => k, Spring::None => 0.0 };
+        v.x *= f as f64;
+        v.y += self.gravity.unwrap_or(if no_gravity { 0.0 } else { -BOAT.gravity });
+        v.z *= f as f64;
+        *turn *= f;
+        if spring > 0.0 { v.y = (v.y + spring * BUOYANCY) * FLOAT_DAMP; }
+    }
 }
 
 /// One entity pass over the bodies a world holds: each body still in the world is ticked once and

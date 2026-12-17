@@ -2,7 +2,7 @@
 //! law that makes them.
 //!
 //! Four subsystems were written as rows and stood with no world to run them in: [`law::minecart`]
-//! and [`law::rail_wire`] (a cart's motion on the cells a world holds), [`law::projectiles`] (an
+//! and [`law::minecart`] (a cart's motion on the cells a world holds), [`law::projectiles`] (an
 //! arrow's flight and the hit that ends it), [`law::crystal`] and [`law::dragon`] (a crystal that
 //! never moves and the fight that heals from it). This file is the wiring, and what it proves is what
 //! wiring can: **the world adds no number**. Each body is summoned through its `SimWorld` entry, ticked
@@ -22,7 +22,6 @@ use law::basis::cell::{BlockId, StateId};
 use law::dragon;
 use law::minecart::{CartConditions, CartKind, Facing, Minecart, RailShape};
 use law::projectiles::{arrow_face, arrow_free_tick, ArrowState};
-use law::rail_wire;
 use law::sim::{cart_kind_name, cart_kind_of, SimPlayer, SimWorld};
 use law::{BoxWorld, BlockPos, Vec3};
 
@@ -49,7 +48,7 @@ fn cart_conditions() -> CartConditions {
 /// summoned at `2.5 1 8.5` with `0.4` of motion east.
 ///
 /// The cart is the world's, the rails are the world's cells, and the tick is
-/// [`rail_wire::tick`] inside [`SimWorld::step_tick`]; the same law stepped on a bare map of the same
+/// [`minecart::tick`] inside [`SimWorld::step_tick`]; the same law stepped on a bare map of the same
 /// cells must agree on every bit, which is the whole claim of the wiring.
 #[test]
 fn a_cart_the_world_holds_runs_the_rails_the_world_holds() {
@@ -78,7 +77,7 @@ fn a_cart_the_world_holds_runs_the_rails_the_world_holds() {
     for tick in 1..=20 {
         let summary = world.step_tick();
         assert_eq!(summary.carts_ticked, 1, "the cart is in the entity pass at tick {tick}");
-        let step = rail_wire::tick(&cells, &mut bare, cart_conditions(), &mut facing).expect("on the rail");
+        let step = law::minecart::tick(&cells, &mut bare, cart_conditions(), &mut facing).expect("on the rail");
         let got = world.carts[cart].cart.position;
         assert_eq!(bits(got), bits(bare.position), "the world's cart parts from the law at tick {tick}");
         let velocity = world.carts[cart].cart.velocity;

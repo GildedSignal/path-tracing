@@ -16,7 +16,7 @@
 //! Ported from `META-INF/versions/26.2/server-26.2.jar` with the rig's `javap`; every constant
 //! names the bytecode range that printed it.
 
-use crate::basis::body::{AffineBody, Medium, Order};
+use crate::basis::body::{Medium, Order, PRIMED};
 use crate::basis::clock::Crossing;
 use crate::blast::{Blast, Source};
 use crate::Vec3;
@@ -41,13 +41,6 @@ pub const FUSE_EIGHTHS: i32 = 8;
 pub const GROUND_DAMP: Vec3 = Vec3::new(0.7, -0.5, 0.7);
 /// `PrimedTnt.tick @66-78`: the fuse is one clock countdown, spent on the tick it reaches zero.
 pub const FUSE: Crossing<i32> = Crossing { step: -1, at: 0, land: 0 };
-
-/// `PrimedTnt`: `getDefaultGravity` `0.04` (`@203-206`), `Entity.getAirDrag` `0.98f` applied to the
-/// whole velocity after the move (`@23-36`). There is no water branch and no friction in its tick:
-/// the same `0.98` damps it in air, in water and on ice, which is why the row's water column states
-/// the same number rather than a second one.
-pub const PRIMED: AffineBody =
-    AffineBody { gravity: 0.04, water_gravity: None, air_drag: 0.98, drag_y: 0.98, water_drag: 0.98 };
 
 /// What made a `TntBlock` light its fuse. The mouth decides the fuse and what the cause costs;
 /// the body it spawns is one row.

@@ -970,7 +970,7 @@ pub fn cart_kind_of(kind: &str) -> Option<crate::minecart::CartKind> {
 }
 
 /// One `AbstractMinecart` in this world: the law's motion ([`crate::minecart`] stepped by
-/// [`crate::rail_wire`]) and what the trace prints and the law cannot derive — the tick the body's
+/// [`crate::minecart`]) and what the trace prints and the law cannot derive — the tick the body's
 /// own pass first walks it, its own random, and the rail the last tick left it on.
 #[derive(Clone, Debug)]
 pub struct SimMinecart {
@@ -987,7 +987,7 @@ pub struct SimMinecart {
     pub random: crate::math::JavaRandom,
     /// The rail the last tick read, or `None` once the cart left the track: the one fact a follower
     /// needs of the rail it is on.
-    pub rail: Option<crate::rail_wire::RailStep>,
+    pub rail: Option<crate::minecart::RailStep>,
 }
 
 impl SimMinecart {
@@ -1265,7 +1265,7 @@ pub struct WorldTick {
     pub falling_blocks_ticked: usize,
     pub boats_ticked: usize,
     pub pearls_ticked: usize,
-    /// The carts `rail_wire::tick` ran for this tick: one per cart the world holds and walks.
+    /// The carts `minecart::tick` ran for this tick: one per cart the world holds and walks.
     pub carts_ticked: usize,
     /// The arrows `projectiles::arrow_free_tick` ran for this tick.
     pub arrows_ticked: usize,
@@ -4887,7 +4887,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     /// `EntityTypes.<cart>.create(level, COMMAND)` and the `snapTo`/`setDeltaMovement` a `summon`
-    /// gives it: the body [`crate::minecart`] steps and [`crate::rail_wire`] reads the world's rails
+    /// gives it: the body [`crate::minecart`] steps and [`crate::minecart`] reads the world's rails
     /// for. Returns its index in [`SimWorld::carts`].
     pub fn summon_minecart(
         &mut self,
@@ -5431,7 +5431,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         })
     }
 
-    /// One `AbstractMinecart.tick` per cart: [`crate::rail_wire`]'s step, which is the law's motion
+    /// One `AbstractMinecart.tick` per cart: [`crate::minecart`]'s step, which is the law's motion
     /// over the cells this world holds, and the two facts the law takes from the caller — whether the
     /// body is in water (`Entity.updateFluidHeight` over the cart's box) and `Entity.onGround`, which
     /// the tick reads only after a cart has left the track.
@@ -5467,7 +5467,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 on_ground,
                 ..crate::minecart::CartConditions::default()
             };
-            let rail = crate::rail_wire::tick(&*self, &mut cart, conditions, &mut facing);
+            let rail = crate::minecart::tick(&*self, &mut cart, conditions, &mut facing);
             self.carts[i].cart = cart;
             self.carts[i].facing = facing;
             self.carts[i].rail = rail;
