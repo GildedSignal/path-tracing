@@ -5927,10 +5927,150 @@ impl<'a, W: World> SimWorld<'a, W> {
         idx
     }
 
+    /// `ServerExplosion.explode` @0-76: the burst applied to the world. The ray march sets the
+    /// cells it reaches (one `nextFloat` per edge ray of the 16³ direction grid), every body in
+    /// range takes the field and the falloff, the reached cells are shuffled and destroyed with
+    /// their drops, and a burst that carries fire leaves it on the air cells it passed through.
+    /// The level's random pays for every draw, in the jar's order.
+    fn apply_blast(&mut self, center: Vec3, blast: crate::blast::Blast) {
+        let profile = blast.profile();
+        let diameter = crate::blast::diameter(blast.power);
+
+        // `calculateExplodedPositions @0-424`: the ray march, one `nextFloat` per edge ray.
+        // The random is taken out for the call so the closures can read the world.
+        let mut random = std::mem::replace(&mut self.random, crate::math::JavaRandom::new(0));
+        let mut positions = crate::blast::calculate_exploded_positions(
+            center,
+            blast.power,
+            &mut random,
+            |pos| {
+                let cell = self.cell(pos);
+                crate::blast::resistance(cell.block().name(), cell.rules().destroy_speed)
+            },
+            |pos| self.in_world_bounds(pos),
+        );
+        self.random = random;
+
+        // `hurtEntities @0-515`: every body whose feet are within the diameter takes the field
+        // and the falloff. The scan box is `floor(center ± (diameter + 1))` on each axis.
+        let lo = [
+            crate::math::floor(center.x - diameter - 1.0),
+            crate::math::floor(center.y - diameter - 1.0),
+            crate::math::floor(center.z - diameter - 1.0),
+        ];
+        let hi = [
+            crate::math::floor(center.x + diameter + 1.0),
+            crate::math::floor(center.y + diameter + 1.0),
+            crate::math::floor(center.z + diameter + 1.0),
+        ];
+        let in_scan = |p: Vec3| {
+            let f = |v: f64| crate::math::floor(v);
+            f(p.x) >= lo[0] && f(p.x) <= hi[0] && f(p.y) >= lo[1] && f(p.y) <= hi[1] && f(p.z) >= lo[2] && f(p.z) <= hi[2]
+        };
+        let ctx = CollisionContext::empty(center.y);
+
+        // Pass 1 (immutable): compute every body's hit. The ray test reads the world's collision
+        // shapes, so it runs before any mutable borrow of the body lists begins.
+        let mut living_hits: Vec<(usize, crate::explosion::ExplosionHit)> = Vec::new();
+        {
+            let mut ray_misses = |from: Vec3, to: Vec3| {
+                !crate::blast::misses(from, to, |p| self.world.collision_shape(p, ctx))
+            };
+            for i in 0..self.living_entities.len() {
+                let e = &self.living_entities[i];
+                if e.removed || !e.alive || !in_scan(e.position) { continue; }
+                let target = crate::explosion::ExplosionTarget {
+                    feet_pos: e.position,
+                    eye_y: e.position.y + f64::from(e.eye_height),
+                    bb: e.aabb(),
+                    is_living: true,
+                    is_player: e.is_player,
+                    is_spectator: e.spectator,
+                    is_creative_flying: e.creative_flying,
+                    is_flying_ability: e.flying_ability,
+                    is_primed_tnt: false,
+                    ignore_explosion: false,
+                    explosion_knockback_resistance: e.explosion_knockback_resistance,
+                };
+                if let Some(hit) = crate::explosion::explosion_entity_effect(profile, center, target, &mut ray_misses) {
+                    living_hits.push((i, hit));
+                }
+            }
+        }
+        let player_hit = {
+            let mut ray_misses = |from: Vec3, to: Vec3| {
+                !crate::blast::misses(from, to, |p| self.world.collision_shape(p, ctx))
+            };
+            self.player.as_ref().and_then(|pl| {
+                if pl.removed || !in_scan(pl.state.position) { return None; }
+                let s = &pl.state;
+                let spectator = s.profile.game_mode == crate::player::GameType::Spectator;
+                let target = crate::explosion::ExplosionTarget {
+                    feet_pos: s.position,
+                    eye_y: s.position.y + f64::from(s.pose.eye_height()),
+                    bb: s.bounding_box(),
+                    is_living: true,
+                    is_player: true,
+                    is_spectator: spectator,
+                    is_creative_flying: s.flying && s.profile.game_mode == crate::player::GameType::Creative,
+                    is_flying_ability: s.profile.mayfly,
+                    is_primed_tnt: false,
+                    ignore_explosion: false,
+                    explosion_knockback_resistance: 0.0,
+                };
+                crate::explosion::explosion_entity_effect(profile, center, target, &mut ray_misses)
+            })
+        };
+
+        // Pass 2 (mutable): apply the hits the immutable pass computed.
+        for (i, hit) in living_hits {
+            let e = &mut self.living_entities[i];
+            e.velocity = e.velocity.plus(hit.knockback_impulse);
+            if hit.damage > 0.0 {
+                e.health = (e.health - hit.damage).max(0.0);
+                if e.health == 0.0 { e.alive = false; }
+            }
+        }
+        if let Some(hit) = player_hit {
+            if let Some(pl) = self.player.as_mut() {
+                pl.state.velocity = pl.state.velocity.plus(hit.knockback_impulse);
+                if hit.damage > 0.0 {
+                    crate::core::hurt(&mut pl.state, crate::core::Hit {
+                        amount: hit.damage,
+                        fire: false,
+                        armor: true,
+                        effects: true,
+                        fall: false,
+                        exhaustion: 0.0,
+                    });
+                }
+            }
+        }
+
+        // `interactWithBlocks @0-121`: shuffle, then destroy each cell and drop its loot.
+        crate::blast::shuffle(&mut positions, &mut self.random);
+        for &pos in &positions {
+            if self.cell(pos).block().name() == "air" { continue; }
+            self.drop_cell_loot(pos);
+            self.set_cell_with_flags(pos, StateId::AIR, crate::neighbor::update_flags::ALL);
+        }
+
+        // `createFire @0-93`: a burst that carries fire leaves it where the roll says — one
+        // `nextInt(3)` per reached cell, fire only on air with a solid floor below.
+        if blast.fire {
+            for &pos in &positions {
+                if self.random.next_int(3) != 0 { continue; }
+                if self.cell(pos).block().name() != "air" { continue; }
+                let below = [pos[0], pos[1] - 1, pos[2]];
+                if !self.cell(below).rules().sturdy_faces.is_some_and(|f| f & 1 != 0) { continue; }
+                self.set_cell_with_flags(pos, BlockId::of("fire").default_state(), crate::neighbor::update_flags::ALL);
+            }
+        }
+    }
+
     /// `PrimedTnt.tick` for the bodies the merged pass hands over, through [`crate::tnt::tick`]: the
-    /// medium is the box's own water column (`Entity.isInWater`), the spend is the fuse, and the burst
-    /// is [`crate::blast`]'s — which this world does not apply yet, the same gap the crystal's
-    /// leaves: the body leaves the list and what it would have broken is the verdict's parting.
+    /// medium is the box's own water column (`Entity.isInWater`), the spend is the fuse, and the
+    /// burst is [`crate::blast`]'s, applied at the body's own explosion centre.
     fn tick_tnt(&mut self, due: &[usize]) -> usize {
         let mut ticked = 0usize;
         for &i in due {
@@ -5940,7 +6080,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             body.in_water = self.fluid_tracker(crate::tnt::PrimedTnt::aabb(&body), FluidKind::Water).0 > 0.0;
             match crate::tnt::tick(&self.world, &mut body) {
                 crate::tnt::Tick::Running => {}
-                crate::tnt::Tick::Spent { .. } => self.tnt[i].removed = true,
+                crate::tnt::Tick::Spent { blast } => {
+                    self.tnt[i].removed = true;
+                    let center = crate::tnt::explosion_centre(body.pos);
+                    self.apply_blast(center, blast);
+                }
             }
             self.tnt[i].body = body;
         }
@@ -5949,8 +6093,8 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     /// `BedBlock.useWithoutItem` (`@0-240`) on a click: in a level whose
     /// [`crate::entity_contact::DimensionSurface`] explodes beds (the Nether, the End) both halves go
-    /// with flags `27` and the burst is [`crate::blast::Blast::BED`]'s (`5.0f`, fire), handed back
-    /// because the cells and bodies it would reach are a mechanism this world does not apply yet.
+    /// with flags `27` and the burst is [`crate::blast::Blast::BED`]'s (`5.0f`, fire), applied at
+    /// the clicked cell's centre (`Vec3.atCenterOf`, `BedBlock@148-174`).
     pub fn explode_bed(&mut self, pos: BlockPos) -> Option<crate::blast::Blast> {
         let cell = self.cell(pos);
         if cell.block().name() != "red_bed" { return None; }
@@ -5975,7 +6119,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         self.set_cell_with_flags(head, StateId::AIR, 27);
         self.set_cell_with_flags(foot, StateId::AIR, 27);
-        Some(crate::blast::Blast::BED)
+        let blast = crate::blast::Blast::BED;
+        let center = Vec3::new(pos[0] as f64 + 0.5, pos[1] as f64 + 0.5, pos[2] as f64 + 0.5);
+        self.apply_blast(center, blast);
+        Some(blast)
     }
 
     /// `ServerClockManager.moveToTimeMarker`: `/time set day|noon|night|midnight` moves the day clock

@@ -110,3 +110,121 @@ pub fn damage(power: f32, dist_sqr: f64, exposure: f32) -> f32 {
     let impact = (1.0 - dist_ratio(power, dist_sqr)) * exposure as f64;
     ((impact * impact + impact) / 2.0 * 7.0 * diameter(power) + 1.0) as f32
 }
+
+// ============================================================================
+// Explosion execution: the ray march, the resistance, and the shuffle
+// ============================================================================
+
+/// `BlockBehaviour.Properties.strength(float)` sets `destroySpeed` and `explosionResistance` to
+/// the same value; `strength(float, float)` sets them separately. The law's `Rules.destroy_speed`
+/// is the jar's `destroySpeed`, so a block that used the one-argument `strength` has its
+/// resistance in that column already. The rows below are the blocks the jar registered with the
+/// two-argument form, where the two part (`Blocks.<clinit>`): stone and its family take
+/// `strength(1.5f, 6.0f)`, and the ores and deep-slate variants their own pairs.
+///
+/// `None` is `ExplosionDamageCalculator.getBlockExplosionResistance`'s empty: a cell that is air
+/// with no fluid offers no resistance at all, and the ray loses only the step's `0.225` crossing
+/// it.
+pub fn resistance(name: &str, destroy_speed: f32) -> Option<f32> {
+    let name = name.trim_start_matches("minecraft:");
+    if name == "air" || name == "cave_air" || name == "void_air" {
+        return None;
+    }
+    let r = match name {
+        // `Blocks.<clinit>`: the two-argument `strength(h, r)` rows where `r != h`.
+        "stone" | "cobblestone" | "mossy_cobblestone" | "stone_bricks" | "mossy_stone_bricks"
+        | "cracked_stone_bricks" | "chiseled_stone_bricks" | "smooth_stone" | "granite"
+        | "polished_granite" | "diorite" | "polished_diorite" | "andesite" | "polished_andesite"
+        | "deepslate" | "cobbled_deepslate" | "polished_deepslate" | "deepslate_bricks"
+        | "deepslate_tiles" | "cracked_deepslate_bricks" | "cracked_deepslate_tiles"
+        | "chiseled_deepslate" | "sandstone" | "chiseled_sandstone" | "cut_sandstone"
+        | "smooth_sandstone" | "red_sandstone" | "chiseled_red_sandstone" | "cut_red_sandstone"
+        | "smooth_red_sandstone" | "end_stone" | "end_stone_bricks" | "netherrack"
+        | "nether_bricks" | "red_nether_bricks" | "cracked_nether_bricks"
+        | "chiseled_nether_bricks" | "quartz_block" | "smooth_quartz" | "quartz_bricks"
+        | "purpur_block" | "purpur_pillar" | "bricks" | "mud_bricks"
+        | "coal_ore" | "deepslate_coal_ore" | "iron_ore" | "deepslate_iron_ore"
+        | "copper_ore" | "deepslate_copper_ore" | "gold_ore" | "deepslate_gold_ore"
+        | "redstone_ore" | "deepslate_redstone_ore" | "lapis_ore" | "deepslate_lapis_ore"
+        | "diamond_ore" | "deepslate_diamond_ore" | "emerald_ore" | "deepslate_emerald_ore"
+        | "nether_quartz_ore" | "nether_gold_ore"
+        | "terracotta" | "white_terracotta" | "orange_terracotta" | "magenta_terracotta"
+        | "light_blue_terracotta" | "yellow_terracotta" | "lime_terracotta" | "pink_terracotta"
+        | "gray_terracotta" | "light_gray_terracotta" | "cyan_terracotta" | "purple_terracotta"
+        | "blue_terracotta" | "brown_terracotta" | "green_terracotta" | "red_terracotta"
+        | "black_terracotta" => 6.0,
+        "obsidian" | "crying_obsidian" | "ancient_debris" | "block_of_netherite" => 1200.0,
+        "bedrock" => 3_600_000.0,
+        "red_bed" | "white_bed" | "orange_bed" | "magenta_bed" | "light_blue_bed"
+        | "yellow_bed" | "lime_bed" | "pink_bed" | "gray_bed" | "light_gray_bed"
+        | "cyan_bed" | "purple_bed" | "blue_bed" | "brown_bed" | "green_bed" | "black_bed" => 0.2,
+        "fire" | "soul_fire" => 0.0,
+        // Every other block used the one-argument `strength(h)`: resistance is the hardness.
+        _ => destroy_speed,
+    };
+    Some(r)
+}
+
+/// `ServerExplosion.calculateExplodedPositions @0-424`: the 16×16×16 direction grid, edge cells
+/// only, each ray marching from `center` along its normalized direction. One `nextFloat` per ray
+/// sets the ray's power — `radius * (0.7f + draw * 0.6f)` — then each step costs `(resistance +
+/// 0.3f) * 0.3f` when the cell offers resistance and `0.225f` always, in `f32`. A cell the ray
+/// still has power for after its resistance is added to the set.
+///
+/// `resistance_at` answers `ExplosionDamageCalculator.getBlockExplosionResistance`: `None` for a
+/// cell that is air with no fluid, `Some(r)` otherwise. `in_bounds` is `Level.isInWorldBounds`.
+pub fn calculate_exploded_positions(
+    center: Vec3,
+    radius: f32,
+    random: &mut impl crate::math::RandomSource,
+    resistance_at: impl Fn(BlockPos) -> Option<f32>,
+    in_bounds: impl Fn(BlockPos) -> bool,
+) -> Vec<BlockPos> {
+    let mut exploded = std::collections::HashSet::new();
+    for x in 0..16u32 {
+        for y in 0..16u32 {
+            for z in 0..16u32 {
+                // Only the grid's edge cells cast a ray.
+                if x != 0 && x != 15 && y != 0 && y != 15 && z != 0 && z != 15 {
+                    continue;
+                }
+                let dx = (x as f32 / 15.0f32 * 2.0f32 - 1.0f32) as f64;
+                let dy = (y as f32 / 15.0f32 * 2.0f32 - 1.0f32) as f64;
+                let dz = (z as f32 / 15.0f32 * 2.0f32 - 1.0f32) as f64;
+                let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                let (dir_x, dir_y, dir_z) = (dx / len, dy / len, dz / len);
+                // `radius * (0.7f + nextFloat() * 0.6f)` — one draw per ray, in `f32`.
+                let mut power = radius * (0.7f32 + random.next_float() * 0.6f32);
+                let (mut px, mut py, mut pz) = (center.x, center.y, center.z);
+                const STEP: f64 = 0.30000001192092896; // `(double) 0.3f`
+                while power > 0.0f32 {
+                    let pos: BlockPos = [math::floor(px), math::floor(py), math::floor(pz)];
+                    if !in_bounds(pos) {
+                        break;
+                    }
+                    if let Some(r) = resistance_at(pos) {
+                        power -= (r + 0.3f32) * 0.3f32;
+                    }
+                    if power > 0.0f32 {
+                        exploded.insert(pos);
+                    }
+                    px += dir_x * STEP;
+                    py += dir_y * STEP;
+                    pz += dir_z * STEP;
+                    power -= 0.22500001f32;
+                }
+            }
+        }
+    }
+    exploded.into_iter().collect()
+}
+
+/// `Util.shuffle(List, RandomSource)`: the Fisher-Yates walk from the tail, `i` from `len - 1`
+/// down to `1`, swapping `i` with `nextInt(i + 1)` — one draw per swap, `len - 1` draws for a
+/// list of `len`.
+pub fn shuffle<T>(list: &mut [T], random: &mut impl crate::math::RandomSource) {
+    for i in (1..list.len()).rev() {
+        let j = random.next_int((i + 1) as i32) as usize;
+        list.swap(i, j);
+    }
+}
