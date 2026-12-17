@@ -8,6 +8,13 @@ use crate::interact::Direction;
 use crate::neighbor::update_flags;
 use crate::{Aabb, BlockPos, CollisionContext, Vec3, World};
 
+/// A state's boolean property, `false` where the block does not carry it: the one spelling of the
+/// read every guard, every scheduled turn and every rail makes of a row.
+#[inline]
+fn on(state: StateId, property: &str) -> bool {
+    state.get(property) == Some("true")
+}
+
 // ============================================================================
 // 1. Position-offset XZ collision (Mth.getSeed, Bamboo, Speleothem / SulfurSpike)
 // ============================================================================
@@ -117,13 +124,9 @@ pub fn shulker_shape(facing: Direction, progress: f32, cell: BlockPos) -> Aabb {
 pub fn shulker_sweep(facing: Direction, from: f32, to: f32, cell: BlockPos) -> Aabb {
     let [sx, sy, sz] = facing.step();
     let covered = 1.0 + from.min(to) as f64;
-    aabb_contract(
-        shulker_frame(facing, from.max(to)),
-        -(sx as f64) * covered,
-        -(sy as f64) * covered,
-        -(sz as f64) * covered,
-    )
-    .moved(Vec3::block_bottom_center(cell))
+    let contract = |step: i32| -(step as f64) * covered;
+    aabb_contract(shulker_frame(facing, from.max(to)), contract(sx), contract(sy), contract(sz))
+        .moved(Vec3::block_bottom_center(cell))
 }
 
 impl ShulkerBoxEntityState {
@@ -218,14 +221,9 @@ pub fn shulker_can_open(
 #[inline]
 pub fn shulker_entity_push_vector(facing: Direction, sweep: Aabb) -> Vec3 {
     let [sx, sy, sz] = facing.step();
-    let x_size = sweep.max.x - sweep.min.x;
-    let y_size = sweep.max.y - sweep.min.y;
-    let z_size = sweep.max.z - sweep.min.z;
-    Vec3::new(
-        (x_size + SHULKER_ENTITY_PUSH_PADDING) * sx as f64,
-        (y_size + SHULKER_ENTITY_PUSH_PADDING) * sy as f64,
-        (z_size + SHULKER_ENTITY_PUSH_PADDING) * sz as f64,
-    )
+    let size = sweep.max.minus(sweep.min);
+    let push = |size: f64, step: i32| (size + SHULKER_ENTITY_PUSH_PADDING) * step as f64;
+    Vec3::new(push(size.x, sx), push(size.y, sy), push(size.z, sz))
 }
 
 /// `ShulkerBoxBlock.getStateForPlacement` (`@121-130`): sets `FACING = clicked_face` (default `Up`).
@@ -311,7 +309,7 @@ pub fn detector_rail_search_bb(pos: BlockPos) -> Aabb {
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DetectorRailResult {
     pub new_powered: bool,
     pub set_block_flags: Option<i32>,
@@ -361,15 +359,9 @@ pub fn detector_rail_check_pressed(
     can_survive: bool,
     has_minecart: bool,
 ) -> DetectorRailResult {
+    // `!canSurvive`: the field stays and no effect follows it — the row's silence.
     if !can_survive {
-        return DetectorRailResult {
-            new_powered: powered,
-            set_block_flags: None,
-            update_power_to_connected: false,
-            update_neighbors_here_and_below: false,
-            schedule_tick_delay: None,
-            update_comparator_output: false,
-        };
+        return DetectorRailResult { new_powered: powered, ..Default::default() };
     }
     let certificate = detector_rail_certificate(powered, has_minecart);
     let flags = crate::sensors::DETECTOR_RAIL.flags.unwrap_or(0);
@@ -426,17 +418,11 @@ pub const fn sculk_phase_until(step_starts_phase: bool) -> Option<u32> {
 #[inline]
 pub const fn turtle_egg_can_destroy(entity: HookEntityKind, mob_griefing: bool) -> bool {
     match entity {
-        HookEntityKind::Turtle | HookEntityKind::Bat => false,
         HookEntityKind::Player => true,
-        HookEntityKind::Ravager
-        | HookEntityKind::Bee { .. }
-        | HookEntityKind::Zombie
+        HookEntityKind::Ravager | HookEntityKind::Bee { .. } | HookEntityKind::Zombie
         | HookEntityKind::OtherLiving => mob_griefing,
-        HookEntityKind::Boat
-        | HookEntityKind::FallingBlock
-        | HookEntityKind::Item { .. }
-        | HookEntityKind::Minecart
-        | HookEntityKind::Warden
+        HookEntityKind::Turtle | HookEntityKind::Bat | HookEntityKind::Boat | HookEntityKind::FallingBlock
+        | HookEntityKind::Item { .. } | HookEntityKind::Minecart | HookEntityKind::Warden
         | HookEntityKind::OtherNonLiving => false,
     }
 }
@@ -538,7 +524,7 @@ pub fn evaluate_entity_inside(state: StateId, entity: HookEntityKind, ctx: HookC
         }
         // `DetectorRailBlock`: the press check, which itself decides whether anything moves.
         Hook::DetectorRail => detector_rail_entity_inside(
-            state.get("powered") == Some("true"), ctx.detector_can_survive, ctx.detector_has_minecart,
+            on(state, "powered"), ctx.detector_can_survive, ctx.detector_has_minecart,
         ).map(WorldHookAction::DetectorRailCheck),
         // The four bodies that read a world rather than a row: `world_hooks`' three sensor
         // trampolines and `big_dripleaf_entity_inside`. The row is what tells each of them it owns
@@ -566,14 +552,14 @@ pub fn evaluate_step_on(state: StateId, entity: HookEntityKind, ctx: HookContext
         Hook::SculkShrieker => {
             let player = entity == HookEntityKind::Player || ctx.shrieker_has_player_source;
             let silent = ctx.is_server_level && !ctx.is_client_side && state.rules().has_block_entity
-                && state.get("shrieking") != Some("true") && player;
+                && !on(state, "shrieking") && player;
             silent.then_some(WorldHookAction::SculkShriek {
                 schedule_delay: SCULK_SHRIEKER_DELAY,
                 try_warn: ctx.shrieker_can_respond,
             })
         }
         // `RedStoneOreBlock`: an unlit ore lights, unless the stepper is careful.
-        Hook::RedStoneOre => (!ctx.stepping_carefully && state.get("lit") != Some("true"))
+        Hook::RedStoneOre => (!ctx.stepping_carefully && !on(state, "lit"))
             .then_some(WorldHookAction::SetRedstoneOreLit { flags: update_flags::ALL }),
         // `TurtleEggBlock`: a permitted body takes one egg, or the block on the last.
         Hook::TurtleEgg => {
@@ -730,12 +716,7 @@ pub fn big_dripleaf_tick(tilt: BigDripleafTilt, has_neighbor_signal: bool) -> Bi
     match tilt {
         BigDripleafTilt::Unstable => schedule_tilt(tilt, BigDripleafTilt::Partial),
         BigDripleafTilt::Partial => schedule_tilt(tilt, BigDripleafTilt::Full),
-        BigDripleafTilt::Full => schedule_tilt(tilt, BigDripleafTilt::None),
-        BigDripleafTilt::None => BigDripleafTransition {
-            tilt: BigDripleafTilt::None,
-            schedule_delay: None,
-            emit_block_change: false,
-        },
+        BigDripleafTilt::Full | BigDripleafTilt::None => schedule_tilt(tilt, BigDripleafTilt::None),
     }
 }
 
@@ -822,12 +803,6 @@ pub mod scheduled {
             turn.next = due.map(|(ticks, priority)| (ticks.max(0) as u32, priority));
             turn
         }
-    }
-
-    /// A state's boolean property, with the jar's own default for the devices that always carry it.
-    #[inline]
-    fn on(state: StateId, property: &str) -> bool {
-        state.get(property) == Some("true")
     }
 
     /// `DiodeBlock`: a repeater or a comparator — `powered` is the field, `FACING` is the **input**

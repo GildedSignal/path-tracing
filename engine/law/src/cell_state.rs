@@ -52,13 +52,12 @@ const ANVILS: [&str; 3] = ["anvil", "chipped_anvil", "damaged_anvil"];
 impl StateId {
     /// Decode a rule's inputs from the canonical state.
     pub fn kind(self) -> CellState {
-        let s = self;
-        let id = s.block();
+        let id = self.block();
         let name = id.name();
-        let get = |p: &str| s.get(p).unwrap_or_else(|| panic!("{name} has no {p}"));
+        let get = |p: &str| self.get(p).unwrap_or_else(|| panic!("{name} has no {p}"));
         let on = |p: &str| get(p) == "true";
         let number = |p: &str| get(p).parse::<u8>().expect("a number property");
-        let dir = |p: &str| s.direction(p);
+        let dir = |p: &str| self.direction(p);
         let face = || [AttachFace::Floor, AttachFace::Wall, AttachFace::Ceiling][FACE.iter().position(|f| *f == get("face")).expect("a face")];
         // BlockSetType: stone buttons and plates sense mobs only, stay 20 ticks, ignore arrows.
         let stone = name.starts_with("stone_") || name.starts_with("polished_blackstone_");
@@ -95,7 +94,7 @@ impl StateId {
             _ if name.ends_with("_button") => CellState::Button(ButtonState {
                 block_id: id, face: face(), facing: dir("facing"), powered: on("powered"), ticks_to_stay_pressed: if stone { 20 } else { 30 }, arrow_activatable: !stone,
             }),
-            _ if name.ends_with("_pressure_plate") => CellState::PressurePlate(match s.get("power") {
+            _ if name.ends_with("_pressure_plate") => CellState::PressurePlate(match self.get("power") {
                 Some(power) => PressurePlateState { block_id: id, kind: PressurePlateKind::Weighted { max_weight: if name.starts_with("light") { 15 } else { 150 } }, signal: power.parse().expect("a power") },
                 None => PressurePlateState { block_id: id, kind: PressurePlateKind::Binary { mobs_only: stone }, signal: if on("powered") { 15 } else { 0 } },
             }),
