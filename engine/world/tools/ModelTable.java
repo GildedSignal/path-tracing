@@ -91,7 +91,13 @@ public final class ModelTable {
     static final BlockGetter LOCAL = new BlockGetter() {
         public BlockState getBlockState(BlockPos p) { throw new Refused("non-local shape"); }
         public FluidState getFluidState(BlockPos p) { throw new Refused("non-local shape"); }
-        public BlockEntity getBlockEntity(BlockPos p) { throw new Refused("non-local shape"); }
+        // A shape read off the block entity is the one the block makes at rest (a closed shulker box's
+        // lid, `newBlockEntity`): the model is that state's. A block that makes none (a moving piston,
+        // whose entity a stroke makes) has no shape of its own here.
+        public BlockEntity getBlockEntity(BlockPos p) {
+            if (PROBING != null && PROBING.getBlock() instanceof EntityBlock e) { var be=e.newBlockEntity(p,PROBING); if (be!=null) return be; }
+            throw new Refused("non-local shape");
+        }
         public int getHeight() { return 384; }
         public int getMinY() { return -64; }
     };
@@ -165,7 +171,13 @@ public final class ModelTable {
             default -> base;
         };
     }
+    // The state `model` is reading, for LOCAL's block entity at rest; null outside it.
+    static BlockState PROBING;
     static String model(BlockState s) {
+        PROBING=s;
+        try { return modelOf(s); } finally { PROBING=null; }
+    }
+    static String modelOf(BlockState s) {
         Block b=s.getBlock();
         String inside=resolveEntityInside(s, b, hook(b,"entityInside")), step=hook(b,"stepOn"), fall=hook(b,"fallOn");
         // A "world:<family>" answer names the class whose body changes the world and not the player:

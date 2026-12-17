@@ -123,14 +123,14 @@ fn fixed_cache_bound_evicts_and_reloads() {
 fn snapshot_loads_bubble_column_and_model_refuses_non_local() {
     let snapshot = WorldSnapshot::load(fixture(), [29, -55, 89], [29, -55, 89]).expect("bubble columns are modeled");
     assert_eq!(snapshot.block([29, -55, 89]).inside, law::Inside::BubbleColumn { drag: true });
-    let error = world::model(&state("shulker_box[facing=up]")).unwrap_err();
+    let error = world::model(&state("moving_piston[facing=north,type=normal]")).unwrap_err();
     assert_eq!(error, "non-local shape");
     let display = world::LoadError::Unmodeled {
         position: [29, -55, 89],
-        state: state("shulker_box[facing=up]"),
+        state: state("moving_piston[facing=north,type=normal]"),
         reason: error,
     }.to_string();
-    assert!(display.contains("minecraft:shulker_box[facing=up]"));
+    assert!(display.contains("minecraft:moving_piston[facing=north,type=normal]"));
     assert!(display.contains("(non-local shape)"));
     let partial = WorldSnapshot::load_for_plan(&fixture(), [10, -58, 2], [10, -58, 2]).unwrap();
     assert!(partial.known_block([10, -58, 2]).is_ok());
