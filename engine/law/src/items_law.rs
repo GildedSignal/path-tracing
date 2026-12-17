@@ -610,6 +610,15 @@ pub fn retrieve_use(stop: bool, item_entity: bool, entity: bool, nibble: bool, o
     }
 }
 
+// ================================================================================= firework rocket
+
+/// `FireworkRocketItem.useOn @10-24`: a player already fall-flying answers `PASS` — a standing player
+/// places the rocket, and the flying player's own rocket is `projectiles::firework_use`. The census
+/// names this row (`port.map.tsv`: `FireworkRocketItem`), so the gate stays beside the item.
+pub const fn firework_places(is_fall_flying: bool) -> bool {
+    !is_fall_flying
+}
+
 // =========================================================================== the lingering cloud
 
 /// `ThrownLingeringPotion.onHitAsPotion @55-97`: the cloud a lingering potion leaves, on
