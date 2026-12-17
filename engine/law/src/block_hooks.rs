@@ -3341,3 +3341,122 @@ pub fn conduit_shape(
     }
     Some(count)
 }
+
+// ---- 8.8 BrushableBlockEntity: the stroke window, the completion states, and the reset ----------
+
+/// `BrushItem.getUseDuration@39-42`: a brush is held down two hundred ticks.
+pub const BRUSH_USE_TICKS: i32 = 200;
+/// `BrushItem.onUseTick@78-92`: a stroke lands when `i % 10 == 5`, `i` the tick of the use.
+pub const BRUSH_STROKE_EVERY: i32 = 10;
+pub const BRUSH_STROKE_PHASE: i32 = 5;
+/// `BrushItem.spawnDustParticles@20-33`: the particle count is `nextInt(7, 12)` on the level's
+/// random, then two `nextDouble` per particle — `1 + 4 * count` LCG steps a stroke.
+pub const DUST_COUNT_MIN: i32 = 7;
+pub const DUST_COUNT_BOUND: i32 = 12;
+/// `BrushableBlockEntity.brush@68-70`: ten strokes break the block.
+pub const BRUSHES_TO_BREAK: i32 = 10;
+/// `brush@33-39`: a counted stroke rests the next one for ten ticks.
+pub const BRUSH_COOLDOWN: i64 = 10;
+/// `brush@13-19`: every stroke — counted or refused — pushes the reset forty ticks on.
+pub const BRUSH_RESET_AFTER: i64 = 40;
+/// `checkReset@75-87`: a reset that bit pushes the next read four ticks on.
+pub const BRUSH_RESET_DELAY: i64 = 4;
+/// `brush@84-97` and `checkReset@115-128`: the block's own tick is scheduled two ticks on.
+pub const BRUSH_RESET_TICK: u32 = 2;
+
+/// One brushable block's body: the stroke count, the tick the cooldown ends, the tick the count
+/// resets at, and the face the first stroke hit (`hitDirection`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BrushableBody {
+    pub brush_count: i32,
+    pub cool_down_ends_at: i64,
+    pub resets_at: i64,
+    pub hit_direction: Option<Direction>,
+}
+
+/// `BrushableBlockEntity.getCompletionState@0-31`: the `DUSTED` value a count reads as — nothing,
+/// then one below three strokes, two below six, three from six on.
+pub const fn brush_completion(brush_count: i32) -> i32 {
+    if brush_count == 0 {
+        0
+    } else if brush_count < 3 {
+        1
+    } else if brush_count < 6 {
+        2
+    } else {
+        3
+    }
+}
+
+/// What one stroke call did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushStep {
+    /// `brush@22-32`: the cooldown window has not passed — the stroke is refused (the reset
+    /// deadline still moved).
+    TooSoon,
+    /// A counted stroke: the `DUSTED` value to write when the completion moved, and whether the
+    /// count reached [`BRUSHES_TO_BREAK`] (the caller pays the completion then).
+    Stroked { wrote: Option<i32>, completed: bool },
+}
+
+/// `BrushableBlockEntity.brush` @0-150, without the world writes: the hit face is remembered, the
+/// reset deadline moves on every call, the cooldown window gates the count, and the completion is
+/// read before and after the count grows.
+pub fn brush_step(body: &mut BrushableBody, now: i64, hit: Direction) -> BrushStep {
+    if body.hit_direction.is_none() {
+        body.hit_direction = Some(hit);
+    }
+    body.resets_at = now + BRUSH_RESET_AFTER;
+    if now < body.cool_down_ends_at {
+        return BrushStep::TooSoon;
+    }
+    body.cool_down_ends_at = now + BRUSH_COOLDOWN;
+    let before = brush_completion(body.brush_count);
+    body.brush_count += 1;
+    if body.brush_count >= BRUSHES_TO_BREAK {
+        return BrushStep::Stroked { wrote: None, completed: true };
+    }
+    let after = brush_completion(body.brush_count);
+    BrushStep::Stroked { wrote: (before != after).then_some(after), completed: false }
+}
+
+/// What one reset tick did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrushReset {
+    /// The `DUSTED` value to write when the completion moved.
+    pub wrote: Option<i32>,
+    /// Whether the block's own tick is scheduled again (the count is not zero).
+    pub reschedule: bool,
+}
+
+/// `BrushableBlockEntity.checkReset@0-131`: when the deadline has passed, the count falls by two
+/// (floor zero) and the completion is re-read; a count at zero clears the body's fields, any other
+/// count re-arms the block's own tick two ticks on.
+pub fn brush_check_reset(body: &mut BrushableBody, now: i64) -> BrushReset {
+    let mut wrote = None;
+    if body.brush_count != 0 && now >= body.resets_at {
+        let before = brush_completion(body.brush_count);
+        body.brush_count = (body.brush_count - 2).max(0);
+        let after = brush_completion(body.brush_count);
+        if before != after {
+            wrote = Some(after);
+        }
+        body.resets_at = now + BRUSH_RESET_DELAY;
+    }
+    if body.brush_count == 0 {
+        body.hit_direction = None;
+        body.resets_at = 0;
+        body.cool_down_ends_at = 0;
+    }
+    BrushReset { wrote, reschedule: body.brush_count != 0 }
+}
+
+/// `BrushableBlock.getTurnsInto` for the two brushable blocks (`Blocks.<clinit>`: suspicious sand
+/// turns into sand, suspicious gravel into gravel); any other block turns into air.
+pub fn brushable_turns_into(name: &str) -> Option<&'static str> {
+    match name {
+        "suspicious_sand" => Some("sand"),
+        "suspicious_gravel" => Some("gravel"),
+        _ => None,
+    }
+}

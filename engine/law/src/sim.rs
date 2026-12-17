@@ -1336,6 +1336,10 @@ pub struct SimWorld<'a, W: World> {
     /// `serverTick` on the server, and the body is the active bit the last shape read made plus the
     /// tick the next short ambient sound is due ([`crate::block_hooks::ConduitBody`]).
     pub conduits: Vec<(BlockPos, crate::block_hooks::ConduitBody)>,
+    /// The brushable blocks the world holds: `BrushableBlockEntity` has no ticker of its own — the
+    /// body is moved by the brush's strokes ([`Self::brush_on_use_tick`]) and by the block's
+    /// scheduled reset tick ([`crate::block_hooks::brush_check_reset`]).
+    pub brushables: Vec<(BlockPos, crate::block_hooks::BrushableBody)>,
     /// The daylight detectors the world holds: the one class whose field moves on a clock rather
     /// than on an edit, so the block-entity phase walks them on the sky's beat
     /// ([`Self::tick_daylight`]).
@@ -1408,6 +1412,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             tripwire_positions: BTreeSet::new(),
             places: Vec::new(),
             conduits: Vec::new(),
+            brushables: Vec::new(),
             daylight_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
@@ -3387,6 +3392,13 @@ impl<'a, W: World> SimWorld<'a, W> {
         } else if let Some(at) = self.conduits.iter().position(|(at, _)| *at == pos) {
             self.conduits.remove(at);
         }
+        if matches!(name, "suspicious_sand" | "suspicious_gravel") {
+            if !self.brushables.iter().any(|(at, _)| *at == pos) {
+                self.brushables.push((pos, crate::block_hooks::BrushableBody::default()));
+            }
+        } else if let Some(at) = self.brushables.iter().position(|(at, _)| *at == pos) {
+            self.brushables.remove(at);
+        }
     }
 
     /// `Level.tickBlockEntities` for the places this world holds a body for, in the order they were
@@ -4004,6 +4016,25 @@ impl<'a, W: World> SimWorld<'a, W> {
                 if !matches!(cell.kind(), CellState::Falling(_)) {
                     return;
                 }
+                // `BrushableBlock.tick@0-27`: the body's reset check runs before the falling read.
+                if let CellState::Falling(FallingKind::Brushable) = cell.kind() {
+                    if let Some(at) = self.brushables.iter().position(|(p, _)| *p == pos) {
+                        let reset =
+                            crate::block_hooks::brush_check_reset(&mut self.brushables[at].1, self.game_time);
+                        if let Some(dusted) = reset.wrote {
+                            let state = cell.with("dusted", &dusted.to_string());
+                            self.set_cell_with_flags(pos, state, update_flags::ALL);
+                        }
+                        if reset.reschedule {
+                            self.schedule_block_tick(
+                                pos,
+                                BlockTickKind::FallingBlock,
+                                crate::block_hooks::BRUSH_RESET_TICK,
+                            );
+                        }
+                    }
+                }
+                let cell = self.cell(pos);
                 let below = self.cell(Direction::Down.relative_by(pos, 1));
                 let below_is_free = falling::is_free(
                     below.is_air(),
@@ -5921,12 +5952,23 @@ impl<'a, W: World> SimWorld<'a, W> {
     ///   authoritative, `!isClientAuthoritative`), so a body's tick never adds to its fall
     ///   distance; a reset (water, the climb, lava's halving) is the body's own and stands.
     fn tick_player(&mut self) {
-        let Some(player) = self.player.as_mut() else { return };
-        if player.removed || player.refused.is_some() {
-            return;
+        let brush = {
+            let Some(player) = self.player.as_mut() else { return };
+            if player.removed || player.refused.is_some() {
+                return;
+            }
+            // `LivingEntity.hurtServer`'s dying branch, at the first cause after the health was spent.
+            player.spend_death_protection();
+            // `LivingEntity.updateUsingItem@0-24`: the item's `onUseTick` runs with the remaining
+            // count BEFORE the countdown steps; a brush's stroke is what the level's random hears.
+            player.using.and_then(|u| {
+                player.slots.get(&u.slot).filter(|s| s.item == "minecraft:brush").map(|_| u.remaining)
+            })
+        };
+        if let Some(remaining) = brush {
+            self.brush_on_use_tick(remaining);
         }
-        // `LivingEntity.hurtServer`'s dying branch, at the first cause after the health was spent.
-        player.spend_death_protection();
+        let Some(player) = self.player.as_mut() else { return };
         // `LivingEntity.tick`'s `updatingUsingItem`, which the jar runs inside the body's tick and
         // before the food's own (`Player.tick`'s `foodData.tick` is the last thing it does).
         player.tick_use();
@@ -5982,6 +6024,80 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         player.state.position = start;
         player.state.fall_distance = player.state.fall_distance.min(fall);
+    }
+
+    /// `BrushItem.onUseTick` @0-324, on the player's tick while the brush is held down: the hit is
+    /// recomputed every tick and the use released when it is not a block; a stroke lands when
+    /// `i % 10 == 5` (`i` the tick of the use), and a stroke spends the level's random on the dust
+    /// particles before it ever asks the block entity.
+    fn brush_on_use_tick(&mut self, remaining: i32) {
+        use crate::block_hooks::{brush_step, BrushStep, BRUSH_RESET_TICK, BRUSH_STROKE_EVERY, BRUSH_STROKE_PHASE, BRUSH_USE_TICKS, DUST_COUNT_BOUND, DUST_COUNT_MIN};
+        if remaining < 0 {
+            self.release_brush_use();
+            return;
+        }
+        let hit = {
+            let Some(player) = self.player.as_ref() else { return };
+            if player.removed {
+                return;
+            }
+            self.player_pov_hit(player)
+        };
+        let crate::interact::BlockHitResult::Hit { pos, face, .. } = hit else {
+            self.release_brush_use();
+            return;
+        };
+        let i = BRUSH_USE_TICKS - remaining + 1;
+        if i % BRUSH_STROKE_EVERY != BRUSH_STROKE_PHASE {
+            return;
+        }
+        let cell = self.cell(pos);
+        // @142-176: the dust particles. `shouldSpawnTerrainParticles` reads the properties field
+        // (default true; the two registry blocks that set `noTerrainParticles` are not buildable
+        // here) and every cell the clip can hit renders as a model, so the gate is open. The draws
+        // are the level's own: `nextInt(7, 12)`, then two `nextDouble` per particle.
+        let count = self.random.next_int_between(DUST_COUNT_MIN, DUST_COUNT_BOUND);
+        for _ in 0..count {
+            self.random.next_double();
+            self.random.next_double();
+        }
+        // @214-224: the brush sound, which draws nothing. @227-282: the server half — the block
+        // entity, when the cell holds one.
+        let Some(at) = self.brushables.iter().position(|(p, _)| *p == pos) else { return };
+        let now = self.game_time;
+        let step = brush_step(&mut self.brushables[at].1, now, face);
+        match step {
+            BrushStep::TooSoon => {}
+            BrushStep::Stroked { wrote, completed } => {
+                if completed {
+                    // `brushingCompleted` @213-255: `dropContent` pays the loot table — a placed
+                    // brushable block holds none, so nothing drops and nothing draws — then the
+                    // cell becomes the block it turns into, flags 3. The wear (`hurtAndBreak@315-321`)
+                    // takes one damage the law's Stack does not hold (the N line is unjudged) and
+                    // draws nothing unenchanted.
+                    if let Some(into) = crate::block_hooks::brushable_turns_into(cell.block().name()) {
+                        let state = BlockId::of(into).default_state();
+                        self.set_cell_with_flags(pos, state, update_flags::ALL);
+                    }
+                } else {
+                    // `brush@84-97`: the block's own reset tick, two ticks on; then the `DUSTED`
+                    // write when the completion moved, flags 3.
+                    self.schedule_block_tick(pos, BlockTickKind::FallingBlock, BRUSH_RESET_TICK);
+                    if let Some(dusted) = wrote {
+                        let state = cell.with("dusted", &dusted.to_string());
+                        self.set_cell_with_flags(pos, state, update_flags::ALL);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `LivingEntity.releaseUsingItem` for the brush's own releases: the hold is abandoned (the
+    /// row finishes on the countdown, not the release).
+    fn release_brush_use(&mut self) {
+        if let Some(player) = self.player.as_mut() {
+            player.release_use();
+        }
     }
 
     // The player's hands: `use`, `use on`, `release`, `attack`
@@ -6130,8 +6246,55 @@ impl<'a, W: World> SimWorld<'a, W> {
             if let Some(written) = self.wax_by_hand(pos, hand) {
                 return Some(written);
             }
+            // `BrushItem.useOn` @0-34: the item's own row. The hit is recomputed from the view
+            // vector — the click's own hit point is not what the item reads — and the click answers
+            // CONSUME whether or not the use starts.
+            if hand_item == Some("minecraft:brush") {
+                self.brush_use_on(hand);
+                return Some(crate::interact::HandUse::Answered);
+            }
         }
         Some(answer)
+    }
+
+    /// `BrushItem.useOn` @14-34 into `Player.startUsingItem`: the hit is recomputed from the eye
+    /// along the view vector, and the 200-tick hold starts only when that hit is a block.
+    fn brush_use_on(&mut self, hand: crate::interact::Hand) {
+        let started = {
+            let Some(player) = self.player.as_ref() else { return };
+            if player.removed {
+                return;
+            }
+            self.player_pov_hit(player).is_hit()
+        };
+        if started {
+            if let Some(player) = self.player.as_mut() {
+                player.start_use(hand, crate::block_hooks::BRUSH_USE_TICKS, false);
+            }
+        }
+    }
+
+    /// `BrushItem.calculateHitResult` @195-203 → `ProjectileUtil.getHitResultOnViewVector`: the
+    /// block clip from the eye along the view vector for `block_interaction_range`. The jar's query
+    /// also clips pickable bodies; that half is a named hole — no scenario brushes through a body.
+    fn player_pov_hit(&self, player: &SimPlayer) -> crate::interact::BlockHitResult {
+        let eye = Vec3::new(
+            player.state.position.x,
+            player.state.position.y + f64::from(player.state.pose.eye_height()),
+            player.state.position.z,
+        );
+        let view = crate::math::calculate_view_vector(player.state.yaw, player.state.pitch);
+        let range = crate::interact::DEFAULT_BLOCK_INTERACTION_RANGE;
+        let end = Vec3::new(eye.x + view.x * range, eye.y + view.y * range, eye.z + view.z * range);
+        crate::interact::clip_blocks(eye, end, crate::interact::ClipFluidMode::None, |cell| {
+            let block = self.world.block(cell);
+            let fh = if block.fluid.kind != crate::world::FluidKind::Empty {
+                block.fluid.surface_height(&self.world, cell)
+            } else {
+                0.0
+            };
+            (&block.shape, None, fh, block.fluid.raw_amount == Some(8))
+        })
     }
 
     /// `RespawnAnchorBlock.useItemOn` (`@0-70`) at [`crate::interact::anchor_use_item_on`], into the
