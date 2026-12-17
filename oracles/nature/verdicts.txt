@@ -172,13 +172,13 @@ box_40.txt PASS
 breaks_on_contact_frogspawn.txt PASS
 brewing_bottles_rewritten-min.txt PASS
 brewing_bottles_rewritten.txt PASS
-brewing_hopper_feed-min.txt FAIL
+brewing_hopper_feed-min.txt PASS
 brewing_hopper_feed.txt FAIL
 brush_high.txt PASS
 brush_into_water.txt PASS
 brush_onto_slab.txt PASS
 brush_plain.txt PASS
-brush_suspicious_sand.txt FAIL
+brush_suspicious_sand.txt PASS
 campfire_burns_standing_player.txt PASS
 campfire_not_doused_by_flowing_water.txt PASS
 carried_and_head.txt PASS
@@ -221,7 +221,7 @@ concrete_powder_into_water-min.txt PASS
 concrete_powder_into_water.txt PASS
 concrete_powder_onto_slab_in_water.txt PASS
 conduit_power_in_rain.txt FAIL
-copper_bulb_cycles_on_signal.txt FAIL
+copper_bulb_cycles_on_signal.txt PASS
 copper_oxidation_lone_blocks.txt INERT
 corner.txt PASS
 cow_drop_3-min.txt PASS
@@ -265,6 +265,7 @@ door_stops_water.txt PASS
 door_through_wire.txt PASS
 dot_stays.txt PASS
 dragon_damage.txt PASS
+dragon_explosion-min.txt FAIL
 dragon_explosion.txt FAIL
 dragon_heal.txt PASS
 dragon_heal_wide.txt PASS
