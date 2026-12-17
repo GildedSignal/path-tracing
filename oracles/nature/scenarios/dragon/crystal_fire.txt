@@ -1,0 +1,15 @@
+# An end crystal in the End stands in fire: `EndCrystal.tick` ends by putting `BaseFireBlock.getState` in
+# the cell it stands in, whenever that cell is air and the level holds a fight — and the End always does.
+#
+# Its pair is the cradle's own case (`crystal/crystal_alone.txt`), the same body in the overworld, where
+# `getDragonFight` is null and nothing is written: one cell is the whole difference between the traces. The
+# cell is fire of `age` 0 for all forty-five ticks — the fire's own scheduled tick, drawn at 36 on the level's
+# random (`L`), only re-schedules it — and a crystal's fire first climbs an age a hundred-odd ticks in
+# (`arena_respawn.txt` shows it), so the wait is part of the claim too.
+dim the_end
+box -8 57 -8 8 65 8
+ticks 45
+seed 1
+fill -8 57 -8 8 57 8 minecraft:end_stone
+fill -8 58 -8 8 64 8 minecraft:air
+summon minecraft:end_crystal 0.5 58.0 0.5 0 0 0

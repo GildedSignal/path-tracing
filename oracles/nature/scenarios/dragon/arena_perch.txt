@@ -1,0 +1,16 @@
+# The perch, handed to the dragon as its own save data: `Pos` and `DragonPhase` are both tags the game writes
+# and reads back (`EnderDragon.readAdditionalSaveData` → `EnderDragonPhaseManager.setPhase`), so one command
+# stands the dragon on the podium and puts it in LANDING (3) — and from there the trace is the game's own phase
+# table. The landing check runs in the same tick, sees the target under it, and is SITTING_SCANNING (6) at
+# tick 3: 3 and 4 never print because they never last a tick.
+#
+# The dragon then stands still at (0.5, 66, 0.5) — a constant `E` row — for the scan's hundred ticks, and at
+# 102 it is CHARGING_PLAYER (8), the takeoff having taken it straight through to a charge because the arena's
+# player at (16, 16) is within 150; at 133 the charge is over and the phase is HOLDING_PATTERN (0) again.
+# Every phase is a `DragonPhase` line in `N` and every clock is the tick it changes on.
+dim the_end
+arena
+box -8 60 -8 8 76 8
+ticks 400
+seed 1
+at 3 cmd data merge entity @e[type=ender_dragon,limit=1] {Pos:[0.5,66.0,0.5],DragonPhase:3}

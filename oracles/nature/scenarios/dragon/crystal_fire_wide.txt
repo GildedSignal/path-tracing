@@ -1,0 +1,9 @@
+# The same cell as `crystal_fire.txt`, on a wide seed: the crystal is the same body standing in the same
+# air, so the only thing a seed changes here is the fire's own delay and the crystal's first `time`.
+dim the_end
+box -8 57 -8 8 65 8
+ticks 45
+seed 595943044634046186
+fill -8 57 -8 8 57 8 minecraft:end_stone
+fill -8 58 -8 8 64 8 minecraft:air
+summon minecraft:end_crystal 0.5 58.0 0.5 0 0 0

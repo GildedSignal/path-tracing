@@ -1,0 +1,16 @@
+# The fight's own death, by its shortest path: `cmd kill` reaches `EnderDragon.kill`, which removes the body
+# and tells the fight — and `EnderDragonFight.setDragonKilled` makes the exit portal active, pops one
+# gateway 96 blocks out and puts the dragon egg on the podium, the first time a dragon dies.
+#
+# Everything before tick 2 is the fight a fresh world starts with: the ten crystals on their spikes, the
+# podium the first state scan placed inactive, the dragon born at (0, 128, 0) with a yaw the level's random
+# drew. The box is the podium, so the cells this trace claims are the active portal's — an `END_PORTAL` in
+# every cell of the disc except the bedrock pillar — the egg above it, and the four torches the active
+# feature drops as items before it sets its own (`dropPreviousAndSetBlock`): four `item` bodies in the trace
+# with `Item.id minecraft:torch`.
+dim the_end
+arena
+box -5 60 -5 5 68 5
+ticks 30
+seed 1
+at 2 cmd kill @e[type=ender_dragon]

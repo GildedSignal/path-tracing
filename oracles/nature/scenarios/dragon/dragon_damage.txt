@@ -1,0 +1,17 @@
+# A dragon is not hurt by a blow it cannot blame on a hand or an explosion: `EnderDragon.hurt` spends the
+# amount only when the source's own entity is a `Player` or the damage type is in
+# `#always_hurts_ender_dragons` — a tag whose one member is `#is_explosion`. A `cmd damage` with no `by`
+# and the plain `generic` type names neither, so the health does not move at all.
+#
+# This is the negative its pair has to survive: `dragon_explosion.txt` is the same room, the same dragon and
+# the same amount with one word changed, and the judge's own hand writes the amount the same way in both
+# (`cmd damage` is played as the subtraction), so the game's unchanged `Health` here is what keeps that
+# reading honest.
+dim the_end
+box -12 55 -12 12 70 12
+ticks 8
+seed 1
+fill -12 55 -12 12 55 12 minecraft:end_stone
+fill -12 56 -12 12 69 12 minecraft:air
+summon minecraft:ender_dragon 0.5 60.0 0.5 0 0 0
+at 2 cmd damage @e[type=ender_dragon,limit=1] 50

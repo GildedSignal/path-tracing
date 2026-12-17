@@ -1,0 +1,11 @@
+# The same healing as `dragon_heal.txt`, on a wide seed: the room, the hurt and the crystal are the same,
+# and only the dragon's own random is a seed's — so the tick the first heal lands on is the draw's.
+dim the_end
+box -12 55 -12 12 70 12
+ticks 80
+seed 595943044634046186
+fill -12 55 -12 12 55 12 minecraft:end_stone
+fill -12 56 -12 12 69 12 minecraft:air
+summon minecraft:ender_dragon 0.5 60.0 0.5 0 0 0
+summon minecraft:end_crystal 4.5 55.0 0.5 0 0 0
+at 2 cmd data merge entity @e[type=ender_dragon,limit=1] {Health:100.0f}
