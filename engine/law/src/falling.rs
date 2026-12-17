@@ -268,9 +268,10 @@ pub enum LandingOutcome {
 
 /// Exact `FallingBlockEntity.tick @241-797` grounded placement decision gate (claims C2–C7).
 pub const fn resolve_landing(ctx: LandingContext) -> LandingOutcome {
-    // `@242-253`: the branch is the entity being on the ground, or `bl2` — concrete powder whose own
-    // cell holds water. Water alone never lands a fall: a block dropped into a lake keeps its flight.
-    if !ctx.on_ground && !(ctx.in_water && ctx.is_concrete_powder) {
+    // `@242-253`: on the ground, or `bl2` — concrete powder whose own cell holds water. Water alone
+    // never lands a fall; `bl2` is asked again below, where it ignores the free cell under the powder.
+    let powder_in_water = ctx.is_concrete_powder && ctx.in_water;
+    if !ctx.on_ground && !powder_in_water {
         return LandingOutcome::Airborne;
     }
     if ctx.landing_is_moving_piston {
@@ -280,7 +281,7 @@ pub const fn resolve_landing(ctx: LandingContext) -> LandingOutcome {
         return LandingOutcome::DiscardCancelledNoDrop;
     }
     let can_replace = ctx.landing_can_be_replaced;
-    let keep_falling = ctx.below_is_free && (!ctx.is_concrete_powder || !ctx.in_water);
+    let keep_falling = ctx.below_is_free && !powder_in_water;
     let survives_and_supported = ctx.carried_can_survive && !keep_falling;
     if !can_replace || !survives_and_supported {
         return LandingOutcome::PreconditionRefuse {

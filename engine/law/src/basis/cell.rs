@@ -122,22 +122,12 @@ impl Hook {
     fn of(text: &str) -> Self {
         match text {
             "none" => Hook::None,
-            "world:crop" => Hook::Crop,
-            "world:pitcher_crop" => Hook::PitcherCrop,
-            "world:eyeblossom" => Hook::Eyeblossom,
-            "world:lily_pad" => Hook::LilyPad,
-            "world:frogspawn" => Hook::Frogspawn,
-            "world:hopper" => Hook::Hopper,
-            "world:detector_rail" => Hook::DetectorRail,
-            "world:button" => Hook::Button,
-            "world:pressure_plate" => Hook::PressurePlate,
-            "world:tripwire" => Hook::Tripwire,
-            "world:big_dripleaf" => Hook::BigDripleaf,
-            "world:sculk_sensor" => Hook::SculkSensor,
-            "world:sculk_shrieker" => Hook::SculkShrieker,
-            "world:redstone_ore" => Hook::RedStoneOre,
-            "world:turtle_egg" => Hook::TurtleEgg,
-            "world:farmland" => Hook::Farmland,
+            "world:crop" => Hook::Crop, "world:pitcher_crop" => Hook::PitcherCrop, "world:eyeblossom" => Hook::Eyeblossom,
+            "world:lily_pad" => Hook::LilyPad, "world:frogspawn" => Hook::Frogspawn, "world:hopper" => Hook::Hopper,
+            "world:detector_rail" => Hook::DetectorRail, "world:button" => Hook::Button, "world:pressure_plate" => Hook::PressurePlate,
+            "world:tripwire" => Hook::Tripwire, "world:big_dripleaf" => Hook::BigDripleaf,
+            "world:sculk_sensor" => Hook::SculkSensor, "world:sculk_shrieker" => Hook::SculkShrieker,
+            "world:redstone_ore" => Hook::RedStoneOre, "world:turtle_egg" => Hook::TurtleEgg, "world:farmland" => Hook::Farmland,
             other => panic!("generated hook answer {other}"),
         }
     }
@@ -201,29 +191,25 @@ pub enum SurviveRule {
     Always,
     /// Requires a sturdy UP face below.
     FloorSturdy,
-    /// Requires the block below to be one of these: `VegetationBlock.mayPlaceOn` asks the floor's
-    /// **identity** (`BlockTags.SUPPORTS_VEGETATION`, `data/minecraft/tags/block/supports_vegetation.json`
-    /// over `substrate_overworld` and `farmland`), not its sturdiness — a flower stands on dirt and
-    /// pops off stone, though both hold a face.
-    FloorIn(&'static [&'static str]),
+    /// Requires the block below to be one `#supports_vegetation` names: `VegetationBlock.mayPlaceOn`
+    /// asks the floor's **identity**, not its sturdiness — a flower stands on dirt and pops off
+    /// stone, though both hold a face. The tag is `neighbor::supports_vegetation`, stated once.
+    FloorIn,
     /// Requires a sturdy face on the attachment side.
     Attached,
 }
 
-/// `BlockTags.SUPPORTS_VEGETATION` in 26.2: `substrate_overworld` (`#dirt`, `#mud`, `#moss_blocks`,
-/// `#grass_blocks`) and farmland, which is eleven blocks.
-pub const SUPPORTS_VEGETATION: &[&str] = &[
-    "dirt",
-    "coarse_dirt",
-    "rooted_dirt",
-    "mud",
-    "muddy_mangrove_roots",
-    "moss_block",
-    "pale_moss_block",
-    "grass_block",
-    "podzol",
-    "mycelium",
-    "farmland",
+/// The flowers the jar gives `VegetationBlock`'s tag question: `FlowerBlock` declares neither
+/// `mayPlaceOn` nor `canSurvive`, so the whole family is `#supports_vegetation`.
+const FLOWERS: &[&str] = &[
+    "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "red_tulip", "orange_tulip",
+    "white_tulip", "pink_tulip", "oxeye_daisy", "cornflower", "lily_of_the_valley", "torchflower", "wither_rose",
+];
+
+/// `FaceAttachedHorizontalDirectionalBlock`: the cells a face holds, hanging from, standing on or
+/// holding the face they name.
+const ATTACHED: &[&str] = &[
+    "wall_torch", "redstone_wall_torch", "lever", "stone_button", "oak_button", "tripwire_hook", "ladder",
 ];
 
 pub fn models() -> &'static Models {
@@ -500,12 +486,9 @@ fn parse_rules(row: &str) -> Rules {
     assert!((12..=13).contains(&f.len()), "generated rule schema: {row}");
     let yes = |i: usize| f[i].parse::<bool>().expect("generated rule flag");
     let push_reaction = match f[4] {
-        "NORMAL" | "PUSH_PULL" => PushReaction::Normal,
-        "DESTROY" | "POPPED" => PushReaction::Destroy,
-        "BLOCK" | "IMMOVEABLE" => PushReaction::Block,
-        "IGNORE" | "IGNORE_ENTITY" => PushReaction::Ignore,
-        "PUSH_ONLY" | "PUSH" => PushReaction::PushOnly,
-        s => panic!("generated push reaction {s}"),
+        "NORMAL" | "PUSH_PULL" => PushReaction::Normal, "DESTROY" | "POPPED" => PushReaction::Destroy,
+        "BLOCK" | "IMMOVEABLE" => PushReaction::Block, "IGNORE" | "IGNORE_ENTITY" => PushReaction::Ignore,
+        "PUSH_ONLY" | "PUSH" => PushReaction::PushOnly, s => panic!("generated push reaction {s}"),
     };
     let (air, water_container) = f[11].split_once(':').expect("generated air and water flags");
     let water_container = match water_container {
@@ -573,10 +556,8 @@ fn parse_model(line: &str) -> (Block, Option<f32>) {
         ..Block::default()
     };
     let offset = match f[21].split(':').next().unwrap() {
-        "none" => None,
-        "bamboo" => Some(BAMBOO_MAX_HORIZONTAL_OFFSET),
-        "speleothem" => Some(SPELEOTHEM_MAX_HORIZONTAL_OFFSET),
-        other => panic!("generated offset spec {other}"),
+        "none" => None, "bamboo" => Some(BAMBOO_MAX_HORIZONTAL_OFFSET),
+        "speleothem" => Some(SPELEOTHEM_MAX_HORIZONTAL_OFFSET), other => panic!("generated offset spec {other}"),
     };
     (block, offset)
 }
@@ -634,8 +615,8 @@ pub trait WorldMut {
         let Some(support) = state.survive_support() else { return true };
         let under = support.relative(pos);
         // A floor set is not sturdiness: `VegetationBlock.mayPlaceOn` asks the block's identity.
-        if let SurviveRule::FloorIn(admissible) = state.survive_rule() {
-            return admissible.contains(&self.cell(under).block().name());
+        if let SurviveRule::FloorIn = state.survive_rule() {
+            return crate::neighbor::supports_vegetation(self.cell(under).block().name());
         }
         let sturdy = self.sturdy(under, support.opposite());
         // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
@@ -713,20 +694,20 @@ impl StateId {
     }
 
     pub fn survive_rule(self) -> SurviveRule {
-        match self.block().name() {
-            "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate" => SurviveRule::FloorSturdy,
-            // `FlowerBlock` declares neither `mayPlaceOn` nor `canSurvive`: the whole family is
-            // `VegetationBlock`'s tag question. The rest of `VegetationBlock`'s subclasses (grass,
-            // ferns, saplings, berry bushes) override one or the other and are not named yet.
-            "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip"
-            | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower"
-            | "lily_of_the_valley" | "torchflower" | "wither_rose" => {
-                SurviveRule::FloorIn(SUPPORTS_VEGETATION)
-            }
-            "wall_torch" | "redstone_wall_torch" | "lever" | "stone_button" | "oak_button"
-            | "tripwire_hook" | "ladder" => SurviveRule::Attached,
-            _ => SurviveRule::Always,
+        let name = self.block().name();
+        if matches!(name, "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate") {
+            return SurviveRule::FloorSturdy;
         }
+        // `FlowerBlock` declares neither `mayPlaceOn` nor `canSurvive`: the whole family is
+        // `VegetationBlock`'s tag question. The rest of `VegetationBlock`'s subclasses (grass,
+        // ferns, saplings, berry bushes) override one or the other and are not named yet.
+        if FLOWERS.contains(&name) {
+            return SurviveRule::FloorIn;
+        }
+        if ATTACHED.contains(&name) {
+            return SurviveRule::Attached;
+        }
+        SurviveRule::Always
     }
 
     /// The one face a cell's `updateShape` reads. `Block.updateShape` asks a block whether it can
@@ -737,7 +718,7 @@ impl StateId {
     pub fn survive_support(self) -> Option<Direction> {
         match self.survive_rule() {
             SurviveRule::Always => None,
-            SurviveRule::FloorSturdy | SurviveRule::FloorIn(_) => Some(Direction::Down),
+            SurviveRule::FloorSturdy | SurviveRule::FloorIn => Some(Direction::Down),
             // `FaceAttachedHorizontalDirectionalBlock.getConnectedDirection`: a ceiling cell hangs
             // from above, a floor cell stands on below, a wall cell holds its facing.
             SurviveRule::Attached => Some(match self.get("face") {
@@ -754,7 +735,7 @@ impl StateId {
     /// happened beside it. `VegetationBlock.updateShape` is the exception: it re-asks wherever the
     /// change comes from.
     pub fn reasks_survival_on(self, changed: Direction) -> bool {
-        matches!(self.survive_rule(), SurviveRule::FloorIn(_)) || self.survive_support() == Some(changed)
+        matches!(self.survive_rule(), SurviveRule::FloorIn) || self.survive_support() == Some(changed)
     }
 
     /// `BlockTags.FENCES`, read off the name: every fence the jar has is a `FenceBlock`
@@ -877,16 +858,11 @@ impl StateId {
     pub fn piston_kind(self) -> PistonKind {
         let extended = || self.get("extended") == Some("true");
         match self.block().name() {
-            "obsidian" => PistonKind::Obsidian,
-            "crying_obsidian" => PistonKind::CryingObsidian,
-            "respawn_anchor" => PistonKind::RespawnAnchor,
-            "reinforced_deepslate" => PistonKind::ReinforcedDeepslate,
-            "slime_block" => PistonKind::SlimeBlock,
-            "honey_block" => PistonKind::HoneyBlock,
-            "piston" => PistonKind::Piston { extended: extended() },
-            "sticky_piston" => PistonKind::StickyPiston { extended: extended() },
-            "piston_head" => PistonKind::PistonHead,
-            "moving_piston" => PistonKind::MovingPiston,
+            "obsidian" => PistonKind::Obsidian, "crying_obsidian" => PistonKind::CryingObsidian,
+            "respawn_anchor" => PistonKind::RespawnAnchor, "reinforced_deepslate" => PistonKind::ReinforcedDeepslate,
+            "slime_block" => PistonKind::SlimeBlock, "honey_block" => PistonKind::HoneyBlock,
+            "piston" => PistonKind::Piston { extended: extended() }, "sticky_piston" => PistonKind::StickyPiston { extended: extended() },
+            "piston_head" => PistonKind::PistonHead, "moving_piston" => PistonKind::MovingPiston,
             _ => PistonKind::Other,
         }
     }

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use crate::basis::cell::{ModelId, StateId};
 use crate::fluid::Amount;
+use crate::neighbor::Direction;
 use crate::{
     math,
     Aabb,
@@ -56,9 +57,6 @@ pub struct Fluid {
     pub raw_falling: Option<bool>,
 }
 
-// Direction.Plane.HORIZONTAL
-const HORIZONTAL: [[i32; 2]; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
-
 impl Fluid {
     /// The one decode of a raw state; `None` is a snapshot that supplies the evaluated height or
     /// flow instead. A raw state carries both `raw_amount` and `raw_falling` (the replay reader
@@ -91,7 +89,8 @@ impl Fluid {
         let raw = self.raw([x, y, z]);
         let height = raw.own_height();
         let mut velocity = Vec3::default();
-        for [dx, dz] in HORIZONTAL {
+        for side_direction in Direction::HORIZONTAL {
+            let [dx, _, dz] = side_direction.step();
             let side = [x + dx, y, z + dz];
             let neighbor = raw_fluid_block(world, side);
             let difference = if neighbor.fluid.kind == self.kind {
@@ -112,7 +111,8 @@ impl Fluid {
             }
         }
         if raw.falling {
-            for (direction, [dx, dz]) in HORIZONTAL.into_iter().enumerate() {
+            for (direction, side_direction) in Direction::HORIZONTAL.into_iter().enumerate() {
+                let [dx, _, dz] = side_direction.step();
                 let wall = |p| {
                     let block = raw_fluid_block(world, p);
                     block.fluid.kind != self.kind && block.flow_properties(p).solid_faces[direction]
@@ -221,84 +221,57 @@ pub enum GroundedContact {
     DamageUnlessCareful(ContactDamage),
 }
 
-#[derive(Clone, Debug)]
-pub struct Block {
-    pub shape: VoxelShape,
-    pub inside_shape: Option<VoxelShape>,
-    pub water_block: bool,
-    pub above_shape: Option<VoxelShape>,
-    pub below_shape: Option<VoxelShape>,
-    pub sneak_shape: Option<VoxelShape>,
-    pub inside_cell_shape: Option<VoxelShape>,
-    pub friction: f32,
-    pub speed_factor: f32,
-    pub jump_factor: f32,
-    pub climbable: bool,
-    pub scaffolding: bool,
-    pub ladder_facing: Option<u8>,
-    pub open_trapdoor_facing: Option<u8>,
-    pub fluid: Fluid,
-    pub fluid_flow: Option<FluidFlowBlock>,
-    pub inside: Inside,
-    pub grounded_contact: GroundedContact,
-    pub stuck_multiplier: Option<Vec3>,
-    pub unsupported_fall_on: Option<String>,
-    pub fall_on_multiplier: f32,
-    /// Halves the distance before fall damage. The recording field calls this `bed`.
-    pub bed: bool,
-    pub suffocating: bool,
-    pub bounce: f32,
-    pub suppresses_bounce: bool,
-    pub slime: bool,
-    pub fence: bool,
-    pub wall_or_gate: bool,
-    pub resets_fall_distance: bool,
-    pub end_portal_or_gateway: bool,
-    /// A hook that changes only the world when the player touches the block (a plate, a tripwire, a button).
-    pub world_hook: bool,
-    /// `LilyPadBlock`: `AbstractBoat.getGroundFriction` skips it.
-    pub lily_pad: bool,
-    pub air: bool,
-}
-impl Default for Block {
-    // BlockBehaviour.Properties; Block
-    fn default() -> Self {
-        Self {
-            shape: VoxelShape::default(),
-            inside_shape: None,
-            water_block: false,
-            above_shape: None,
-            below_shape: None,
-            sneak_shape: None,
-            inside_cell_shape: None,
-            friction: 0.6,
-            speed_factor: 1.0,
-            jump_factor: 1.0,
-            climbable: false,
-            scaffolding: false,
-            ladder_facing: None,
-            open_trapdoor_facing: None,
-            fluid: Fluid::default(),
-            fluid_flow: None,
-            inside: Inside::None,
-            grounded_contact: GroundedContact::None,
-            stuck_multiplier: None,
-            unsupported_fall_on: None,
-            fall_on_multiplier: 1.0,
-            bed: false,
-            suffocating: false,
-            bounce: 0.0,
-            suppresses_bounce: false,
-            slime: false,
-            fence: false,
-            wall_or_gate: false,
-            resets_fall_distance: false,
-            end_portal_or_gateway: false,
-            world_hook: false,
-            lily_pad: false,
-            air: true
+/// The one declaration of a cell's block: each field, its type, and the value a state that names
+/// none gives it (`BlockBehaviour.Properties`; `Block`). The struct and its default come from this
+/// list, so a row added here cannot be missing from either.
+macro_rules! block {
+    ($($(#[$meta:meta])* $field:ident: $ty:ty = $default:expr,)*) => {
+        #[derive(Clone, Debug)]
+        pub struct Block { $($(#[$meta])* pub $field: $ty,)* }
+        impl Default for Block {
+            // BlockBehaviour.Properties; Block
+            fn default() -> Self { Self { $($field: $default,)* } }
         }
-    }
+    };
+}
+
+block! {
+    shape: VoxelShape = VoxelShape::default(),
+    inside_shape: Option<VoxelShape> = None,
+    water_block: bool = false,
+    above_shape: Option<VoxelShape> = None,
+    below_shape: Option<VoxelShape> = None,
+    sneak_shape: Option<VoxelShape> = None,
+    inside_cell_shape: Option<VoxelShape> = None,
+    friction: f32 = 0.6,
+    speed_factor: f32 = 1.0,
+    jump_factor: f32 = 1.0,
+    climbable: bool = false,
+    scaffolding: bool = false,
+    ladder_facing: Option<u8> = None,
+    open_trapdoor_facing: Option<u8> = None,
+    fluid: Fluid = Fluid::default(),
+    fluid_flow: Option<FluidFlowBlock> = None,
+    inside: Inside = Inside::None,
+    grounded_contact: GroundedContact = GroundedContact::None,
+    stuck_multiplier: Option<Vec3> = None,
+    unsupported_fall_on: Option<String> = None,
+    fall_on_multiplier: f32 = 1.0,
+    /// Halves the distance before fall damage. The recording field calls this `bed`.
+    bed: bool = false,
+    suffocating: bool = false,
+    bounce: f32 = 0.0,
+    suppresses_bounce: bool = false,
+    slime: bool = false,
+    fence: bool = false,
+    wall_or_gate: bool = false,
+    resets_fall_distance: bool = false,
+    end_portal_or_gateway: bool = false,
+    /// A hook that changes only the world when the player touches the block (a plate, a tripwire, a button).
+    world_hook: bool = false,
+    /// `LilyPadBlock`: `AbstractBoat.getGroundFriction` skips it.
+    lily_pad: bool = false,
+    air: bool = true,
 }
 impl Block {
     pub fn has_inside_effects(&self)->bool { self.inside!=Inside::None || self.stuck_multiplier.is_some() || self.fluid.kind!=FluidKind::Empty }
@@ -408,14 +381,7 @@ pub trait World {
     /// Visit potentially occupied cells in the original z/y/x order. Omitting a
     /// cell certifies its collision shape is empty and it cannot suffocate.
     fn visit_collision_cells(&self, _bounds: Aabb, lo: BlockPos, hi: BlockPos, mut visit: impl FnMut(BlockPos)->bool) -> bool {
-        for z in lo[2]..=hi[2] {
-            for y in lo[1]..=hi[1] {
-                for x in lo[0]..=hi[0] {
-                    if !visit([x,y,z]) { return false; }
-                }
-            }
-        }
-        true
+        (lo[2]..=hi[2]).all(|z| (lo[1]..=hi[1]).all(|y| (lo[0]..=hi[0]).all(|x| visit([x,y,z]))))
     }
 
     /// Raw fluid queries need known cells, including known air. Worlds with
@@ -426,14 +392,8 @@ pub trait World {
 
     // CollisionGetter.collidesWithSuffocatingBlock; BlockCollisions.computeNext
     fn collides_with_suffocating_block(&self, bounds: Aabb, context: CollisionContext) -> bool {
-        let lo = block_pos(bounds.min.minus(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7)));
-        let hi = block_pos(bounds.max.plus(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7)));
-        !self.visit_collision_cells(bounds,lo.map(|v|v-1),hi.map(|v|v+1), |p| {
-                    if !self.loaded(p) || !self.block(p).suffocating {
-                        return true;
-                    }
-                    let shape = self.collision_shape(p, context);
-                    !shape_meets(shape, Vec3::block_corner(p), bounds)
+        !visit_cell_shapes(self, bounds, context, |p, shape, offset| {
+            !self.block(p).suffocating || !shape_meets(shape, offset, bounds)
         })
     }
 
@@ -527,15 +487,8 @@ pub trait World {
     fn visit_collisions(&self, bounds: Aabb, context: CollisionContext,
         mut visit: impl FnMut(crate::shapes::ShapeView<'_>) -> bool) -> bool {
         if !self.visit_extra_collisions(bounds, context, &mut visit) { return false; }
-        let lo = block_pos(bounds.min.minus(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7)));
-        let hi = block_pos(bounds.max.plus(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7)));
-        self.visit_collision_cells(bounds,lo.map(|v|v-1),hi.map(|v|v+1), |pos| {
-                    if !self.loaded(pos) { return true; }
-                    let local = self.collision_shape(pos, context);
-                    if local.is_empty() { return true; }
-                    let offset = Vec3::block_corner(pos);
-                    !shape_meets(local, offset, bounds) || visit(local.at(offset))
-        })
+        visit_cell_shapes(self, bounds, context,
+            |_, local, offset| !shape_meets(local, offset, bounds) || visit(local.at(offset)))
     }
 }
 
@@ -585,6 +538,12 @@ impl BoxWorld {
         let map = self.blocks.bounds.map(|(min, max)| (min, max, !self.blocks.unbounded));
         map.into_iter().chain(self.regions.iter().map(|(min, max, block)| (*min, *max, block.collision_within_cell())))
     }
+
+    /// Those boxes, each clamped to the query's cells `lo..=hi` and, when its shapes stay in their
+    /// own cell, to the body's own box `tight`: the one shape both collision queries read.
+    fn clamped_boxes(&self, lo: BlockPos, hi: BlockPos, tight: (BlockPos, BlockPos)) -> impl Iterator<Item = (BlockPos, BlockPos)> + '_ {
+        self.boxes().filter_map(move |(min, max, within)| clamp_to_cells(min, max, lo, hi, tight, within))
+    }
 }
 
 /// One box clamped to the query's cells `lo..=hi` and, when its shapes stay in their own cell, to
@@ -606,13 +565,10 @@ impl World for BoxWorld {
     fn has_inside_effects(&self)->bool { self.blocks.inside_effects || self.regions.iter().any(|(_,_,b)|b.has_inside_effects()) }
     fn collision_cell_bounds(&self,bounds:Aabb,lo:BlockPos,hi:BlockPos)->Option<(BlockPos,BlockPos)> {
         let tight = (block_pos(bounds.min), block_pos(bounds.max));
-        let mut result: Option<(BlockPos, BlockPos)> = None;
-        for (min, max, within) in self.boxes() {
-            let Some((min, max)) = clamp_to_cells(min, max, lo, hi, tight, within) else { continue };
-            let (rlo, rhi) = result.get_or_insert((min, max));
-            for a in 0..3 { rlo[a] = rlo[a].min(min[a]); rhi[a] = rhi[a].max(max[a]); }
-        }
-        result
+        self.clamped_boxes(lo, hi, tight).reduce(|(mut lo, mut hi), (min, max)| {
+            for a in 0..3 { lo[a] = lo[a].min(min[a]); hi[a] = hi[a].max(max[a]); }
+            (lo, hi)
+        })
     }
 
     fn visit_collision_cells(&self, bounds: Aabb, lo: BlockPos, hi: BlockPos, mut visit: impl FnMut(BlockPos)->bool) -> bool {
@@ -621,8 +577,7 @@ impl World for BoxWorld {
         for z in lo[2]..=hi[2] {
             for y in lo[1]..=hi[1] {
                 let mut span: Option<(i32, i32)> = None;
-                for (min, max, within) in self.boxes() {
-                    let Some((min, max)) = clamp_to_cells(min, max, lo, hi, tight, within) else { continue };
+                for (min, max) in self.clamped_boxes(lo, hi, tight) {
                     if y < min[1] || y > max[1] || z < min[2] || z > max[2] { continue; }
                     let (left, right) = span.get_or_insert((hi[0], lo[0]));
                     *left = (*left).min(min[0]);
@@ -676,6 +631,20 @@ pub fn block_pos(p: Vec3) -> BlockPos {
     [math::floor(p.x), math::floor(p.y), math::floor(p.z)]
 }
 
+/// `BlockCollisions.computeNext`'s one-cell halo: every loaded cell the box touches, with the
+/// collision shape that cell answers and the offset it sits at. A cell with no shape is skipped,
+/// and `visit` answers whether the walk goes on.
+fn visit_cell_shapes<W: World + ?Sized>(world: &W, bounds: Aabb, context: CollisionContext,
+    mut visit: impl FnMut(BlockPos, &VoxelShape, Vec3) -> bool) -> bool {
+    let eps = Vec3::new(1.0e-7, 1.0e-7, 1.0e-7);
+    let (lo, hi) = (block_pos(bounds.min.minus(eps)), block_pos(bounds.max.plus(eps)));
+    world.visit_collision_cells(bounds, lo.map(|v| v - 1), hi.map(|v| v + 1), |pos| {
+        if !world.loaded(pos) { return true; }
+        let shape = world.collision_shape(pos, context);
+        shape.is_empty() || visit(pos, shape, Vec3::block_corner(pos))
+    })
+}
+
 /// Whether one cell's shape, at its world offset, meets `bounds`: `Shapes.joinIsNotEmpty` in the
 /// shape's own planes, and for a full-cell shape the same answer off its own box — the one test the
 /// collision query and the suffocation query both ask of a cell.
@@ -689,18 +658,13 @@ fn shape_meets(shape: &VoxelShape, offset: Vec3, bounds: Aabb) -> bool {
 }
 
 /// `PowderSnowBlock.getCollisionShape`: the sinkable column, the walkable top for leather boots, and
-/// no collision at all — one shape per answer, each built once.
+/// no collision at all — the three answers are one table, each shape built once.
 fn powder_snow_shape(fall_distance: f64, boots: bool, above: bool, descending: bool) -> &'static VoxelShape {
-    static SINK: std::sync::OnceLock<VoxelShape> = std::sync::OnceLock::new();
-    static WALK: std::sync::OnceLock<VoxelShape> = std::sync::OnceLock::new();
-    static NONE_AT_ALL: std::sync::OnceLock<VoxelShape> = std::sync::OnceLock::new();
-    if fall_distance > 2.5 {
-        SINK.get_or_init(|| VoxelShape::boxes(&[Aabb::new(0.0, 0.0, 0.0, 1.0, 0.9f32 as f64, 1.0)]))
-    } else if boots && above && !descending {
-        WALK.get_or_init(|| Block::full().shape)
-    } else {
-        NONE_AT_ALL.get_or_init(VoxelShape::default)
-    }
+    static SHAPES: std::sync::OnceLock<[VoxelShape; 3]> = std::sync::OnceLock::new();
+    let [sink, walk, none_at_all] = SHAPES.get_or_init(|| [
+        VoxelShape::boxes(&[Aabb::new(0.0, 0.0, 0.0, 1.0, 0.9f32 as f64, 1.0)]), Block::full().shape, VoxelShape::default(),
+    ]);
+    if fall_distance > 2.5 { sink } else if boots && above && !descending { walk } else { none_at_all }
 }
 
 #[inline]
