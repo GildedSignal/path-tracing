@@ -1,0 +1,7 @@
+# slime_hop-min: the smallest world that still parts where slime_hop.txt does (oracles/nature/shrink.sh)
+# signature: FAIL slime: parts at tick # on x: nature #  law # 
+# source: 5 lines, 256 cells; here: 4 lines, 1 cells
+box 0 -2 0 15 8 15
+ticks 1
+fill 4 0 0 4 0 0 minecraft:stone
+at 0 summon minecraft:slime 7.5 1 7.5 0 0 0 0

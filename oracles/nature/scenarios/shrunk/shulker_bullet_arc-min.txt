@@ -1,0 +1,6 @@
+# shulker_bullet_arc-min: the smallest world that still parts where shulker_bullet_arc.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED summon shulker_bullet: no law body
+# source: 5 lines, 256 cells; here: 3 lines, 0 cells
+box 0 -2 0 15 10 15
+ticks 1
+at 0 summon minecraft:shulker_bullet 3.5 7.5 8.5 0.15 0 0

@@ -1,0 +1,7 @@
+# wither_skulls-min: the smallest world that still parts where wither_skulls.txt does (oracles/nature/shrink.sh)
+# signature: FAIL the level's random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 6 lines, 256 cells; here: 4 lines, 0 cells
+box 0 -2 0 15 16 15
+ticks 30
+at 0 summon minecraft:wither 3.5 1 3.5 0 0 0 0
+at 0 player 14.5 1 14.5 135 0

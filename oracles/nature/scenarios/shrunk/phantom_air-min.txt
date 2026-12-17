@@ -1,0 +1,6 @@
+# phantom_air-min: the smallest world that still parts where phantom_air.txt does (oracles/nature/shrink.sh)
+# signature: FAIL phantom: parts at tick # on x: nature #  law # 
+# source: 5 lines, 256 cells; here: 3 lines, 0 cells
+box 0 -2 0 15 10 15
+ticks 1
+at 0 summon minecraft:phantom 7.5 5 7.5 0 0 0 0

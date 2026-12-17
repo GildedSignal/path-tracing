@@ -1,0 +1,6 @@
+# brewing_bottles_rewritten-min: the smallest world that still parts where brewing_bottles_rewritten.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:brewing_stand[has_bottle_#=false,has_bottle_#=false,has_bottle_#=false] law=unchanged
+# source: 5 lines, 257 cells; here: 3 lines, 1 cells
+box -3 -2 -3 18 8 18
+ticks 1
+set 8 1 8 minecraft:brewing_stand[has_bottle_0=true,has_bottle_1=false,has_bottle_2=false]

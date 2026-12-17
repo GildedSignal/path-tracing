@@ -1,0 +1,6 @@
+# trident_flight-min: the smallest world that still parts where trident_flight.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED summon trident: no law body
+# source: 6 lines, 284 cells; here: 3 lines, 0 cells
+box 0 -2 0 15 8 15
+ticks 1
+at 0 summon minecraft:trident 2.5 3 8.5 0.9 0.25 0 0

@@ -1,0 +1,6 @@
+# shulker_bullet_levitate-min: the smallest world that still parts where shulker_bullet_levitate.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED summon shulker_bullet: no law body
+# source: 6 lines, 256 cells; here: 3 lines, 0 cells
+box 0 -2 0 15 8 15
+ticks 1
+at 0 summon minecraft:shulker_bullet 6.5 1.7 8.5 0.25 0.08 0

@@ -1,0 +1,6 @@
+# beacon_three_levels_strength-min: the smallest world that still parts where beacon_three_levels_strength.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED minecraft:beacon{primary_effect:"minecraft:strength",secondary_effect:"minecraft:regeneration"} is not a # registry block
+# source: 9 lines, 372 cells; here: 3 lines, 0 cells
+box -9 -2 -9 9 12 9
+ticks 1
+at 0 cmd setblock ~x 4 ~z minecraft:beacon{primary_effect:"minecraft:strength",secondary_effect:"minecraft:regeneration"}

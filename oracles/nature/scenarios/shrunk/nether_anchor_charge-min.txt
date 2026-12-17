@@ -1,0 +1,9 @@
+# nether_anchor_charge-min: the smallest world that still parts where nether_anchor_charge.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED use_on: minecraft:respawn_anchor[charges=#] is a family the law's hand has no row for
+# source: 19 lines, 4558 cells; here: 6 lines, 1 cells
+box -10 0 -10 10 8 10
+ticks 2
+set 0 1 0 minecraft:respawn_anchor[charges=0]
+at 0 player 0.5 1 2.5 180 0
+at 0 hold 0 minecraft:glowstone 5
+at 2 use_on 0 1 0 up main

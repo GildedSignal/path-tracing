@@ -1,0 +1,8 @@
+# ghast_fireball-min: the smallest world that still parts where ghast_fireball.txt does (oracles/nature/shrink.sh)
+# signature: FAIL the level's random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 6 lines, 256 cells; here: 5 lines, 0 cells
+box 0 -2 0 15 16 15
+ticks 75
+seed -5252525252525252525
+at 0 summon minecraft:ghast 4.5 6 8.5 0 0 0 -90
+at 0 player 14.5 1 8.5 90 0

@@ -1,0 +1,6 @@
+# shulker_box_broken_by_piston-min: the smallest world that still parts where shulker_box_broken_by_piston.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED non-local shape
+# source: 7 lines, 259 cells; here: 3 lines, 1 cells
+box -3 -2 -3 18 8 18
+ticks 1
+set 5 1 8 minecraft:shulker_box[facing=up]

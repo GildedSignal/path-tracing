@@ -1,0 +1,6 @@
+# wolf_and_sheep-min: the smallest world that still parts where wolf_and_sheep.txt does (oracles/nature/shrink.sh)
+# signature: FAIL sheep: its random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 6 lines, 256 cells; here: 3 lines, 0 cells
+box 0 -2 0 15 6 15
+ticks 1
+at 0 summon minecraft:sheep 8.5 1 7.5 0 0 0 0
