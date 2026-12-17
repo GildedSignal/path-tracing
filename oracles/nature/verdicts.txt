@@ -170,8 +170,8 @@ box_39.txt PASS
 box_40-min.txt PASS
 box_40.txt FAIL
 breaks_on_contact_frogspawn.txt PASS
-brewing_bottles_rewritten-min.txt FAIL
-brewing_bottles_rewritten.txt FAIL
+brewing_bottles_rewritten-min.txt PASS
+brewing_bottles_rewritten.txt PASS
 brewing_hopper_feed-min.txt FAIL
 brewing_hopper_feed.txt FAIL
 brush_high.txt PASS
@@ -289,6 +289,7 @@ end_crystal_arrow-min-min.txt INERT
 end_crystal_arrow-min.txt INERT
 end_crystal_arrow.txt FAIL
 end_crystal_arrow_wide.txt FAIL
+enderman_in_water-min-min.txt FAIL
 enderman_in_water-min.txt FAIL
 enderman_in_water.txt FAIL
 enderman_still-min.txt PASS
@@ -331,6 +332,7 @@ inside_obstructed.txt PASS
 into_wire.txt PASS
 iron_door_by_placed_signal.txt PASS
 iron_golem_stand.txt FAIL
+iron_golem_still-min-min.txt FAIL
 iron_golem_still-min.txt FAIL
 iron_golem_still.txt FAIL
 item_drop_ice.txt PASS
@@ -370,8 +372,8 @@ magma_cube_hop-min.txt FAIL
 magma_cube_hop.txt FAIL
 minecart_on_rail-min.txt PASS
 minecart_on_rail.txt PASS
-nether_anchor_charge-min.txt REFUSED
-nether_anchor_charge.txt REFUSED
+nether_anchor_charge-min.txt PASS
+nether_anchor_charge.txt PASS
 nether_bed.txt FAIL
 nether_bed_half_gone.txt FAIL
 nether_bed_use.txt FAIL
@@ -519,6 +521,7 @@ up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
 villager_finds_bed.txt FAIL
+villager_still-min-min.txt FAIL
 villager_still-min.txt FAIL
 villager_still.txt FAIL
 villager_wants_the_loaf.txt FAIL
