@@ -834,22 +834,7 @@ impl<C, F> Wheel<C, F> {
     where
         C: Kind,
     {
-        let column = entry.class().column();
-        let key = entry.key();
-        let handle = match self.free.pop() {
-            Some(handle) => {
-                self.slots[handle as usize] = Some(entry);
-                handle
-            }
-            None => {
-                self.slots.push(Some(entry));
-                (self.slots.len() - 1) as u32
-            }
-        };
-        self.index.insert(handle, self.slots[handle as usize].as_ref().expect("a filled slot").deps());
-        let at = self.insert_at(column, key);
-        self.columns[column].insert(at, handle);
-        handle
+        self.install(None, entry).expect("a free or fresh handle")
     }
 
     /// Put a claim in a slot that already exists, under its own handle: the key, the column, the
@@ -863,21 +848,36 @@ impl<C, F> Wheel<C, F> {
     where
         C: Kind,
     {
-        let Some(old) = self.slots.get(handle as usize).and_then(Option::as_ref) else {
-            return false;
+        self.install(Some(handle), entry).is_some()
+    }
+
+    /// The install both verbs above are: a handle lands in its column at its key, its deps in the
+    /// index and its entry in its slot. `slot` is the handle the claim keeps, or `None` for a free or
+    /// fresh one; a handle nobody placed is refused rather than silently inserted.
+    fn install(&mut self, slot: Option<u32>, entry: Certificate<C, F>) -> Option<u32>
+    where
+        C: Kind,
+    {
+        let handle = match slot {
+            Some(handle) if self.entry(handle).is_some() => handle,
+            Some(_) => return None,
+            None => self.free.pop().unwrap_or_else(|| { self.slots.push(None); self.slots.len() as u32 - 1 }),
         };
-        let (from, to) = (old.class().column(), entry.class().column());
-        let key = entry.key();
-        self.columns[from].retain(|h| *h != handle);
-        if to != from {
-            self.columns[to].retain(|h| *h != handle);
-        }
-        self.resting.retain(|h| *h != handle);
+        let (key, class) = (entry.key(), entry.class());
         self.index.insert(handle, entry.deps());
         self.slots[handle as usize] = Some(entry);
-        let at = self.insert_at(to, key);
-        self.columns[to].insert(at, handle);
-        true
+        self.unlink(handle);
+        let at = self.insert_at(class.column(), key);
+        self.columns[class.column()].insert(at, handle);
+        Some(handle)
+    }
+
+    /// Take a handle out of every column and out of the resting list, wherever its claim had put it.
+    fn unlink(&mut self, handle: u32) {
+        for column in &mut self.columns {
+            column.retain(|h| *h != handle);
+        }
+        self.resting.retain(|h| *h != handle);
     }
 
     /// Take an entry off the wheel: its column, its resting list, and its slot. The handle returns
@@ -890,11 +890,10 @@ impl<C, F> Wheel<C, F> {
         let Some(slot) = self.slots.get_mut(handle as usize) else {
             return false;
         };
-        let Some(entry) = slot.take() else {
+        if slot.take().is_none() {
             return false;
-        };
-        self.columns[entry.class().column()].retain(|h| *h != handle);
-        self.resting.retain(|h| *h != handle);
+        }
+        self.unlink(handle);
         self.free.push(handle);
         true
     }

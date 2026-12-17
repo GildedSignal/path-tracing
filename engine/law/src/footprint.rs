@@ -243,6 +243,13 @@ impl<'a, W: World> RecordingWorld<'a, W> {
     fn environment(&self, read: EnvironmentRead) {
         self.tape.borrow_mut().environment.push(read);
     }
+
+    /// One read of the inner world's environment, recorded as the `EnvironmentRead` that carries
+    /// it: the value and the fact a re-derivation is given are the same read, so they cannot part.
+    fn note<T: Copy>(&self, read: impl FnOnce(T) -> EnvironmentRead, value: T) -> T {
+        self.environment(read(value));
+        value
+    }
 }
 
 fn cells(lo: BlockPos, hi: BlockPos, mut visit: impl FnMut(BlockPos)) {
@@ -311,36 +318,12 @@ impl<W: World> World for RecordingWorld<'_, W> {
         self.observe_region(Query::Shape, lo, hi);
         self.world.visit_collision_cells(bounds, lo, hi, visit)
     }
-    fn has_fluid(&self) -> bool {
-        let value = self.world.has_fluid();
-        self.environment(EnvironmentRead::HasFluid(value));
-        value
-    }
-    fn has_inside_effects(&self) -> bool {
-        let value = self.world.has_inside_effects();
-        self.environment(EnvironmentRead::HasInsideEffects(value));
-        value
-    }
-    fn min_y(&self) -> i32 {
-        let value = self.world.min_y();
-        self.environment(EnvironmentRead::MinY(value));
-        value
-    }
-    fn fast_lava(&self) -> bool {
-        let value = self.world.fast_lava();
-        self.environment(EnvironmentRead::FastLava(value));
-        value
-    }
-    fn difficulty(&self) -> u8 {
-        let value = self.world.difficulty();
-        self.environment(EnvironmentRead::Difficulty(value));
-        value
-    }
-    fn natural_regeneration(&self) -> bool {
-        let value = self.world.natural_regeneration();
-        self.environment(EnvironmentRead::NaturalRegeneration(value));
-        value
-    }
+    fn has_fluid(&self) -> bool { self.note(EnvironmentRead::HasFluid, self.world.has_fluid()) }
+    fn has_inside_effects(&self) -> bool { self.note(EnvironmentRead::HasInsideEffects, self.world.has_inside_effects()) }
+    fn min_y(&self) -> i32 { self.note(EnvironmentRead::MinY, self.world.min_y()) }
+    fn fast_lava(&self) -> bool { self.note(EnvironmentRead::FastLava, self.world.fast_lava()) }
+    fn difficulty(&self) -> u8 { self.note(EnvironmentRead::Difficulty, self.world.difficulty()) }
+    fn natural_regeneration(&self) -> bool { self.note(EnvironmentRead::NaturalRegeneration, self.world.natural_regeneration()) }
     fn extra_collisions(&self, bounds: Aabb, context: CollisionContext) -> Vec<VoxelShape> {
         let shapes = self.world.extra_collisions(bounds, context);
         self.environment(EnvironmentRead::ExtraCollisions { bounds, context, shapes: shapes.clone() });

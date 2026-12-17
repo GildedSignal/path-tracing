@@ -95,29 +95,15 @@ impl PlayerState {
         self.profile.soul_speed_active = holds;
     }
 
-    pub fn soul_speed_holds(
-        active: bool,
-        riding: bool,
-        flying: bool,
-        on_ground: bool,
-        on_soul_speed_block: bool,
-    ) -> bool {
-        MovementEnchantments::soul_speed_holds(active, riding, flying, on_ground, on_soul_speed_block)
-    }
-
     pub fn soul_speed_modifier_for(level: u8) -> Option<SpeedModifier> {
         MovementEnchantments { soul_speed: level, ..Default::default() }.soul_speed_modifier()
     }
 
     /// `protection.json`: `add` linear (1.0, 1.0) EPF per piece.
-    pub fn protection_epf_for(level: u8) -> f32 {
-        if level == 0 { 0.0 } else { linear_level_value(1.0, 1.0, level) }
-    }
+    pub fn protection_epf_for(level: u8) -> f32 { add_linear(1.0, 1.0, level) }
 
     /// `feather_falling.json`: `add` linear (3.0, 3.0) EPF on `is_fall && !bypasses_invulnerability`.
-    pub fn feather_falling_epf_for(level: u8) -> f32 {
-        if level == 0 { 0.0 } else { linear_level_value(3.0, 3.0, level) }
-    }
+    pub fn feather_falling_epf_for(level: u8) -> f32 { add_linear(3.0, 3.0, level) }
 
     /// `LivingEntity.getJumpBoostPower()`: `0.1f * ((float)amplifier + 1.0f)` when active, else `0.0f`.
     pub fn jump_boost_power(&self) -> f32 {
@@ -154,14 +140,12 @@ impl PlayerState {
 
     // AttributeInstance.calculateValue; LivingEntity.setSprinting; RangedAttribute.sanitizeValue
     pub fn movement_speed_value(&self) -> f64 {
+        // One multiplied-total modifier: the effect rows and the sprint flag are the same row.
+        let multiplied_total = |id: &str, amount: f64| Modifier { key: scale::key(id), amount, phase: Phase::MultipliedTotal };
         let effect = |id: &str, amplifier: Option<u8>, per_amplifier: f64| {
             amplifier
                 .filter(|_| !self.profile.speed_modifiers.iter().any(|m| m.id == id))
-                .map(|amp| Modifier {
-                    key: scale::key(id),
-                    amount: per_amplifier * ((amp as i32 + 1) as f64),
-                    phase: Phase::MultipliedTotal,
-                })
+                .map(|amp| multiplied_total(id, per_amplifier * ((amp as i32 + 1) as f64)))
         };
         let speed = effect("minecraft:effect.speed", self.profile.speed_effect, 0.20000000298023224f64);
         let slowness = effect("minecraft:effect.slowness", self.profile.slowness_effect, -0.15000000596046448f64);
@@ -173,11 +157,7 @@ impl PlayerState {
             };
             return if value.is_nan() { 0.0 } else { value.clamp(0.0, 1024.0) };
         }
-        let sprint = Modifier {
-            key: scale::key("minecraft:sprinting"),
-            amount: 0.3f32 as f64,
-            phase: Phase::MultipliedTotal,
-        };
+        let sprint = multiplied_total("minecraft:sprinting", 0.3f32 as f64);
         let mut modifiers: Vec<Modifier> = Vec::with_capacity(self.profile.speed_modifiers.len() + 3);
         modifiers.extend(self.profile.speed_modifiers.iter().map(|m| Modifier {
             key: scale::key(&m.id),
@@ -193,9 +173,10 @@ impl PlayerState {
 // Equipment-driven movement enchantments, from the 26.2 jar:
 // `data/minecraft/enchantment/{soul_speed,depth_strider,swift_sneak}.json` (mirrored by the
 // `Enchantments` bootstrap constants).
-// `LevelBasedValue.Linear.calculate`: `base + per_level_above_first * (level - 1)`, f32, product first.
-fn linear_level_value(base: f32, per_level_above_first: f32, level: u8) -> f32 {
-    base + per_level_above_first * (level as i32 - 1) as f32
+/// An `add_value` effect at enchantment level `level`: nothing at level 0, else the enchantment
+/// table's one linear row (`LevelBasedValue.Linear.calculate`, `items::linear`, f32, product first).
+fn add_linear(base: f32, per_level_above_first: f32, level: u8) -> f32 {
+    if level == 0 { 0.0 } else { crate::items::linear(base, per_level_above_first, level as i32) }
 }
 
 /// Boots and leggings movement enchantments; level 0 = not enchanted. Max level 3 for all three.
@@ -215,33 +196,19 @@ impl MovementEnchantments {
     pub fn soul_speed_modifier(&self) -> Option<SpeedModifier> {
         (self.soul_speed > 0).then(|| SpeedModifier {
             id: "minecraft:enchantment.soul_speed/feet".to_owned(),
-            amount: linear_level_value(0.0405, 0.0105, self.soul_speed) as f64,
+            amount: crate::items::linear(0.0405, 0.0105, self.soul_speed as i32) as f64,
             operation: SpeedOperation::AddValue,
         })
     }
 
     /// Soul Speed's second effect: `movement_efficiency` +1.0, a constant `add_value`.
-    pub fn soul_speed_movement_efficiency(&self) -> f32 {
-        (self.soul_speed > 0).then_some(1.0).unwrap_or(0.0)
-    }
+    pub fn soul_speed_movement_efficiency(&self) -> f32 { if self.soul_speed > 0 { 1.0 } else { 0.0 } }
 
     /// Depth Strider on `water_movement_efficiency` (base 0.0): `add_value`, linear (0.33333334, 0.33333334).
-    pub fn depth_strider_water_efficiency(&self) -> f32 {
-        if self.depth_strider == 0 {
-            0.0
-        } else {
-            linear_level_value(0.33333334, 0.33333334, self.depth_strider)
-        }
-    }
+    pub fn depth_strider_water_efficiency(&self) -> f32 { add_linear(0.33333334, 0.33333334, self.depth_strider) }
 
     /// Swift Sneak on `sneaking_speed` (base 0.3): `add_value`, linear (0.15, 0.15).
-    pub fn swift_sneak_sneaking_speed(&self) -> f32 {
-        if self.swift_sneak == 0 {
-            0.3
-        } else {
-            (0.3f64 + linear_level_value(0.15, 0.15, self.swift_sneak) as f64) as f32
-        }
-    }
+    pub fn swift_sneak_sneaking_speed(&self) -> f32 { (0.3f64 + add_linear(0.15, 0.15, self.swift_sneak) as f64) as f32 }
 
     /// Soul-speed condition from `soul_speed.json`: holds while `!riding && !flying` and
     /// `(on_soul_speed_block || (active && !on_ground))`.
@@ -254,5 +221,4 @@ impl MovementEnchantments {
     ) -> bool {
         !riding && !flying && (on_soul_speed_block || active && !on_ground)
     }
-
 }
