@@ -118,13 +118,13 @@ box_04.txt FAIL
 box_05.txt FAIL
 box_06.txt FAIL
 box_07.txt FAIL
-box_08.txt FAIL
+box_08.txt PASS
 box_09-min.txt PASS
 box_09.txt FAIL
 box_10.txt FAIL
 box_11-min.txt FAIL
 box_11.txt FAIL
-box_12.txt FAIL
+box_12.txt PASS
 box_13.txt FAIL
 box_14.txt FAIL
 box_15.txt FAIL
@@ -134,9 +134,9 @@ box_17.txt FAIL
 box_18.txt FAIL
 box_19.txt FAIL
 box_20.txt FAIL
-box_21.txt FAIL
+box_21.txt PASS
 box_22.txt FAIL
-box_23-min.txt FAIL
+box_23-min.txt PASS
 box_23.txt FAIL
 box_24-min.txt PASS
 box_24.txt FAIL
@@ -404,7 +404,7 @@ skeleton_in_daylight-min.txt PASS
 skeleton_in_daylight.txt FAIL
 slime_honey_split.txt PASS
 slime_structure.txt PASS
-smoke.txt FAIL
+smoke.txt PASS
 source_beside_wire.txt PASS
 step_up.txt PASS
 sticky_pull.txt PASS
