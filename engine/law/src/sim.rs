@@ -77,6 +77,13 @@ fn zyx(p: BlockPos) -> (i32, i32, i32) {
     (p[2], p[1], p[0])
 }
 
+/// `Entity.getOnPosLegacy` = `getOnPos(0.2f)`: the cell a landing is priced, hooked and bounced at —
+/// two tenths below the body's point, so a body on a slab names the slab and not the air under it.
+#[inline]
+fn on_pos_legacy(at: Vec3) -> BlockPos {
+    block_pos(Vec3::new(at.x, at.y - 0.2f32 as f64, at.z))
+}
+
 /// `Blocks.REDSTONE_BLOCK`: the one source that is not a device. It answers 15 into every side and
 /// strongly powers nothing (its `getDirectSignal` is the block default), so a wire beside it reads 15
 /// and a conductor it touches is not powered through it.
@@ -536,6 +543,11 @@ pub struct FallingEntity {
     pub fall_damage_per_distance: f32,
     pub fall_damage_max: i32,
     pub removed: bool,
+    /// `Entity.remainingFireTicks`: lava lights it (`igniteForSeconds(15)`), a water cell puts it
+    /// out (`clearFire`), and the tick that puts it out draws twice from the body's own random
+    /// (`playEntityOnFireExtinguishedSound`). A falling block's own `tick` never runs `baseTick`, so
+    /// the count only moves when a cell it meets says so.
+    pub remaining_fire_ticks: i32,
     /// The body's own random (`Entity.random`). The jar seeds it from `RandomSupport.generateUniqueSeed`,
     /// a clock in the game, so the seed is an input: whoever knows it (nature's `R` line) sets it.
     pub random: crate::math::JavaRandom,
@@ -971,6 +983,10 @@ pub struct SimWorld<'a, W: World> {
     moving_pistons: HashMap<BlockPos, MovingPistonEntry>,
     moving_piston_order: Vec<BlockPos>,
     pub falling_blocks: Vec<FallingEntity>,
+    /// The falling bodies born in the tick now running, which the level has not listed yet: a body
+    /// joins the list only once it has survived its birth tick, and the entity pass ticks it that
+    /// tick (its id is the newest, so it ticks last).
+    falling_born: Vec<FallingEntity>,
     pub boats: Vec<SimBoat>,
     pub pearls: Vec<SimPearl>,
     /// The world's items, in the order they were dropped: what a broken cell leaves behind.
@@ -1035,6 +1051,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             moving_pistons: HashMap::new(),
             moving_piston_order: Vec::new(),
             falling_blocks: Vec::new(),
+            falling_born: Vec::new(),
             boats: Vec::new(),
             pearls: Vec::new(),
             items: Vec::new(),
@@ -1664,6 +1681,28 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
+    /// `RedStoneWireBlock.checkCornerChangeAt @0-60`: a cell that is not wire answers nothing, and a
+    /// wire's own six neighbours are told, then each of their six. The guard is what keeps a wire's
+    /// placement from reaching two cells away through a cell that is not wire — a lake beside a wire
+    /// would otherwise hear the placement and cool its lava.
+    fn check_corner_change_at(
+        &mut self,
+        mut queue: Option<&mut NeighborQueue<BlockId>>,
+        pos: BlockPos,
+        wire_id: BlockId,
+    ) {
+        if self.cell(pos).block() != wire_id {
+            return;
+        }
+        self.enqueue_update_neighbors(queue.as_deref_mut(), pos, wire_id, None);
+        for dir in Direction::ALL {
+            self.enqueue_update_neighbors(queue.as_deref_mut(), dir.relative_by(pos, 1), wire_id, None);
+        }
+    }
+
+    /// `RedStoneWireBlock.updateNeighborsOfNeighboringWires @0-117`: the arm cells a wire reads once
+    /// it is placed — the four beside it, then the cell above a conductor beside it or the cell below
+    /// a hole beside it, each asked through [`Self::check_corner_change_at`] in that order.
     fn update_wire_neighbors(
         &mut self,
         mut queue: Option<&mut NeighborQueue<BlockId>>,
@@ -1671,14 +1710,16 @@ impl<'a, W: World> SimWorld<'a, W> {
         wire_id: BlockId,
     ) {
         for dir in Direction::HORIZONTAL {
+            self.check_corner_change_at(queue.as_deref_mut(), dir.relative_by(pos, 1), wire_id);
+        }
+        for dir in Direction::HORIZONTAL {
             let side = dir.relative_by(pos, 1);
-            self.enqueue_update_neighbors(queue.as_deref_mut(), side, wire_id, None);
             let target = if self.cell(side).is_redstone_conductor() {
                 Direction::Up.relative_by(side, 1)
             } else {
                 Direction::Down.relative_by(side, 1)
             };
-            self.enqueue_update_neighbors(queue.as_deref_mut(), target, wire_id, None);
+            self.check_corner_change_at(queue.as_deref_mut(), target, wire_id);
         }
     }
 
@@ -3272,12 +3313,12 @@ impl<'a, W: World> SimWorld<'a, W> {
             CellState::Falling(k) => falling::breaks_on_landing(k),
             _ => false,
         };
-        let idx = self.falling_blocks.len();
+        let idx = self.falling_born.len(); // this tick's born list, not the level's: it lists after
         // The body's own random is one unseeded source, created with it (`Entity`'s constructor),
         // so it takes this scenario's next seed even though nothing here draws from it yet: the
         // seed clock is the level's, every body advances it once.
         let random = crate::math::JavaRandom::new(self.unseeded_seed());
-        self.falling_blocks.push(FallingEntity {
+        self.falling_born.push(FallingEntity {
             pos: Vec3::new(x, y, z),
             vel: Vec3::default(),
             yaw: 0.0,
@@ -3292,6 +3333,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             fall_damage_per_distance: per_dist,
             fall_damage_max: max_dmg,
             removed: false,
+            remaining_fire_ticks: 0,
             random,
         });
         idx
@@ -3654,6 +3696,12 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     fn tick_falling_blocks(&mut self) -> usize {
         let mut ticked = 0usize;
+        // Bodies the cells' or the fluids' phase made in this tick join the list here, in the order
+        // they were made, and the one entity loop walks them last: `ServerLevel` numbers a body from
+        // one counter, so a born body's id is the newest and its turn the last of its birth tick.
+        let listed = self.falling_blocks.len();
+        let born = std::mem::take(&mut self.falling_born);
+        self.falling_blocks.extend(born);
         let len = self.falling_blocks.len();
         for i in 0..len {
             if self.falling_blocks[i].removed {
@@ -3778,6 +3826,36 @@ impl<'a, W: World> SimWorld<'a, W> {
                 let ask = crate::block_hooks::evaluate_entity_inside(state, crate::block_hooks::HookEntityKind::FallingBlock, Default::default());
                 if let crate::block_hooks::WorldHookAction::DestroyBlock { drop } = ask.action { self.destroy_block(pos, drop); }
             }
+            // The fluids the sweep crossed, read through the box that swept: `lavaIgnite` lights the
+            // body for three hundred ticks, a water cell puts the fire out (`clearFire`), and the
+            // tick that puts it out pays `playEntityOnFireExtinguishedSound`'s two draws of the body's
+            // own random. `burned` is the fire the tick began with (`Entity.applyEffectsFromBlocks
+            // @76-113`): the sound is the transition's, not the state's, so standing in water is
+            // silent and only the tick the water reaches the body is heard.
+            let swept = bounds.expand(moved);
+            let (slo, shi) = (block_pos(swept.min), block_pos(swept.max));
+            let burned = fb.remaining_fire_ticks > 0;
+            // The cells are visited the way the move meets them — top first on the way down — because
+            // the last cell's row is the one that stands: a body that sinks through lava into the
+            // water under it is put out, and one that rises out of water into lava is lit.
+            for step in 0..=(shi[1] - slo[1]) {
+                let y = if moved.y < 0.0 { shi[1] - step } else { slo[1] + step };
+                for x in slo[0]..=shi[0] {
+                    for z in slo[2]..=shi[2] {
+                        let fluid = self.cell([x, y, z]).model_block().fluid;
+                        if fluid.kind == FluidKind::Empty { continue; }
+                        let corner = Vec3::new(x as f64, y as f64, z as f64);
+                        let top = (y as f32 + fluid.surface_height(&self.world, [x, y, z])) as f64;
+                        let surface = VoxelShape::boxes(&[Aabb::new(corner.x, corner.y, corner.z, corner.x + 1.0, top, corner.z + 1.0)]);
+                        if !bounds.collided_along(moved, &surface) { continue; }
+                        fb.remaining_fire_ticks = match fluid.kind {
+                            FluidKind::Lava => falling::ignited(fb.remaining_fire_ticks),
+                            _ => falling::cleared_fire(fb.remaining_fire_ticks),
+                        };
+                    }
+                }
+            }
+            falling::extinguished_sound(burned, fb.remaining_fire_ticks > 0, &mut fb.random);
 
             let solidify_powder = if is_concrete_powder {
                 let neigh_water = self.water_sides(bpos);
@@ -3855,6 +3933,18 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
             self.falling_blocks[i] = fb;
+        }
+        // `ServerLevel`'s list is `getAllEntities` at the tick's end: a body born in this tick and
+        // discarded by it is not in that list at all — the fall it made is a block write and, at
+        // most, a dropped item, and the trace names neither. Its index was handed to nobody, so the
+        // bodies born after it close the gap.
+        let mut i = listed.min(self.falling_blocks.len());
+        while i < self.falling_blocks.len() {
+            if self.falling_blocks[i].removed {
+                self.falling_blocks.remove(i);
+            } else {
+                i += 1;
+            }
         }
         ticked
     }
@@ -4019,6 +4109,16 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.items.len() - 1
     }
 
+    /// `Entity.restituteMovementAfterCollisions`'s vertical branch for a body that is not living:
+    /// `getEntityBounciness` answers zero, so only a cell with a restitution of its own throws the
+    /// body back, at eight tenths of it, and only a landing faster than its own gravity.
+    fn landing_bounce(&self, at: Vec3, wanted: Vec3, moved: crate::basis::body::Moved) -> f64 {
+        if !moved.below() || -wanted.y < crate::basis::body::ITEM.gravity { return 0.0; }
+        let block = self.world().block(on_pos_legacy(at));
+        if block.suppresses_bounce { return 0.0; }
+        (block.bounce * 0.8f32) as f64
+    }
+
     /// `ItemEntity.tick` for every body the world holds. `items::tick` is the row (its schedule, its
     /// fluid float, its move, its drag, its bounce, its age); the world here reads what the row
     /// cannot: the fluid the body stands in, the sweep it moves through, and the friction of the
@@ -4069,6 +4169,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `first_tick` however long it waited to be walked.
             let now = (self.game_time - it.first_tick + 1) as i32;
             let random = &mut it.random;
+            // The sweep `Entity.move` was handed and the one it gave back: the row reads both.
+            let mut swept = None;
             let escape = |at: Vec3, v: Vec3| {
                 // `ItemEntity.tick` 153-218: `noPhysics = !noCollision(bb.deflate(1e-7))`.
                 let b = crate::items::aabb(at);
@@ -4080,10 +4182,23 @@ impl<'a, W: World> SimWorld<'a, W> {
             let events = crate::items::tick(&mut it.body, now, fluid, friction, escape, |at, wanted| {
                 // `AbstractBoat.maxUpStep() == 0.0f`'s cousin: a non-living body never steps up, so
                 // the move is the sweep alone (`Entity.collide` with no candidate heights).
-                self.swept_move(crate::items::aabb(at), wanted, 0.0)
+                let moved = self.swept_move(crate::items::aabb(at), wanted, 0.0);
+                swept = Some((wanted, moved));
+                moved
             });
             if events.despawn {
                 it.removed = true;
+            }
+            // The bounce `Entity.move` makes inside the sweep, which `items::tick`'s `settle` cannot
+            // see: the cell below throws the body back and the tick's own drag cuts what it gave.
+            if let Some((wanted, moved)) = swept {
+                let m = crate::basis::body::Moved::new(wanted, moved);
+                let bounce = self.landing_bounce(it.body.position, wanted, m);
+                if bounce > 0.0 {
+                    let mut v = wanted;
+                    m.restitute(&mut v, 0.0, bounce, || (crate::basis::body::ITEM.gravity, crate::basis::body::ITEM.drag_y));
+                    it.body.velocity.y = v.y * crate::basis::body::ITEM.drag_y as f64;
+                }
             }
             // `LavaFluid.entityInside`: the tick's walk burns a body its box crosses, one
             // `Entity.lavaHurt` per lava cell (`runAfter(LAVA_IGNITE)` queues one per cell the walk

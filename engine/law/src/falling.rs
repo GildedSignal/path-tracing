@@ -131,6 +131,36 @@ pub const ANVIL_MAX_DAMAGE: i32 = 40;
 /// an anvil's `setHurtsEntities` naming the same number. A sand that hurts nothing still carries it.
 pub const FALL_HURT_MAX: i32 = 40;
 
+/// `Entity.lavaIgnite @0-15` → `igniteForSeconds(15)` → `igniteForTicks(300)`: a body that already
+/// carries a longer burn keeps it (`igniteForTicks @0-17` writes only when the count is short), so
+/// a falling block that stays in lava stays at three hundred.
+pub const LAVA_IGNITE_TICKS: i32 = 300;
+
+/// `Entity.lavaIgnite` on a body whose fire is already counted down: the longer of the two.
+#[inline]
+pub const fn ignited(remaining_fire_ticks: i32) -> i32 {
+    if remaining_fire_ticks < LAVA_IGNITE_TICKS { LAVA_IGNITE_TICKS } else { remaining_fire_ticks }
+}
+
+/// `Entity.clearFire @0-12`: `setRemainingFireTicks(min(0, remainingFireTicks))` — the water's
+/// `InsideBlockEffectType.EXTINGUISH` row.
+#[inline]
+pub const fn cleared_fire(remaining_fire_ticks: i32) -> i32 {
+    if remaining_fire_ticks < 0 { remaining_fire_ticks } else { 0 }
+}
+
+/// `Entity.applyEffectsFromBlocks @76-113` and `Entity.playEntityOnFireExtinguishedSound @0-67`: a
+/// body that was on fire and is not any more plays the extinguish sound, whose pitch is
+/// `1.6f + (nextFloat - nextFloat) * 0.4f` — **two** draws of the body's own random. The sound is the
+/// transition's, not the state's, and a world with no player in earshot still pays the draws.
+#[inline]
+pub fn extinguished_sound(was_on_fire: bool, now_on_fire: bool, random: &mut crate::math::JavaRandom) {
+    if was_on_fire && !now_on_fire {
+        random.next_float();
+        random.next_float();
+    }
+}
+
 /// `SpeleothemBlock.MAX_STALACTITE_HEIGHT_FOR_DAMAGE_CALCULATION` (`<clinit>` `bipush 6`).
 pub const STALACTITE_MIN_DAMAGE_HEIGHT: i32 = 6;
 
