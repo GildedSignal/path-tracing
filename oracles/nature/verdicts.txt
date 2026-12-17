@@ -377,10 +377,10 @@ minecart_on_rail-min.txt PASS
 minecart_on_rail.txt PASS
 nether_anchor_charge-min.txt PASS
 nether_anchor_charge.txt PASS
-nether_bed.txt FAIL
-nether_bed_half_gone.txt FAIL
+nether_bed.txt PASS
+nether_bed_half_gone.txt PASS
 nether_bed_use.txt FAIL
-nether_bed_wide.txt FAIL
+nether_bed_wide.txt PASS
 no_frame_gap.txt PASS
 observer_clock.txt PASS
 obsidian_blocks.txt PASS
@@ -509,7 +509,7 @@ suspicious_sand_h5.txt PASS
 sweep_off_boxed_item.txt PASS
 through_wire.txt PASS
 tnt_primed-min.txt PASS
-tnt_primed.txt FAIL
+tnt_primed.txt PASS
 torch_and_lamp-min.txt PASS
 torch_and_lamp.txt PASS
 torch_clock-min.txt PASS
