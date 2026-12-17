@@ -611,6 +611,20 @@ pub const ENDER_PEARL: &str = "minecraft:ender_pearl";
 /// owns it, not the level's entity loop. `None` is a pearl with no owner at all (a summoned one).
 pub const PLAYER_OWNER: usize = usize::MAX;
 
+/// One place's body: the seats [`crate::containers`]' rows hand over, the counter that releases a
+/// hopper (`cooldownTime`, with the tick it last landed on in `ticked`, which `tryMoveInItem`'s
+/// one-tick rule reads), and a stand's brew clock with the three bits its last tick wrote
+/// (`lastPotionCount`, a `boolean[]` the constructor leaves **null**). One struct, because one
+/// block entity holds one place's whole state whatever the row.
+#[derive(Clone, Debug, Default)]
+pub struct SimPlace {
+    pub seats: [crate::items::SlotStack; 5],
+    pub left: i32,
+    pub ticked: i64,
+    pub brew: crate::containers::Brew,
+    pub bits: Option<[bool; 3]>,
+}
+
 /// One `ItemEntity` in this world: the row's body (`items::ItemBody`, which carries the position,
 /// the velocity, the id its cadence reads and the `Rest` the four crossings come from) plus what
 /// the trace prints and the row cannot derive — its yaw, its own random, and the tick it was born
@@ -1302,6 +1316,10 @@ pub struct SimWorld<'a, W: World> {
     pub player: Option<SimPlayer>,
     pub pressure_plate_positions: BTreeSet<BlockPos>,
     pub tripwire_positions: BTreeSet<BlockPos>,
+    /// The places with a body ([`SimPlace`]), in the order the jar made them: a place is its seats,
+    /// and the stand's three bottle bits are written from them. `Level.tickBlockEntities` walks the
+    /// block entities in the order they were created, which is this list's order.
+    pub places: Vec<(BlockPos, SimPlace)>,
     /// The daylight detectors the world holds: the one class whose field moves on a clock rather
     /// than on an edit, so the block-entity phase walks them on the sky's beat
     /// ([`Self::tick_daylight`]).
@@ -1372,6 +1390,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             player: None,
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
+            places: Vec::new(),
             daylight_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
@@ -1750,6 +1769,7 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         let moved_by_piston = (flags & update_flags::MOVE_BY_PISTON) != 0;
         if old_cell.block() != new_cell.block() {
+            self.place_written(pos, &new_cell);
             self.on_remove(queue.as_deref_mut(), pos, &old_cell, moved_by_piston);
         }
         if update_flags::triggers_on_place(flags) {
@@ -3327,6 +3347,49 @@ impl<'a, W: World> SimWorld<'a, W> {
             };
             self.set_cell_with_flags(pos, restored, set_block_flags::FINAL_RESTORE);
         }
+    }
+
+    /// `Level.setBlock`'s block-entity half (`LevelChunk.setBlockState`: the old entity is taken
+    /// away and the new state's made): a place this world holds a body for is created with its cell
+    /// and discarded when the cell stops being one. A state of the *same* block keeps its body,
+    /// which is why the caller only asks when the block changed.
+    fn place_written(&mut self, pos: BlockPos, new_cell: &StateId) {
+        if new_cell.block().name() == "brewing_stand" {
+            if !self.places.iter().any(|(at, _)| *at == pos) {
+                self.places.push((pos, SimPlace::default()));
+            }
+        } else if let Some(at) = self.places.iter().position(|(at, _)| *at == pos) {
+            self.places.remove(at);
+        }
+    }
+
+    /// `Level.tickBlockEntities` for the places this world holds a body for, in the order they were
+    /// made: a brewing stand's `serverTick` (`@0-305`). Its three `HAS_BOTTLE` bits are written from
+    /// the seats with flags `2` on the tick they move — the body's own write, no neighbour told —
+    /// and the body's **first** tick always writes them, because `lastPotionCount` is a `boolean[]`
+    /// the constructor leaves null and `Arrays.equals(bits, null)` is false. The ingredient slot's
+    /// mixes are `PotionBrewing`'s table and this world holds none, so `isBrewable` is false and no
+    /// brew starts; the fuel arm (`ItemTags.BREWING_FUEL`, `@13-46`) is the door the first scenario
+    /// that fuels a stand opens, and no seat of this world has held one yet.
+    fn tick_places(&mut self) -> usize {
+        let order: Vec<BlockPos> = self.places.iter().map(|(pos, _)| *pos).collect();
+        let mut ticked = 0usize;
+        for pos in order {
+            let cell = self.cell(pos);
+            if cell.block().name() != "brewing_stand" { continue; }
+            ticked += 1;
+            let Some(at) = self.places.iter().position(|(at, _)| *at == pos) else { continue };
+            let body = &mut self.places[at].1;
+            body.brew.tick(false, false, None);
+            if !crate::containers::potion_bits_written(&mut body.bits, &body.seats) { continue; }
+            let bits = body.bits.unwrap_or_default();
+            let mut state = cell;
+            for (bit, on) in bits.iter().enumerate() {
+                state = state.with(&format!("has_bottle_{bit}"), if *on { "true" } else { "false" });
+            }
+            self.set_cell_with_flags(pos, state, 2);
+        }
+        ticked
     }
 
     fn tick_block_entities(&mut self) -> usize {
@@ -5663,13 +5726,23 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn use_item_on(&mut self, pos: BlockPos, face: Direction, hand: crate::interact::Hand)
         -> Option<crate::interact::HandUse>
     {
-        let player = self.player.as_ref()?;
-        if player.removed { return None; }
-        let (crouching, pitch, yaw) = (player.state.crouching, player.state.pitch, player.state.yaw);
-        if player.held_item(hand).is_some_and(|item| crate::items_law::use_on_cell(item) == crate::items_law::UseOnCell::Place) {
+        let (crouching, pitch, yaw, hand_item) = {
+            let player = self.player.as_ref()?;
+            if player.removed { return None; }
+            (player.state.crouching, player.state.pitch, player.state.yaw, player.held_item(hand))
+        };
+        // `ServerPlayerGameMode.useItemOn` asks the cell's own `useItemOn` before the hand's item ever
+        // places, and a respawn anchor is the one family of [`crate::interact`]'s table a fuel in the
+        // hand reaches: [`Self::anchor_by_hand`] is that row.
+        if self.cell(pos).block().name() == "respawn_anchor" {
+            if let Some(answer) = self.anchor_by_hand(pos, hand, Direction::from_y_rot(yaw as f64)) {
+                return Some(answer);
+            }
+        }
+        if hand_item.is_some_and(|item| crate::items_law::use_on_cell(item) == crate::items_law::UseOnCell::Place) {
             // The one placement row the law states is the torch's; another block item is a family it
             // has no row for, and the caller names it rather than the law placing something else.
-            if player.held_item(hand) != Some("minecraft:torch") { return None; }
+            if hand_item != Some("minecraft:torch") { return None; }
             let ctx = crate::place::PlaceContext {
                 clicked_pos: face.relative(pos), clicked_face: face,
                 click_location: Vec3::new(pos[0] as f64 + 0.5, pos[1] as f64 + 0.5, pos[2] as f64 + 0.5),
@@ -5713,6 +5786,49 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         }
         Some(answer)
+    }
+
+    /// `RespawnAnchorBlock.useItemOn` (`@0-70`) at [`crate::interact::anchor_use_item_on`], into the
+    /// anchor's own `useWithoutItem` (`player::death::respawn_anchor_use`): one click on a charged
+    /// anchor. A glowstone in the hand charges while there is room — `CHARGE + 1` written with flags
+    /// `3` (`charge @0-93`: neighbours and clients, no shape pass) and one stack spent, the pitch the
+    /// charge plays being the fixed `1.0F` and so no draw. `OffHandFuel` is `PASS`: the off hand's own
+    /// click is the caller's next input, so this row answers nothing. `EmptyHand` is
+    /// `TRY_WITH_EMPTY_HAND`, and the anchor's row writes no cell either way: a level whose
+    /// `respawn_anchor_works` is true sets the player's spawn, a level without it explodes
+    /// ([`crate::blast::Blast::RESPAWN_ANCHOR`], the burst this world hands back rather than applies).
+    /// `None` is a PASS from that row — the anchor is uncharged, so the hand's own item places.
+    fn anchor_by_hand(&mut self, pos: BlockPos, hand: crate::interact::Hand, look: Direction)
+        -> Option<crate::interact::HandUse>
+    {
+        use crate::interact::{AnchorClick, HandUse};
+        use crate::player::death::{respawn_anchor_use, RespawnAnchorUse};
+        let cell = self.cell(pos);
+        let charges = cell.get("charges").and_then(|c| c.parse::<u8>().ok())?;
+        let (held_fuel, off_fuel) = {
+            let player = self.player.as_ref()?;
+            let fuel = |hand| player.held_item(hand).is_some_and(crate::interact::anchor_is_fuel);
+            (fuel(hand), fuel(crate::interact::Hand::Off))
+        };
+        let ctx = crate::interact::UseOnContext { pos, hand, is_client_side: false, look };
+        match crate::interact::anchor_use_item_on(charges, held_fuel, off_fuel, &ctx) {
+            AnchorClick::Charge { charges } => {
+                let state = cell.with("charges", &charges.to_string());
+                self.set_cell_with_flags(pos, state, 3);
+                let player = self.player.as_mut()?;
+                let slot = player.hand_slot(hand);
+                if let Some(stack) = player.slots.get_mut(&slot) {
+                    stack.count -= 1;
+                    if stack.count <= 0 { player.slots.remove(&slot); }
+                }
+                Some(HandUse::Wrote { state, flags: 3, water_tick: None, draws: false })
+            }
+            AnchorClick::OffHandFuel => None,
+            AnchorClick::EmptyHand => match respawn_anchor_use(charges, self.dimension.respawn_anchor_works) {
+                RespawnAnchorUse::Pass => None,
+                RespawnAnchorUse::SetSpawn | RespawnAnchorUse::Explode { .. } => Some(HandUse::Answered),
+            },
+        }
     }
 
     /// `HoneycombItem.useOn`: the hand's item, where it is the honeycomb's row
@@ -6038,8 +6154,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.entity_phase = false;
 
         // Phase 5: BlockEntities (moving pistons), then the one class whose field moves on the sky's
-        // clock rather than on an edit: the daylight detector's block entity, on its own beat.
-        let block_entities_ticked = self.tick_block_entities();
+        // clock rather than on an edit: the daylight detector's block entity, on its own beat. The
+        // places with seats tick in the same pass — one `tickBlockEntities` list in the jar.
+        let block_entities_ticked = self.tick_block_entities() + self.tick_places();
         let daylight_ticked = self.tick_daylight();
         self.ticking = false;
 

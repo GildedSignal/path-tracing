@@ -282,6 +282,16 @@ pub fn bottles_changed(last: &mut [bool; 3], seats: &[SlotStack]) -> bool {
     true
 }
 
+/// [`bottles_changed`] with the field's own null: `lastPotionCount` is a `boolean[]` that
+/// `BrewingStandBlockEntity.<init>` never sets, and `Arrays.equals(bits, null)` (`serverTick@221-230`)
+/// is false — so the first tick of a body writes the bits whatever the cell already says, and every
+/// later tick compares. The bits are kept `Some` from the first tick on.
+pub fn potion_bits_written(last: &mut Option<[bool; 3]>, seats: &[SlotStack]) -> bool {
+    let first = last.is_none();
+    let wrote = bottles_changed(last.get_or_insert([false; 3]), seats);
+    first || wrote
+}
+
 // ---------------------------------------------------------------------------------------------------
 // The shulker box: who has it open, and the two sounds that costs.
 // ---------------------------------------------------------------------------------------------------

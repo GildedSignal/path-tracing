@@ -1,6 +1,6 @@
 //! `sim_unblock_witness`: the entries `SimWorld` now offers the judge, one witness each.
 //!
-//! Five groups of rows, all of them `sim.rs`'s own wiring and none of them a second copy of a rule a
+//! Seven groups of rows, all of them `sim.rs`'s own wiring and none of them a second copy of a rule a
 //! module already states:
 //!
 //! - **one entity list.** `ServerLevel` walks one `entityTickList` in entity id order, so the
@@ -16,6 +16,10 @@
 //!   `place`/`combat`'s rows, driven by the body `SimWorld` holds.
 //! - **the primed block and the bed.** `tnt.rs`'s fuse and body, and `interact::bed_use` over the
 //!   level's own `DimensionSurface`.
+//! - **the anchor and a stand's bits.** `RespawnAnchorBlock.useItemOn` through `interact`'s row and
+//!   then its own `useWithoutItem` — which is why a glowstone in the hand charges before it could
+//!   ever place — and `BrewingStandBlockEntity.serverTick`'s three `HAS_BOTTLE` bits, written from
+//!   the body's seats and on the body's first tick whatever the cell already says.
 //! - **the sky's clock.** `/time set`'s markers move the day clock forward, and the daylight
 //!   detector reads it on its own `% 20` beat.
 //! - **the cart's ground flag**, which no tick writes.
@@ -308,6 +312,71 @@ fn a_bed_explodes_only_in_a_level_whose_rule_says_so() {
     assert_eq!(world.explode_bed([0, 1, 0]), Some(law::blast::Blast::BED));
     assert!(world.cell([0, 1, 0]).is_air(), "the foot goes");
     assert!(world.cell([0, 1, -1]).is_air(), "and the head with it");
+}
+
+// ============================================================================
+// The hand on a charged anchor, and the bits a stand writes from its seats
+// ============================================================================
+
+/// `RespawnAnchorBlock.useItemOn` (`@0-70`) at `interact::anchor_use_item_on` into its own
+/// `useWithoutItem` (`player::death::respawn_anchor_use`), the row `SimWorld::anchor_by_hand` wires.
+/// `nether_anchor_charge`'s own trace: `B 2 0 1 0 minecraft:respawn_anchor[charges=1]` through
+/// `charges=4`, the hand's `Inventory[0].count` 5→1, and the fifth click spending nothing because a
+/// full anchor passes to the row that sets the spawn. The glowstone is a placeable block, so the
+/// cell's row is what has to answer first; that is the whole parting the scenario named.
+#[test]
+fn a_glowstone_charges_the_anchor_it_is_used_on_and_stops_at_four() {
+    let base = ground();
+    let mut world = SimWorld::new(&base);
+    let anchor = [0, 1, 0];
+    world.set_cell_with_flags(anchor, StateId::of(BlockId::of("respawn_anchor"), &[("charges", "0")]), 3);
+    let mut player = SimPlayer::at(Vec3::new(0.5, 1.0, 2.5), 180.0, 0.0);
+    player.slots.insert(0, Stack { item: "minecraft:glowstone", count: 5 });
+    world.player = Some(player);
+    for expected in ["1", "2", "3", "4"] {
+        let answer = world.use_item_on(anchor, Direction::Up, Hand::Main);
+        assert!(
+            matches!(answer, Some(HandUse::Wrote { flags: 3, .. })),
+            "`charge` writes `CHARGE + 1` with flags 3: {answer:?}"
+        );
+        assert_eq!(world.cell(anchor).get("charges").as_deref(), Some(expected), "one glowstone, one charge");
+        let held = world.player.as_ref().and_then(|p| p.slots.get(&0)).map(|s| s.count);
+        assert_eq!(held, Some(5 - expected.parse::<i32>().expect("a count")), "the stack pays for each charge");
+    }
+    // The fifth click: `useItemOn` passes, `useWithoutItem` answers `SetSpawn` in a level whose
+    // `respawn_anchor_works` is true (the Nether), and nothing is written or spent.
+    world.dimension = law::entity_contact::DimensionSurface::NETHER;
+    assert_eq!(world.use_item_on(anchor, Direction::Up, Hand::Main), Some(HandUse::Answered));
+    assert_eq!(world.cell(anchor).get("charges").as_deref(), Some("4"), "four is the most it holds");
+    let held = world.player.as_ref().and_then(|p| p.slots.get(&0)).map(|s| s.count);
+    assert_eq!(held, Some(1), "the fifth use spends none of the hand");
+}
+
+/// `BrewingStandBlockEntity.serverTick@215-304` at `containers::potion_bits_written`: the three
+/// `HAS_BOTTLE` bits are the entity's, written from its seats with flags `2` on the tick they move,
+/// and the body's first tick writes them whatever the cell says — `lastPotionCount` is a `boolean[]`
+/// the constructor leaves null and `Arrays.equals(bits, null)` is false. Both halves are nature's:
+/// `brewing_bottles_rewritten-min`'s `B 1 8 1 8` corrects a cell built with `has_bottle_0=true` and
+/// nothing in its slots.
+#[test]
+fn a_stand_writes_its_bottle_bits_from_its_seats() {
+    let base = ground();
+    let mut world = SimWorld::new(&base);
+    let stand = [8, 1, 8];
+    let built = StateId::of(
+        BlockId::of("brewing_stand"),
+        &[("has_bottle_0", "true"), ("has_bottle_1", "false"), ("has_bottle_2", "false")],
+    );
+    world.set_cell_with_flags(stand, built, 3);
+    world.step_tick();
+    let after = world.cell(stand);
+    for bit in ["has_bottle_0", "has_bottle_1", "has_bottle_2"] {
+        assert_eq!(after.get(bit).as_deref(), Some("false"), "the first tick writes the bits the seats say ({bit})");
+    }
+    // The body now holds its bits, and no seat moved: the next tick writes nothing.
+    let before = world.cell(stand);
+    world.step_tick();
+    assert_eq!(world.cell(stand), before, "a stand whose seats stand still writes no cell");
 }
 
 // ============================================================================
