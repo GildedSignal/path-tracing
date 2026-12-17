@@ -298,6 +298,8 @@ floor_hopper_stays.txt PASS
 follows_lever.txt PASS
 frame_replaced.txt PASS
 furnace_lit_then_dark.txt REFUSED
+ghast_fireball.txt FAIL
+ghast_float.txt FAIL
 gravel_column.txt PASS
 gravel_h1.txt PASS
 gravel_h16.txt PASS
@@ -315,6 +317,7 @@ infinite_source.txt PASS
 inside_obstructed.txt PASS
 into_wire.txt PASS
 iron_door_by_placed_signal.txt PASS
+iron_golem_stand.txt REFUSED
 iron_golem_still.txt REFUSED
 item_drop_ice.txt PASS
 item_drop_rest.txt PASS
@@ -349,6 +352,7 @@ loot_flowers_lava.txt PASS
 loot_flowers_water-min.txt PASS
 loot_flowers_water.txt PASS
 loot_torch_piston.txt PASS
+magma_cube_hop.txt FAIL
 minecart_on_rail-min.txt PASS
 minecart_on_rail.txt PASS
 nether_anchor_charge.txt REFUSED
@@ -445,17 +449,21 @@ sheep_still.txt FAIL
 short_pulse.txt PASS
 shulker_box_broken_by_piston.txt REFUSED
 shulker_box_lid_lifts_cow.txt REFUSED
+shulker_bullet_arc.txt REFUSED
+shulker_bullet_levitate.txt REFUSED
 signal_returns.txt PASS
 skeleton_in_daylight-min-min.txt PASS
 skeleton_in_daylight-min.txt PASS
 skeleton_in_daylight.txt FAIL
 slime_honey_split.txt PASS
+slime_hop.txt FAIL
 slime_structure.txt PASS
 smoke.txt PASS
 snowball_hurts_blaze.txt FAIL
 snowball_throw_arc.txt FAIL
 soul_campfire_burns_double.txt PASS
 source_beside_wire.txt PASS
+spectral_arrow_glow.txt REFUSED
 step_up.txt PASS
 sticky_pull.txt PASS
 sticky_zero_tick-min.txt PASS
@@ -478,10 +486,12 @@ torch_floor_gone.txt PASS
 torch_side_change.txt PASS
 trapdoor_by_placed_signal.txt PASS
 trapdoor_gate_lever.txt PASS
+trident_flight.txt REFUSED
 two_bodies.txt PASS
 up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
+villager_finds_bed.txt REFUSED
 villager_still.txt REFUSED
 villager_wants_the_loaf.txt REFUSED
 w7-10-min-min.txt INERT
@@ -494,6 +504,7 @@ wall_beside_leaves.txt PASS
 wall_beside_stone.txt PASS
 wall_beside_wall.txt PASS
 wall_straight_run.txt PASS
+warden_stand.txt FAIL
 water_against_doors.txt PASS
 water_beside_dry_slab.txt PASS
 water_breaks_flowers.txt PASS
@@ -516,6 +527,7 @@ white_concrete_powder_h2.txt PASS
 white_concrete_powder_h40.txt PASS
 white_concrete_powder_h5.txt PASS
 witch_still.txt FAIL
+wither_skulls.txt FAIL
 wolf_and_sheep.txt FAIL
 wolf_still.txt FAIL
 zombie_drop_3-min.txt PASS
