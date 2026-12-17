@@ -940,13 +940,47 @@ pub struct Schedule { pub ambient: i32, pub burns: bool, pub targets: &'static [
 pub const fn slot(priority: u8, flags: u8, rule: Rule) -> Slot { Slot { priority, flags, rule } }
 
 impl Schedule {
-    /// `Mob.aiStep`'s `burnUndead` after the move: in daylight under the sky (`isSunBurnTick`'s
-    /// `getLightLevelDependentMagicValue() > 0.5f`) a burning kind draws its `nextFloat` whatever
-    /// else holds. What the roll lights is the fire's row, which the law's body does not carry.
-    pub fn burn<R: RandomSource + ?Sized>(&self, sky: bool, r: &mut R) {
-        if self.burns && sky { r.next_float(); }
+    /// `Mob.aiStep`'s `burnUndead` after the move: `isSunBurnTick` reads the brightness first
+    /// (`getLightLevelDependentMagicValue() > 0.5f`), spends one `nextFloat` on
+    /// `nextFloat() * 30.0f < (f - 0.4f) * 2.0f`, and asks the sky only after that — so a body under
+    /// a pool's shallows draws the roll and never lights. True is `burnUndead`'s
+    /// `igniteForSeconds(8.0f)`: the body catches [`SUN_FIRE_TICKS`] of fire, which the world burns
+    /// it with (`Entity.baseTick`). A filled helmet slot never reaches that line (it spends two draws
+    /// on the helmet instead), and equipment is not a row the law carries.
+    pub fn burn<R: RandomSource + ?Sized>(&self, day: (bool, bool), r: &mut R) -> bool {
+        let (bright, sees_sky) = day;
+        if !self.burns || !bright { return false }
+        let f = 1.0f32;
+        r.next_float() * 30.0 < (f - 0.4) * 2.0 && sees_sky
     }
 }
+
+/// `getLightLevelDependentMagicValue` of a full sky's `1.0f` less its falloff, `f / (4.0f - 3.0f * f)`,
+/// passes `0.5f` at a light level of thirteen — `12` sits exactly on it and does not pass.
+pub const DAYLIGHT: i32 = 13;
+
+/// `isSunBurnTick`'s two questions of the column over the eye, walked from the top of the world down:
+/// the brightness the sky's own level still leaves (`getMaxLocalRawBrightness`, fifteen and each cell
+/// of a fluid one less — `getLightDampening`), and `canSeeSky`, the sight the ignite also needs. Air
+/// costs the sky nothing, a fluid its one, any other cell is the roof that ends both, and the closure
+/// that lights a shadow from its rim is what this does not carry.
+pub fn daylight(world: &impl World, eye: BlockPos, top: i32) -> (bool, bool) {
+    let mut level = crate::light::MAX as i32;
+    for y in eye[1] + 1..=top {
+        let block = world.fluid_block([eye[0], y, eye[2]]);
+        if block.air { continue }
+        if block.fluid.kind == crate::FluidKind::Empty { return (false, false) }
+        level -= 1;
+    }
+    (level >= DAYLIGHT, level == crate::light::MAX as i32)
+}
+
+/// `Entity.igniteForSeconds(8.0f)` as `igniteForTicks(Mth.floor(8.0f * 20.0f))` spells it: the fire
+/// a kind tagged `BURN_IN_DAYLIGHT` catches in the sun. Lava's `igniteForSeconds(15.0f)` is 300.
+pub const SUN_FIRE_TICKS: i32 = 160;
+
+/// `Entity.lavaIgnite`'s `igniteForSeconds(15.0f)`, which every lava cell a body is inside writes.
+pub const LAVA_FIRE_TICKS: i32 = 300;
 
 /// `AbstractCow.registerGoals`: float 0, stroll 5, look 6, look around 7. `Pig.registerGoals` holds
 /// the same four one priority on (0, 6, 7, 8), which replaces nobody differently. Panic, breed,
@@ -992,6 +1026,21 @@ pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, burns: true,
         slot(6, MOVE | LOOK, Rule::LookAround),
     ],
 };
+
+/// `Attributes.ARMOR` for a mob the law plays: a zombie's `2.0`, every other kind's default `0.0`.
+pub fn armor(kind: &str) -> f32 {
+    match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+        "zombie" | "husk" | "drowned" | "zombie_villager" => 2.0,
+        _ => 0.0,
+    }
+}
+
+/// `CombatRules.getDamageAfterAbsorb` with no toughness a row, on [`armor`]'s value: a lava cell's
+/// `4.0f` lands as `3.936f` on a zombie and a fire tick's `1.0f` as `0.94f`.
+pub fn absorb(amount: f32, armor: f32) -> f32 {
+    let cover = crate::math::clamp_f32(armor - amount / 2.0f32, armor * 0.2f32, 20.0f32);
+    (amount * (1.0f32 - cover / 25.0f32)).max(0.0)
+}
 
 /// The kinds whose schedule is read from the jar and measured against nature, by `EntityTypes` name.
 pub fn schedule(kind: &str) -> Option<&'static Schedule> {
@@ -1477,23 +1526,30 @@ pub fn stroke(m: &Mob, medium: body::Fluid, on_ground: bool, f: f32) -> Vec3 {
 }
 
 /// `LivingEntity.travel`: the medium's acceleration ([`stroke`]) on the input vector, then
-/// [`body::travel`]. `rest` is the calendar's promise that the ground is unchanged ([`Mob::idle`]):
+/// [`body::travel_in`]. `rest` is the calendar's promise that the ground is unchanged ([`Mob::idle`]):
 /// a body with nowhere to be ([`Mob::moving`]) then knows the clip's answer without a sweep — its
 /// horizontal move is below the box's last bit and its vertical points at the ground it stands on.
 /// The live tick always sweeps, so a stale `on_ground` over a removed block falls as the jar's does.
 /// No kind carries `Attributes.BOUNCINESS`.
 fn travel(world: &impl World, m: &mut Mob, rest: bool) {
-    let medium = body::fluid(fluid_height(world, m.box_of(), crate::FluidKind::Water), fluid_height(world, m.box_of(), crate::FluidKind::Lava), m.row.eye);
+    let bounds = m.box_of();
+    let medium = body::fluid(fluid_height(world, bounds, crate::FluidKind::Water), fluid_height(world, bounds, crate::FluidKind::Lava), m.row.eye);
     let f = if m.on_ground { math::modified_friction(world.block(body::below_cell(m.position)).friction, 1.0) } else { 1.0 };
+    // `LivingEntity.onClimbable`, the water arm's `horizontalCollision && …` half.
+    let at = block_pos(m.position);
+    let under = body::below_cell(m.position);
+    let grip = crate::climb::Surface::of(&world.block(at), &world.block(under), &world.block([at[0], at[1] - 1, at[2]]), false).grip;
     let input = stroke(m, medium, m.on_ground, f);
     m.velocity = m.velocity.plus(input);
     let known = rest && medium == body::Fluid::Air && !m.moving() && m.velocity.y <= 0.0;
-    let (bounds, step, on_ground) = (m.box_of(), m.row.step, m.on_ground);
-    let moved = body::travel(&mut m.position, &mut m.velocity, medium, f,
+    let (step, on_ground) = (m.row.step, m.on_ground);
+    let moved = body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut m.position, &mut m.velocity, medium, f, grip,
         |w| if known { Vec3::new(w.x, 0.0, w.z) } else { sweep::collide(world, bounds, CollisionContext::empty(bounds.min.y), w, || on_ground, step) },
         |p| body::speed_factor(world.block(block_pos(p)), world.block(body::below_cell(p))),
         // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy` after the move.
-        |p| { let b = world.block(block_pos(Vec3::new(p.x, p.y - 0.2, p.z))); (b.bounce as f64, b.suppresses_bounce) });
+        |p| { let b = world.block(block_pos(Vec3::new(p.x, p.y - 0.2, p.z))); (b.bounce as f64, b.suppresses_bounce) },
+        // `Entity.isFree`, which `jumpOutOfFluid` asks of the box the hop would land in.
+        |offset| body::is_free(world, bounds, offset));
     m.horizontal_collision = moved.horizontal();
     m.on_ground = moved.below();
 }
