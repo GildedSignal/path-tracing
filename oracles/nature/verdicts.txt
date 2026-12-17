@@ -106,10 +106,14 @@ bars_beside_bars.txt PASS
 bars_beside_gate.txt PASS
 bars_beside_stone.txt PASS
 bars_meet_bars.txt PASS
+beacon_four_levels_speed.txt REFUSED
+beacon_three_levels_strength.txt REFUSED
 beside_lava.txt PASS
 beside_water.txt PASS
 boat_drop.txt PASS
 boat_on_water.txt PASS
+bow_full_draw.txt FAIL
+bow_threshold_shot.txt FAIL
 box_01-min.txt PASS
 box_01.txt FAIL
 box_02.txt FAIL
@@ -159,6 +163,8 @@ box_39.txt FAIL
 box_40-min.txt PASS
 box_40.txt FAIL
 breaks_on_contact_frogspawn.txt PASS
+brewing_bottles_rewritten.txt FAIL
+brewing_hopper_feed.txt FAIL
 brush_high.txt PASS
 brush_into_water.txt PASS
 brush_onto_slab.txt PASS
@@ -215,6 +221,7 @@ cow_onto_hay.txt PASS
 cow_onto_slime.txt PASS
 cow_under_anvil.txt FAIL
 cows_crammed.txt PASS
+crossbow_charge_then_fire.txt FAIL
 crystal_alone.txt PASS
 crystal_motion.txt PASS
 crystal_pair.txt PASS
@@ -240,6 +247,10 @@ drop_torch_then_wire.txt PASS
 drop_unsupported_torch.txt PASS
 drop_water_wash.txt PASS
 drop_wire_then_torch.txt PASS
+effect_instant_damage_hurts.txt PASS
+effect_poison_bites.txt PASS
+effect_saturation_feeds.txt PASS
+egg_throw_hatch.txt FAIL
 end_arena-min.txt FAIL
 end_arena.txt FAIL
 end_arena_wide.txt FAIL
@@ -312,7 +323,10 @@ loot_flowers_water.txt PASS
 loot_torch_piston.txt PASS
 minecart_on_rail-min.txt PASS
 minecart_on_rail.txt PASS
+nether_anchor_charge.txt REFUSED
 nether_bed.txt FAIL
+nether_bed_half_gone.txt FAIL
+nether_bed_use.txt FAIL
 nether_bed_wide.txt FAIL
 no_frame_gap.txt PASS
 observer_clock.txt PASS
@@ -405,6 +419,8 @@ skeleton_in_daylight.txt FAIL
 slime_honey_split.txt PASS
 slime_structure.txt PASS
 smoke.txt PASS
+snowball_hurts_blaze.txt FAIL
+snowball_throw_arc.txt FAIL
 source_beside_wire.txt PASS
 step_up.txt PASS
 sticky_pull.txt PASS
