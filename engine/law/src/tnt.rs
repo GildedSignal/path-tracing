@@ -104,14 +104,7 @@ pub fn random_short_fuse(fuse: i32, draw: i32) -> i32 {
 /// broken block, and `tnt_explodes` for every cause but a projectile and a burst (those two read it
 /// inside `prime` as well, so it closes them too). `draw` is the short fuse's `nextInt` value and is
 /// read only by [`Cause::Caught`].
-pub fn respond(
-    cause: Cause,
-    has_signal: bool,
-    unstable: bool,
-    instabuild: bool,
-    tnt_explodes: bool,
-    draw: i32,
-) -> Response {
+pub fn respond(cause: Cause, has_signal: bool, unstable: bool, instabuild: bool, tnt_explodes: bool, draw: i32) -> Response {
     if !tnt_explodes {
         return match cause {
             // The two mouths that talk back; the others simply return false.
@@ -119,20 +112,18 @@ pub fn respond(
             _ => Response::NotPrimed,
         };
     }
-    match cause {
-        Cause::NeighbourSignal if has_signal => {
-            Response::Primed { fuse: DEFAULT_FUSE_TIME, removes_block: true }
-        }
-        Cause::Flint | Cause::FireCharge => Response::Primed { fuse: DEFAULT_FUSE_TIME, removes_block: true },
-        Cause::BurningProjectile => Response::Primed { fuse: DEFAULT_FUSE_TIME, removes_block: true },
-        Cause::BrokenUnstable if unstable && !instabuild => {
-            Response::Primed { fuse: DEFAULT_FUSE_TIME, removes_block: false }
-        }
-        Cause::Caught => Response::Primed {
-            fuse: random_short_fuse(DEFAULT_FUSE_TIME, draw),
-            removes_block: false,
-        },
-        _ => Response::NotPrimed,
+    // The cause answers two questions: does it light at all, and with which fuse. What it costs the
+    // block is the second half of the row — the mouths that light a block that is still there take
+    // it, and the two causes that are already removing it (`playerWillDestroy`, `wasExploded`) do.
+    let fuse = match cause {
+        Cause::NeighbourSignal => has_signal.then_some(DEFAULT_FUSE_TIME),
+        Cause::Flint | Cause::FireCharge | Cause::BurningProjectile => Some(DEFAULT_FUSE_TIME),
+        Cause::BrokenUnstable => (unstable && !instabuild).then_some(DEFAULT_FUSE_TIME),
+        Cause::Caught => Some(random_short_fuse(DEFAULT_FUSE_TIME, draw)),
+    };
+    match fuse {
+        Some(fuse) => Response::Primed { fuse, removes_block: !matches!(cause, Cause::BrokenUnstable | Cause::Caught) },
+        None => Response::NotPrimed,
     }
 }
 
