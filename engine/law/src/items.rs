@@ -431,6 +431,18 @@ pub struct TickEvents {
     pub pickup_opened: bool,
 }
 
+/// What the world reads at the body's feet for one tick, every read at the post-move position:
+/// the friction the drag multiplies by (`ItemEntity.tick 285-304`, `getOnPos(0.999999f)`) and the
+/// restitution a landing gets (`Entity.move` -> `restituteMovementAfterCollisions`, read at
+/// `getOnPosLegacy()` = `getOnPos(0.2f)`, the main supporting block `checkSupportingBlock` named).
+/// `moved` is `None` when no sweep ran (the rest skip, or the `noPhysics` push-out), when only the
+/// friction is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FootRow {
+    pub friction: f32,
+    pub bounce: f64,
+}
+
 /// One ItemEntity.tick; the move is the world's sweep (`Entity.collide` through
 /// `sweep::moved`, `move_body` handed the box's position and the velocity at the move boundary),
 /// so a body stops against a wall, rests on a shape that is not a full cell, and climbs nothing —
@@ -438,13 +450,14 @@ pub struct TickEvents {
 ///
 /// Order (tick offsets): pickup delay 19-43, fluid float or gravity 75-135, move + collide 221-264
 /// (rest skip 221-253: on ground, horizontal speed^2 <= 1e-5 and (tickCount+id)%4 != 0 skips BOTH
-/// move and the drag multiply), drag multiply 271-319 (x,z by 0.98*friction on ground else 0.98,
-/// y always by 0.98), bounce 322-356 (y *= -0.5 when y < 0 survived the move), merge cadence 366-461,
-/// age increment 464-481, despawn 534-555.
+/// move and the drag multiply), the move's own restitution inside `Entity.move`, drag multiply
+/// 271-319 (x,z by 0.98*friction on ground else 0.98, y always by 0.98), bounce 322-356 (y *= -0.5
+/// when y < 0 survived the move), merge cadence 366-461, age increment 464-481, despawn 534-555.
 ///
 /// Collision response follows `Entity.move` -> `restituteMovementAfterCollisions`: for a non-living
 /// body on a block with `getBounceRestitution() == 0` (stone, ice, dirt) the collided axis is zeroed,
-/// so the bounce branch is dead on plain ground.
+/// so the bounce branch is dead on plain ground; a support with a restitution of its own (slime)
+/// throws the body back at eight tenths of it.
 pub fn tick(
     body: &mut ItemBody,
     now: i32,
@@ -453,17 +466,17 @@ pub fn tick(
     escape: impl FnOnce(Vec3, Vec3) -> Option<Vec3>,
     move_body: impl FnOnce(Vec3, Vec3) -> Vec3,
 ) -> TickEvents {
-    tick_at(body, now, fluid, |_, _| friction, escape, move_body)
+    tick_at(body, now, fluid, move |_, _, _| FootRow { friction, ..FootRow::default() }, escape, move_body)
 }
 
-/// [`tick`] with the friction read where the jar reads it: `ItemEntity.tick 285-304` asks the cell
+/// [`tick`] with the feet read where the jar reads them: `ItemEntity.tick 285-304` asks the cell
 /// under the feet *after* the move, so a body whose move landed it (or landed it on the corner of a
 /// cell its box only grazes) reads the cell it now stands over, not the one under its middle.
 pub fn tick_at(
     body: &mut ItemBody,
     now: i32,
     fluid: Fluid,
-    friction: impl FnOnce(Vec3, Vec3) -> f32,
+    foot: impl FnOnce(Vec3, Vec3, Option<crate::basis::body::Moved>) -> FootRow,
     escape: impl FnOnce(Vec3, Vec3) -> Option<Vec3>,
     move_body: impl FnOnce(Vec3, Vec3) -> Vec3,
 ) -> TickEvents {
@@ -497,16 +510,40 @@ pub fn tick_at(
     if move_runs {
         let wanted = body.velocity;
         let at = body.position;
-        if through { body.position = at.plus(wanted); } else {
-            body.on_ground = crate::basis::body::settle(&mut body.position, &mut body.velocity, move_body(at, wanted)).below();
-        }
-        // `Entity.move` hands `checkInsideBlocks` the segment it walked, `Movement(from, to)`; the
-        // walk is read after the move, so `to` is the position the body landed at.
-        body.walk = Some((at, body.position));
-        let contact = if body.on_ground { friction(at, body.position) } else { 1.0 };
-        body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, contact);
-        if body.on_ground && body.velocity.y < 0.0 {
-            body.velocity.y *= -0.5;
+        if through {
+            // `Entity.move`'s `noPhysics` arm: `setPos` straight, no axis stops, no restitution,
+            // and `applyEffectsFromBlocks` refuses the body (`isAffectedByBlocks`), so no `stepOn`.
+            body.position = at.plus(wanted);
+            body.walk = Some((at, body.position));
+            let row = foot(at, body.position, None);
+            let contact = if body.on_ground { row.friction } else { 1.0 };
+            body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, contact);
+            if body.on_ground && body.velocity.y < 0.0 {
+                body.velocity.y *= -0.5;
+            }
+        } else {
+            let moved = move_body(at, wanted);
+            let m = crate::basis::body::Moved::new(wanted, moved);
+            if m.applies() {
+                body.position = at.plus(moved);
+            }
+            // `Entity.move` hands `checkInsideBlocks` the segment it walked, `Movement(from, to)`; the
+            // walk is read after the move, so `to` is the position the body landed at.
+            body.walk = Some((at, body.position));
+            // `restituteMovementAfterCollisions` inside `Entity.move`, its state read at
+            // `getOnPosLegacy()` after `setPos`: the hit axes reflect by the body's own bounciness
+            // (none for an item) and the vertical one by the support's, at eight tenths for a
+            // non-living body, keeping the fraction of gravity and drag the move used.
+            let row = foot(at, body.position, Some(m));
+            m.restitute(&mut body.velocity, 0.0, row.bounce, || {
+                (crate::basis::body::ITEM.gravity, crate::basis::body::ITEM.drag_y)
+            });
+            body.on_ground = m.below();
+            let contact = if body.on_ground { row.friction } else { 1.0 };
+            body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, contact);
+            if body.on_ground && body.velocity.y < 0.0 {
+                body.velocity.y *= -0.5;
+            }
         }
     }
     let crossed = old.x.floor() != body.position.x.floor()
