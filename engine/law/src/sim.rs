@@ -2047,16 +2047,20 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
-        // `FireBlock.onPlace`: `BaseFireBlock` asks `PortalShape` for an inside to fill, and then the
-        // fire owes its own turn whatever came of it — the delay costs one draw of the level's
-        // random (`30 + nextInt(10)`) even where the fire made a portal and its own cell is gone.
-        // `FireBlock.tick` names the next turn the same way; the rest of its `tick` waits behind
+        // `FireBlock.onPlace` calls `BaseFireBlock.onPlace` and then schedules its own turn
+        // whatever the super answered. The super returns early when the block is unchanged — an
+        // age climb's `setBlock` still fires `onPlace` — so the portal shape is for a new block
+        // only, but the delay costs one draw of the level's random (`30 + nextInt(10)`) on every
+        // write, even where the fire made a portal and its own cell is gone. `FireBlock.tick`
+        // names the next turn the same way; the rest of its `tick` waits behind
         // `ServerLevel.canSpreadFireAround`, which no player stands within in this world.
-        if cell.block() == BlockId::of("fire") && old_cell.block() != cell.block() {
-            if let Some(shape) = crate::portal_wire::find_empty_portal_shape(self, pos, crate::portal::PortalAxis::X) {
-                let portal = crate::portal_wire::shape_state(&shape);
-                for at in crate::portal_wire::shape_cells(&shape) {
-                    self.apply_set_cell(queue.as_deref_mut(), at, portal, 18, update_flags::DEFAULT_LIMIT);
+        if cell.block() == BlockId::of("fire") {
+            if old_cell.block() != cell.block() {
+                if let Some(shape) = crate::portal_wire::find_empty_portal_shape(self, pos, crate::portal::PortalAxis::X) {
+                    let portal = crate::portal_wire::shape_state(&shape);
+                    for at in crate::portal_wire::shape_cells(&shape) {
+                        self.apply_set_cell(queue.as_deref_mut(), at, portal, 18, update_flags::DEFAULT_LIMIT);
+                    }
                 }
             }
             let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
