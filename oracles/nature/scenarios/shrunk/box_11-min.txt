@@ -1,0 +1,8 @@
+# box_11-min: the smallest world that still parts where box_11.txt does (oracles/nature/shrink.sh)
+# signature: FAIL item: parts at tick # on fall_distance: nature # law #
+# source: 276 lines, 528 cells; here: 5 lines, 3 cells
+box -3 -2 -3 18 10 18
+ticks 2
+set 12 3 3 minecraft:red_sand
+set 12 4 3 minecraft:torch
+set 13 3 11 minecraft:gravel
