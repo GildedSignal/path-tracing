@@ -122,6 +122,7 @@ box_08.txt FAIL
 box_09-min.txt PASS
 box_09.txt FAIL
 box_10.txt FAIL
+box_11-min.txt FAIL
 box_11.txt FAIL
 box_12.txt FAIL
 box_13.txt FAIL
@@ -135,6 +136,7 @@ box_19.txt FAIL
 box_20.txt FAIL
 box_21.txt FAIL
 box_22.txt FAIL
+box_23-min.txt FAIL
 box_23.txt FAIL
 box_24-min.txt PASS
 box_24.txt FAIL
