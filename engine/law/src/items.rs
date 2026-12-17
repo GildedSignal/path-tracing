@@ -432,15 +432,17 @@ pub struct TickEvents {
 }
 
 /// What the world reads at the body's feet for one tick, every read at the post-move position:
-/// the friction the drag multiplies by (`ItemEntity.tick 285-304`, `getOnPos(0.999999f)`) and the
+/// the friction the drag multiplies by (`ItemEntity.tick 285-304`, `getOnPos(0.999999f)`), the
 /// restitution a landing gets (`Entity.move` -> `restituteMovementAfterCollisions`, read at
-/// `getOnPosLegacy()` = `getOnPos(0.2f)`, the main supporting block `checkSupportingBlock` named).
-/// `moved` is `None` when no sweep ran (the rest skip, or the `noPhysics` push-out), when only the
-/// friction is read.
+/// `getOnPosLegacy()` = `getOnPos(0.2f)`, the main supporting block `checkSupportingBlock` named),
+/// and whether that support is slime (the `stepOn` damping `applyEffectsFromBlocks` runs after the
+/// move and before the drag). `moved` is `None` when no sweep ran (the rest skip, or the
+/// `noPhysics` push-out), when only the friction and the slime flag are read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FootRow {
     pub friction: f32,
     pub bounce: f64,
+    pub slime: bool,
 }
 
 /// One ItemEntity.tick; the move is the world's sweep (`Entity.collide` through
@@ -450,9 +452,11 @@ pub struct FootRow {
 ///
 /// Order (tick offsets): pickup delay 19-43, fluid float or gravity 75-135, move + collide 221-264
 /// (rest skip 221-253: on ground, horizontal speed^2 <= 1e-5 and (tickCount+id)%4 != 0 skips BOTH
-/// move and the drag multiply), the move's own restitution inside `Entity.move`, drag multiply
-/// 271-319 (x,z by 0.98*friction on ground else 0.98, y always by 0.98), bounce 322-356 (y *= -0.5
-/// when y < 0 survived the move), merge cadence 366-461, age increment 464-481, despawn 534-555.
+/// move and the drag multiply), the move's own restitution inside `Entity.move`, `stepOn` at
+/// `applyEffectsFromBlocks` 267 (after the move, before the drag; the rest skip still runs it
+/// through `applyEffectsFromBlocksForLastMovements` 362-363), drag multiply 271-319 (x,z by
+/// 0.98*friction on ground else 0.98, y always by 0.98), bounce 322-356 (y *= -0.5 when y < 0
+/// survived the move), merge cadence 366-461, age increment 464-481, despawn 534-555.
 ///
 /// Collision response follows `Entity.move` -> `restituteMovementAfterCollisions`: for a non-living
 /// body on a block with `getBounceRestitution() == 0` (stone, ice, dirt) the collided axis is zeroed,
@@ -539,10 +543,29 @@ pub fn tick_at(
                 (crate::basis::body::ITEM.gravity, crate::basis::body::ITEM.drag_y)
             });
             body.on_ground = m.below();
+            // `applyEffectsFromBlocks` -> `Block.stepOn` at `getOnPosLegacy()`, after the move and
+            // before the drag; an item never steps carefully, so slime damps the horizontal speed
+            // whenever the vertical one is under a tenth.
+            if body.on_ground && row.slime {
+                if let Some(f) = crate::block_hooks::slime_step_on(body.velocity.y.abs(), false) {
+                    body.velocity.x *= f;
+                    body.velocity.z *= f;
+                }
+            }
             let contact = if body.on_ground { row.friction } else { 1.0 };
             body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, contact);
             if body.on_ground && body.velocity.y < 0.0 {
                 body.velocity.y *= -0.5;
+            }
+        }
+    } else if body.on_ground && !through {
+        // The rest skip still runs `applyEffectsFromBlocksForLastMovements` (362-363), which asks
+        // `stepOn` at `getOnPosLegacy()` all the same — only the move and the drag are skipped.
+        let row = foot(body.position, body.position, None);
+        if row.slime {
+            if let Some(f) = crate::block_hooks::slime_step_on(body.velocity.y.abs(), false) {
+                body.velocity.x *= f;
+                body.velocity.z *= f;
             }
         }
     }

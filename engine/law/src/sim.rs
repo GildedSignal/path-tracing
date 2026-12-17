@@ -4817,8 +4817,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             };
             // The feet read once per tick, every read at the post-move position: the friction cell
             // (`getOnPos(0.999999f)`) and the ground cell (`getOnPosLegacy()` = `getOnPos(0.2f)`,
-            // the main supporting block) the landing's restitution is read at. `moved` is None when
-            // no sweep ran, when only the friction is read.
+            // the main supporting block) for the landing's restitution and slime's `stepOn`.
+            // `moved` is None when no sweep ran, when only the friction and the slime flag are read.
             let foot = |from: Vec3, to: Vec3, moved: Option<crate::basis::body::Moved>| {
                 let support = self.item_support(from, to);
                 let friction = self.world().block(self.item_on_pos_cell(support, to, 0.999999f32 as f64)).friction;
@@ -4832,7 +4832,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                     _ => 0.0,
                 };
-                crate::items::FootRow { friction, bounce }
+                crate::items::FootRow { friction, bounce, slime: block.slime }
             };
             // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
             // `tickCount` grows: the body's first walk reads 1, so its clock is one past
