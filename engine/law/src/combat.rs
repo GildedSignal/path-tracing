@@ -32,6 +32,7 @@
 //! knockback impulse) and the sweep's fan-out of the same damage over the bodies beside the hit. A
 //! file full of `Player.` names is not a mechanism.
 
+use crate::interact::DEGREES_TO_RADIANS;
 use crate::{math, Vec3};
 
 pub const ATTACK_EXHAUSTION: f32 = 0.1;
@@ -157,7 +158,7 @@ pub fn cause_extra_knockback(
     let (mut new_attacker_vel, mut new_sprinting) = (attacker_velocity, attacker_sprinting);
 
     if extra_knockback > 0.0 {
-        let rad = (attacker_yaw * 0.017453292f32) as f64;
+        let rad = (attacker_yaw * DEGREES_TO_RADIANS) as f64;
         let (sx, cz) = (math::sin(rad), math::cos(rad));
         if target_is_living {
             if let Some(kb) = living_knockback(
@@ -411,7 +412,7 @@ impl BlocksAttacks {
     /// `Mth.clamp(base + factor * amount, 0, amount)`). A source with no position angles past any
     /// limit (`@173-176`, the widened float pi).
     pub fn blocked(self, amount: f32, angle_rad: f64, bypassed: bool, arrow_pierce_level: i32) -> f32 {
-        let limit = (0.017453292f32 * self.angle) as f64;
+        let limit = (DEGREES_TO_RADIANS * self.angle) as f64;
         if amount <= 0.0 || bypassed || arrow_pierce_level > 0 || angle_rad > limit {
             0.0
         } else {
@@ -625,16 +626,10 @@ mod tests {
     // Every expected value below was printed by the 26.2 jar itself (`data/combat_explosion.tsv`,
     // evidence/harness-run.txt); bit-exact.
 
-    #[test]
-    fn attack_scale_sprint_slowdown_and_kb_gates() {
-        // Default player attack speed 4.0 -> delay 5.0f.
-        assert_eq!(attack_strength_delay(4.0), 5.0);
-        assert_eq!(attack_strength_scale(5, 0.5, 4.0), 1.0);
-        // Scale 0.5 (ticker = 2 -> (2 + 0.5) / 5 = 0.5): below 0.9f sprint-KB gate!
-        assert_eq!(attack_strength_scale(2, 0.5, 4.0), 0.5);
-        assert_eq!(base_damage_scale_factor(0.5), 0.2f32 + 0.25f32 * 0.8f32);
-
-        let base_in = AttackInput {
+    /// A bare hand at full charge on a zombie standing still: the one row the two attacks below
+    /// read, stated once — the fields each of them varies are the row it writes over it.
+    fn unarmed() -> AttackInput {
+        AttackInput {
             base_attack_damage: 1.0,
             enchanted_full_damage: 1.0,
             item_damage_bonus: 0.0,
@@ -662,7 +657,19 @@ mod tests {
             target_velocity: Vec3::default(),
             target_kb_resistance: 0.0,
             hurt_succeeded: true,
-        };
+        }
+    }
+
+    #[test]
+    fn attack_scale_sprint_slowdown_and_kb_gates() {
+        // Default player attack speed 4.0 -> delay 5.0f.
+        assert_eq!(attack_strength_delay(4.0), 5.0);
+        assert_eq!(attack_strength_scale(5, 0.5, 4.0), 1.0);
+        // Scale 0.5 (ticker = 2 -> (2 + 0.5) / 5 = 0.5): below 0.9f sprint-KB gate!
+        assert_eq!(attack_strength_scale(2, 0.5, 4.0), 0.5);
+        assert_eq!(base_damage_scale_factor(0.5), 0.2f32 + 0.25f32 * 0.8f32);
+
+        let base_in = unarmed();
 
         // Sprint + scale=1.0 -> extra_kb = 0.5f -> attacker slowed *(0.6, 1, 0.6) & sprint cleared!
         let r_sprint = resolve_player_attack(base_in, || 0.5);
@@ -754,35 +761,7 @@ mod tests {
         assert_eq!(AttackCharge(0).scale(0.5, 4.0), 0.1f32);
         assert_eq!(charge.scale(0.5, 4.0), 1.0f32);
 
-        let fist = AttackInput {
-            base_attack_damage: 1.0,
-            enchanted_full_damage: 1.0,
-            item_damage_bonus: 0.0,
-            attack_strength_ticker: 5,
-            attack_speed: 4.0,
-            attacker_velocity: Vec3::new(0.2, 0.0, 0.4),
-            attacker_known_movement: Vec3::default(),
-            attacker_speed: 0.13,
-            attacker_yaw: 0.0,
-            crit: CritGate {
-                fall_distance: 0.0,
-                on_ground: true,
-                on_climbable: false,
-                in_water: false,
-                blind: false,
-                passenger: false,
-                target_is_living: true,
-                sprinting: true,
-            },
-            holding_sword: false,
-            weapon_knockback: 0.0,
-            target_is_living: true,
-            target_is_server_player: false,
-            target_on_ground: true,
-            target_velocity: Vec3::default(),
-            target_kb_resistance: 0.0,
-            hurt_succeeded: true,
-        };
+        let fist = unarmed();
 
         // The first swing reads charge 0: `baseDamageScaleFactor(0.1f)` is 0x3e54fdf4, and it spends
         // the charge whatever the damage turns out to be (`onAttack @75`).

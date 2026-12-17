@@ -93,47 +93,37 @@ pub fn explosion_entity_effect(
         return None;
     }
 
-    let dir_origin = if target.is_primed_tnt {
+    // `@185-215`: a primed TNT is pushed from its feet and every other body from its eye.
+    let origin = if target.is_primed_tnt {
         target.feet_pos
     } else {
         Vec3::new(target.feet_pos.x, target.eye_y, target.feet_pos.z)
     };
-    let dir = dir_origin.minus(center).normalize();
+    let dir = origin.minus(center).normalize();
 
     let kb_mult = if profile.zero_kb_for_flying_player && target.is_player && target.is_flying_ability {
         0.0f32
     } else {
         profile.knockback_multiplier
     };
-
     let exposure = if profile.damages_entities || kb_mult != 0.0 {
         seen_percent(center, target.bb, ray_misses)
     } else {
         0.0f32
     };
-
     let damage = if profile.damages_entities {
         entity_damage_amount(profile.radius, dist_sqr, exposure)
     } else {
         0.0f32
     };
 
-    let kb_res = if target.is_living {
-        target.explosion_knockback_resistance
-    } else {
-        0.0
-    };
+    // `@185-215`: knockback resistance is a living body's field and nobody else's.
+    let kb_res = if target.is_living { target.explosion_knockback_resistance } else { 0.0 };
     let scale = (1.0 - dist_ratio) * (exposure as f64) * (kb_mult as f64) * (1.0 - kb_res);
     let knockback_impulse = dir.scale(scale);
+    let record_player_impulse = target.is_player && !target.is_spectator && !target.is_creative_flying;
 
-    let record_player_impulse =
-        target.is_player && !target.is_spectator && !target.is_creative_flying;
-
-    Some(ExplosionHit {
-        damage,
-        knockback_impulse,
-        record_player_impulse,
-    })
+    Some(ExplosionHit { damage, knockback_impulse, record_player_impulse })
 }
 
 /// `WindChargeItem.lambda$use$0`: spawns at `(player.x, player.eye_y, player.z)`.
@@ -178,12 +168,7 @@ pub fn wind_charge_free_tick(
     max_y: i32,
 ) -> WindChargeTick {
     if math::floor(position.y) > max_y + WIND_CHARGE_MAX_Y_MARGIN {
-        return WindChargeTick {
-            position,
-            velocity,
-            no_deflect_ticks,
-            exploded_above_world: true,
-        };
+        return WindChargeTick { position, velocity, no_deflect_ticks, exploded_above_world: true };
     }
     // `accelerationPower = 0.0`, `getInertia = 1.0f`, `getLiquidInertia = 1.0f`
     let next_vel = velocity.plus(velocity.normalize().scale(0.0)).scale(1.0);
@@ -229,7 +214,7 @@ mod tests {
             Vec3::new(0.0, -0.0784, 0.0),
             true,
         );
-        assert_eq!(ground_ignored.to_bits_tuple(), stand_vel.to_bits_tuple());
+        assert_eq!(bits(ground_ignored), bits(stand_vel));
 
         // Block hit center offset = +0.25 * face.step
         assert_eq!(
@@ -263,12 +248,8 @@ mod tests {
         assert!(hit.record_player_impulse);
     }
 
-    trait Vec3Bits {
-        fn to_bits_tuple(self) -> (u64, u64, u64);
-    }
-    impl Vec3Bits for Vec3 {
-        fn to_bits_tuple(self) -> (u64, u64, u64) {
-            (self.x.to_bits(), self.y.to_bits(), self.z.to_bits())
-        }
+    /// A vector as the three bit patterns a witness row prints: `+0.0` is not `-0.0` there.
+    fn bits(v: Vec3) -> (u64, u64, u64) {
+        (v.x.to_bits(), v.y.to_bits(), v.z.to_bits())
     }
 }
