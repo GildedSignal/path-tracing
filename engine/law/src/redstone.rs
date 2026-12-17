@@ -7,30 +7,17 @@
 //!
 //! | rule | generator | parameters |
 //! |---|---|---|
-//! | `Delay` and its five rows | `clock` | `(ticks, priority)` — when an output next changes |
-//! | `repeater_game_delay`, `DIODE_PRIORITY` | `clock` | period `2 · setting`; the entry's priority |
-//! | `diode_neighbor_schedule`, `diode_tick` | `clock` | the crossing `owes`, its `game_delay`, its hold |
-//! | `observer_arms`, `observer_tick` | `clock` | a pulse: arm at `OBSERVER`, off at `OBSERVER` |
-//! | `dispenser_neighbor_changed` | `clock` + `cell` | `DISPENSER`; the quasi-connectivity read |
+//! | `Delay` and its nine rows | `clock` | `(ticks, priority)` — when an output next changes |
+//! | `repeater_game_delay`, `DIODE_PRIORITY`, `diode_neighbor_schedule`, `diode_tick` | `clock` | period `2 · setting`; the entry's priority; the crossing `owes`, its hold |
+//! | `observer_arms` → `observer_tick` | `clock` | a pulse: arm at `OBSERVER`, off at `OBSERVER` |
 //! | `torch` | `clock` + `cell` | toggle `2`, window `8 in 60`, restart `160`; the blanked face |
-//! | `lamp_edge` | `cell` + `clock` | the darkening owes `4`; the lighting is the same tick, no turn |
-//! | `comparator` | `cell` + `clock` | the analog read; `COMPARATOR`'s priority |
-//! | `comparator::output_signal` | `cell` | a *level* carried where a repeater carries a bit |
-//! | `comparator::neighbor_schedule` | `clock` | a queue entry keyed on the level, `COMPARATOR`'s row |
-//! | `comparator::refresh` | `cell` + `clock` | the stored level, the `POWERED` write, the notify |
-//! | `comparator::cycle_mode` | `cell` | `COMPARE` / `SUBTRACT` on a use |
-//! | `Control`, `control_input` | `cell` | what a cell answers a control query: five branches |
-//! | `diode` | `cell` + `clock` | the two side cells, the front read, the face it answers on, its lock |
-//! | `copper_bulb` | `clock` | a crossing whose delay is zero |
-//! | `target` | `ray` + `clock` | the hit's radial offset; `20` / `8` |
-//! | `daylight` | `clock` + `cell` | the sun's phase; the level map |
-//! | `note` | `cell` + `clock` | the instrument above/below, the pitch `2^((n-12)/12)`, the `POWERED` edge |
-//! | `crafter` | `clock` + `cell` + `body` | the `4`-tick arm, the `6`-tick hold, the front it spits through |
+//! | `comparator` (five rules) | `cell` + `clock` | a *level* where a repeater carries a bit; `COMPARE` / `SUBTRACT`; `COMPARATOR`'s priority; the stored level and the notify |
+//! | `lamp_edge`, `copper_bulb` | `clock` + `cell` | a darkening owes `4` (the lighting is the same tick); a flip owes a crossing of delay zero |
+//! | `dispenser_neighbor_changed`, `crafter` | `clock` + `cell` + `body` | the quasi-connectivity read; the `4`-tick arm, the `6`-tick hold, the front it spits through |
+//! | `Control`, `control_input`, `diode` | `cell` | five branches; the two side cells, the front read, the face it answers on, its lock |
+//! | `target`, `daylight` | `ray` + `clock`, `clock` + `cell` | the hit's radial offset (`20` / `8`); the sun's phase and the level map |
+//! | `note`, `lectern`, `lightning_rod`, `bell`, `detector_rail` | `clock` + `cell` | one property each: the pitch `2^((n-12)/12)`; the `2`-tick page pulse and the page's level; the `8`-tick strike and `3002 + axis`; the `50`/`5`/`40` phase; the pressed rail's `15` on `UP` |
 //! | `openable::door`, `openable::fence_gate`, `openable::trapdoor` | `cell` | the placement's `POWERED = OPEN`; the hand's `10`; the wind charge's toggle; the gate's `IN_WALL` |
-//! | `lectern` | `clock` + `cell` | the `2`-tick page pulse; the page's analog level |
-//! | `lightning_rod` | `clock` + `cell` | the `8`-tick strike; the `FACING` announcement; `3002 + axis` |
-//! | `bell` | `clock` + `cell` | the `50`-tick ring, the `5`-tick search, the `40`-tick resonation |
-//! | `detector_rail` | `cell` | the pressed rail's `15` on `UP`; the cart's analog |
 //!
 //! `LevelTicks` scheduling and neighbor-update drain ordering live in `crate::ticks` and
 //! `crate::neighbor`; the wheel these crossings are placed on is `crate::certificate`.
@@ -61,8 +48,7 @@ pub enum Control {
     RedstoneBlock,
     /// `Blocks.REDSTONE_WIRE`, which answers its own `POWER` — not what `getSignal` would say.
     Wire(i32),
-    /// `BlockState.isSignalSource` (a lever, a button, a plate, a hook, a torch), carrying its
-    /// `getDirectSignal`.
+    /// `BlockState.isSignalSource` (a lever, a button, a plate, a hook, a torch), with its `getDirectSignal`.
     Source(i32),
     /// Everything else: nothing, however loud it may be in another query.
     Block,
@@ -73,10 +59,10 @@ pub enum Control {
 /// block's rule.
 pub const REDSTONE_BLOCK_SIGNAL: u8 = 15;
 
-/// `SignalGetter.getControlInputSignal` @0-92. `diodes_only` is the caller's
-/// `sideInputDiodesOnly` (`@0-3`): the repeater's lock reads diodes and nothing else, the
-/// comparator's side input reads every source — which is why a redstone block beside a repeater
-/// does not lock it and the same block beside a comparator feeds its side.
+/// `SignalGetter.getControlInputSignal` @0-92. `diodes_only` is the caller's `sideInputDiodesOnly`
+/// (`@0-3`): a repeater's lock reads diodes and nothing else, a comparator's side input reads every
+/// source — which is why a redstone block beside a repeater does not lock it and the same block beside a
+/// comparator feeds its side.
 #[inline]
 pub const fn control_input(cell: Control, diodes_only: bool) -> i32 {
     match cell {
@@ -93,6 +79,14 @@ pub(crate) const fn signal_on_face(signal: u8, face: crate::neighbor::Direction,
     if face as u8 == query as u8 { signal } else { 0 }
 }
 
+/// `BlockState.isSignalSource`'s own answer on one face, as the `i32` a redstone read returns: a
+/// lectern's page pulse and a detector rail leave on `UP`, a rod's strike on its `FACING`, a torch's
+/// on every face but one. `binary_signal`'s `15` is the whole of it.
+#[inline]
+pub const fn signal_on(powered: bool, face: crate::neighbor::Direction, query: crate::neighbor::Direction) -> i32 {
+    signal_on_face(binary_signal(powered), face, query) as i32
+}
+
 /// `TickPriority.getValue` (`TickPriority` static init `-3..=3`).
 #[inline]
 pub const fn tick_priority_value(priority: TickPriority) -> i32 { priority as i32 }
@@ -102,34 +96,30 @@ pub const fn tick_priority_value(priority: TickPriority) -> i32 { priority as i3
 /// as `(delay, priority)`. A block names its row, and no rule carries a delay of its own.
 pub type Delay = (i32, TickPriority);
 
-/// The rows, one per delayed block tick redstone schedules, `NORMAL` unless a device ranks it:
-/// `OBSERVER` (`updateShape`/`startSignal`, `tick @64`), `DISPENSER` (`neighborChanged @54-55`),
-/// `COMPARATOR` (`checkTickOnNeighbor @91-114`, `HIGH` when it prioritizes), `TORCH` (`tick`
-/// toggle), `TORCH_RESTART` (a burnt-out torch) and `CRAFTER` (`neighborChanged @39-46`). The
+/// The rows, one per delayed block tick redstone schedules, `NORMAL` unless a device ranks it. The
 /// repeater's delay is its own setting (`repeater_game_delay`), so its two entries are built at the
 /// call: its neighbor tick from `DIODE_PRIORITY`, its pulse-hold at `VERY_HIGH` (`@95-111`).
-pub const OBSERVER: Delay = (2, TickPriority::Normal);
-pub const DISPENSER: Delay = (4, TickPriority::Normal);
-pub const COMPARATOR: [Delay; 2] = [(2, TickPriority::Normal), (2, TickPriority::High)];
-pub const TORCH: Delay = (2, TickPriority::Normal);
-pub const TORCH_RESTART: Delay = (160, TickPriority::Normal);
-/// `CrafterBlock.neighborChanged` @39-46: `scheduleTick(pos, this, 4)` — no priority, so `NORMAL`.
-pub const CRAFTER: Delay = (4, TickPriority::Normal);
-/// `RedstoneLampBlock.neighborChanged @38-45`: a lit lamp that lost its signal is darkened by a
-/// turn 4 game ticks later, never by a write in the tick that hears it.
+pub const OBSERVER: Delay = (2, TickPriority::Normal);       // `updateShape`/`startSignal`, `tick @64`
+pub const DISPENSER: Delay = (4, TickPriority::Normal);      // `neighborChanged @54-55`
+pub const COMPARATOR: [Delay; 2] = [(2, TickPriority::Normal), (2, TickPriority::High)]; // `@91-114`
+pub const TORCH: Delay = (2, TickPriority::Normal);          // `tick`: the toggle
+pub const TORCH_RESTART: Delay = (160, TickPriority::Normal); // `tick`: a burnt-out torch restarting
+pub const CRAFTER: Delay = (4, TickPriority::Normal);        // `CrafterBlock.neighborChanged @39-46`
+/// `RedstoneLampBlock.neighborChanged @38-45`: a lit lamp that lost its signal is darkened by a turn
+/// 4 game ticks later, never by a write in the tick that hears it.
 pub const LAMP: Delay = (4, TickPriority::Normal);
 /// `LecternBlock.signalPageChange @7-14`: a page turn pulses `POWERED` for
-/// `PAGE_CHANGE_IMPULSE_TICKS` (`2`, `<clinit> @15`) and `tick @0-4` clears it — no priority, so
-/// `NORMAL`. The lectern is the only device whose pulse is a page rather than an edge.
+/// `PAGE_CHANGE_IMPULSE_TICKS` (`2`, `<clinit> @15`), cleared by `tick @0-4`. The lectern is the only
+/// device whose pulse is a page rather than an edge.
 pub const LECTERN: Delay = (2, TickPriority::Normal);
-/// `LightningRodBlock.onLightningStrike @28-33`: a strike powers the rod for `ACTIVATION_TICKS`
-/// (`8`, `<clinit> @9`); `tick @0-25` clears it. `NORMAL`, like every other plain entry.
+/// `LightningRodBlock.onLightningStrike @28-33`: a strike powers the rod for `ACTIVATION_TICKS` (`8`,
+/// `<clinit> @9`), cleared by `tick @0-25`.
 pub const LIGHTNING_ROD: Delay = (8, TickPriority::Normal);
 
-/// What a **redstone lamp** owes on hearing a neighbour (`RedstoneLampBlock.neighborChanged @8-64`):
-/// it follows `hasNeighborSignal` the only way a two-field row can — a dark lamp with a signal
-/// lights in the same tick, a lit lamp that lost it owes [`LAMP`]'s turn, and agreement owes
-/// nothing. `tick` is the same row read once more (`@0-40`).
+/// What a **redstone lamp** owes on hearing a neighbour (`RedstoneLampBlock.neighborChanged @8-64`): it
+/// follows `hasNeighborSignal` the only way a two-field row can — a dark lamp with a signal lights in the
+/// same tick, a lit lamp that lost it owes [`LAMP`]'s turn, and agreement owes nothing. `tick` is the same
+/// row read once more (`@0-40`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LampEdge {
     Light,
@@ -185,9 +175,9 @@ pub const fn diode_neighbor_schedule(
     Some((game_delay, DIODE_PRIORITY[prioritize as usize][powered as usize]))
 }
 
-/// `DiodeBlock.tick` (`@0-114`): the queued crossing lands on the field's other value, and a field
-/// that still disagrees with its input queues the return at once (`@95-111`) — a pulse the delay has
-/// already outlived is held, not lost. The hold's priority is the diode's own row, read with
+/// `DiodeBlock.tick` (`@0-114`): the queued crossing lands on the field's other value, and a field that
+/// still disagrees with its input queues the return at once (`@95-111`) — a pulse the delay has already
+/// outlived is held, not lost. The hold's priority is the diode's own row, read with
 /// `prioritize = false, powered = true`, so the two crossings cannot disagree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiodeTick {
@@ -385,6 +375,7 @@ pub mod torch {
     }
     }
 
+    /// `TorchTick`: what one torch tick writes.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct TorchTick {
         pub lit: bool,
@@ -392,11 +383,10 @@ pub mod torch {
         pub restart_after: Option<(i32, TickPriority)>,
     }
 
-    /// `RedstoneTorchBlock.tick @0-193`: a torch is one [`owes`] against an **inverted** input — it
-    /// lights when nothing feeds it — plus the window that ends a fit of toggling. A lit torch with
-    /// a signal turns off (and burns out, with a `+160 NORMAL` restart, on its 8th turn-off inside
-    /// `60`); a dark one whose signal is gone relights unless the window has filled. Anything else
-    /// owes nothing.
+    /// `RedstoneTorchBlock.tick @0-193`: a torch is one [`super::owes`] against an **inverted** input — it
+    /// lights when nothing feeds it — plus the window that ends a fit of toggling. A lit torch with a
+    /// signal turns off (and burns out, with a `+160 NORMAL` restart, on its 8th turn-off inside `60`); a
+    /// dark one whose signal is gone relights unless the window has filled. Anything else owes nothing.
     pub fn tick(
         lit: bool,
         has_neighbor_signal: bool,
@@ -419,23 +409,18 @@ pub mod torch {
     #[inline]
     pub const fn own_signal(lit: bool) -> i32 { binary_signal(lit) as i32 }
 
-    /// One rule: a torch answers on every face but its own — `Direction::Up` for a standing torch
-    /// (`RedstoneTorchBlock.getSignal @0-19`), `FACING` for a wall one
-    /// (`RedstoneWallTorchBlock.getSignal @0-23`).
+    /// A torch answers on every face but one — the complement of [`super::signal_on_face`], which is why
+    /// it is not `Face::Fixed`: the blanked face is `Direction::Up` standing
+    /// (`RedstoneTorchBlock.getSignal @0-19`), `FACING` on a wall (`RedstoneWallTorchBlock.getSignal @0-23`).
     #[inline]
-    pub const fn standing_get_signal(lit: bool, query_dir: Direction) -> i32 { wall_get_signal(lit, Direction::Up, query_dir) }
-
-    /// A torch answers on every face but one — the complement of [`super::signal_on_face`], which is
-    /// why it is not `Face::Fixed`: the blanked face is `Direction::Up` standing, `FACING` on a wall.
-    #[inline]
-    pub const fn wall_get_signal(
-        lit: bool,
-        torch_facing: Direction,
-        query_dir: Direction,
-    ) -> i32 {
+    pub const fn wall_get_signal(lit: bool, torch_facing: Direction, query_dir: Direction) -> i32 {
         let own = own_signal(lit);
         own - super::signal_on_face(own as u8, torch_facing, query_dir) as i32
     }
+
+    /// `RedstoneTorchBlock.getSignal @0-19`: a standing torch is the wall rule with `Direction::Up`.
+    #[inline]
+    pub const fn standing_get_signal(lit: bool, query_dir: Direction) -> i32 { wall_get_signal(lit, Direction::Up, query_dir) }
 
     /// `RedstoneTorchBlock.getDirectSignal @0-18`: delegates to `getSignal` for `Direction::Down` only.
     #[inline]
@@ -610,37 +595,19 @@ pub mod note {
     }
 
     /// `NoteBlockInstrument`'s constants, in the enum's order, each with the voice its constructor was
-    /// given (`static {}` @25-591: 27 `new NoteBlockInstrument(name, sound, Type.X)`). The index is
-    /// the ordinal, which is also `note_block`'s `instrument` property's value order
+    /// given (`static {}` @25-591: 27 `new NoteBlockInstrument(name, sound, Type.X)`). The index is the
+    /// ordinal, which is also `note_block`'s `instrument` property's value order
     /// (`engine/world/data/states.tsv:110`), so a row's index *is* the state's property value.
     pub const VOICES: [(&str, Voice); 27] = [
-        ("harp", Voice::BaseBlock),
-        ("basedrum", Voice::BaseBlock),
-        ("snare", Voice::BaseBlock),
-        ("hat", Voice::BaseBlock),
-        ("bass", Voice::BaseBlock),
-        ("flute", Voice::BaseBlock),
-        ("bell", Voice::BaseBlock),
-        ("guitar", Voice::BaseBlock),
-        ("chime", Voice::BaseBlock),
-        ("xylophone", Voice::BaseBlock),
-        ("iron_xylophone", Voice::BaseBlock),
-        ("cow_bell", Voice::BaseBlock),
-        ("didgeridoo", Voice::BaseBlock),
-        ("bit", Voice::BaseBlock),
-        ("banjo", Voice::BaseBlock),
-        ("pling", Voice::BaseBlock),
-        ("trumpet", Voice::BaseBlock),
-        ("trumpet_exposed", Voice::BaseBlock),
-        ("trumpet_oxidized", Voice::BaseBlock),
-        ("trumpet_weathered", Voice::BaseBlock),
-        ("zombie", Voice::MobHead),
-        ("skeleton", Voice::MobHead),
-        ("creeper", Voice::MobHead),
-        ("dragon", Voice::MobHead),
-        ("wither_skeleton", Voice::MobHead),
-        ("piglin", Voice::MobHead),
-        ("custom_head", Voice::Custom),
+        ("harp", Voice::BaseBlock), ("basedrum", Voice::BaseBlock), ("snare", Voice::BaseBlock),
+        ("hat", Voice::BaseBlock), ("bass", Voice::BaseBlock), ("flute", Voice::BaseBlock),
+        ("bell", Voice::BaseBlock), ("guitar", Voice::BaseBlock), ("chime", Voice::BaseBlock),
+        ("xylophone", Voice::BaseBlock), ("iron_xylophone", Voice::BaseBlock), ("cow_bell", Voice::BaseBlock),
+        ("didgeridoo", Voice::BaseBlock), ("bit", Voice::BaseBlock), ("banjo", Voice::BaseBlock),
+        ("pling", Voice::BaseBlock), ("trumpet", Voice::BaseBlock), ("trumpet_exposed", Voice::BaseBlock),
+        ("trumpet_oxidized", Voice::BaseBlock), ("trumpet_weathered", Voice::BaseBlock), ("zombie", Voice::MobHead),
+        ("skeleton", Voice::MobHead), ("creeper", Voice::MobHead), ("dragon", Voice::MobHead),
+        ("wither_skeleton", Voice::MobHead), ("piglin", Voice::MobHead), ("custom_head", Voice::Custom),
     ];
 
     /// `HARP`'s ordinal: the instrument a note block falls back to when the cell below it is a voice
@@ -657,13 +624,11 @@ pub mod note {
     #[inline]
     pub const fn voice(instrument: usize) -> Voice { VOICES[instrument].1 }
 
-    /// `NoteBlockInstrument.worksAboveNoteBlock` @0-16: every voice but a base-block one sounds only
-    /// from above the note block.
+    /// `NoteBlockInstrument.worksAboveNoteBlock` @0-16 and `isTunable` @0-11: every voice but a base-block
+    /// one sounds only from above the note block, and only a base-block voice takes the note's pitch.
     #[inline]
     pub const fn works_above(voice: Voice) -> bool { !matches!(voice, Voice::BaseBlock) }
 
-    /// `NoteBlockInstrument.isTunable` @0-11: only a base-block voice takes the note's pitch — the
-    /// others play one fixed sound.
     #[inline]
     pub const fn tunable(voice: Voice) -> bool { matches!(voice, Voice::BaseBlock) }
 
@@ -679,10 +644,10 @@ pub mod note {
         if works_above(voice(above)) { above } else if works_above(voice(below)) { HARP } else { below }
     }
 
-    /// `NoteBlock.getPitchFromNote` @0-16: `(float) Math.pow(2.0, (note - 12) / 12.0)` — the double
-    /// taken by the jar's `Math.pow`, then narrowed to `float`. The witness pins the 25 bits; a
-    /// `pow` that moves by an ulp in the double cannot move the `float` unless the exact value sits
-    /// within `2^-29` of a `float` boundary, which it does not for any note.
+    /// `NoteBlock.getPitchFromNote` @0-16: `(float) Math.pow(2.0, (note - 12) / 12.0)` — the double taken
+    /// by the jar's `Math.pow`, then narrowed to `float`. The witness pins the 25 bits; a `pow` that moves
+    /// by an ulp in the double cannot move the `float` unless the exact value sits within `2^-29` of a
+    /// `float` boundary, which it does not for any note.
     #[inline]
     pub fn pitch(note: i32) -> f32 { (2.0f64).powf((note - 12) as f64 / 12.0) as f32 }
 
@@ -721,12 +686,12 @@ pub mod copper_bulb {
 /// `CrafterBlock`: a cell with nine seats that, on a `TRIGGERED` rising edge, waits four ticks, crafts
 /// once, and throws what it made out of its front face.
 ///
-/// It is four existing rows and one new shape. The arm is [`super::owes`] with `CRAFTER`'s delay; the
-/// disarm writes **two** properties, because a crafter that loses its signal while `CRAFTING` must not
-/// be left looking busy; the craft sets a six-tick hold that [`basis::clock::Crossing`] already reads;
-/// and the throw is a body's first position and velocity, [`basis::body::triangle`]'s spread with the
-/// jar's three constants. What is *not* here is the recipe: which grid makes what is the game's recipe
-/// data, not a generator, and the law reads it as a table when the lane that needs it lands.
+/// It is four existing rows and one new shape: the arm is [`super::owes`] with `CRAFTER`'s delay, the
+/// disarm writes **two** properties (a crafter that loses its signal while `CRAFTING` must not be left
+/// looking busy), the craft sets a six-tick hold `clock::Cooldown` already reads, and the throw is a
+/// body's first position and velocity, `triangle`'s spread with the jar's three constants. What is *not*
+/// here is the recipe: which grid makes what is the game's data, not a generator, and the law reads it as
+/// a table when the lane that needs it lands.
 pub mod crafter {
     use crate::basis::body::triangle;
     use crate::basis::clock::Cooldown;
@@ -824,18 +789,12 @@ pub mod crafter {
     /// which is `crafter`'s `orientation` property's value order
     /// (`engine/world/data/states.tsv:1185`). The front is the face the result is thrown through.
     pub const FRONTS: [(&str, Direction); 12] = [
-        ("down_east", Direction::Down),
-        ("down_north", Direction::Down),
-        ("down_south", Direction::Down),
-        ("down_west", Direction::Down),
-        ("up_east", Direction::Up),
-        ("up_north", Direction::Up),
-        ("up_south", Direction::Up),
-        ("up_west", Direction::Up),
-        ("west_up", Direction::West),
-        ("east_up", Direction::East),
-        ("north_up", Direction::North),
-        ("south_up", Direction::South),
+        ("down_east", Direction::Down), ("down_north", Direction::Down),
+        ("down_south", Direction::Down), ("down_west", Direction::Down),
+        ("up_east", Direction::Up), ("up_north", Direction::Up),
+        ("up_south", Direction::Up), ("up_west", Direction::Up),
+        ("west_up", Direction::West), ("east_up", Direction::East),
+        ("north_up", Direction::North), ("south_up", Direction::South),
     ];
 
     /// The front of an orientation's serialized name.
@@ -920,18 +879,16 @@ pub mod daylight {
 
 }
 
-/// `DaylightDetectorBlock`'s schedule: the sun angles at which the output next changes, computed
-/// forward once, and the emptiness that says nothing can happen until an edit.
+/// `DaylightDetectorBlock`'s schedule: the sun angles at which the output next changes, computed forward
+/// once, and the emptiness that says nothing can happen until an edit.
 ///
-/// The detector does not sense. At placement, and again at every edit that breaks its key, the law
-/// marches `updateSignalStrength` forward through one full turn of the sun and hands back each
-/// change as a cause. Between two changes the output is a constant, so there is nothing to poll;
-/// and when the march finds no change at all the certificate is *empty*, which is the proof that
-/// nothing happens for the whole turn.
-///
-/// The march steps one entry of the sine table, which is the primitive's own quantum: the level
-/// cannot change between two steps without showing it at one of them. The cost is one turn's
-/// entries, paid at placement and at each edit, never per tick.
+/// The detector does not sense: at placement, and again at every edit that breaks its key, the law
+/// marches [`daylight::update_signal_strength`] forward through one full turn of the sun and hands back
+/// each change as a cause. Between two changes the output is a constant, so there is nothing to poll;
+/// and a march that finds no change at all is an *empty* certificate, which is the proof that nothing
+/// happens for the whole turn. The march steps one entry of the sine table — the level cannot change
+/// between two steps without showing it at one of them — so the cost is one turn's entries, paid at
+/// placement and at each edit, never per tick.
 pub mod daylight_schedule {
     use super::daylight::update_signal_strength;
 
@@ -1057,6 +1014,14 @@ pub mod openable {
     /// `FenceGateBlock.onExplosionHit @66` both pass.
     pub const SET_AND_UPDATE_FLAGS: i32 = 3;
 
+    /// The wind charge's gate for all three classes: the blast may trigger blocks, the class's own
+    /// set allows it (`type.canOpenByWindCharge`, which a gate's override does not read), and the
+    /// cell is not `POWERED`. A door adds the lower half, a trapdoor only toggles.
+    #[inline]
+    pub const fn wind_charge(can_trigger_blocks: bool, allowed_by_set: bool, powered: bool) -> bool {
+        can_trigger_blocks && allowed_by_set && !powered
+    }
+
     /// `DoorBlock.playSound @28-46`, `TrapDoorBlock.playSound @30-43` and
     /// `FenceGateBlock.useWithoutItem @147-161`: `0.1f * nextFloat + 0.9f` — one draw of the level's
     /// random, taken on both sides, which is why the trace can read a change's price.
@@ -1109,7 +1074,7 @@ pub mod openable {
             powered: bool,
             open: bool,
         ) -> Option<(bool, i32)> {
-            if !(can_trigger_blocks && lower && can_open_by_wind_charge && !powered) {
+            if !(super::wind_charge(can_trigger_blocks, can_open_by_wind_charge, powered) && lower) {
                 return None;
             }
             Some((!open, HAND_FLAGS))
@@ -1179,10 +1144,7 @@ pub mod openable {
             powered: bool,
             open: bool,
         ) -> Option<(bool, i32)> {
-            if !can_trigger_blocks || powered {
-                return None;
-            }
-            Some((!open, WIND_FLAGS))
+            if super::wind_charge(can_trigger_blocks, true, powered) { Some((!open, WIND_FLAGS)) } else { None }
         }
     }
 
@@ -1223,7 +1185,7 @@ pub mod openable {
             can_open_by_wind_charge: bool,
             powered: bool,
         ) -> bool {
-            can_trigger_blocks && can_open_by_wind_charge && !powered
+            super::wind_charge(can_trigger_blocks, can_open_by_wind_charge, powered)
         }
     }
 }
@@ -1260,12 +1222,7 @@ pub mod lectern {
     /// then `updateBelow`), `scheduleTick(pos, this, 2)`, `levelEvent(1043)`.
     #[inline]
     pub const fn signal_page_change() -> Pulse {
-        Pulse {
-            powered: true,
-            flags: WRITE_FLAGS,
-            after: Some(PULSE_TICKS),
-            level_event: Some(PAGE_CHANGE_EVENT),
-        }
+        Pulse { powered: true, flags: WRITE_FLAGS, after: Some(PULSE_TICKS), level_event: Some(PAGE_CHANGE_EVENT) }
     }
 
     /// `LecternBlock.tick @0-4`: the queued tick clears `POWERED` with the same flags and the same
@@ -1282,7 +1239,7 @@ pub mod lectern {
     /// `LecternBlock.getDirectSignal @0-30`: the pulse on the **up** face only.
     #[inline]
     pub const fn get_direct_signal(powered: bool, query: Direction) -> i32 {
-        super::signal_on_face(super::binary_signal(powered), Direction::Up, query) as i32
+        super::signal_on(powered, Direction::Up, query)
     }
 
     /// `LecternBlockEntity.getRedstoneSignal @0-46`:
@@ -1333,30 +1290,23 @@ pub mod lightning_rod {
         pub after: Option<i32>,
     }
 
-    /// `LightningRodBlock.onLightningStrike @0-60`: `POWERED=true` with flags `3`, `updateNeighbours`,
-    /// `scheduleTick(pos, this, 8)`, `levelEvent(3002 + axis)`.
-    #[inline]
-    pub const fn strike(facing: Direction) -> Strike {
-        Strike {
-            powered: true,
-            flags: WRITE_FLAGS,
-            announced: facing.opposite(),
-            level_event: STRIKE_EVENT + facing.axis() as i32,
-            after: Some(ACTIVATION_TICKS),
-        }
+    /// What the two ends of a strike write: the rod's `POWERED`, the flags they share (`3`), the
+    /// neighbour announced (`pos.relative(FACING.getOpposite())`), the level event and the queued tick.
+    const fn write(facing: Direction, powered: bool, level_event: i32, after: Option<i32>) -> Strike {
+        Strike { powered, flags: WRITE_FLAGS, announced: facing.opposite(), level_event, after }
     }
 
-    /// `LightningRodBlock.tick @0-25`: `POWERED=false` with flags `3`, then the same announcement.
+    /// `LightningRodBlock.onLightningStrike @0-60`: `POWERED=true` with flags `3`, `updateNeighbours`,
+    /// `scheduleTick(pos, this, 8)`, `levelEvent(3002 + FACING.getAxis().ordinal())`.
     #[inline]
-    pub const fn tick(facing: Direction) -> Strike {
-        Strike {
-            powered: false,
-            flags: WRITE_FLAGS,
-            announced: facing.opposite(),
-            level_event: 0,
-            after: None,
-        }
+    pub const fn strike(facing: Direction) -> Strike {
+        write(facing, true, STRIKE_EVENT + facing.axis() as i32, Some(ACTIVATION_TICKS))
     }
+
+    /// `LightningRodBlock.tick @0-25`: `POWERED=false` with flags `3` and the same announcement, and
+    /// no level event at all.
+    #[inline]
+    pub const fn tick(facing: Direction) -> Strike { write(facing, false, 0, None) }
 
     /// `LightningRodBlock.onPlace @13-51`: a rod placed already powered queues the clear it lost when
     /// it was broken, unless the queue still holds it.
@@ -1377,7 +1327,7 @@ pub mod lightning_rod {
     /// `LightningRodBlock.getDirectSignal @0-32`: the strike's `15` on `FACING` and nowhere else.
     #[inline]
     pub const fn get_direct_signal(powered: bool, facing: Direction, query: Direction) -> i32 {
-        super::signal_on_face(super::binary_signal(powered), facing, query) as i32
+        super::signal_on(powered, facing, query)
     }
 }
 
@@ -1387,17 +1337,13 @@ pub mod lightning_rod {
 pub mod bell {
     use crate::neighbor::Direction;
 
-    /// `BellBlockEntity.DURATION` (`<clinit> @3`): how long a ring shakes.
-    pub const RING_TICKS: i32 = 50;
-    /// `BellBlockEntity.TICKS_BEFORE_RESONATION` (`<clinit> @11`): the first search.
-    pub const RESONATE_AFTER: i32 = 5;
-    /// `BellBlockEntity.MAX_RESONATION_TICKS` (`<clinit> @9`): the resonation's length.
-    pub const RESONATION_TICKS: i32 = 40;
-    /// `BellBlockEntity.MIN_TICKS_BETWEEN_SEARCHES` (`<clinit> @7`) and its two radii (`@13`, `@15`).
-    pub const SEARCH_INTERVAL: i32 = 60;
-    pub const SEARCH_RADIUS: i32 = 48;
-    pub const HEAR_RADIUS: i32 = 32;
-    /// `BellBlockEntity.GLOW_DURATION` (`<clinit> @5`): how long the raiders the server glows stay so.
+    pub const RING_TICKS: i32 = 50;       // `BellBlockEntity.DURATION`, `<clinit> @3`
+    pub const RESONATE_AFTER: i32 = 5;    // `TICKS_BEFORE_RESONATION`, `<clinit> @11`
+    pub const RESONATION_TICKS: i32 = 40; // `MAX_RESONATION_TICKS`, `<clinit> @9`
+    pub const SEARCH_INTERVAL: i32 = 60;  // `MIN_TICKS_BETWEEN_SEARCHES`, `<clinit> @7`
+    pub const SEARCH_RADIUS: i32 = 48;    // `<clinit> @13`
+    pub const HEAR_RADIUS: i32 = 32;      // `<clinit> @15`
+    /// `GLOW_DURATION` (`<clinit> @5`): how long the raiders the server glows stay so.
     pub const GLOW_TICKS: i32 = 60;
     /// `BellBlock.isProperHit @11-15`: the hit's height above the bell's own `y`.
     pub const PROPER_HIT_Y: f64 = 0.812_399_983_406_066_9;
@@ -1541,7 +1487,7 @@ pub mod detector_rail {
     /// wire beside it reads the block's signal and not its direct one.
     #[inline]
     pub const fn get_direct_signal(powered: bool, query: Direction) -> i32 {
-        super::signal_on_face(super::binary_signal(powered), Direction::Up, query) as i32
+        super::signal_on(powered, Direction::Up, query)
     }
 
     /// What a pressed rail carries, if anything: `getAnalogOutputSignal @0-98` reads a command cart's

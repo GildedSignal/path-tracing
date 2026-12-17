@@ -1,5 +1,5 @@
 //! The status-effect law of the 26.2 server jar: `LivingEntity.tickEffects` (server branch),
-//! `LivingEntity.removeAllEffects`, `MobEffectInstance.tickServer`, and the per-effect rules.
+//! `removeAllEffects`, `MobEffectInstance.tickServer`, and the per-effect rules.
 //!
 //! An effect is a [`Row`]: `MobEffects.<clinit>`'s registration data (category, colour, particle,
 //! `withSoundOnAdded`, `setBlendDuration`, the one `addAttributeModifier` template) plus the three
@@ -8,24 +8,19 @@
 //! [`Hurt`]). `MobEffectInstance` asks its row instead of matching on the kind, so a new effect is a
 //! row of `tests/data/effects.tsv` and one line of the table, not a new arm in four functions.
 //!
-//! The book cannot see the level, so the two effects that read it (bad and raid omen) take its
-//! facts as an argument, the way `env_damage::Exposure` passes a contact down. The removal events
-//! (`wind_charged`, `weaving`, `oozing`) and the hurt event (`infested`) take the two randoms the
-//! jar splits them across — the body's and the level's — and hand back what the level executes.
+//! The book cannot see the level, so the two effects that read it (bad and raid omen) take its facts as
+//! an argument, the way `env_damage::Exposure` passes a contact down; the removal events
+//! (`wind_charged`, `weaving`, `oozing`) and the hurt event (`infested`) take the two randoms the jar
+//! splits them across — the body's and the level's — and hand back what the level executes.
 //!
-//! The tick state machine is copied from `MobEffectInstance.tickServer`
-//! (javap offsets cited per function). Resource deltas execute the jar's own
-//! `heal` / `hurtServer`+`actuallyHurt` semantics for a bare survival player
-//! (no armor, no resistance, no enchantments): the hurt cooldown window is the
-//! same `LivingEntity.hurtServer` offsets 184-258 law already ported as
-//! `HurtCooldown`/`core::window` in `core.rs`; `p.absorption`
-//! covers `LivingEntity.actuallyHurt` offsets 27-144; health clamps are
-//! `LivingEntity.setHealth` (`Mth.clamp(v, 0, max)`).
-//!
-//! Server wiring: `LivingEntity.baseTick` calls `tickEffects` at offset 604,
-//! before `Player.aiStep` runs the food/exhaustion law, and decrements the hurt
-//! cooldown in the same pass. A tick here assumes that decrement already
-//! happened (`ServerResourceEvent::HurtCooldownTick`).
+//! The tick machine is `MobEffectInstance.tickServer` (javap offsets per function). Resource deltas
+//! execute the jar's `heal` / `hurtServer`+`actuallyHurt` semantics for a bare survival player (no
+//! armor, no resistance, no enchantments): the hurt window is `core::window`'s
+//! (`LivingEntity.hurtServer` offsets 184-258), `p.absorption` covers `actuallyHurt` offsets 27-144, and
+//! health clamps are `LivingEntity.setHealth` (`Mth.clamp(v, 0, max)`). `LivingEntity.baseTick` calls
+//! `tickEffects` at offset 604, before `Player.aiStep`'s food law, and decrements the hurt cooldown in
+//! the same pass — a tick here assumes that decrement already happened
+//! (`ServerResourceEvent::HurtCooldownTick`).
 
 use crate::basis::clock::in_phase;
 use crate::certificate::{Certificate, Class, Deps};
@@ -75,9 +70,7 @@ pub enum EffectKind {
 
 impl EffectKind {
     /// `MobEffectInstance` static init: amplifier = `Mth.clamp(amp, 0, 255)`.
-    fn clamp_amplifier(amp: i32) -> i32 {
-        amp.clamp(0, 255)
-    }
+    fn clamp_amplifier(amp: i32) -> i32 { amp.clamp(0, 255) }
 }
 
 /// A periodic effect's schedule is the same row an item at rest carries: the first landing, the
@@ -143,9 +136,7 @@ pub struct Modifier {
 impl Modifier {
     /// The `AttributeModifier` the effect's amplifier turns this template into.
     #[inline]
-    pub fn at(&self, amplifier: i32) -> f64 {
-        self.amount * (amplifier + 1) as f64
-    }
+    pub fn at(&self, amplifier: i32) -> f64 { self.amount * (amplifier + 1) as f64 }
 }
 
 /// `MobEffect.shouldApplyEffectTickThisTick(int duration, int amplifier)` as four rows of data.
@@ -265,50 +256,21 @@ impl Row {
         }
     }
 
-    const fn particle(mut self, particle: &'static str) -> Self {
-        self.particle = Some(particle);
-        self
-    }
-
-    const fn sound(mut self, sound: &'static str) -> Self {
-        self.sound_on_added = Some(sound);
-        self
-    }
-
+    const fn particle(mut self, particle: &'static str) -> Self { self.particle = Some(particle); self }
+    const fn sound(mut self, sound: &'static str) -> Self { self.sound_on_added = Some(sound); self }
     const fn blend(mut self, in_ticks: i32, out_ticks: i32, advance_ticks: i32) -> Self {
         self.blend = Some((in_ticks, out_ticks, advance_ticks));
         self
     }
-
     const fn modifier(mut self, attribute: &'static str, id: &'static str, amount: f64, operation: Operation) -> Self {
         self.modifier = Some(Modifier { attribute, id, amount, operation });
         self
     }
-
-    const fn ticks(mut self, tick: TickRule) -> Self {
-        self.tick = tick;
-        self
-    }
-
-    const fn verb(mut self, verb: Verb) -> Self {
-        self.verb = verb;
-        self
-    }
-
-    const fn removed(mut self, removed: Removed) -> Self {
-        self.removed = removed;
-        self
-    }
-
-    const fn hurt(mut self, hurt: Hurt) -> Self {
-        self.hurt = hurt;
-        self
-    }
-
-    const fn fire(mut self) -> Self {
-        self.fire_immune = true;
-        self
-    }
+    const fn ticks(mut self, tick: TickRule) -> Self { self.tick = tick; self }
+    const fn verb(mut self, verb: Verb) -> Self { self.verb = verb; self }
+    const fn removed(mut self, removed: Removed) -> Self { self.removed = removed; self }
+    const fn hurt(mut self, hurt: Hurt) -> Self { self.hurt = hurt; self }
+    const fn fire(mut self) -> Self { self.fire_immune = true; self }
 }
 
 /// One row per kind, in `EffectKind`'s declaration order: `Row::of` indexes it by the discriminant.
@@ -321,25 +283,14 @@ const ROWS: [Row; 28] = [
     Row::plain("instant_health", Category::Beneficial, 16262179).ticks(TickRule::Instant).verb(Verb::Heal),
     Row::plain("instant_damage", Category::Harmful, 11101546).ticks(TickRule::Instant).verb(Verb::Harm),
     Row::plain("saturation", Category::Beneficial, 16262179).ticks(TickRule::Instant).verb(Verb::Saturation),
-    Row::plain("absorption", Category::Beneficial, 2445989)
-        .modifier("MAX_ABSORPTION", "effect.absorption", 4.0, Operation::AddValue)
-        .ticks(TickRule::Every)
-        .verb(Verb::Absorption),
-    Row::plain("health_boost", Category::Beneficial, 16284963)
-        .modifier("MAX_HEALTH", "effect.health_boost", 4.0, Operation::AddValue),
+    Row::plain("absorption", Category::Beneficial, 2445989).modifier("MAX_ABSORPTION", "effect.absorption", 4.0, Operation::AddValue)
+        .ticks(TickRule::Every).verb(Verb::Absorption),
+    Row::plain("health_boost", Category::Beneficial, 16284963).modifier("MAX_HEALTH", "effect.health_boost", 4.0, Operation::AddValue),
     Row::plain("fire_resistance", Category::Beneficial, 16750848).fire(),
-    Row::plain("bad_omen", Category::Neutral, 745784)
-        .sound("APPLY_EFFECT_BAD_OMEN")
-        .ticks(TickRule::Every)
-        .verb(Verb::BadOmen),
-    Row::plain("raid_omen", Category::Neutral, 14565464)
-        .particle("RAID_OMEN")
-        .sound("APPLY_EFFECT_RAID_OMEN")
-        .ticks(TickRule::AtRemaining(1))
-        .verb(Verb::RaidOmen),
-    Row::plain("trial_omen", Category::Neutral, 1484454)
-        .particle("TRIAL_OMEN")
-        .sound("APPLY_EFFECT_TRIAL_OMEN"),
+    Row::plain("bad_omen", Category::Neutral, 745784).sound("APPLY_EFFECT_BAD_OMEN").ticks(TickRule::Every).verb(Verb::BadOmen),
+    Row::plain("raid_omen", Category::Neutral, 14565464).particle("RAID_OMEN").sound("APPLY_EFFECT_RAID_OMEN")
+        .ticks(TickRule::AtRemaining(1)).verb(Verb::RaidOmen),
+    Row::plain("trial_omen", Category::Neutral, 1484454).particle("TRIAL_OMEN").sound("APPLY_EFFECT_TRIAL_OMEN"),
     Row::plain("hero_of_the_village", Category::Beneficial, 4521796),
     Row::plain("blindness", Category::Harmful, 2039587),
     Row::plain("night_vision", Category::Beneficial, 12779366),
@@ -348,12 +299,8 @@ const ROWS: [Row; 28] = [
     Row::plain("glowing", Category::Neutral, 9740385),
     Row::plain("conduit_power", Category::Beneficial, 1950417),
     Row::plain("breath_of_the_nautilus", Category::Beneficial, 65518),
-    Row::plain("invisibility", Category::Beneficial, 16185078).modifier(
-        "WAYPOINT_TRANSMIT_RANGE",
-        "effect.waypoint_transmit_range_hide",
-        -1.0,
-        Operation::AddMultipliedTotal,
-    ),
+    Row::plain("invisibility", Category::Beneficial, 16185078)
+        .modifier("WAYPOINT_TRANSMIT_RANGE", "effect.waypoint_transmit_range_hide", -1.0, Operation::AddMultipliedTotal),
     Row::plain("luck", Category::Beneficial, 5882118).modifier("LUCK", "effect.luck", 1.0, Operation::AddValue),
     Row::plain("unluck", Category::Harmful, 12624973).modifier("LUCK", "effect.unluck", -1.0, Operation::AddValue),
     Row::plain("infested", Category::Harmful, 9214860).particle("INFESTED").hurt(Hurt::Infested),
@@ -389,35 +336,23 @@ pub struct Answer {
 }
 
 impl Answer {
-    const fn keep() -> Self {
-        Self { kept: true, added: None }
-    }
-
-    const fn drops() -> Self {
-        Self { kept: false, added: None }
-    }
-
+    const fn keep() -> Self { Self { kept: true, added: None } }
+    const fn drops() -> Self { Self { kept: false, added: None } }
     const fn adds(kept: bool, kind: EffectKind, duration: i32, amplifier: i32) -> Self {
         Self { kept, added: Some((kind, duration, amplifier)) }
     }
 }
 
-/// The level facts `BadOmenMobEffect` and `RaidOmenMobEffect` read at their tick. The book cannot see
-/// the level; a caller that can passes them here, the way `env_damage::Exposure` passes a cell.
+/// The level facts `BadOmenMobEffect` and `RaidOmenMobEffect` read at their tick. The book cannot see the
+/// level; a caller that can passes them here, the way `env_damage::Exposure` passes a cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Omen {
-    /// the body is a `ServerPlayer` (only a player carries a raid omen position)
-    pub player: bool,
+    pub player: bool,      // the body is a `ServerPlayer` (only a player carries a raid omen position)
     pub spectator: bool,
-    /// `level.getDifficulty() == PEACEFUL` — `BadOmenMobEffect` offset 21-28
-    pub peaceful: bool,
-    /// `level.isVillage(blockPosition())` — offset 31-40
-    pub village: bool,
-    /// `level.getRaidAt(blockPosition())`'s `getRaidOmenLevel()`, `None` when the level has no raid
-    /// there — offset 43-52
-    pub raid: Option<i32>,
-    /// `getRaidOmenPosition() != null` — `RaidOmenMobEffect` offset 20-31
-    pub position: bool,
+    pub peaceful: bool,    // `getDifficulty() == PEACEFUL` — `BadOmenMobEffect` offset 21-28
+    pub village: bool,     // `level.isVillage(blockPosition())` — offset 31-40
+    pub raid: Option<i32>, // `getRaidAt(blockPosition())`'s level, `None` with no raid — offset 43-52
+    pub position: bool,    // `getRaidOmenPosition() != null` — `RaidOmenMobEffect` offset 20-31
 }
 
 /// `Raid.getMaxRaidOmenLevel()`: `5` (`Raid.getMaxRaidOmenLevel@0-1`).
@@ -855,28 +790,25 @@ pub enum Removal {
     ChangedDimension,
 }
 
-/// What a dying body's effects ask the level for, in book order: the level executes each one, the
-/// draws already taken here.
+/// What a dying body's effects ask the level for, in book order: the level executes each one, the draws
+/// already taken here.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     /// `WindChargedMobEffect` offsets 50-80: `level.explode` of `power` at the body's middle, with
     /// `AbstractWindCharge.EXPLOSION_DAMAGE_CALCULATOR` and the two gust emitters.
     Gust { power: f32, at: crate::Vec3 },
-    /// `WeavingMobEffect` offsets 168-192: one cobweb per cell, `setBlock(pos, COBWEB, 3)` then
-    /// `levelEvent(3018, pos, 0)`.
+    /// `WeavingMobEffect` offsets 168-192: one cobweb per cell, `setBlock(pos, COBWEB, 3)`, `levelEvent(3018)`.
     Cobwebs(Vec<crate::BlockPos>),
-    /// `OozingMobEffect.spawnSlimeOffspring`: a `SLIME` at `(x, y + 0.5, z)`, `setSize(2, true)`, and
-    /// its yaw — one per entry.
+    /// `OozingMobEffect.spawnSlimeOffspring`: a `SLIME` at `(x, y + 0.5, z)`, `setSize(2, true)`, its yaw.
     Slimes(Vec<f32>),
     /// `InfestedMobEffect.spawnSilverfish`: a `SILVERFISH` at `(x, y + bbHeight/2, z)`, one heading
-    /// (`Mth.randomBetween(random, -1.5707964f, 1.5707964f)`, the y rotation it is thrown on) and one
-    /// yaw per entry.
+    /// (`Mth.randomBetween(random, -1.5707964f, 1.5707964f)`) and one yaw per entry.
     Silverfish(Vec<(f32, f32)>),
 }
 
-/// The level facts the removal events read: `maxEntityCramming`, and the slimes already within two
-/// blocks of the body (`OozingMobEffect$NearbySlimes.closeTo`). The body is a player here, which is
-/// the branch that skips weaving's `mobGriefing` test.
+/// The level facts the removal events read: `maxEntityCramming`, and the slimes already within two blocks
+/// of the body (`OozingMobEffect$NearbySlimes.closeTo`). The body is a player here, which is the branch
+/// that skips weaving's `mobGriefing` test.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Neighbours {
     pub cramming: i32,
@@ -891,8 +823,8 @@ pub struct Cover {
     pub discrete: bool,
 }
 
-/// The seer: `getVisibilityPercent` halves the share against a viewer wearing the head of the body's
-/// kind (`Items.SKELETON_SKULL` against a skeleton, and the four others).
+/// The seer: `getVisibilityPercent` halves the share against a viewer wearing the head of the body's kind
+/// (`Items.SKELETON_SKULL` against a skeleton, and the four others).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewer {
     pub matching_mob_head: bool,
@@ -982,7 +914,6 @@ fn hurt(player: &mut PlayerState, amount: f32) {
         crate::core::mitigate(player, debit, crate::core::Hit::MAGIC);
     }
 }
-
 
 // `FoodData.eat(int, float)`'s two band steps are `items`' row, not a second copy of the clamps.
 fn eat(player: &mut PlayerState, food: i32, modifier: f32) {
@@ -1198,34 +1129,29 @@ mod jar_regression {
         assert_eq!(p.health, 0.0);
     }
 
-    /// Jar: absorption is 4*(amp+1) on add, max() on re-add, removed when
-    /// drained, and its shield is clamped away on expiry.
+    /// Jar: absorption is 4*(amp+1) on add, max() on re-add, removed when drained, and its shield is
+    /// clamped away on expiry.
     #[test]
     fn absorption_lifecycle_matches_the_jar() {
         for amp in 0..=3 {
+            let full = 4.0 * (amp + 1) as f32;
             let mut p = player(20.0);
             p.add_effect(EffectKind::Absorption, 10, amp);
-            assert_eq!(p.absorption, 4.0 * (amp + 1) as f32);
+            assert_eq!(p.absorption, full);
             p.add_effect(EffectKind::Absorption, 10, amp);
-            assert_eq!(p.absorption, 4.0 * (amp + 1) as f32, "re-add is max()");
+            assert_eq!(p.absorption, full, "re-add is max()");
             // One raw 1.0f magic debit eats one absorption point.
             super::hurt(&mut p, 1.0);
-            assert_eq!((p.absorption, p.health), (4.0 * (amp + 1) as f32 - 1.0, 20.0));
-            // Drain the shield the way the harness drained it with the jar's
-            // actuallyHurt: repeated equal debits, outside the hurt window
-            // (inside the window, 4.0 <= lastHurt 4.0 is refused).
-            while p.absorption > 0.0 {
-                let debit = 4.0f32.min(p.absorption);
-                p.absorption -= debit;
-            }
+            assert_eq!((p.absorption, p.health), (full - 1.0, 20.0));
+            // Drain the shield the way the harness drained it with the jar's actuallyHurt: repeated
+            // equal debits, outside the hurt window (inside it, 4.0 <= lastHurt 4.0 is refused).
+            while p.absorption > 0.0 { p.absorption -= 4.0f32.min(p.absorption); }
             p.tick_effects(0);
             assert!(p.effect_book.is_empty(), "drained absorption effect removes itself");
             // Duration expiry on a fresh book zeroes the shield via MAX_ABSORPTION.
             let mut p2 = player(20.0);
             p2.add_effect(EffectKind::Absorption, 3, amp);
-            for _ in 0..5 {
-                p2.tick_effects(0);
-            }
+            for _ in 0..5 { p2.tick_effects(0); }
             assert!(p2.effect_book.is_empty());
             assert_eq!(p2.absorption, 0.0, "onEffectsRemoved clamps the shield to the new max");
         }
@@ -1241,11 +1167,13 @@ mod jar_regression {
         ticking.tick_effects(0);
         assert_eq!(ticking.health, 1.0);
         let mut p = player(2.0);
-        p.add_effect(EffectKind::Poison, 12, 1);
-        p.add_effect(EffectKind::Wither, 40, 0);
-        p.add_effect(EffectKind::HealthBoost, 100, 2);
-        p.add_effect(EffectKind::Absorption, 100, 0);
-        p.add_effect(EffectKind::FireResistance, 100, 0);
+        for (kind, duration, amp) in [
+            (EffectKind::Poison, 12, 1), (EffectKind::Wither, 40, 0),
+            (EffectKind::HealthBoost, 100, 2), (EffectKind::Absorption, 100, 0),
+            (EffectKind::FireResistance, 100, 0),
+        ] {
+            p.add_effect(kind, duration, amp);
+        }
         p.effects = true;
         p.remove_all_effects();
         assert!(p.effect_book.is_empty() && !p.effects);
@@ -1253,8 +1181,8 @@ mod jar_regression {
         assert!(!p.profile.fire_resistance, "the fire gate's flag leaves with its instance");
     }
 
-    /// Jar: instant heal is max(4<<amp,0) per tick and (int)(potency*(4<<amp)+0.5)
-    /// per potion; instant damage is 6<<amp; the harm side floors at 0 health.
+    /// Jar: instant heal is max(4<<amp,0) per tick and (int)(potency*(4<<amp)+0.5) per potion; instant
+    /// damage is 6<<amp; the harm side floors at 0 health.
     #[test]
     fn instant_effects_scale_like_the_jar() {
         let heal_from_1 = |amp, potency| {
@@ -1262,18 +1190,14 @@ mod jar_regression {
             p.apply_instantaneous(EffectKind::InstantHealth, amp, potency);
             p.health
         };
-        assert_eq!(heal_from_1(0, 1.0), 5.0);
-        assert_eq!(heal_from_1(2, 0.5), 9.0, "(int)(0.5*16+0.5) = 8");
-        assert_eq!(heal_from_1(3, 0.5), 17.0, "(int)(0.5*32+0.5) = 16");
+        assert_eq!((heal_from_1(0, 1.0), heal_from_1(2, 0.5), heal_from_1(3, 0.5)), (5.0, 9.0, 17.0));
         // 6<<amp magic through a fresh hurt window from full health.
         let harm_from_full = |amp| {
             let mut p = player(20.0);
             p.apply_instantaneous(EffectKind::InstantDamage, amp, 1.0);
             p.health
         };
-        assert_eq!(harm_from_full(0), 14.0);
-        assert_eq!(harm_from_full(1), 8.0);
-        assert_eq!(harm_from_full(2), 0.0, "24 damage floors a bare player");
+        assert_eq!((harm_from_full(0), harm_from_full(1), harm_from_full(2)), (14.0, 8.0, 0.0));
     }
     /// Jar: health boost adds 4*(amp+1) max health and clamps health back on removal.
     #[test]
@@ -1290,8 +1214,8 @@ mod jar_regression {
         }
     }
 
-    /// Jar: a stronger shorter dose hides the running one; at 0 the stack
-    /// downgrades and runs out at 10 + 90 ticks.
+    /// Jar: a stronger shorter dose hides the running one; at 0 the stack downgrades and runs out at
+    /// 10 + 90 ticks.
     #[test]
     fn hidden_stack_downgrades_and_expires_like_the_jar() {
         let mut p = player(20.0);
@@ -1300,15 +1224,12 @@ mod jar_regression {
         let stored = p.effect_book.last().unwrap();
         assert_eq!((stored.amplifier, stored.duration), (1, 10));
         assert!(stored.hidden().is_some(), "the weak dose is hidden, not dropped");
-        let mut downgraded_at = None;
-        let mut expired_at = None;
+        let (mut downgraded_at, mut expired_at) = (None, None);
         for t in 1..=120 {
-            // The harness samples the amplifier before each tick, so its
-            // downgradedAtTick is the tick after the in-tick downgrade.
-            if let Some(stored) = p.effect_book.last() {
-                if downgraded_at.is_none() && stored.amplifier == 0 {
-                    downgraded_at = Some(t);
-                }
+            // The harness samples the amplifier before each tick, so its downgradedAtTick is the tick
+            // after the in-tick downgrade.
+            if downgraded_at.is_none() && p.effect_book.last().is_some_and(|stored| stored.amplifier == 0) {
+                downgraded_at = Some(t);
             }
             p.tick_effects(0);
             if p.effect_book.is_empty() {
