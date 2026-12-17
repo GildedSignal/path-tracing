@@ -1869,7 +1869,10 @@ pub const fn shelf_output_signal(is_client: bool, last_interacted_slot: u8) -> i
 /// `CraftingTableBlock.useWithoutItem@0-30`: the server opens the menu and awards
 /// `Stats.INTERACT_WITH_CRAFTING_TABLE` (`@6-24`), the client does neither (`@0-4`), and both answer
 /// `SUCCESS` (`@27-30`) — the client's optimism is what lets it swing. Its title is
-/// `"container.crafting"` (`<clinit>@11-16`), and `SmithingTableBlock` is this with another.
+/// `"container.crafting"` (`<clinit>@11-16`), and `SmithingTableBlock` is this with another:
+/// `CartographyTableBlock.useWithoutItem@0-30` is the same span with
+/// `Stats.INTERACT_WITH_CARTOGRAPHY_TABLE` (`@12-24`) and `"container.cartography_table"`
+/// (`<clinit>@11-16`), and it is this row's second name, not a law of its own.
 pub const fn crafting_table_serves(is_client: bool) -> bool {
     !is_client
 }
@@ -2032,4 +2035,584 @@ pub const fn beetroot_ticks_parent(draw: i32) -> bool {
 /// beetroot pays a third of what it pays on wheat, rounded down.
 pub const fn beetroot_bonemeal_increase(parent: i32) -> i32 {
     parent / 3
+}
+
+// ============================================================================
+// 7. The block gaps, wave 6a: the waterlogged shells, the segmentables and the
+//    placement rows (Mojang 26.2)
+// ============================================================================
+//
+// One law per hook the census row overrides, at the offsets `javap -p -c` prints for 26.2. A row
+// whose content is another module's is named, never copied: a pillar's axis is `place::pillar_axis`
+// (`InfestedRotatedPillarBlock.getStateForPlacement@0-21` is `AXIS = clickedFace.getAxis()`), a
+// double plant's halves are `double_plant_*`'s, a workstation's menu is `crafting_table_serves` and
+// `place::workstation_facing`, a block's shape is the shape generator's, and a mushroom's feature is
+// worldgen's.
+
+// ---- 7.1 The waterlogged shell: Barrier, HeavyCore, MangroveRoots, WaterloggedTransparent, HangingRoots
+
+/// `SimpleWaterloggedBlock.updateShape@0-33`, the shell five classes write once: a `WATERLOGGED` cell
+/// schedules its fluid (`scheduleTick(pos, WATER, getTickDelay)`, `@0-33`) and the parent answers the
+/// rest. `BarrierBlock@0-51`, `HeavyCoreBlock@0-51`, `MangroveRootsBlock@0-51` and
+/// `WaterloggedTransparentBlock@0-51` have no other face; `HangingRootsBlock@0-77` reads `UP` first
+/// (`@0-25`) and turns to air there — the row's one variable, and the same face its
+/// `canSurvive@0-27` reads (`above.isFaceSturdy(DOWN)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellShape {
+    Air,
+    Owed { water: Option<u32> },
+}
+
+pub fn waterlogged_shell_update(
+    refusing: Option<Direction>,
+    dir: Direction,
+    can_survive: bool,
+    waterlogged: bool,
+) -> ShellShape {
+    if refusing == Some(dir) && !can_survive {
+        return ShellShape::Air;
+    }
+    ShellShape::Owed { water: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY) }
+}
+
+/// `WATERLOGGED = level.getFluidState(pos).is(Fluids.WATER)` — the one placement read of
+/// `WaterloggedTransparentBlock@12-36`, `MangroveRootsBlock@12-38`, `HangingRootsBlock@22-42`,
+/// `BarrierBlock@4-33`, `HeavyCoreBlock@12-35` and `CopperGolemStatueBlock@32-48`.
+pub const fn waterlogged_placement(fluid_is_water: bool) -> bool {
+    fluid_is_water
+}
+
+/// `getStateForPlacement`'s horizontal row — `getHorizontalDirection().getOpposite()`, the block
+/// facing the player who placed it: `GlazedTerracottaBlock@0-20`, `VaultBlock@0-20`,
+/// `CopperGolemStatueBlock@16-32` and `SegmentableBlock@53-72`. The same read `place::workstation_facing`
+/// makes for the menu-only workstations, stated here without a `PlaceContext` because these four
+/// rows take no click beyond the direction they were placed from.
+pub const fn faces_the_player(horizontal: Direction) -> Direction {
+    horizontal.opposite()
+}
+
+/// `BarrierBlock.pickupBlock@0-34` and `canPlaceLiquid@0-34`: a creative player gets the parent's
+/// answer (a bucket of the fluid), everyone else gets `ItemStack.EMPTY` / `false` before the fluid is
+/// read — the barrier is the one block whose water cannot be taken by a survival player.
+pub const fn barrier_fluid_needs_creative(is_player: bool, creative: bool) -> bool {
+    is_player && creative
+}
+
+// ---- 7.2 LanternBlock ---------------------------------------------------------------------------
+
+/// `LanternBlock.getConnectedDirection@0-25`: `HANGING ? DOWN : UP`.
+pub const fn lantern_connected(hanging: bool) -> Direction {
+    if hanging { Direction::Down } else { Direction::Up }
+}
+
+/// `LanternBlock.canSurvive@0-24` and `updateShape@34-62` turn on one pair: with
+/// `d = getConnectedDirection(state).getOpposite()`, the support is `pos.relative(d)` and the face it
+/// must be sturdy on is `d.getOpposite()` — which is the connected direction itself. A hanging
+/// lantern therefore reads the cell above's `DOWN` face, a standing one the cell below's `UP`.
+/// Returns `(offset, face)`.
+pub const fn lantern_support(hanging: bool) -> (Direction, Direction) {
+    let connected = lantern_connected(hanging);
+    (connected.opposite(), connected)
+}
+
+/// `LanternBlock.updateShape@0-80`: the fluid first (`@0-33`), then the connected face the lantern
+/// hangs from (`@34-62`) — a face that fails kills it — and the rest is `Block.updateShape`'s.
+pub fn lantern_update_shape(
+    hanging: bool,
+    dir: Direction,
+    can_survive: bool,
+    waterlogged: bool,
+) -> ShellShape {
+    let (offset, _) = lantern_support(hanging);
+    waterlogged_shell_update(Some(offset), dir, can_survive, waterlogged)
+}
+
+/// `LanternBlock.getStateForPlacement@0-124`: the first looking direction on the Y axis whose
+/// `HANGING = (dir == UP)` state survives — the `canSurvive` call at `@79-92` is the loop's own test —
+/// and every other direction is skipped (`@37-46`, `@117`). `None` is the jar's `aconst_null@123`.
+pub fn lantern_placement(
+    looking: &[Direction],
+    can_survive: impl Fn(bool) -> bool,
+) -> Option<bool> {
+    looking
+        .iter()
+        .copied()
+        .filter(|dir| dir.axis() == Axis::Y)
+        .find(|dir| can_survive(*dir == Direction::Up))
+        .map(|dir| dir == Direction::Up)
+}
+
+// ---- 7.3 CopperGolemStatueBlock ----------------------------------------------------------------
+
+/// `CopperGolemStatueBlock$Pose` in the jar's order (`<clinit>@0-59`: STANDING, SITTING, RUNNING,
+/// STAR). `getNextPose@0-17` is `BY_ID.apply(ordinal + 1)` over
+/// `ByIdMap.continuous(..., OutOfBoundsStrategy.ZERO)` (`Pose.<clinit>@66-80`), so the last pose turns
+/// back into the first; `getAnalogOutputSignal@0-15` is `ordinal + 1`, one signal per pose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopperGolemPose {
+    Standing,
+    Sitting,
+    Running,
+    Star,
+}
+
+pub const fn statue_next_pose(pose: CopperGolemPose) -> CopperGolemPose {
+    match pose {
+        CopperGolemPose::Standing => CopperGolemPose::Sitting,
+        CopperGolemPose::Sitting => CopperGolemPose::Running,
+        CopperGolemPose::Running => CopperGolemPose::Star,
+        CopperGolemPose::Star => CopperGolemPose::Standing,
+    }
+}
+
+/// `CopperGolemStatueBlock.getAnalogOutputSignal@0-15`: `POSE.ordinal() + 1`, so `STANDING` is `1`
+/// and `STAR` is `4` — the pose is the signal, and nothing else in the block drives it.
+pub const fn statue_output_signal(pose: CopperGolemPose) -> i32 {
+    match pose {
+        CopperGolemPose::Standing => 1,
+        CopperGolemPose::Sitting => 2,
+        CopperGolemPose::Running => 3,
+        CopperGolemPose::Star => 4,
+    }
+}
+
+/// `CopperGolemStatueBlock.useItemOn@0-27`: an axe on the statue is `PASS` (unwaxing is the axe row's),
+/// every other item turns the pose — `updatePose@0-52`: the statue sound, `flags = 3`, then
+/// `GameEvent.BLOCK_CHANGE` — and answers `SUCCESS` on both sides (`updatePose` reads no side).
+pub const fn statue_use_item_on(has_axe: bool) -> bool {
+    !has_axe
+}
+
+// ---- 7.4 SeaPickleBlock -------------------------------------------------------------------------
+
+/// `SeaPickleBlock.PICKLES` runs `1..=4` (`getStateForPlacement@20-25`'s `iconst_4`).
+pub const SEA_PICKLE_MAX: u8 = 4;
+
+/// `SeaPickleBlock.isDead@0-21`: `!WATERLOGGED` — a pickle out of water is dead and lights nothing.
+pub const fn sea_pickle_dead(waterlogged: bool) -> bool {
+    !waterlogged
+}
+
+/// `SeaPickleBlock.getStateForPlacement@0-93`: a cell already holding pickles takes one more
+/// (`Math.min(4, PICKLES + 1)`, `@20-52`, the old `WATERLOGGED` kept); anything else is a fresh
+/// pickle whose `WATERLOGGED` is the fluid it is placed in (`@53-93`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PicklePlacement {
+    Stack { pickles: u8 },
+    Fresh { waterlogged: bool },
+}
+
+pub const fn sea_pickle_placement(
+    same_block: bool,
+    pickles: u8,
+    fluid_is_water: bool,
+) -> PicklePlacement {
+    if same_block {
+        let next = pickles + 1;
+        PicklePlacement::Stack {
+            pickles: if next < SEA_PICKLE_MAX { next } else { SEA_PICKLE_MAX },
+        }
+    } else {
+        PicklePlacement::Fresh { waterlogged: fluid_is_water }
+    }
+}
+
+/// `SeaPickleBlock.mayPlaceOn@0-35`, and `canSurvive@0-21` is it on the cell below: the floor's top
+/// face is empty (`getCollisionShape(below).getFaceShape(UP).isEmpty()`, `@0-15`) or otherwise sturdy
+/// on `UP` (`@16-29`) — either answer stands a pickle on it.
+pub const fn sea_pickle_can_survive(top_face_empty: bool, sturdy_up: bool) -> bool {
+    top_face_empty || sturdy_up
+}
+
+// ---- 7.5 HayBlock -------------------------------------------------------------------------------
+
+/// `HayBlock.fallOn@0-7` is `Block`'s own with one number: `causeFallDamage(distance, 0.2F, fall())`
+/// (`ldc float 0.200000002980232`). The hay keeps the fall's distance and pays a fifth of it.
+pub const HAY_FALL_DAMAGE_MULTIPLIER: f32 = 0.2;
+
+// ---- 7.6 FlowerPotBlock -------------------------------------------------------------------------
+
+/// `FlowerPotBlock.useItemOn@0-113`, in the jar's order: the held item's potted form decides first —
+/// `POTTED_BY_CONTENT.getOrDefault(item instanceof BlockItem ? its block : AIR, AIR)` (`@0-50`) — so
+/// an unpottable item is `TRY_WITH_EMPTY_HAND` (`@51-62`) and a filled pot is `CONSUME` (`@63-73`);
+/// only an empty pot with a potted content plants it (`setBlock(..., 3)`, `BLOCK_CHANGE`,
+/// `Stats.POT_FLOWER`, one item consumed, `SUCCESS`). No branch reads the side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PotPlant {
+    TryEmptyHand,
+    Consume,
+    Plant,
+}
+
+pub const fn pot_plant(content_is_air: bool, pot_empty: bool) -> PotPlant {
+    if content_is_air {
+        PotPlant::TryEmptyHand
+    } else if pot_empty {
+        PotPlant::Plant
+    } else {
+        PotPlant::Consume
+    }
+}
+
+/// `FlowerPotBlock.useWithoutItem@0-63`: an empty pot consumes the click (`@0-10`); otherwise the
+/// potted block is handed to the player (`addItem`, else `drop(@38)`) and the cell goes back to
+/// `FLOWER_POT` with flags `3` (`@43-55`) — no side is read here either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PotEmpty {
+    Consume,
+    Take,
+}
+
+pub const fn pot_click_without_item(pot_empty: bool) -> PotEmpty {
+    if pot_empty { PotEmpty::Consume } else { PotEmpty::Take }
+}
+
+/// `FlowerPotBlock.randomTick@0-109`: the gate is `isRandomlyTicking` (the pot holds an eyeblossom),
+/// then `EYEBLOSSOM_OPEN.toBoolean(open)` (`@25-44`) and a bloom that disagrees flips to
+/// `opposite(state)` (`@53-64`, flags `3`) with the transform particle and `longSwitchSound`
+/// (`@65-97`). `opposite@0-38` swaps the two potted eyeblossoms and answers the state unchanged for
+/// every other pot.
+pub const fn pot_eyeblossom_flip(
+    randomly_ticking: bool,
+    open: bool,
+    should_be_open: bool,
+) -> Option<bool> {
+    if randomly_ticking && open != should_be_open { Some(!open) } else { None }
+}
+
+// ---- 7.7 MyceliumBlock and the spreading snowy floor --------------------------------------------
+
+/// `SpreadingSnowyBlock.canStayAlive@0-86`: a one-layer snow above keeps the floor alive whatever the
+/// light (`@14-44`); a full fluid above kills it (`@45-57`); otherwise the light that reaches the
+/// floor through the cell above must be under `15` (`@58-86`).
+pub const fn spreading_snowy_can_stay(
+    above_is_snow_layer: bool,
+    above_snow_layers: i32,
+    above_fluid_full: bool,
+    dampening_into: i32,
+) -> bool {
+    if above_is_snow_layer && above_snow_layers == 1 {
+        true
+    } else if above_fluid_full {
+        false
+    } else {
+        dampening_into < 15
+    }
+}
+
+/// `SpreadingSnowyBlock.canPropagate@0-35`: the target cell must stay alive and must not stand under
+/// water (`level.getFluidState(pos.above()).is(FluidTags.WATER)`, `@14-27`).
+pub const fn spreading_snowy_can_propagate(can_stay_alive: bool, above_is_water: bool) -> bool {
+    can_stay_alive && !above_is_water
+}
+
+/// `SpreadingSnowyBlock.randomTick@36-197` in the jar's order: a floor that cannot stay alive goes to
+/// its `baseBlock` (`@36-62`); otherwise, from light `9` up (`@63-76`) it spreads at most four times
+/// (`@82-88`), each try offset by `(nextInt(3) - 1, nextInt(5) - 3, nextInt(3) - 1)` (`@91-125`),
+/// and lands the floor's own state with `SNOWY = isSnowySetting(above)` on a target that is the base
+/// block and can propagate (`@127-190`).
+pub const SNOWY_SPREAD_LIGHT: i32 = 9;
+pub const SNOWY_SPREAD_TRIES: i32 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpreadingTick {
+    ToBase,
+    Spread,
+    Nothing,
+}
+
+pub const fn spreading_snowy_tick(can_stay_alive: bool, brightness_above: i32) -> SpreadingTick {
+    if !can_stay_alive {
+        SpreadingTick::ToBase
+    } else if brightness_above >= SNOWY_SPREAD_LIGHT {
+        SpreadingTick::Spread
+    } else {
+        SpreadingTick::Nothing
+    }
+}
+
+/// The one try's offset (`@91-122`), its three draws already bounded by `nextInt(3)`, `nextInt(5)`
+/// and `nextInt(3)`. The order is x, y, z, and the y draw is the wide one.
+pub const fn spreading_snowy_offset(draws: [i32; 3]) -> BlockPos {
+    [draws[0] - 1, draws[1] - 3, draws[2] - 1]
+}
+
+/// `MyceliumBlock.animateTick@0-66`: one draw in ten (`nextInt(10)`, `@9-18`), a spore at
+/// `(x + nextDouble, y + 1.1, z + nextDouble)` (`@21-63`) — the parent's snowfall particle runs
+/// first and is `SpreadingSnowyBlock`'s.
+pub const MYCELIUM_PARTICLE_GATE: i32 = 10;
+pub const MYCELIUM_PARTICLE_HEIGHT: f64 = 1.1;
+
+pub fn mycelium_particle(draw: i32, dx: f64, dz: f64, pos: BlockPos) -> Option<Vec3> {
+    (draw == 0).then(|| {
+        Vec3::new(
+            pos[0] as f64 + dx,
+            pos[1] as f64 + MYCELIUM_PARTICLE_HEIGHT,
+            pos[2] as f64 + dz,
+        )
+    })
+}
+
+// ---- 7.8 NyliumBlock ----------------------------------------------------------------------------
+
+/// `NyliumBlock.canBeNylium@0-42` and `randomTick@0-21`: the light that reaches the nylium through
+/// the cell above must be under `15` (`LightEngine.getLightDampeningInto(above, above, UP,
+/// above.getLightDampening())`, `@14-42`); a nylium that fails goes back to `NETHERRACK`
+/// (`setBlockAndUpdate`, `@9-20`). 26.2 has no spread: the four neighbours of older versions are gone.
+pub const fn nylium_can_stay(dampening_into: i32) -> bool {
+    dampening_into < 15
+}
+
+/// `NyliumBlock.randomTick@0-20`: only the failing cell is replaced, and the replacement is
+/// unconditional — no draw, no chance.
+pub const fn nylium_random_tick(can_stay: bool) -> bool {
+    !can_stay
+}
+
+// ---- 7.9 HangingMossBlock -----------------------------------------------------------------------
+
+/// `HangingMossBlock.canStayAtPosition@0-44`: the cell above `MultifaceBlock.canAttachTo(UP)` (`@17-27`)
+/// or is another hanging moss (`@30-36`). `updateShape@0-56` owes a tick of `1` when it cannot
+/// (`@10-15`) and sets `TIP = !below.is(this)` (`@20-47`) on every path; `tick@0-16` then destroys the
+/// block with `drop = true`.
+pub const HANGING_MOSS_TICK_DELAY: u32 = 1;
+
+pub const fn hanging_moss_can_stay(above_attachable: bool, above_is_self: bool) -> bool {
+    above_attachable || above_is_self
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HangingMossUpdate {
+    pub vote: Option<u32>,
+    pub tip: bool,
+}
+
+pub const fn hanging_moss_update(can_stay: bool, below_is_self: bool) -> HangingMossUpdate {
+    HangingMossUpdate {
+        vote: if can_stay { None } else { Some(HANGING_MOSS_TICK_DELAY) },
+        tip: !below_is_self,
+    }
+}
+
+// ---- 7.10 The segmentables: LeafLitterBlock and FlowerBedBlock -----------------------------------
+
+/// `SegmentableBlock` is one placement generator with two rows: `LeafLitterBlock` (`getShapeHeight`
+/// `@0-1` is `1.0`) and `FlowerBedBlock` (`@0-3` is `3.0`). `getStateForPlacement@0-72`: a cell
+/// already holding the row stacks one more, `Math.min(4, AMOUNT + 1)` (`@22-52`, the literal `4`),
+/// anything else a fresh block facing the player (`@53-72`); `canBeReplaced@0-44` is the same stack
+/// question from the item's side.
+pub const SEGMENT_MAX_AMOUNT: u8 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentKind {
+    LeafLitter,
+    FlowerBed,
+}
+
+impl SegmentKind {
+    /// `SegmentableBlock.getShapeHeight@0-1` is `1.0`; `FlowerBedBlock.getShapeHeight@0-3` is `3.0`.
+    pub const fn shape_height(self) -> f64 {
+        match self {
+            SegmentKind::LeafLitter => 1.0,
+            SegmentKind::FlowerBed => 3.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentPlacement {
+    Stack { amount: u8 },
+    Fresh { facing: Direction },
+}
+
+pub const fn segment_placement(
+    same_block: bool,
+    amount: u8,
+    horizontal: Direction,
+) -> SegmentPlacement {
+    if same_block {
+        let next = amount + 1;
+        SegmentPlacement::Stack {
+            amount: if next < SEGMENT_MAX_AMOUNT { next } else { SEGMENT_MAX_AMOUNT },
+        }
+    } else {
+        SegmentPlacement::Fresh { facing: faces_the_player(horizontal) }
+    }
+}
+
+/// `SegmentableBlock.canBeReplaced@0-44`: not a secondary use, the held stack is the row's own item
+/// (`stack.is(state.getBlock().asItem())`, `@7-23`), and the amount is under `4` (`@24-40`).
+pub const fn segment_replaceable(secondary_use: bool, same_item: bool, amount: u8) -> bool {
+    !secondary_use && same_item && amount < SEGMENT_MAX_AMOUNT
+}
+
+/// `LeafLitterBlock.canSurvive@0-23` is the floor's `isFaceSturdy(UP)` — not the flower bed's tag
+/// read: a leaf litter sits on a sturdy face, a flower bed on `SUPPORTS_VEGETATION`
+/// (`VegetationBlock.canSurvive`, inherited).
+pub const fn leaf_litter_can_survive(floor_sturdy_up: bool) -> bool {
+    floor_sturdy_up
+}
+
+// ---- 7.11 SporeBlossomBlock, SmallDripleafBlock, the seagrasses --------------------------------
+
+/// `SporeBlossomBlock.canSurvive@0-29`: the ceiling above is sturdy on `DOWN` (`Block.canSupportCenter`,
+/// `@0-11`) and the cell itself is not water (`level.isWaterAt`, `@14-21`).
+/// `updateShape@0-43` turns the blossom to air on the `UP` face only (`@0-25`).
+pub const fn spore_blossom_can_survive(ceiling_sturdy_down: bool, water_at_pos: bool) -> bool {
+    ceiling_sturdy_down && !water_at_pos
+}
+
+pub const fn spore_blossom_becomes_air(dir: Direction, can_survive: bool) -> bool {
+    matches!(dir, Direction::Up) && !can_survive
+}
+
+/// `SmallDripleafBlock.canSurvive@0-46`: the head asks `DoublePlantBlock.canSurvive` (`@13-20`, the
+/// cell below is the same block's foot), the foot asks `mayPlaceOn(below)` (`@21-46`). `mayPlaceOn
+/// @0-44` is `SUPPORTS_SMALL_DRIPLEAF` (`@0-7`) or a water source in the cell itself *and*
+/// `VegetationBlock.mayPlaceOn` on the floor (`@10-36`) — a small dripleaf stands in water or on its
+/// own tag, and on nothing else.
+pub const fn small_dripleaf_can_survive(upper: bool, lower_half_below: bool, floor_ok: bool) -> bool {
+    if upper { lower_half_below } else { floor_ok }
+}
+
+pub const fn small_dripleaf_may_place_on(
+    floor_tagged: bool,
+    water_source_here: bool,
+    floor_supports_vegetation: bool,
+) -> bool {
+    floor_tagged || (water_source_here && floor_supports_vegetation)
+}
+
+/// `SeagrassBlock.mayPlaceOn@0-27`: the floor is sturdy on `UP` (`@0-9`) and is not
+/// `CANNOT_SUPPORT_SEAGRASS` (`@12-19`). `getStateForPlacement@0-36` wants a full water fluid
+/// (`WATER` tag and `isFull`, `@12-26`). `placeLiquid@0-1` is `false` for both seagrasses: neither
+/// takes a fluid, and the refused placement is the whole body.
+pub const fn seagrass_may_place_on(face_sturdy_up: bool, cannot_support_seagrass: bool) -> bool {
+    face_sturdy_up && !cannot_support_seagrass
+}
+
+pub const fn seagrass_placement(fluid_is_water: bool, fluid_full: bool) -> bool {
+    fluid_is_water && fluid_full
+}
+
+pub const SEAGRASS_PLACE_LIQUID: bool = false;
+
+/// `TallSeagrassBlock.canSurvive@0-97`: the head needs the same block's foot below (`@13-53`); the
+/// foot is `DoublePlantBlock.canSurvive` (the floor supports vegetation) in a full water cell
+/// (`@54-97`). Its `getCloneItemStack` hands out nothing, which is `pickupBlock`'s row.
+pub const fn tall_seagrass_can_survive(
+    upper: bool,
+    lower_half_below: bool,
+    floor_ok: bool,
+    water_full: bool,
+) -> bool {
+    if upper { lower_half_below } else { floor_ok && water_full }
+}
+
+// ---- 7.12 PoweredBlock, StructureBlock, VaultBlock ----------------------------------------------
+
+/// `PoweredBlock.isSignalSource@0-1` is `true` and `ownSignal@0-2` is `15`: the block is a source that
+/// always answers full power, in every state and from every face — the row `redstone` reads for it.
+pub const POWERED_SIGNAL: i32 = 15;
+pub const POWERED_IS_SIGNAL_SOURCE: bool = true;
+
+/// `StructureBlock.neighborChanged@0-100`, server only (`@0-16` returns on a client): a rising signal
+/// triggers the block entity — `setPowered(true)` then `trigger` (`@57-81`) — a falling one only
+/// clears the flag (`@84-99`), and an unchanged signal does nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructureNeighbor {
+    Trigger,
+    Unpower,
+    Nothing,
+}
+
+pub const fn structure_neighbor_changed(has_signal: bool, was_powered: bool) -> StructureNeighbor {
+    match (has_signal, was_powered) {
+        (true, false) => StructureNeighbor::Trigger,
+        (false, true) => StructureNeighbor::Unpower,
+        _ => StructureNeighbor::Nothing,
+    }
+}
+
+/// `StructureMode` in the jar's order (`<clinit>@4-49`: SAVE, LOAD, CORNER, DATA) and
+/// `StructureBlock.trigger@0-67`'s `tableswitch`: `SAVE@40` is `saveStructure(false)`, `LOAD@49`
+/// `placeStructure`, `CORNER@57` `unloadStructure`, `DATA@64` nothing — a template's state is not a
+/// world edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructureMode {
+    Save,
+    Load,
+    Corner,
+    Data,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructureTrigger {
+    Save,
+    Place,
+    Unload,
+    Nothing,
+}
+
+pub const fn structure_trigger(mode: StructureMode) -> StructureTrigger {
+    match mode {
+        StructureMode::Save => StructureTrigger::Save,
+        StructureMode::Load => StructureTrigger::Place,
+        StructureMode::Corner => StructureTrigger::Unload,
+        StructureMode::Data => StructureTrigger::Nothing,
+    }
+}
+
+/// `VaultBlock.useItemOn@0-23`: an empty hand or a vault that is not `ACTIVE` answers
+/// `TRY_WITH_EMPTY_HAND` before the cell is read, on both sides (`@24-28`); only a key in an active
+/// vault reaches the block entity. `getStateForPlacement@0-20` is `faces_the_player`.
+pub const fn vault_accepts_key(hand_empty: bool, active: bool) -> bool {
+    !hand_empty && active
+}
+
+// ---- 7.13 MushroomBlock -------------------------------------------------------------------------
+
+/// `MushroomBlock.randomTick@0-242` in the jar's order: one draw in twenty-five (`@0-9`) or nothing;
+/// a fifth mushroom in the box `pos + (-4,-1,-4)..=(4,1,4)` refuses (`@18-90`, the counter starts at
+/// `5`); four tries of `(nextInt(3) - 1, nextInt(2) - nextInt(2), nextInt(3) - 1)` (`@91-206`), each
+/// kept when the cell is empty and the mushroom could survive there; the last kept cell becomes the
+/// mushroom with flags `2` (`@233-240`).
+pub const MUSHROOM_GROWTH_GATE: i32 = 25;
+pub const MUSHROOM_NEARBY_LIMIT: i32 = 5;
+pub const MUSHROOM_SPREAD_TRIES: i32 = 4;
+pub const MUSHROOM_SPREAD_FLAGS: i32 = update_flags::CLIENTS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MushroomTick {
+    Refused,
+    Full,
+    Try,
+}
+
+pub const fn mushroom_tick(draw: i32, nearby: i32) -> MushroomTick {
+    if draw != 0 {
+        MushroomTick::Refused
+    } else if nearby >= MUSHROOM_NEARBY_LIMIT {
+        MushroomTick::Full
+    } else {
+        MushroomTick::Try
+    }
+}
+
+/// One try's offset (`@91-129`): `(a - 1, b - c, d - 1)` with `a`, `d` from `nextInt(3)` and `b`,
+/// `c` from `nextInt(2)` — the y axis is a difference of two draws, so it is `-1..=1` and not a
+/// `nextInt(3) - 1`.
+pub const fn mushroom_offset(draws: [i32; 4]) -> BlockPos {
+    [draws[0] - 1, draws[1] - draws[2], draws[3] - 1]
+}
+
+/// `MushroomBlock.canSurvive@0-59`: `OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT` on the floor is enough
+/// (`@16-28`); otherwise `getRawBrightness(pos, 0) < 13` (`@29-41`) and `mayPlaceOn`, which is
+/// `isSolidRender` (`@0-4`) — a mushroom grows in the dark on an opaque floor.
+pub const fn mushroom_can_survive(
+    floor_overrides_light: bool,
+    raw_brightness: i32,
+    floor_solid_render: bool,
+) -> bool {
+    floor_overrides_light || (raw_brightness < 13 && floor_solid_render)
 }
