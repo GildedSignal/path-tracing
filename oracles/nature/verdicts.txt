@@ -180,7 +180,7 @@ cmd_setblock.txt PASS
 cmd_setblock_sand.txt PASS
 cmd_summon.txt PASS
 cmd_summon_mob.txt FAIL
-cmd_time-min.txt FAIL
+cmd_time-min.txt INERT
 cmd_time.txt FAIL
 cmd_weather.txt FAIL
 cobweb_beside.txt PASS
@@ -337,8 +337,8 @@ player_eat_bread-min.txt PASS
 player_eat_bread.txt REFUSED
 player_fall.txt PASS
 player_hold.txt PASS
-player_hunger-min.txt FAIL
-player_hunger.txt FAIL
+player_hunger-min.txt PASS
+player_hunger.txt PASS
 player_look.txt PASS
 player_pearl_throw.txt REFUSED
 player_shield_arrow-min.txt PASS

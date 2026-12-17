@@ -1,27 +1,34 @@
 //! The item row, and the tool rule scan as one first-match table.
 //!
-//! Two claims are witnessed here, both from `tests/data/items_law.tsv`:
+//! Three claims are witnessed here, all from `tests/data/items_law.tsv`:
 //!
 //! 1. An item is a row, and both of its amounts are one `items::Stock` band: `Stock::full` is
 //!    the slot's "no room" and the stack's "no room", and breaking next is exactly the wear
-//!    band being full one point later (`elytra::next_damage_will_break`).
+//!    band being full one point later (`elytra::next_damage_will_break`). The row's use — its hold,
+//!    its cooldown, and what one use takes — is the other half, and a consumable's hold is the
+//!    one read of its `consume_ticks` rather than a second clock beside it.
 //! 2. `Tool.getMiningSpeed` and `Tool.isCorrectForDrops` are two independent first-match scans
 //!    over ONE row set, so a row may answer one column and be skipped by the other. The cases
 //!    below name which row index won each column, so the independence is asserted, not assumed.
+//! 3. The two colour collections the table spells are one row each, and a remainder names a row:
+//!    the sixteen dyes are one `DyeItem` row, the coloured bundles are the `bundle` row, and every
+//!    `becomes` is an item this file states — a stack that turns into something the law does not
+//!    know is a failure, not a remainder.
 #[path = "support/walk.rs"]
 mod walk;
 
 
+use law::basis::cell::StateId;
 use law::elytra::next_damage_will_break;
 use law::items::{self, Stock};
-use law::items_law::{self, UseOnCell};
+use law::items_law::{self, Cooldown, UseOnCell};
 use law::mining::{self, ToolRule};
 use std::fs;
 
 fn table() -> Vec<(&'static str, Vec<String>)> {
     let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/items_law.tsv"))
         .expect("tests/data/items_law.tsv");
-    walk::Table::named("data/items_law.tsv", &text)
+    walk::Table::kinds("data/items_law.tsv", &text)
         .into_iter()
         .map(|row| {
             let kind: &'static str = match row.kind() {
@@ -69,20 +76,34 @@ fn use_on_cell(field: &str) -> UseOnCell {
     match field {
         "place" => UseOnCell::Place,
         "fluid" => UseOnCell::Fluid,
+        "wax" => UseOnCell::Wax,
+        "eye" => UseOnCell::Eye,
         "nothing" => UseOnCell::Nothing,
         other => panic!("use_on_cell {other}"),
     }
 }
 
-/// Claim 1: every item row in the table agrees with the law, and both of its amounts are one
-/// `Stock` band.
+/// The cooldown the row states, as the jar's two sources: `none`, the use's own length, or ticks.
+fn cooldown(field: &str) -> Cooldown {
+    match field {
+        "none" => Cooldown::None,
+        "use" => Cooldown::UseTicks,
+        ticks => Cooldown::Ticks(ticks.parse().expect("cooldown ticks")),
+    }
+}
+
+/// Claim 1: every item row in the table agrees with the law, both of its amounts are one `Stock`
+/// band, and the use is the row's other half.
 #[test]
 fn item_rows_match_the_law_and_count_and_wear_are_one_band() {
     let mut rows = 0;
     for (kind, f) in table() {
         if kind != "item" { continue }
-        let [name, stack, damage, consumable_name, ticks, nutrition, saturation, uses] = &f[..] else {
-            panic!("item row {f:?} needs 8 fields")
+        let [
+            name, stack, damage, consumable_name, ticks, nutrition, saturation, uses,
+            hold, cooldown_name, cost_count, cost_wear, becomes,
+        ] = &f[..] else {
+            panic!("item row {f:?} needs 13 fields")
         };
         let row = items_law::row(name).unwrap_or_else(|| panic!("{name} is not a stated row"));
 
@@ -134,10 +155,89 @@ fn item_rows_match_the_law_and_count_and_wear_are_one_band() {
                 "{name} damage {d}: next-break is the count read one point on, in the band",
             );
         }
+
+        // The hold. A consumable's clock is its `consume_ticks` and the row states no second one;
+        // everything else is the row's own `getUseDuration`.
+        let own_hold: i32 = hold.parse().expect("own hold");
+        assert_eq!(row.own_hold_ticks, own_hold, "{name}");
+        if row.consumable.is_some() {
+            assert_eq!(own_hold, 0, "{name}: a consumable's clock is its consume_ticks, stated once");
+            assert!(row.hold_ticks() > 0, "{name}: a consumable holds");
+        } else {
+            assert_eq!(row.hold_ticks(), own_hold, "{name} hold");
+        }
+
+        // The cooldown, in the jar's two sources: the hold's own length, or a component's ticks.
+        assert_eq!(row.cooldown, cooldown(cooldown_name), "{name}");
+        let want_cooldown = match cooldown_name.as_str() {
+            "none" => 0,
+            "use" => own_hold,
+            ticks => ticks.parse::<i32>().expect("cooldown ticks"),
+        };
+        assert_eq!(row.cooldown_ticks(), want_cooldown, "{name} cooldown ticks");
+
+        // What one use takes. A use takes one at most, a cell write always takes it, a drink takes
+        // it, and wear only exists in a band that wears.
+        let count: i32 = cost_count.parse().expect("cost count");
+        let wear: i32 = cost_wear.parse().expect("cost wear");
+        assert_eq!(row.use_cost.count, count, "{name}");
+        assert_eq!(row.use_cost.wear, wear, "{name}");
+        match becomes.as_str() {
+            "-" => assert_eq!(row.use_cost.becomes, None, "{name}: no remainder"),
+            other => assert_eq!(row.use_cost.becomes, Some(other), "{name}: remainder"),
+        }
+        assert!(matches!(count, 0 | 1), "{name}: a use takes one at most, not {count}");
+        assert!(row.use_cost.wear <= row.max_damage, "{name}: a use never wears past its band");
+        assert!(row.use_cost.wear == 0 || row.wears(), "{name}: an item that takes wear wears");
+        if row.use_on_cell != UseOnCell::Nothing {
+            assert_eq!(count, 1, "{name}: a cell write takes one of the stack");
+        }
+        if row.consumable.is_some() {
+            assert_eq!(count, 1, "{name}: a drink takes one of the stack");
+        }
+        // A stack that turns into another item names one, and this file states every one of them.
+        if let Some(other) = row.use_cost.becomes {
+            assert!(items_law::row(other).is_some(), "{name}: {other} is not a stated row");
+            assert!(other != name, "{name}: a remainder is a different item");
+        }
+
         assert!(rows < 64, "runaway table");
         rows += 1;
     }
-    assert_eq!(rows, 9, "item rows read");
+    assert_eq!(rows, 46, "item rows read");
+}
+
+/// Claim 3, the collections: 26.2 registers one `DyeItem` per colour and no plain `minecraft:dye`,
+/// so a dye's colour is its id's argument and the sixteen ids are one row. The bundle has a plain
+/// id beside its colours, so the table spells that one id of the family.
+#[test]
+fn the_colour_collections_are_one_row_each() {
+    // `DyeColor.<clinit>`'s order, which is the order the registries are built in.
+    let colours = [
+        "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+        "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+    ];
+    assert_eq!(colours.len(), 16, "DyeColor's sixteen");
+    let dye = items_law::row("minecraft:white_dye").expect("a dye row");
+    for colour in colours {
+        assert_eq!(items_law::row(&format!("minecraft:{colour}_dye")), Some(dye), "{colour} dye");
+    }
+    // The families are one row each and not one row between them: a dye is not a bundle, and what
+    // each one's use is says so.
+    let bundle = items_law::row("minecraft:bundle").expect("the bundle row");
+    assert_ne!(dye, bundle, "a dye and a bundle are two rows");
+    assert_eq!((dye.use_cost.count, dye.hold_ticks()), (1, 0), "a dye's use");
+    assert_eq!((bundle.hold_ticks(), bundle.use_cost.count), (200, 0), "a bundle's use");
+    // The table spells the sixteen dyes and the plain bundle, and no other collection row.
+    let (dyes, bundles) = table().iter().filter(|(kind, _)| *kind == "item").fold(
+        (0, 0),
+        |(dyes, bundles), (_, f)| {
+            let name = f[0].as_str();
+            let bundle = name == "minecraft:bundle" || name.ends_with("_bundle");
+            (dyes + i32::from(name.ends_with("_dye")), bundles + i32::from(bundle))
+        },
+    );
+    assert_eq!((dyes, bundles), (16, 1), "the collection rows the table spells");
 }
 
 /// One tool case: its rows, the default, the expected result, and which row won each column.
@@ -224,17 +324,31 @@ fn tool_rules_are_one_table_of_two_independent_first_matches() {
     // gap to name, not one to close with a wrapper that ignores its own row.
 }
 
-/// The three cell-use answers are derived, so they cost nothing to keep true.
+/// The five cell-use answers are derived, so they cost nothing to keep true.
 #[test]
-fn use_on_cell_is_derived_from_the_block_table_and_the_two_buckets() {
+fn use_on_cell_is_derived_from_the_block_table_the_buckets_and_the_two_writers() {
     assert_eq!(items_law::use_on_cell("minecraft:stone"), UseOnCell::Place);
     assert_eq!(items_law::use_on_cell("minecraft:oak_door"), UseOnCell::Place);
+    assert_eq!(items_law::use_on_cell("minecraft:bucket"), UseOnCell::Fluid);
     assert_eq!(items_law::use_on_cell("minecraft:water_bucket"), UseOnCell::Fluid);
     assert_eq!(items_law::use_on_cell("minecraft:lava_bucket"), UseOnCell::Fluid);
+    assert_eq!(items_law::use_on_cell("minecraft:honeycomb"), UseOnCell::Wax);
+    assert_eq!(items_law::use_on_cell("minecraft:ender_eye"), UseOnCell::Eye);
     assert_eq!(items_law::use_on_cell("minecraft:ender_pearl"), UseOnCell::Nothing);
     assert_eq!(items_law::use_on_cell("minecraft:golden_carrot"), UseOnCell::Nothing);
+    // The wax answer's set is the block table's `waxed_` twins: the waxable block parses, its
+    // twin parses, and an invented twin does not — so `Wax` is a state→state rule over real ids
+    // and not a name this file made up.
+    assert!(StateId::parse("minecraft:copper_block", |_| None).is_ok(), "a waxable block");
+    assert!(StateId::parse("minecraft:waxed_copper_block", |_| None).is_ok(), "its waxed twin");
+    assert!(StateId::parse("minecraft:waxed_stone", |_| None).is_err(), "no invented twin");
+    // The frame the eye fills is a block of the table, so the write lands on a cell the law has.
+    assert!(StateId::parse("minecraft:end_portal_frame", |_| None).is_ok(), "the frame");
     // A row never claims a use the derivation does not give.
-    for (name, _) in [("minecraft:stone", 0), ("minecraft:water_bucket", 0), ("minecraft:potion", 0)] {
+    for name in [
+        "minecraft:stone", "minecraft:bucket", "minecraft:water_bucket", "minecraft:potion",
+        "minecraft:honeycomb", "minecraft:ender_eye", "minecraft:goat_horn", "minecraft:white_dye",
+    ] {
         assert_eq!(items_law::row(name).expect("row").use_on_cell, items_law::use_on_cell(name), "{name}");
     }
 }
@@ -243,5 +357,5 @@ fn use_on_cell_is_derived_from_the_block_table_and_the_two_buckets() {
 /// it stands.
 #[test]
 fn table_row_counts() {
-    assert_eq!(walk::Table::named("data/items_law.tsv", &fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/items_law.tsv")).expect("items_law.tsv")).len(), 22, "data/items_law.tsv");
+    assert_eq!(walk::Table::kinds("data/items_law.tsv", &fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/items_law.tsv")).expect("items_law.tsv")).len(), 59, "data/items_law.tsv");
 }

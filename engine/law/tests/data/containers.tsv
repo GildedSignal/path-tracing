@@ -108,3 +108,102 @@ PIVOT	jar:DispenserBlockEntity.getRandomSlot@42-57,LegacyRandomSource@7	1:1:64,1
 PIVOT	jar:DispenserBlockEntity.getRandomSlot@42-57,LegacyRandomSource@d10	-,1:1:64,-,-,-,-,-,1:1:64,-	rng:3344	7
 # `rng:<seed>` draws with law::math::JavaRandom::next_int, i.e. through the jar's own stream: a
 # nine-seat place empties the reservoir over every filled seat, so the pick moves with the seed.
+# --------------------------------------------------------------------------------------------------
+# The place's own body: the side that ticks it, the clock it runs, and who has it open.
+#
+# BODY   prov name seats side stream             — one block entity: its seats, the side that runs
+#        its ticker (`client`, `server`, `both`), and where its draws come from (`none`,
+#        `level` = `level.getRandom()`, `own` = a stream of its own).
+# FACE   prov place up down side                 — the seats a neighbour reads through one face.
+# TEXT   prov name width height                  — a sign's line metrics.
+# BREW   prov time fuel flags ticks brewed time_after fuel_after — one stand's clock run `ticks`:
+#        flags are `b` (a mix brews), the ingredient slot holding `s` the item the brew started with,
+#        `x` another, `-` nothing, and `f` (a fuel item sits in the fuel slot).
+# BITS   prov last seats wrote                   — the three `HAS_BOTTLE` bits, and whether the tick
+#        wrote the block state.
+# VIEW   prov seed count actions events sounds count_after — `o` and `c` one view change a tick;
+#        `events` are the counts the block event carried, `sounds` the ticks the level's stream was
+#        asked, as `tick:pitch-bits`.
+# STATUS prov event count status                 — the animation a block event starts.
+# SONG   prov ticks length calls stopped announces ticks_after — one song's clock.
+# RECORD prov empty playable has plays           — what a seat's stack does to the jukebox.
+# SIGNAL prov playing song own comparator        — the block's own signal and the record's value.
+# EDITOR prov reach distance_sqr cleared         — is a sign's editor dropped? `none`: not in the level.
+# BOOK   prov open near seed calls turned draws  — the book's own stream, and how far the page turned.
+#
+BODY	jar:BrewingStandBlockEntity.<init>@9-17,getContainerSize@0-7	brewing_stand	5	server	none
+BODY	jar:ShulkerBoxBlockEntity.CONTAINER_SIZE,ShulkerBoxBlock.getTicker@0-13	shulker_box	27	both	level
+BODY	jar:JukeboxBlockEntity.getMaxStackSize@0-1,JukeboxBlock.getTicker@0-30	jukebox	1	both	level
+BODY	jar:SignBlock.getTicker@0-12,SignBlockEntity.tick@0-19	sign	0	both	none
+BODY	jar:CeilingHangingSignBlock.getTicker@0-12,WallHangingSignBlock.getTicker@0-12	hanging_sign	0	both	none
+BODY	jar:EnchantingTableBlock.getTicker@0-23,EnchantingTableBlockEntity.static{}@8-11	enchanting_table	0	client	own
+# The brewing stand is the one place whose seats depend on the face: an ingredient only from above,
+# a bottle out below, and the fuel only from a side (canTakeItemThroughFace@0-14 hands slot 3 only a
+# glass bottle).
+FACE	jar:BrewingStandBlockEntity.getSlotsForFace@0-25,static{}@0-51	brewing_stand	3	0,1,2,3	0,1,2,4
+# A hanging sign's text is two thirds the width and one line shorter; neither sign's tick draws.
+TEXT	jar:SignBlockEntity.getMaxTextLineWidth@0-2,getTextLineHeight@0-2	sign	90	10
+TEXT	jar:HangingSignBlockEntity.MAX_TEXT_LINE_WIDTH,TEXT_LINE_HEIGHT	hanging_sign	60	9
+# One fuel item is 20 ticks of the stand and one brew is 400, so a stand with no charges and a fuel
+# item starts its brew on the very tick it refuels: 20 - 1 charges, 400 ticks.
+BREW	jar:BrewingStandBlockEntity.serverTick@13-46,171-212	0	0	b-f	1	none	400	19
+BREW	jar:BrewingStandBlockEntity.serverTick@89-162,193-197	400	19	bs-	400	400	0	19
+# A brew belongs to the item it started with: a swapped ingredient and an emptied one both cancel it,
+# and neither gives the spent fuel back.
+BREW	jar:BrewingStandBlockEntity.serverTick@140-159	100	5	bxf	1	none	0	5
+BREW	jar:BrewingStandBlockEntity.serverTick@140-159	100	5	b-f	1	none	0	5
+BREW	jar:BrewingStandBlockEntity.serverTick@13-46,171-212	0	0	---	5	none	0	0
+BREW	jar:BrewingStandBlockEntity.serverTick@171-212	0	0	b--	5	none	0	0
+# Charges are only topped up from zero: three left and a fuel item in the slot is a brew on the
+# remaining three, not a fresh twenty.
+BREW	jar:BrewingStandBlockEntity.serverTick@13-46,171-212	0	3	b-f	1	none	400	2
+# The state carries one bit per bottle and it is written only on the tick the bits move, which is
+# why a stand holding one bottle does not touch its block state every tick.
+BITS	jar:BrewingStandBlockEntity.getPotionBits@0-39,serverTick@221-230	000	-,-,-	0
+BITS	jar:BrewingStandBlockEntity.getPotionBits@0-39,serverTick@233-304	000	1:1:64,-,-	1
+BITS	jar:BrewingStandBlockEntity.serverTick@221-230	100	1:1:64,-,-	0
+BITS	jar:BrewingStandBlockEntity.serverTick@233-304	010	-,-,1:1:64	1
+# The box's two sounds are the level's own draws, one `nextFloat` each, and they are asked only when
+# the count crosses: the first viewer opens, the last one closes, and a close on a box nobody has
+# open (count 0 down to -1) draws one too.
+VIEW	jar:ShulkerBoxBlockEntity.startOpen@0-131,RandomSource.nextFloat	610	0	o	1	1:3f77b919	1
+VIEW	jar:ShulkerBoxBlockEntity.startOpen@64-128,stopOpen@52-115,RandomSource.nextFloat	610	0	oocc	1,2,1,0	1:3f77b919,4:3f7c8b08	0
+VIEW	jar:ShulkerBoxBlockEntity.startOpen@19-28,64-128	7	-1	o	1	1:3f791b1c	1
+VIEW	jar:ShulkerBoxBlockEntity.stopOpen@52-115,RandomSource.nextFloat	3344	0	c	-1	1:3f7c15ba	-1
+# The pitch is `nextFloat() * 0.1F + 0.9F` at volume `0.5`, so the bits above are the law's own
+# arithmetic: a reordered multiply or a `0.9F` that became a double would show here, not in a flight.
+# The count the event carries starts the lid: `0` closes, `1` opens, and everything else — a second
+# or third viewer — leaves the animation where it is. Any other event id is not the box's.
+STATUS	jar:ShulkerBoxBlockEntity.triggerEvent@10-18	1	0	closing
+STATUS	jar:ShulkerBoxBlockEntity.triggerEvent@21-31	1	1	opening
+STATUS	jar:ShulkerBoxBlockEntity.triggerEvent@33	1	3	none
+STATUS	jar:ShulkerBoxBlockEntity.triggerEvent@35-41	2	0	none
+# A song announces every twentieth tick and stops at `length + 20`, and the stop is asked before the
+# announce: 119 ticks of a hundred-tick song announces nothing and stops on the next call.
+SONG	jar:JukeboxSongPlayer.tick@37-78,shouldEmitJukeboxPlayingEvent@0-18	0	100	3	none	1	3
+SONG	jar:JukeboxSongPlayer.shouldEmitJukeboxPlayingEvent@0-18	19	100	4	none	2	23
+SONG	jar:JukeboxSong.hasFinished@0-18,JukeboxSongPlayer.tick@8-36	120	100	3	1	none	0
+SONG	jar:JukeboxSong.hasFinished@0-18,JukeboxSongPlayer.tick@8-36	119	100	3	2	none	0
+# The seat decides the record bit — any stack sets it, record or not — and only a playable one plays.
+RECORD	jar:JukeboxBlockEntity.setTheItem@15-20,29-31	1	0	0	0
+RECORD	jar:JukeboxBlockEntity.setTheItem@34-63	0	1	1	1
+RECORD	jar:JukeboxBlockEntity.setTheItem@29-31,66-81	0	0	1	0
+RECORD	jar:JukeboxBlockEntity.setTheItem@34-42	1	1	0	0
+# Two signals leave one seat: fifteen from the block while a song is loaded at all (a song restored
+# without playing counts), and the record's own value on the comparator.
+SIGNAL	jar:JukeboxBlock.ownSignal@0-39,JukeboxBlockEntity.getComparatorOutput@0-36	1	3	15	3
+SIGNAL	jar:JukeboxBlock.ownSignal@29-37,JukeboxSongPlayer.setSongWithoutPlaying@17-27	1	11	15	11
+SIGNAL	jar:JukeboxBlock.ownSignal@38-39,JukeboxBlockEntity.getComparatorOutput@23-27	0	-	0	0
+# A sign's editor is dropped at reach plus four, squared, measured from the eye to the sign's box: a
+# default player's 4.5 makes 8.5, and 72.25 is exactly on the wrong side of the jar's `<`.
+EDITOR	jar:SignBlockEntity.playerIsTooFarAwayToEdit@0-32,Player.isWithinBlockInteractionRange@0-37	4.5	72.25	1
+EDITOR	jar:SignBlockEntity.playerIsTooFarAwayToEdit@13-24	4.5	72.249	0
+EDITOR	jar:SignBlockEntity.playerIsTooFarAwayToEdit@9-10	4.0	none	1
+# The book draws from its own stream and only while a player stands within three: under half open
+# a page turns every tick (drawn until the turn is not zero), at half open once in forty, and with
+# nobody there not at all — so the level's stream never moves for a table.
+BOOK	jar:EnchantingTableBlockEntity.bookAnimationTick@104-135,138-180	0	1	7	1	2	4
+BOOK	jar:EnchantingTableBlockEntity.bookAnimationTick@104-183	0.3	1	7	3	2	6
+BOOK	jar:EnchantingTableBlockEntity.bookAnimationTick@115-135	0.5	1	610	1	0	1
+BOOK	jar:EnchantingTableBlockEntity.bookAnimationTick@125-135,144-180	0.5	1	180	1	3	7
+BOOK	jar:EnchantingTableBlockEntity.bookAnimationTick@186-205	0.9	0	610	1	0	0

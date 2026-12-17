@@ -459,13 +459,38 @@ impl<'a> Law<'a> {
                     self.merge(i, nbt);
                 }
             }
-            // The effects the law's bodies have no field for: the command is played, the law holds
-            // nothing, and the game judges it (`active_effects[…].id` in the unjudged list).
+            // `EffectCommands.giveEffect`: `effect give <targets> <effect> [seconds] [amplifier]
+            // [hideParticles]`. The seconds are ticks × 20, except an instantaneous effect's, which
+            // are its ticks; `infinite` is -1; none given is 1 tick for an instantaneous effect and
+            // 600 for the rest. The player's book is the law's (`PlayerState.add_effect`, which is
+            // `LivingEntity.addEffect`); a mob's body holds no book yet, so on a mob the command is
+            // played, the law holds nothing, and the game judges it (`active_effects[…]` unjudged).
             "effect" => {
                 if arg(1) != "give" {
                     return Err(format!("cmd effect {}: the judge plays `effect give` only", arg(1)));
                 }
-                self.targets(verb, w.get(2).copied())?;
+                let targets = self.targets(verb, w.get(2).copied())?;
+                let players = targets.iter().any(|&i| matches!(self.entities[i].1, Held::Player));
+                if players {
+                    let kind = law::EffectKind::by_name(arg(3))
+                        .ok_or_else(|| format!("cmd effect give: {} is no row of the law's effect book", arg(3)))?;
+                    let instant = kind.row().tick == law::effects::TickRule::Instant;
+                    let duration = match arg(4) {
+                        "" => if instant { 1 } else { 600 },
+                        "infinite" => -1,
+                        s => {
+                            let seconds = s.parse::<i32>().map_err(|e| format!("cmd effect give: {s}: {e}"))?;
+                            if instant { seconds } else { seconds * 20 }
+                        }
+                    };
+                    let amplifier = if arg(5).is_empty() { 0 } else { n(5)? };
+                    for &i in &targets {
+                        if let Held::Player = self.entities[i].1 {
+                            let p = self.world.player.as_mut().expect("a placed player");
+                            p.state.add_effect(kind, duration, amplifier);
+                        }
+                    }
+                }
             }
             // A body's equipment is no field of the law's either: played, judged by the game.
             "item" => {
@@ -652,14 +677,22 @@ impl<'a> Law<'a> {
         self.world.set_cell_with_flags(pos, id, flags);
     }
 
-    /// New falling blocks appear in the law's vector; they join the appearance order.
+    /// New bodies the world made appear in the law's vectors; they join the appearance order at the
+    /// tick's end, as nature's do (`Nature.java` numbers a body the first time `getAllEntities`
+    /// lists it). A body born and discarded inside one tick — concrete powder that falls into water
+    /// and lands as concrete in its first tick, a drop merged at once — was never listed by the
+    /// level, so it takes no number and moves no later body of its kind.
     fn adopt(&mut self) {
         while self.falling_seen < self.world.falling_blocks.len() {
-            self.entities.push(("falling_block", Held::Falling(self.falling_seen)));
+            if !self.world.falling_blocks[self.falling_seen].removed {
+                self.entities.push(("falling_block", Held::Falling(self.falling_seen)));
+            }
             self.falling_seen += 1;
         }
         while self.items_seen < self.world.items.len() {
-            self.entities.push(("item", Held::Item(self.items_seen)));
+            if !self.world.items[self.items_seen].removed {
+                self.entities.push(("item", Held::Item(self.items_seen)));
+            }
             self.items_seen += 1;
         }
     }

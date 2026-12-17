@@ -15,7 +15,7 @@ scheduled-tick	silo	module:engine/law/src/block_hooks.rs::scheduled	why-not-a-ro
 fluid	row	module:engine/law/src/basis/closure.rs::Row	a row of the closure: FlowKind::row is its cost (drop-off), cap 8, slope depth and tick delay; a level is closure::step, the slope search closure::slope; the sides read after the Down write is a named scar
 fire	row	module:engine/law/src/fire.rs::ENTRY	its odds are the block's own row (burn.tsv), its delays fire.tsv's rows, and its 53-cell window ray::cells_in's walk: what the module keeps is the clock and the draw arithmetic over those rows
 random-tick	silo	module:engine/law/src/growth.rs::age_cycle	why-not-a-row: a random tick is the world's cadence, and growth is its first law; the cadence is not a row of a block. folds when clock carries the section's three choices a tick and growth becomes a row of it
-spawn-cycle	row	module:engine/law/src/mob.rs::spawn	a spawn is a row of the mob generator, drawn from the jar's own weights and packs
+spawn-cycle	absent	-	named-in: engine/law/src/population.rs — the relaxation (attempts, cap, lifetime) is carried, but no jar row, recording or witness fixes NaturalSpawner's numbers, so no spawn is claimed
 weather	silo	module:engine/law/src/weather.rs::temperature_at	why-not-a-row: rain is a world-wide clock with a biome temperature, not a property of a cell. folds when clock carries a global period and the biome temperature becomes a row
 lightning	row	module:engine/law/src/weather.rs::lightning_strikes	a strike is a row of the weather generator: a draw, a fire, a spread
 allay	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
@@ -39,7 +39,7 @@ dolphin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows 
 donkey	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 drowned	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 elder_guardian	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-ender_dragon	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+ender_dragon	row	module:engine/law/src/dragon.rs::PHASES	a body with the sweep off and a phase table: the eleven phase rows, the 24-station ring, the transitions and the fight's cadences (dragon_witness); not carried, named in dragon.rs: findPath's A*, the flight integrator, the parts' boxes
 enderman	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 endermite	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
 evoker	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
@@ -248,7 +248,7 @@ regeneration	row	table:regen.tsv#judge	a row of the regeneration table
 poison	row	module:engine/law/src/basis/clock.rs::in_phase	a row of clock: it fires in_phase(duration, interval(25, amplifier)), and the fire is a hurt of one
 effect:wither	row	module:engine/law/src/basis/clock.rs::in_phase	as poison, at interval(40, amplifier)
 hunger	row	table:movement_wired.tsv#env_damage_witness	a row of the movement table: an exhaustion adder
-fire_resistance	silo	module:engine/law/src/core.rs::apply_server_resource_event	why-not-a-row: the effect book holds flags the tick reads, and the flag table is not yet a row. folds when the body's guards become rows of one table
+fire_resistance	row	table:effects.tsv#effects_witness	a row of the effect book: the book writes the medium hurtServer's fire gate reads, as health boost writes max_health
 water_breathing	silo	module:engine/law/src/breath.rs::effects_refill_air_supply	why-not-a-row: the air clock asks the effect book directly. folds when the effect book is a row the clock reads
 FurnaceBlockEntity	row	table:cooking.tsv#cooking_witness	a row of the cooking table
 BlastFurnaceBlockEntity	row	table:cooking.tsv#cooking_witness	a row of the cooking table
@@ -257,6 +257,91 @@ CampfireBlockEntity	row	table:cooking.tsv#cooking_witness	a row of the cooking t
 HopperBlockEntity	row	table:containers.tsv#containers_witness	a row of the container table
 CrafterBlockEntity	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
 TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a row of the wormhole table
+
+# --- the effect book: one row per effect, read from MobEffects.<clinit> and each MobEffect subclass
+instant_health	row	table:effects.tsv#effects_witness	a row of the effect book: Instant tick, the Heal verb
+instant_damage	row	table:effects.tsv#effects_witness	a row of the effect book: Instant tick, the Harm verb
+saturation	row	table:effects.tsv#effects_witness	a row of the effect book: Instant tick, the Saturation verb
+bad_omen	row	table:effects.tsv#effects_witness	a row of the effect book: every tick; in a village it trades itself for a 600-tick raid omen
+raid_omen	row	table:effects.tsv#effects_witness	a row of the effect book: at duration 1 the raid starts or grows (Raid.absorbRaidOmen's clamp)
+trial_omen	row	table:effects.tsv#effects_witness	a row of the effect book: registration data and its 18000 * (amp + 1) duration
+hero_of_the_village	row	table:effects.tsv#effects_witness	a row of the effect book: registration data, no tick
+blindness	row	table:effects.tsv#effects_witness	a row of the effect book: registration data and its blend
+night_vision	row	table:effects.tsv#effects_witness	a row of the effect book: registration data and its blend
+nausea	row	table:effects.tsv#effects_witness	a row of the effect book: registration data and its blend
+darkness	row	table:effects.tsv#effects_witness	a row of the effect book: registration data and its blend
+glowing	row	table:effects.tsv#effects_witness	a row of the effect book: registration data, no tick
+conduit_power	row	table:effects.tsv#effects_witness	a row of the effect book: registration data, no tick
+breath_of_the_nautilus	row	table:effects.tsv#effects_witness	a row of the effect book: registration data and its attribute template
+invisibility	row	table:effects.tsv#effects_witness	a row of the effect book: registration data and getVisibilityPercent's cover
+luck	row	table:effects.tsv#effects_witness	a row of the effect book: the LUCK attribute template, amount * (amp + 1)
+unluck	row	table:effects.tsv#effects_witness	a row of the effect book: the LUCK attribute template, amount * (amp + 1)
+infested	row	table:effects.tsv#effects_witness	a row of the effect book: onMobHurt's tenth and the silverfish it spawns, the body's and the level's draws
+oozing	row	table:effects.tsv#effects_witness	a row of the effect book: onMobRemoved's clamp(0, cramming - nearby, spawned)
+weaving	row	table:effects.tsv#effects_witness	a row of the effect book: onMobRemoved's 15-candidate cube of cobwebs
+wind_charged	row	table:effects.tsv#effects_witness	a row of the effect book: onMobRemoved's gust
+
+# --- the weathering row: ChangeOverTimeBlock.changeOverTime over WeatheringCopper's fifteen families
+# (growth_witness checks all sixty names against the jar's registry). A Weathering class adds only the
+# weathering; the class it extends (CopperBulbBlock, CopperChestBlock, ...) is its own census row.
+WeatheringCopperFullBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator
+WeatheringCopperSlabBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator; the slab's own type and water are kept (withPropertiesOf)
+WeatheringCopperStairBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator
+WeatheringCopperDoorBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator
+WeatheringCopperTrapDoorBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator
+WeatheringCopperBarsBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator
+WeatheringCopperGrateBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator
+WeatheringCopperBulbBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator; the bulb's lit and powered are kept, its toggle is CopperBulbBlock's row
+WeatheringCopperChestBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator
+WeatheringCopperGolemStatueBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator
+WeatheringCopperChainBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator
+WeatheringLanternBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator
+WeatheringLightningRodBlock	row	table:growth.tsv#growth_witness	a row of the weathering generator; the rod's strike is LightningRodBlock's row
+TurtleEggBlock	row	table:growth.tsv#growth_witness	a row of the growth table: the egg tick, its crack and its hatch's bodies counted
+SnifferEggBlock	row	table:growth.tsv#growth_witness	a row of the growth table: the booked tick, the moss boost, the crack's pitch draw
+FrogspawnBlock	row	table:growth.tsv#growth_witness	a row of the growth table: the booked tick and the tadpole count's draw
+CocoaBlock	row	table:growth.tsv#growth_witness	a row of the growth table: an age and a draw
+ShortDryGrassBlock	row	table:growth.tsv#growth_witness	a row of the growth table: the bonemeal step, no draw
+
+# --- the openables and the signal devices
+DoorBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table: POWERED = OPEN, the two-cell survival, the hand and the wind charge
+FenceGateBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table: IN_WALL, the re-facing, the wind charge
+TrapDoorBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
+LecternBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table: the two-tick page pulse, the UP signal, the page's analog level
+LightningRodBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table: the eight-tick strike and its announcement
+BellBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table: the POWERED edge and the proper-hit rule
+BellBlockEntity	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table: the ring's phase, the search at 5, the resonation
+DetectorRailBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table: what a neighbour and a comparator read of a pressed rail
+
+# --- a place's body: its seats, the side that ticks it, the stream it draws from, its clock
+BrewingStandBlock	row	table:containers.tsv#containers_witness	a row of the container table: the faces and the HAS_BOTTLE bits
+BrewingStandBlockEntity	row	table:containers.tsv#containers_witness	a row of the container table: twenty charges a fuel, four hundred ticks a brew, the cancels
+ShulkerBoxBlockEntity	row	table:containers.tsv#containers_witness	a row of the container table: openCount and the pitch draw at its two crossings
+JukeboxBlock	row	table:containers.tsv#containers_witness	a row of the container table: HAS_RECORD and the two signals
+JukeboxBlockEntity	row	table:containers.tsv#containers_witness	a row of the container table: the twentieth-tick announcement and the song's end
+SignBlockEntity	row	table:containers.tsv#containers_witness	a row of the container table: the editor dropped past reach + 4, no draw
+HangingSignBlockEntity	row	table:containers.tsv#containers_witness	a row of the container table: the sign's tick with its own text metrics
+EnchantingTableBlock	row	table:containers.tsv#containers_witness	a row of the container table
+EnchantingTableBlockEntity	row	table:containers.tsv#containers_witness	a row of the container table: the book's clock on its own stream, never the level's
+
+# --- the population sources: a block entity whose tick adds a body or spends a charge
+SpawnerBlockEntity	row	table:population.tsv#population_witness	a row of the population table: BaseSpawner's counter, re-roll, box, crowd gate and yaw
+BeehiveBlockEntity	row	table:population.tsv#population_witness	a row of the population table: the occupation clock, the release doors, honey and the saved flower
+CreakingHeartBlockEntity	row	table:population.tsv#population_witness	a row of the population table: the ticker, the protector gates, the resin
+CreakingHeartBlock	row	table:population.tsv#population_witness	a row of the population table: the state the heart's tick reads and its analog signal
+SculkCatalystBlockEntity	row	table:population.tsv#population_witness	a row of the population table: the spreader's cursors, decay, growth and vein charge
+
+# --- items whose whole survival use the item row answers (the rest of the wave's item rows name a gap
+# in items_law.rs and are not claimed: the eye's flight, the crystal, the bundle, the map, the leash,
+# the rod's reel, the brush's stroke, the wax set, the name, the recipe unlock)
+SpyglassItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table: its own hold, no cost
+InstrumentItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table: the hold's own length is its cooldown
+DebugStickItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table: a survival use edits nothing (canUseGameMasterBlocks)
+WritableBookItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table: the use opens a screen and leaves the world as it was
+WrittenBookItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table: the use resolves the stack's pages and opens a screen
+
+# --- the End's fight
+end_crystal	row	module:engine/law/src/crystal.rs::HEAL_TICKS	a crystal is a body row with no tick of its own (crystal::ROWS): the heal every ten ticks, the blast, the hurt; dragon_witness
 
 # --- the gaps: what the map cannot place against a census row -----------------------------------
 #
@@ -276,6 +361,7 @@ TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a 
 # unplaced: engine/law/src/basis/scale.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/basis/sweep.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/bin/bench.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/bin/judge.rs — the harness: it plays a scenario on the law and names where nature parts; the judge, not a mechanism of nature
 # unplaced: engine/law/src/blast.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/boat.rs — its mechanism is placed by table:boat.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/cell_state.rs — the family decode reads the cell table (a state and its properties); it is a reader of a row, not a mechanism
@@ -287,6 +373,7 @@ TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a 
 # unplaced: engine/law/src/codec_proof.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/codec_state.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/combat.rs — its mechanism is placed by table:combat_explosion.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/core.rs — the player's tick: the chain every resource row is called from, a generator the law is built from, not a mechanism of nature
 # unplaced: engine/law/src/containers.rs — its mechanism is placed by table:containers.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/cooking.rs — its mechanism is placed by table:cooking.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/decoration.rs — its mechanism is placed by table:decoration.tsv; the module is the code path, not a census row
@@ -308,6 +395,7 @@ TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a 
 # unplaced: engine/law/src/lib.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/light.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/math.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/mob.rs — the mob generator: its kinds are placed by table:mob.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/minecart.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/mining.rs — its mechanism is placed by table:mining_tool_rules.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/mounts.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
@@ -391,7 +479,6 @@ TheEndGatewayBlockEntity	row	table:vehicles_wormholes.tsv#portal_wire_witness	a 
 # unplaced: engine/law/tests/data/place_stairs.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/place_trapdoor.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/player_elytra_damage.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
-# unplaced: engine/law/tests/data/population.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/projectiles_redstone.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet
 # unplaced: engine/law/tests/data/random.tsv — the generator's own recording (math::JavaRandom against the jar's LegacyRandomSource, random_witness): a generator the law is built from, not a census row
 # unplaced: engine/law/tests/data/rays.tsv — no census row claims it and no witness binary names it; a count-protected table with no mechanism yet

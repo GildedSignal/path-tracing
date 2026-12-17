@@ -3,10 +3,24 @@
 ##   speed <name> <f32 bits> <bound> <provenance>
 ##     the crop's speed chain (CropBlock.getGrowthSpeed) and the nextInt bound (int)(25.0f/speed)+1,
 ##     over the arrangement the test builds for <name>.
-##   act <rule> <age> <light> <light_above> <block_light> <dampening> <column> <above_empty>
+##   act <rule> <counter> <light> <light_above> <block_light> <dampening> <column> <above_empty>
 ##       <above_growable> <next_int> <next_double> <own> <own_flag> <above> <above_flag> <provenance>
-##     one random tick at a cell of the rule's block at <age>. own/above: "-" nothing, "age+1",
-##     "age0", "same_age+cyc", or a block name; a flag of 0 is "-".
+##     one cell event at a cell of the rule's block, its counted property at <counter> (a crop's
+##     age, a shoot's stage or a propagule's stage, a wildflower's flower_amount). own/above: "-"
+##     nothing, "age+1" the counted property one higher, "age0" it back to 0, "same_age+cyc", or a
+##     block name; a flag of 0 is "-".
+##   weather <block> <older> <same> <younger> <far> <gate> <chance> <next> <flag> <draws> <provenance>
+##     one changeOverTime tick at a weathering cell: the neighbours the test places (older, same and
+##     younger inside Manhattan 4, far at 5), the tick's two nextFloat draws, the block it becomes and
+##     its flag.
+##   delay <rule> <boost> <draw> <ticks> <provenance>
+##     the delay an onPlace books on itself from its one nextInt draw, <draw> being below the bound
+##     the rule names.
+##   egg <rule> <hatch> <below> <chance> <script> <own> <own_flag> <kind> <count> <baby> <draws>
+##       <provenance>
+##     one hatch tick at an egg standing on <below>: <chance> is the level's turtle_egg_hatch_chance
+##     (read only by a random-tick egg), <script> the draws the tick takes in order (floats for the
+##     two eggs, ints for the frogspawn's tadpole count), own "hatch+1" or "air".
 ## provenance: jar (harness: GrowthRows.java over server-26.2.jar / bytecode: <class>.<method>
 ## @<offsets>) | derived (<file>:<line>, rebuilt from what this crate already holds).
 speed	bare	3f800000	26	jar (harness speed/bare: no GROWS_CROPS below, no crop beside)
@@ -40,3 +54,54 @@ act	ice	0	0	0	11	1	1	0	0	0	0.0	water	3	-	-	jar (bytecode IceBlock.randomTick @0-
 act	ice	0	0	0	10	1	1	0	0	0	0.0	-	-	-	-	jar (bytecode IceBlock.randomTick @8-15)
 act	snow	0	0	0	12	0	1	0	0	0	0.0	air	3	-	-	jar (bytecode SnowLayerBlock.randomTick @0-25; harness dampening/snow 0)
 act	snow	0	0	0	11	0	1	0	0	0	0.0	-	-	-	-	jar (bytecode SnowLayerBlock.randomTick @8-10)
+
+## ---------------------------------------------------------------------------
+## 26.2 §3.10: the crops, the shoots and the two bonemeal rows with no draw.
+## ---------------------------------------------------------------------------
+act	cocoa	0	0	0	0	0	0	1	0	0	0.0	age+1	2	-	-	jar (bytecode CocoaBlock.randomTick @0-57: nextInt(5) == 0, AGE < 2, setBlock(AGE + 1, flag 2))
+act	cocoa	0	0	0	0	0	0	1	0	1	0.0	-	-	-	-	jar (bytecode CocoaBlock.randomTick @4-10: nextInt(5) != 0 draws nothing else)
+act	cocoa	2	0	0	0	0	0	1	0	0	0.0	-	-	-	-	jar (bytecode CocoaBlock.randomTick @28-31 with AGE 2)
+act	sapling	0	0	9	0	0	0	1	0	0	0.0	age+1	260	-	-	jar (bytecode SaplingBlock.randomTick @0-34 + advanceTree @0-35: light 9 above, nextInt(7) == 0, STAGE cycle, flag 260)
+act	sapling	0	0	8	0	0	0	1	0	0	0.0	-	-	-	-	jar (bytecode SaplingBlock.randomTick @8-10: bipush 9)
+act	sapling	0	0	9	0	0	0	1	0	1	0.0	-	-	-	-	jar (bytecode SaplingBlock.randomTick @15-22: nextInt(7) != 0)
+act	sapling	1	0	9	0	0	0	1	0	0	0.0	-	-	-	-	jar (bytecode SaplingBlock.advanceTree @4-13 with STAGE 1: the tree, no cell write)
+act	mangrove_hanging	2	0	0	0	0	0	1	0	0	0.0	age+1	2	-	-	jar (bytecode MangrovePropaguleBlock.randomTick @29-52: AGE cycle, flag 2, no draw)
+act	mangrove_hanging	4	0	0	0	0	0	1	0	0	0.0	-	-	-	-	jar (bytecode MangrovePropaguleBlock.isFullyGrown @0-14: AGE 4 is grown)
+act	mangrove_ground	0	0	0	0	0	0	1	0	0	0.0	age+1	260	-	-	jar (bytecode MangrovePropaguleBlock.randomTick @7-28 -> SaplingBlock.advanceTree @0-35: STAGE cycle, flag 260)
+act	mangrove_ground	0	0	0	0	0	0	1	0	1	0.0	-	-	-	-	jar (bytecode MangrovePropaguleBlock.randomTick @11-16: nextInt(7) != 0)
+act	wildflowers_meal	1	0	0	0	0	0	0	0	0	0.0	age+1	2	-	-	jar (bytecode FlowerBedBlock.performBonemeal @16-46: FLOWER_AMOUNT + 1, flag 2; isBonemealSuccess @145-149 = true)
+act	wildflowers_meal	4	0	0	0	0	0	0	0	0	0.0	-	-	-	-	jar (bytecode FlowerBedBlock.performBonemeal @16-19: AMOUNT 4 pops a flower instead)
+act	short_dry_grass_meal	0	0	0	0	0	0	0	0	0	0.0	tall_dry_grass	3	-	-	jar (bytecode ShortDryGrassBlock.performBonemeal @0-12: setBlockAndUpdate TALL_DRY_GRASS; isBonemealSuccess @37-41 = true)
+## ---------------------------------------------------------------------------
+## 26.2 §3.6: the weathering copper (ChangeOverTimeBlock).
+## ---------------------------------------------------------------------------
+weather	copper_block	0	0	0	0	0.05	0.0	exposed_copper	3	2	jar (bytecode ChangeOverTimeBlock.changeOverTime @0-35: ldc 0.05688889f, nextFloat, fcmpg, ifge; getNextState @174-228: (older + 1) / (older + same + 1), f * f * getChanceModifier(), nextFloat < f1; WeatheringCopper.getChanceModifier @0-16: 0.75f at UNAFFECTED, 1.0f after)
+weather	copper_block	0	0	0	0	0.05	0.75	-	-	2	jar (bytecode ChangeOverTimeBlock.getNextState @204-228: nextFloat() < f1; an equal chance draws no next state)
+weather	copper_block	0	0	0	0	0.06	0.0	-	-	1	jar (bytecode ChangeOverTimeBlock.changeOverTime @4-14: nextFloat() >= 0.05688889f returns, one draw spent)
+weather	copper_block	0	1	0	0	0.05	0.18	exposed_copper	3	2	jar (bytecode ChangeOverTimeBlock.getNextState @174-202: f = 1/2, f1 = 0.25 * 0.75 = 0.1875)
+weather	copper_block	0	1	0	0	0.05	0.19	-	-	2	jar (bytecode ChangeOverTimeBlock.getNextState @204-214: fcmpg, ifge)
+weather	copper_block	1	0	0	0	0.05	0.74	exposed_copper	3	2	jar (bytecode ChangeOverTimeBlock.getNextState @155-165: an older neighbour counts, f = 2/2)
+weather	exposed_copper	1	0	0	0	0.05	0.99	weathered_copper	3	2	derived from engine/law/src/growth.rs:1 (WeatheringCopper.getChanceModifier @0-16 is 1.0f after UNAFFECTED, so f1 = 1.0)
+weather	exposed_copper	2	1	0	0	0.05	0.56	weathered_copper	3	2	jar (bytecode ChangeOverTimeBlock.getNextState @174-202: f = 3/4, f1 = 0.5625)
+weather	exposed_copper	0	0	1	0	0.05	0.0	-	-	1	jar (bytecode ChangeOverTimeBlock.getNextState @144-154: a younger neighbour — here an unweathered copper beside an exposed one — returns empty before the roll)
+weather	copper_block	1	1	0	1	0.05	0.34	-	-	2	jar (bytecode ChangeOverTimeBlock.getNextState @53-67: distManhattan > 4 breaks the walk, so the far neighbour is not counted; f = 2/3, f1 = 0.3333)
+weather	oxidized_copper	0	0	0	0	0.05	0.0	-	-	2	jar (bytecode WeatheringCopper.getNext @54-63: the last age has no next block, and both draws are still spent)
+weather	weathered_copper	2	2	0	0	0.05	0.3	oxidized_copper	3	2	jar (bytecode ChangeOverTimeBlock.getNextState @174-202: f = 3/5, f1 = 0.36)
+## ---------------------------------------------------------------------------
+## 26.2 §3.7: the eggs, the tick each one books.
+## ---------------------------------------------------------------------------
+delay	sniffer	0	0	8000	jar (bytecode SnifferEggBlock.onPlace @28-48: REGULAR_HATCH_TIME_TICKS 24000 / 3; @62-79: + nextInt(300))
+delay	sniffer	0	299	8299	derived from engine/law/src/growth.rs:1 (SnifferEggBlock.RANDOM_HATCH_OFFSET_TICKS 300 is the bound)
+delay	sniffer	1	0	4000	jar (bytecode SnifferEggBlock.onPlace @19-36: BOOSTED_HATCH_TIME_TICKS 12000 / 3)
+delay	sniffer	1	299	4299	derived from engine/law/src/growth.rs:1 (the same offset on the boosted time)
+delay	frogspawn	0	0	3600	jar (bytecode FrogspawnBlock.getFrogspawnHatchDelay @0-12 + BitRandomSource.nextInt(int, int) = origin + nextInt(bound - origin); DEFAULT_MIN_HATCH_TICK_DELAY 3600)
+delay	frogspawn	0	8400	12000	jar (bytecode FrogspawnBlock.getFrogspawnHatchDelay with DEFAULT_MAX_HATCH_TICK_DELAY 12000)
+egg	turtle_egg	0	sand	0.5	0.05,0.5	hatch+1	2	-	0	0	2	jar (bytecode TurtleEggBlock.randomTick @32-101: hatch < 2, playSound pitch = 0.9f + nextFloat() * 0.2f, setBlock(HATCH + 1, 2))
+egg	turtle_egg	2	sand	0.5	0.05,0.5	air	3	turtle	3	1	2	jar (bytecode TurtleEggBlock.randomTick @104-265: TURTLE_EGG_HATCH, removeBlock, one TURTLE per EGGS at setAge(-24000) and snapTo(x + 0.3 + 0.2j, y, z + 0.3, 0, 0))
+egg	turtle_egg	0	sand	0.5	0.9	-	-	-	0	0	1	jar (bytecode TurtleEggBlock.shouldUpdateHatchLevel @18-39: chance > 0 && nextFloat() < chance, one draw, nothing more when it misses)
+egg	turtle_egg	1	stone	0.5	0.05	-	-	-	0	0	1	jar (bytecode TurtleEggBlock.randomTick @0-24: the chance draw is spent before onSand @0-16 asks BlockTags.SAND below)
+egg	turtle_egg	0	sand	0	-	-	-	-	0	0	0	jar (bytecode TurtleEggBlock.shouldUpdateHatchLevel @18-21: chance <= 0 takes no draw at all)
+egg	sniffer_egg	0	moss_block	0	0.5	hatch+1	2	-	0	0	1	jar (bytecode SnifferEggBlock.tick @0-62: hatch != 2, SNIFFER_EGG_CRACK pitch = 0.9f + nextFloat() * 0.2f, setBlock(HATCH + 1, 2))
+egg	sniffer_egg	2	moss_block	0	0.5,0.25	air	3	sniffer	1	1	2	jar (bytecode SnifferEggBlock.tick @63-172: SNIFFER_EGG_HATCH pitch, destroyBlock(pos, false), SNIFFER.setBaby(true), snapTo(centre, wrapDegrees(nextFloat * 360), 0))
+egg	frogspawn	-	water	0	3	air	3	tadpole	5	0	1	jar (bytecode FrogspawnBlock.tick @17-25 + hatchFrogspawn @0-27 + spawnTadpoles @0-9: nextIntBetweenInclusive(2, 6); each body's two doubles and its nextIntBetweenInclusive(1, 361) follow)
+egg	frogspawn	-	stone	0	-	air	3	-	0	0	0	jar (bytecode FrogspawnBlock.tick @0-16: !canSurvive destroys the cell)
