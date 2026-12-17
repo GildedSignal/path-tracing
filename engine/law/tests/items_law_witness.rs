@@ -570,22 +570,9 @@ fn the_ender_eye_fills_its_frame_and_finds_the_stronghold() {
     let back = items_law::eye_target(from, Vec3::new(-24.0, 64.0, 0.0));
     assert_eq!((back.x, back.y, back.z), (-12.0, 72.0, 0.0), "the heading keeps its sign, and the rise is the throw's");
 
-    // The step, four hand-worked cases of `updateDeltaMovement`, each given the position the jar
-    // hands it: `position() + deltaMovement`.
-    let zero = Vec3::default();
-    let here = Vec3::new(0.0, 64.0, 0.0);
-    let flat = items_law::eye_step(here, Vec3::new(10.0, 64.0, 0.0), zero);
-    assert!((flat.x - 0.02).abs() < 1e-12, "a reach over one block damps the grip by 0.8: {}", flat.x);
-    assert!((flat.y - 0.015).abs() < 1e-12, "an eye level with its target settles toward +1: {}", flat.y);
-    assert_eq!(flat.z, 0.0);
-    let high = items_law::eye_step(here, Vec3::new(5.0, 70.0, 0.0), zero);
-    assert!((high.y + 0.015).abs() < 1e-12, "an eye below its target settles toward -1: {}", high.y);
-    let low = items_law::eye_step(here, Vec3::new(5.0, 50.0, 0.0), zero);
-    assert!((low.y - 0.015).abs() < 1e-12, "and above it, toward +1: {}", low.y);
-    // A reach under a block is NOT damped, and the grip starts from the eye's own speed.
-    let close = items_law::eye_step(here, Vec3::new(0.5, 64.0, 0.0), Vec3::new(0.5, 0.25, 0.0));
-    assert!((close.x - 0.5).abs() < 1e-12, "under a block the grip is the speed itself: {}", close.x);
-    assert!((close.y - 0.23125).abs() < 1e-12, "{}", close.y);
+    // The heading is the entity's own: `EyeOfEnder::signal_to` is the one copy, and the step past it
+    // is `world_entities::eye_delta`, whose four cases `world_entities_witness.rs` holds.
+    assert_eq!(items_law::eye_target(from, near), law::world_entities::EyeOfEnder::signal_to(from, near, false).target);
 
     // One draw on the level's random, between `0.33` and `0.5`.
     assert_eq!(items_law::eye_sound_pitch(0.0), 0.33f32);
@@ -675,15 +662,16 @@ fn the_rod_pays_for_what_it_retracts_and_the_charge_waits_ten_ticks() {
     assert!(!law::pearl::is_on_cooldown(Some(10), 10), "the tenth does not");
     assert_eq!(items_law::WIND_CHARGE_SPREAD_DRAWS, 0, "the overridden `shoot` takes no spread draw");
 
-    // The lingering cloud: radius 3, a shrink of `-3 / 600`, and it dies under 0.5.
+    // The lingering cloud is `world_entities::Cloud`: the potion's row states its five numbers, and
+    // `radiusPerTick` is the `-getRadius() / getDuration()` the throw computes.
     let cloud = items_law::LINGERING_CLOUD;
     assert_eq!((cloud.radius, cloud.radius_on_use, cloud.duration, cloud.wait_time), (3.0, -0.5, 600, 10));
-    assert!((items_law::cloud_radius_per_tick(cloud) + 0.005).abs() < 1e-9, "{}", items_law::cloud_radius_per_tick(cloud));
-    assert_eq!(items_law::CLOUD_MIN_RADIUS, 0.5);
+    assert!((cloud.radius_per_tick + 0.005).abs() < 1e-9, "{}", cloud.radius_per_tick);
+    assert_eq!(law::world_entities::CLOUD_FLOOR, 0.5, "the floor it discards under");
     // The cloud's scale, and the duration a splash would have given: `max(floor(d * s), 1)`.
-    assert_eq!(items_law::scaled_duration(3600, items_law::LINGERING_DURATION_SCALE), 900);
-    assert_eq!(items_law::scaled_duration(3600, 1.0), 3600, "the splash scales at one");
-    assert_eq!(items_law::scaled_duration(1, items_law::LINGERING_DURATION_SCALE), 1, "never below one tick");
+    assert_eq!(law::world_entities::scaled_duration(3600, items_law::LINGERING_DURATION_SCALE), 900);
+    assert_eq!(law::world_entities::scaled_duration(3600, 1.0), 3600, "the splash scales at one");
+    assert_eq!(law::world_entities::scaled_duration(1, items_law::LINGERING_DURATION_SCALE), 1, "never below one tick");
 }
 
 // ============================================================================
