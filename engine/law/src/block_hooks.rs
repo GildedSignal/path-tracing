@@ -952,6 +952,44 @@ pub const fn bed_placement_allowed(other_half_replaceable: bool, within_border: 
     other_half_replaceable && within_border
 }
 
+/// `BedBlock.getNeighbourDirection @261-270`: the side the partner half sits on — the foot's
+/// `FACING`, the head's opposite. `updateShape` answers only a change from this side.
+#[inline]
+pub const fn bed_partner_direction(part_is_foot: bool, facing: Direction) -> Direction {
+    if part_is_foot { facing } else { facing.opposite() }
+}
+
+/// The bed a bed head drops: `data/minecraft/loot_table/blocks/<color>_bed.json` (all sixteen the
+/// same shape) — the pool's `survives_explosion` passes in every context that reaches a drop here
+/// (no explosion radius is written for the interactions the law plays), and the entry's
+/// `block_state_property part=head` lets only the head drop, one bed item of its own color; the
+/// foot drops nothing. `loot.tsv` refuses the row (`condition block_state_property`), so the rule
+/// is here, as the sixteen rows the jar's tables state.
+pub fn bed_drop(block: &str, part: Option<&str>) -> Option<&'static str> {
+    if part != Some("head") {
+        return None;
+    }
+    Some(match block {
+        "white_bed" => "minecraft:white_bed",
+        "orange_bed" => "minecraft:orange_bed",
+        "magenta_bed" => "minecraft:magenta_bed",
+        "light_blue_bed" => "minecraft:light_blue_bed",
+        "yellow_bed" => "minecraft:yellow_bed",
+        "lime_bed" => "minecraft:lime_bed",
+        "pink_bed" => "minecraft:pink_bed",
+        "gray_bed" => "minecraft:gray_bed",
+        "light_gray_bed" => "minecraft:light_gray_bed",
+        "cyan_bed" => "minecraft:cyan_bed",
+        "purple_bed" => "minecraft:purple_bed",
+        "blue_bed" => "minecraft:blue_bed",
+        "brown_bed" => "minecraft:brown_bed",
+        "green_bed" => "minecraft:green_bed",
+        "red_bed" => "minecraft:red_bed",
+        "black_bed" => "minecraft:black_bed",
+        _ => return None,
+    })
+}
+
 /// `BITES` is `BITES_0_6`; `getOutputSignal @0-6` is `(7 - bites) * 2` — `14` uncut, `2` at the end.
 pub const CAKE_MAX_BITES: u8 = 6;
 #[inline]
