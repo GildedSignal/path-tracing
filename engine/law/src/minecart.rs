@@ -348,7 +348,7 @@ pub const FACE_TURN_GATE: f32 = 170.0;
 pub const FACE_HALF_TURN: f32 = 180.0;
 pub const FACE_FULL_TURN: f32 = 360.0;
 
-/// `AbstractMinecart.tick`'s rail lookup, which `rail_wire` is the only caller of: `floor(position)`
+/// `AbstractMinecart.tick`'s rail lookup, which [`rail_under`] answers: `floor(position)`
 /// and then, when the cell *below* that one is in `BlockTags.RAILS` (`BaseRailBlock.isRail`), the
 /// cell below — the cell the position is in is not consulted first, so a cart a block above its rail
 /// reads the rail and a cart on a rail reads the rail it stands in.
@@ -755,4 +755,37 @@ fn push_other_cart(cart: CartBody, body: CartBody, kind: CartKind, dx: f64, dz: 
         }
     };
     Some((kept(mine, shover_furnace, cx - dx, cz - dz), kept(theirs, shoved_furnace, cx + dx, cz + dz)))
+}
+
+/// The rail a cart at `position` reads (`AbstractMinecart.tick`'s lookup as the pair a caller
+/// branches on): the cell the law lowered to and what it states, `None` off the track.
+pub fn rail_under(world: &impl WorldMut, position: Vec3) -> Option<(BlockPos, RailInfo)> {
+    let (cell, rail) = rail_at_position(world, position);
+    rail.map(|rail| (cell, rail))
+}
+
+/// The rail a cart is on after one tick: the cell the law read, its state whole (the shape is the
+/// curve, `powered` with `is_powered_rail` the boost, `is_powered_rail` alone the brake), and the
+/// activator rail's question — `None` when the cell the cart was over is no activator rail at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RailStep {
+    pub cell: BlockPos,
+    pub rail: RailInfo,
+    pub activation: Option<Activation>,
+}
+
+/// One server tick of a cart on a world (`OldMinecartBehavior.tick`): the body's step, the facing
+/// its move points at (`@173-341`), and the rail it ended on, `None` when it left the track
+/// (`come_off_track`). The activator question is asked of the state read *before* the move
+/// (`@70-93`, asked `@119-162`), so a cart that crosses onto one is asked on the next tick. The
+/// sweep (`comeOffTrack`'s `onGround`), the fluid (`in_water`) and the detector rail are the
+/// caller's, `basis::sweep`'s and `block_hooks`'.
+pub fn tick(world: &impl WorldMut, cart: &mut Minecart, conditions: CartConditions, facing: &mut Facing) -> Option<RailStep> {
+    let before = rail_under(world, cart.position).filter(|(_, rail)| rail.activator);
+    let from = cart.position;
+    cart.tick(world, conditions);
+    *facing = facing.turned(from, cart.position);
+    let (cell, rail) = rail_under(world, cart.position)?;
+    let activation = before.map(|(_, rail)| conditions.kind.activation(rail.powered));
+    Some(RailStep { cell, rail, activation })
 }

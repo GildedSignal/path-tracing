@@ -16,7 +16,7 @@
 //! the state it leaves — `activator_rail[powered=true]`.
 //!
 //! Nothing here resolves a collision: every scene's cart is on its rail for every tick, which is
-//! what lets `rail_wire::tick` and `FurnaceCart::tick` stand in for the server's tick. A body that
+//! what lets `minecart::tick` and `FurnaceCart::tick` stand in for the server's tick. A body that
 //! left the track would need `Entity.move`'s sweep, which is `basis::sweep`'s and not this file's.
 //!
 //! `# source: jar` — `oracles/nature` on `server-26.2.jar`, one scenario a scene, each played from
@@ -26,7 +26,7 @@
 use law::basis::cell::{BlockId, StateId};
 use law::math::JavaRandom;
 use law::minecart::{Activation, CartConditions, CartKind, Facing, FurnaceCart, Minecart, RailShape};
-use law::rail_wire::tick;
+use law::minecart::tick;
 use law::{BlockPos, Vec3};
 use std::collections::HashMap;
 
@@ -380,7 +380,7 @@ furnace_fuel          5 PushX          0.09885251467829671
 ";
 
 /// The jar's rows, played back. Tick 0 is the body as summoned — the initializers `/summon` and the
-/// constructors leave — and every tick after it is one `rail_wire::tick` (or one
+/// constructors leave — and every tick after it is one `minecart::tick` (or one
 /// `MinecartFurnace.tick`), judged on all seven numbers and on the state the game saves for the
 /// kind's own fields.
 #[test]

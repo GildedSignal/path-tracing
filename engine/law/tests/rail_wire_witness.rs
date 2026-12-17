@@ -4,7 +4,7 @@
 //! `server-26.2.jar` — a straight line of golden rail unpowered (the brake row) and powered (the
 //! boost row), the four slopes, the four curves, a cart that leaves the track on the ground and in
 //! the air, an occupied cart, the two wall pushes and the two water rows. Here each scene is built
-//! as *cells in a world* and the cart is stepped through `rail_wire::tick`, and two things are
+//! as *cells in a world* and the cart is stepped through `minecart::tick`, and two things are
 //! asserted per tick:
 //!
 //! - the position and velocity bits are the jar's, read from that table rather than copied into
@@ -23,7 +23,7 @@ mod walk;
 
 use law::basis::cell::{BlockId, StateId};
 use law::minecart::{Activation, CartConditions, CartKind, Facing, Minecart, RailShape};
-use law::rail_wire::{rail_under, tick};
+use law::minecart::{rail_under, tick};
 use law::{BlockPos, Vec3};
 use std::collections::HashMap;
 
