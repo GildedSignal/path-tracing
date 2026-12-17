@@ -275,6 +275,9 @@ pub enum BlockTickKind {
     Torch,
     /// `RedstoneLampBlock`: a lamp follows `hasNeighborSignal`, and its darkening is a turn.
     Lamp,
+    /// `CopperBulbBlock`: the crossing writes in the tick the disagreement arrives (delay zero),
+    /// so the bulb owes no scheduled turn — the kind exists for the `neighborChanged` dispatch.
+    CopperBulb,
     /// `FireBlock`: a burning cell names its own next turn, `30 + nextInt(10)` on.
     Fire,
 }
@@ -297,6 +300,7 @@ impl BlockTickKind {
             "dispenser" | "dropper" => Self::Dispenser,
             "redstone_torch" | "redstone_wall_torch" => Self::Torch,
             "redstone_lamp" => Self::Lamp,
+            "copper_bulb" => Self::CopperBulb,
             "tripwire_hook" => Self::TripwireHook,
             "tripwire" => Self::TripwireWire,
             "fire" => Self::Fire,
@@ -369,6 +373,7 @@ impl Machine {
             Machine::Block(BlockTickKind::Dispenser) => 9,
             Machine::Block(BlockTickKind::Torch) => 10,
             Machine::Block(BlockTickKind::Lamp) => 11,
+            Machine::Block(BlockTickKind::CopperBulb) => 13,
             Machine::Block(BlockTickKind::Fire) => 12,
             Machine::Fluid(FluidTickKind::Water) => 8,
             Machine::Fluid(FluidTickKind::Lava) => 9,
@@ -616,6 +621,13 @@ pub struct SimPlace {
     pub ticked: i64,
     pub brew: crate::containers::Brew,
     pub bits: Option<[bool; 3]>,
+}
+
+/// The supplier `tryMoveItems` is handed: `pushItemsTick` hands `suckInItems` (the container or the
+/// item entities above), and `entityInside` hands the one item entity that entered.
+enum HopperSuck<'a> {
+    Above,
+    Item(&'a mut SimItem),
 }
 
 /// One `ItemEntity` in this world: the row's body (`items::ItemBody`, which carries the position,
@@ -1345,6 +1357,14 @@ pub struct SimWorld<'a, W: World> {
     /// and the stand's three bottle bits are written from them. `Level.tickBlockEntities` walks the
     /// block entities in the order they were created, which is this list's order.
     pub places: Vec<(BlockPos, SimPlace)>,
+    /// The conduits the world holds, in the order they were made: `ConduitBlock.getTicker` installs
+    /// `serverTick` on the server, and the body is the active bit the last shape read made plus the
+    /// tick the next short ambient sound is due ([`crate::block_hooks::ConduitBody`]).
+    pub conduits: Vec<(BlockPos, crate::block_hooks::ConduitBody)>,
+    /// The brushable blocks the world holds: `BrushableBlockEntity` has no ticker of its own — the
+    /// body is moved by the brush's strokes ([`Self::brush_on_use_tick`]) and by the block's
+    /// scheduled reset tick ([`crate::block_hooks::brush_check_reset`]).
+    pub brushables: Vec<(BlockPos, crate::block_hooks::BrushableBody)>,
     /// The daylight detectors the world holds: the one class whose field moves on a clock rather
     /// than on an edit, so the block-entity phase walks them on the sky's beat
     /// ([`Self::tick_daylight`]).
@@ -1416,6 +1436,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
             places: Vec::new(),
+            conduits: Vec::new(),
+            brushables: Vec::new(),
             daylight_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
@@ -1971,6 +1993,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         | BlockTickKind::Observer
                         | BlockTickKind::Dispenser
                         | BlockTickKind::Torch
+                        | BlockTickKind::CopperBulb
                 ) {
                     self.device_neighbor(queue.as_deref_mut(), pos, cell);
                 }
@@ -3338,31 +3361,62 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// and discarded when the cell stops being one. A state of the *same* block keeps its body,
     /// which is why the caller only asks when the block changed.
     fn place_written(&mut self, pos: BlockPos, new_cell: &StateId) {
-        if new_cell.block().name() == "brewing_stand" {
+        let name = new_cell.block().name();
+        if name == "brewing_stand" || name == "hopper" {
             if !self.places.iter().any(|(at, _)| *at == pos) {
                 self.places.push((pos, SimPlace::default()));
             }
         } else if let Some(at) = self.places.iter().position(|(at, _)| *at == pos) {
             self.places.remove(at);
         }
+        if name == "conduit" {
+            if !self.conduits.iter().any(|(at, _)| *at == pos) {
+                self.conduits.push((pos, crate::block_hooks::ConduitBody::default()));
+            }
+        } else if let Some(at) = self.conduits.iter().position(|(at, _)| *at == pos) {
+            self.conduits.remove(at);
+        }
+        if matches!(name, "suspicious_sand" | "suspicious_gravel") {
+            if !self.brushables.iter().any(|(at, _)| *at == pos) {
+                self.brushables.push((pos, crate::block_hooks::BrushableBody::default()));
+            }
+        } else if let Some(at) = self.brushables.iter().position(|(at, _)| *at == pos) {
+            self.brushables.remove(at);
+        }
     }
 
     /// `Level.tickBlockEntities` for the places this world holds a body for, in the order they were
-    /// made: a brewing stand's `serverTick` (`@0-305`). Its three `HAS_BOTTLE` bits are written from
-    /// the seats with flags `2` on the tick they move — the body's own write, no neighbour told —
-    /// and the body's **first** tick always writes them, because `lastPotionCount` is a `boolean[]`
-    /// the constructor leaves null and `Arrays.equals(bits, null)` is false. The ingredient slot's
-    /// mixes are `PotionBrewing`'s table and this world holds none, so `isBrewable` is false and no
-    /// brew starts; the fuel arm (`ItemTags.BREWING_FUEL`, `@13-46`) is the door the first scenario
-    /// that fuels a stand opens, and no seat of this world has held one yet.
+    /// made. A brewing stand runs `serverTick` (`@0-305`): its three `HAS_BOTTLE` bits are written
+    /// from the seats with flags `2` on the tick they move — the body's own write, no neighbour
+    /// told — and the body's **first** tick always writes them, because `lastPotionCount` is a
+    /// `boolean[]` the constructor leaves null and `Arrays.equals(bits, null)` is false. The
+    /// ingredient slot's mixes are `PotionBrewing`'s table and this world holds none, so
+    /// `isBrewable` is false and no brew starts; the fuel arm (`ItemTags.BREWING_FUEL`, `@13-46`)
+    /// is the door the first scenario that fuels a stand opens. A hopper runs `pushItemsTick`
+    /// (`@0-46`): the counter steps down every tick, and a place off its cooldown is pinned to zero
+    /// and released once into `tryMoveItems` ([`Self::hopper_try_move`]).
     fn tick_places(&mut self) -> usize {
         let order: Vec<BlockPos> = self.places.iter().map(|(pos, _)| *pos).collect();
         let mut ticked = 0usize;
         for pos in order {
             let cell = self.cell(pos);
-            if cell.block().name() != "brewing_stand" { continue; }
+            let name = cell.block().name();
+            if name != "brewing_stand" && name != "hopper" {
+                continue;
+            }
             ticked += 1;
             let Some(at) = self.places.iter().position(|(at, _)| *at == pos) else { continue };
+            if name == "hopper" {
+                let body = &mut self.places[at].1;
+                body.left -= 1;
+                body.ticked = self.game_time;
+                if body.left > 0 {
+                    continue;
+                }
+                body.left = 0;
+                self.hopper_try_move(pos, at, HopperSuck::Above);
+                continue;
+            }
             let body = &mut self.places[at].1;
             body.brew.tick(false, false, None);
             if !crate::containers::potion_bits_written(&mut body.bits, &body.seats) { continue; }
@@ -3372,6 +3426,253 @@ impl<'a, W: World> SimWorld<'a, W> {
                 state = state.with(&format!("has_bottle_{bit}"), if *on { "true" } else { "false" });
             }
             self.set_cell_with_flags(pos, state, 2);
+        }
+        ticked
+    }
+
+    /// `HopperBlockEntity.tryMoveItems` @9-90: the cooldown and `ENABLED` gates, then the eject,
+    /// then the supplier — both halves run whatever the first answered (`ior`, not a short-circuit)
+    /// — and only a move sets the counter to `MOVE_ITEM_SPEED`.
+    fn hopper_try_move(&mut self, pos: BlockPos, at: usize, suck: HopperSuck) -> bool {
+        if self.places[at].1.left > 0 {
+            return false;
+        }
+        if self.cell(pos).get("enabled") != Some("true") {
+            return false;
+        }
+        let mut moved = false;
+        if self.places[at].1.seats.iter().any(|s| !s.stock.empty()) {
+            moved = self.hopper_eject(pos, at);
+        }
+        if !crate::containers::inventory_full(&self.places[at].1.seats) {
+            let sucked = match suck {
+                HopperSuck::Above => self.hopper_suck(pos, at),
+                HopperSuck::Item(item) => self.hopper_suck_item(at, item),
+            };
+            moved |= sucked;
+        }
+        if moved {
+            self.places[at].1.left = crate::containers::MOVE_ITEM_SPEED;
+        }
+        moved
+    }
+
+    /// `HopperBlockEntity.ejectItems` @0-132: one item per call, out of the first seat that can
+    /// place it into the container the hopper faces, through that container's own face
+    /// (`facing.getOpposite()`); a receiver that refuses gives the item back.
+    fn hopper_eject(&mut self, pos: BlockPos, at: usize) -> bool {
+        let facing = self.cell(pos).direction("facing");
+        let to_pos = facing.relative_by(pos, 1);
+        let Some(to) = self.places.iter().position(|(p, _)| *p == to_pos) else {
+            return false;
+        };
+        let dir = facing.opposite();
+        let slots = self.place_slots(to, Some(dir));
+        // `isFullContainer` @379-414: every face slot non-empty and exactly at its top.
+        if slots.iter().all(|&s| {
+            let st = &self.places[to].1.seats[s];
+            !st.stock.empty() && st.stock.amount == st.stock.hi
+        }) {
+            return false;
+        }
+        for i in 0..self.places[at].1.seats.len() {
+            if self.places[at].1.seats[i].stock.empty() {
+                continue;
+            }
+            let count = self.places[at].1.seats[i].stock.amount;
+            let mut one = self.places[at].1.seats[i];
+            one.stock.amount = 1;
+            self.places[at].1.seats[i].stock.amount -= 1;
+            self.place_add_item(Some(at), to, &mut one, Some(dir));
+            if one.stock.empty() {
+                return true;
+            }
+            self.places[at].1.seats[i].stock.amount = count;
+        }
+        false
+    }
+
+    /// `HopperBlockEntity.suckInItems` @0-193: the container above, read through its `DOWN` face,
+    /// slot by slot; when there is none, the item entities in the suck AABB — unless the cell above
+    /// is a full collision block outside `DOES_NOT_BLOCK_HOPPERS` (26.2's tag: the beehives), which
+    /// keeps them out.
+    fn hopper_suck(&mut self, pos: BlockPos, at: usize) -> bool {
+        let above = [pos[0], pos[1] + 1, pos[2]];
+        if let Some(src) = self.places.iter().position(|(p, _)| *p == above) {
+            let slots = self.place_slots(src, Some(Direction::Down));
+            for &slot in slots {
+                let stack = self.places[src].1.seats[slot];
+                if stack.stock.empty() {
+                    continue;
+                }
+                // `canTakeItemFromContainer` @672-697: the source's `canTakeItem` (default true)
+                // and, for a `WorldlyContainer`, its own face gate.
+                let take = self.place_take(src, slot, stack.item);
+                if !take {
+                    continue;
+                }
+                let count = stack.stock.amount;
+                let mut one = stack;
+                one.stock.amount = 1;
+                self.places[src].1.seats[slot].stock.amount -= 1;
+                self.place_add_item(Some(src), at, &mut one, None);
+                if one.stock.empty() {
+                    return true;
+                }
+                self.places[src].1.seats[slot].stock.amount = count;
+            }
+            return false;
+        }
+        let above_cell = self.cell(above);
+        let blocks = !above_cell.is_air()
+            && self
+                .world
+                .collision_shape(above, CollisionContext::empty(f64::NEG_INFINITY))
+                .is_block()
+            && !matches!(above_cell.block().name(), "beehive" | "bee_nest");
+        if blocks {
+            return false;
+        }
+        let suck = crate::block_hooks::hopper_suck_aabb(pos);
+        for i in 0..self.items.len() {
+            if self.items[i].removed {
+                continue;
+            }
+            if !crate::items::aabb(self.items[i].body.position).intersects(suck) {
+                continue;
+            }
+            let mut item = self.items[i].clone();
+            if self.hopper_suck_item(at, &mut item) {
+                self.items[i] = item;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The `entityInside` supplier: `addItem(hopper, thatItemEntity)` @557-587 for the one body
+    /// that entered — the whole stack, and the entity discarded when it fits. The law's item
+    /// bodies carry no count (the judge's summon names only the id), so the stack is one of the
+    /// named item; a remainder would shrink the entity's stack, which no field holds (named hole).
+    fn hopper_suck_item(&mut self, at: usize, item: &mut SimItem) -> bool {
+        if item.removed {
+            return false;
+        }
+        let mut stack = crate::containers::stack_of(item.stack, 1);
+        self.place_add_item(None, at, &mut stack, None);
+        if stack.stock.empty() {
+            item.removed = true;
+            return true;
+        }
+        false
+    }
+
+    /// The slots a place's body exposes to a face: a brewing stand is a `WorldlyContainer`
+    /// (`getSlotsForFace`), a hopper is not, so it exposes all five seats.
+    fn place_slots(&self, at: usize, dir: Option<Direction>) -> &'static [usize] {
+        let name = self.cell(self.places[at].0).block().name();
+        match (name, dir) {
+            ("brewing_stand", Some(d)) => crate::containers::through(match d {
+                Direction::Up => crate::containers::Face::Up,
+                Direction::Down => crate::containers::Face::Down,
+                _ => crate::containers::Face::Side,
+            }),
+            _ => &crate::containers::HOPPER_SLOTS,
+        }
+    }
+
+    /// The receiver's gate for one slot: a stand's `canPlaceItem` (and face gate, the same answer),
+    /// anything else's default `true`.
+    fn place_admits(&self, at: usize, slot: usize, key: u32, seat_empty: bool) -> bool {
+        if self.cell(self.places[at].0).block().name() == "brewing_stand" {
+            crate::containers::stand_admits(slot, key, seat_empty)
+        } else {
+            true
+        }
+    }
+
+    /// The source's gate for giving one slot up: a stand's `canTakeItemThroughFace`, anything
+    /// else's default `true`.
+    fn place_take(&self, at: usize, slot: usize, key: u32) -> bool {
+        if self.cell(self.places[at].0).block().name() == "brewing_stand" {
+            crate::containers::stand_take(slot, key)
+        } else {
+            true
+        }
+    }
+
+    /// `HopperBlockEntity.addItem` @588-645 into a place this world holds a body for: the
+    /// receiver's face slots when it is a `WorldlyContainer` and a direction was named, all five
+    /// seats otherwise, each move gated by the receiver's own `canPlaceItem`. The giver is `None`
+    /// for an item entity (`addItem(Container, ItemEntity)` passes a null source). The
+    /// receiver-cooldown rule (`tryMoveInItem@119-188`) is applied here, where both clocks are
+    /// held: a hopper that received into an empty self, not on a custom cooldown, is set back to
+    /// `MOVE_ITEM_SPEED`, less one when it ticked at or after a hopper giver.
+    fn place_add_item(&mut self, giver: Option<usize>, to: usize, incoming: &mut crate::items::SlotStack, dir: Option<Direction>) -> bool {
+        let slots = self.place_slots(to, dir);
+        let key = incoming.item;
+        let was_empty = self.places[to].1.seats.iter().all(|s| s.stock.empty());
+        let giver_ticked = giver.map(|g| self.places[g].1.ticked);
+        let giver_is_hopper =
+            giver.is_some_and(|g| self.cell(self.places[g].0).block().name() == "hopper");
+        let to_is_hopper = self.cell(self.places[to].0).block().name() == "hopper";
+        let mut seats = self.places[to].1.seats;
+        let moved = crate::containers::pour(&mut seats, slots, incoming, |slot, seat| {
+            self.place_admits(to, slot, key, seat.stock.empty())
+        });
+        self.places[to].1.seats = seats;
+        if moved && to_is_hopper {
+            let body = &mut self.places[to].1;
+            let rate = match giver_ticked.filter(|_| giver_is_hopper) {
+                Some(g) => crate::containers::receiver_rate(was_empty, body.left, body.ticked, g),
+                None => {
+                    (was_empty && body.left <= crate::containers::MOVE_ITEM_SPEED)
+                        .then_some(crate::containers::MOVE_ITEM_SPEED)
+                }
+            };
+            if let Some(left) = rate {
+                body.left = left;
+            }
+        }
+        moved
+    }
+
+    /// `Level.tickBlockEntities` for the conduits: `ConduitBlockEntity.serverTick` (`@0-210`). The
+    /// shape work runs when the game time turns forty; the short ambient sound's draw — the
+    /// level's one `nextInt(40)` — is due whenever the game time has **passed**
+    /// `nextAmbientSoundActivation`, which starts at zero, so the very tick the conduit first reads
+    /// active already draws. The activate and ambient sounds play and draw nothing;
+    /// `applyEffects` and the attack targeting are named holes — the law holds no sky for
+    /// `isInWaterOrRain`, no `conduit_power` row in the player's book, and no candidate body the
+    /// targeting would draw a random pick for.
+    fn tick_conduits(&mut self) -> usize {
+        use crate::block_hooks::{CONDUIT_ACTIVE_MIN, CONDUIT_AMBIENT_BOUND, CONDUIT_AMBIENT_DELAY, CONDUIT_AMBIENT_EVERY, CONDUIT_FRAME_BLOCKS, CONDUIT_SHAPE_EVERY};
+        let order: Vec<BlockPos> = self.conduits.iter().map(|(pos, _)| *pos).collect();
+        let mut ticked = 0usize;
+        for pos in order {
+            if self.cell(pos).block().name() != "conduit" {
+                continue;
+            }
+            ticked += 1;
+            let now = self.game_time;
+            let Some(at) = self.conduits.iter().position(|(at, _)| *at == pos) else { continue };
+            if now % CONDUIT_SHAPE_EVERY == 0 {
+                let count = crate::block_hooks::conduit_shape(
+                    pos,
+                    |at| self.is_water(self.cell(at)),
+                    |at| CONDUIT_FRAME_BLOCKS.contains(&self.cell(at).block().name()),
+                );
+                self.conduits[at].1.active = count.is_some_and(|c| c >= CONDUIT_ACTIVE_MIN);
+            }
+            if self.conduits[at].1.active {
+                if now % CONDUIT_AMBIENT_EVERY == 0 {
+                    // `serverTick@138-160`: the long ambient sound, which draws nothing.
+                }
+                if now > self.conduits[at].1.next_ambient {
+                    let draw = i64::from(self.random.next_int(CONDUIT_AMBIENT_BOUND));
+                    self.conduits[at].1.next_ambient = now + CONDUIT_AMBIENT_DELAY + draw;
+                }
+            }
         }
         ticked
     }
@@ -3699,6 +4000,25 @@ impl<'a, W: World> SimWorld<'a, W> {
                 if !matches!(cell.kind(), CellState::Falling(_)) {
                     return;
                 }
+                // `BrushableBlock.tick@0-27`: the body's reset check runs before the falling read.
+                if let CellState::Falling(FallingKind::Brushable) = cell.kind() {
+                    if let Some(at) = self.brushables.iter().position(|(p, _)| *p == pos) {
+                        let reset =
+                            crate::block_hooks::brush_check_reset(&mut self.brushables[at].1, self.game_time);
+                        if let Some(dusted) = reset.wrote {
+                            let state = cell.with("dusted", &dusted.to_string());
+                            self.set_cell_with_flags(pos, state, update_flags::ALL);
+                        }
+                        if reset.reschedule {
+                            self.schedule_block_tick(
+                                pos,
+                                BlockTickKind::FallingBlock,
+                                crate::block_hooks::BRUSH_RESET_TICK,
+                            );
+                        }
+                    }
+                }
+                let cell = self.cell(pos);
                 let below = self.cell(Direction::Down.relative_by(pos, 1));
                 let below_is_free = falling::is_free(
                     below.is_air(),
@@ -3720,6 +4040,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 self.sensor_input(pos, SensorInput::Scheduled { bodies: &bodies, arrows: &[] });
             }
             BlockTickKind::Button | BlockTickKind::PressurePlate => {}
+            // A bulb owes no scheduled turn (its crossing is delay zero); a turn that somehow
+            // lands on one runs the block's default `tick`, which writes nothing.
+            BlockTickKind::CopperBulb => {}
 
             BlockTickKind::TripwireWire => {
                 let triggers = self.trigger_entities();
@@ -4096,6 +4419,28 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                     crate::redstone::LampEdge::NoChange => None,
                 }
+            }
+            // `CopperBulbBlock.neighborChanged` → `checkAndFlip` (`@0-117`): the same zero-delay
+            // crossing as the lamp's lighting, but the write lands in the tick that hears it — the
+            // bulb owes no turn — and only the rising edge cycles `LIT`; the falling edge carries
+            // the light along (`redstone::copper_bulb::check_and_flip`). The sound the flip plays
+            // draws nothing, so the row's third field is spent here unheard.
+            BlockTickKind::CopperBulb => {
+                let lit = cell.get("lit") == Some("true");
+                let powered = cell.get("powered") == Some("true");
+                if let Some((lit, powered, _sound)) =
+                    crate::block_hooks::copper_bulb_flip(lit, powered, self.has_neighbor_signal(pos))
+                {
+                    let next = cell.with_bool("lit", lit).with_bool("powered", powered);
+                    self.apply_set_cell(
+                        queue.as_deref_mut(),
+                        pos,
+                        next,
+                        update_flags::ALL,
+                        update_flags::DEFAULT_LIMIT,
+                    );
+                }
+                None
             }
             _ => None,
         };
@@ -4862,6 +5207,38 @@ impl<'a, W: World> SimWorld<'a, W> {
                         break;
                     }
                 }
+                // `HopperBlock.entityInside` → `HopperBlockEntity.entityInside` @0-78: an item
+                // entity whose box meets the suck AABB hands itself to the hopper's `tryMoveItems`.
+                // The cells are the same walk `checkInsideBlocks` reads; the firings are collected
+                // here and run after, where the world can be mutated.
+                let mut hoppers: Vec<BlockPos> = Vec::new();
+                crate::basis::ray::cells_along(from, to, crate::items::aabb(to).deflate(1.0e-5f32 as f64), |p, _| {
+                    let cell = self.cell(p);
+                    if cell.hooks().inside == crate::basis::cell::Hook::Hopper {
+                        let reaches = crate::items::aabb(it.body.position)
+                            .intersects(crate::block_hooks::hopper_suck_aabb(p));
+                        let ask = crate::block_hooks::evaluate_entity_inside(
+                            cell,
+                            crate::block_hooks::HookEntityKind::Item { non_empty: true },
+                            crate::block_hooks::HookContext {
+                                entity_intersects_suck_aabb: reaches,
+                                ..Default::default()
+                            },
+                        );
+                        if let crate::block_hooks::WorldHookAction::HopperTryMoveItems = ask.action {
+                            hoppers.push(p);
+                        }
+                    }
+                    true
+                });
+                for p in hoppers {
+                    if it.removed {
+                        break;
+                    }
+                    if let Some(at) = self.places.iter().position(|(q, _)| *q == p) {
+                        self.hopper_try_move(p, at, HopperSuck::Item(&mut it));
+                    }
+                }
             }
             // `ItemEntity.tick 484-494`: `this.needsSync |= this.updateFluidInteraction()`, the same
             // row a second time, on the box the move left the body in.
@@ -5601,12 +5978,23 @@ impl<'a, W: World> SimWorld<'a, W> {
     ///   authoritative, `!isClientAuthoritative`), so a body's tick never adds to its fall
     ///   distance; a reset (water, the climb, lava's halving) is the body's own and stands.
     fn tick_player(&mut self) {
-        let Some(player) = self.player.as_mut() else { return };
-        if player.removed || player.refused.is_some() {
-            return;
+        let brush = {
+            let Some(player) = self.player.as_mut() else { return };
+            if player.removed || player.refused.is_some() {
+                return;
+            }
+            // `LivingEntity.hurtServer`'s dying branch, at the first cause after the health was spent.
+            player.spend_death_protection();
+            // `LivingEntity.updateUsingItem@0-24`: the item's `onUseTick` runs with the remaining
+            // count BEFORE the countdown steps; a brush's stroke is what the level's random hears.
+            player.using.and_then(|u| {
+                player.slots.get(&u.slot).filter(|s| s.item == "minecraft:brush").map(|_| u.remaining)
+            })
+        };
+        if let Some(remaining) = brush {
+            self.brush_on_use_tick(remaining);
         }
-        // `LivingEntity.hurtServer`'s dying branch, at the first cause after the health was spent.
-        player.spend_death_protection();
+        let Some(player) = self.player.as_mut() else { return };
         // `LivingEntity.tick`'s `updatingUsingItem`, which the jar runs inside the body's tick and
         // before the food's own (`Player.tick`'s `foodData.tick` is the last thing it does).
         player.tick_use();
@@ -5662,6 +6050,80 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         player.state.position = start;
         player.state.fall_distance = player.state.fall_distance.min(fall);
+    }
+
+    /// `BrushItem.onUseTick` @0-324, on the player's tick while the brush is held down: the hit is
+    /// recomputed every tick and the use released when it is not a block; a stroke lands when
+    /// `i % 10 == 5` (`i` the tick of the use), and a stroke spends the level's random on the dust
+    /// particles before it ever asks the block entity.
+    fn brush_on_use_tick(&mut self, remaining: i32) {
+        use crate::block_hooks::{brush_step, BrushStep, BRUSH_RESET_TICK, BRUSH_STROKE_EVERY, BRUSH_STROKE_PHASE, BRUSH_USE_TICKS, DUST_COUNT_BOUND, DUST_COUNT_MIN};
+        if remaining < 0 {
+            self.release_brush_use();
+            return;
+        }
+        let hit = {
+            let Some(player) = self.player.as_ref() else { return };
+            if player.removed {
+                return;
+            }
+            self.player_pov_hit(player)
+        };
+        let crate::interact::BlockHitResult::Hit { pos, face, .. } = hit else {
+            self.release_brush_use();
+            return;
+        };
+        let i = BRUSH_USE_TICKS - remaining + 1;
+        if i % BRUSH_STROKE_EVERY != BRUSH_STROKE_PHASE {
+            return;
+        }
+        let cell = self.cell(pos);
+        // @142-176: the dust particles. `shouldSpawnTerrainParticles` reads the properties field
+        // (default true; the two registry blocks that set `noTerrainParticles` are not buildable
+        // here) and every cell the clip can hit renders as a model, so the gate is open. The draws
+        // are the level's own: `nextInt(7, 12)`, then two `nextDouble` per particle.
+        let count = self.random.next_int_between(DUST_COUNT_MIN, DUST_COUNT_BOUND);
+        for _ in 0..count {
+            self.random.next_double();
+            self.random.next_double();
+        }
+        // @214-224: the brush sound, which draws nothing. @227-282: the server half — the block
+        // entity, when the cell holds one.
+        let Some(at) = self.brushables.iter().position(|(p, _)| *p == pos) else { return };
+        let now = self.game_time;
+        let step = brush_step(&mut self.brushables[at].1, now, face);
+        match step {
+            BrushStep::TooSoon => {}
+            BrushStep::Stroked { wrote, completed } => {
+                if completed {
+                    // `brushingCompleted` @213-255: `dropContent` pays the loot table — a placed
+                    // brushable block holds none, so nothing drops and nothing draws — then the
+                    // cell becomes the block it turns into, flags 3. The wear (`hurtAndBreak@315-321`)
+                    // takes one damage the law's Stack does not hold (the N line is unjudged) and
+                    // draws nothing unenchanted.
+                    if let Some(into) = crate::block_hooks::brushable_turns_into(cell.block().name()) {
+                        let state = BlockId::of(into).default_state();
+                        self.set_cell_with_flags(pos, state, update_flags::ALL);
+                    }
+                } else {
+                    // `brush@84-97`: the block's own reset tick, two ticks on; then the `DUSTED`
+                    // write when the completion moved, flags 3.
+                    self.schedule_block_tick(pos, BlockTickKind::FallingBlock, BRUSH_RESET_TICK);
+                    if let Some(dusted) = wrote {
+                        let state = cell.with("dusted", &dusted.to_string());
+                        self.set_cell_with_flags(pos, state, update_flags::ALL);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `LivingEntity.releaseUsingItem` for the brush's own releases: the hold is abandoned (the
+    /// row finishes on the countdown, not the release).
+    fn release_brush_use(&mut self) {
+        if let Some(player) = self.player.as_mut() {
+            player.release_use();
+        }
     }
 
     // The player's hands: `use`, `use on`, `release`, `attack`
@@ -5810,8 +6272,55 @@ impl<'a, W: World> SimWorld<'a, W> {
             if let Some(written) = self.wax_by_hand(pos, hand) {
                 return Some(written);
             }
+            // `BrushItem.useOn` @0-34: the item's own row. The hit is recomputed from the view
+            // vector — the click's own hit point is not what the item reads — and the click answers
+            // CONSUME whether or not the use starts.
+            if hand_item == Some("minecraft:brush") {
+                self.brush_use_on(hand);
+                return Some(crate::interact::HandUse::Answered);
+            }
         }
         Some(answer)
+    }
+
+    /// `BrushItem.useOn` @14-34 into `Player.startUsingItem`: the hit is recomputed from the eye
+    /// along the view vector, and the 200-tick hold starts only when that hit is a block.
+    fn brush_use_on(&mut self, hand: crate::interact::Hand) {
+        let started = {
+            let Some(player) = self.player.as_ref() else { return };
+            if player.removed {
+                return;
+            }
+            self.player_pov_hit(player).is_hit()
+        };
+        if started {
+            if let Some(player) = self.player.as_mut() {
+                player.start_use(hand, crate::block_hooks::BRUSH_USE_TICKS, false);
+            }
+        }
+    }
+
+    /// `BrushItem.calculateHitResult` @195-203 → `ProjectileUtil.getHitResultOnViewVector`: the
+    /// block clip from the eye along the view vector for `block_interaction_range`. The jar's query
+    /// also clips pickable bodies; that half is a named hole — no scenario brushes through a body.
+    fn player_pov_hit(&self, player: &SimPlayer) -> crate::interact::BlockHitResult {
+        let eye = Vec3::new(
+            player.state.position.x,
+            player.state.position.y + f64::from(player.state.pose.eye_height()),
+            player.state.position.z,
+        );
+        let view = crate::math::calculate_view_vector(player.state.yaw, player.state.pitch);
+        let range = crate::interact::DEFAULT_BLOCK_INTERACTION_RANGE;
+        let end = Vec3::new(eye.x + view.x * range, eye.y + view.y * range, eye.z + view.z * range);
+        crate::interact::clip_blocks(eye, end, crate::interact::ClipFluidMode::None, |cell| {
+            let block = self.world.block(cell);
+            let fh = if block.fluid.kind != crate::world::FluidKind::Empty {
+                block.fluid.surface_height(&self.world, cell)
+            } else {
+                0.0
+            };
+            (&block.shape, None, fh, block.fluid.raw_amount == Some(8))
+        })
     }
 
     /// `RespawnAnchorBlock.useItemOn` (`@0-70`) at [`crate::interact::anchor_use_item_on`], into the
@@ -6181,8 +6690,9 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         // Phase 5: BlockEntities (moving pistons), then the one class whose field moves on the sky's
         // clock rather than on an edit: the daylight detector's block entity, on its own beat. The
-        // places with seats tick in the same pass — one `tickBlockEntities` list in the jar.
-        let block_entities_ticked = self.tick_block_entities() + self.tick_places();
+        // places with seats tick in the same pass — one `tickBlockEntities` list in the jar — and
+        // so do the conduits, whose clock is the game time's own fortieth.
+        let block_entities_ticked = self.tick_block_entities() + self.tick_places() + self.tick_conduits();
         let daylight_ticked = self.tick_daylight();
         self.ticking = false;
 

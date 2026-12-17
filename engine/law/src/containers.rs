@@ -88,6 +88,9 @@ pub const CHEST: Place = Place { slots: 27, pivot: Pivot::First, rate: None, to_
 pub const BARREL: Place = CHEST;
 /// `HopperBlockEntity.HOPPER_CONTAINER_SIZE`: `5`, and `pushItemsTick` drives it every `8`.
 pub const HOPPER: Place = Place { slots: 5, pivot: Pivot::First, rate: Some(MOVE_ITEM_SPEED), to_world: false };
+/// The five seats a hopper exposes when it is not read through a face — it is not a
+/// `WorldlyContainer`, so `getSlots` falls back to `createFlatSlots(5)`.
+pub const HOPPER_SLOTS: [usize; 5] = [0, 1, 2, 3, 4];
 /// `DispenserBlockEntity.CONTAINER_SIZE`: `9`; a dropper is released by its redstone edge
 /// (`redstone::dispenser_neighbor_changed`) and hands to the world when no container faces it.
 pub const DROPPER: Place = Place { slots: 9, pivot: Pivot::Uniform, rate: None, to_world: true };
@@ -290,6 +293,105 @@ pub fn potion_bits_written(last: &mut Option<[bool; 3]>, seats: &[SlotStack]) ->
     let first = last.is_none();
     let wrote = bottles_changed(last.get_or_insert([false; 3]), seats);
     first || wrote
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The hopper's hand: one item per fire into the face it looks at, and a whole stack sucked in.
+// ---------------------------------------------------------------------------------------------------
+
+/// A seat's item identity: `SlotStack.item` equality stands for `isSameItemSameComponents`, so the
+/// key is any stable hash of the registry name — FNV-1a over the bytes, const so the gates below
+/// can name their items as constants.
+pub const fn item_key(name: &str) -> u32 {
+    let bytes = name.as_bytes();
+    let mut h = 0x811c9dc5u32;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u32;
+        h = h.wrapping_mul(0x01000193);
+        i += 1;
+    }
+    h
+}
+
+/// The bottle family `BrewingStandBlockEntity.canPlaceItem@45-101` names, and the fuel tag's only
+/// member (`data/minecraft/tags/item/brewing_fuel.json`).
+pub const KEY_GLASS_BOTTLE: u32 = item_key("minecraft:glass_bottle");
+pub const KEY_POTION: u32 = item_key("minecraft:potion");
+pub const KEY_SPLASH_POTION: u32 = item_key("minecraft:splash_potion");
+pub const KEY_LINGERING_POTION: u32 = item_key("minecraft:lingering_potion");
+pub const KEY_BLAZE_POWDER: u32 = item_key("minecraft:blaze_powder");
+
+/// One stack of a named item, as a seat holds it: the key, the count band `0..=max_stack_size`
+/// ([`crate::items_law::row`]'s field; a name the registry has no row for takes the absent-component
+/// default `1`), and no wear.
+pub fn stack_of(name: &str, count: i32) -> SlotStack {
+    let hi = crate::items_law::row(name).map_or(1, |row| row.max_stack_size);
+    SlotStack { item: item_key(name), stock: Stock::new(count, 0, hi), damage: Stock::default() }
+}
+
+/// `BrewingStandBlockEntity.canPlaceItem` @0-101 (and `canPlaceItemThroughFace@503-509`, which is
+/// the same answer): the ingredient slot asks `PotionBrewing.isIngredient` — a table this world
+/// holds none of, so it answers false; the fuel slot asks the `BREWING_FUEL` tag; the three bottle
+/// slots take the bottle family, and only into an empty seat.
+pub const fn stand_admits(slot: usize, key: u32, seat_empty: bool) -> bool {
+    if slot == INGREDIENT_SLOT {
+        false
+    } else if slot == FUEL_SLOT {
+        key == KEY_BLAZE_POWDER
+    } else {
+        seat_empty
+            && (key == KEY_GLASS_BOTTLE || key == KEY_POTION || key == KEY_SPLASH_POTION || key == KEY_LINGERING_POTION)
+    }
+}
+
+/// `BrewingStandBlockEntity.canTakeItemThroughFace@511-521`: the ingredient slot gives back only a
+/// glass bottle; every other slot gives whatever it holds.
+pub const fn stand_take(slot: usize, key: u32) -> bool {
+    slot != INGREDIENT_SLOT || key == KEY_GLASS_BOTTLE
+}
+
+/// `HopperBlockEntity.inventoryFull@0-52`: every seat non-empty **and** exactly at its top — an
+/// empty seat, or one over its top, reads as not full.
+pub fn inventory_full(seats: &[SlotStack]) -> bool {
+    seats.iter().all(|s| !s.stock.empty() && s.stock.amount == s.stock.hi)
+}
+
+/// `HopperBlockEntity.addItem` @588-645 over the receiver's slots, each move `tryMoveInItem`
+/// @699-195: an empty seat takes the whole incoming stack (`setItem`, unclamped), a seat holding
+/// the same item merges `min(incoming, incoming.hi - seat)` — the incoming stack's own top, not the
+/// seat's — and anything else is refused by `admits` (the receiver's `canPlaceItem` and face gate).
+/// Returns whether anything moved; the receiver-cooldown rule (`@119-188`) is the caller's, who
+/// holds the receiver's clock.
+pub fn pour(
+    to: &mut [SlotStack],
+    slots: &[usize],
+    incoming: &mut SlotStack,
+    mut admits: impl FnMut(usize, &SlotStack) -> bool,
+) -> bool {
+    let mut moved = false;
+    for &slot in slots {
+        if incoming.stock.empty() {
+            break;
+        }
+        if !admits(slot, &to[slot]) {
+            continue;
+        }
+        let seat = &mut to[slot];
+        if seat.stock.empty() {
+            *seat = *incoming;
+            incoming.stock.amount = 0;
+            moved = true;
+        } else if seat.item == incoming.item {
+            // `@66-112`: `space = incoming.hi - seat.amount`, `amount = min(incoming.amount, space)`
+            // — negative when the seat sits over its top, and the jar's shrink/grow carry the sign.
+            let amount = incoming.stock.amount.min(incoming.stock.hi - seat.stock.amount);
+            incoming.stock.amount -= amount;
+            seat.stock.amount += amount;
+            moved |= amount > 0;
+        }
+    }
+    moved
 }
 
 // ---------------------------------------------------------------------------------------------------
