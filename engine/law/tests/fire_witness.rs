@@ -126,17 +126,17 @@ fn fire_rows() {
                 assert_eq!((fire::STEP.0, fire::STEP.1, fire::LAST_AGE), (bound, divisor, cap), "row {line}: the rung");
                 for age in 0..=cap {
                     for draw in 0..bound {
-                        assert_eq!(fire::age_step(age, draw), (age + draw / divisor).min(cap), "row {line}: age {age}, draw {draw}");
+                        assert_eq!(fire::climb(age, draw, fire::STEP), (age + draw / divisor).min(cap), "row {line}: age {age}, draw {draw}");
                     }
                 }
-                assert_eq!(fire::age_step(cap, bound - 1), cap, "row {line}: the last age holds");
+                assert_eq!(fire::climb(cap, bound - 1, fire::STEP), cap, "row {line}: the last age holds");
             }
             // A cell that catches takes the same rung with `nextInt(5)/4`.
             "CATCH_AGE" => {
                 let (bound, divisor, cap) = (n(2), n(3), n(4));
                 assert_eq!((fire::CATCH_AGE.0, fire::CATCH_AGE.1, fire::LAST_AGE), (bound, divisor, cap), "row {line}: the rung");
-                assert_eq!(fire::catch_age(0, bound - 1), (bound - 1) / divisor, "row {line}: a fresh cell");
-                assert_eq!(fire::catch_age(cap, bound - 1), cap, "row {line}: the last age holds");
+                assert_eq!(fire::climb(0, bound - 1, fire::CATCH_AGE), (bound - 1) / divisor, "row {line}: a fresh cell");
+                assert_eq!(fire::climb(cap, bound - 1, fire::CATCH_AGE), cap, "row {line}: the last age holds");
             }
             // Rain: `nextFloat() < 0.2 + age*0.03`, an f32 sum with the product first.
             "RAIN" => {
@@ -323,7 +323,7 @@ fn fire_walk() {
     // The slowest climb the jar allows: `nextInt(3)/2` = 1 only on a draw of 2.
     while age < fire::LAST_AGE {
         now = fire::next_tick(now, 0);
-        age = fire::age_step(age, fire::STEP.0 - 1);
+        age = fire::climb(age, fire::STEP.0 - 1, fire::STEP);
         ladder.push((now, age));
     }
     assert_eq!(ladder.len(), 16, "one rung per wake, the first age included");
