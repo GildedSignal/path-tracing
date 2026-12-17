@@ -392,6 +392,115 @@ end_crystal	row	module:engine/law/src/crystal.rs::HEAL_TICKS	a crystal is a body
 # bot does it, nature does not register it. A module whose mechanism is placed by its table is here
 # because the map cites the rows and not the code path. Neither shape may be deleted to raise the
 # number: a gap is a to-do a reader can see.
+AmethystClusterBlock	row	module:engine/law/src/block_hooks.rs::amethyst_cluster_update_shape	a row of the block hooks: the cluster pops when the face it hangs on stops holding it (block_hooks_witness)
+BannerBlock	row	module:engine/law/src/containers.rs::banner_survives	a row of the container table's survival column (a solid cell below), its rotation place.rs's standing_rotation (containers_witness)
+BarrelBlock	row	module:engine/law/src/block_hooks.rs::barrel_serves	a row of the block hooks: the server with a block entity opens it (block_hooks_witness)
+BarrierBlock	row	module:engine/law/src/block_hooks.rs::barrier_fluid_needs_creative	a row of the waterlogged shell: the shell's update and placement, and a fluid that needs a creative player (block_hooks_witness)
+BaseCoralWallFanBlock	row	module:engine/law/src/decoration.rs::coral_wall_fan_pops	a row of the decoration blocks: the facing from the nearest looking directions and the pop when its face changes (decoration_blocks_witness)
+BeaconBlock	row	module:engine/law/src/decoration.rs::menu_click	a row of the decoration menus: the click's gate and side; the beam and doses are BeaconBlockEntity's world-hooks row (decoration_blocks_witness)
+BeehiveBlock	row	module:engine/law/src/block_hooks.rs::hive_harvest	a row of the block hooks: five honey levels, the shears and bottle harvest, the smoke gate and the fire that empties it (block_hooks_witness)
+BeetrootBlock	row	module:engine/law/src/block_hooks.rs::beetroot_bonemeal_increase	a row of the block hooks over growth's crop row: max age 3, one draw in three ticks the parent, meal adds one (block_hooks_witness)
+BrushableBlock	row	module:engine/law/src/block_hooks.rs::brushable_broken_after_fall	a row of the block hooks: the two-tick fall delay and the landing that breaks it; the brush is items_law's row (block_hooks_witness)
+CandleBlock	row	module:engine/law/src/block_hooks.rs::candle_placement	a row of the block hooks: one to four candles, three light each, lit by projectile, put out by hand, wind or water (block_hooks_witness)
+CandleCakeBlock	row	module:engine/law/src/block_hooks.rs::candle_cake_use	a row of the block hooks: the candle hit, the light, the bite that drops the candle, signal 14 (block_hooks_witness)
+CarpetBlock	row	module:engine/law/src/block_hooks.rs::carpet_becomes_air	a row of the block hooks: a carpet with nothing below is air (block_hooks_witness)
+CartographyTableBlock	row	module:engine/law/src/decoration.rs::menu_click	a row of the decoration menus: no gate, the menu opens (decoration_blocks_witness)
+ChainBlock	row	module:engine/law/src/block_hooks.rs::chain_update_shape	a row of the block hooks: the waterlogged shell's water tick; its axis place.rs's pillar_axis (block_hooks_witness)
+ChiseledBookShelfBlock	row	module:engine/law/src/block_hooks.rs::shelf_use_item_on	a row of the block hooks: the 2 by 3 grid the hit names, a book in or out, the last slot's signal (block_hooks_witness)
+CommandBlock	row	module:engine/law/src/world_hooks.rs::command_set_powered	a row of the world hooks: the rising edge that books the one-tick delay; the run is CommandBlockEntity's row (be_gaps_witness)
+ConduitBlock	row	module:engine/law/src/decoration.rs::conduit_waterlogged	a row of the decoration blocks: waterlogged by a full water source; the frame and hunt are ConduitBlockEntity's row (decoration_blocks_witness)
+CopperChestBlock	row	module:engine/law/src/containers.rs::copper_connect	a row of the container table: a chest that joins its neighbour's copper and keeps the least oxidised (containers_witness)
+CopperGolemStatueBlock	row	module:engine/law/src/block_hooks.rs::statue_next_pose	a row of the block hooks: four poses an axe cycles, the signal the pose names, the shell's water (block_hooks_witness)
+CoralBlock	row	module:engine/law/src/block_hooks.rs::coral_tick	a row of the block hooks: the water scan, the 60 to 100 tick death delay, the dead twin (block_hooks_witness)
+CoralFanBlock	row	module:engine/law/src/block_hooks.rs::coral_tick	the same coral row, the fan's form
+CoralPlantBlock	row	module:engine/law/src/block_hooks.rs::coral_plant_update_shape	the same coral row, with the plant's floor survival (block_hooks_witness)
+CoralWallFanBlock	row	module:engine/law/src/decoration.rs::coral_wall_fan_dies	a row of the decoration blocks: the wall fan's water scan and its dead twin written with flags 2 (decoration_blocks_witness)
+CraftingTableBlock	row	module:engine/law/src/block_hooks.rs::crafting_table_serves	a row of the block hooks: the server opens the menu (block_hooks_witness)
+CryingObsidianBlock	row	module:engine/law/src/block_hooks.rs::crying_tear_place	a row of the block hooks: one draw in five, a face that does not occlude, the tear's offset (block_hooks_witness)
+DecoratedPotBlock	row	module:engine/law/src/block_hooks.rs::pot_use	a row of the block hooks: the hand's insert, the wobble, the shatter by a breaking tool or a projectile (block_hooks_witness)
+DoublePlantBlock	row	module:engine/law/src/block_hooks.rs::double_plant_becomes_air	a row of the block hooks: the two halves that stand and fall together, the upper half's flags and the drop (block_hooks_witness)
+DragonEggBlock	row	module:engine/law/src/falling.rs::dragon_egg_accepts	a row of the falling table: it falls as sand does, and a click teleports it through 1000 draws; no witness names it yet
+DriedGhastBlock	row	module:engine/law/src/decoration.rs::dried_ghast_tick	a row of the decoration blocks: three hydration levels, 5000 ticks each in water, the ghastling at the end (decoration_blocks_witness)
+DryVegetationBlock	row	module:engine/law/src/decoration.rs::DRY_VEGETATION_FLOOR	a row of the decoration blocks: the 12 by 13 column on the dry-vegetation floor tag (decoration_blocks_witness)
+EndRodBlock	row	module:engine/law/src/place.rs::end_rod_facing	a row of the placement table: the clicked face, flipped against a rod it faces (place_witness)
+EyeblossomBlock	row	module:engine/law/src/decoration.rs::eyeblossom_turns	a row of the decoration blocks: the open attribute, the flip and the walk that wakes its neighbours (decoration_blocks_witness)
+FarmlandBlock	row	module:engine/law/src/entity_contact.rs::farmland_random_tick	a row of the contact table: moisture by water within four, dirt on a solid above, the trample by fall (entity_contact_witness)
+FenceBlock	row	module:engine/law/src/place.rs::connects_to	a row of the placement table: a side connects to a sturdy face or its own kind (place_witness)
+FireflyBushBlock	row	module:engine/law/src/decoration.rs::FIREFLY_BUSH_SPREAD	a row of the decoration blocks: the vegetation floor and the meal that spreads one beside it (decoration_blocks_witness)
+FlowerBedBlock	row	module:engine/law/src/block_hooks.rs::segment_placement	a row of the segmentables: four segments, the shape height 3 (block_hooks_witness)
+FlowerPotBlock	row	module:engine/law/src/block_hooks.rs::pot_plant	a row of the block hooks: a plant in, a plant out, the potted eyeblossom's flip (block_hooks_witness)
+GlazedTerracottaBlock	row	module:engine/law/src/decoration.rs::glazed_terracotta_facing	a row of the decoration blocks: it faces the player, place.rs's workstation facing (decoration_blocks_witness)
+GrindstoneBlock	row	module:engine/law/src/place.rs::workstation_facing	a row of the placement table: the facing column and its survival (place_witness)
+HangingMossBlock	row	module:engine/law/src/block_hooks.rs::hanging_moss_update	a row of the block hooks: it stays under an attachable cell or itself, the tip and the one-tick check (block_hooks_witness)
+HangingRootsBlock	row	module:engine/law/src/block_hooks.rs::waterlogged_shell_update	a row of the waterlogged shell (block_hooks_witness)
+HayBlock	row	module:engine/law/src/block_hooks.rs::HAY_FALL_DAMAGE_MULTIPLIER	a row of the block hooks: the fall priced at 0.2 (block_hooks_witness)
+HeavyCoreBlock	row	module:engine/law/src/block_hooks.rs::waterlogged_shell_update	a row of the waterlogged shell (block_hooks_witness)
+HoneyBlock	row	table:climb.tsv#climb_witness	a row of the climb table: the slide and the speed factor; its stickiness is piston.rs's can_stick_to_each_other
+HugeMushroomBlock	row	module:engine/law/src/decoration.rs::mushroom_faces	a row of the decoration blocks: six faces that close against their own kind, rotated and mirrored (decoration_blocks_witness)
+InfestedRotatedPillarBlock	row	module:engine/law/src/decoration.rs::infested_spawns	a row of the decoration blocks: the pillar's axis and the silverfish on a break that drops (decoration_blocks_witness)
+IronBarsBlock	row	module:engine/law/src/place.rs::bars_attach	a row of the placement table: the four sides by sturdy face, bars or wall (place_witness)
+JigsawBlock	row	module:engine/law/src/decoration.rs::jigsaw_placement	a row of the decoration blocks: the twelve orientations, rotated, mirrored and attached; the menu's game-master gate (decoration_blocks_witness)
+LanternBlock	row	module:engine/law/src/block_hooks.rs::lantern_placement	a row of the block hooks: hanging or standing, the support face and the shell's water (block_hooks_witness)
+LeafLitterBlock	row	module:engine/law/src/block_hooks.rs::leaf_litter_can_survive	a row of the segmentables: four segments on a sturdy floor (block_hooks_witness)
+LightBlock	row	module:engine/law/src/decoration.rs::light_emission	a row of the decoration blocks: the level is the light, place.rs's light_level_cycle the click (decoration_blocks_witness)
+LilyPadBlock	row	module:engine/law/src/decoration.rs::lily_pad_may_place_on	a row of the decoration blocks: the floor of water or ice with nothing above, the 14 by 1.5 column (decoration_blocks_witness)
+LoomBlock	row	module:engine/law/src/place.rs::workstation_facing	a row of the placement table: a menu workstation faces the player (place_witness)
+MagmaBlock	row	module:engine/law/src/env_damage.rs::Source	a row of the contact-damage sources: the step-on burn unless the stepper is careful
+MangrovePropaguleBlock	row	module:engine/law/src/growth.rs::MANGROVE_HANGING	a row of the growth rules: the hanging age cycle and the grounded sapling (growth_witness)
+MangroveRootsBlock	row	module:engine/law/src/block_hooks.rs::waterlogged_shell_update	a row of the waterlogged shell (block_hooks_witness)
+MossyCarpetBlock	row	module:engine/law/src/decoration.rs::mossy_carpet_updated	a row of the decoration blocks: the base, the four sides and the topper's chance (decoration_blocks_witness)
+MushroomBlock	row	module:engine/law/src/block_hooks.rs::mushroom_tick	a row of the block hooks: one draw in 25, five nearby at most, four tries to spread, the light survival (block_hooks_witness)
+MyceliumBlock	row	module:engine/law/src/block_hooks.rs::spreading_snowy_tick	a row of the spreading floor: light 9, four tries, the snowy survival, its spore one draw in ten (block_hooks_witness)
+NoteBlock	row	module:engine/law/src/redstone.rs::note	a row of the redstone parts: the instrument above or below, the 25 notes the click cycles, the rising edge that plays (redstone_parts_witness)
+NyliumBlock	row	module:engine/law/src/block_hooks.rs::nylium_random_tick	a row of the block hooks: the light that turns it back to netherrack (block_hooks_witness)
+PistonMovingBlockEntity	row	table:piston.tsv#piston_witness	the moving block's progress row of the piston kernel MovingPistonBlock claims: the same mechanism, not a second kernel
+PotentSulfurBlock	row	module:engine/law/src/decoration.rs::sulfur_valid	a row of the decoration blocks: the water column above, the dry, erupting and continuous states (decoration_blocks_witness)
+PoweredBlock	row	module:engine/law/src/block_hooks.rs::POWERED_SIGNAL	a row of the block hooks: a source of 15 on every side (block_hooks_witness)
+PumpkinBlock	row	module:engine/law/src/decoration.rs::pumpkin_carve_facing	a row of the decoration blocks: the shears' carve facing the hit, flags 11 (decoration_blocks_witness)
+RedstoneWallTorchBlock	row	module:engine/law/src/redstone.rs::wall_get_signal	the torch's row on a wall: the signal off its own facing (jar.rs)
+RotatedPillarBlock	row	module:engine/law/src/place.rs::pillar_axis	a row of the placement table: the clicked face's axis (place_witness)
+SaplingBlock	row	module:engine/law/src/growth.rs::sapling_meal	a row of the growth rules: the stage and the meal's odds; the tree it grows is worldgen and not carried (growth_witness)
+SculkCatalystBlock	row	module:engine/law/src/containers.rs::catalyst_pulse_clears	the block's own row, the pulse's clear; the spread is SculkCatalystBlockEntity's population row (containers_witness)
+SeaPickleBlock	row	module:engine/law/src/block_hooks.rs::sea_pickle_placement	a row of the block hooks: one to four, dead dry, the sturdy floor (block_hooks_witness)
+SeagrassBlock	row	module:engine/law/src/block_hooks.rs::seagrass_placement	a row of the seagrasses: a full water cell and a sturdy floor (block_hooks_witness)
+ShelfBlock	row	module:engine/law/src/containers.rs::shelf_signal	a row of the container table: the three slots, the hotbar swap and the chain's signal (containers_witness)
+SkullBlock	row	module:engine/law/src/place.rs::skull_rotation	a row of the placement table: sixteen rotations off the yaw (place_witness)
+SlabBlock	row	module:engine/law/src/place.rs::slab_get_state_for_placement	a row of the placement table: the half the hit names and the double a second slab makes (jar.rs)
+SmallDripleafBlock	row	module:engine/law/src/block_hooks.rs::small_dripleaf_can_survive	a row of the block hooks: the two halves and the floor they stand on (block_hooks_witness)
+SmithingTableBlock	row	module:engine/law/src/block_hooks.rs::crafting_table_serves	the crafting table's row with another menu (block_hooks_witness)
+SnowyBlock	row	module:engine/law/src/entity_contact.rs::snowy_update_shape	a row of the contact table: SNOWY follows the cell above (entity_contact_witness)
+SpongeBlock	row	module:engine/law/src/entity_contact.rs::sponge_absorb	a row of the contact table: the breadth-first drain, depth 6 and 64 cells (entity_contact_witness)
+SporeBlossomBlock	row	module:engine/law/src/block_hooks.rs::spore_blossom_can_survive	a row of the block hooks: a sturdy ceiling and no water (block_hooks_witness)
+StairBlock	row	module:engine/law/src/place.rs::stair_get_state_for_placement	a row of the placement table: the half, the facing and the five shapes the neighbours make (jar.rs)
+StandingSignBlock	row	module:engine/law/src/place.rs::standing_rotation	a row of the placement table: sixteen rotations off the yaw; the text is SignBlockEntity's row (place_witness)
+StonecutterBlock	row	module:engine/law/src/place.rs::workstation_facing	a row of the placement table: a menu workstation faces the player (place_witness)
+StructureBlock	row	module:engine/law/src/block_hooks.rs::structure_trigger	a row of the block hooks: the rising edge and the mode's save or load (block_hooks_witness)
+TallDryGrassBlock	row	module:engine/law/src/decoration.rs::TALL_DRY_GRASS_SPREAD	a row of the decoration blocks: the 14 by 16 column and the meal's short grass beside it (decoration_blocks_witness)
+TallSeagrassBlock	row	module:engine/law/src/block_hooks.rs::tall_seagrass_can_survive	a row of the seagrasses: the two halves in water (block_hooks_witness)
+TestBlock	row	module:engine/law/src/decoration.rs::menu_click	a row of the decoration menus: the game-master gate (decoration_blocks_witness)
+TestInstanceBlock	row	module:engine/law/src/decoration.rs::menu_click	a row of the decoration menus: the game-master gate (decoration_blocks_witness)
+TntBlock	row	module:engine/law/src/tnt.rs::respond	a row of the tnt mouth: signal, fire, projectile and explosion prime it; the body is PrimedTnt's row (tnt_witness)
+VaultBlock	row	module:engine/law/src/block_hooks.rs::vault_accepts_key	a row of the block hooks: the key an active vault takes; the ejection is the vault's block entity (block_hooks_witness)
+WallBannerBlock	row	module:engine/law/src/place.rs::against_wall_facing	a row of the placement table: it faces away from the wall it hangs on (place_witness)
+WallBlock	row	module:engine/law/src/basis/cell.rs::wall_connects	a row of the cell generator: the sides any wall or sturdy face connects, the raised post; no witness names it yet
+WallSignBlock	row	module:engine/law/src/place.rs::against_wall_facing	a row of the placement table: it faces away from the wall it hangs on (place_witness)
+WallSkullBlock	row	module:engine/law/src/place.rs::wall_skull_facing	a row of the placement table: the wall's facing (place_witness)
+WaterloggedTransparentBlock	row	module:engine/law/src/block_hooks.rs::waterlogged_shell_update	a row of the waterlogged shell (block_hooks_witness)
+WebBlock	row	table:climb.tsv#climb_witness	a row of the climb table: the stuck multiplier on the move inside it
+SlimeBlock	row	table:climb.tsv#climb_witness	a row of the climb table: the bounce and the step-on slow; its stickiness is piston.rs's can_stick_to_each_other
+WetSpongeBlock	row	module:engine/law/src/entity_contact.rs::wet_sponge_dries	a row of the contact table: it dries where water evaporates (entity_contact_witness)
+WitherRoseBlock	row	module:engine/law/src/block_hooks.rs::wither_rose_applies_effect	a row of the block hooks: the wither dose on a body inside (jar.rs)
+BrushItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+BundleItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+CompassItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+DyeItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+EmptyMapItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+FoodOnAStickItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+HoneycombItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+KnowledgeBookItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+LeadItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+MapItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
+NameTagItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb table
 # unplaced: engine/law/src/anvil.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/attributes.rs — its mechanism is placed by table:attributes.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/basis/body.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
