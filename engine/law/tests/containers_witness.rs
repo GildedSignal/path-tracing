@@ -13,8 +13,9 @@ mod walk;
 
 
 use law::block_hooks::ShulkerAnimationStatus;
-use law::containers::{book_tick, bottles_changed, donors, due, editor_dropped, fires, hand_over, lid_pitch, lid_status, own_signal, receiver_rate, set_item, song_signal, song_tick, through, uniform_pivot, Beat, Body, Brew, Face, Place, Pivot, Side, Stream, Text, Viewer, BARREL, BREWING_STAND, CHEST, DISPENSER, DROPPER, ENCHANTING_TABLE, HANGING_SIGN, HANGING_SIGN_TEXT, HOPPER, JUKEBOX, SHULKER_BOX, SIGN, SIGN_TEXT};
+use law::containers::{absorb, banner_survives, book_shelf_signal, book_tick, bottles_changed, can_respond, catalyst_pulse_clears, chain_fits, copper_connect, donors, dry_pitch, due, editor_dropped, fires, hand_over, hit_slot, hotbar_reaches, hotbar_seat, jukebox_ejects, least_oxidised, lid_pitch, lid_status, next_pose, note_claims_use, note_sounds, own_signal, pop_out, pose_signal, pot_admits, pot_after_insert, pot_cracks, pot_pitch, receiver_rate, relative_hit, section, sensor_click_pitch, set_item, shelf_signal, sign_use, song_signal, song_tick, through, uniform_pivot, warden_reply, Beat, Body, Brew, Copper, Face, Grid, Place, Pivot, Reply, Sensor, SensorPhase, SensorTick, Shriek, Shrieker, Side, SignUse, Soak, Stream, Text, Viewer, BARREL, BOOK_SHELF_GRID, BREWING_STAND, CHEST, DISPENSER, DROPPER, ENCHANTING_TABLE, GOLEM_POSES, HANGING_SIGN, HANGING_SIGN_TEXT, HOPPER, JUKEBOX, SENSOR_ACTIVE_TICKS, SENSOR_COOLDOWN_TICKS, SHELF_GRID, SHULKER_BOX, SIGN, SIGN_TEXT, SPONGE_DEPTH, WARNING_MAX};
 use law::items::{SlotStack, Stock};
+use law::neighbor::Direction;
 use law::math::JavaRandom;
 
 fn slot(token: &str) -> SlotStack {
@@ -367,4 +368,272 @@ fn containers_hand_over_one_item() {
         }
     }
     assert_eq!(count, 96, "every row of the table is an observation");
+}
+
+// ====================================================================================================
+// The mouths below the table: each test pins one block's own rule, with the jar range it came from.
+// ====================================================================================================
+
+/// A face's seats, from the click's own block-local point: `ShelfBlock.getHitSlot@0-25`,
+/// `getRelativeHitCoordinatesForBlockFace@20-209` and `getSection@0-24`.
+#[test]
+fn a_shelf_seat_is_the_clicks_own_coordinate() {
+    // `getSection`: the step is `16.0f / count` in float, so three sections are 5.333 wide and the
+    // last of them is clamped rather than lost.
+    assert_eq!([0.0, 0.32, 0.34, 0.66, 0.67, 1.0].map(|f| section(f, 3)), [0, 0, 1, 1, 2, 2]);
+    assert_eq!([0.0, 0.49, 0.51, 1.0].map(|f| section(f, 2)), [0, 0, 1, 1]);
+    assert_eq!(section(2.0, 3), 2, "a click past the face clamps to the last seat");
+    assert_eq!(section(-1.0, 3), 0);
+
+    // The four faces, as the player looking at them reads: `u` rightwards, `v` upwards.
+    let at = [0.25, 0.5, 0.4];
+    assert_eq!(relative_hit(Direction::North, at), Some((0.75, 0.5)));
+    assert_eq!(relative_hit(Direction::South, at), Some((0.25, 0.5)));
+    assert_eq!(relative_hit(Direction::West, at), Some((0.4, 0.5)));
+    assert_eq!(relative_hit(Direction::East, at), Some((0.6, 0.5)));
+    assert_eq!(relative_hit(Direction::Up, at), None, "a shelf has no seats on its lid");
+    assert_eq!(relative_hit(Direction::Down, at), None);
+
+    // A shelf of one row of three: the seat is the column.
+    let shelf = SHELF_GRID;
+    assert_eq!(shelf.seats(), 3);
+    let click = |x: f64| hit_slot(shelf, Direction::North, Direction::North, [x, 0.5, 0.0]);
+    assert_eq!([0.9, 0.5, 0.1].map(click), [Some(0), Some(1), Some(2)]);
+    assert_eq!(hit_slot(shelf, Direction::North, Direction::South, [0.9, 0.5, 0.0]), None, "clicked from behind");
+
+    // A bookshelf of two rows of three: the top row is row zero, and the seat is `column + row * 3`.
+    let books = BOOK_SHELF_GRID;
+    assert_eq!(Grid { rows: 2, columns: 3 }.seats(), 6);
+    let click = |y: f64, z: f64| hit_slot(books, Direction::East, Direction::East, [1.0, y, z]);
+    assert_eq!(click(0.9, 0.1), Some(2), "top row, right column");
+    assert_eq!(click(0.9, 0.5), Some(1), "top row, middle");
+    assert_eq!(click(0.1, 0.1), Some(5), "bottom row, right column");
+    assert_eq!(click(0.1, 0.9), Some(3), "bottom row, left column");
+}
+
+/// `SideChainPartBlock.canConnect@0-24` and `ShelfBlock.swapHotbar@80-121`: a run of three shelves
+/// reads the nine hotbar seats in order, and the bound is the jar's own off-by-one.
+#[test]
+fn a_shelf_chain_draws_the_hotbar_in_order() {
+    assert!(chain_fits(1, 2) && chain_fits(2, 1) && !chain_fits(1, 3) && !chain_fits(0, 1));
+
+    let mut order = Vec::new();
+    for at in 0..3 {
+        for k in 0..3 {
+            order.push(hotbar_seat(3, at, 3, k));
+        }
+    }
+    assert_eq!(order, (0..9).collect::<Vec<i32>>(), "the chain's nine seats are hotbar 0..8");
+    assert_eq!(hotbar_seat(1, 0, 3, 0), 6, "a lone shelf sits at the right end of the chain");
+
+    assert!(!hotbar_reaches(-1, 41) && hotbar_reaches(0, 41) && hotbar_reaches(8, 41));
+    assert!(hotbar_reaches(41, 41) && !hotbar_reaches(42, 41), "@104-121 reads one past the last seat");
+}
+
+/// `ShelfBlock.getAnalogOutputSignal@12-120` and `ChiseledBookShelfBlock.getAnalogOutputSignal@0-40`:
+/// two different signals from two different shelves.
+#[test]
+fn a_shelf_signal_is_a_bit_per_seat() {
+    assert_eq!(shelf_signal([false, false, false]), 0);
+    assert_eq!(shelf_signal([true, false, false]), 1);
+    assert_eq!(shelf_signal([false, true, false]), 2);
+    assert_eq!(shelf_signal([false, false, true]), 4);
+    assert_eq!(shelf_signal([true, true, true]), 7, "three seats reach seven, never fifteen");
+
+    assert_eq!(book_shelf_signal(-1), 0, "a bookshelf nobody touched says nothing");
+    assert_eq!(book_shelf_signal(0), 1);
+    assert_eq!(book_shelf_signal(5), 6);
+}
+
+/// `DecoratedPotBlock.useItemOn@43-189` and its two cracks: one item at a time, and the volume that
+/// count makes.
+#[test]
+fn a_pot_takes_one_of_the_stack_it_holds() {
+    assert!(pot_admits(false, false, true, 0, 64), "an empty pot takes anything, even a bare hand");
+    assert!(!pot_admits(true, true, true, 10, 64), "a full pot has no room for a bare hand");
+    assert!(pot_admits(true, true, false, 10, 64));
+    assert!(!pot_admits(true, false, false, 10, 64), "another item is another pot's");
+    assert!(!pot_admits(true, true, false, 64, 64), "a pot at its stack's top is full");
+
+    assert_eq!(pot_after_insert(1, 64), (2, 0.03125));
+    assert_eq!(pot_after_insert(0, 16), (1, 0.0625));
+    assert_eq!(pot_pitch(0.0).to_bits(), 0x3f33_3333, "0.7f: one item in a stack of 64");
+    assert_eq!(pot_pitch(1.0).to_bits(), 0x3f99_999a, "0.7f + 0.5f * 1");
+
+    assert!(pot_cracks(true, false, false), "a pickaxe's tag sets CRACKED");
+    assert!(!pot_cracks(true, true, false), "an enchantment that prevents shattering does not");
+    assert!(pot_cracks(false, false, true), "a breaking projectile does, whatever the hand held");
+    assert!(!pot_cracks(false, false, false));
+}
+
+/// `BannerBlock.canSurvive@0-13` and `SignBlock.useWithoutItem@0-174`: where a banner stands, and who
+/// a sign admits.
+#[test]
+fn a_banner_stands_and_a_sign_opens() {
+    assert!(banner_survives(true) && !banner_survives(false));
+
+    assert_eq!(sign_use(true, false, false, true, true), SignUse::Command, "commands come first");
+    assert_eq!(sign_use(true, true, false, true, true), SignUse::Command, "even on a waxed sign");
+    assert_eq!(sign_use(false, true, false, true, true), SignUse::Waxed);
+    assert_eq!(sign_use(false, false, false, true, true), SignUse::Edit);
+    assert_eq!(sign_use(false, false, true, true, true), SignUse::Pass, "somebody else is writing");
+    assert_eq!(sign_use(false, false, false, false, true), SignUse::Pass, "not a builder");
+    assert_eq!(sign_use(false, false, false, true, false), SignUse::Pass, "every line is taken");
+}
+
+/// `CopperChestBlock.getLeastOxidizedChestOfConnectedBlocks@0-168` and
+/// `CopperGolemStatueBlock$Pose.getNextPose@0-17`: the two copper mouths.
+#[test]
+fn copper_joins_the_least_oxidised() {
+    let chest = |oxidised, waxed| Copper { oxidised, waxed };
+    assert_eq!(least_oxidised(chest(1, false), None), chest(1, false), "a single chest keeps itself");
+    assert_eq!(least_oxidised(chest(1, false), Some(chest(3, false))), chest(1, false));
+    assert_eq!(least_oxidised(chest(3, false), Some(chest(1, false))), chest(1, false));
+    assert_eq!(least_oxidised(chest(2, false), Some(chest(2, false))), chest(2, false), "a tie keeps the placed chest");
+    assert_eq!(
+        least_oxidised(chest(1, true), Some(chest(3, false))),
+        chest(1, false),
+        "a pair that disagrees on wax is compared unwaxed, so the result is unwaxed too"
+    );
+    assert_eq!(least_oxidised(chest(3, true), Some(chest(3, false))), chest(3, false));
+    assert_eq!(least_oxidised(chest(1, true), Some(chest(3, true))), chest(1, true), "two waxed chests keep their wax");
+    assert_eq!(copper_connect(chest(2, true)), chest(2, true), "a chest that connects takes the neighbour's block");
+
+    assert_eq!(GOLEM_POSES.len(), 4);
+    assert_eq!([0, 1, 2, 3].map(next_pose), [1, 2, 3, 0], "the fourth pose's next is the first");
+    assert_eq!([0, 1, 2, 3].map(pose_signal), [1, 2, 3, 4], "a standing statue still says one");
+}
+
+/// `NoteBlock.playNote@0-28`, `NoteBlock.useItemOn@0-24` and `JukeboxBlockEntity.popOutTheItem@42-63`:
+/// the two mouths whose `redstone::note` and `song_tick` halves are elsewhere.
+#[test]
+fn a_note_block_mouth_and_a_jukebox_mouth() {
+    assert!(note_sounds(true, false), "a head sounds from above whatever is over it");
+    assert!(!note_sounds(false, false), "a block with a cell over it is swallowed");
+    assert!(note_sounds(false, true));
+
+    assert!(!note_claims_use(true, true), "a head clicked on the lid is the head's use");
+    assert!(note_claims_use(true, false));
+    assert!(note_claims_use(false, true));
+
+    assert!(!jukebox_ejects(false), "an empty box holds nothing to give back");
+    assert!(jukebox_ejects(true));
+
+    // Two draws off the level's stream, `(nextFloat - 0.5f) * 0.7f` on each axis, y at the lid.
+    let mut rng = JavaRandom::new(7);
+    let (roll_x, roll_z) = (rng.next_float(), rng.next_float());
+    assert_eq!((roll_x.to_bits(), roll_z.to_bits()), (0x3f3b_0f17, 0x3f23_7734));
+    let at = pop_out([3, -60, 7], roll_x, roll_z);
+    assert_eq!(
+        at.map(f64::to_bits),
+        [0x400d_4aba_e600_0000, 0xc04d_7eb8_51eb_851f, 0x401e_634d_c480_0000],
+        "the record leaves the lid at y + 1.01, inside a 0.7-wide square"
+    );
+    assert_eq!(pop_out([0, 0, 0], 0.5, 0.5), [0.5, 1.01, 0.5], "a roll of exactly half is no offset");
+}
+
+/// `SpongeBlock.removeWaterBreadthFirstSearch@0-29`, its visitor, and `WetSpongeBlock.onPlace@0-72`:
+/// a flood of water six deep, and the pitch it dries at.
+#[test]
+fn a_sponge_takes_a_ball_of_water_six_deep() {
+    let here = [0, 0, 0];
+    let shell = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];
+
+    // The root is never asked: it accepts before the visitor runs (`@0-11`).
+    let wet = shell.to_vec();
+    let taken = absorb(here, |cell| if wet.contains(&cell) { Soak::Liquid } else { Soak::Dry });
+    assert_eq!(taken, Some(shell.to_vec()), "the six neighbours, in Direction.values() order");
+    assert_eq!(SPONGE_DEPTH, 6);
+
+    assert_eq!(absorb(here, |_| Soak::Dry), None, "a sponge in air takes nothing");
+    // A dry cell is not passed through: the water behind it is out of reach.
+    assert_eq!(absorb(here, |cell| if cell == [2, 0, 0] { Soak::Liquid } else { Soak::Dry }), None);
+
+    // Six steps out, and the seventh is left alone.
+    let line = [[1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0], [5, 0, 0], [6, 0, 0], [7, 0, 0]];
+    let taken = absorb(here, |cell| if line.contains(&cell) { Soak::Liquid } else { Soak::Dry });
+    assert_eq!(taken, Some(line[..6].to_vec()), "the flood stops at depth six");
+
+    // The four answers a wet cell can give: three of them are accepted, and one is a wall.
+    let kinds = |cell: [i32; 3]| match cell {
+        [0, -1, 0] => Soak::Bucket,
+        [0, 1, 0] => Soak::Plant,
+        [0, 0, -1] => Soak::Liquid,
+        _ => Soak::Dry,
+    };
+    assert_eq!(absorb(here, kinds), Some(vec![[0, -1, 0], [0, 1, 0], [0, 0, -1]]));
+
+    assert_eq!(dry_pitch(0.0).to_bits(), 0x3f33_3333, "(1.0f + 0.0 * 0.2f) * 0.7f");
+    assert_eq!(dry_pitch(0.5).to_bits(), 0x3f45_1eb8);
+    assert_eq!(dry_pitch(1.0).to_bits(), 0x3f57_0a3e, "the pitch tops out below 0.84, not at it");
+}
+
+/// `SculkSensorBlock`: thirty ticks of a heard frequency, ten of silence, and a level that reaches a
+/// comparator through the lid alone.
+#[test]
+fn a_sensor_sounds_for_thirty_and_cools_for_ten() {
+    assert_eq!((SENSOR_ACTIVE_TICKS, SENSOR_COOLDOWN_TICKS), (30, 10));
+    assert_eq!(SensorPhase::Inactive, SensorPhase::Inactive);
+
+    let mut sensor = Sensor { phase: SensorPhase::Inactive, power: 0, frequency: 0 };
+    assert!(sensor.can_activate());
+    sensor.activate(9, 14);
+    assert_eq!(sensor, Sensor { phase: SensorPhase::Active, power: 9, frequency: 14 });
+    assert!(!sensor.can_activate(), "a sounding sensor takes no second vibration");
+    assert_eq!(sensor.signal(), 14, "the frequency it heard, while it sounds");
+    assert_eq!((sensor.direct_signal(true), sensor.direct_signal(false)), (9, 0), "the lid alone carries POWER");
+
+    assert_eq!(sensor.tick(), SensorTick::Silenced);
+    assert_eq!(sensor, Sensor { phase: SensorPhase::Cooldown, power: 0, frequency: 14 });
+    assert_eq!(sensor.signal(), 0, "a silenced sensor reads nothing");
+    assert_eq!(sensor.direct_signal(true), 0);
+
+    assert_eq!(sensor.tick(), SensorTick::Cooled);
+    assert_eq!(sensor.phase, SensorPhase::Inactive);
+    assert_eq!(sensor.tick(), SensorTick::Settled, "an inactive sensor owes nothing");
+
+    assert_eq!(catalyst_pulse_clears(true), true, "a catalyst with PULSE up writes it down");
+    assert_eq!(catalyst_pulse_clears(false), false);
+
+    assert_eq!(sensor_click_pitch(0.0).to_bits(), 0x3f4c_cccd, "0.8f");
+    assert_eq!(sensor_click_pitch(1.0).to_bits(), 0x3f80_0000, "1.0f at the top of the draw");
+}
+
+/// `SculkShriekerBlockEntity.tryShriek@0-56`, `tryRespond@0-42` and `playWardenReplySound@26-73`: a
+/// warning that takes the scream, and a scream that turns into a summon or a sound.
+#[test]
+fn a_shrieker_warns_before_it_screams() {
+    assert!(can_respond(true, false, true));
+    assert!(!can_respond(true, true, true), "peaceful summons nothing");
+    assert!(!can_respond(true, false, false), "the game rule is off");
+    assert!(!can_respond(false, false, true), "the state is not CAN_SUMMON");
+
+    let shrieker = |warning, can_summon| Shrieker { warning, can_summon };
+    let mut state = shrieker(0, true);
+    assert_eq!(state.try_shriek(false, true, Some(1)), Shriek::Silent, "nobody is standing on it");
+    assert_eq!(state.try_shriek(true, true, Some(2)), Shriek::Warned, "the tracker took the warning");
+    assert_eq!(state.warning, 2, "the level the tracker raised to");
+    assert_eq!(state.try_shriek(true, true, None), Shriek::Shrieking, "a refused warning screams");
+    assert_eq!(state.try_shriek(true, false, Some(3)), Shriek::Shrieking, "a shrieker that cannot respond");
+    assert_eq!(state.warning, 2, "nothing raised the warning");
+    let mut quiet = shrieker(0, false);
+    assert_eq!(quiet.try_shriek(true, true, Some(1)), Shriek::Shrieking, "without CAN_SUMMON the tracker is never asked");
+    assert_eq!(quiet.warning, 0);
+
+    assert_eq!(shrieker(0, true).try_respond(true), Reply::Nothing, "no warning, no answer");
+    assert_eq!(shrieker(2, true).try_respond(false), Reply::Nothing, "a state that may not summon");
+    assert_eq!(shrieker(2, true).try_respond(true), Reply::Attempt);
+    assert_eq!(shrieker(WARNING_MAX, true).try_respond(true), Reply::Reply, "a warning at four summons nothing");
+    assert_eq!(shrieker(7, true).try_respond(true), Reply::Reply);
+
+    // Three `randomBetweenInclusive(-10, 10)` on the level's stream, in x, y, z order.
+    let mut rng = JavaRandom::new(11);
+    let mut asked = 0usize;
+    let from = warden_reply([10, -20, 30], |bound| {
+        asked += 1;
+        assert_eq!(bound, 21, "one nextInt(21) per axis");
+        rng.next_int(bound)
+    });
+    assert_eq!(asked, 3);
+    assert_eq!(from, [15, -25, 26]);
 }

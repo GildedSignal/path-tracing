@@ -35,10 +35,32 @@
 //! @0-13, `getTextLineHeight` @0-2, `getMaxTextLineWidth` @0-2), `SignBlock.getTicker` @0-12,
 //! `Player.isWithinBlockInteractionRange` @0-37, `EnchantingTableBlockEntity.bookAnimationTick`
 //! @0-457 and its `static {}` @8-11, `EnchantingTableBlock.getTicker` @0-23.
+//!
+//! Below those bodies sit the gates: **a place is a face divided into seats, a stack that admits one
+//! more, and a signal that says which seat moved.** A shelf's seat is where the ray crossed its face;
+//! a pot's is its one seat and the whole stack of it; a sign's is an editor; a copper chest's is the
+//! weather it agreed to on the tick it joined a neighbour; a sponge's is every cell of water within
+//! six steps. What each of them adds is a gate on that seat — a wax, a note, a record, a warning —
+//! and the rows are those gates:
+//! `SelectableSlotContainer` (`getHitSlot` @0-25, `getRelativeHitCoordinatesForBlockFace` @20-209,
+//! `getSection` @0-24), `SideChainPartBlock.canConnect` @0-24, `ShelfBlock` (`swapHotbar` @0-193,
+//! `getAnalogOutputSignal` @0-122), `ChiseledBookShelfBlock.getAnalogOutputSignal` @0-40,
+//! `DecoratedPotBlock` (`useItemOn` @0-274, `playerWillDestroy` @0-69, `onProjectileHit` @0-75),
+//! `BannerBlock.canSurvive` @0-13, `SignBlock.useWithoutItem` @0-174,
+//! `CopperChestBlock` (`getLeastOxidizedChestOfConnectedBlocks` @0-168, `updateShape` @0-75),
+//! `CopperGolemStatueBlock$Pose.getNextPose` @0-17, `NoteBlock` (`playNote` @0-50, `useItemOn` @0-40),
+//! `JukeboxBlockEntity.popOutTheItem` @0-119, `SpongeBlock.removeWaterBreadthFirstSearch` @0-29 and
+//! its visitor, `WetSpongeBlock.onPlace` @0-72, `SculkCatalystBlock.tick` @0-37, `SculkSensorBlock`
+//! (`tick` @0-91, `activate` @0-144, `deactivate` @0-50, `getActiveTicks` @0-2,
+//! `getAnalogOutputSignal` @0-43, `getDirectSignal` @0-18), `SculkShriekerBlockEntity` (`tryShriek`
+//! @0-56, `tryRespond` @0-42, `playWardenReplySound` @0-101). Two mouths of the same family stay
+//! where they were folded: TNT's is `tnt::respond`, and the note block's instrument and pitch are
+//! `redstone::note`.
 
 use crate::basis::clock::COOLDOWN;
 use crate::block_hooks::ShulkerAnimationStatus;
 use crate::items::{add_resource, SlotStack, Stock};
+use crate::neighbor::Direction;
 
 /// `HopperBlockEntity.MOVE_ITEM_SPEED`: what a place that moved rests for.
 pub const MOVE_ITEM_SPEED: i32 = 8;
@@ -458,4 +480,451 @@ pub fn book_tick(open: &mut f32, near: bool, mut draw: impl FnMut(i32) -> i32) -
     }
     *open = crate::math::clamp_f32(*open, 0.0, 1.0);
     turned
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The selectable slot: a click's own coordinates choose the seat, not the face it hit.
+// ---------------------------------------------------------------------------------------------------
+
+/// The seats a place divides one face into: the two dimensions its `getRows` and `getColumns` give,
+/// and the count those imply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    pub rows: usize,
+    pub columns: usize,
+}
+
+impl Grid {
+    /// The seats a place has: `getRows * getColumns`, the container size both shelves report.
+    pub const fn seats(self) -> usize { self.rows * self.columns }
+}
+
+/// `ShelfBlock.getRows@0-1` = `1`, `getColumns@0-1` = `3`: one row of three.
+pub const SHELF_GRID: Grid = Grid { rows: 1, columns: 3 };
+/// `ChiseledBookShelfBlock.getRows@0-1` = `2`, `getColumns@0-1` = `3`: two rows of three.
+pub const BOOK_SHELF_GRID: Grid = Grid { rows: 2, columns: 3 };
+/// `ShelfBlock.getMaxChainLength@0-1` = `3`: a run of shelves is at most three blocks long.
+pub const SHELF_CHAIN: i32 = 3;
+
+/// `SelectableSlotContainer.getSection@0-24`: `Mth.floor(f * 16.0f / (16.0f / count))`, clamped to
+/// `0..=count - 1`. The step is a **float** division (`16.0f / (float)count`), so three sections are
+/// `5.333…` sixteenths wide and a bookshelf's rows and columns split evenly; `16 / 3` in integer
+/// arithmetic would have made the last column a single sixteenth.
+pub fn section(fraction: f32, count: usize) -> usize {
+    let step = 16.0f32 / count as f32;
+    let at = crate::math::floor_f32(fraction * 16.0f32 / step);
+    at.clamp(0, count as i32 - 1) as usize
+}
+
+/// `getRelativeHitCoordinatesForBlockFace@20-209`: the face's own point — the hit's location less the
+/// corner of the cell the ray entered, which is the block's own corner for the face it crossed —
+/// turned into the `(u, v)` the player looking at that side reads: `u` rightwards, `v` upwards. The
+/// two vertical faces divide nothing and answer `None` (`@206`).
+pub fn relative_hit(face: Direction, local: [f64; 3]) -> Option<(f32, f32)> {
+    let [x, y, z] = local;
+    let (u, v) = match face {
+        Direction::North => (1.0 - x, y),
+        Direction::South => (x, y),
+        Direction::West => (z, y),
+        Direction::East => (1.0 - z, y),
+        Direction::Up | Direction::Down => return None,
+    };
+    Some((u as f32, v as f32))
+}
+
+/// `getHitSlot@0-25` → `lambda$getHitSlot$0@0-43`: the seat is `column + row * columns`, the row read
+/// from `1 - v` so the **top** row is row zero. `None` when the ray crossed a face other than the one
+/// the shelf presents (`@1-13`) — a shelf clicked from behind, above or below.
+pub fn hit_slot(grid: Grid, facing: Direction, face: Direction, local: [f64; 3]) -> Option<usize> {
+    if face != facing { return None; }
+    let (u, v) = relative_hit(face, local)?;
+    Some(section(u, grid.columns) + section(1.0 - v, grid.rows) * grid.columns)
+}
+
+/// `SideChainPartBlock.canConnect@0-24`: a neighbour joins the run while its own side parts fit in
+/// [`SHELF_CHAIN`] beside the run already there — `parts > 0 && parts + run <= max`.
+pub const fn chain_fits(parts: i32, run: i32) -> bool { parts > 0 && parts + run <= SHELF_CHAIN }
+
+/// `ShelfBlock.swapHotbar@80-102`: the hotbar seat a chain's seat draws from —
+/// `9 - (chain - at) * seats + k`, the chain counted from its far end, so the last shelf's last seat
+/// is hotbar `8`.
+pub const fn hotbar_seat(chain: i32, at: i32, seats: i32, k: i32) -> i32 {
+    9 - (chain - at) * seats + k
+}
+
+/// `ShelfBlock.swapHotbar@104-121`: the bound the index is read through, off-by-one intact — the jar
+/// tests `index >= 0 && index <= inventory.getContainerSize()`, one **past** the last hotbar seat. A
+/// chain of three shelves reaches `8` of the nine a hotbar has, so the counting error never bites.
+pub const fn hotbar_reaches(index: i32, inventory: usize) -> bool { index >= 0 && index as usize <= inventory }
+
+/// `ShelfBlock.getAnalogOutputSignal@0-122`: one bit per seat, seat zero the lowest, and the reader
+/// must be behind the shelf — the comparator's own side is `FACING.getOpposite()` or the answer is
+/// nothing at all (`@21-28`). Three seats therefore say `0..=7`, not a fill level.
+pub fn shelf_signal(occupied: [bool; 3]) -> i32 {
+    let mut bits = 0;
+    for (seat, filled) in occupied.iter().enumerate() {
+        if *filled { bits |= 1 << seat; }
+    }
+    bits
+}
+
+/// `ChiseledBookShelfBlock.getAnalogOutputSignal@0-40`: the seat last touched plus one, so a shelf
+/// nobody has touched (`lastInteractedSlot` `-1`) says nothing, and the client always says nothing.
+pub const fn book_shelf_signal(last_interacted: i32) -> i32 { last_interacted + 1 }
+
+// ---------------------------------------------------------------------------------------------------
+// The pot: one seat, one item kind, and the whole stack of it.
+// ---------------------------------------------------------------------------------------------------
+
+/// `DecoratedPotBlock.useItemOn@43-82`: the mouth refuses when the pot holds something and the click
+/// brings nothing, another item, or the pot is already at that stack's top; anything else inserts
+/// **one** of the held item.
+pub const fn pot_admits(holds: bool, same_item: bool, held_empty: bool, count: i32, max: i32) -> bool {
+    !holds || (!held_empty && same_item && count < max)
+}
+
+/// `DecoratedPotBlock.useItemOn@117-189`: the count the pot holds after the click and the pitch
+/// factor that count makes — the pot's stack over its own max, divided in `f32` as the jar divides
+/// it, and the sound at `0.7f + 0.5f * f`, `@181-190`.
+pub fn pot_after_insert(count: i32, max: i32) -> (i32, f32) {
+    let after = count + 1;
+    (after, after as f32 / max as f32)
+}
+
+/// `useItemOn@181-190`: `0.7f + 0.5f * f` — a pot that is filling up sounds higher.
+pub fn pot_pitch(fraction: f32) -> f32 { 0.7 + 0.5 * fraction }
+
+/// `DecoratedPotBlock.playerWillDestroy@2-55` and `onProjectileHit@7-71`: the pot **cracks** — its
+/// `CRACKED` property is set and the pot is then destroyed — when the hand's tool carries
+/// `BREAKS_DECORATED_POTS` and no enchantment prevents shattering, or when a projectile that may
+/// interact and may break reaches it. `@33-61`: the write carries flags `260`.
+pub const fn pot_cracks(main_hand_breaks: bool, prevents_shattering: bool, projectile_breaks: bool) -> bool {
+    (main_hand_breaks && !prevents_shattering) || projectile_breaks
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The banner and the sign: a mouth that stands on a cell, and one that admits an editor.
+// ---------------------------------------------------------------------------------------------------
+
+/// `BannerBlock.canSurvive@0-13`: a banner stands on a solid cell, and `updateShape@2-24` answers air
+/// the moment the cell below stops being solid. Its only property is `ROTATION`, which
+/// `place::standing_rotation` owns — a banner carries no law of its own beyond where it may stand.
+pub const fn banner_survives(solid_below: bool) -> bool { solid_below }
+
+/// What a bare-hand click on a sign answers (`SignBlock.useWithoutItem@0-174`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignUse {
+    /// It ran the sign's click commands (`@80-125`), which pre-empt the wax and the editor.
+    Command,
+    /// It is waxed: the sign answers and nothing opens (`@87-115`).
+    Waxed,
+    /// It opened the text editor for this player (`@130-170`).
+    Edit,
+    /// Somebody else is editing, the player may not build, or no line is writable: the click falls
+    /// through to whatever the hand holds (`@171`).
+    Pass,
+}
+
+/// `SignBlock.useWithoutItem@0-174`, in the jar's order: the commands first, then the wax, then the
+/// editor — which needs a builder, no other editor, and at least one line that is empty or still
+/// plain text (`hasEditableText` lambda `@0-29`: a line that is neither is not writable).
+pub const fn sign_use(has_command: bool, waxed: bool, other_editor: bool, may_build: bool, writable_line: bool) -> SignUse {
+    if has_command { return SignUse::Command; }
+    if waxed { return SignUse::Waxed; }
+    if !other_editor && may_build && writable_line { SignUse::Edit } else { SignUse::Pass }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Copper: a chest that joins takes the neighbour's weather, and a statue's pose is a signal.
+// ---------------------------------------------------------------------------------------------------
+
+/// A copper block's own weather: `WeatheringCopper$WeatherState`'s ordinal — unaffected, exposed,
+/// weathered, oxidised — and whether a honeycomb has been on it. Wax is not an oxidation level, it
+/// hides one, so the two travel together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Copper {
+    pub oxidised: u8,
+    pub waxed: bool,
+}
+
+/// `CopperChestBlock.getLeastOxidizedChestOfConnectedBlocks@0-168`: a copper chest placed against a
+/// chest of another weather becomes the **least oxidised** of the two, carrying its own properties —
+/// `FACING`, `TYPE`, `WATERLOGGED` (`@159-166`). Wax is no property, so a pair that disagrees on wax
+/// is read unwaxed first (`@82-125`) and the result wears the winner's wax. A single chest, a
+/// neighbour that is no copper chest, or a `SINGLE` one, keeps what it was placed as (`@167-168`).
+pub fn least_oxidised(here: Copper, beside: Option<Copper>) -> Copper {
+    let Some(beside) = beside else { return here; };
+    let (here, beside) = if here.waxed != beside.waxed {
+        (Copper { waxed: false, ..here }, Copper { waxed: false, ..beside })
+    } else {
+        (here, beside)
+    };
+    if here.oxidised <= beside.oxidised { here } else { beside }
+}
+
+/// `CopperChestBlock.updateShape@62-72`: a chest that connects to a copper neighbour becomes **that
+/// neighbour's block** with its own properties — so the pair agrees on the weather of the shape
+/// update that ran last, and `shouldChangedStateKeepBlockEntity@0-7` keeps the seats across the
+/// change while the new state is one of the copper chests.
+pub const fn copper_connect(neighbour: Copper) -> Copper { neighbour }
+
+/// `CopperGolemStatueBlock$Pose`, in the enum's order and with its codec's names.
+pub const GOLEM_POSES: [&str; 4] = ["standing", "sitting", "running", "star"];
+
+/// `Pose.getNextPose@0-17`: `BY_ID.apply(ordinal + 1)` over the four, and `ByIdMap`'s
+/// `OutOfBoundsStrategy.ZERO` (`<clinit>@66-80`) hands the first pose back for the fourth's next.
+pub const fn next_pose(pose: usize) -> usize { (pose + 1) % GOLEM_POSES.len() }
+
+/// `CopperGolemStatueBlock.getAnalogOutputSignal@0-15`: `pose.ordinal() + 1`, so even a standing
+/// statue says one and a comparator never reads a statue as nothing.
+pub const fn pose_signal(pose: usize) -> i32 { pose as i32 + 1 }
+
+// ---------------------------------------------------------------------------------------------------
+// The note block's mouth — `redstone::note` owns the instrument, the pitch and the note.
+// ---------------------------------------------------------------------------------------------------
+
+/// `NoteBlock.playNote@0-28`: a voice that sounds from above is swallowed when the cell above is not
+/// air; one that sounds from below never reads that cell.
+pub const fn note_sounds(works_above: bool, above_air: bool) -> bool { works_above || above_air }
+
+/// `NoteBlock.useItemOn@0-24`: a top instrument clicked on the `UP` face is that instrument's own use
+/// — the head is what the player meant — and every other click belongs to the block.
+pub const fn note_claims_use(top_instrument: bool, up: bool) -> bool { !top_instrument || !up }
+
+// ---------------------------------------------------------------------------------------------------
+// The jukebox's mouth: the record it spits out, and where it lands.
+// ---------------------------------------------------------------------------------------------------
+
+/// `JukeboxBlockEntity.popOutTheItem@42-63`: `Vec3.atLowerCornerWithOffset(pos, 0.5, 1.01, 0.5)` then
+/// `Vec3.offsetRandomXZ(random, 0.7f)` — two draws of the level's stream, each
+/// `(nextFloat - 0.5f) * 0.7f` on its own axis and each widened to a double, so the record leaves the
+/// lid at `y + 1.01` inside a `0.7`-wide square.
+pub fn pop_out(pos: [i32; 3], roll_x: f32, roll_z: f32) -> [f64; 3] {
+    let [x, y, z] = pos;
+    [
+        x as f64 + 0.5 + ((roll_x - 0.5) * 0.7f32) as f64,
+        y as f64 + 1.01,
+        z as f64 + 0.5 + ((roll_z - 0.5) * 0.7f32) as f64,
+    ]
+}
+
+/// `JukeboxBlock.useWithoutItem@1-46` and `useItemOn@1-19`: a box holding a record pops it out on a
+/// bare-hand click and refuses the item in hand; an empty one holds nothing to pop and takes an item.
+pub const fn jukebox_ejects(has_record: bool) -> bool { has_record }
+
+// ---------------------------------------------------------------------------------------------------
+// The sponge: a flood six deep and sixty-five wide, answered four ways.
+// ---------------------------------------------------------------------------------------------------
+
+/// `SpongeBlock.MAX_DEPTH` = `6`: how many steps from the sponge the flood reaches.
+pub const SPONGE_DEPTH: i32 = 6;
+/// `SpongeBlock.MAX_COUNT` = `64`, and `@3` passes `65`: the queue the flood may fill, root included.
+pub const SPONGE_QUEUE: usize = 65;
+
+/// What one cell of the flood is, as the visitor answers it
+/// (`lambda$removeWaterBreadthFirstSearch$1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Soak {
+    /// Not water: the flood does not pass through it (`@25-39`).
+    Dry,
+    /// Water with a `BucketPickup` that gave a stack (`@46-81`) — a waterlogged slab, a cauldron.
+    Bucket,
+    /// A `LiquidBlock` (`@82-105`): set to air.
+    Liquid,
+    /// Kelp or seagrass (`@108-186`): broken, and its resources drop.
+    Plant,
+}
+
+/// `SpongeBlock.removeWaterBreadthFirstSearch@0-29`: the cells the flood accepts, in the traversal's
+/// order — the root first, then its neighbours in `Direction.values()` order, breadth first — or
+/// `None` when it accepted nothing beyond the sponge's own cell: `@20-29` asks `count > 1`, and the
+/// root always accepts (`@0-11`). A node at [`SPONGE_DEPTH`] expands nothing, and a neighbour joins
+/// the queue only while fewer than [`SPONGE_QUEUE`] are already waiting there — the jar's own two
+/// bounds, and the reason a sponge in the open sea takes a ball of water and not the ocean.
+pub fn absorb(here: [i32; 3], mut at: impl FnMut([i32; 3]) -> Soak) -> Option<Vec<[i32; 3]>> {
+    let mut queue = std::collections::VecDeque::from([(here, 0i32)]);
+    let mut seen = std::collections::HashSet::from([here]);
+    let mut taken = Vec::new();
+    while let Some((cell, depth)) = queue.pop_front() {
+        if cell != here {
+            if at(cell) == Soak::Dry { continue; }
+            taken.push(cell);
+        }
+        if depth >= SPONGE_DEPTH { continue; }
+        let waiting = queue.len();
+        for step in Direction::ALL {
+            let [dx, dy, dz] = step.step();
+            let next = [cell[0] + dx, cell[1] + dy, cell[2] + dz];
+            if seen.insert(next) && waiting < SPONGE_QUEUE { queue.push_back((next, depth + 1)); }
+        }
+    }
+    (!taken.is_empty()).then_some(taken)
+}
+
+/// `WetSpongeBlock.onPlace@0-72`: a wet sponge dries back where the level's `WATER_EVAPORATES`
+/// attribute is true (`@0-17`), and the sound's pitch is `(1.0f + nextFloat * 0.2f) * 0.7f`
+/// (`@57-68`) — one draw on the level's stream. The drain is not a chance and not a clock.
+pub fn dry_pitch(roll: f32) -> f32 { (1.0 + roll * 0.2) * 0.7 }
+
+// ---------------------------------------------------------------------------------------------------
+// The sculk three: a pulse cleared, a phase with a clock, and a warning that may summon.
+// ---------------------------------------------------------------------------------------------------
+
+/// `SculkCatalystBlock.tick@1-33`: a cell whose `PULSE` (the `bloom` property) is up writes it down on
+/// the tick it is scheduled. The spread is `population`'s, not this file's.
+pub const fn catalyst_pulse_clears(pulse: bool) -> bool { pulse }
+
+/// `SculkSensorPhase`, in the enum's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SensorPhase {
+    Inactive,
+    Active,
+    Cooldown,
+}
+
+/// `SculkSensorBlock.getActiveTicks@0-2` = `30`: how long a heard vibration sounds for.
+pub const SENSOR_ACTIVE_TICKS: i32 = 30;
+/// `SculkSensorBlock.deactivate@36-41`: the cooldown a silenced sensor sits on, ten ticks.
+pub const SENSOR_COOLDOWN_TICKS: i32 = 10;
+
+/// A sensor's state: the phase, the level it is holding, and the frequency it last heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sensor {
+    pub phase: SensorPhase,
+    pub power: i32,
+    pub frequency: i32,
+}
+
+/// What a sensor's scheduled tick did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SensorTick {
+    /// A sounding sensor fell silent: `COOLDOWN`, level `0`, ten ticks on (`@85-91`).
+    Silenced,
+    /// A cooling sensor went `INACTIVE` and clicked (`@20-83`).
+    Cooled,
+    /// Nothing was due here.
+    Settled,
+}
+
+impl Sensor {
+    /// `SculkSensorBlock.canActivate@0-15`: only an inactive sensor takes a vibration.
+    pub const fn can_activate(&self) -> bool { matches!(self.phase, SensorPhase::Inactive) }
+
+    /// `activate@0-144`: `ACTIVE` at the level the vibration carries, the frequency kept, thirty
+    /// ticks scheduled (`@39-46`) and the top and the cell below notified (`@47-53`).
+    pub fn activate(&mut self, power: i32, frequency: i32) {
+        self.phase = SensorPhase::Active;
+        self.power = power;
+        self.frequency = frequency;
+    }
+
+    /// `deactivate@3-47`: `COOLDOWN`, level `0`, ten ticks scheduled, the neighbours notified.
+    pub fn deactivate(&mut self) {
+        self.phase = SensorPhase::Cooldown;
+        self.power = 0;
+    }
+
+    /// `tick@1-91`, on the tick the phase was due: a sounding sensor is silenced (`@85-91`), a
+    /// cooling one goes `INACTIVE` and clicks (`@20-83`).
+    pub fn tick(&mut self) -> SensorTick {
+        match self.phase {
+            SensorPhase::Active => { self.deactivate(); SensorTick::Silenced }
+            SensorPhase::Cooldown => { self.phase = SensorPhase::Inactive; SensorTick::Cooled }
+            SensorPhase::Inactive => SensorTick::Settled,
+        }
+    }
+
+    /// `getAnalogOutputSignal@0-43`: the frequency it last heard, while it is sounding, and nothing
+    /// once the phase has moved — so a comparator reads a sensor's frequency only inside its thirty.
+    pub const fn signal(&self) -> i32 {
+        if matches!(self.phase, SensorPhase::Active) { self.frequency } else { 0 }
+    }
+
+    /// `ownSignal@0-13` = `POWER`, and `getDirectSignal@0-18`: the level reaches a comparator through
+    /// the top face alone, and every other side reads nothing of it.
+    pub const fn direct_signal(&self, up: bool) -> i32 { if up { self.power } else { 0 } }
+}
+
+/// `SculkSensorBlock.tick@41-83` and `activate@75-142`: both click at `nextFloat * 0.2f + 0.8f`, one
+/// draw on the level's stream, and only while the cell is not waterlogged.
+pub fn sensor_click_pitch(roll: f32) -> f32 { roll * 0.2 + 0.8 }
+
+/// `SculkShriekerBlockEntity.WARDEN_SPAWN_ATTEMPTS` = `20`.
+pub const WARDEN_SPAWN_ATTEMPTS: i32 = 20;
+/// `WARDEN_SPAWN_RANGE_XZ` = `5` and `WARDEN_SPAWN_RANGE_Y` = `6`.
+pub const WARDEN_SPAWN_RANGE_XZ: i32 = 5;
+pub const WARDEN_SPAWN_RANGE_Y: i32 = 6;
+/// `trySummonWarden@1-9`: a warning already at `4` summons nothing.
+pub const WARNING_MAX: i32 = 4;
+/// `playWardenReplySound@26-73`: each axis offset by `randomBetweenInclusive(-10, 10)`.
+pub const WARDEN_REPLY_SPREAD: i32 = 10;
+
+/// `SculkShriekerBlockEntity.canRespond@1-52`: a shrieker answers only while its state allows a
+/// summon, the difficulty is not peaceful, and the `doWardenSpawning` game rule is on.
+pub const fn can_respond(can_summon: bool, peaceful: bool, do_warden_spawning: bool) -> bool {
+    can_summon && !peaceful && do_warden_spawning
+}
+
+/// What a player standing on a shrieker got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shriek {
+    /// `tryShriek@1-4`: there was no player to scream at.
+    Silent,
+    /// The warning rose and `tryToWarn` took it, so nothing screamed (`@28-49`).
+    Warned,
+    /// `shriek@18-63`: `SHRIEKING` up, ninety ticks scheduled, the sound and the game event.
+    Shrieking,
+}
+
+/// A shrieker's own state: the warning level its tracker is raising, and whether the state still says
+/// `CAN_SUMMON`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shrieker {
+    pub warning: i32,
+    pub can_summon: bool,
+}
+
+impl Shrieker {
+    /// `tryShriek@0-56`: with `CAN_SUMMON` up and a shrieker that can respond, the player is handed to
+    /// `WardenSpawnTracker.tryWarn@2-17` first — `warned` is that tracker's answer, the level it
+    /// raised to, or `None` when it refused — and the shrieker screams only when the warning was
+    /// refused. Without `CAN_SUMMON`, or with a shrieker that cannot respond, it screams at once.
+    pub fn try_shriek(&mut self, has_player: bool, can_respond: bool, warned: Option<i32>) -> Shriek {
+        if !has_player { return Shriek::Silent; }
+        if self.can_summon && can_respond {
+            if let Some(level) = warned {
+                self.warning = level;
+                return Shriek::Warned;
+            }
+        }
+        Shriek::Shrieking
+    }
+
+    /// `tryRespond@0-42`: a shrieker that may answer and whose warning is above zero either attempts a
+    /// warden (`trySummonWarden@1-36`: only below [`WARNING_MAX`], twenty attempts in a `5` by `6` box
+    /// atop a collider) or — when the warning is already at the top, or the attempt found no room —
+    /// answers with a sound. Either way it lays darkness forty blocks around (`DARKNESS_RADIUS`).
+    pub const fn try_respond(&self, can_respond: bool) -> Reply {
+        if !can_respond || self.warning <= 0 { return Reply::Nothing; }
+        if self.warning < WARNING_MAX { Reply::Attempt } else { Reply::Reply }
+    }
+}
+
+/// What a shrieker's removal answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// The state may not summon, or the warning never rose.
+    Nothing,
+    /// It tried to summon a warden; whether the attempt found a spot is the world's to say.
+    Attempt,
+    /// It answered with the warning level's sound, three draws for where from.
+    Reply,
+}
+
+/// `playWardenReplySound@26-73`: the cell the sound comes from — `(x, y, z)` each moved by
+/// `randomBetweenInclusive(-10, 10)`, one `nextInt(21) - 10` per axis in that order on the level's
+/// stream, at volume `5.0f` and pitch `1.0f`.
+pub fn warden_reply(pos: [i32; 3], mut draw: impl FnMut(i32) -> i32) -> [i32; 3] {
+    let mut axis = |base: i32| base + draw(2 * WARDEN_REPLY_SPREAD + 1) - WARDEN_REPLY_SPREAD;
+    [axis(pos[0]), axis(pos[1]), axis(pos[2])]
 }
