@@ -31,16 +31,13 @@
 //! draw, no sweep. The ticks it spends there are carried by [`Mob::idle`], which is `travel`'s own
 //! arithmetic with the clip's answer known, and a witness pins it bit-identical to the ticks.
 //!
-//! The four numbers a kind's cadences come down to ([`Cadences`]) are read where they act, and the
-//! module says plainly what each is: the **parity** is a period; the wander's `reduced(interval)`
-//! and the hunt's `reduced(10)` are the **bounds of the draws** a gate takes on each of its turns;
-//! and the twenty-tick re-check and the ten-tick jump delay are **holds that refuse a gate inside a
-//! turn**, because the gate draws before it checks. Each is named in [`Cadences`].
+//! The four numbers a kind's cadences come down to ([`Cadences`]) are read where they act.
 //! ## The kinds
 //!
 //! `KINDS` holds the 86 kinds `EntityTypes` registers outside `MISC`, in registry-id order, each a
 //! `const Row` read from the jar: its numbers are its `tests/data/mob_kinds.tsv` row ([`kind`]), and
-//! its goals are the ones its selectors hold. A row names a goal only where a [`Rule`] implements it —
+//! its goals are the ones its selectors hold, `&[]` where none of them is a `Rule`. A row names a
+//! goal only where a [`Rule`] implements it —
 //! `Rule::Stroll` for `WaterAvoidingRandomStrollGoal(mob, speed)`, `Rule::Melee` for
 //! `MeleeAttackGoal` and its one named subclass `ZombieAttackGoal`, `Rule::Leap` for
 //! `LeapAtTargetGoal` and `Rule::Ranged` for `RangedAttackGoal` over a kind whose
@@ -220,19 +217,15 @@ pub const COW: Row = kind("minecraft:cow", &[slot(5, MOVE, Rule::Stroll { speed_
 pub const ZOMBIE: Row = kind("minecraft:zombie", &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
 /// `EntityTypes.ALLAY`.
-/// Its own selectors hold no goal at all.
 pub const ALLAY: Row = kind("minecraft:allay", &[]);
 
 /// `EntityTypes.ARMADILLO`.
-/// Its own selectors hold no goal at all.
 pub const ARMADILLO: Row = kind("minecraft:armadillo", &[]);
 
 /// `EntityTypes.AXOLOTL`.
-/// Its own selectors hold no goal at all.
 pub const AXOLOTL: Row = kind("minecraft:axolotl", &[]);
 
 /// `EntityTypes.BAT`.
-/// Its own selectors hold no goal at all.
 pub const BAT: Row = kind("minecraft:bat", &[]);
 
 /// `EntityTypes.BEE`.
@@ -251,15 +244,12 @@ pub const BLAZE: Row = kind("minecraft:blaze", &[]);
 pub const BOGGED: Row = kind("minecraft:bogged", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
 /// `EntityTypes.BREEZE`.
-/// Its own selectors hold no goal at all.
 pub const BREEZE: Row = kind("minecraft:breeze", &[]);
 
 /// `EntityTypes.CAMEL`.
-/// Its own selectors hold no goal at all.
 pub const CAMEL: Row = kind("minecraft:camel", &[]);
 
 /// `EntityTypes.CAMEL_HUSK`.
-/// Its own selectors hold no goal at all.
 pub const CAMEL_HUSK: Row = kind("minecraft:camel_husk", &[]);
 
 /// `EntityTypes.CAT`: `Cat.registerGoals`'s first goal a `Rule` holds: the leap at 8, with `yd` `0.3f`.
@@ -282,7 +272,6 @@ pub const CHICKEN: Row = kind("minecraft:chicken", &[slot(5, MOVE, Rule::Stroll 
 pub const COD: Row = kind("minecraft:cod", &[]);
 
 /// `EntityTypes.CREAKING`.
-/// Its own selectors hold no goal at all.
 pub const CREAKING: Row = kind("minecraft:creaking", &[]);
 
 /// `EntityTypes.CREEPER`: `Creeper.registerGoals`'s rows: `Melee` at 4 and `Stroll` at 5.
@@ -320,7 +309,6 @@ pub const ENDERMAN: Row = kind("minecraft:enderman", &[slot(2, MOVE | LOOK, Rule
 pub const ENDERMITE: Row = kind("minecraft:endermite", &[slot(2, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(3, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
 /// `EntityTypes.ENDER_DRAGON`.
-/// Its own selectors hold no goal at all.
 pub const ENDER_DRAGON: Row = kind("minecraft:ender_dragon", &[]);
 
 /// `EntityTypes.EVOKER`.
@@ -334,7 +322,6 @@ pub const EVOKER: Row = kind("minecraft:evoker", &[]);
 pub const FOX: Row = kind("minecraft:fox", &[slot(10, JUMP | MOVE, Rule::Leap { yd: 0.4f32 }), slot(11, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
 /// `EntityTypes.FROG`.
-/// Its own selectors hold no goal at all.
 pub const FROG: Row = kind("minecraft:frog", &[]);
 
 /// `EntityTypes.GHAST`.
@@ -347,7 +334,6 @@ pub const GHAST: Row = kind("minecraft:ghast", &[]);
 pub const HAPPY_GHAST: Row = kind("minecraft:happy_ghast", &[]);
 
 /// `EntityTypes.GIANT`.
-/// Its own selectors hold no goal at all.
 pub const GIANT: Row = kind("minecraft:giant", &[]);
 
 /// `EntityTypes.GLOW_SQUID`.
@@ -355,7 +341,6 @@ pub const GIANT: Row = kind("minecraft:giant", &[]);
 pub const GLOW_SQUID: Row = kind("minecraft:glow_squid", &[]);
 
 /// `EntityTypes.GOAT`.
-/// Its own selectors hold no goal at all.
 pub const GOAT: Row = kind("minecraft:goat", &[]);
 
 /// `EntityTypes.GUARDIAN`.
@@ -364,7 +349,6 @@ pub const GOAT: Row = kind("minecraft:goat", &[]);
 pub const GUARDIAN: Row = kind("minecraft:guardian", &[]);
 
 /// `EntityTypes.HOGLIN`.
-/// Its own selectors hold no goal at all.
 pub const HOGLIN: Row = kind("minecraft:hoglin", &[]);
 
 /// `EntityTypes.HORSE`: `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
@@ -403,7 +387,6 @@ pub const MOOSHROOM: Row = kind("minecraft:mooshroom", &[slot(5, MOVE, Rule::Str
 pub const MULE: Row = kind("minecraft:mule", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })]);
 
 /// `EntityTypes.NAUTILUS`.
-/// Its own selectors hold no goal at all.
 pub const NAUTILUS: Row = kind("minecraft:nautilus", &[]);
 
 /// `EntityTypes.OCELOT`: `Ocelot.registerGoals`'s first goal a `Rule` holds: the leap at 7, with `yd` `0.3f`.
@@ -436,11 +419,9 @@ pub const PHANTOM: Row = kind("minecraft:phantom", &[]);
 pub const PIG: Row = kind("minecraft:pig", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
 /// `EntityTypes.PIGLIN`.
-/// Its own selectors hold no goal at all.
 pub const PIGLIN: Row = kind("minecraft:piglin", &[]);
 
 /// `EntityTypes.PIGLIN_BRUTE`.
-/// Its own selectors hold no goal at all.
 pub const PIGLIN_BRUTE: Row = kind("minecraft:piglin_brute", &[]);
 
 /// `EntityTypes.PILLAGER`.
@@ -498,7 +479,6 @@ pub const SKELETON_HORSE: Row = kind("minecraft:skeleton_horse", &[slot(6, MOVE,
 pub const SLIME: Row = kind("minecraft:slime", &[]);
 
 /// `EntityTypes.SNIFFER`.
-/// Its own selectors hold no goal at all.
 pub const SNIFFER: Row = kind("minecraft:sniffer", &[]);
 
 /// `EntityTypes.SPIDER`: `Spider.registerGoals`'s rows: the leap at 3 (`yd` 0.4f) and the wander at 5.
@@ -555,7 +535,6 @@ pub const VINDICATOR: Row = kind("minecraft:vindicator", &[slot(5, MOVE | LOOK, 
 pub const WANDERING_TRADER: Row = kind("minecraft:wandering_trader", &[slot(8, MOVE, Rule::Stroll { speed_modifier: 0.35, interval: 120, xz: 10, y: 7 })]);
 
 /// `EntityTypes.WARDEN`.
-/// Its own selectors hold no goal at all.
 pub const WARDEN: Row = kind("minecraft:warden", &[]);
 
 /// `EntityTypes.WITCH`: `Witch.registerGoals`'s row: `Stroll` at 2.
@@ -583,7 +562,6 @@ pub const WOLF: Row = kind("minecraft:wolf", &[
     ]);
 
 /// `EntityTypes.ZOGLIN`.
-/// Its own selectors hold no goal at all.
 pub const ZOGLIN: Row = kind("minecraft:zoglin", &[]);
 
 /// `EntityTypes.ZOMBIE_HORSE`: `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
@@ -591,7 +569,6 @@ pub const ZOGLIN: Row = kind("minecraft:zoglin", &[]);
 pub const ZOMBIE_HORSE: Row = kind("minecraft:zombie_horse", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })]);
 
 /// `EntityTypes.ZOMBIE_NAUTILUS`.
-/// Its own selectors hold no goal at all.
 pub const ZOMBIE_NAUTILUS: Row = kind("minecraft:zombie_nautilus", &[]);
 
 /// `EntityTypes.ZOMBIE_VILLAGER`: `Zombie.addBehaviourGoals`'s rows: `Melee` at 3 and `Stroll` at 7.
@@ -793,8 +770,8 @@ impl Mob {
         }
     }
 
-    /// `Entity.makeBoundingBox`.
-    pub fn box_of(&self) -> Aabb { Aabb::from_bottom(self.position, self.row.width, self.row.height) }
+    /// `Entity.makeBoundingBox`, the body's own.
+    pub fn box_of(&self) -> Aabb { self.body().box_of() }
 
     pub fn body(&self) -> Body { Body { position: self.position, width: self.row.width, height: self.row.height, eye: self.row.eye } }
 
@@ -1099,8 +1076,10 @@ fn random_pos<R: RandomSource + ?Sized>(world: &impl World, at: Vec3, xz: i32, y
         let under = world.block([cell[0], cell[1] - 1, cell[2]]);
         if !under.suffocating || under.friction != 0.6 { continue; }
         if land {
-            // RandomPos.moveUpOutOfSolid: the first cell above the column that is not solid.
-            while solid(world, cell) { cell[1] += 1; }
+            // RandomPos.moveUpOutOfSolid: the first cell above the column that is not solid — a cell
+            // a body cannot be inside is `BlockState.isSolid`'s `legacySolid` read as the collision
+            // shape the law carries (a cell with no collision shape is never solid).
+            while !world.block(cell).air && !world.collision_shape(cell, CollisionContext::empty(cell[1] as f64)).is_empty() { cell[1] += 1; }
             // GoalUtils.isWater: a liquid cell is not ground to walk to.
             let block = world.block(cell);
             if block.fluid.kind == crate::FluidKind::Water || block.water_block { continue; }
@@ -1108,12 +1087,6 @@ fn random_pos<R: RandomSource + ?Sized>(world: &impl World, at: Vec3, xz: i32, y
         best = Some(Vec3::new(cell[0] as f64 + 0.5, cell[1] as f64, cell[2] as f64 + 0.5)); // Vec3.atBottomCenterOf
     }
     best
-}
-
-/// A cell a body cannot be inside: `BlockState.isSolid`'s `legacySolid`, read as the collision shape
-/// the law carries (a cell with no collision shape is never solid).
-fn solid(world: &impl World, cell: BlockPos) -> bool {
-    !world.block(cell).air && !world.collision_shape(cell, CollisionContext::empty(cell[1] as f64)).is_empty()
 }
 
 impl Mob {

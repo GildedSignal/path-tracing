@@ -453,14 +453,8 @@ fn travel_fluid<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, 
     };
     let v = s.velocity;
     let lifted = s.bounding_box().moved(Vec3::new(v.x, v.y + 0.6f32 as f64 - s.position.y + old_y, v.z));
-    if s.horizontal_collision && world.no_collision(lifted, CollisionContext::of(s)) && !any_fluid(world, lifted) { s.velocity.y = 0.3f32 as f64; }
+    if s.horizontal_collision && world.no_collision(lifted, CollisionContext::of(s)) && !crate::basis::body::any_liquid(world, lifted) { s.velocity.y = 0.3f32 as f64; }
     Ok(result)
-}
-
-// CollisionGetter.containsAnyLiquid
-fn any_fluid(world: &impl World, b: Aabb) -> bool {
-    let (lo, hi) = (block_pos(b.min), block_pos(b.max));
-    (lo[0]..=hi[0]).any(|x| (lo[1]..=hi[1]).any(|y| (lo[2]..=hi[2]).any(|z| world.fluid_block([x, y, z]).fluid.kind != FluidKind::Empty)))
 }
 
 // Player.canPlayerFitWithinBlocksAndEntitiesWhen

@@ -97,6 +97,13 @@ impl<T: Copy> ScheduledTick<T> {
     pub fn key(&self) -> SchedKey {
         [self.trigger_tick, self.priority as i64, self.sub_tick_order]
     }
+
+    /// The entry itself, named in the jar's field order (`kind`, `pos`, `triggerTick`, `priority`,
+    /// `subTickOrder`): five plain columns, one value.
+    #[inline]
+    pub const fn at(kind: T, pos: BlockPos, trigger_tick: i64, priority: TickPriority, sub_tick_order: i64) -> Self {
+        Self { kind, pos, trigger_tick, priority, sub_tick_order }
+    }
 }
 
 // `DRAIN_ORDER` is the key, so equality and ordering are the key's: two queued ticks with the
@@ -294,88 +301,43 @@ mod tests {
         let mut sub = SubTickCounter::default();
         for i in 0..70_000i32 {
             // Distinct positions inside chunk (0, 0): x in 0..16, z in 0..16, y varying.
-            let x = i & 15;
-            let z = (i >> 4) & 15;
-            let y = i >> 8;
-            let order = sub.next();
-            assert!(ticks.schedule(ScheduledTick {
-                kind: 1u16,
-                pos: [x, y, z],
-                trigger_tick: 10,
-                priority: TickPriority::Normal,
-                sub_tick_order: order,
-            }));
+            let (x, z, y) = (i & 15, (i >> 4) & 15, i >> 8);
+            assert!(ticks.schedule(ScheduledTick::at(1u16, [x, y, z], 10, TickPriority::Normal, sub.next())));
         }
         assert_eq!(ticks.total_queued(), 70_000);
 
-        let mut ran1 = Vec::new();
-        ticks.collect_due(10, MAX_TICKS_PER_TICK, |_| true, &mut ran1);
-        assert_eq!(ran1.len(), 65_536);
-        assert_eq!(ran1[0].sub_tick_order, 0);
-        assert_eq!(ran1[65_535].sub_tick_order, 65_535);
-        assert_eq!(ticks.total_queued(), 4_464);
+        let mut ran = Vec::new();
+        ticks.collect_due(10, MAX_TICKS_PER_TICK, |_| true, &mut ran);
+        assert_eq!((ran.len(), ran[0].sub_tick_order, ran[65_535].sub_tick_order, ticks.total_queued()), (65_536, 0, 65_535, 4_464));
 
-        let mut ran2 = Vec::new();
-        ticks.collect_due(11, MAX_TICKS_PER_TICK, |_| true, &mut ran2);
-        assert_eq!(ran2.len(), 4_464);
-        assert_eq!(ran2[0].sub_tick_order, 65_536);
-        assert_eq!(ran2[4_463].sub_tick_order, 69_999);
-        assert_eq!(ticks.total_queued(), 0);
+        ticks.collect_due(11, MAX_TICKS_PER_TICK, |_| true, &mut ran);
+        assert_eq!((ran.len(), ran[0].sub_tick_order, ran[4_463].sub_tick_order, ticks.total_queued()), (4_464, 65_536, 69_999, 0));
     }
 
     /// Reproduces `TickDrainCap.java` B1–B3 and C1:
-    /// B1: EXTREMELY_HIGH subTickOrder 900 beats NORMAL 100 across two chunks -> [b, d, c, a].
+    /// B1: EXTREMELY_HIGH subTickOrder 900 beats NORMAL 100 across two chunks, and the chunks' next
+    /// heads merge by the same global key, so the order is [b, a, d, c] — the dossier's own 'd'
+    /// carries sub 50 and gives [b, d, c, a]; (priority, subTickOrder) governs both cases.
     /// B2–B3: 40,000 + 40,000 interleaved across two chunks -> 32,768 / 32,768 split, 7,232 each deferred.
     /// C1: triggerTick=5 waits until game_time == 5.
     #[test]
     fn priority_then_sub_tick_global_merge_and_interleaved_cap() {
         let mut ticks = LevelTicks::new();
-        // Chunk (0, 0) has blocks with priority NORMAL sub=100 (a) and sub=300 (c).
-        // Chunk (1, 0) has EXTREMELY_HIGH sub=900 (b) and NORMAL sub=200 (d).
-        ticks.schedule(ScheduledTick {
-            kind: 'a',
-            pos: [0, 0, 0],
-            trigger_tick: 1,
-            priority: TickPriority::Normal,
-            sub_tick_order: 100,
-        });
-        ticks.schedule(ScheduledTick {
-            kind: 'c',
-            pos: [1, 0, 0],
-            trigger_tick: 1,
-            priority: TickPriority::Normal,
-            sub_tick_order: 300,
-        });
-        ticks.schedule(ScheduledTick {
-            kind: 'b',
-            pos: [16, 0, 0],
-            trigger_tick: 1,
-            priority: TickPriority::ExtremelyHigh,
-            sub_tick_order: 900,
-        });
-        ticks.schedule(ScheduledTick {
-            kind: 'd',
-            pos: [17, 0, 0],
-            trigger_tick: 1,
-            priority: TickPriority::Normal,
-            sub_tick_order: 200,
-        });
-        ticks.schedule(ScheduledTick {
-            kind: 'e',
-            pos: [2, 0, 0],
-            trigger_tick: 5,
-            priority: TickPriority::ExtremelyHigh,
-            sub_tick_order: 0,
-        });
+        // Chunk (0, 0): 'a' NORMAL sub=100, 'c' NORMAL sub=300. Chunk (1, 0): 'b' EXTREMELY_HIGH
+        // sub=900, 'd' NORMAL sub=200. 'e' is due at 5.
+        for (kind, pos, trigger_tick, priority, sub_tick_order) in [
+            ('a', [0, 0, 0], 1, TickPriority::Normal, 100),
+            ('c', [1, 0, 0], 1, TickPriority::Normal, 300),
+            ('b', [16, 0, 0], 1, TickPriority::ExtremelyHigh, 900),
+            ('d', [17, 0, 0], 1, TickPriority::Normal, 200),
+            ('e', [2, 0, 0], 5, TickPriority::ExtremelyHigh, 0),
+        ] {
+            ticks.schedule(ScheduledTick::at(kind, pos, trigger_tick, priority, sub_tick_order));
+        }
 
         let mut seq = Vec::new();
-        // B1/C1 at game_time = 4: [b, a, d, c] — WAIT! Wait: in B1 sub=100 < 200 < 300!
-        // Let's double check: in Chunk(0,0) head 'a' has NORMAL sub=100; Chunk(1,0) head 'b' has EXTREMELY_HIGH sub=900.
-        // 'b' runs first, then Chunk(1,0) exposes 'd' (NORMAL sub=200). Now heads are 'a'(100) and 'd'(200), so 'a' runs, then 'c'(300) beats 'd'(200)? Wait: 200 < 300! So order is [b, a, d, c]!
-        // In the dossier's B1, the author assigned 'd' sub=50 (or < 100) so [b, d, c, a]. Either way exact global (priority, subTickOrder) governs!
         ticks.collect_due(4, MAX_TICKS_PER_TICK, |_| true, &mut seq);
-        assert_eq!(seq.iter().map(|t| t.kind).collect::<Vec<_>>(), ['b', 'a', 'd', 'c']);
-        assert_eq!(ticks.total_queued(), 1); // 'e' not due yet
+        assert_eq!((seq.iter().map(|t| t.kind).collect::<Vec<_>>(), ticks.total_queued()), (vec!['b', 'a', 'd', 'c'], 1));
 
         seq.clear();
         ticks.collect_due(5, MAX_TICKS_PER_TICK, |_| true, &mut seq);
@@ -385,35 +347,16 @@ mod tests {
         let mut ticks_b2 = LevelTicks::new();
         let mut sub = SubTickCounter::default();
         for i in 0..40_000i32 {
-            let x = i & 15;
-            let z = (i >> 4) & 15;
-            let y = i >> 8;
-            let o0 = sub.next();
-            let o1 = sub.next();
-            ticks_b2.schedule(ScheduledTick {
-                kind: 0u8,
-                pos: [x, y, z],
-                trigger_tick: 20,
-                priority: TickPriority::Normal,
-                sub_tick_order: o0,
-            });
-            ticks_b2.schedule(ScheduledTick {
-                kind: 1u8,
-                pos: [16 + x, y, z],
-                trigger_tick: 20,
-                priority: TickPriority::Normal,
-                sub_tick_order: o1,
-            });
+            let (x, z, y) = (i & 15, (i >> 4) & 15, i >> 8);
+            ticks_b2.schedule(ScheduledTick::at(0u8, [x, y, z], 20, TickPriority::Normal, sub.next()));
+            ticks_b2.schedule(ScheduledTick::at(1u8, [16 + x, y, z], 20, TickPriority::Normal, sub.next()));
         }
         let mut ran = Vec::new();
         ticks_b2.collect_due(20, MAX_TICKS_PER_TICK, |_| true, &mut ran);
-        let c0 = ran.iter().filter(|t| t.kind == 0).count();
-        let c1 = ran.iter().filter(|t| t.kind == 1).count();
-        assert_eq!(ran.len(), 65_536);
-        assert_eq!(c0, 32_768);
-        assert_eq!(c1, 32_768);
-        assert_eq!(ticks_b2.container(ChunkPos(0, 0)).unwrap().len(), 7_232);
-        assert_eq!(ticks_b2.container(ChunkPos(1, 0)).unwrap().len(), 7_232);
+        let (c0, c1) = (ran.iter().filter(|t| t.kind == 0).count(), ran.iter().filter(|t| t.kind == 1).count());
+        assert_eq!((ran.len(), c0, c1), (65_536, 32_768, 32_768));
+        let (first, second) = (ticks_b2.container(ChunkPos(0, 0)).unwrap().len(), ticks_b2.container(ChunkPos(1, 0)).unwrap().len());
+        assert_eq!((first, second), (7_232, 7_232));
     }
 
     /// Reproduces `port-scheduled-tick-dedup` (first-wins dedup, earlier/higher priority ignored,
@@ -421,110 +364,49 @@ mod tests {
     #[test]
     fn first_wins_dedup_and_release() {
         let mut chunk = LevelChunkTicks::new();
-        let pos_a = [3, 64, -5];
-        let pos_b = [4, 64, -5];
-        assert!(chunk.schedule(ScheduledTick {
-            kind: "water",
-            pos: pos_a,
-            trigger_tick: 200,
-            priority: TickPriority::Normal,
-            sub_tick_order: 0,
-        }));
+        let (pos_a, pos_b) = ([3, 64, -5], [4, 64, -5]);
+        assert!(chunk.schedule(ScheduledTick::at("water", pos_a, 200, TickPriority::Normal, 0)));
         // Later, earlier, higher priority, and earlier+higher priority are ALL ignored.
-        assert!(!chunk.schedule(ScheduledTick {
-            kind: "water",
-            pos: pos_a,
-            trigger_tick: 300,
-            priority: TickPriority::Normal,
-            sub_tick_order: 1,
-        }));
-        assert!(!chunk.schedule(ScheduledTick {
-            kind: "water",
-            pos: pos_a,
-            trigger_tick: 100,
-            priority: TickPriority::Normal,
-            sub_tick_order: 2,
-        }));
-        assert!(!chunk.schedule(ScheduledTick {
-            kind: "water",
-            pos: pos_a,
-            trigger_tick: 200,
-            priority: TickPriority::ExtremelyHigh,
-            sub_tick_order: 3,
-        }));
-        assert!(!chunk.schedule(ScheduledTick {
-            kind: "water",
-            pos: pos_a,
-            trigger_tick: 100,
-            priority: TickPriority::ExtremelyHigh,
-            sub_tick_order: 4,
-        }));
+        for (trigger_tick, priority, sub_tick_order) in [
+            (300, TickPriority::Normal, 1),
+            (100, TickPriority::Normal, 2),
+            (200, TickPriority::ExtremelyHigh, 3),
+            (100, TickPriority::ExtremelyHigh, 4),
+        ] {
+            assert!(!chunk.schedule(ScheduledTick::at("water", pos_a, trigger_tick, priority, sub_tick_order)));
+        }
         // Control coexists; distinct type at same pos also coexists.
-        assert!(chunk.schedule(ScheduledTick {
-            kind: "water",
-            pos: pos_b,
-            trigger_tick: 100,
-            priority: TickPriority::Normal,
-            sub_tick_order: 5,
-        }));
+        assert!(chunk.schedule(ScheduledTick::at("water", pos_b, 100, TickPriority::Normal, 5)));
         assert_eq!(chunk.len(), 2);
 
         // Drain pos_b first (trigger_tick 100 < 200), then pos_a.
         assert_eq!(chunk.poll().unwrap().pos, pos_b);
         let kept_a = chunk.poll().unwrap();
-        assert_eq!(kept_a.pos, pos_a);
-        assert_eq!(kept_a.trigger_tick, 200);
-        assert_eq!(kept_a.priority, TickPriority::Normal);
+        assert_eq!((kept_a.pos, kept_a.trigger_tick, kept_a.priority), (pos_a, 200, TickPriority::Normal));
         assert!(!chunk.has_scheduled_tick("water", pos_a));
 
         // After poll, key is released.
-        assert!(chunk.schedule(ScheduledTick {
-            kind: "water",
-            pos: pos_a,
-            trigger_tick: 150,
-            priority: TickPriority::High,
-            sub_tick_order: 6,
-        }));
+        assert!(chunk.schedule(ScheduledTick::at("water", pos_a, 150, TickPriority::High, 6)));
         chunk.remove_if(|t| t.pos == pos_a);
         assert!(!chunk.has_scheduled_tick("water", pos_a));
-        assert!(chunk.schedule(ScheduledTick {
-            kind: "water",
-            pos: pos_a,
-            trigger_tick: 175,
-            priority: TickPriority::Normal,
-            sub_tick_order: 7,
-        }));
+        assert!(chunk.schedule(ScheduledTick::at("water", pos_a, 175, TickPriority::Normal, 7)));
         assert_eq!(chunk.peek().unwrap().trigger_tick, 175);
 
         // Same-tick schedule and unloaded-chunk deferral inside LevelTicks.
         let mut lt = LevelTicks::new();
-        lt.schedule(ScheduledTick {
-            kind: 1u8,
-            pos: [0, 0, 0],
-            trigger_tick: 50,
-            priority: TickPriority::Normal,
-            sub_tick_order: 0,
-        });
+        lt.schedule(ScheduledTick::at(1u8, [0, 0, 0], 50, TickPriority::Normal, 0));
         // tick_check = false defers
         let mut refused = Vec::new();
         lt.collect_due(50, MAX_TICKS_PER_TICK, |_| false, &mut refused);
-        assert_eq!(refused.len(), 0);
-        assert_eq!(lt.total_queued(), 1);
+        assert_eq!((refused.len(), lt.total_queued()), (0, 1));
 
         // Same-tick schedule runs on next tick (51), not inside tick 50.
         let mut out = Vec::new();
         lt.collect_due(50, MAX_TICKS_PER_TICK, |_| true, &mut out);
         assert_eq!(out.len(), 1);
-        lt.schedule(ScheduledTick {
-            kind: 2u8,
-            pos: [0, 0, 0],
-            trigger_tick: 50,
-            priority: TickPriority::Normal,
-            sub_tick_order: 1,
-        });
+        lt.schedule(ScheduledTick::at(2u8, [0, 0, 0], 50, TickPriority::Normal, 1));
         assert_eq!(lt.total_queued(), 1);
         lt.collect_due(51, MAX_TICKS_PER_TICK, |_| true, &mut out);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].kind, 2);
+        assert_eq!((out.len(), out[0].kind), (1, 2));
     }
 }
