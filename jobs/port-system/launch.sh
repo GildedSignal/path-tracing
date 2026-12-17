@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch port-system lanes as headless Vibe runs (DeepSeek), one process each, and wait for all.
+# Launch port-system lanes as headless Vibe runs (Mistral 5 Flash), one process each, and wait for all.
 #
 # usage: jobs/port-system/launch.sh <id>...      ids: pool shrink queue mutants port-1 port-2 ...
 #
@@ -9,7 +9,7 @@
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../.." && pwd)"
 vibe="${LANE_VIBE:-D:/path-tracing-deps/vibe/bin/vibe.exe}"
-model="${LANE_MODEL:-deepseek-v4-1-flash-1017}"
+model="${LANE_MODEL:-mistral-5-0-flash}"
 minutes="${LANE_MINUTES:-180}"
 base="${LANE_BASE:-port/judge}"
 # twelve lanes building on sixteen threads with uncapped servers froze the machine: four jobs a lane
