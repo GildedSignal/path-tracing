@@ -26,6 +26,7 @@ mod record;
 use law::basis::cell::{BlockId, StateId, WorldMut};
 use law::growth::{self, Light, Around, Draw, Ground, Rule, Writes};
 use law::light::{Brightness, Channel, Optics, Plane};
+use law::neighbor::Direction;
 use law::BlockPos;
 use record::{Draw as Recorded, Record};
 use scene::Scene;
@@ -599,4 +600,412 @@ fn an_egg_spends_the_jar_s_draws() {
     assert_eq!((bodies.kind, bodies.count, bodies.baby), ("turtle", 2, true));
     // The chorus of the stream is the level's: a draw the tick skips parts it from the jar.
     assert_eq!(draws.taken(), 2);
+}
+
+/// A boolean draw is one bit of the same stream (`BitRandomSource.nextBoolean`), so a vine row reads
+/// it off the record as a `0`/`1` int and the script states it in the order the jar spends it.
+impl growth::Bits for Record {
+    fn next_boolean(&mut self) -> bool { law::math::RandomSource::next_int(self, 2) != 0 }
+}
+
+/// A bamboo stalk at a chosen age, leaves and stage.
+fn bamboo(age: i32, leaves: &str, stage: i32) -> StateId {
+    let (age, stage) = (age.to_string(), stage.to_string());
+    StateId::of(BlockId::of("bamboo"), &[("age", &age), ("leaves", leaves), ("stage", &stage)])
+}
+
+/// A vine with exactly the faces named, the rest at the block's default (`false`).
+fn vine(faces: &[(&str, &str)]) -> StateId { StateId::of(BlockId::of("vine"), faces) }
+
+/// `BambooStalkBlock.growBamboo@0-278`: the three writes a stalk of a given height makes, and the one
+/// draw an eleven-high stalk spends on its stage. Every case is the jar's arithmetic: `leaves` off the
+/// cell below, `age` thick when the old top is or a stalk stands under it, `stage` at eleven and at the
+/// column's last height.
+#[test]
+fn the_bamboo_column() {
+    // On the ground the new stalk carries no leaves and no stage: nothing to draw for.
+    let mut draws = Record::new(&[]);
+    let ground = growth::bamboo_grow(bamboo(0, "none", 0), block("sand"), block("sand"), 0, &mut draws);
+    assert_eq!(ground.above, bamboo(0, "none", 0), "a stalk off the ground is thin and bare");
+    assert_eq!((ground.below, ground.below2), (None, None));
+    assert_eq!(draws.taken(), 0, "no height to draw at");
+
+    // One up: the leaves come off the cell below, and the stalk under it makes the new one thick.
+    let second = growth::bamboo_grow(bamboo(0, "none", 0), bamboo(0, "none", 0), block("sand"), 1, &mut Record::new(&[]));
+    assert_eq!(second.above, bamboo(1, "small", 0), "small leaves over bare bamboo, thick above a stalk");
+    assert_eq!((second.below, second.below2), (None, None), "the stem below is not pushed down yet");
+
+    // A `large` stalk costs the two cells under it their leaves — the one below keeps `small`, the one
+    // below that loses them — and only when both are bamboo.
+    let large = growth::bamboo_grow(bamboo(0, "small", 0), bamboo(0, "small", 0), bamboo(0, "small", 0), 5, &mut Record::new(&[]));
+    assert_eq!(large.above, bamboo(1, "large", 0));
+    assert_eq!(large.below, Some(bamboo(0, "small", 0)), "the cell below keeps its small leaves");
+    assert_eq!(large.below2, Some(bamboo(0, "none", 0)), "two below loses them");
+    let open = growth::bamboo_grow(bamboo(0, "small", 0), bamboo(0, "small", 0), block("sand"), 5, &mut Record::new(&[]));
+    assert_eq!((open.below, open.below2), (None, None), "no bamboo two below, no second write");
+
+    // Eleven is where the one draw is spent: below the odds it is a stage 1, above them a stage 0, and
+    // the column's last height is a stage 1 whatever it drew.
+    let mut low = Record::new(&[Recorded::Float(0.2)]);
+    assert_eq!(growth::bamboo_grow(bamboo(0, "small", 0), bamboo(0, "small", 0), block("sand"), 11, &mut low).above, bamboo(1, "large", 1));
+    assert_eq!(low.taken(), 1, "one draw at eleven");
+    let mut high = Record::new(&[Recorded::Float(0.3)]);
+    assert_eq!(growth::bamboo_grow(bamboo(0, "small", 0), bamboo(0, "small", 0), block("sand"), 11, &mut high).above, bamboo(1, "large", 0));
+    assert_eq!(high.taken(), 1);
+    let mut top = Record::new(&[Recorded::Float(0.3)]);
+    assert_eq!(growth::bamboo_grow(bamboo(0, "small", 0), bamboo(0, "small", 0), block("sand"), 15, &mut top).above, bamboo(1, "large", 1));
+    assert_eq!(top.taken(), 1, "the last height still draws, and is a stage 1 anyway");
+    let mut below_eleven = Record::new(&[]);
+    assert_eq!(growth::bamboo_grow(bamboo(0, "small", 0), bamboo(0, "small", 0), block("sand"), 10, &mut below_eleven).above, bamboo(1, "large", 0));
+    assert_eq!(below_eleven.taken(), 0, "ten does not draw");
+    // The old top's own age is kept: a thick stalk grows a thick one.
+    assert_eq!(growth::bamboo_grow(bamboo(1, "none", 0), block("sand"), block("sand"), 0, &mut Record::new(&[])).above, bamboo(1, "none", 0));
+}
+
+/// `BambooStalkBlock.randomTick@0-80` and `performBonemeal@0-136`: the gate's one draw, the ceiling of
+/// sixteen, and the meal's `1 + nextInt(2)` stalks with the column's guard between them.
+#[test]
+fn a_bamboo_tick_climbs_its_column() {
+    let pos: BlockPos = [0, 64, 0];
+    let light = Stated { at: pos, own: 15, above: 15, block: 0, dampening: 0 };
+    let stalk = |column: i32, stage: i32| {
+        let mut world: HashMap<BlockPos, StateId> = HashMap::new();
+        world.insert(pos, bamboo(0, "none", stage));
+        for n in 1..=column { world.insert([0, 64 - n, 0], bamboo(0, "none", 0)); }
+        world.insert([0, 65, 0], block("air"));
+        world
+    };
+
+    // Three stalks under it: height four, the gate's draw and nothing else.
+    let world = stalk(3, 0);
+    let around = growth::around(&world, pos, 0, &light);
+    assert_eq!(around.column, 3);
+    let mut draws = Record::new(&[Recorded::Int(0)]);
+    let grew = growth::bamboo_tick(world.cell(pos), &around, world.cell([0, 63, 0]), world.cell([0, 62, 0]), &mut draws).unwrap();
+    assert_eq!(grew.above, bamboo(1, "small", 0), "four high is thin and small-leaved");
+    assert_eq!(draws.taken(), 1, "the gate only; four does not draw for a stage");
+    assert_eq!(growth::bamboo_tick(world.cell(pos), &around, world.cell([0, 63, 0]), world.cell([0, 62, 0]), &mut Record::new(&[Recorded::Int(1)])), None);
+    assert_eq!(growth::bamboo_tick(bamboo(0, "none", 1), &around, world.cell([0, 63, 0]), world.cell([0, 62, 0]), &mut Record::new(&[])), None, "a thick stalk is not randomly ticking, and spends no draw");
+
+    // Fourteen below is height fifteen: the last height, two draws, a stage 1.
+    let tall = stalk(14, 0);
+    let around = growth::around(&tall, pos, 0, &light);
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Float(0.3)]);
+    assert_eq!(growth::bamboo_tick(tall.cell(pos), &around, tall.cell([0, 63, 0]), tall.cell([0, 62, 0]), &mut draws).unwrap().above, bamboo(1, "small", 1));
+    assert_eq!(draws.taken(), 2, "the gate and the stage's draw");
+
+    // Fifteen below would make a column seventeen: the ceiling, and the gate was still spent.
+    let full = stalk(15, 0);
+    let around = growth::around(&full, pos, 0, &light);
+    let mut draws = Record::new(&[Recorded::Int(0)]);
+    assert_eq!(growth::bamboo_tick(full.cell(pos), &around, full.cell([0, 63, 0]), full.cell([0, 62, 0]), &mut draws), None);
+    assert_eq!(draws.taken(), 1);
+
+    // No open sky is no growth, and the gate comes first: a dark stalk spends its draw too.
+    let dark = Stated { at: pos, own: 8, above: 8, block: 0, dampening: 0 };
+    let around = growth::around(&world, pos, 0, &dark);
+    let mut draws = Record::new(&[Recorded::Int(0)]);
+    assert_eq!(growth::bamboo_tick(world.cell(pos), &around, world.cell([0, 63, 0]), world.cell([0, 62, 0]), &mut draws), None);
+    assert_eq!(draws.taken(), 1, "the gate, then the light");
+
+    // The meal: one or two stalks, each at the column's own height, cut short by the ceiling.
+    let mut draws = Record::new(&[Recorded::Int(0)]);
+    assert_eq!(growth::bamboo_meal(3, 2, |_| true, &mut draws), 1);
+    assert_eq!(draws.taken(), 1);
+    let mut draws = Record::new(&[Recorded::Int(1)]);
+    assert_eq!(growth::bamboo_meal(3, 2, |_| true, &mut draws), 2, "nextInt(2) is one or two stalks");
+    let mut draws = Record::new(&[Recorded::Int(1)]);
+    assert_eq!(growth::bamboo_meal(3, 2, |height| height < 7, &mut draws), 1, "the second height cannot take a stalk");
+    let mut draws = Record::new(&[Recorded::Int(1)]);
+    assert_eq!(growth::bamboo_meal(13, 2, |_| true, &mut draws), 0, "a column at sixteen grows nothing, and the draw was spent");
+    assert_eq!(draws.taken(), 1);
+}
+
+/// `SweetBerryBushBlock`: its random tick and its meal through the one `Rule` row, the pick's single
+/// draw, and the hurt a bush past its first age gives a body that barely moved.
+#[test]
+fn the_berry_bush_ripens() {
+    let bush = |age: i32| StateId::of(BlockId::of("sweet_berry_bush"), &[("age", &age.to_string())]);
+    let light = Around { light: Light { raw_above: 9, ..Light::default() }, above_empty: true, ..Around::default() };
+    let draw = Draw { next_int: 0, ..Draw::default() };
+    // Age 2 at light 9: one stage on, at flag 2, and the age is asked before the draw.
+    let writes = growth::act(bush(2), &light, &growth::BERRY_BUSH, draw).unwrap();
+    assert_eq!(writes.own, Some(bush(3)));
+    assert_eq!(writes.own_flag, 2);
+    assert_eq!(growth::act(bush(3), &light, &growth::BERRY_BUSH, draw), None, "the third age is the last");
+    assert_eq!(growth::act(bush(2), &light, &growth::BERRY_BUSH, Draw { next_int: 1, ..draw }), None, "nextInt(5) must come up 0");
+    let shadow = Around { light: Light { raw_above: 8, ..Light::default() }, ..light };
+    assert_eq!(growth::act(bush(2), &shadow, &growth::BERRY_BUSH, draw), None, "eight is not nine");
+    // The meal is `min(3, age + 1)` and takes no draw.
+    assert_eq!(growth::act(bush(1), &light, &growth::BERRY_BUSH_MEAL, draw).unwrap().own, Some(bush(2)));
+    assert_eq!(growth::act(bush(3), &light, &growth::BERRY_BUSH_MEAL, draw), None);
+
+    // The pick: a bush past its first age goes back to 1 at flag 2, on one draw; age 1 or 0 is not a
+    // pick at all, and spends nothing.
+    let mut draws = Record::new(&[Recorded::Float(0.5)]);
+    let picked = growth::berry_picked(bush(3), &mut draws).unwrap();
+    assert_eq!((picked.own, picked.own_flag), (Some(bush(1)), 2));
+    assert_eq!(draws.taken(), 1);
+    let mut draws = Record::new(&[]);
+    assert_eq!(growth::berry_picked(bush(1), &mut draws), None);
+    assert_eq!(draws.taken(), 0, "a refused pick draws nothing");
+
+    // The hurt: a bush past age 0, a move that is not zero, and both axes under three thousandths.
+    let still = |age: i32, x: f64, z: f64| growth::berry_hurts(bush(age), law::Vec3::new(x, 0.0, z));
+    assert!(still(1, 0.001, 0.0), "a body pressed into the bush is hurt");
+    assert!(still(3, -0.002, 0.002));
+    assert!(!still(0, 0.001, 0.001), "age 0 has no thorns");
+    assert!(!still(1, growth::BERRY_BRUSH, 0.0), "the brush itself is not under it");
+    assert!(!still(1, 0.0, 0.0), "a body that did not move is not hurt");
+}
+
+/// `VineBlock.randomTick@0-656`: one tick, one write. The gate's two draws, the budget's fifth vine,
+/// the face the direction names, the neighbour's face, the cell beside it, the ceiling and the cell
+/// below — and the bits, which are the tick's own draws in the plane's order.
+#[test]
+fn the_vine_climbs_the_block_it_holds() {
+    let pos: BlockPos = [0, 64, 0];
+    let world = |faces: &[(&str, &str)]| {
+        let mut world: HashMap<BlockPos, StateId> = HashMap::new();
+        world.insert(pos, vine(faces));
+        world.insert([0, 65, 0], block("air"));
+        world.insert([0, 63, 0], block("air"));
+        world.insert([0, 64, -1], block("air"));
+        world
+    };
+    // Nothing accepts a vine: the predicate is the world's, and this one holds a single cell.
+    let bare = |_: BlockPos, _: Direction| false;
+
+    // A shut game rule spends no draw at all; a gate that comes up short spends its one.
+    let mut draws = Record::new(&[]);
+    assert_eq!(growth::vine_tick(&world(&[]), pos, false, bare, &mut draws), None);
+    assert_eq!(draws.taken(), 0, "a shut rule draws nothing");
+    let mut draws = Record::new(&[Recorded::Int(1)]);
+    assert_eq!(growth::vine_tick(&world(&[]), pos, true, bare, &mut draws), None);
+    assert_eq!(draws.taken(), 1, "nextInt(4) that is not 0 ends the tick");
+
+    // North, an open cell beside it, no face on the vine and nothing to hold: the 0.05 branch tries the
+    // cell above, and the draw is spent whether it takes it or not.
+    let up_only = vine(&[("up", "true")]);
+    let accepts_up = |at: BlockPos, dir: Direction| dir == Direction::Up && at == [0, 65, 0];
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(2), Recorded::Float(0.0)]);
+    assert_eq!(growth::vine_tick(&world(&[]), pos, true, accepts_up, &mut draws), Some(growth::Spread { at: [0, 65, 0], state: up_only }));
+    assert_eq!(draws.taken(), 3, "the gate, the direction, the odds");
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(2), Recorded::Float(0.05)]);
+    assert_eq!(growth::vine_tick(&world(&[]), pos, true, accepts_up, &mut draws), None, "0.05 is not under 0.05");
+    assert_eq!(draws.taken(), 3);
+
+    // A face the vine already has on its clockwise side puts a new vine on the neighbour's face: the
+    // block beside is air, and the cell past it holds.
+    let east = vine(&[("east", "true")]);
+    let accepts_east = |at: BlockPos, dir: Direction| dir == Direction::East && at == [1, 64, -1];
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(2)]);
+    let spread = growth::vine_tick(&world(&[("east", "true")]), pos, true, accepts_east, &mut draws).unwrap();
+    assert_eq!(spread, growth::Spread { at: [0, 64, -1], state: east });
+    assert_eq!(draws.taken(), 2, "no more draws than the gate and the direction");
+
+    // The budget: five vines in the box end the spread, four do not.
+    let crowded = |n: usize| {
+        let mut world = world(&[]);
+        let cells: [BlockPos; 5] = [[0, 64, 0], [1, 64, 0], [2, 64, 0], [3, 64, 0], [4, 64, 0]];
+        for at in cells.into_iter().take(n) { world.insert(at, vine(&[])); }
+        world
+    };
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(2), Recorded::Float(0.0)]);
+    assert_eq!(growth::vine_tick(&crowded(5), pos, true, accepts_up, &mut draws), None, "the fifth vine ends it");
+    assert_eq!(draws.taken(), 2);
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(2), Recorded::Float(0.0)]);
+    assert_eq!(growth::vine_tick(&crowded(4), pos, true, accepts_up, &mut draws), Some(growth::Spread { at: [0, 65, 0], state: up_only }));
+
+    // A face already on the vine's own side of the direction is not grown again: the tick falls through
+    // to the cell below, whose faces the four bits keep.
+    let keep_north = |_: BlockPos, _: Direction| false;
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(2), Recorded::Int(1), Recorded::Int(0), Recorded::Int(0), Recorded::Int(0)]);
+    let hanging = growth::vine_tick(&world(&[("north", "true")]), pos, true, keep_north, &mut draws).unwrap();
+    assert_eq!(hanging, growth::Spread { at: [0, 63, 0], state: vine(&[("north", "true")]) });
+    assert_eq!(draws.taken(), 6, "the gate, the direction and one bit per side");
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(2), Recorded::Int(0), Recorded::Int(0), Recorded::Int(0), Recorded::Int(0)]);
+    assert_eq!(growth::vine_tick(&world(&[("north", "true")]), pos, true, keep_north, &mut draws), None, "no bit copied a face, so nothing hangs");
+
+    // A solid cell beside the vine: no new cell, the vine turns the face on its own cell instead.
+    let beside_solid = {
+        let mut world = world(&[]);
+        world.insert([0, 64, -1], block("stone"));
+        world
+    };
+    let accepts_beside = |at: BlockPos, dir: Direction| at == [0, 64, -1] && dir == Direction::North;
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(2)]);
+    let turned = growth::vine_tick(&beside_solid, pos, true, accepts_beside, &mut draws).unwrap();
+    assert_eq!(turned, growth::Spread { at: pos, state: vine(&[("north", "true")]) });
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(2)]);
+    assert_eq!(growth::vine_tick(&beside_solid, pos, true, bare, &mut draws), None, "a solid neighbour that will not hold ends the tick");
+
+    // Up: a block above that holds takes the face at once; otherwise the vine climbs onto the open cell
+    // with the sides its bits keep.
+    let accepts_above = |at: BlockPos, dir: Direction| at == [0, 65, 0] && dir == Direction::Up;
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(1)]);
+    assert_eq!(growth::vine_tick(&world(&[]), pos, true, accepts_above, &mut draws), Some(growth::Spread { at: pos, state: up_only }));
+    assert_eq!(draws.taken(), 2);
+    let east_up = |at: BlockPos, dir: Direction| dir == Direction::East && at == [1, 65, 0];
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(1), Recorded::Int(1), Recorded::Int(0), Recorded::Int(1), Recorded::Int(0)]);
+    let climbing = growth::vine_tick(&world(&[("east", "true")]), pos, true, east_up, &mut draws).unwrap();
+    assert_eq!(climbing, growth::Spread { at: [0, 65, 0], state: east }, "the east face is kept, the rest cleared");
+    assert_eq!(draws.taken(), 6);
+
+    // Down never hangs a vine from below, and the face beside it is the one that matters.
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(0), Recorded::Int(0), Recorded::Int(0), Recorded::Int(0), Recorded::Int(0)]);
+    assert_eq!(growth::vine_tick(&world(&[]), pos, true, bare, &mut draws), None, "a bare vine on a bare cell has no face to copy");
+    assert_eq!(draws.taken(), 6);
+
+    // The world's ceiling: at the top of the build, `Up` cannot climb and the tick takes the row below.
+    let top: BlockPos = [0, 320, 0];
+    let mut high: HashMap<BlockPos, StateId> = HashMap::new();
+    high.insert(top, vine(&[]));
+    high.insert([0, 319, 0], block("air"));
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Int(1), Recorded::Int(0), Recorded::Int(0), Recorded::Int(0), Recorded::Int(0)]);
+    assert_eq!(growth::vine_tick(&high, top, true, |_, _| true, &mut draws), None, "at the ceiling there is no cell to climb onto");
+    assert_eq!(draws.taken(), 6, "the four bits were the below row's");
+
+    // The predicate is `MultifaceBlock.canAttachTo`'s and the law only counts it.
+    assert!(growth::vine_spreads(4) && !growth::vine_spreads(5));
+    assert_eq!(growth::VINE_BUDGET, 5);
+}
+
+/// `TurtleEggBlock.stepOn@0-28` and `fallOn@0-29` through `destroyEgg@0-56` and `decreaseEggs@0-107`:
+/// the chance's draw, the break's pitch, one egg fewer — or the nest itself on the last egg — and the
+/// zombie that lands without breaking anything.
+#[test]
+fn an_egg_is_trampled() {
+    let nest = |eggs: i32| StateId::of(BlockId::of("turtle_egg"), &[("eggs", &eggs.to_string()), ("hatch", "0")]);
+    // A step is one in a hundred, and the break's pitch follows the chance that fired.
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Float(0.5)]);
+    let trodden = growth::egg_trampled(nest(3), growth::TURTLE_STEP_ON, true, &mut draws).unwrap();
+    assert_eq!((trodden.own, trodden.own_flag), (Some(nest(2)), 2), "one egg fewer, at flag 2");
+    assert_eq!(draws.taken(), 2, "the chance and the break's pitch");
+    // A chance that comes up short leaves the nest alone and spends the one draw.
+    let mut draws = Record::new(&[Recorded::Int(7)]);
+    assert_eq!(growth::egg_trampled(nest(3), growth::TURTLE_STEP_ON, true, &mut draws), None);
+    assert_eq!(draws.taken(), 1);
+    // The last egg takes the nest with it, at flag 3 and without a drop.
+    let mut draws = Record::new(&[Recorded::Int(0), Recorded::Float(0.0)]);
+    let last = growth::egg_trampled(nest(1), growth::TURTLE_FALL_ON, true, &mut draws).unwrap();
+    assert_eq!((last.own, last.own_flag), (Some(StateId::AIR), 3));
+    // A body that may not break a nest spends nothing at all — the gate comes before the draw.
+    let mut draws = Record::new(&[]);
+    assert_eq!(growth::egg_trampled(nest(4), growth::TURTLE_FALL_ON, false, &mut draws), None);
+    assert_eq!(draws.taken(), 0);
+    // A landing is one in three, and a zombie's is a landing that breaks nothing.
+    let crash: Vec<Option<Writes>> = (0..3)
+        .map(|draw| growth::egg_trampled(nest(2), growth::TURTLE_FALL_ON, growth::turtle_fall_tramples(false), &mut Record::new(&[Recorded::Int(draw), Recorded::Float(0.0)])))
+        .collect();
+    assert_eq!(crash.iter().filter(|writes| writes.is_some()).count(), 1, "one of three landings breaks an egg");
+    assert!(!growth::turtle_fall_tramples(true) && growth::turtle_fall_tramples(false));
+    assert_eq!((growth::TURTLE_STEP_ON, growth::TURTLE_FALL_ON), (100, 3));
+}
+
+/// `SugarCaneBlock.canSurvive@0-128` and `CactusBlock.canSurvive@0-131`: what a column stands on, and
+/// what it refuses to stand beside.
+#[test]
+fn a_cane_and_a_cactus_stand_where_they_can() {
+    // A cane stands on a cane, whatever it stands on; else on `#supports_sugar_cane` with one of the
+    // four cells beside that block holding cane-adjacent support.
+    assert!(growth::cane_can_survive(true, false, false), "a cane on a cane needs nothing else");
+    assert!(growth::cane_can_survive(true, true, true));
+    assert!(growth::cane_can_survive(false, true, true), "dirt with water beside it");
+    assert!(!growth::cane_can_survive(false, true, false), "dirt with nothing beside it");
+    assert!(!growth::cane_can_survive(false, false, true), "nothing under it at all");
+    // A cactus refuses a solid or a lava beside it, needs a cactus or sand under it, and a cell that is
+    // not liquid above.
+    assert!(growth::cactus_can_survive(false, true, false));
+    assert!(!growth::cactus_can_survive(true, true, false), "a solid block beside it");
+    assert!(!growth::cactus_can_survive(false, false, false), "nothing under it");
+    assert!(!growth::cactus_can_survive(false, true, true), "water above it");
+}
+
+/// The two meals the dossier leaves: kelp's placement age, which is a draw the cell carries into the
+/// world, and the sapling's roll, whose tree is the generator's.
+#[test]
+fn kelp_and_the_sapling_feed() {
+    // `getStateForPlacement(random)`: `nextInt(25)`, so a placed head never enters at 25.
+    assert_eq!(growth::kelp_placed(24), StateId::of(BlockId::of("kelp"), &[("age", "24")]));
+    assert_eq!(growth::kelp_placed(0), block("kelp"));
+    assert_eq!(growth::KELP_PLACEMENT_BOUND, 25, "the draw's bound, and the last age is out of reach");
+    assert_eq!(growth::KELP_MEAL_STALKS, 1, "a bone meal grows one cell of kelp");
+    // The sapling's roll: under 0.45 the stage cycles, and above it the tree is the generator's — the
+    // draw is spent either way, and at stage 1 the shoot's own row does nothing.
+    let shoot = block("oak_sapling");
+    let grown = |draw: f32| {
+        let mut draws = Record::new(&[Recorded::Float(draw)]);
+        (growth::sapling_meal(shoot, &mut draws), draws.taken())
+    };
+    assert_eq!(grown(0.2).0.map(|writes| (writes.own, writes.own_flag)), Some((Some(StateId::of(BlockId::of("oak_sapling"), &[("stage", "1")])), 260)));
+    assert_eq!(grown(0.2).1, 1, "the roll is one draw");
+    assert_eq!(grown(0.45).0, None, "0.45 is not under 0.45");
+    assert_eq!(growth::sapling_meal(StateId::of(BlockId::of("oak_sapling"), &[("stage", "1")]), &mut Record::new(&[Recorded::Float(0.0)])), None, "the stage is full: the tree is not this row");
+}
+
+/// `PowderSnowBlock.getCollisionShape@0-111`, `canEntityWalkOnPowderSnow@0-39` and `fallOn@0-68`: the
+/// three shapes, the boundaries the numbers name, and the landing's two sounds.
+#[test]
+fn powder_snow_catches_a_falling_body() {
+    use growth::{Landing, Snow};
+    // A placement asks nothing.
+    assert_eq!(growth::powder_snow_shape(true, 9.0, true, true, true, false), Snow::Empty);
+    // The falling body's boundary is 2.5 itself: not yet.
+    assert_eq!(growth::powder_snow_shape(false, 2.5, false, false, false, false), Snow::Empty);
+    assert_eq!(growth::powder_snow_shape(false, 2.6, false, false, false, false), Snow::Falling);
+    // A falling block meets the block whatever its fall; a walker meets it only coming down onto it.
+    assert_eq!(growth::powder_snow_shape(false, 0.0, true, false, false, false), Snow::Block);
+    assert_eq!(growth::powder_snow_shape(false, 0.0, false, true, true, false), Snow::Block);
+    assert_eq!(growth::powder_snow_shape(false, 0.0, false, true, true, true), Snow::Empty, "a body on the way down is not held up");
+    assert_eq!(growth::powder_snow_shape(false, 0.0, false, false, true, false), Snow::Empty, "a body that does not walk on snow");
+    // The box the snow catches a body with: the full footprint and 0.9 of the cell.
+    let shape = growth::POWDER_SNOW_FALLING_SHAPE;
+    assert_eq!((shape.min.x, shape.min.z), (0.0, 0.0));
+    assert_eq!((shape.max.x, shape.max.z), (1.0, 1.0));
+    assert!(shape.max.y < 1.0 && shape.max.y > 0.89);
+    // Who walks on it: the tag, or leather boots.
+    assert!(growth::powder_snow_walks_on(true, false));
+    assert!(growth::powder_snow_walks_on(false, true));
+    assert!(!growth::powder_snow_walks_on(false, false));
+    // The landing: heard from 4.0, big from 7.0, and never by a body that is not living.
+    assert_eq!(growth::powder_snow_landing(3.9, true), Landing::Silent);
+    assert_eq!(growth::powder_snow_landing(4.0, true), Landing::Small);
+    assert_eq!(growth::powder_snow_landing(7.0, true), Landing::Big);
+    assert_eq!(growth::powder_snow_landing(9.0, false), Landing::Silent);
+}
+
+/// `ScaffoldingBlock.getDistance@0-161` and `isBottom@0-30`, as `place::scaffolding_state` answers them:
+/// a stone floor is distance 0, a neighbour one further relaxes the field one step at a time, and the
+/// seventh is the last value — `canSurvive` is `distance < 7` and the tick writes, or drops, at 7. This
+/// is the one witness here that pins a law already flown: `place`'s field and `sim`'s tick own it.
+#[test]
+fn the_scaffolding_field_settles_at_seven() {
+    use law::place::{scaffolding_state, scaffolding_supported, SCAFFOLDING_MAX_DISTANCE};
+    let pos: BlockPos = [0, 64, 0];
+    let scaffold = BlockId::of("scaffolding").default_state();
+    let at = |distance: i32| StateId::of(BlockId::of("scaffolding"), &[("distance", &distance.to_string())]);
+
+    assert_eq!(SCAFFOLDING_MAX_DISTANCE, 7);
+    let mut stone: HashMap<BlockPos, StateId> = HashMap::new();
+    stone.insert([0, 63, 0], block("stone"));
+    let grounded = scaffolding_state(&stone, pos, scaffold);
+    assert_eq!((grounded.get("distance"), grounded.get("bottom")), (Some("0"), Some("false")), "a sturdy floor is distance 0");
+    assert!(scaffolding_supported(grounded));
+
+    // Nothing under it and a neighbour three away: one step further, and it hangs.
+    let mut hanging: HashMap<BlockPos, StateId> = HashMap::new();
+    let west = Direction::West.relative(pos);
+    for distance in 0..=SCAFFOLDING_MAX_DISTANCE as i32 {
+        hanging.insert(west, at(distance));
+        let relaxed = scaffolding_state(&hanging, pos, scaffold);
+        let wanted = (distance + 1).min(SCAFFOLDING_MAX_DISTANCE as i32);
+        assert_eq!(relaxed.get("distance"), Some(wanted.to_string().as_str()), "a neighbour at {distance}");
+        assert_eq!(relaxed.get("bottom"), Some("true"), "nothing under it, so it is a bottom");
+        assert_eq!(scaffolding_supported(relaxed), wanted < 7, "the seventh distance does not survive");
+    }
+    // A cell with nothing beside it at all is the seventh too.
+    let empty: HashMap<BlockPos, StateId> = HashMap::new();
+    assert_eq!(scaffolding_state(&empty, pos, scaffold).get("distance"), Some("7"));
+    assert!(!scaffolding_supported(scaffolding_state(&empty, pos, scaffold)));
 }
