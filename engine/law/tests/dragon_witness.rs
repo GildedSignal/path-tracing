@@ -143,7 +143,15 @@ fn the_stations_are_the_jars_own_blocks() {
     ];
     let flat = dragon::stations(|_, _| 63);
     assert_eq!(flat, JAR);
-    // The heightmap lifts every station together: 100 becomes 105 / 115 / 105.
+    // The lift, ring by ring, from the jar's own accumulator: `findClosestNode@17` stores 5 inside the
+    // loop's body before any radius branch, `@139` adds 10 for the eight (`i >= 12 && i < 20`), and the
+    // four's branch (`@145-@196`) never writes it again. 5, 15, 5 — the dossier's 5, 10, 15 is not
+    // what `@198-@230`'s `Math.max(73, height + dy)` is given.
+    let lifts: Vec<i32> = dragon::BANDS.iter().map(|b| b.dy).collect();
+    assert_eq!(lifts, vec![5, 15, 5]);
+    assert_eq!(dragon::FLOOR_Y, 73);
+    // The heightmap lifts every station together: 100 becomes 105 / 115 / 105 — the eight alone clears
+    // the floor, and the four's 105 is the twelve's own. The dossier's row would read 105 / 110 / 115.
     let high = dragon::stations(|_, _| 100);
     assert_eq!(high[0][1], 105);
     assert_eq!(high[12][1], 115);
@@ -402,23 +410,36 @@ fn the_fight_scans_on_its_cadences() {
 
 #[test]
 fn a_part_takes_a_blow_by_its_own_row() {
+    use dragon::{Attacker, Blow};
     assert_eq!(dragon::HEAD, 0);
     assert_eq!(dragon::MIN_HURT, 0.01);
-    // The head takes it whole; every other box quarters it and adds the jar's own `min(a, 1)`.
-    assert_eq!(dragon::hurt(Phase::HoldingPattern, dragon::HEAD, dragon::Blow::Other, 10.0), Some(10.0));
-    assert_eq!(dragon::hurt(Phase::HoldingPattern, 3, dragon::Blow::Other, 10.0), Some(3.5));
-    assert_eq!(dragon::hurt(Phase::HoldingPattern, 3, dragon::Blow::Other, 0.4), Some(0.5));
+    // The head takes it whole; every other box quarters it and adds the jar's own `min(a, 1)`
+    // (`hurt@37-@57`).
+    assert_eq!(dragon::hurt(Phase::HoldingPattern, dragon::HEAD, Blow::Other, Attacker::Player, 10.0), Some(10.0));
+    assert_eq!(dragon::hurt(Phase::HoldingPattern, 3, Blow::Other, Attacker::Player, 10.0), Some(3.5));
+    assert_eq!(dragon::hurt(Phase::HoldingPattern, 3, Blow::Other, Attacker::Player, 0.4), Some(0.5));
     // Under `0.01` the blow is refused (the jar answers false and the dragon keeps its health).
-    assert_eq!(dragon::hurt(Phase::HoldingPattern, 3, dragon::Blow::Other, 0.004), None);
-    assert_eq!(dragon::hurt(Phase::HoldingPattern, dragon::HEAD, dragon::Blow::Other, 0.004), None);
+    assert_eq!(dragon::hurt(Phase::HoldingPattern, 3, Blow::Other, Attacker::Player, 0.004), None);
+    assert_eq!(dragon::hurt(Phase::HoldingPattern, dragon::HEAD, Blow::Other, Attacker::Player, 0.004), None);
     // A dying dragon takes nothing at all, from any part.
-    assert_eq!(dragon::hurt(Phase::Dying, dragon::HEAD, dragon::Blow::Other, 10.0), None);
+    assert_eq!(dragon::hurt(Phase::Dying, dragon::HEAD, Blow::Other, Attacker::Player, 10.0), None);
     // `AbstractDragonSittingPhase.onHurt`: an arrow or a wind charge does nothing to a seated dragon.
-    assert_eq!(dragon::hurt(Phase::SittingScanning, dragon::HEAD, dragon::Blow::Arrow, 10.0), None);
-    assert_eq!(dragon::hurt(Phase::SittingScanning, dragon::HEAD, dragon::Blow::WindCharge, 10.0), None);
-    assert_eq!(dragon::hurt(Phase::SittingScanning, dragon::HEAD, dragon::Blow::Other, 10.0), Some(10.0));
+    assert_eq!(dragon::hurt(Phase::SittingScanning, dragon::HEAD, Blow::Arrow, Attacker::Player, 10.0), None);
+    assert_eq!(dragon::hurt(Phase::SittingScanning, dragon::HEAD, Blow::WindCharge, Attacker::Player, 10.0), None);
+    assert_eq!(dragon::hurt(Phase::SittingScanning, dragon::HEAD, Blow::Other, Attacker::Player, 10.0), Some(10.0));
     // ... and a flying one takes the arrow.
-    assert_eq!(dragon::hurt(Phase::HoldingPattern, dragon::HEAD, dragon::Blow::Arrow, 10.0), Some(10.0));
+    assert_eq!(dragon::hurt(Phase::HoldingPattern, dragon::HEAD, Blow::Arrow, Attacker::Player, 10.0), Some(10.0));
+    // `hurt@70-@87`: a blow whose causing entity is no player, and whose type is not in
+    // `#always_hurts_ender_dragons` (`#is_explosion` is its one entry), never reaches the health row —
+    // a skeleton's or a dispenser's arrow bounces off the boss.
+    assert_eq!(dragon::hurt(Phase::HoldingPattern, dragon::HEAD, Blow::Other, Attacker::Other, 10.0), None);
+    assert_eq!(dragon::hurt(Phase::HoldingPattern, dragon::HEAD, Blow::Arrow, Attacker::Other, 10.0), None);
+    assert_eq!(dragon::hurt(Phase::HoldingPattern, dragon::HEAD, Blow::Other, Attacker::Explosion, 10.0), Some(10.0));
+    // The gate stands after the two refusals and before the health row (`@59-@69`, then `@70-@87`): a
+    // player's blow under `0.01` is still refused, and a player's arrow at a seated dragon still is.
+    assert_eq!(dragon::hurt(Phase::HoldingPattern, dragon::HEAD, Blow::Other, Attacker::Explosion, 0.004), None);
+    assert_eq!(dragon::hurt(Phase::Dying, dragon::HEAD, Blow::Other, Attacker::Explosion, 10.0), None);
+    assert_eq!(dragon::hurt(Phase::SittingScanning, dragon::HEAD, Blow::Arrow, Attacker::Other, 10.0), None);
     // A quarter of 200: 51 knocks it off its seat, 50 does not (`>`).
     assert_eq!(dragon::SITTING_TAKEOFF_FRACTION, 0.25);
     assert!(!dragon::sitting_takeoff(50.0, 200.0));
@@ -435,7 +456,14 @@ fn the_clocks_restart_at_their_phases() {
     clocks.begin(Phase::SittingScanning);
     assert_eq!((clocks.scanning_time, clocks.flame_ticks), (0, 190));
     clocks.begin(Phase::SittingFlaming);
-    assert_eq!((clocks.flame_ticks, clocks.flame_count), (0, 1), "one round is already spent");
+    // `DragonSittingFlamingPhase.begin@5-@12`: `flameTicks = 0`, then `++flameCount` — the count is the
+    // sitting's, not the visit's, so it survives the visit and climbs one round each time.
+    assert_eq!((clocks.flame_ticks, clocks.flame_count), (0, 4), "the sitting's fourth round");
+    // `DragonLandingPhase.doServerTick@64-@80`: only a landing that reaches the podium clears it.
+    clocks.reset_flame_count();
+    assert_eq!(clocks.flame_count, 0);
+    clocks.begin(Phase::SittingFlaming);
+    assert_eq!(clocks.flame_count, 1, "the sitting after a landing spends its first round");
     clocks.begin(Phase::SittingAttacking);
     assert_eq!(clocks.attacking_ticks, 0);
     clocks.begin(Phase::ChargingPlayer);
@@ -446,6 +474,15 @@ fn the_clocks_restart_at_their_phases() {
     let before = clocks;
     clocks.begin(Phase::HoldingPattern);
     assert_eq!(clocks, before);
+    // A sitting loops scan, roar, flame and the flame's own `begin` is what counts the four: the
+    // `doServerTick@20-@25` `flameCount >= 4` is the takeoff a `= 1` begin could never reach.
+    let mut sitting = Clocks::default();
+    assert_eq!(sitting.flame_count, 0, "a new dragon has spent no round");
+    for round in 1..=dragon::FLAME_ROUNDS {
+        sitting.begin(Phase::SittingFlaming);
+        assert_eq!(sitting.flame_count, round);
+    }
+    assert!(sitting.flame_count >= dragon::FLAME_ROUNDS);
     assert_eq!(dragon::ROAR_DURATION, 40);
     assert_eq!(dragon::FLAME_DURATION, 200);
     assert_eq!(dragon::FLAME_ROUNDS, 4);
