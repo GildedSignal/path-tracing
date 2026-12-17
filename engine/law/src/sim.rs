@@ -1072,10 +1072,15 @@ impl SimPlayer {
         Self { state: crate::PlayerState { position, yaw, pitch, ..Default::default() }, input, ..Self::default() }
     }
 
-    /// The slots the inventory holds, in the order `Inventory.save` writes them (slot index),
-    /// indexed from 0 as the trace's `Inventory[i]` paths are.
+    /// The slots the inventory holds, in the order the trace's `Inventory[i]` paths are indexed:
+    /// `Inventory.save` writes them by slot, but the listing's `named` sorts any list whose entries
+    /// all carry an `id` string by that id (stable), so the paths are ordered by item, ties keeping
+    /// the slot order.
     pub fn inventory(&self) -> Vec<(usize, Stack)> {
-        self.slots.iter().filter(|(_, s)| s.count > 0).map(|(slot, s)| (*slot, *s)).collect()
+        let mut stacks: Vec<(usize, Stack)> =
+            self.slots.iter().filter(|(_, s)| s.count > 0).map(|(slot, s)| (*slot, *s)).collect();
+        stacks.sort_by(|a, b| a.1.item.cmp(b.1.item));
+        stacks
     }
 
     /// `InteractionHand.values()`: the selected hotbar slot's stack and the off hand's (slot 40).
