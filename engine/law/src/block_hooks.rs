@@ -894,3 +894,550 @@ pub mod scheduled {
         comparator::should_turn_on(input, side, mode)
     }
 }
+
+// ---- 5. Gameplay blocks (Mojang 26.2): one law per entry point, at its bytecode offsets. Four are
+// ---- another file's and only named: the powder's `shouldSolidify` (`falling`), the composter's
+// ---- `addItem`/`tick` (`place`), the bulb's crossing (`redstone::copper_bulb`), the bed's blast.
+
+/// `BedBlock.useWithoutItem` (`@0-241`), in the jar's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BedUse {
+    /// `@0-10`: `SUCCESS_SERVER` before anything is read.
+    Client,
+    /// `@45-56`: the foot's `FACING` cell is not a bed, so the click is `CONSUME`.
+    HeadMissing,
+    /// `@73-180`: the error overlay, both halves removed, then `Blast::BED` at the head's centre.
+    Explodes,
+    /// `@197-203`: `OCCUPIED` and a villager woke (`kickVillagerOutOfBed`, `AABB(pos)`).
+    OccupiedKicked,
+    /// `@206-213`: `OCCUPIED`, and the overlay says `"block.minecraft.bed.occupied"` (`@208-210`).
+    OccupiedShown,
+    /// `@220-236`: `player.startSleepInBed`.
+    Sleep,
+}
+/// `BedBlock.useWithoutItem` (`@0-241`): the `BedRule` is read at the **head** (`@57-71`), which is
+/// why the foot's half is resolved first; `other_half_is_bed` is that read.
+pub const fn bed_use(
+    is_client: bool,
+    is_head: bool,
+    other_half_is_bed: bool,
+    explodes: bool,
+    occupied: bool,
+    villager_woken: bool,
+) -> BedUse {
+    if is_client {
+        return BedUse::Client;
+    }
+    if !is_head && !other_half_is_bed {
+        return BedUse::HeadMissing;
+    }
+    if explodes {
+        return BedUse::Explodes;
+    }
+    if occupied {
+        return if villager_woken { BedUse::OccupiedKicked } else { BedUse::OccupiedShown };
+    }
+    BedUse::Sleep
+}
+/// `BedBlock.useWithoutItem @108-125`: the half that goes with the head is
+/// `pos.relative(FACING.getOpposite())`; `@24-38` walks a foot to `pos.relative(FACING)`.
+#[inline]
+pub fn bed_other_half(pos: BlockPos, facing: Direction) -> BlockPos {
+    let step = facing.opposite().step();
+    [pos[0] + step[0], pos[1] + step[1], pos[2] + step[2]]
+}
+/// `BedBlock.getStateForPlacement @0-67`: the head's cell must be replaceable and inside the border.
+#[inline]
+pub const fn bed_placement_allowed(other_half_replaceable: bool, within_border: bool) -> bool {
+    other_half_replaceable && within_border
+}
+
+/// `BITES` is `BITES_0_6`; `getOutputSignal @0-6` is `(7 - bites) * 2` — `14` uncut, `2` at the end.
+pub const CAKE_MAX_BITES: u8 = 6;
+#[inline]
+pub const fn cake_output_signal(bites: u8) -> i32 {
+    (7 - bites as i32) * 2
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CakeEat {
+    /// `@62-87`: the next slice, `setBlock(..., 3)`.
+    Slice(u8),
+    /// `@91-106`: `removeBlock(pos, false)` and `BLOCK_DESTROY`, no drop.
+    Finished,
+}
+/// `CakeBlock.eat` (`@0-115`): `!player.canEat(false)` is `PASS` (`@0-11`); else `2` food, `0.1f`
+/// saturation and the `EAT` event, then `BITES + 1` — or the cake goes at its last value.
+pub const fn cake_eat(can_eat: bool, bites: u8) -> Option<CakeEat> {
+    if !can_eat {
+        return None;
+    }
+    if bites < CAKE_MAX_BITES {
+        Some(CakeEat::Slice(bites + 1))
+    } else {
+        Some(CakeEat::Finished)
+    }
+}
+/// `CakeBlock.canSurvive @0-13` is `getBlockState(pos.below()).isSolid()`; `updateShape @0-42`
+/// answers `AIR` on a `DOWN` change when it fails.
+#[inline]
+pub const fn cake_shape_becomes_air(dir: Direction, below_solid: bool) -> bool {
+    matches!(dir, Direction::Down) && !below_solid
+}
+
+/// `Blocks` builds `CampfireBlock(true, 1, …)` (`lambda$static$310`) and `(false, 2, …)`
+/// (`lambda$static$311`); `<init>@10-12` stores the number `entityInside` hurts by.
+pub const CAMPFIRE_FIRE_DAMAGE: i32 = 1;
+pub const SOUL_CAMPFIRE_FIRE_DAMAGE: i32 = 2;
+/// `CampfireBlock.entityInside @0-55`: `LIT` and a living body take `(float) fireDamage` with
+/// `damageSources().campfire()`, and the parent's hook runs on every path.
+#[inline]
+pub const fn campfire_burns(lit: bool, fire_damage: i32, living: bool) -> Option<f32> {
+    if lit && living { Some(fire_damage as f32) } else { None }
+}
+/// `CampfireBlock.onProjectileHit @0-95`: server, burning, `mayInteract`, not lit, not waterlogged —
+/// then `LIT = true` with flags `11` (`@88-90`).
+#[inline]
+pub const fn campfire_projectile_lights(
+    server: bool,
+    projectile_on_fire: bool,
+    may_interact: bool,
+    lit: bool,
+    waterlogged: bool,
+) -> bool {
+    server && projectile_on_fire && may_interact && !lit && !waterlogged
+}
+/// `CampfireBlock.placeLiquid @0-140`: a water source floods a campfire that is not waterlogged; the
+/// flame it had is extinguished first (`@42-78`, sound then `dowse`), then `WATERLOGGED = true,
+/// LIT = false` with flags `3` and the fluid's own tick. `Some(lit_before)` is that flame.
+#[inline]
+pub const fn campfire_place_liquid(waterlogged: bool, is_water: bool, lit: bool) -> Option<bool> {
+    if waterlogged || !is_water { None } else { Some(lit) }
+}
+/// `CampfireBlock.isSmokeyPos @0-80` (a bee's sedation): down `1..=5`, a lit campfire is smoke; a
+/// cell meeting `SHAPE_VIRTUAL_POST` (`Block.column(4.0, 0.0, 16.0)`) ends it with the cell below.
+/// Each answer is `(lit, blocks_post, lit_below)`; `getTicker @0-98` cooks while `lit`.
+pub fn campfire_sedates(mut column: impl FnMut(i32) -> (bool, bool, bool)) -> bool {
+    for i in 1..=5 {
+        let (lit, blocks_post, lit_below) = column(i);
+        if lit {
+            return true;
+        }
+        if blocks_post {
+            return lit_below;
+        }
+    }
+    false
+}
+
+/// `Vec3.offsetRandomXZ @0-29` is `(nextFloat() - 0.5f) * 0.7f` on x and z, in f32 then widened;
+/// `extractProduce @7-17` starts at `atLowerCornerWithOffset(pos, 0.5, 1.01, 0.5)`, and the entity's `setDefaultPickUpDelay` is `10`.
+pub const COMPOSTER_PRODUCE_SPREAD: f32 = 0.7;
+pub const COMPOSTER_PRODUCE_XZ: f64 = 0.5;
+pub const COMPOSTER_PRODUCE_Y: f64 = 1.01;
+/// `ComposterBlock.extractProduce @0-105`: the bone meal's position from the two `nextFloat` draws,
+/// `first` then `second`.
+#[inline]
+pub fn composter_produce_pos(pos: BlockPos, first: f32, second: f32) -> Vec3 {
+    let spread = |f: f32| f64::from((f - 0.5) * COMPOSTER_PRODUCE_SPREAD);
+    Vec3::new(
+        f64::from(pos[0]) + COMPOSTER_PRODUCE_XZ + spread(first),
+        f64::from(pos[1]) + COMPOSTER_PRODUCE_Y,
+        f64::from(pos[2]) + COMPOSTER_PRODUCE_XZ + spread(second),
+    )
+}
+/// `ComposterBlock.useItemOn @0-125`, which gates `addItem` (`place::composter_add_item`) only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComposterUse {
+    /// `@15-34`, `@109-124`: `READY` (`8`) or not compostable — the parent's answer.
+    Pass,
+    /// `@37-41`, and the client at `@44-48`: full but not ready (`7`), `SUCCESS`, nothing written.
+    Holds,
+    /// `@51-102`: the server runs `addItem` and `levelEvent(1500, pos, moved ? 1 : 0)`, awards
+    /// `ITEM_USED` and shrinks the stack.
+    Fills,
+}
+#[inline]
+pub const fn composter_use_item_on(level: u8, in_table: bool) -> ComposterUse {
+    if level >= crate::place::COMPOSTER_READY || !in_table {
+        ComposterUse::Pass
+    } else if level >= crate::place::COMPOSTER_MAX_LEVEL {
+        ComposterUse::Holds
+    } else {
+        ComposterUse::Fills
+    }
+}
+
+/// `ConcretePowderBlock.onLand @0-24`: `shouldSolidify` (`falling::concrete_powder_should_solidify`)
+/// decides whether the landed cell becomes concrete with flags `3`; `getStateForPlacement @0-42`
+/// asks it of the **replaced** cell, so powder placed into water is concrete at once.
+#[inline]
+pub const fn concrete_powder_on_land(should_solidify: bool) -> Option<i32> {
+    if should_solidify { Some(update_flags::ALL) } else { None }
+}
+
+/// `CopperBulbBlock.checkAndFlip @0-117`: the crossing is `redstone::copper_bulb`'s (`@7-25` no-op
+/// when `flag == POWERED`, `@29-56` the falling-edge `LIT` cycle); the sound is the **new** light's
+/// (`@58-90`, `SoundSource.BLOCKS`) and the write is `POWERED = flag`, flags `3` (`@93-115`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopperBulbSound {
+    TurnOn,
+    TurnOff,
+}
+/// `checkAndFlip @0-117`: `Some((lit, powered, sound))` is the state to write and the sound to play.
+#[inline]
+pub const fn copper_bulb_flip(
+    lit: bool,
+    powered: bool,
+    signal: bool,
+) -> Option<(bool, bool, CopperBulbSound)> {
+    match crate::redstone::copper_bulb::check_and_flip(lit, powered, signal) {
+        None => None,
+        Some((lit, powered)) => Some((
+            lit,
+            powered,
+            if lit { CopperBulbSound::TurnOn } else { CopperBulbSound::TurnOff },
+        )),
+    }
+}
+/// `CopperBulbBlock.onPlace @0-34`: only when the block changed (`!state.is(oldState.getBlock())`)
+/// and on a server; `neighborChanged @0-22`: a server only.
+#[inline]
+pub const fn copper_bulb_runs(block_changed: bool, is_server: bool) -> bool {
+    block_changed && is_server
+}
+
+/// `AGE`'s last value: a flower at `5` is dead and its random tick returns at `@43-49`.
+pub const CHORUS_DEAD_AGE: i32 = 5;
+/// `placeGrownFlower @24-30` / `placeDeadFlower @24-30`, both written with flags `2`.
+pub const CHORUS_GROWN_EVENT: i32 = 1033;
+pub const CHORUS_DEAD_EVENT: i32 = 1034;
+/// What the cell below a chorus flower is, as the flower reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChorusBelow {
+    /// `BlockTags.SUPPORTS_CHORUS_FLOWER`.
+    Support,
+    /// `ChorusFlowerBlock.plant`.
+    Plant,
+    Air,
+    Other,
+}
+/// `ChorusFlowerBlock.randomTick @95-159`: `i` starts at `1` and grows per plant walking down (four
+/// steps, `@101-104`); `supported` (`@150`) is set when the walk stops on the support tag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChorusRun {
+    pub plants: i32,
+    pub supported: bool,
+}
+#[inline]
+pub fn chorus_run(mut below: impl FnMut(i32) -> ChorusBelow) -> ChorusRun {
+    let mut run = ChorusRun { plants: 1, supported: false };
+    for _ in 0..4 {
+        match below(run.plants + 1) {
+            ChorusBelow::Plant => run.plants += 1,
+            ChorusBelow::Support => {
+                run.supported = true;
+                return run;
+            }
+            _ => return run,
+        }
+    }
+    run
+}
+/// `ChorusFlowerBlock.randomTick @50-207`: whether this tick grows. `age >= 5` returns (`@43-49`);
+/// a support below grows without a draw (`@66-80`); a plant below grows when
+/// `j < 2 || j <= nextInt(supported ? 5 : 4)` (`@162-191`, `@187` skips the flag when `j > draw`);
+/// air below grows (`@196-205`); anything else does not. `draw` is that `nextInt`.
+pub const fn chorus_can_grow(age: i32, below: ChorusBelow, run: ChorusRun, draw: i32) -> bool {
+    if age >= CHORUS_DEAD_AGE {
+        return false;
+    }
+    match below {
+        ChorusBelow::Support | ChorusBelow::Air => true,
+        ChorusBelow::Plant => run.plants < 2 || run.plants <= draw,
+        ChorusBelow::Other => false,
+    }
+}
+/// `randomTick @0-27`: `isEmptyBlock(pos.above()) && above.getY() <= level.getMaxY()`.
+#[inline]
+pub const fn chorus_flower_ticks(above_empty: bool, y: i32, max_y: i32) -> bool {
+    above_empty && y <= max_y
+}
+/// `randomTick @271-286`: `k = nextInt(4)`, plus one when the walk found support.
+#[inline]
+pub const fn chorus_sideways_attempts(supported: bool, draw: i32) -> i32 {
+    draw + supported as i32
+}
+/// `randomTick @320-352`: the sideways cell, its floor and its other horizontal neighbours are
+/// empty (`@341-349` excludes the direction's opposite). `@375-408`: a grown attempt leaves a
+/// plant in the flower's own cell (`@380-398`); no grown attempt kills it (`@402-405`).
+#[inline]
+pub const fn chorus_sideways_ok(cell_empty: bool, below_empty: bool, others_empty: bool) -> bool {
+    cell_empty && below_empty && others_empty
+}
+/// A cell as `ChorusPlantBlock` classifies it, and as the flower's neighbours read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChorusCell {
+    /// `state.is(this)`.
+    Plant,
+    /// `state.is(Blocks.CHORUS_FLOWER)`.
+    Flower,
+    /// `state.is(BlockTags.SUPPORTS_CHORUS_PLANT)`.
+    Support,
+    Air,
+    Other,
+}
+/// `ChorusFlowerBlock.canSurvive @0-135`: a plant or the support tag below is enough; air below
+/// survives only with exactly one plant neighbour and every other neighbour air (a second plant
+/// `@106-112`, a non-air non-plant `@127-128`, the answer `@132-134`).
+pub fn chorus_flower_can_survive(below: ChorusBelow, sides: [ChorusCell; 4]) -> bool {
+    match below {
+        ChorusBelow::Plant | ChorusBelow::Support => return true,
+        ChorusBelow::Other => return false,
+        ChorusBelow::Air => {}
+    }
+    let mut seen = false;
+    for side in sides {
+        match side {
+            ChorusCell::Plant if seen => return false,
+            ChorusCell::Plant => seen = true,
+            ChorusCell::Air => {}
+            _ => return false,
+        }
+    }
+    seen
+}
+/// `ChorusFlowerBlock.updateShape @0-45`: any face but `UP` on a cell that no longer survives owes
+/// `scheduleTick(pos, this, 1)`; `UP` never asks. `tick @0-16` and `ChorusPlantBlock.tick @0-16`
+/// are one body: a cell that no longer survives is `destroyBlock(pos, true)`.
+#[inline]
+pub const fn chorus_flower_update_shape(dir: Direction, can_survive: bool) -> Option<u32> {
+    if !matches!(dir, Direction::Up) && !can_survive { Some(1) } else { None }
+}
+
+/// `ChorusPlantBlock.getStateWithConnections @0-315`, as `[down, up, north, east, south, west]`:
+/// `DOWN` also accepts the support tag (`@77-110`); `UP` and the sides accept the plant or the flower (`@124-308`).
+pub fn chorus_plant_connections(
+    below: ChorusCell,
+    above: ChorusCell,
+    sides: [ChorusCell; 4],
+) -> [bool; 6] {
+    let cell = |c: ChorusCell| matches!(c, ChorusCell::Plant | ChorusCell::Flower);
+    let [north, east, south, west] = sides;
+    [
+        cell(below) || below == ChorusCell::Support,
+        cell(above),
+        cell(north),
+        cell(east),
+        cell(south),
+        cell(west),
+    ]
+}
+/// One horizontal neighbour from `ChorusPlantBlock.canSurvive` (`@73-142`): this plant (and whether
+/// the cell below it is a plant or the support tag), or air. Anything else ends the loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChorusSide {
+    pub plant: bool,
+    pub supported_below: bool,
+    pub air: bool,
+}
+/// `ChorusPlantBlock.canSurvive @0-171`: `both = !above.isAir() && !below.isAir()`; a plant
+/// neighbour with `both` fails (`@100-106`), one supported from below succeeds (`@107-141`), a
+/// non-plant neighbour that is not air fails (`@119-128`); after the loop the answer is the cell below (`@145-170`).
+pub fn chorus_plant_can_survive(
+    below: ChorusCell,
+    above_is_air: bool,
+    sides: [ChorusSide; 4],
+) -> bool {
+    let both = !above_is_air && below != ChorusCell::Air;
+    for side in sides {
+        if side.plant {
+            if both {
+                return false;
+            }
+            if side.supported_below {
+                return true;
+            }
+        } else if !side.air {
+            return false;
+        }
+    }
+    matches!(below, ChorusCell::Plant | ChorusCell::Support)
+}
+/// `ChorusPlantBlock.updateShape @0-110`: a doomed cell owes `scheduleTick(pos, this, 1)` (`@10-15`)
+/// and keeps `PipeBlock.updateShape`'s answer; a surviving one writes the changed face's property
+/// (`@84-109`) to `neighborState.is(this) || neighborState.is(CHORUS_FLOWER) || (dir == DOWN && neighborState.is(SUPPORTS_CHORUS_PLANT))`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChorusPlantShape {
+    Schedule(u32),
+    Set(bool),
+}
+#[inline]
+pub const fn chorus_plant_update_shape(
+    can_survive: bool,
+    dir: Direction,
+    neighbour: ChorusCell,
+) -> ChorusPlantShape {
+    if !can_survive {
+        return ChorusPlantShape::Schedule(1);
+    }
+    let value = matches!(neighbour, ChorusCell::Plant | ChorusCell::Flower)
+        || (matches!(dir, Direction::Down) && matches!(neighbour, ChorusCell::Support));
+    ChorusPlantShape::Set(value)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GolemKind {
+    Snow,
+    Iron,
+    Copper,
+}
+/// One golem pattern: the aisle rows top first (`BlockPatternBuilder.aisle`, whose first string is
+/// height `0` — `translateAndRotate` moves `up * -y`), the cell the golem snaps to (`match.getBlock(x, y, z)`), and the copper golem's chest cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GolemPattern {
+    pub golem: GolemKind,
+    pub aisle: &'static [&'static str],
+    /// `trySpawnGolem@39-42`, `@101-104`, `@157-160`.
+    pub spawn: (i32, i32, i32),
+    /// `replaceCopperBlockWithChest @1-3`: `(0, 1, 0)`, the copper block under the pumpkin.
+    pub chest: Option<(i32, i32, i32)>,
+}
+/// `getOrCreate*GolemFull` (`@0-72`, `@0-85`, `@0-65`) in `trySpawnGolem`'s order (`@1-51`,
+/// `@52-113`, `@114-187`): `^` pumpkin, `#` the material, `~` air.
+pub const GOLEM_PATTERNS: [GolemPattern; 3] = [
+    GolemPattern { golem: GolemKind::Snow, aisle: &["^", "#", "#"], spawn: (0, 2, 0), chest: None },
+    GolemPattern { golem: GolemKind::Iron, aisle: &["~^~", "###", "~#~"], spawn: (1, 2, 0), chest: None },
+    GolemPattern { golem: GolemKind::Copper, aisle: &["^", "#"], spawn: (0, 0, 0), chest: Some((0, 1, 0)) },
+];
+/// A cell of a golem pattern, as its material predicates read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GolemCell {
+    Pumpkin,
+    Snow,
+    Iron,
+    Copper,
+    Air,
+    Other,
+}
+/// What `trySpawnGolem` does when a pattern matched: `clearPatternBlocks @0-79` sets every pattern
+/// cell to air with flags `2` and `levelEvent(2001, pos, id)`; `spawnGolemInWorld @0-107` snaps the
+/// entity to `at + (0.5, 0.05, 0.5)`, triggers `SUMMONED_ENTITY` on players within `boundingBox.inflate(5.0)`, and calls `updatePatternBlocks @0-54`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GolemSpawn {
+    pub golem: GolemKind,
+    /// `IronGolem.setPlayerCreated(true)` (`@88-93`).
+    pub player_created: bool,
+    pub at: BlockPos,
+    pub clear: Vec<BlockPos>,
+    /// `replaceCopperBlockWithChest @0-65`: the cell that becomes the chest, facing the pumpkin.
+    pub chest: Option<BlockPos>,
+}
+/// `CarvedPumpkinBlock.trySpawnGolem @0-188`, called from `onPlace @0-20` only when the block
+/// changed. `cell(x, y, z)` answers in the pattern's frame — `(0, 0, 0)` the pumpkin, `+x` the
+/// width, `+y` **down** from the top row, `+z` the depth the patterns never use, so neither the pumpkin's `FACING` nor the match's forwards moves a cell.
+pub fn golem_trigger(
+    pumpkin: BlockPos,
+    cell: impl Fn(i32, i32, i32) -> GolemCell,
+) -> Option<GolemSpawn> {
+    for pattern in GOLEM_PATTERNS {
+        let matched = pattern.aisle.iter().enumerate().all(|(y, row)| {
+            row.chars().enumerate().all(|(x, key)| {
+                let want = match key {
+                    '^' => GolemCell::Pumpkin,
+                    '#' => match pattern.golem {
+                        GolemKind::Snow => GolemCell::Snow,
+                        GolemKind::Iron => GolemCell::Iron,
+                        GolemKind::Copper => GolemCell::Copper,
+                    },
+                    _ => GolemCell::Air,
+                };
+                cell(x as i32, y as i32, 0) == want
+            })
+        });
+        if !matched {
+            continue;
+        }
+        let at = |(x, y, z): (i32, i32, i32)| [pumpkin[0] + x, pumpkin[1] - y, pumpkin[2] + z];
+        let clear = pattern
+            .aisle
+            .iter()
+            .enumerate()
+            .flat_map(|(y, row)| (0..row.chars().count()).map(move |x| (x as i32, y as i32, 0)))
+            .map(at)
+            .collect();
+        return Some(GolemSpawn {
+            golem: pattern.golem,
+            player_created: pattern.golem == GolemKind::Iron,
+            at: at(pattern.spawn),
+            clear,
+            chest: pattern.chest.map(at),
+        });
+    }
+    None
+}
+
+/// `DirtPathBlock.canSurvive @0-36`: `!above.isSolid() || above.getBlock() instanceof FenceGateBlock`.
+/// `updateShape @0-45`: only `UP` asks, and a `UP` that broke the survival owes
+/// `scheduleTick(pos, this, 1)`; `tick @0-7` then runs `FarmlandBlock.turnToDirt(null, ...)`.
+/// `getStateForPlacement @0-46` places dirt with its entities pushed up instead of a path.
+#[inline]
+pub const fn dirt_path_can_survive(above_solid: bool, above_fence_gate: bool) -> bool {
+    !above_solid || above_fence_gate
+}
+#[inline]
+pub const fn dirt_path_update_shape(dir: Direction, can_survive: bool) -> Option<u32> {
+    if matches!(dir, Direction::Up) && !can_survive { Some(1) } else { None }
+}
+
+/// `BuddingAmethystBlock.randomTick @0-11`: `if (random.nextInt(5) != 0) return`; `@203-211` writes
+/// with `setBlockAndUpdate` (flags `3`). `DIRECTIONS = Direction.values()` (`<clinit>@11-14`), so
+/// the second draw indexes the enum order, `Direction::ALL`.
+pub const BUDDING_AMETHYST_GATE: i32 = 5;
+#[inline]
+pub const fn budding_direction(draw: i32) -> Direction {
+    Direction::ALL[(draw.rem_euclid(6)) as usize]
+}
+/// The neighbour a bud grows into, as `randomTick` (`@37-155`) reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AmethystCell {
+    Air,
+    /// `Blocks.WATER` with a full fluid state (`canClusterGrowAtState @7-24`); flowing water is
+    /// `Other` to that test.
+    Water,
+    /// A bud or cluster: its size, its `FACING`, and whether its fluid state is water.
+    Bud { size: AmethystSize, facing: Direction, fluid_is_water: bool },
+    Other,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AmethystSize {
+    Small,
+    Medium,
+    Large,
+    Cluster,
+}
+/// What one random tick writes into the neighbour cell: the block, at its default state with
+/// `FACING` set, and `WATERLOGGED = state.getFluidState().is(Fluids.WATER)` (`@178-195`) — the **neighbour's** fluid, read before the write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuddingGrowth {
+    pub bud: &'static str,
+    pub waterlogged: bool,
+}
+/// `BuddingAmethystBlock.randomTick @48-155`: air grows a small bud, and each size grows one step
+/// only when its `FACING` is the drawn direction; anything else writes nothing.
+pub fn budding_growth(cell: AmethystCell, dir: Direction) -> Option<BuddingGrowth> {
+    let (bud, waterlogged) = match cell {
+        AmethystCell::Air => ("small_amethyst_bud", false),
+        AmethystCell::Water => ("small_amethyst_bud", true),
+        AmethystCell::Bud { size: AmethystSize::Small, facing, fluid_is_water } if facing == dir => {
+            ("medium_amethyst_bud", fluid_is_water)
+        }
+        AmethystCell::Bud { size: AmethystSize::Medium, facing, fluid_is_water } if facing == dir => {
+            ("large_amethyst_bud", fluid_is_water)
+        }
+        AmethystCell::Bud { size: AmethystSize::Large, facing, fluid_is_water } if facing == dir => {
+            ("amethyst_cluster", fluid_is_water)
+        }
+        _ => return None,
+    };
+    Some(BuddingGrowth { bud, waterlogged })
+}
