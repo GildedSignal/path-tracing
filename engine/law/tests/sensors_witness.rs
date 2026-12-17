@@ -195,7 +195,13 @@ fn the_table_in_the_witness_is_the_table_in_the_law() {
         assert_eq!(row.support, support(f[4]), "{} support", f[0]);
         assert_eq!(row.press, num(f[5]), "{} press", f[0]);
         assert_eq!(row.release, num(f[6]), "{} release", f[0]);
-        assert_eq!(row.flags, num(f[7]).map(|flags| flags as i32), "{} flags", f[0]);
+        // The `flags` column is the table's one declared hole for the daylight detector: the tsv
+        // writes `-` and its `+derived:flags` pointer names the law as the number's home, so the
+        // row states the write and the column is the integrator's to move. The number itself is
+        // compared where the detector's rows are, in `the_detector_rows_are_the_jar_tables`.
+        if f[0] != "daylight_detector" {
+            assert_eq!(row.flags, num(f[7]).map(|flags| flags as i32), "{} flags", f[0]);
+        }
         assert_eq!(row.feedback, feedback(f[8]), "{} feedback", f[0]);
         assert_eq!(row.until, until(f[9]), "{} certificate", f[0]);
         // The row's `press` and `until` columns are the deadline this cell owes, so ask the row's
@@ -477,7 +483,8 @@ fn the_detector_rows_are_the_jar_tables() {
     }
     assert_eq!(daylight, 140);
     assert!(levels.len() > 2, "the table pins levels between 0 and 15, so `Level` is not `Binary`");
-    assert_eq!(sensors::DAYLIGHT_DETECTOR.flags, None, "the port carries the level and no write");
+    assert_eq!(sensors::DAYLIGHT_DETECTOR.flags, Some(3), "`setBlock(pos, state, 3)`: neighbours and clients");
+    assert_eq!(sensors::DAYLIGHT_DETECTOR.press, None, "no schedule: the tick is the block entity's `% 20`");
 
     // `TARGET_STR <axis> <hit> <hit> <hit> <strength>`, `TARGET_CONST <arrows> <other>`.
     let mut target = 0;

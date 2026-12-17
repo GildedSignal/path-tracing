@@ -115,9 +115,11 @@ pub enum Feedback {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Until {
     /// The cell is the size of what it reads, so nothing inside it can move on its own: the plate,
-    /// the button, the wire, the hook, the observer, the daylight detector. The certificate ends at
-    /// an edit of the cell (or, for the hook, at the run changing under it), and there is no
-    /// deadline, because that emptiness is the proof.
+    /// the button, the wire, the hook, the observer. The certificate ends at an edit of the cell
+    /// (or, for the hook, at the run changing under it), and there is no deadline, because that
+    /// emptiness is the proof. The daylight detector is the column's one row whose field *does*
+    /// move on its own, and it moves on its block entity's cadence (`% 20` of the game clock,
+    /// [`daylight`]) rather than on a deadline this table could place.
     Edit,
     /// A box larger than its cause, with only a deadline to end it: the rail. `HOOK_DETECTOR_STEP`
     /// row `1 0 1 0 0 0` is a powered rail whose cart has gone and the jar answers `NoOp` — a
@@ -336,9 +338,10 @@ pub const OBSERVER: Sensor = Sensor {
 };
 
 /// The daylight detector (`DaylightDetectorBlock`): the sky's phase read as a level, on every face,
-/// announced nowhere. **The table's first hole**: `flags: None` — the port carries the level
-/// (`redstone::daylight`, `DAYLIGHT`'s 140 rows) and no write, no tick and no announcement.
-pub const DAYLIGHT_DETECTOR: Sensor = Sensor { sense: Sense::Sky, map: Map::Level, flags: None, ..BOX };
+/// announced nowhere, and written with flags `3` (`UPDATE_NEIGHBORS|UPDATE_CLIENTS`) when it moves.
+/// Its tick is its **block entity's**, not a schedule ([`daylight`]), so `press` and `release` stay
+/// empty and the cadence is the world's block-entity phase.
+pub const DAYLIGHT_DETECTOR: Sensor = Sensor { sense: Sense::Sky, map: Map::Level, flags: Some(3), ..BOX };
 
 /// The target (`TargetBlock`): a hit's radial offset as the field, `1..=15`, ended by the tick the
 /// hit put in the queue. The end's delay is the **trigger's**, not the block's, so the block is two
@@ -399,6 +402,42 @@ pub fn row(name: &str) -> Option<Sensor> {
 /// (`BUTTON_STAY_WOOD`, `PRESSURE_PLATE_PRESSED_TIME_STANDARD`) project it, so the hold is written
 /// once — in the row — and read by the constants the jar harness names.
 pub const fn press_of(row: Sensor) -> u32 { match row.press { Some(press) => press, None => 0 } }
+
+/// The daylight detector's own turn: the sky read through [`crate::weather::day`], on the one tick
+/// its block entity is handed.
+///
+/// `DaylightDetectorBlock` has no schedule — `getTicker` hands out `tickEntity` where the dimension
+/// has sky light, and `tickEntity @0-19` asks `getGameTime() % 20 == 0` before it reads the sky and
+/// the clock — so the row's `press` and `release` stay empty and the cadence is the world's: the
+/// block-entity phase walks the cells that hold one and asks this module on the beat.
+pub mod daylight {
+    use super::DAYLIGHT_DETECTOR;
+
+    /// `tickEntity @0-19`: `level.getGameTime() % 20L == 0L`.
+    pub const PERIOD: i64 = 20;
+
+    /// Is the detector handed this tick?
+    #[inline]
+    pub const fn beats(game_time: i64) -> bool { game_time % PERIOD == 0 }
+
+    /// `updateSignalStrength @0-127` as the row's field: `getBrightness(SKY, pos) - getSkyDarken`,
+    /// the clock's sun angle and the cell's own `inverted` make the level, and the row maps it.
+    #[inline]
+    pub fn level(sky_light: u8, sky_darken: i32, sun_angle: f32, inverted: bool) -> u8 {
+        let brightness = i32::from(sky_light) - sky_darken;
+        DAYLIGHT_DETECTOR.field(crate::redstone::daylight::update_signal_strength(brightness, sun_angle, inverted))
+    }
+
+    /// One beat: the field the cell should hold and the flags its write carries
+    /// (`setBlock(pos, state, flags)`), or `None` when the level stands and nothing is written.
+    /// `held` is the `power` the cell carries now, and the flags are the row's, so no caller
+    /// restates the number.
+    #[inline]
+    pub fn tick(held: u8, sky_light: u8, sky_darken: i32, sun_angle: f32, inverted: bool) -> Option<(u8, i32)> {
+        let level = level(sky_light, sky_darken, sun_angle, inverted);
+        (level != held).then(|| (level, DAYLIGHT_DETECTOR.flags.expect("the detector's row names its flags")))
+    }
+}
 
 /// A row's deadline as an **entry on the wheel**: the one cause a press leaves in the calendar, and
 /// the silence after it.

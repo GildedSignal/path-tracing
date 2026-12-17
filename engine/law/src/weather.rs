@@ -1,4 +1,4 @@
-//! The sky: a slow global clock, and the rows it answers about a cell.
+//! The sky: a slow global clock, the day's own clock, and the rows it answers about a cell.
 //!
 //! `Sky::advance` is **clock** rows — two timers count down a tick and toggle their switch on the
 //! tick they land on 0 (`Crossing`), the clear-weather timer cools onto its pin (`Cooldown`), the two
@@ -9,7 +9,8 @@
 //!
 //! Jar: every constant and comparison below is read from `minecraft-26.2-server.jar`
 //! (`META-INF/versions/26.2/server-26.2.jar`, class major 69), cited as `Class.method@offset`; the
-//! rows those citations answer are `tests/data/weather.tsv`, played by `tests/weather_witness.rs`.
+//! rows those citations answer are `tests/data/weather.tsv` (`tests/weather_witness.rs`) and the
+//! timeline's `data/minecraft/timeline/day.json` (`tests/day_timeline_witness.rs`).
 
 use crate::basis::clock::{Crossing, COOLDOWN};
 
@@ -406,4 +407,182 @@ pub enum Difficulty {
 #[inline]
 pub fn strike_ignites(visual_only: bool, can_spread_fire: bool, air: bool, fire_survives: bool) -> bool {
     !visual_only && can_spread_fire && air && fire_survives
+}
+
+/// One keyframe of a track (`Keyframe`): a tick inside the clock's turn, and the value there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Keyframe {
+    pub ticks: i32,
+    pub value: f32,
+}
+
+/// `EasingType`: what a segment's fraction becomes before the lerp — the two arms
+/// `data/minecraft/timeline/day.json` states, `linear` (the fraction itself) and `cubic_bezier`
+/// (four controls).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ease {
+    Linear,
+    Bezier([f32; 4]),
+}
+
+/// `EasingType$CubicBezier.NEWTON_RAPHSON_ITERATIONS`, its tolerance, and `MAX_STEP`.
+const EASE_STEPS: usize = 4;
+const EASE_EPSILON: f32 = 1.0e-5;
+const EASE_MAX_STEP: f32 = 0.25;
+
+/// `EasingType$CubicBezier$CubicCurve`: one axis of the Bezier, `((a t + b) t + c) t`.
+#[derive(Clone, Copy)]
+struct CubicCurve {
+    a: f32,
+    b: f32,
+    c: f32,
+}
+
+impl CubicCurve {
+    /// `curveFromControls @0-31`.
+    fn of(x1: f32, x2: f32) -> Self {
+        Self { a: 3.0 * x1 - 3.0 * x2 + 1.0, b: -6.0 * x1 + 3.0 * x2, c: 3.0 * x1 }
+    }
+    /// `CubicCurve.sample`.
+    fn sample(self, t: f32) -> f32 { ((self.a * t + self.b) * t + self.c) * t }
+    /// `CubicCurve.sampleGradient`.
+    fn gradient(self, t: f32) -> f32 { (3.0 * self.a * t + 2.0 * self.b) * t + self.c }
+}
+
+/// `EasingType$CubicBezier.solveT @0-82`: four Newton steps from the fraction, then a bisection
+/// from where they stopped. The jar's own solve, because the angle it produces is rounded to a
+/// level and a different solve is a different block state.
+///
+/// The bracket is the curve's turn, `[0, 1]`, so the Newton point enters it clamped and the halving
+/// ends when the bracket is one `f32` wide.
+fn solve_t(x: CubicCurve, f: f32) -> f32 {
+    let mut t = f;
+    for _ in 0..EASE_STEPS {
+        let err = x.sample(t) - f;
+        if err.abs() < EASE_EPSILON { return t; }
+        let gradient = x.gradient(t);
+        if gradient < EASE_EPSILON { break; }
+        t -= (err / gradient).clamp(-EASE_MAX_STEP, EASE_MAX_STEP);
+    }
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    let mut mid = t.clamp(lo, hi);
+    while lo < hi {
+        let err = x.sample(mid) - f;
+        if err.abs() < EASE_EPSILON { break; }
+        if err < 0.0 { lo = mid } else { hi = mid }
+        let half = (lo + hi) / 2.0;
+        if half == mid { break; }
+        mid = half;
+    }
+    mid
+}
+
+impl Ease {
+    /// `EasingType.apply(f)`: the fraction itself, or the Bezier's `y` at the `t` whose `x` is `f`.
+    #[inline]
+    pub fn apply(self, f: f32) -> f32 {
+        match self {
+            Self::Linear => f,
+            Self::Bezier([x1, y1, x2, y2]) => CubicCurve::of(y1, y2).sample(solve_t(CubicCurve::of(x1, x2), f)),
+        }
+    }
+}
+
+/// One track of a timeline: its keyframes in tick order, and the easing every segment between two
+/// of them shares.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Track {
+    pub ease: Ease,
+    pub keyframes: &'static [Keyframe],
+}
+
+impl Track {
+    /// `KeyframeTrackSampler.sample(ticks)`: the clock's tick folds into the turn, the first
+    /// segment whose end is past it answers, and its eased fraction lerps the segment's two values.
+    ///
+    /// The segments are `bakeSegments`'s, in its order: the turn's seam first (`@83-117`, the last
+    /// keyframe a period back), then each pair (`addSegmentsFromKeyframes`), then the seam after
+    /// (`@123-168`, the first keyframe a period on). A tick on a keyframe reads that keyframe — the
+    /// segment ending there answers its own `toValue` (`sample @30-46`) — which is also why a
+    /// repeated tick's segment never answers.
+    pub fn sample(self, ticks: i64, period: i32) -> f32 {
+        let keys = self.keyframes;
+        let Some(&first) = keys.first() else { return 0.0 };
+        if keys.len() == 1 { return first.value; }
+        let n = keys.len();
+        let t = ticks.rem_euclid(i64::from(period)) as i32;
+        let segment = |s: usize| match s {
+            0 => (keys[n - 1].ticks - period, keys[n - 1].value, keys[0].ticks, keys[0].value),
+            s if s == n => (keys[n - 1].ticks, keys[n - 1].value, keys[0].ticks + period, keys[0].value),
+            s => (keys[s - 1].ticks, keys[s - 1].value, keys[s].ticks, keys[s].value),
+        };
+        let s = (0..=n).find(|s| t < segment(*s).2).unwrap_or(n);
+        let (from, from_value, to, to_value) = segment(s);
+        if t <= from { return from_value; }
+        if t >= to { return to_value; }
+        lerp(self.ease.apply((t - from) as f32 / (to - from) as f32), from_value, to_value)
+    }
+}
+
+/// `data/minecraft/timeline/day.json`: the `minecraft:overworld` clock's turn, and the two tracks
+/// the sky answers a cell from. The clock is `Level.getDayTime` — `ServerClockManager`'s
+/// `minecraft:overworld` instance, one tick a tick — which `/time set` writes and nothing else does.
+pub mod day {
+    use super::{Ease, Keyframe, Track};
+
+    /// `period_ticks`: one day.
+    pub const PERIOD: i32 = 24_000;
+    /// `minecraft:visual/sun_angle`, an `ANGLE_DEGREES` attribute (default `0.0`): its two
+    /// keyframes share noon, so the angle is `0` at `6000` exactly and eases to `360` by the next
+    /// noon — overhead where the cosine is `1`, so the detector is brightest there.
+    pub const SUN_ANGLE: Track = Track {
+        ease: Ease::Bezier([0.362, 0.241, 0.638, 0.759]),
+        keyframes: &[Keyframe { ticks: 6000, value: 360.0 }, Keyframe { ticks: 6000, value: 0.0 }],
+    };
+    /// `minecraft:gameplay/sky_light_level` (`multiply`): the fraction of the sky's own light,
+    /// `1.0` from `133` to `11867` and `0.26666668` from `13670` to `22330`, linear between. The
+    /// ramps are what a sunrise and a sunset are, as the sky's arithmetic sees them.
+    pub const SKY_LIGHT_LEVEL: Track = Track {
+        ease: Ease::Linear,
+        keyframes: &[
+            Keyframe { ticks: 133, value: 1.0 },
+            Keyframe { ticks: 11867, value: 1.0 },
+            Keyframe { ticks: 13670, value: 0.26666668 },
+            Keyframe { ticks: 22330, value: 0.26666668 },
+        ],
+    };
+    /// `day.json`'s `time_markers`: the four names `/time set` accepts, and the tick each stands on.
+    pub const MARKERS: [(&str, i32); 4] =
+        [("day", 1000), ("noon", 6000), ("night", 13000), ("midnight", 18000)];
+
+    /// The tick a `/time set` name stands for, or `None` when the name is not one of the day's.
+    pub fn marker(name: &str) -> Option<i32> {
+        MARKERS.iter().find(|(n, _)| *n == name).map(|(_, ticks)| *ticks)
+    }
+
+    /// `minecraft:visual/sun_angle` at a clock tick, in degrees.
+    #[inline]
+    pub fn sun_angle(clock: i64) -> f32 { SUN_ANGLE.sample(clock, PERIOD) }
+
+    /// `minecraft:gameplay/sky_light_level` at a clock tick: the fraction of the sky's own light.
+    #[inline]
+    pub fn sky_light_level(clock: i64) -> f32 { SKY_LIGHT_LEVEL.sample(clock, PERIOD) }
+
+    /// `Level.updateSkyBrightness @0-25`: `(int)(15.0f - 15.0f * skyLightLevel)`, `0` at noon and
+    /// `11` at night; `getSkyDarken` is the field it stores. The `15.0f` is the light scale's top
+    /// (`light::MAX`), which is also `SKY_LIGHT_LEVEL`'s default before the modifier scales it.
+    #[inline]
+    pub fn sky_darken(clock: i64) -> i32 {
+        let max = f32::from(crate::light::MAX);
+        (max - max * sky_light_level(clock)) as i32
+    }
+
+    /// `ServerClockManager.moveToTimeMarker` with `ClockTimeMarker.resolveTimeToMoveTo`: a marker
+    /// moves the clock **forward** to its next turn — a whole day on when the clock already stands
+    /// on it (`durationToNext`: a distance of zero is a period).
+    pub fn forward_to(clock: i64, ticks: i32) -> i64 {
+        let period = i64::from(PERIOD);
+        let ahead = (i64::from(ticks) - clock.rem_euclid(period)).rem_euclid(period);
+        clock + if ahead == 0 { period } else { ahead }
+    }
 }
