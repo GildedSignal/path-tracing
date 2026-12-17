@@ -1028,6 +1028,34 @@ mod item_entity_tests {
         assert_eq!(bits_d(body.position.y), 0x4050000000000000);
     }
 
+    /// `ItemEntity.tick 221-253`: the move and its drag are skipped only when the body is on the
+    /// ground, its horizontal speed is at most `9.999999747378752E-6`, **and** its own gait is off —
+    /// `(tickCount + id) % 4 != 0`, where the jar's `tickCount` is 1 on the body's first walk. The
+    /// gait is a phase on the body's clock, not a countdown, so two items born a tick apart keep
+    /// different landings and the schedule is `Rest::at_rest`'s, never a per-tick counter.
+    #[test]
+    fn a_resting_item_moves_on_its_own_quarter_phase() {
+        let rest = Rest::at_rest(0, 7, 10, 0);
+        let landings: Vec<i32> = (1..=10).filter(|&t| rest.is_gait(t)).collect();
+        assert_eq!(landings, [1, 5, 9], "id 7 lands where (now + 7) % 4 == 0");
+        assert_eq!(rest.pickup_at, Some(10), "the delay counts down from the birth tick");
+        assert_eq!(rest.despawn_at, Some(LIFETIME));
+        assert!(rest.is_pickup(10) && !rest.is_pickup(9) && !rest.is_pickup(11));
+        let mut body = ItemBody {
+            position: Vec3::new(0.5, 1.0, 0.5),
+            velocity: Vec3::new(0.001, 0.0, 0.0),
+            on_ground: true,
+            rest,
+            ..ItemBody::default()
+        };
+        assert!(!tick(&mut body, 2, Fluid::None, 0.6, |_, _| None, |_, wanted| wanted).moved, "tick 2 is off the gait");
+        assert!(tick(&mut body, 5, Fluid::None, 0.6, |_, _| None, |_, wanted| wanted).moved, "tick 5 is the landing");
+        // One speed over the rest threshold is enough to run every tick, gait or not.
+        body.velocity = Vec3::new(0.01, 0.0, 0.0);
+        body.on_ground = true;
+        assert!(tick(&mut body, 6, Fluid::None, 0.6, |_, _| None, |_, wanted| wanted).moved);
+    }
+
     #[test]
     fn water_float_replays_jar() {
         // fluid.WATER.t1/t2 from v = (0.05, -0.12, -0.05): setFluidMovement, then the
