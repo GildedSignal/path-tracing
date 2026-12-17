@@ -3192,6 +3192,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             if push.distance > 0.0 {
                 body.position = body.position.plus(push.direction.vector(push.distance));
             }
+            // `Entity.move`'s last write (`setOnGroundWithMovement`, `Entity.txt:469-480`): the body
+            // is on the ground only when its own move was clipped downward and the wanted y was
+            // below zero. A stroke's push is the movement the sweep already resolved, so nothing
+            // clips it here and the push leaves the body off the ground, as a piston's does.
+            body.on_ground = false;
         }
 
         // The same stroke over the world's items. A cell a piston destroys in the block-event phase
@@ -4208,22 +4213,55 @@ impl<'a, W: World> SimWorld<'a, W> {
                     // before the move, from the ground it stood on at the tick's start.
                     let under = self.cell(crate::basis::body::below_cell(e.position)).model_block();
                     let friction = if e.on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
-                    // `LivingEntity.travel`: no `MoveControl` row yet, so the input is zero; the medium,
-                    // the move and the drag are the body's.
+                    // `LivingEntity.travel`: the body's own mind strokes the medium with the vector
+                    // `MoveControl` wrote, on the velocity the jump gate left; a body with no
+                    // schedule ([`crate::mob::row`] has none) strokes nothing.
                     let medium = crate::basis::body::fluid(self.fluid_height(bounds, FluidKind::Water), self.fluid_height(bounds, FluidKind::Lava), e.eye_height);
                     let (mut position, mut velocity, fall) = (e.position, e.velocity, e.fall_distance);
+                    let (mut input, mut yaw) = (Vec3::default(), e.yaw);
+                    if let Some(mind) = &e.mind {
+                        velocity = mind.velocity;
+                        input = crate::mob::stroke(mind, medium, e.on_ground, friction);
+                        yaw = mind.y_rot;
+                    }
                     if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
-                    let on_ground = crate::basis::body::travel(&mut position, &mut velocity, medium, friction,
+                    velocity = velocity.plus(input);
+                    let moved = crate::basis::body::travel(&mut position, &mut velocity, medium, friction,
                         |w| self.swept_move(bounds, w, fall),
                         |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
                         // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy`, after the move.
                         |p| { let b = self.cell(block_pos(Vec3::new(p.x, p.y - 0.2, p.z))).model_block(); (b.bounce as f64, b.suppresses_bounce) },
-                    ).below();
+                    );
+                    let on_ground = moved.below();
+                    // `Entity.move`'s tail, `checkFallDamage`: the fall this move added (`dy < 0` and dry,
+                    // as a `float`), then on the ground `Block.fallOn`'s price for the cell under the body
+                    // (`getOnPosLegacy`), and `LivingEntity.calculateFallDamage`'s floor of it against the
+                    // three blocks every body falls free. A body that takes the damage makes its hurt
+                    // sound, and `LivingEntity.getVoicePitch` draws two `nextFloat`s of its own random
+                    // (`LivingEntity.txt:5981-5996`); the health it would spend is the health row's, which
+                    // no mob's trace holds yet.
+                    let fall = if medium != crate::basis::body::Fluid::Water && moved.moved.y < 0.0 { fall - (moved.moved.y as f32) as f64 } else { fall };
+                    let hurt = on_ground && fall > 0.0 && {
+                        let under = self.cell(block_pos(Vec3::new(position.x, position.y - 0.2, position.z))).model_block();
+                        let (distance, multiplier) = crate::core::fall_on(&under, fall);
+                        crate::math::floor((distance + 1.0e-6 - 3.0) * multiplier as f64) >= 1
+                    };
+                    let ambient = crate::mob::schedule(e.kind).map_or(80, |s| s.ambient);
                     let wet = self.fluid_height(Aabb::from_bottom(position, e.width, e.height), FluidKind::Water) > 0.0;
                     let em = &mut self.living_entities[i];
                     em.position = position;
                     em.velocity = velocity;
                     em.on_ground = on_ground;
+                    em.yaw = yaw;
+                    em.fall_distance = if on_ground { 0.0 } else { fall };
+                    if hurt {
+                        if let Some(mind) = em.mind.as_mut() { mind.hurt(ambient, &mut em.random); }
+                    }
+                    // The mind is the body: what the move did to the box is what the next tick's
+                    // navigation, move control and gate read.
+                    if let Some(mind) = em.mind.as_mut() {
+                        (mind.position, mind.velocity, mind.on_ground) = (position, velocity, on_ground);
+                    }
                     // `Entity.doWaterSplashEffect`, after the move, on the tick a body that has a schedule
                     // first finds itself in water (never its first tick).
                     if wet && !em.wet && em.mind.as_ref().is_some_and(|m| m.tick_count > 1) { crate::items::water_splash_draws(&mut em.random, em.width); }
@@ -4301,10 +4339,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             player: self.player.as_ref().map(|p| p.state.position.minus(e.position).length_sqr()),
             foes: &[],
         };
-        let (at, on_ground) = (e.position, e.on_ground);
+        let (at, on_ground, velocity, yaw) = (e.position, e.on_ground, e.velocity, e.yaw);
         let e = &mut self.living_entities[i];
         let mind = e.mind.as_mut().expect("a body with a schedule thinks");
-        (mind.position, mind.on_ground) = (at, on_ground);
+        (mind.position, mind.on_ground, mind.velocity, mind.y_rot) = (at, on_ground, velocity, yaw);
         let jump = mind.think(schedule, &self.world, senses, &mut e.random);
         jump && water > 0.0 && (!on_ground || water > threshold)
     }
