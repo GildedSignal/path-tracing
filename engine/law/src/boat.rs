@@ -68,9 +68,9 @@ pub fn control_boat(boat: &mut Boat, input: Controls) -> (bool, bool) {
 // AbstractBoat.tick 150,164,191-199; floatBoat 138-167,270-359;
 // getDefaultGravity 0-3; controlBoat 0-152. Water level is supplied by the caller.
 pub fn tick(boat: &mut Boat, water_level: f64, input: Controls) {
-    // The free face is IN_WATER by construction: the row's own drag and gravity, no world.
-    crate::basis::body::floating(&mut boat.velocity, &mut boat.delta_rotation, BOAT.air_drag,
-        -BOAT.gravity, (water_level - boat.position.y) / (BOAT_HEIGHT as f64));
+    // The free face is the IN_WATER row by construction, no world.
+    let (f, lift, spring) = BoatStatus::InWater.row().terms(water_level, boat.position.y, false, 1.0);
+    crate::basis::body::floating(&mut boat.velocity, &mut boat.delta_rotation, f, lift, spring);
     control_boat(boat, input);
     boat.position = boat.position.plus(boat.velocity);
 }
@@ -115,6 +115,20 @@ impl BoatStatus {
     /// The row. The only place a status name becomes behaviour.
     pub const fn row(self) -> StatusRow {
         STATUS_ROWS[self as usize]
+    }
+}
+
+impl StatusRow {
+    /// `AbstractBoat.floatBoat @110-167`: the row read as the three numbers `body::floating` takes —
+    /// the drag `f` (the ground's `friction` on land), the lift on `vy`, and the spring off `level`.
+    pub fn terms(self, level: f64, y: f64, no_gravity: bool, friction: f32) -> (f32, f64, f64) {
+        let lift = self.gravity.unwrap_or(if no_gravity { 0.0 } else { -BOAT.gravity });
+        let spring = match self.spring {
+            Spring::Level => (level - y) / (BOAT_HEIGHT as f64),
+            Spring::Fixed(k) => k,
+            Spring::None => 0.0,
+        };
+        (match self.drag { Drag::Constant(f) => f, Drag::Ground => friction }, lift, spring)
     }
 }
 
@@ -371,8 +385,6 @@ pub fn water_entry(water_level_above: f32, bb_height: f32, ceiling_clear: bool) 
 // AbstractBoat.floatBoat @0-362
 fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool) {
     let Some(status) = body.status else { return };
-    let row = status.row();
-    let lift = row.gravity.unwrap_or(if body.no_gravity { 0.0 } else { -BOAT.gravity });
     if body.old_status == Some(BoatStatus::InAir) && !matches!(status, BoatStatus::InAir | BoatStatus::OnLand) {
         // Air -> water: `water_entry` is the one rule; this only supplies what it reads.
         body.water_level = body.boat.position.y + BOAT_HEIGHT as f64;
@@ -389,19 +401,10 @@ fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool)
         body.status = Some(BoatStatus::InWater);
         return;
     }
-    let spring = match row.spring {
-        Spring::Level => (body.water_level - body.boat.position.y) / (BOAT_HEIGHT as f64),
-        Spring::Fixed(k) => k,
-        Spring::None => 0.0,
-    };
-    let f = match row.drag {
-        Drag::Constant(f) => f,
-        Drag::Ground => {
-            let friction = body.land_friction;
-            if player_controlling { body.land_friction /= 2.0f32; }
-            friction
-        }
-    };
+    let row = status.row();
+    let (f, lift, spring) = row.terms(body.water_level, body.boat.position.y, body.no_gravity, body.land_friction);
+    // The ground row reads the friction, then a driven hull halves what the next tick reads.
+    if matches!(row.drag, Drag::Ground) && player_controlling { body.land_friction /= 2.0f32; }
     crate::basis::body::floating(&mut body.boat.velocity, &mut body.boat.delta_rotation, f, lift, spring);
 }
 

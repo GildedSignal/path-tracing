@@ -232,15 +232,7 @@ pub fn riptide_push(yaw: f32, pitch: f32, strength: f32) -> Vec3 {
 /// `Entity.push(DDD)` (`@0-42`): adds `impulse` to `velocity` iff all three components are finite.
 #[inline]
 pub fn push(velocity: Vec3, impulse: Vec3) -> Vec3 {
-    if impulse.x.is_finite() && impulse.y.is_finite() && impulse.z.is_finite() {
-        Vec3::new(
-            velocity.x + impulse.x,
-            velocity.y + impulse.y,
-            velocity.z + impulse.z,
-        )
-    } else {
-        velocity
-    }
+    if impulse.x.is_finite() && impulse.y.is_finite() && impulse.z.is_finite() { velocity.plus(impulse) } else { velocity }
 }
 
 /// `AABB.minmax(AABB)` (`LivingEntity.checkAutoSpinAttack @0-5`): sweep hull from pre-travel
@@ -558,15 +550,8 @@ pub fn constructor_yaw(rng: &mut math::JavaRandom) -> f32 {
 pub fn water_splash_draws(rng: &mut math::JavaRandom, width: f32) {
     let n = (1.0f32 + width * 20.0f32) as i32;
     let _pitch = rng.next_float() - rng.next_float();
-    for _ in 0..n {
-        let _x = rng.next_double();
-        let _z = rng.next_double();
-        let _y = rng.next_double();
-    }
-    for _ in 0..n {
-        let _x = rng.next_double();
-        let _z = rng.next_double();
-    }
+    // The bubbles' `x, z, y` and the splashes' `x, z`: five `nextDouble` a pair, in one stream.
+    (0..5 * n).for_each(|_| { rng.next_double(); });
 }
 
 /// `Entity.lavaHurt`, the one call a lava cell the tick's walk visited makes (`LavaFluid.entityInside`

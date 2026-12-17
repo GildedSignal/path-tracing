@@ -303,16 +303,19 @@ pub fn dist_sqr(a: BlockPos, b: BlockPos) -> f64 {
     Vec3::new((a[0] - b[0]) as f64, (a[1] - b[1]) as f64, (a[2] - b[2]) as f64).length_sqr()
 }
 
-/// `Stream.min(comparator)`: the first item whose key is least, a tie keeping the earlier one — the
-/// shape every "keep the nearest" scan in this law takes.
-fn least_by<T: Copy, K: PartialOrd>(items: impl Iterator<Item = T>, key: impl Fn(T) -> K) -> Option<T> {
-    let mut best: Option<(K, T)> = None;
-    for item in items {
-        let k = key(item);
-        if best.as_ref().is_none_or(|(held, _)| k < *held) {
-            best = Some((k, item));
-        }
+/// `Stream.min(comparator)` and `createPortal`'s `Slot.min`: a key replaces the held one only when it
+/// is strictly less, so a tie keeps the earlier item — the one shape every "keep the nearest" in this
+/// law takes. The jar's `-1.0` sentinel is the `None`.
+fn keep_least<K: PartialOrd, T>(slot: &mut Option<(K, T)>, k: K, item: T) {
+    if slot.as_ref().is_none_or(|(held, _)| k < *held) {
+        *slot = Some((k, item));
     }
+}
+
+/// [`keep_least`] over a whole scan.
+fn least_by<T: Copy, K: PartialOrd>(items: impl Iterator<Item = T>, key: impl Fn(T) -> K) -> Option<T> {
+    let mut best = None;
+    items.for_each(|item| keep_least(&mut best, key(item), item));
     best.map(|(_, item)| item)
 }
 
@@ -414,14 +417,6 @@ fn settle_column(world: &impl WorldMut, at: BlockPos, k: i32, min_y: i32, top: i
     (floor, floor + 4 <= top && !(d > 0 && d < 3))
 }
 
-/// `createPortal`'s two candidate tiers: `Slot.min` keeps the first strictly nearer, so a tie keeps
-/// the earlier column. The jar's `-1.0` sentinel is the `Option`.
-fn keep_nearest(slot: &mut Option<(f64, BlockPos)>, dist: f64, at: BlockPos) {
-    if slot.is_none_or(|(held, _)| held > dist) {
-        *slot = Some((dist, at));
-    }
-}
-
 /// `PortalForcer.createPortal(BlockPos, Axis)`: every block write in the jar's order.
 pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis) -> Option<FoundRectangle> {
     let [dx, _, dz] = axis.along().step();
@@ -445,10 +440,10 @@ pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis)
                 if can_host_frame(world, m, axis, 0) {
                     let dist = dist_sqr(pos, m);
                     if can_host_frame(world, m, axis, -1) && can_host_frame(world, m, axis, 1) {
-                        keep_nearest(&mut best, dist, m);
+                        keep_least(&mut best, dist, m);
                     }
                     if best.is_none() {
-                        keep_nearest(&mut fallback, dist, m);
+                        keep_least(&mut fallback, dist, m);
                     }
                 }
             }

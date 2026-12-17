@@ -91,6 +91,14 @@ impl RailShape {
     /// `RailShape.isSlope()`: true for the four ascending shapes.
     #[inline]
     pub const fn is_slope(self) -> bool { self.row().rise }
+
+    /// The flat run from exit A to exit B and its length: the line `moveAlongTrack @287-459`
+    /// projects the velocity on and `getPosOffs @972-1138` samples along.
+    fn run(self) -> (f64, f64, f64) {
+        let (a, b) = self.exits();
+        let (dx, dz) = ((b[0] - a[0]) as f64, (b[2] - a[2]) as f64);
+        (dx, dz, (dx * dx + dz * dz).sqrt())
+    }
 }
 
 /// Evaluated rail state at one block position (`BaseRailBlock.isRail` = `BlockTags.RAILS`).
@@ -340,10 +348,6 @@ pub const FACE_TURN_GATE: f32 = 170.0;
 pub const FACE_HALF_TURN: f32 = 180.0;
 pub const FACE_FULL_TURN: f32 = 360.0;
 
-/// `Mth.clamp(double, double, double)`.
-#[inline]
-fn clamp_f64(v: f64, min: f64, max: f64) -> f64 { if v < min { min } else { v.min(max) } }
-
 /// `AbstractMinecart.tick`'s rail lookup, which `rail_wire` is the only caller of: `floor(position)`
 /// and then, when the cell *below* that one is in `BlockTags.RAILS` (`BaseRailBlock.isRail`), the
 /// cell below — the cell the position is in is not consulted first, so a cart a block above its rail
@@ -459,9 +463,7 @@ impl Minecart {
 
         // Rail-line velocity projection (@287-459).
         let (a, b) = rail.shape.exits();
-        let mut dx = (b[0] - a[0]) as f64;
-        let mut dz = (b[2] - a[2]) as f64;
-        let exit_len = (dx * dx + dz * dz).sqrt();
+        let (mut dx, mut dz, exit_len) = rail.shape.run();
         let dot = self.velocity.x * dx + self.velocity.z * dz;
         if dot < 0.0 {
             dx = -dx;
@@ -494,7 +496,7 @@ impl Minecart {
 
         // Clamped move (@837-919): occupied carts move at 0.75x; velocity itself is NOT clamped.
         let row = c.row();
-        let clamp = |v: f64| clamp_f64(row.move_scale * v, -row.max_speed, row.max_speed);
+        let clamp = |v: f64| (row.move_scale * v).clamp(-row.max_speed, row.max_speed);
         self.position = self.position.plus(Vec3::new(clamp(self.velocity.x), 0.0, clamp(self.velocity.z)));
 
         // Raised slope-exit y snap (@922-1094).
@@ -510,13 +512,6 @@ impl Minecart {
             let (dy, h) = ((pre.y - post.y) * 0.05, self.velocity.horizontal_sqr().sqrt());
             if h > 0.0 { self.velocity.x *= (h + dy) / h; self.velocity.z *= (h + dy) / h; }
             self.position.y = post.y;
-        }
-
-        // Block-crossing velocity redirect (@1235-1320).
-        let (nx, nz) = (math::floor(self.position.x), math::floor(self.position.z));
-        if nx != bx || nz != bz {
-            let h = self.velocity.horizontal_sqr().sqrt();
-            self.velocity = Vec3::new(h * (nx - bx) as f64, self.velocity.y, h * (nz - bz) as f64);
         }
 
         // Block-crossing velocity redirect (@1235-1320).
@@ -549,7 +544,7 @@ impl Minecart {
     /// `AbstractMinecart.comeOffTrack` (`@694-744`).
     pub fn come_off_track(&mut self, c: CartConditions) {
         let max = c.row().max_speed;
-        let clamp = |v: f64| clamp_f64(v, -max, max);
+        let clamp = |v: f64| v.clamp(-max, max); // `Mth.clamp(double, double, double)`
         self.velocity = Vec3::new(clamp(self.velocity.x), self.velocity.y, clamp(self.velocity.z));
         if c.on_ground { self.velocity = self.velocity.scale(0.5); }
         self.position = self.position.plus(self.velocity);
@@ -572,12 +567,10 @@ impl Minecart {
     pub fn get_pos_offs(&self, world: &impl WorldMut, mut x: f64, mut y: f64, mut z: f64, offset: f64) -> Option<Vec3> {
         let (pos, rail) = rail_at_position(world, Vec3::new(x, y, z));
         let rail = rail?;
-        let (a, b) = rail.shape.exits();
         y = if rail.shape.is_slope() { (pos[1] + 1) as f64 } else { pos[1] as f64 };
-        let (dx, dz) = ((b[0] - a[0]) as f64, (b[2] - a[2]) as f64);
-        let len = (dx * dx + dz * dz).sqrt();
+        let (dx, dz, len) = rail.shape.run();
         (x, z) = (x + dx / len * offset, z + dz / len * offset);
-        y += slope_exit_lift(pos, (a, b), x, z);
+        y += slope_exit_lift(pos, rail.shape.exits(), x, z);
         self.get_pos(world, x, y, z)
     }
 }
