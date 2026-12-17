@@ -1,4 +1,5 @@
-//! Block placement state laws (26.2): slabs, stairs, trapdoors, doors, ladders, scaffolding.
+//! Block placement state laws (26.2): slabs, stairs, trapdoors, doors, beds, torches, ladders,
+//! scaffolding.
 //!
 //! Block identity is passed as opaque `BlockId` / table properties; no block name
 //! branches appear in code.
@@ -33,7 +34,7 @@
 
 use crate::basis::cell::{StateId, WorldMut};
 use crate::cell_state::CellState;
-use crate::interact::{nearest_looking_directions, AttachFace, BlockId, Direction, DoorHalf};
+use crate::interact::{nearest_looking_directions, AttachFace, BedPart, BlockId, Direction, DoorHalf};
 use crate::neighbor::UPDATE_SHAPE_ORDER;
 use crate::{Axis, BlockPos, Vec3};
 
@@ -333,6 +334,100 @@ pub fn door_set_placed_by(lower: DoorPlaceState, pos: BlockPos) -> (BlockPos, Do
         },
         3,
     )
+}
+
+/// A bed's two cells: the foot keeps the click's cell and the look, the head is the cell the facing
+/// names. `PART` and `OCCUPIED` are the two fields a bed carries besides its `FACING`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BedPlaceState {
+    pub facing: Direction,
+    pub part: BedPart,
+    pub occupied: bool,
+}
+
+/// `BedBlock.getStateForPlacement` (`@0-66`): a bed is two cells, so a click is refused unless the
+/// cell its head would enter can be replaced and sits inside the world border; what it returns is
+/// the foot — `PART = FOOT`, `OCCUPIED = false` — keeping the player's own look.
+pub fn bed_get_state_for_placement(
+    ctx: &PlaceContext,
+    head_replaceable: bool,
+    head_in_border: bool,
+) -> Option<BedPlaceState> {
+    if !head_replaceable || !head_in_border {
+        return None;
+    }
+    Some(BedPlaceState { facing: ctx.horizontal_direction(), part: BedPart::Foot, occupied: false })
+}
+
+/// `BedBlock.setPlacedBy` (`@0-47`): the head at `pos.relative(FACING)`, written with
+/// `setBlockAndUpdate` (`3`). A door's upper half is written the same way.
+pub fn bed_set_placed_by(foot: BedPlaceState, pos: BlockPos) -> (BlockPos, BedPlaceState, u8) {
+    (foot.facing.relative(pos), BedPlaceState { part: BedPart::Head, ..foot }, 3)
+}
+
+/// The two blocks one torch item places: the floor state and the wall state its face names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TorchPlacement {
+    /// `TorchBlock`'s default state: the cell below holds it up.
+    Floor,
+    /// `WallTorchBlock`: `FACING` is the direction the torch looks away from its wall, so the wall
+    /// is the cell on `FACING.getOpposite()`.
+    Wall(Direction),
+}
+
+/// `WallTorchBlock.getStateForPlacement` (`@0-101`): the first horizontal direction the look
+/// offers whose opposite wall is sturdy behind the cell — the direction is the torch's look, so a
+/// torch faces away from what it hangs on. A vertical direction is skipped, never answered.
+pub fn wall_torch_facing(
+    ctx: &PlaceContext,
+    is_face_sturdy_at: impl Fn(BlockPos, Direction) -> bool,
+) -> Option<Direction> {
+    nearest_looking_directions(
+        ctx.player_pitch_yaw.0,
+        ctx.player_pitch_yaw.1,
+        ctx.clicked_face,
+        ctx.replace_clicked,
+    )
+    .into_iter()
+    .filter(|direction| direction.is_horizontal())
+    .map(Direction::opposite)
+    .find(|facing| is_face_sturdy_at(facing.opposite().relative(ctx.clicked_pos), *facing))
+}
+
+/// `StandingAndWallBlockItem.getPlacementState` (`@0-144`): one item, two blocks, and the look's
+/// order decides which. The wall state is computed once, before the scan (`@0-8`), the floor state
+/// is asked only on the look along the item's attachment axis (`UP` for a torch, `@66-83`), and the
+/// direction the item refuses outright — the attachment axis turned around, `DOWN` — is skipped
+/// before either is asked (`@51-63`). The first candidate that survives is the answer, so a click
+/// on a wall with no wall behind it falls through to the floor, and a click with neither places
+/// nothing. The refusal never changes the answer here — the wall state is one value for every
+/// direction — but it is the item's own line, kept so a caller that recomputes a wall per direction
+/// still lands where the jar does.
+pub fn torch_get_state_for_placement(
+    ctx: &PlaceContext,
+    attachment: Direction,
+    floor_survives: bool,
+    wall_facing: Option<Direction>,
+) -> Option<TorchPlacement> {
+    for direction in nearest_looking_directions(
+        ctx.player_pitch_yaw.0,
+        ctx.player_pitch_yaw.1,
+        ctx.clicked_face,
+        ctx.replace_clicked,
+    ) {
+        if direction == attachment.opposite() {
+            continue;
+        }
+        let placement = if direction == attachment {
+            floor_survives.then_some(TorchPlacement::Floor)
+        } else {
+            wall_facing.map(TorchPlacement::Wall)
+        };
+        if placement.is_some() {
+            return placement;
+        }
+    }
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
