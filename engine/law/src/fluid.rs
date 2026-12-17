@@ -314,9 +314,11 @@ pub const fn waterlogs(kind: FlowKind, amount: Amount) -> bool {
     matches!(kind, FlowKind::Water) && amount.source
 }
 
-/// `FlowingFluid.getFlowing()`'s default state: `water[level=1]`, seven levels and not falling. The
-/// two gates the jar asks about *a particular* liquid ask about this one — `canPassThroughWall`'s
-/// slope search and `isWaterHole` both hand `getFlowing()` to `canHoldFluid`.
+/// `FlowingFluid.getFlowing()`'s default state: `water[level=1]`, seven levels and not falling. One
+/// gate the jar asks about *a particular* liquid asks about this one: `isWaterHole` hands
+/// `getFlowing()` to `canHoldFluid`, which is why a dry waterloggable cell below is not a hole.
+/// `getSpread`'s slope search asks the cell's own `getNewLiquid` instead — the amount `spreadTo`
+/// would write — so a fence a source would waterlog is a step of the slope and a dry one is not.
 pub const FLOWING: Amount = Amount::at(7);
 
 /// `FlowingFluid.spreadTo`'s gate: does the cell take this write **at all**? For a

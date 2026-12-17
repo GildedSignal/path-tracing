@@ -2897,11 +2897,23 @@ impl<'a, W: World> SimWorld<'a, W> {
             (pos[0], pos[2]),
             |x, z| {
                 if x == pos[0] && z == pos[2] { return true; }
-                let c = self.cell([x, y, z]);
+                let at = [x, y, z];
+                let c = self.cell(at);
+                let target = Self::target_block_of(&c, kind);
+                // The search walks the cells this fluid may pass into. A cell that is not a
+                // waterloggable container carries `getFlowing()`, the amount the search itself
+                // moves. A container takes only a source (`canPlaceLiquid`), so it is a step
+                // exactly where the cell's own `getNewLiquid` is one: the fence a bay runs into
+                // lies on the slope the water takes, and a dry one lies off it.
+                let intake = match target {
+                    TargetBlock::Container => fluid::settle_amount(kind, self.neighbours(at, kind), converts)
+                        .unwrap_or(FluidCell::EMPTY),
+                    _ => fluid::FLOWING,
+                };
                 !c.fluid_info(self.fast_lava)
                     .is_some_and(|(fk, fl)| Self::same_fluid_kind(kind, fk) && fl.source)
                     && Self::can_hold_specific_fluid(&c, kind)
-                    && fluid::write_lands(Self::target_block_of(&c, kind), kind, fluid::FLOWING)
+                    && fluid::write_lands(target, kind, intake)
             },
             |x, z| {
                 let (here, below) = ([x, y, z], [x, y - 1, z]);
@@ -5693,7 +5705,35 @@ impl<'a, W: World> SimWorld<'a, W> {
                 if let Some(player) = self.player.as_mut() { player.random.next_float(); }
             }
         }
+        // `ServerPlayerGameMode.useItemOn`: the cell's own row first, the hand's item's only where
+        // that row answers `PASS` — and of the item rows only the honeycomb's writes a cell.
+        if matches!(answer, crate::interact::HandUse::Pass) {
+            if let Some(written) = self.wax_by_hand(pos, hand) {
+                return Some(written);
+            }
+        }
         Some(answer)
+    }
+
+    /// `HoneycombItem.useOn`: the hand's item, where it is the honeycomb's row
+    /// ([`crate::items_law::UseOnCell::Wax`]), offers the cell its waxed twin
+    /// ([`crate::items_law::waxed`]) and spends one honeycomb on it. The write wears
+    /// [`crate::items_law::WAX_SET_FLAGS`] — neighbours and clients, no shape pass. The `3003` level
+    /// event is the wax particles and the law holds no level event stream, so the cells carry the row
+    /// and nothing else: `honeycomb_waxes_copper-min`'s trace spends no level draw on the click.
+    fn wax_by_hand(&mut self, pos: BlockPos, hand: crate::interact::Hand) -> Option<crate::interact::HandUse> {
+        let item = self.player.as_ref()?.held_item(hand)?;
+        if crate::items_law::use_on_cell(item) != crate::items_law::UseOnCell::Wax { return None; }
+        let waxed = crate::items_law::waxed(self.cell(pos))?;
+        let flags = crate::items_law::WAX_SET_FLAGS;
+        self.set_cell_with_flags(pos, waxed, flags);
+        let player = self.player.as_mut()?;
+        let slot = player.hand_slot(hand);
+        if let Some(stack) = player.slots.get_mut(&slot) {
+            stack.count -= 1;
+            if stack.count <= 0 { player.slots.remove(&slot); }
+        }
+        Some(crate::interact::HandUse::Wrote { state: waxed, flags: flags as u8, water_tick: None, draws: false })
     }
 
     /// `ServerPlayerGameMode.releaseUsingItem` → `LivingEntity.releaseUsingItem`: the countdown is
