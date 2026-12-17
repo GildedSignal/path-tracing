@@ -90,13 +90,9 @@ impl Bounds {
 }
 
 /// `PistonBaseBlock.isPushable(state, level, pos, moveDirection, destroy, pistonDirection)`.
-pub fn is_pushable(
-    world: &impl PistonWorld,
-    position: BlockPos,
-    move_direction: Direction,
-    destroy: bool,
-    piston_direction: Direction,
-) -> bool { pushable(world.block(position), position[1], Bounds::of(world, position), move_direction, destroy, piston_direction) }
+pub fn is_pushable(world: &impl PistonWorld, position: BlockPos, move_direction: Direction, destroy: bool, piston_direction: Direction) -> bool {
+    pushable(world.block(position), position[1], Bounds::of(world, position), move_direction, destroy, piston_direction)
+}
 
 /// One cell's refusal: the whole predicate, so a level and a `TriggerView` ask the same question.
 fn pushable(
@@ -171,9 +167,6 @@ struct Set {
 
 impl Set {
     const EMPTY: Self = Self { cells: [[0; 3]; MAX_PUSH_DEPTH], len: 0 };
-
-    #[inline]
-    fn clear(&mut self) { self.len = 0; }
 
     #[inline]
     fn len(&self) -> usize { self.len as usize }
@@ -324,7 +317,7 @@ impl Resolver {
     /// The refusal predicate, in the order it is asked: the cell the edit starts on, then the
     /// set's own size, then each cell the walk meets.
     fn collect(&mut self, world: &impl PistonWorld) -> Result<(), Refusal> {
-        self.set.clear();
+        self.set.len = 0;
         self.to_destroy_len = 0;
         self.refusal = None;
         self.splices = 0;

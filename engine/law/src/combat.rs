@@ -47,9 +47,7 @@ pub const NON_LIVING_EXTRA_KB_Y: f64 = 0.1;
 /// `Player.getCurrentItemAttackStrengthDelay() @0-14`:
 /// `(float)(1.0D / attack_speed * 20.0D)`. Default unarmed / generic `ATTACK_SPEED` is `4.0` -> `5.0f`.
 #[inline]
-pub fn attack_strength_delay(attack_speed: f64) -> f32 {
-    (1.0 / attack_speed * 20.0) as f32
-}
+pub fn attack_strength_delay(attack_speed: f64) -> f32 { (1.0 / attack_speed * 20.0) as f32 }
 
 /// `Player.getAttackStrengthScale(float base_time) @0-17`:
 /// `Mth.clamp(((float)ticker + base_time) / delay, 0.0f, 1.0f)`.
@@ -61,9 +59,7 @@ pub fn attack_strength_scale(attack_strength_ticker: i32, base_time: f32, attack
 
 /// `Player.baseDamageScaleFactor() @0-19`: `0.2f + scale * scale * 0.8f` using `getAttackStrengthScale(0.5f)`.
 #[inline]
-pub fn base_damage_scale_factor(strength_scale: f32) -> f32 {
-    0.2f32 + strength_scale * strength_scale * 0.8f32
-}
+pub fn base_damage_scale_factor(strength_scale: f32) -> f32 { 0.2f32 + strength_scale * strength_scale * 0.8f32 }
 
 /// The eight facts `Player.canCriticalAttack(Entity) @0-63` reads: the attacker's fall, its
 /// medium and its state, the target's kind, and sprinting. `fall_distance > 0.0` is
@@ -86,14 +82,7 @@ pub struct CritGate {
 /// `Player.canCriticalAttack(Entity) @0-63`: the conjunction of the row's gates.
 #[inline]
 pub const fn can_critical_attack(g: &CritGate) -> bool {
-    g.fall_distance > 0.0
-        && !g.on_ground
-        && !g.on_climbable
-        && !g.in_water
-        && !g.blind
-        && !g.passenger
-        && g.target_is_living
-        && !g.sprinting
+    g.fall_distance > 0.0 && !g.on_ground && !g.on_climbable && !g.in_water && !g.blind && !g.passenger && g.target_is_living && !g.sprinting
 }
 
 /// `LivingEntity.knockback(double strength, double x, double z, ...) @0-184`.
@@ -321,9 +310,7 @@ impl AttackCharge {
     pub const fn ticked(self) -> Self { Self(self.0 + 1) }
 
     /// `Player.getAttackStrengthScale(float)` (`@0-17`): [`attack_strength_scale`] over the charge.
-    pub fn scale(self, base_time: f32, attack_speed: f64) -> f32 {
-        attack_strength_scale(self.0, base_time, attack_speed)
-    }
+    pub fn scale(self, base_time: f32, attack_speed: f64) -> f32 { attack_strength_scale(self.0, base_time, attack_speed) }
 }
 
 /// One swing, as the two writes it makes on the attacker: [`resolve_player_attack`]'s damage chain
@@ -532,11 +519,6 @@ pub fn is_sweep(strong: bool, crit: bool, sprint_knockback: bool, on_ground: boo
 
 // ----------------------------------------------------------- sweep fan-out --
 
-/// `Player.doSweepAttack @190-227`: a swept body takes `LivingEntity.knockback(0.4, sin(yaw *
-/// 0.017453292f), -cos(yaw * 0.017453292f), ...)` — the impulse is [`living_knockback`]'s row at
-/// this strength, not a second one.
-pub const SWEEP_KNOCKBACK: f64 = 0.4;
-
 /// `Player.doSweepAttack @150-162`: `distanceToSqr(body) < 9.0`. The box the jar collects first
 /// (`level.getEntitiesOfClass(LivingEntity, target.getBoundingBox().inflate(1.0, 0.25, 1.0))`) is a
 /// query, not a rule; this is the reach.
@@ -552,16 +534,13 @@ pub fn sweeping_damage_ratio(level: i32) -> f32 {
 
 /// `Player.doSweepAttack @32-44`: `1.0f + SWEEPING_DAMAGE_RATIO * base_damage`, in float — a sword
 /// without the enchantment sweeps for exactly `1.0`.
-pub fn sweep_amount(base_damage: f32, ratio: f32) -> f32 {
-    1.0 + ratio * base_damage
-}
+pub fn sweep_amount(base_damage: f32, ratio: f32) -> f32 { 1.0 + ratio * base_damage }
 
 /// A swept body's damage (`Player.doSweepAttack @163-175`): `getEnchantedDamage(body, amount,
 /// source) * strength_scale`, and `Player.getEnchantedDamage @0-1` returns the amount — the row
-/// times the charge.
-pub fn sweep_damage(base_damage: f32, ratio: f32, strength_scale: f32) -> f32 {
-    sweep_amount(base_damage, ratio) * strength_scale
-}
+/// times the charge. Its impulse (`@190-227`) is [`living_knockback`]'s own row at strength `0.4`,
+/// `sin`/`-cos` of the yaw: one knockback, not a second one beside it.
+pub fn sweep_damage(base_damage: f32, ratio: f32, strength_scale: f32) -> f32 { sweep_amount(base_damage, ratio) * strength_scale }
 
 /// Which body a sweep takes (`Player.doSweepAttack @100-162`): not the attacker, not the body the
 /// hit landed on, not an ally, not an armour stand's marker, and inside [`SWEEP_REACH_SQR`].
@@ -576,9 +555,7 @@ pub const SMASH_FALL_THRESHOLD: f64 = 1.5;   // MaceItem.SMASH_ATTACK_FALL_THRES
 
 /// `MaceItem.canSmashAttack`: `fallDistance > 1.5 && !isFallFlying()`
 /// (dcmpl/ifle, so NaN does not smash).
-pub fn can_smash(fall_distance: f64, fall_flying: bool) -> bool {
-    fall_distance > SMASH_FALL_THRESHOLD && !fall_flying
-}
+pub fn can_smash(fall_distance: f64, fall_flying: bool) -> bool { fall_distance > SMASH_FALL_THRESHOLD && !fall_flying }
 
 /// `MaceItem.getAttackDamageBonus` offsets 36-111: `4*fall` up to 3.0, `12 + 2*(fall - 3)` up to
 /// 8.0, then `22 + fall - 8`. Written as the jar writes it: a slope table would delete no rule,
@@ -594,9 +571,7 @@ pub fn smash_bonus(fall_distance: f64) -> f64 {
 /// base=0.5 per_level_above_first=0.5. `MaceItem.getAttackDamageBonus` offsets
 /// 135-156 add `modifyFallBasedDamage(...) * fallDistance`, i.e. the per-block
 /// value times the fall distance.
-pub fn density_per_fallen_block(density_level: i32) -> f32 {
-    if density_level <= 0 { 0.0 } else { 0.5 + 0.5 * (density_level as f32 - 1.0) }
-}
+pub fn density_per_fallen_block(density_level: i32) -> f32 { if density_level <= 0 { 0.0 } else { 0.5 + 0.5 * (density_level as f32 - 1.0) } }
 
 /// The mace's `Item.getAttackDamageBonus` total. Offsets 6-35 return 0 unless
 /// the direct entity is a `LivingEntity` passing `canSmashAttack` (NaN or
@@ -630,32 +605,17 @@ mod tests {
     /// read, stated once — the fields each of them varies are the row it writes over it.
     fn unarmed() -> AttackInput {
         AttackInput {
-            base_attack_damage: 1.0,
-            enchanted_full_damage: 1.0,
-            item_damage_bonus: 0.0,
-            attack_strength_ticker: 5,
-            attack_speed: 4.0,
-            attacker_velocity: Vec3::new(0.2, 0.0, 0.4),
-            attacker_known_movement: Vec3::default(),
-            attacker_speed: 0.13,
-            attacker_yaw: 0.0,
+            base_attack_damage: 1.0, enchanted_full_damage: 1.0, item_damage_bonus: 0.0,
+            attack_strength_ticker: 5, attack_speed: 4.0,
+            attacker_velocity: Vec3::new(0.2, 0.0, 0.4), attacker_known_movement: Vec3::default(),
+            attacker_speed: 0.13, attacker_yaw: 0.0,
             crit: CritGate {
-                fall_distance: 0.0,
-                on_ground: true,
-                on_climbable: false,
-                in_water: false,
-                blind: false,
-                passenger: false,
-                target_is_living: true,
-                sprinting: true,
+                fall_distance: 0.0, on_ground: true, on_climbable: false, in_water: false,
+                blind: false, passenger: false, target_is_living: true, sprinting: true,
             },
-            holding_sword: false,
-            weapon_knockback: 0.0,
-            target_is_living: true,
-            target_is_server_player: false,
-            target_on_ground: true,
-            target_velocity: Vec3::default(),
-            target_kb_resistance: 0.0,
+            holding_sword: false, weapon_knockback: 0.0,
+            target_is_living: true, target_is_server_player: false, target_on_ground: true,
+            target_velocity: Vec3::default(), target_kb_resistance: 0.0,
             hurt_succeeded: true,
         }
     }
@@ -699,20 +659,11 @@ mod tests {
     #[test]
     fn a_blocked_arrow_spends_the_shield_and_never_disables_it() {
         let arrow = IncomingHit {
-            amount: 4.0,
-            angle_rad: 0.5,
-            bypassed: false,
-            arrow_pierce_level: 0,
-            is_projectile: true,
-            direct_is_living: true,
-            disable_seconds: 0.0,
-            is_player: true,
+            amount: 4.0, angle_rad: 0.5, bypassed: false, arrow_pierce_level: 0,
+            is_projectile: true, direct_is_living: true, disable_seconds: 0.0, is_player: true,
         };
         // Wear is `Mth.floor(1.0f + 1.0f * 4.0f)` and the projectile reaches no cooldown (@214-221).
-        assert_eq!(
-            item_blocking(SHIELD, arrow),
-            ItemBlock { blocked: 4.0, through: 0.0, wear: 5, disable_ticks: 0 }
-        );
+        assert_eq!(item_blocking(SHIELD, arrow), ItemBlock { blocked: 4.0, through: 0.0, wear: 5, disable_ticks: 0 });
         // A piercing arrow is not blocked at all (@92-101), so the whole hit goes through and an
         // item under the 3.0f threshold wears nothing.
         assert_eq!(
@@ -738,10 +689,7 @@ mod tests {
             disable_seconds: AXE_DISABLE_SECONDS,
             ..arrow
         };
-        assert_eq!(
-            item_blocking(SHIELD, axe),
-            ItemBlock { blocked: 9.0, through: 0.0, wear: 10, disable_ticks: 100 }
-        );
+        assert_eq!(item_blocking(SHIELD, axe), ItemBlock { blocked: 9.0, through: 0.0, wear: 10, disable_ticks: 100 });
         assert_eq!(item_blocking(SHIELD, IncomingHit { is_projectile: true, ..axe }).disable_ticks, 0);
         assert_eq!(item_blocking(SHIELD, IncomingHit { direct_is_living: false, ..axe }).disable_ticks, 0);
         // `hurtBlockingItem @0-16`: a body that is not a player wears nothing.
@@ -752,9 +700,7 @@ mod tests {
     #[test]
     fn two_hits_five_ticks_apart_read_one_charge() {
         let mut charge = AttackCharge::default();
-        for _ in 0..5 {
-            charge = charge.ticked();
-        }
+        for _ in 0..5 { charge = charge.ticked(); }
         assert_eq!(charge, AttackCharge(5));
         // getAttackStrengthScale(0.5f) @0-17: (0 + 0.5) / 5.0f = 0.1f, then (5 + 0.5) / 5.0f = 1.1
         // clamped to 1.0f.

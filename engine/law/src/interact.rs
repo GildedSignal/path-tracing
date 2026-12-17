@@ -52,9 +52,7 @@ impl Direction {
         if self.is_horizontal() { self.opposite().clockwise() } else { panic!("unable to get CCW facing of vertical direction") }
     }
 
-    pub const fn relative(self, pos: BlockPos) -> BlockPos {
-        self.relative_by(pos, 1)
-    }
+    pub const fn relative(self, pos: BlockPos) -> BlockPos { self.relative_by(pos, 1) }
 
     /// `Direction.fromYRot(double)`.
     pub fn from_y_rot(yaw: f64) -> Self {
@@ -63,9 +61,7 @@ impl Direction {
     }
 
     /// `Direction.getApproximateNearest(double, double, double)`.
-    pub fn get_approximate_nearest(x: f64, y: f64, z: f64) -> Self {
-        Self::get_approximate_nearest_f32(x as f32, y as f32, z as f32)
-    }
+    pub fn get_approximate_nearest(x: f64, y: f64, z: f64) -> Self { Self::get_approximate_nearest_f32(x as f32, y as f32, z as f32) }
 
     /// `Direction.getApproximateNearest(float, float, float)` (`@0-95`).
     pub fn get_approximate_nearest_f32(x: f32, y: f32, z: f32) -> Self {
@@ -129,18 +125,14 @@ pub const fn pose_dimensions(pose: EntityPose) -> PoseDimensions {
     match pose {
         EntityPose::Standing => PoseDimensions { width: 0.6, height: 1.8, eye_height: 1.62 },
         EntityPose::Sleeping => PoseDimensions { width: 0.2, height: 0.2, eye_height: 0.2 },
-        EntityPose::FallFlying | EntityPose::Swimming | EntityPose::SpinAttack => {
-            PoseDimensions { width: 0.6, height: 0.6, eye_height: 0.4 }
-        }
+        EntityPose::FallFlying | EntityPose::Swimming | EntityPose::SpinAttack => PoseDimensions { width: 0.6, height: 0.6, eye_height: 0.4 },
         EntityPose::Crouching => PoseDimensions { width: 0.6, height: 1.5, eye_height: 1.27 },
         EntityPose::Dying => PoseDimensions { width: 0.2, height: 0.2, eye_height: 1.62 },
     }
 }
 
 /// `Entity.getEyePosition()` (`@0-19`): uses the cached `eye_height` field.
-pub fn get_eye_position(pos: Vec3, eye_height: f32) -> Vec3 {
-    Vec3::new(pos.x, pos.y + eye_height as f64, pos.z)
-}
+pub fn get_eye_position(pos: Vec3, eye_height: f32) -> Vec3 { Vec3::new(pos.x, pos.y + eye_height as f64, pos.z) }
 
 /// `Entity.getEyePosition(float partial)` (`@0-62`): the position interpolated, the eye height not.
 pub fn get_eye_position_lerp(prev_pos: Vec3, pos: Vec3, eye_height: f32, partial: f32) -> Vec3 {
@@ -203,11 +195,7 @@ pub enum AttachFace {
 
 impl AttachFace {
     pub(crate) const fn connected_direction(self, facing: Direction) -> Direction {
-        match self {
-            Self::Ceiling => Direction::Down,
-            Self::Floor => Direction::Up,
-            Self::Wall => facing,
-        }
+        match self { Self::Ceiling => Direction::Down, Self::Floor => Direction::Up, Self::Wall => facing }
     }
 }
 
@@ -396,9 +384,7 @@ pub enum HandUse {
 /// `BlockSetType.IRON` (`static {} @34-79`, `canOpenByHand = 0`) is the iron door and the iron
 /// trapdoor, and every other door and trapdoor in the tables is a wood or copper (`COPPER`,
 /// `@82-127`, `canOpenByHand = 1`). `GOLD` is the other `false` type and no door or trapdoor uses it.
-pub fn can_open_by_hand(block_id: BlockId) -> bool {
-    !matches!(block_id.name(), "iron_door" | "iron_trapdoor")
-}
+pub fn can_open_by_hand(block_id: BlockId) -> bool { !matches!(block_id.name(), "iron_door" | "iron_trapdoor") }
 
 /// The hand's table over the families `CellState` decodes, one arm a family: a lever pulls whatever
 /// the hand holds (`LeverBlock.useWithoutItem` `@0-58` — the server pulls, the client only draws the
@@ -752,15 +738,9 @@ mod part1_tests {
             BlockHitResult::Hit { pos: [0, 0, 0], face: Direction::North, location: Vec3::new(0.5, 0.5, 0.0), inside: false }
         );
         // exact shared edge x=1.0 -> (1, 0, 0) (witness-run.txt:40)
-        let r2 = clip_w(&w, Vec3::new(1.0, 0.5, -5.0), Vec3::new(1.0, 0.5, 5.0), ClipFluidMode::None);
         assert_eq!(
-            r2,
-            BlockHitResult::Hit {
-                pos: [1, 0, 0],
-                face: Direction::North,
-                location: Vec3::new(f64::from_bits(0x3ff0_0000_0000_0000), 0.5, 0.0),
-                inside: false,
-            }
+            clip_w(&w, Vec3::new(1.0, 0.5, -5.0), Vec3::new(1.0, 0.5, 5.0), ClipFluidMode::None),
+            BlockHitResult::Hit { pos: [1, 0, 0], face: Direction::North, location: Vec3::new(f64::from_bits(0x3ff0_0000_0000_0000), 0.5, 0.0), inside: false }
         );
         // corner diagonal (witness-run.txt:42)
         assert_eq!(
@@ -774,15 +754,9 @@ mod part1_tests {
             BlockHitResult::Miss { pos: [10, 0, 0], face: Direction::West, location: Vec3::new(10.0, 0.0, 0.0) }
         );
         // on_corner +X -> 0.001 nudge (witness-run.txt:44)
-        let r6 = clip_w(&w, Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0), ClipFluidMode::None);
         assert_eq!(
-            r6,
-            BlockHitResult::Hit {
-                pos: [0, 0, 0],
-                face: Direction::West,
-                location: Vec3::new(f64::from_bits(0x3f84_7ae1_47ae_147b), 0.0, 0.0),
-                inside: true,
-            }
+            clip_w(&w, Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0), ClipFluidMode::None),
+            BlockHitResult::Hit { pos: [0, 0, 0], face: Direction::West, location: Vec3::new(f64::from_bits(0x3f84_7ae1_47ae_147b), 0.0, 0.0), inside: true }
         );
         // check-adversarial.txt:17-20
         let diag = Vec3::new(1.0, 0.0, 1.0).normalize();

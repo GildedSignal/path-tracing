@@ -57,29 +57,22 @@ impl PlaceContext {
 
     /// `BlockPlaceContext.getNearestLookingDirections` (`@0-69`) for this click: the two angles, the
     /// clicked face and whether the click replaces its own cell, and nothing else.
-    fn nearest_looking(&self) -> [Direction; 6] {
-        nearest_looking_directions(self.player_pitch_yaw.0, self.player_pitch_yaw.1, self.clicked_face, self.replace_clicked)
-    }
+    fn nearest_looking(&self) -> [Direction; 6] { nearest_looking_directions(self.player_pitch_yaw.0, self.player_pitch_yaw.1, self.clicked_face, self.replace_clicked) }
 
     /// The look's horizontal candidates in the jar's own order: every wall-mounted scan reads these
     /// and nothing else, because a vertical direction names no wall.
-    fn horizontal_look(&self) -> impl Iterator<Item = Direction> {
-        self.nearest_looking().into_iter().filter(|direction| direction.is_horizontal())
-    }
+    fn horizontal_look(&self) -> impl Iterator<Item = Direction> { self.nearest_looking().into_iter().filter(|direction| direction.is_horizontal()) }
 
     /// The half the click enters through: the `DOWN` face enters the top half, `UP` the bottom,
     /// and a face in between takes the half the ray crossed. This is the placement recurrence's
     /// one shared facet rule — `SlabBlock.getStateForPlacement` and `StairBlock.getStateForPlacement`
     /// both read it, and no other family does.
     fn click_half(&self) -> Half {
-        let top = self.clicked_face == Direction::Down
-            || (self.clicked_face != Direction::Up && self.click_y_offset() > 0.5);
+        let top = self.clicked_face == Direction::Down || (self.clicked_face != Direction::Up && self.click_y_offset() > 0.5);
         if top { Half::Top } else { Half::Bottom }
     }
 
-    fn click_y_offset(&self) -> f64 {
-        self.click_location.y - self.clicked_pos[1] as f64
-    }
+    fn click_y_offset(&self) -> f64 { self.click_location.y - self.clicked_pos[1] as f64 }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,13 +103,7 @@ pub fn slab_get_state_for_placement(
     cell_is_water: bool,
 ) -> SlabState {
     let double = existing_block_id == ctx.held_block_id;
-    let slab_type = if double {
-        SlabType::Double
-    } else if ctx.click_half() == Half::Top {
-        SlabType::Top
-    } else {
-        SlabType::Bottom
-    };
+    let slab_type = if double { SlabType::Double } else if ctx.click_half() == Half::Top { SlabType::Top } else { SlabType::Bottom };
     SlabState { block_id: ctx.held_block_id, slab_type, waterlogged: cell_is_water && !double }
 }
 
@@ -154,11 +141,7 @@ pub struct StairState {
 }
 
 /// `StairBlock.canTakeShape` (`@0-62`).
-pub fn stair_can_take_shape(
-    neighbor_stair: Option<StairState>,
-    facing: Direction,
-    half: Half,
-) -> bool {
+pub fn stair_can_take_shape(neighbor_stair: Option<StairState>, facing: Direction, half: Half) -> bool {
     neighbor_stair.is_none_or(|s| s.facing != facing || s.half != half)
 }
 
@@ -195,12 +178,7 @@ pub fn stair_get_state_for_placement(
     let facing = ctx.horizontal_direction();
     let half = ctx.click_half();
     let shape = get_stairs_shape(facing, half, ctx.clicked_pos, get_stair);
-    StairState {
-        facing,
-        half,
-        shape,
-        waterlogged: cell_is_water,
-    }
+    StairState { facing, half, shape, waterlogged: cell_is_water }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,13 +204,7 @@ pub fn trapdoor_get_state_for_placement(
         // other face the top — which is why a trapdoor's half is not [`PlaceContext::click_half`]'s.
         (ctx.horizontal_direction().opposite(), if ctx.clicked_face == Direction::Up { Half::Bottom } else { Half::Top })
     };
-    TrapDoorPlaceState {
-        facing,
-        half,
-        open: has_neighbor_signal,
-        powered: has_neighbor_signal,
-        waterlogged: cell_is_water,
-    }
+    TrapDoorPlaceState { facing, half, open: has_neighbor_signal, powered: has_neighbor_signal, waterlogged: cell_is_water }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,26 +278,12 @@ pub fn door_get_state_for_placement(
     let powered = has_neighbor_signal_at(pos) || has_neighbor_signal_at(Direction::Up.relative(pos));
     let facing = ctx.horizontal_direction();
     let hinge = door_get_hinge(ctx, facing, get_cell);
-    Some(DoorPlaceState {
-        block_id: ctx.held_block_id,
-        facing,
-        half: DoorHalf::Lower,
-        hinge,
-        open: powered,
-        powered,
-    })
+    Some(DoorPlaceState { block_id: ctx.held_block_id, facing, half: DoorHalf::Lower, hinge, open: powered, powered })
 }
 
 /// `DoorBlock.setPlacedBy` (`@0-22`): writes `HALF = UPPER` at `pos.above()` with `flags = 3`.
 pub fn door_set_placed_by(lower: DoorPlaceState, pos: BlockPos) -> (BlockPos, DoorPlaceState, u8) {
-    (
-        Direction::Up.relative(pos),
-        DoorPlaceState {
-            half: DoorHalf::Upper,
-            ..lower
-        },
-        3,
-    )
+    (Direction::Up.relative(pos), DoorPlaceState { half: DoorHalf::Upper, ..lower }, 3)
 }
 
 /// A bed is one record and [`crate::interact::BedState`] is it: the foot keeps the click's cell and
@@ -336,15 +294,8 @@ pub use crate::interact::BedState as BedPlaceState;
 /// `BedBlock.getStateForPlacement` (`@0-66`): a bed is two cells, so a click is refused unless the
 /// cell its head would enter can be replaced and sits inside the world border; what it returns is
 /// the foot — `PART = FOOT`, `OCCUPIED = false` — keeping the player's own look.
-pub fn bed_get_state_for_placement(
-    ctx: &PlaceContext,
-    head_replaceable: bool,
-    head_in_border: bool,
-) -> Option<BedPlaceState> {
-    if !head_replaceable || !head_in_border {
-        return None;
-    }
-    Some(BedPlaceState { facing: ctx.horizontal_direction(), part: BedPart::Foot, occupied: false })
+pub fn bed_get_state_for_placement(ctx: &PlaceContext, head_replaceable: bool, head_in_border: bool) -> Option<BedPlaceState> {
+    (head_replaceable && head_in_border).then_some(BedPlaceState { facing: ctx.horizontal_direction(), part: BedPart::Foot, occupied: false })
 }
 
 /// `BedBlock.setPlacedBy` (`@0-47`): the head at `pos.relative(FACING)`, written with
@@ -366,10 +317,7 @@ pub enum TorchPlacement {
 /// `WallTorchBlock.getStateForPlacement` (`@0-101`): the first horizontal direction the look
 /// offers whose opposite wall is sturdy behind the cell — the direction is the torch's look, so a
 /// torch faces away from what it hangs on. A vertical direction is skipped, never answered.
-pub fn wall_torch_facing(
-    ctx: &PlaceContext,
-    is_face_sturdy_at: impl Fn(BlockPos, Direction) -> bool,
-) -> Option<Direction> {
+pub fn wall_torch_facing(ctx: &PlaceContext, is_face_sturdy_at: impl Fn(BlockPos, Direction) -> bool) -> Option<Direction> {
     against_wall_facing(ctx, |facing| is_face_sturdy_at(facing.opposite().relative(ctx.clicked_pos), facing))
 }
 
@@ -442,16 +390,9 @@ pub struct LadderPlaceState {
     pub waterlogged: bool,
 }
 
-/// `LadderBlock.canAttachTo` (`@0-17`) and `LadderBlock.canSurvive` (`@0-28`).
-pub fn ladder_can_survive(
-    pos: BlockPos,
-    facing: Direction,
-    is_face_sturdy_at: impl Fn(BlockPos, Direction) -> bool,
-) -> bool {
-    facing.is_horizontal() && is_face_sturdy_at(facing.opposite().relative(pos), facing)
-}
-
-/// `LadderBlock.getStateForPlacement` (`@0-176`).
+/// `LadderBlock.getStateForPlacement` (`@0-176`) over `canAttachTo` (`@0-17`) and `canSurvive`
+/// (`@0-28`): the first wall the look offers whose sturdy face points back at the ladder — the same
+/// scan [`wall_torch_facing`] makes, because "hangs on the face it faces away from" is one rule.
 pub fn ladder_get_state_for_placement(
     ctx: &PlaceContext,
     behind_ladder_facing: Option<Direction>,
@@ -461,9 +402,7 @@ pub fn ladder_get_state_for_placement(
     if !ctx.replace_clicked && behind_ladder_facing == Some(ctx.clicked_face) {
         return None;
     }
-    ctx.horizontal_look()
-        .find(|candidate| ladder_can_survive(ctx.clicked_pos, candidate.opposite(), &is_face_sturdy_at))
-        .map(|candidate| LadderPlaceState { facing: candidate.opposite(), waterlogged: cell_is_water })
+    wall_torch_facing(ctx, is_face_sturdy_at).map(|facing| LadderPlaceState { facing, waterlogged: cell_is_water })
 }
 
 pub const SCAFFOLDING_MAX_DISTANCE: u8 = 7;
@@ -499,9 +438,7 @@ pub fn scaffolding_state(world: &impl WorldMut, pos: BlockPos, state: StateId) -
     state.with("distance", &distance.to_string()).with_bool("bottom", bottom)
 }
 
-pub fn scaffolding_supported(state: StateId) -> bool {
-    state.get("distance") != Some("7")
-}
+pub fn scaffolding_supported(state: StateId) -> bool { state.get("distance") != Some("7") }
 /// `ScaffoldingBlockItem.updatePlacementContext` (`@0-237`).
 pub fn scaffolding_update_placement_context(
     ctx: &PlaceContext,
@@ -656,10 +593,7 @@ const ANGLE_TO_DEGREE: f32 = 360.0 / ROTATION_SEGMENTS as f32;
 /// `RotationSegment.convertToSegment(float)` (`@0-7`) through
 /// `SegmentedAnglePrecision.fromDegrees` (`@0-9`): `Math.round(degrees * 16/360)` masked to the
 /// property's fifteen (`normalize`, `@0-5`). The product is a `float` multiply, in that order.
-pub fn rotation_segment(degrees: f32) -> u8 {
-    let turned = (degrees * DEGREE_TO_ANGLE + 0.5).floor() as i32;
-    (turned & (ROTATION_SEGMENTS - 1)) as u8
-}
+pub fn rotation_segment(degrees: f32) -> u8 { (((degrees * DEGREE_TO_ANGLE + 0.5).floor() as i32) & (ROTATION_SEGMENTS - 1)) as u8 }
 
 /// `RotationSegment.convertToDegrees(int)` (`@0-7`): the segment's own angle, folded into
 /// `[-180, 180)` by `SegmentedAnglePrecision.toDegrees` (`@10-25`).
@@ -671,15 +605,11 @@ pub fn rotation_degrees(segment: u8) -> f32 {
 /// `StandingSignBlock.getStateForPlacement` (`@12-54`) and `BannerBlock.getStateForPlacement`
 /// (`@8-20`): `ROTATION` is the segment of the player's yaw turned half around, so a sign faces the
 /// player who placed it. A click with no player reads `0.0f` (`UseOnContext.getRotation` `@0-18`).
-pub fn standing_rotation(player_yaw: Option<f32>) -> u8 {
-    rotation_segment(player_yaw.unwrap_or(0.0) + 180.0)
-}
+pub fn standing_rotation(player_yaw: Option<f32>) -> u8 { rotation_segment(player_yaw.unwrap_or(0.0) + 180.0) }
 
 /// `SkullBlock.getStateForPlacement` (`@5-24`): the segment of the yaw itself — a skull looks where
 /// the player looks, so the wearer's face is the placer's.
-pub fn skull_rotation(player_yaw: Option<f32>) -> u8 {
-    rotation_segment(player_yaw.unwrap_or(0.0))
-}
+pub fn skull_rotation(player_yaw: Option<f32>) -> u8 { rotation_segment(player_yaw.unwrap_or(0.0)) }
 
 /// `WallSignBlock.getStateForPlacement` (`@29-133`, `WallBannerBlock` `@34-101`): the first
 /// horizontal direction the look offers whose `FACING = dir.getOpposite()` would survive — a wall
@@ -697,7 +627,7 @@ pub fn wall_skull_facing(
     ctx: &PlaceContext,
     neighbour_replaceable: impl Fn(Direction) -> bool,
 ) -> Option<Direction> {
-    ctx.horizontal_look().find(|dir| !neighbour_replaceable(*dir)).map(Direction::opposite)
+    against_wall_facing(ctx, |facing| !neighbour_replaceable(facing.opposite()))
 }
 
 /// `Block.isExceptionForConnection` (`@0-75`): the seven states a connector does not hold by being
@@ -766,15 +696,11 @@ pub fn face_attached_get_state(
 
 /// `LoomBlock.getStateForPlacement` (`@7-14`), `StonecutterBlock.getStateForPlacement` (`@7-14`),
 /// `GrindstoneBlock`'s `FACING` column: a menu-only workstation faces the player who placed it.
-pub fn workstation_facing(ctx: &PlaceContext) -> Direction {
-    ctx.horizontal_direction().opposite()
-}
+pub fn workstation_facing(ctx: &PlaceContext) -> Direction { ctx.horizontal_direction().opposite() }
 
 /// `RotatedPillarBlock.getStateForPlacement` (`@0-20`), `ChainBlock.getStateForPlacement`
 /// (`@20-38`) around it: a pillar takes the axis of the face it was clicked on.
-pub fn pillar_axis(clicked_face: Direction) -> Axis {
-    clicked_face.axis()
-}
+pub fn pillar_axis(clicked_face: Direction) -> Axis { clicked_face.axis() }
 
 /// `EndRodBlock.getStateForPlacement` (`@27-75`): the clicked face, turned around when the cell it
 /// was clicked from already holds a rod pointing back — a second rod continues the first.
@@ -810,22 +736,16 @@ pub fn composter_add_item(level: u8, chance: f32, draw: f64) -> (u8, Option<u32>
 
 /// `ComposterBlock.onPlace` (`@0-26`): a composter placed already at the top owes its ready tick,
 /// which is the one thing a placement of this block writes besides its state.
-pub fn composter_on_place(level: u8) -> Option<u32> {
-    (level == COMPOSTER_MAX_LEVEL).then_some(COMPOSTER_TICK_DELAY)
-}
+pub fn composter_on_place(level: u8) -> Option<u32> { (level == COMPOSTER_MAX_LEVEL).then_some(COMPOSTER_TICK_DELAY) }
 
 /// `ComposterBlock.tick` (`@0-46`): at the top the level cycles to `READY`, written with flags
 /// `3`, and the block plays `COMPOSTER_READY` — and nothing else moves. A level below the top has
 /// no scheduled tick to spend.
-pub fn composter_tick(level: u8) -> Option<u8> {
-    (level == COMPOSTER_MAX_LEVEL).then_some(COMPOSTER_READY)
-}
+pub fn composter_tick(level: u8) -> Option<u8> { (level == COMPOSTER_MAX_LEVEL).then_some(COMPOSTER_READY) }
 
 /// `LightBlock.useWithoutItem` (`@0-39`): a server click by a game-master cycles `LEVEL`, whose
 /// property runs `0..=15`; `cycle` takes the next value in that order and wraps, so the top goes to
 /// `0` and the light goes out.
-pub fn light_level_cycle(level: u8) -> u8 {
-    if level >= 15 { 0 } else { level + 1 }
-}
+pub fn light_level_cycle(level: u8) -> u8 { if level >= 15 { 0 } else { level + 1 } }
 
 
