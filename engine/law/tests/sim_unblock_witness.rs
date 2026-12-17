@@ -773,10 +773,12 @@ fn a_fire_climbs_a_rung_only_where_a_player_is_in_range() {
         }
         match (player, turn) {
             // `min(15, 0 + nextInt(3) / 2)` is 0 on two draws of three, so the rung and the draws are
-            // read on the first turn that changes the cell rather than on the first turn.
+            // read on the first turn that changes the cell rather than on the first turn. The climb's
+            // `setBlock` fires `onPlace`, and `FireBlock.onPlace` schedules its own turn whatever
+            // `BaseFireBlock.onPlace` answered — a same-block write still costs the `nextInt(10)`.
             (true, Some((now, draws))) => {
                 assert_eq!(now.get("age").as_deref(), Some("1"), "`min(15, 0 + nextInt(3) / 2)`");
-                assert_eq!(draws, 2, "that turn's own `nextInt(10)` and the climb's `nextInt(3)`");
+                assert_eq!(draws, 3, "that turn's own `nextInt(10)`, the climb's `nextInt(3)`, and the age write's `onPlace` `nextInt(10)`");
             }
             (true, None) => panic!("a fire in range of a player must climb a rung inside 200 ticks"),
             (false, None) => assert_eq!(turns, 200, "no player, no rung: the gate returns before the climb"),
