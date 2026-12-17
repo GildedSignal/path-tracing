@@ -3023,98 +3023,54 @@ impl<'a, W: World> SimWorld<'a, W> {
         collide_with_shapes(wanted, body, &self.collect_world_collisions(body.expand(wanted), ctx))
     }
 
-    /// `Entity.updateFluidHeightAndDoFluidPushing` for one fluid: the tallest column of `kind` a
-    /// body's box stands in, above the box's floor, over the cells the box overlaps (`floor` of each
-    /// low side up to `ceil` of each high side, less one). A cell whose surface is under the floor
-    /// contributes nothing; `0.0` is a box that touches none of the fluid.
-    fn fluid_height(&self, body: Aabb, kind: FluidKind) -> f64 {
-        let floor = |v: f64| v.floor() as i32;
-        let ceil = |v: f64| v.ceil() as i32;
-        let (lo, hi) = (body.min, body.max);
-        let mut height = 0.0f64;
-        for x in floor(lo.x)..ceil(hi.x) {
-            for y in floor(lo.y)..ceil(hi.y) {
-                for z in floor(lo.z)..ceil(hi.z) {
-                    let fluid = self.cell([x, y, z]).model_block().fluid;
-                    if fluid.kind != kind {
-                        continue;
-                    }
-                    // `FluidState.getHeight`: the fluid's own surface, or the whole cell when the
-                    // column continues above it.
-                    let surface = y as f64 + fluid.surface_height(&self.world, [x, y, z]) as f64;
-                    if surface >= lo.y {
-                        height = height.max(surface - lo.y);
-                    }
-                }
-            }
-        }
-        height
-    }
-
-    /// `EntityFluidInteraction.update 33-423` for one fluid: the tracker's `height` over the cells
-    /// a body's box stands in, and the current those cells carry. The bounds are
-    /// `Entity.getFluidInteractionBox 0-34` (the body's own box less a thousandth, so a face lying
-    /// on a cell boundary touches neither side); the height is measured from the **undeﬂated** box's
-    /// floor (`@120-127`), and the flow of a column shorter than `0.4` is scaled by that height.
-    fn fluid_tracker(&self, body: Aabb, kind: FluidKind) -> (f64, Vec3) {
+    /// `EntityFluidInteraction.update 33-423`: the cells a body's box stands in — the box of
+    /// `Entity.getFluidInteractionBox 0-34`, the body's own less a thousandth, so a face lying on a cell
+    /// boundary touches neither side — the tallest surface over the body's own floor (`@120-127`), and the
+    /// current those cells carry, a column shorter than `0.4` scaled by that running height. ONE scan for
+    /// every body: the item pays it twice a tick, and a living body's float reads the heights it found
+    /// rather than a second loop over the same cells.
+    fn immersion(&self, body: Aabb) -> crate::items::Immersion {
         let boxed = body.deflate(0.001);
         let floor = |v: f64| v.floor() as i32;
         let ceil = |v: f64| v.ceil() as i32;
-        let mut height = 0.0f64;
-        let mut current = Vec3::default();
+        let mut out = crate::items::Immersion {
+            scale: [0.014, if self.fast_lava { 0.007 } else { 0.0023333333333333335 }],
+            ..Default::default()
+        };
         for x in floor(boxed.min.x)..ceil(boxed.max.x) {
             for y in floor(boxed.min.y)..ceil(boxed.max.y) {
                 for z in floor(boxed.min.z)..ceil(boxed.max.z) {
                     let fluid = self.cell([x, y, z]).model_block().fluid;
-                    if fluid.kind != kind {
-                        continue;
-                    }
+                    let which = match fluid.kind {
+                        FluidKind::Empty => continue,
+                        FluidKind::Water => crate::items::WATER,
+                        FluidKind::Lava => crate::items::LAVA,
+                    };
                     // `FluidState.getHeight`: the fluid's own surface, or the whole cell when the
                     // column continues above it.
                     let surface = y as f64 + fluid.surface_height(&self.world, [x, y, z]) as f64;
                     if surface < boxed.min.y {
                         continue;
                     }
-                    height = height.max(surface - body.min.y);
+                    out.height[which] = out.height[which].max(surface - body.min.y);
                     let flow = fluid.current(&self.world, [x, y, z]);
-                    current = current.plus(if height < 0.4 { flow.scale(height) } else { flow });
+                    let height = out.height[which];
+                    out.current[which] = out.current[which].plus(if height < 0.4 { flow.scale(height) } else { flow });
                 }
             }
         }
-        (height, current)
+        out
     }
 
-    /// `EntityFluidInteraction$Tracker.applyCurrentTo 0-137`: the velocity a body carries once the
-    /// current of one fluid is added. The push is the **sum's own direction** scaled by `scale` —
-    /// `@22-57` means over the cells only for a `Player`, so every other body moves `scale` a tick
-    /// however many cells it spans — and a body whose two horizontal speeds are under `0.003` is
-    /// lifted to a `0.0045` push, so a pool with any current at all still drifts it (`@63-129`).
-    fn apply_current(current: Vec3, velocity: Vec3, scale: f64) -> Vec3 {
-        // An empty tracker and a set of flows that cancel are one refusal: the sum's length is the
-        // test, `totalFluidHeight > 0` adds nothing to it. The `1e-5f` is the jar's own float.
-        if current.length_sqr() < 9.999999747378752e-6 {
-            return velocity;
-        }
-        let mut push = current.normalize().scale(scale);
-        if velocity.x.abs() < 0.003 && velocity.z.abs() < 0.003 && push.length_sqr().sqrt() < 0.0045000000000000005 {
-            push = push.normalize().scale(0.0045000000000000005);
-        }
-        velocity.plus(push)
-    }
-
-    /// One whole `Entity.updateFluidInteraction 0-159`: both fluids' tracker heights, and the
-    /// velocity after `#water`'s current at `0.014` and `#lava`'s at the Nether's `0.007` or the
-    /// overworld's `0.0023333333333333335` (`@73-145`). `ItemEntity.tick` runs this row **twice** a
-    /// tick — at `16` through `super.tick` → `baseTick 100`, and again at `484-494`
-    /// (`needsSync |= updateFluidInteraction()`) on where the move left the body — so a body in a
-    /// stream carries two pushes, and a body is "in water" when a `0.0`-high column reaches its box
-    /// floor, not when the cell under its middle holds water.
-    fn fluid_interaction(&self, body: Aabb, velocity: Vec3) -> (f64, f64, Vec3) {
-        let (water, water_current) = self.fluid_tracker(body, FluidKind::Water);
-        let (lava, lava_current) = self.fluid_tracker(body, FluidKind::Lava);
-        let lava_scale = if self.fast_lava { 0.007 } else { 0.0023333333333333335 };
-        let velocity = Self::apply_current(water_current, velocity, 0.014);
-        (water, lava, Self::apply_current(lava_current, velocity, lava_scale))
+    /// `getFluidHeight(tag)`: the tallest surface over the body's floor, `0.0` when the box meets none of
+    /// that fluid — the height `updateFluidInteraction` already measured, not a second scan of the same cells.
+    fn fluid_height(&self, body: Aabb, kind: FluidKind) -> f64 {
+        let fluid = match kind {
+            FluidKind::Water => crate::items::WATER,
+            FluidKind::Lava => crate::items::LAVA,
+            FluidKind::Empty => return 0.0,
+        };
+        self.immersion(body).height[fluid]
     }
 
     fn collect_world_collisions(&self, bounds: Aabb, ctx: CollisionContext) -> Vec<VoxelShape> {
@@ -4035,14 +3991,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             // held and the fluid float then drags it like any other speed. `@484-494` runs the same
             // row again after the move, which is the push the tick ends holding. A falling block's
             // own tick is not this one — it never runs `baseTick`, and its flight carries no push.
-            let body = crate::items::aabb(it.body.position);
-            let (water, lava, velocity) = self.fluid_interaction(body, it.body.velocity);
-            it.body.velocity = velocity;
+            let before = self.immersion(crate::items::aabb(it.body.position));
+            it.body.velocity = before.pay(it.body.velocity);
             // `Entity.updateFluidInteraction 42-70`: a body that finds water under a box that did not
             // splashes, and the `firstTick` the row reads is still true here on the body's own first
             // walk (`baseTick 243-245` clears it after this call). The splash is paid from the body's
             // own random, before anything the item's own tick draws.
-            let wet = water > 0.0;
+            let wet = before.touches(crate::items::WATER);
             if wet && !it.wet && self.game_time != it.first_tick {
                 crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
             }
@@ -4051,13 +4006,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             // column is over `0.1`, else the lava's row under the same gate, else gravity. The column
             // is the tracker's height, so a body above a water cell with its feet in the air above it
             // still floats (`@89-93`), which the cell under its middle cannot tell.
-            let fluid = if water > 0.10000000149011612 {
-                crate::items::Fluid::Water
-            } else if lava > 0.10000000149011612 {
-                crate::items::Fluid::Lava
-            } else {
-                crate::items::Fluid::None
-            };
+            let fluid = before.fluid();
             let friction = self.world().block(crate::basis::body::below_cell(it.body.position)).friction;
             // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
             // `tickCount` grows: the body's first walk reads 1, so its clock is one past
@@ -4108,14 +4057,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             // `ItemEntity.tick 484-494`: `this.needsSync |= this.updateFluidInteraction()`, the same
             // row a second time, on the box the move left the body in.
-            let body = crate::items::aabb(it.body.position);
-            let (water, _, velocity) = self.fluid_interaction(body, it.body.velocity);
-            it.body.velocity = velocity;
+            let after = self.immersion(crate::items::aabb(it.body.position));
+            it.body.velocity = after.pay(it.body.velocity);
             // The trailing call is also where a body that moved into water this tick first reports
             // it (`Entity.updateFluidInteraction 42-70`): the splash is paid from the body's own
             // random, and "in water" is the tracker's water column reaching the box, not the cell
             // under the body's middle.
-            let wet = water > 0.0;
+            let wet = after.touches(crate::items::WATER);
             if wet && !it.wet {
                 crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
             }
@@ -4209,8 +4157,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let under = self.cell(crate::basis::body::below_cell(e.position)).model_block();
                     let friction = if e.on_ground { crate::math::modified_friction(under.friction, 1.0) } else { 1.0 };
                     // `LivingEntity.travel`: no `MoveControl` row yet, so the input is zero; the medium,
-                    // the move and the drag are the body's.
-                    let medium = crate::basis::body::fluid(self.fluid_height(bounds, FluidKind::Water), self.fluid_height(bounds, FluidKind::Lava), e.eye_height);
+                    // the move and the drag are the body's. The medium's two heights are one scan.
+                    let row = self.immersion(bounds);
+                    let medium = crate::basis::body::fluid(row.height[crate::items::WATER], row.height[crate::items::LAVA], e.eye_height);
                     let (mut position, mut velocity, fall) = (e.position, e.velocity, e.fall_distance);
                     if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
                     let on_ground = crate::basis::body::travel(&mut position, &mut velocity, medium, friction,
@@ -4293,11 +4242,13 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn think(&mut self, i: usize) -> bool {
         let e = &self.living_entities[i];
         let (Some(_), Some(schedule)) = (&e.mind, crate::mob::schedule(e.kind)) else { return false };
-        let water = self.fluid_height(e.aabb(), FluidKind::Water);
+        // One scan for both heights: a body's senses ask what its box meets, not one fluid twice.
+        let row = self.immersion(e.aabb());
+        let water = row.height[crate::items::WATER];
         let threshold = if e.eye_height < 0.4 { 0.0 } else { 0.4 };     // Entity.getFluidJumpThreshold
         let senses = crate::mob::Senses {
             in_water: water > 0.0,
-            floats: water > threshold || self.fluid_height(e.aabb(), FluidKind::Lava) > 0.0,
+            floats: water > threshold || row.height[crate::items::LAVA] > 0.0,
             player: self.player.as_ref().map(|p| p.state.position.minus(e.position).length_sqr()),
             foes: &[],
         };
