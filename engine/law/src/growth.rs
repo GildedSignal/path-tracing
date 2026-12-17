@@ -345,23 +345,17 @@ pub struct Ground {
 /// the four diagonals. The terms are summed in the jar's order (x outermost, z inside it) and the
 /// halving is the last term, so the chain is the jar's arithmetic one step at a time.
 pub fn crop_speed(below: [[Ground; 3]; 3], row: bool, column: bool, diagonal: bool) -> f32 {
+    // x outermost as the jar sums it: nothing off the farmland, `1` dry, `3` wet, and a quarter of it
+    // for the eight cells the crop does not stand on.
     let mut steps = [Step::Add(0.0f32); 10];
     for dx in 0..3 {
         for dz in 0..3 {
             let ground = below[dz][dx];
-            let mut g = 0.0f32;
-            if ground.grows_crops {
-                g = if ground.moist { 3.0 } else { 1.0 };
-            }
-            if dx != 1 || dz != 1 {
-                g /= 4.0;
-            }
-            steps[dx * 3 + dz] = Step::Add(g);
+            let term = if !ground.grows_crops { 0.0 } else if ground.moist { 3.0 } else { 1.0 };
+            steps[dx * 3 + dz] = Step::Add(if dx == 1 && dz == 1 { term } else { term / 4.0 });
         }
     }
-    if (row && column) || diagonal {
-        steps[9] = Step::Div(2.0);
-    }
+    if (row && column) || diagonal { steps[9] = Step::Div(2.0); }
     scale::chain(1.0f32, &steps)
 }
 
@@ -374,14 +368,7 @@ pub fn crop_bound(speed: f32) -> i32 {
 /// maximum age gives it: `nextInt(bound) == 0` after light 9 and an age below that maximum. The
 /// age is written with flag 2 (`setBlock`, no shape or neighbour update).
 pub fn crop(needs: &'static [Need], speed: f32) -> Rule {
-    Rule {
-        wait: Wait::NextInt(crop_bound(speed)),
-        needs,
-        own: Own::Step("age"),
-        above: Above::Idle,
-        own_flag: 2,
-        above_flag: 0,
-    }
+    Rule { wait: Wait::NextInt(crop_bound(speed)), needs, own: Own::Step("age"), ..SET }
 }
 
 /// `wheat`, `carrots` and `potatoes`: seven ages, light 9 at the cell.
@@ -397,6 +384,13 @@ pub const CROP_AGE_3: &[Need] = &[Need::OwnLight(9), Need::Below("age", 3)];
 /// The cane's and the cactus's age: a `clock` counter, one higher a firing, back to 0 past 15.
 /// `at` is 16 because the age's band is `0..=15`: the step that would leave it is the crossing.
 pub const CLIMB: Crossing<i32> = Crossing { step: 1, at: 16, land: 0 };
+
+/// The three shapes a row's two `Level.setBlock` flags take: `SET` is `setBlock` at `2` (no shape or
+/// neighbour update), `UPDATE` that same write at `3` (`setBlockAndUpdate`), and `GROWS` a row that
+/// writes the cell above alone, at flag 3. A row states only what it changes of the shape it stands on.
+const SET: Rule = Rule { wait: Wait::Every, needs: &[], own: Own::Idle, above: Above::Idle, own_flag: 2, above_flag: 0 };
+const UPDATE: Rule = Rule { own_flag: 3, ..SET };
+const GROWS: Rule = Rule { own_flag: 0, above_flag: 3, ..SET };
 
 /// `SugarCaneBlock.randomTick@0-129`: one row. Below 15 the counter steps (flag 260,
 /// `SKIP_BLOCK_ENTITY_SIDEEFFECTS | INVISIBLE`); at the crossing it places one cane above at flag 3
@@ -422,20 +416,16 @@ pub const CACTUS: Rule = Rule {
 pub const CACTUS_FLOWER_SHORT: Rule = Rule {
     wait: Wait::NextDouble(0.1),
     needs: &[Need::AboveEmpty, Need::ColumnBelow(2), Need::Is("age", "8")],
-    own: Own::Idle,
     above: Above::Block("cactus_flower", &[]),
-    own_flag: 0,
-    above_flag: 3,
+    ..GROWS
 };
 
 /// `CactusBlock.randomTick` at age 8 on a cactus three tall or more: a flower with chance 0.25.
 pub const CACTUS_FLOWER_TALL: Rule = Rule {
     wait: Wait::NextDouble(0.25),
     needs: &[Need::AboveEmpty, Need::ColumnAtLeast(2), Need::Is("age", "8")],
-    own: Own::Idle,
     above: Above::Block("cactus_flower", &[]),
-    own_flag: 0,
-    above_flag: 3,
+    ..GROWS
 };
 
 /// `GrowingPlantHeadBlock.randomTick` for kelp: below age 25, `nextDouble() < 0.14`, and water
@@ -444,44 +434,21 @@ pub const CACTUS_FLOWER_TALL: Rule = Rule {
 pub const KELP: Rule = Rule {
     wait: Wait::NextDouble(0.14),
     needs: &[Need::Below("age", 25), Need::AboveGrowable],
-    own: Own::Idle,
     above: Above::NextAge(26),
-    own_flag: 0,
-    above_flag: 3,
+    ..GROWS
 };
 
 /// `IceBlock.randomTick`: block light above `11 - dampening` melts it to water. `ultraWarm`
 /// dimensions remove it instead, which the row does not carry.
-pub const ICE_MELT: Rule = Rule {
-    wait: Wait::Every,
-    needs: &[Need::BlockLight(11)],
-    own: Own::Block("water"),
-    above: Above::Idle,
-    own_flag: 3,
-    above_flag: 0,
-};
+pub const ICE_MELT: Rule = Rule { needs: &[Need::BlockLight(11)], own: Own::Block("water"), ..UPDATE };
 
 /// `SnowLayerBlock.randomTick`: block light above 11 removes the layer (and drops its items,
 /// which is the caller's).
-pub const SNOW_MELT: Rule = Rule {
-    wait: Wait::Every,
-    needs: &[Need::BlockLight(11)],
-    own: Own::Block("air"),
-    above: Above::Idle,
-    own_flag: 3,
-    above_flag: 0,
-};
+pub const SNOW_MELT: Rule = Rule { needs: &[Need::BlockLight(11)], own: Own::Block("air"), ..UPDATE };
 
 /// `CocoaBlock.randomTick@0-54`: `nextInt(5) == 0` and an age below 2 step the pod, at flag 2. No
 /// light, no soil: the pod hangs on its log, which `canSurvive` asks elsewhere.
-pub const COCOA: Rule = Rule {
-    wait: Wait::NextInt(5),
-    needs: &[Need::Below("age", 2)],
-    own: Own::Step("age"),
-    above: Above::Idle,
-    own_flag: 2,
-    above_flag: 0,
-};
+pub const COCOA: Rule = Rule { wait: Wait::NextInt(5), needs: &[Need::Below("age", 2)], own: Own::Step("age"), ..SET };
 
 /// `SaplingBlock.randomTick@0-31` and `advanceTree@0-54`: light 9 above it and `nextInt(7) == 0`
 /// take the shoot a stage on, at flag 260 (`SKIP_BLOCK_ENTITY_SIDEEFFECTS | INVISIBLE`). At stage 1
@@ -491,27 +458,22 @@ pub const SAPLING: Rule = Rule {
     wait: Wait::NextInt(7),
     needs: &[Need::AboveLight(9), Need::Is("stage", "0")],
     own: Own::Cycle("stage", 2),
-    above: Above::Idle,
     own_flag: 260,
-    above_flag: 0,
+    ..SET
 };
 
 /// `MangrovePropaguleBlock.randomTick@29-53`: a hanging propagule that is not fully grown cycles its
 /// age at flag 2; a grow draw is not taken at all on that branch (`@4-28`).
 pub const MANGROVE_HANGING: Rule = Rule {
-    wait: Wait::Every,
     needs: &[Need::Is("hanging", "true"), Need::Below("age", 4)],
     own: Own::Cycle("age", 4),
-    above: Above::Idle,
-    own_flag: 2,
-    above_flag: 0,
+    ..SET
 };
 
 /// `MangrovePropaguleBlock.randomTick@7-28`: a propagule on the ground takes `nextInt(7) == 0` and
 /// its parent's `advanceTree`, a stage on at flag 260. The tree at stage 1 is the generator's, as
 /// the sapling's is.
 pub const MANGROVE_GROUND: Rule = Rule {
-    wait: Wait::NextInt(7),
     needs: &[Need::Is("hanging", "false"), Need::Is("stage", "0")],
     ..SAPLING
 };
@@ -520,24 +482,14 @@ pub const MANGROVE_GROUND: Rule = Rule {
 /// flowers, a bone meal adds one at flag 2, and no draw is taken. At four the jar pops a flower as an
 /// item (`popResource`), which writes no cell.
 pub const WILDFLOWERS_MEAL: Rule = Rule {
-    wait: Wait::Every,
     needs: &[Need::Below("flower_amount", 4)],
     own: Own::Step("flower_amount"),
-    above: Above::Idle,
-    own_flag: 2,
-    above_flag: 0,
+    ..SET
 };
 
 /// `ShortDryGrassBlock.performBonemeal@8` with `isBonemealSuccess` = `true` (`@37-41`): the short
 /// grass becomes the tall one's default state, at flag 3 (`setBlockAndUpdate`), and no draw is taken.
-pub const SHORT_DRY_GRASS_MEAL: Rule = Rule {
-    wait: Wait::Every,
-    needs: &[],
-    own: Own::Block("tall_dry_grass"),
-    above: Above::Idle,
-    own_flag: 3,
-    above_flag: 0,
-};
+pub const SHORT_DRY_GRASS_MEAL: Rule = Rule { own: Own::Block("tall_dry_grass"), ..UPDATE };
 
 // ---------------------------------------------------------------------------
 // The weathering cell: `ChangeOverTimeBlock.changeOverTime`, the copper family.
@@ -553,7 +505,8 @@ pub const WEATHER_GATE: f32 = 0.05688889;
 /// `WeatheringCopper.getChanceModifier@0-16`: `0.75F` at the first age, `1.0F` after it.
 pub const UNAFFECTED_CHANCE_MODIFIER: f32 = 0.75;
 
-/// `WeatheringCopper.WeatherState`: the four ages, in the ordinal order the scan compares.
+/// `WeatheringCopper.WeatherState`: the four ages, in the ordinal order the scan compares, one per
+/// column of [`WEATHERING`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Weather {
     Unaffected,
@@ -562,14 +515,13 @@ pub enum Weather {
     Oxidized,
 }
 
+/// The four ages by column: a family's column is its age.
+const AGES: [Weather; 4] = [Weather::Unaffected, Weather::Exposed, Weather::Weathered, Weather::Oxidized];
+
 impl Weather {
     /// `getChanceModifier`.
     pub fn chance_modifier(self) -> f32 {
-        if self == Weather::Unaffected {
-            UNAFFECTED_CHANCE_MODIFIER
-        } else {
-            1.0
-        }
+        if self == Weather::Unaffected { UNAFFECTED_CHANCE_MODIFIER } else { 1.0 }
     }
 }
 
@@ -596,27 +548,20 @@ pub const WEATHERING: [[&str; 4]; 15] = [
     ["copper_chain", "exposed_copper_chain", "weathered_copper_chain", "oxidized_copper_chain"],
 ];
 
-/// The age class a block carries (`ChangeOverTimeBlock.getAge`), read off [`WEATHERING`]; `None` for
-/// a block that does not weather (a waxed copper, an ore).
-pub fn weather_of(block: &str) -> Option<Weather> {
-    WEATHERING.iter().find_map(|family| {
-        family.iter().position(|name| *name == block).map(|column| match column {
-            0 => Weather::Unaffected,
-            1 => Weather::Exposed,
-            2 => Weather::Weathered,
-            _ => Weather::Oxidized,
-        })
-    })
+/// Where a block stands in [`WEATHERING`]: its family, and its column in it (`UNAFFECTED` first). The
+/// one scan [`weather_of`] and [`weathers_to`] read; `None` for a block that does not weather (a waxed
+/// copper, an ore).
+pub fn weather_column(block: &str) -> Option<(&'static [&'static str; 4], usize)> {
+    WEATHERING.iter().find_map(|family| Some((family, family.iter().position(|name| *name == block)?)))
 }
+
+/// The age class a block carries (`ChangeOverTimeBlock.getAge`), read off [`WEATHERING`].
+pub fn weather_of(block: &str) -> Option<Weather> { weather_column(block).map(|(_, column)| AGES[column]) }
 
 /// `WeatheringCopper.getNext`: the next age of the same family, `None` at `OXIDIZED`.
 pub fn weathers_to(block: &str) -> Option<&'static str> {
-    WEATHERING.iter().find_map(|family| {
-        family
-            .iter()
-            .position(|name| *name == block)
-            .and_then(|column| family.get(column + 1).copied())
-    })
+    let (family, column) = weather_column(block)?;
+    family.get(column + 1).copied()
 }
 
 /// The scan's counts around a cell: the neighbours that weather in the cell's age class, older or the
@@ -640,19 +585,9 @@ pub fn aged(world: &impl WorldMut, pos: BlockPos) -> Aged {
         for dy in -SCAN..=SCAN {
             for dz in -SCAN..=SCAN {
                 let distance = dx.abs() + dy.abs() + dz.abs();
-                if distance == 0 || distance > SCAN {
-                    continue;
-                }
-                let Some(theirs) = weather_of(world.cell([pos[0] + dx, pos[1] + dy, pos[2] + dz]).block().name()) else {
-                    continue;
-                };
-                if theirs < mine {
-                    aged.younger = true;
-                } else if theirs > mine {
-                    aged.older += 1;
-                } else {
-                    aged.same += 1;
-                }
+                if distance == 0 || distance > SCAN { continue; }
+                let Some(theirs) = weather_of(world.cell([pos[0] + dx, pos[1] + dy, pos[2] + dz]).block().name()) else { continue; };
+                if theirs < mine { aged.younger = true; } else if theirs > mine { aged.older += 1; } else { aged.same += 1; }
             }
         }
     }
@@ -710,20 +645,14 @@ pub enum Delay {
 }
 
 impl Delay {
-    /// The bound of the draw `onPlace` takes.
+    /// The bound of the draw `onPlace` takes: one `nextInt` of it, whatever the cell below.
     pub fn bound(self) -> i32 {
-        match self {
-            Delay::Sniffer => 300,
-            Delay::Frogspawn => 8401,
-        }
+        match self { Delay::Sniffer => 300, Delay::Frogspawn => 8401 }
     }
 
     /// The ticks the delay books, from that draw's value and the cell below.
     pub fn ticks(self, boost: bool, draw: i32) -> i32 {
-        match self {
-            Delay::Sniffer => (if boost { 12000 } else { 24000 }) / 3 + draw,
-            Delay::Frogspawn => 3600 + draw,
-        }
+        match self { Delay::Sniffer => (if boost { 12000 } else { 24000 }) / 3 + draw, Delay::Frogspawn => 3600 + draw }
     }
 }
 
@@ -850,20 +779,16 @@ pub fn egg_tick(
         Booked::Scheduled(_) if !holds(egg.needs, cell, around) => return Some(Hatched::cleared()),
         Booked::Scheduled(_) => {}
     }
-    let hatch = egg.hatch.map(|property| value(cell, property).unwrap_or(0));
-    if hatch.is_some() {
+    if let Some(property) = egg.hatch {
         // `playSound(…, 0.7F, 0.9F + nextFloat() * 0.2F)` at a crack and at a hatch: the pitch is
         // the tick's draw, and it changes no cell.
         let _pitch = r.next_float();
-    }
-    if let (Some(hatch), Some(property)) = (hatch, egg.hatch) {
+        let hatch = value(cell, property).unwrap_or(0);
         if hatch < egg.ready {
             return Some(Hatched { own: set(cell, property, hatch + 1), own_flag: 2, bodies: None });
         }
     }
-    if egg.yaw {
-        let _yaw = r.next_float();
-    }
+    if egg.yaw { let _yaw = r.next_float(); }
     let count = match egg.brood.count {
         Count::One => 1,
         Count::Property(property) => value(cell, property).unwrap_or(1),

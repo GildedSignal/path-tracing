@@ -1,40 +1,30 @@
 //! `population`: creatures appear from nothing and vanish, and the count settles to a cap.
 //!
-//! One relaxation over the loaded cell graph, not a rule per creature. The state is an
-//! integer field (`field[cell]` = how many stand in that cell) with a bound (`cap`) on
-//! the field's own sum, and each tick is two passes in a fixed order: the **timer pass**
-//! ages every unrefreshed resident, drops the expired and decrements its cell; the
-//! **attempt pass** spends `attempts` draws, each naming a cell, and a draw holds only
-//! when the cell's validity predicate accepts it and the region is still under the cap.
-//! A rejected draw is spent, never retried on another cell.
+//! One relaxation over the loaded cell graph, not a rule per creature. The state is an integer field
+//! (`field[cell]` = how many stand in that cell) with a bound (`cap`) on the field's own sum, and
+//! each tick is two passes in a fixed order: the **timer pass** ages every unrefreshed resident,
+//! drops the expired and decrements its cell; the **attempt pass** spends `attempts` draws, each
+//! naming a cell, and a draw holds only when the cell's validity predicate accepts it and the region
+//! is still under the cap. A rejected draw is spent, never retried on another cell.
 //!
-//! The rule is data — `Rule { attempts, cap, lifetime }` plus two callbacks: where a draw
-//! lands, and whether a cell can hold a creature. Nothing matches on a kind, nothing
-//! reads a block, nothing allocates, and the total is the field's own sum rather than a
-//! stored counter, so it cannot drift from the field.
+//! The rule is data — `Rule { attempts, cap, lifetime }` plus two callbacks: where a draw lands, and
+//! whether a cell can hold a creature. Nothing matches on a kind, nothing reads a block, nothing
+//! allocates, and the total is the field's own sum rather than a stored counter, so it cannot drift.
 //!
-//! Nothing diffuses. A fluid level moves *between* neighbouring cells, so a levelling
-//! reads the neighbour graph (`fluid.rs:281`); a population only adds and removes, so
-//! the graph enters through the cell indices and the predicate alone. That is the whole
-//! difference between the two relaxations, and why this file has no neighbour list: the
-//! shape is shared, the operator is not. The same shape is the crowd's: a count of
-//! bodies in a box, a bound, and a roll that fires only at the bound
-//! (`entity_contact.rs:270-278`).
+//! Nothing diffuses: a fluid level moves *between* cells, so a levelling reads the neighbour graph
+//! (`fluid.rs:281`), while a population only adds and removes, so the graph enters through the cell
+//! indices and the predicate alone — the shape the crowd's count of bodies in a box shares
+//! (`entity_contact.rs:270-278`), the operator not. What settles is the count, not the identities: at
+//! the cap with a finite `lifetime` the total holds while a resident expires and a draw refills its
+//! cell (`at_rest` stays false); with no expiry it stops changing outright. Both are the fixed point
+//! of the same recurrence.
 //!
-//! What settles is the count, not the identities. At the cap with a finite `lifetime`
-//! the total holds while a resident expires and a draw refills its cell every `lifetime`
-//! ticks — `Settled::at_rest` stays false and the total never moves. With no expiry (a
-//! persistent population, or a `lifetime` longer than the run) the state stops changing
-//! outright. Both are the fixed point of the same recurrence.
-//!
-//! Not judged here, because this crate holds no witness for it: the numbers. No dossier,
-//! harness output, recording or jar table for natural spawning exists under `lab/results/`
-//! (that directory holds only `README.md`), so `attempts`, `cap` and `lifetime` are
-//! arguments and every row that fixes a value is reconstructed from an implementation
-//! already in this crate — the item despawn timer (`items.rs:377,471,474`) and the
-//! cramming cap (`entity_contact.rs:23-28,270-278`). The distance-to-player despawn, the
-//! light and heightmap gates, and the per-category caps are predicates and numbers a
-//! caller supplies; none of them is written here.
+//! Not judged here: the relaxation's own numbers. No dossier, harness output, recording or jar table
+//! for natural spawning exists under `lab/results/`, so `attempts`, `cap` and `lifetime` are
+//! arguments, and every row that fixes one is rebuilt from an implementation already in this crate —
+//! the item despawn timer (`items.rs:377,471,474`) and the cramming cap
+//! (`entity_contact.rs:23-28,270-278`). The distance-to-player despawn, the light and heightmap gates
+//! and the per-category caps are the caller's. The four sources below are the jar's own.
 
 use crate::math;
 
@@ -79,6 +69,14 @@ pub fn expired(age: i32, lifetime: i32, persistent: bool) -> bool { !persistent 
 /// The region's population, derived from the field that holds it.
 #[inline(always)]
 pub fn total(field: &[i32]) -> i32 { field.iter().sum() }
+
+/// One `nextInt(bound)` the jar took, checked against the bound it drew in: a row writes `-` where a
+/// path spends nothing, so every draw that does arrive is inside it.
+#[inline(always)]
+fn drew(drawn: i32, bound: i32) -> i32 {
+    debug_assert!((0..bound).contains(&drawn), "a nextInt(bound) draw is inside its bound");
+    drawn
+}
 
 /// One tick of the relaxation: the timer pass, then the attempt pass.
 ///
@@ -132,9 +130,8 @@ pub fn relax(
 // `relax` is the field; these are what feed it. Four blocks, one shape each: a counter that fires, a
 // bound the region may not pass, and draws in an order the jar fixed. The numbers are the 26.2
 // server's (`META-INF/versions/26.2/server-26.2.jar`), read with `javap -p -c -constants`, and every
-// offset below is a bytecode offset in that class. Nothing here matches on a block: the block's
-// numbers are its row, and every draw is an argument, so a witness states the draw and the answer
-// and never a seed.
+// offset below is a bytecode offset in that class; a witness states the draw and the answer, never a
+// seed.
 //
 // The spawner is `relax`'s attempt pass with the counter in front of it (`attempts` = `spawnCount`,
 // `cap` = `maxNearbyEntities`) and a box where `relax` has a cell; the hive is the timer pass with a
@@ -201,13 +198,8 @@ pub fn spawner_tick(delay: i32, near_player: bool, spawners_work: bool, fresh: O
         debug_assert!(fresh.is_none(), "a gated tick takes no draw, not even the re-roll");
         return Tick::Idle;
     }
-    let delay = match delay {
-        -1 => fresh.expect("the -1 marker is re-rolled by one nextInt"),
-        held => {
-            debug_assert!(fresh.is_none(), "only the -1 marker draws a re-roll");
-            held
-        }
-    };
+    debug_assert!(delay == -1 || fresh.is_none(), "only the -1 marker draws a re-roll");
+    let delay = if delay == -1 { fresh.expect("the -1 marker is re-rolled by one nextInt") } else { delay };
     if delay > 0 { Tick::Counting(delay - 1) } else { Tick::Attempt }
 }
 
@@ -218,9 +210,7 @@ pub fn spawn_delay(min: i32, max: i32, draw: Option<i32>) -> i32 {
         debug_assert!(draw.is_none(), "a max <= min re-roll takes no draw");
         return min;
     }
-    let drawn = draw.expect("a max > min re-roll takes one nextInt(max - min)");
-    debug_assert!((0..max - min).contains(&drawn), "a nextInt(bound) draw is inside its bound");
-    min + drawn
+    min + drew(draw.expect("a max > min re-roll takes one nextInt(max - min)"), max - min)
 }
 
 /// Where an attempt lands when its spawn data carries no `Pos`: `BaseSpawner.lambda$serverTick$0@0-80`,
@@ -304,33 +294,24 @@ pub fn release_pos(pos: [i32; 3], step: [i32; 3], blocked: bool, width: f32, hei
 /// `BeehiveBlockEntity.serverTick@14-39`: the hive's working sound on `nextDouble() < 0.005`, and
 /// only on a hive that holds a bee — an empty hive takes no draw.
 pub fn hive_work(occupants: usize, draw: Option<f64>) -> bool {
-    if occupants == 0 {
-        debug_assert!(draw.is_none(), "an empty hive takes no draw");
-        return false;
-    }
-    draw.expect("a hive with a bee in it takes one nextDouble") < 0.005
+    debug_assert!(occupants > 0 || draw.is_none(), "an empty hive takes no draw");
+    occupants > 0 && draw.expect("a hive with a bee in it takes one nextDouble") < 0.005
 }
 
 /// `releaseOccupant@124-155`: a released bee without a flower of its own takes the hive's on
 /// `nextFloat() < 0.9F`. The draw is taken only when the hive knows a flower and the bee does not.
 pub fn keeps_flower(hive_flower: bool, bee_flower: bool, draw: Option<f32>) -> bool {
-    if !hive_flower || bee_flower {
-        debug_assert!(draw.is_none(), "no flower to give takes no draw");
-        return false;
-    }
-    draw.expect("a flower to give takes one nextFloat") < 0.9
+    debug_assert!(hive_flower && !bee_flower || draw.is_none(), "no flower to give takes no draw");
+    hive_flower && !bee_flower && draw.expect("a flower to give takes one nextFloat") < 0.9
 }
 
 /// `releaseOccupant@158-252`: only a nectar-delivering bee raises the honey level, and only on a hive
 /// below 5 — so a full hive takes no draw. `nextInt(100) == 0` pays two levels, anything else one,
 /// and a rise that would pass 5 pays one less.
 pub fn honey_after(level: i32, draw: Option<i32>) -> i32 {
-    if level >= 5 {
-        debug_assert!(draw.is_none(), "a hive at 5 takes no draw");
-        return level;
-    }
-    let drawn = draw.expect("a hive below 5 takes one nextInt(100)");
-    debug_assert!((0..100).contains(&drawn), "a nextInt(100) draw is inside its bound");
+    debug_assert!(level < 5 || draw.is_none(), "a hive at 5 takes no draw");
+    if level >= 5 { return level; }
+    let drawn = drew(draw.expect("a hive below 5 takes one nextInt(100)"), 100);
     let mut rise = if drawn == 0 { 2 } else { 1 };
     if level + rise > 5 { rise -= 1; }
     level + rise
@@ -343,11 +324,8 @@ pub const fn stores(occupants: usize) -> bool { occupants < MAX_OCCUPANTS }
 /// `addOccupant@41-75`: the hive's saved flower is rewritten by a bee that has one when the hive has
 /// none; when it has one, a coin decides, and the coin is drawn only then.
 pub fn flower_taken(had_flower: bool, coin: Option<bool>) -> bool {
-    if !had_flower {
-        debug_assert!(coin.is_none(), "a hive with no flower takes no coin");
-        return true;
-    }
-    coin.expect("a hive with a flower draws one nextBoolean")
+    debug_assert!(had_flower || coin.is_none(), "a hive with no flower takes no coin");
+    !had_flower || coin.expect("a hive with a flower draws one nextBoolean")
 }
 
 /// `CreakingHeartBlockEntity`'s constant fields: how far a player is seen from, the distance a
@@ -385,8 +363,7 @@ pub fn heart_ticker(ticker: i32, draw: Option<i32>) -> (i32, bool) {
         debug_assert!(draw.is_none(), "a ticker still counting takes no draw");
         return (ticker, false);
     }
-    let drawn = draw.expect("a spent ticker re-arms on one nextInt(5)");
-    debug_assert!((0..UPDATE_TICKS_VARIANCE).contains(&drawn), "a nextInt(5) draw is inside its bound");
+    let drawn = drew(draw.expect("a spent ticker re-arms on one nextInt(5)"), UPDATE_TICKS_VARIANCE);
     (UPDATE_TICKS + drawn, true)
 }
 
@@ -501,17 +478,12 @@ pub fn growth_charge(
         debug_assert!(decay.is_none() && spawn.is_none(), "an empty charge draws nothing at all");
         return Used { left: 0, grew: false };
     }
-    let drawn = decay.expect("a charge that is not zero draws nextInt(chargeDecayRate)");
-    debug_assert!((0..spreader.decay_rate).contains(&drawn), "a nextInt(bound) draw is inside its bound");
+    let drawn = drew(decay.expect("a charge that is not zero draws nextInt(chargeDecayRate)"), spreader.decay_rate);
     if drawn != 0 {
         return Used { left: charge, grew: false };
     }
     if near || !can_place {
-        let drawn = additional.expect("the decay branch draws nextInt(additionalDecayRate)");
-        debug_assert!(
-            (0..spreader.additional_decay_rate).contains(&drawn),
-            "a nextInt(bound) draw is inside its bound"
-        );
+        let drawn = drew(additional.expect("the decay branch draws nextInt(additionalDecayRate)"), spreader.additional_decay_rate);
         if drawn != 0 {
             return Used { left: charge, grew: false };
         }
@@ -519,8 +491,7 @@ pub fn growth_charge(
         return Used { left: charge - penalty, grew: false };
     }
     let cost = spreader.spawn_cost;
-    let drawn = spawn.expect("the growth branch draws nextInt(growthSpawnCost)");
-    debug_assert!((0..cost).contains(&drawn), "a nextInt(bound) draw is inside its bound");
+    let drawn = drew(spawn.expect("the growth branch draws nextInt(growthSpawnCost)"), cost);
     Used { left: (charge - cost).max(0), grew: drawn < charge }
 }
 
@@ -546,8 +517,7 @@ pub fn vein_charge(charge: i32, scatter: bool, placed: bool, rate: i32, draw: Op
         debug_assert!(draw.is_none(), "a placed sculk takes no draw");
         return charge - 1;
     }
-    let drawn = draw.expect("the decay branch draws nextInt(chargeDecayRate)");
-    debug_assert!((0..rate).contains(&drawn), "a nextInt(bound) draw is inside its bound");
+    let drawn = drew(draw.expect("the decay branch draws nextInt(chargeDecayRate)"), rate);
     if drawn == 0 { math::floor_f32(charge as f32 * 0.5) } else { charge }
 }
 
