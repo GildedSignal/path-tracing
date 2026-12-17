@@ -101,15 +101,15 @@ pub fn shapes(wanted: Vec3, b: Aabb, shapes: &[VoxelShape]) -> Vec3 {
     if shapes.is_empty() { wanted } else { axes(shapes, b, b, wanted).moved }
 }
 
-/// `Entity.collideWithShapes` over the world's colliders in `bounds`: up to 32 are held
-/// inline; past that the world is streamed again per axis, in the same order.
+/// `Entity.collideWithShapes` over the world's colliders in `bounds`: up to 32 are held inline, and
+/// past that the world is streamed again per axis, in the same order. An empty box set is the same
+/// sweep with nothing to clip against, so it takes no branch of its own.
 #[inline]
 pub(crate) fn world(world: &impl World, bounds: Aabb, context: CollisionContext, wanted: Vec3, b: Aabb) -> Pass {
     let mut inline = InlineColliders::new();
     let complete = world.visit_collisions(bounds, context, |shape| inline.push(shape.shared()));
-    if !complete { axes(&InWorld(world, bounds, context), bounds, b, wanted) }
-    else if inline.len == 0 { Pass::free(bounds, b, wanted) }
-    else { axes(inline.as_slice(), bounds, b, wanted) }
+    if complete { axes(inline.as_slice(), bounds, b, wanted) }
+    else { axes(&InWorld(world, bounds, context), bounds, b, wanted) }
 }
 
 /// `Entity.collide`: the sweep, then, when it stopped a horizontal axis on or onto the

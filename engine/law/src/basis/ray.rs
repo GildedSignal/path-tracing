@@ -92,9 +92,9 @@ fn furthest_corner(v: Vec3) -> Vec3 {
 /// `BlockGetter.forEachBlockIntersectedBetween`: the cells `bounds` crosses on its way
 /// from `from` to `to`, each with the walk step that reached it. False when stopped.
 pub fn cells_along(from: Vec3, to: Vec3, bounds: Aabb, mut visit: impl FnMut(BlockPos, i32) -> bool) -> bool {
+    let (lo, hi) = (block_pos(bounds.min), block_pos(bounds.max));
     let movement = to.minus(from);
     if movement.length_sqr() < (1.0e-5f32 * 1.0e-5f32) as f64 {
-        let (lo, hi) = (block_pos(bounds.min), block_pos(bounds.max));
         for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { for x in lo[0]..=hi[0] {
             if !visit([x, y, z], 0) { return false; }
         } } }
@@ -111,7 +111,7 @@ pub fn cells_along(from: Vec3, to: Vec3, bounds: Aabb, mut visit: impl FnMut(Blo
     let start = end.minus(movement);
     let mut count = 0;
     walk(start, movement, |cell| {
-        let position = Vec3::new(cell[0] as f64, cell[1] as f64, cell[2] as f64);
+        let position = Vec3::block_corner(cell);
         let Some(hit) = (Aabb { min: position, max: position.plus(Vec3::new(1.0, 1.0, 1.0)) }).clip(start, end) else { return true; };
         count += 1;
         let e = 1.0e-5f32 as f64;
@@ -119,7 +119,7 @@ pub fn cells_along(from: Vec3, to: Vec3, bounds: Aabb, mut visit: impl FnMut(Blo
             hit.y.clamp(position.y + e, position.y + 1.0 - e), hit.z.clamp(position.z + e, position.z + 1.0 - e));
         let opposite = block_pos(point.minus(size.multiply(corner)));
         between_corners(cell, opposite, movement, |p| !seen.insert(p) || visit(p, count))
-    }) && between_corners(block_pos(bounds.min), block_pos(bounds.max), movement, |p| !seen.insert(p) || visit(p, count + 1))
+    }) && between_corners(lo, hi, movement, |p| !seen.insert(p) || visit(p, count + 1))
 }
 
 /// `AABB.clip(..)` over the three axes (`AABB.clipPoint`, `AABB.getDirection`): the entry
@@ -129,6 +129,7 @@ pub fn clip_face(b: Aabb, from: Vec3, to: Vec3, nearest: &mut f64, mut best: Opt
     const FACES: [[Direction; 2]; 3] = [[Direction::West, Direction::East], [Direction::Down, Direction::Up], [Direction::North, Direction::South]];
     let axes = [Axis::X, Axis::Y, Axis::Z];
     let delta = to.minus(from);
+    let window = |axis: Axis, at: f64| b.min.get(axis) - 1.0e-7 < at && at < b.max.get(axis) + 1.0e-7;
     for a in 0..3 {
         let d = delta.get(axes[a]);
         let (plane, face) = if d > 1.0e-7 { (b.min.get(axes[a]), FACES[a][0]) }
@@ -137,8 +138,7 @@ pub fn clip_face(b: Aabb, from: Vec3, to: Vec3, nearest: &mut f64, mut best: Opt
         let t = (plane - from.get(axes[a])) / d;
         let pu = from.get(u) + t * delta.get(u);
         let pv = from.get(v) + t * delta.get(v);
-        if 0.0 < t && t < *nearest && b.min.get(u) - 1.0e-7 < pu && pu < b.max.get(u) + 1.0e-7
-            && b.min.get(v) - 1.0e-7 < pv && pv < b.max.get(v) + 1.0e-7 {
+        if 0.0 < t && t < *nearest && window(u, pu) && window(v, pv) {
             *nearest = t;
             best = Some(face);
         }
@@ -172,7 +172,7 @@ pub fn clip_shape(shape: &VoxelShape, pos: BlockPos, from: Vec3, to: Vec3) -> Op
         let face = Direction::get_approximate_nearest(delta.x, delta.y, delta.z).opposite();
         return Some(BlockHitResult::Hit { pos, face, location: nudge, inside: true });
     }
-    let offset = Vec3::new(pos[0] as f64, pos[1] as f64, pos[2] as f64);
+    let offset = Vec3::block_corner(pos);
     let (mut nearest, mut best) = (1.0, None);
     for (cell, full) in shape.at(offset).grid_cells() {
         if full { best = clip_face(cell, from, to, &mut nearest, best); }

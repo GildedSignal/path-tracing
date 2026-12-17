@@ -6,17 +6,19 @@ pub fn sin_table_bytes() -> &'static [u8; 262144] {
     SIN
 }
 
+/// The table walked `quarter` entries on: a sine is `0.0`, a cosine a quarter of its 65,536 turns.
+#[inline(always)]
+fn turn(value: f64, quarter: f64) -> f32 {
+    table((((value * SIN_SCALE + quarter) as i64) & 65535) as usize)
+}
+
 // Mth.sin
 #[inline(always)]
-pub fn sin(value: f64) -> f32 {
-    table(((value * SIN_SCALE) as i64 & 65535) as usize)
-}
+pub fn sin(value: f64) -> f32 { turn(value, 0.0) }
 
 // Mth.cos
 #[inline(always)]
-pub fn cos(value: f64) -> f32 {
-    table(((value * SIN_SCALE + 16384.0) as i64 & 65535) as usize)
-}
+pub fn cos(value: f64) -> f32 { turn(value, 16384.0) }
 
 // Mth.lambda$static$0
 #[inline(always)]
@@ -25,16 +27,10 @@ fn table(index: usize) -> f32 {
     f32::from_le_bytes([SIN[base], SIN[base + 1], SIN[base + 2], SIN[base + 3]])
 }
 
-// Mth.floor
+// Mth.floor: `(int)` truncates toward zero and saturates as Java's does, so flooring then casting is
+// the whole of the correction (the jar wraps at `i32::MIN`; no coordinate reaches it).
 #[inline(always)]
-pub fn floor(value: f64) -> i32 {
-    if value >= -2147483648.0 && value < 2147483648.0 {
-        let i = value as i32;
-        i - i32::from(value < i as f64)
-    } else {
-        value.floor() as i32
-    }
-}
+pub fn floor(value: f64) -> i32 { value.floor() as i32 }
 
 // Mth.lfloor
 #[inline(always)]
@@ -44,14 +40,7 @@ pub fn lfloor(value: f64) -> i64 {
 
 // Mth.ceil
 #[inline(always)]
-pub fn ceil(value: f64) -> i32 {
-    if value > -2147483648.0 && value <= 2147483647.0 {
-        let i = value as i32;
-        i + i32::from(value > i as f64)
-    } else {
-        value.ceil() as i32
-    }
-}
+pub fn ceil(value: f64) -> i32 { value.ceil() as i32 }
 
 // Mth.floor(float): f2d, Math.floor, d2i
 #[inline(always)]
@@ -80,9 +69,7 @@ pub fn modified_friction(friction: f32, modifier: f32) -> f32 {
 }
 
 // Math.round
-pub fn round(value: f32) -> i32 {
-    ((value as f64) + 0.5).floor() as i32
-}
+pub fn round(value: f32) -> i32 { floor((value as f64) + 0.5) }
 
 // Mth.clamp(FFF): value < min ? min : Math.min(value, max)
 pub fn clamp_f32(value: f32, min: f32, max: f32) -> f32 {
@@ -108,9 +95,8 @@ pub(crate) fn sin_cos_degrees(angle: f32) -> (f32, f32) {
 
 // Entity.calculateViewVector(FF), argument order (yaw, pitch)
 pub fn calculate_view_vector(yaw: f32, pitch: f32) -> crate::Vec3 {
-    let f = pitch * 0.017453292f32;
-    let g = -yaw * 0.017453292f32;
-    let (sin_g, cos_g, sin_f, cos_f) = (sin(g as f64), cos(g as f64), sin(f as f64), cos(f as f64));
+    let (sin_g, cos_g) = sin_cos_degrees(-yaw);
+    let (sin_f, cos_f) = sin_cos_degrees(pitch);
     crate::Vec3::new((sin_g * cos_f) as f64, (-sin_f) as f64, (cos_g * cos_f) as f64)
 }
 
@@ -140,9 +126,7 @@ pub struct JavaRandom {
 }
 
 impl JavaRandom {
-    pub fn new(seed: i64) -> Self {
-        Self { seed: (seed as u64 ^ 0x5DEECE66D) & 0xFFFF_FFFF_FFFF, next_gaussian: 0.0, has_gaussian: false }
-    }
+    pub fn new(seed: i64) -> Self { Self::from_state(seed as u64 ^ 0x5DEECE66D) }
 
     fn next(&mut self, bits: u32) -> i32 {
         self.seed = self.seed.wrapping_mul(0x5DEECE66D).wrapping_add(0xB) & 0xFFFF_FFFF_FFFF;
@@ -332,14 +316,9 @@ pub fn atan2(mut y: f64, mut x: f64) -> f64 {
     if d0.is_nan() {
         return f64::NAN;
     }
-    let neg_y = y < 0.0;
-    if neg_y {
-        y = -y;
-    }
-    let neg_x = x < 0.0;
-    if neg_x {
-        x = -x;
-    }
+    // The quadrant, kept as the signs the answer is folded back through, and the magnitudes.
+    let (neg_y, neg_x) = (y < 0.0, x < 0.0);
+    (y, x) = (y.abs(), x.abs());
     let y_gt_x = y > x;
     if y_gt_x {
         std::mem::swap(&mut x, &mut y);
