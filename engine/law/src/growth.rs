@@ -4,7 +4,7 @@
 //! **scale** (a base under gated terms) and its bound a closed form.
 //!
 //! Three events answer the same row: the **random tick** (`Wait`: one draw of each kind the caller
-//! hands), the **tick a cell books on itself** at its place (`Booked`, `Delay`: the draw taken in
+//! hands), the **tick a cell books on itself** at its place (`Egg::booked`, `Delay`: the draw taken in
 //! `onPlace`), and the **item use** bonemeal makes (a row whose wait is a `NextFloat` roll). A row
 //! that draws more than once — the weathering cell's gate and its neighbourhood roll, an egg's chance
 //! and its sound's pitch — takes the jar's stream (`math::RandomSource`): the draws are taken in the
@@ -39,7 +39,7 @@
 //! `FallingBlock` whose `getDelayAfterPlace` is 5 (a `falling` row) and whose use teleports it (an
 //! interaction).
 
-use crate::basis::cell::{BlockId, StateId, WorldMut};
+use crate::basis::cell::{BlockId, StateId, WorldMut, DIRECTION};
 use crate::basis::clock::Crossing;
 use crate::basis::scale::{self, Step};
 use crate::light::{Brightness, Channel};
@@ -64,11 +64,7 @@ pub enum Wait {
 
 /// The draws one random tick hands a cell, whichever the row asks for.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Draw {
-    pub next_int: i32,
-    pub next_double: f64,
-    pub next_float: f32,
-}
+pub struct Draw { pub next_int: i32, pub next_double: f64, pub next_float: f32 }
 
 impl Wait {
     /// Whether the wait fires on this tick's draw.
@@ -182,21 +178,15 @@ impl Need {
 /// The cell query's one call: the cell, the cell above and the column below by
 /// [`crate::basis::cell::WorldMut`], the four light numbers by [`Brightness`] (`sky_darken` is the
 /// level's darken, which only the "above" question sees).
-pub fn around(
-    world: &impl crate::basis::cell::WorldMut,
-    pos: BlockPos,
-    sky_darken: i32,
-    light: &impl Brightness,
-) -> Around {
+pub fn around(world: &impl WorldMut, pos: BlockPos, sky_darken: i32, light: &impl Brightness) -> Around {
     let cell = world.cell(pos);
-    let above_pos = [pos[0], pos[1] + 1, pos[2]];
+    let above_pos = Direction::Up.relative(pos);
     let above = world.cell(above_pos);
-    let below_pos = [pos[0], pos[1] - 1, pos[2]];
-    let mut column = 0;
-    while pos[1] - 1 - column >= world.dims().min_y
-        && world.cell([pos[0], pos[1] - 1 - column, pos[2]]).block() == cell.block()
-    {
+    let below_pos = Direction::Down.relative(pos);
+    let (mut column, mut at) = (0, below_pos);
+    while at[1] >= world.dims().min_y && world.cell(at).block() == cell.block() {
         column += 1;
+        at = Direction::Down.relative(at);
     }
     Around {
         light: Light {
@@ -285,12 +275,7 @@ pub struct Rule {
 
 /// The two cells a row writes, and the flags it writes them with.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Writes {
-    pub own: Option<StateId>,
-    pub above: Option<StateId>,
-    pub own_flag: i32,
-    pub above_flag: i32,
-}
+pub struct Writes { pub own: Option<StateId>, pub above: Option<StateId>, pub own_flag: i32, pub above_flag: i32 }
 
 /// `BlockState.getValue(property)`, as a number: `None` when the cell has no such property.
 pub fn value(cell: StateId, property: &str) -> Option<i32> {
@@ -343,9 +328,7 @@ pub fn age(cell: StateId) -> Option<i32> {
 
 /// One cell event at one cell: the writes the row makes, or nothing.
 pub fn act(cell: StateId, around: &Around, rule: &Rule, draw: Draw) -> Option<Writes> {
-    if !rule.wait.fires(draw) || !holds(rule.needs, cell, around) {
-        return None;
-    }
+    if !rule.wait.fires(draw) || !holds(rule.needs, cell, around) { return None; }
     let (own, crossed) = rule.own.write(cell);
     let above = match rule.above {
         Above::Idle => None,
@@ -364,10 +347,7 @@ pub fn act(cell: StateId, around: &Around, rule: &Rule, draw: Draw) -> Option<Wr
 /// One cell of the 3×3 below a crop: whether it is in `BlockTags.GROWS_CROPS` (farmland) and
 /// whether its `MOISTURE` is above 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Ground {
-    pub grows_crops: bool,
-    pub moist: bool,
-}
+pub struct Ground { pub grows_crops: bool, pub moist: bool }
 
 /// `CropBlock.getGrowthSpeed`: base 1, plus 1 per dry and 3 per wet `GROWS_CROPS` cell below
 /// (a quarter for the eight that are not directly under it), then halved once if the same crop
@@ -429,35 +409,24 @@ const GROWS: Rule = Rule { own_flag: 0, above_flag: 3, ..SET };
 /// (`setBlockAndUpdate`) and starts again — but only with fewer than two canes below it, and then it
 /// writes nothing at all (`@37-40`: `iconst_3`; `@0-8`: `isEmptyBlock`).
 pub const SUGAR_CANE: Rule = Rule {
-    wait: Wait::Every,
-    needs: &[Need::AboveEmpty],
-    own: Own::Counter("age", CLIMB),
-    above: Above::Block("sugar_cane", &[Need::ColumnBelow(2)]),
-    own_flag: 260,
-    above_flag: 3,
+    needs: &[Need::AboveEmpty], own: Own::Counter("age", CLIMB), above: Above::Block("sugar_cane", &[Need::ColumnBelow(2)]),
+    own_flag: 260, ..GROWS
 };
 
 /// `CactusBlock.randomTick@0-228`: the cane's row, one block name apart. Its flower is a draw at
 /// age 8 (`@91-133`), not the crossing, so the two flower rows below stand on their own.
-pub const CACTUS: Rule = Rule {
-    above: Above::Block("cactus", &[Need::ColumnBelow(2)]),
-    ..SUGAR_CANE
-};
+pub const CACTUS: Rule = Rule { above: Above::Block("cactus", &[Need::ColumnBelow(2)]), ..SUGAR_CANE };
 
 /// `CactusBlock.randomTick` at age 8 on a short cactus: a flower above with chance 0.1.
 pub const CACTUS_FLOWER_SHORT: Rule = Rule {
-    wait: Wait::NextDouble(0.1),
-    needs: &[Need::AboveEmpty, Need::ColumnBelow(2), Need::Is("age", "8")],
-    above: Above::Block("cactus_flower", &[]),
-    ..GROWS
+    wait: Wait::NextDouble(0.1), needs: &[Need::AboveEmpty, Need::ColumnBelow(2), Need::Is("age", "8")],
+    above: Above::Block("cactus_flower", &[]), ..GROWS
 };
 
 /// `CactusBlock.randomTick` at age 8 on a cactus three tall or more: a flower with chance 0.25.
 pub const CACTUS_FLOWER_TALL: Rule = Rule {
-    wait: Wait::NextDouble(0.25),
-    needs: &[Need::AboveEmpty, Need::ColumnAtLeast(2), Need::Is("age", "8")],
-    above: Above::Block("cactus_flower", &[]),
-    ..GROWS
+    wait: Wait::NextDouble(0.25), needs: &[Need::AboveEmpty, Need::ColumnAtLeast(2), Need::Is("age", "8")],
+    above: Above::Block("cactus_flower", &[]), ..GROWS
 };
 
 /// `SugarCaneBlock.canSurvive@0-128`: a cane stands on a cane, or on `#supports_sugar_cane` with one
@@ -480,10 +449,7 @@ pub const fn cactus_can_survive(beside_solid_or_lava: bool, below_holds: bool, a
 /// above; the new head is the same block one age on, at flag 3. The old head becomes `kelp_plant`
 /// through its own shape update, not from this row.
 pub const KELP: Rule = Rule {
-    wait: Wait::NextDouble(0.14),
-    needs: &[Need::Below("age", 25), Need::AboveGrowable],
-    above: Above::NextAge(26),
-    ..GROWS
+    wait: Wait::NextDouble(0.14), needs: &[Need::Below("age", 25), Need::AboveGrowable], above: Above::NextAge(26), ..GROWS
 };
 
 /// `GrowingPlantHeadBlock.getStateForPlacement(random)@0-24`: a head enters the world at `nextInt(25)`
@@ -504,7 +470,7 @@ pub const ICE_MELT: Rule = Rule { needs: &[Need::BlockLight(11)], own: Own::Bloc
 
 /// `SnowLayerBlock.randomTick`: block light above 11 removes the layer (and drops its items,
 /// which is the caller's).
-pub const SNOW_MELT: Rule = Rule { needs: &[Need::BlockLight(11)], own: Own::Block("air"), ..UPDATE };
+pub const SNOW_MELT: Rule = Rule { own: Own::Block("air"), ..ICE_MELT };
 
 /// `CocoaBlock.randomTick@0-54`: `nextInt(5) == 0` and an age below 2 step the pod, at flag 2. No
 /// light, no soil: the pod hangs on its log, which `canSurvive` asks elsewhere.
@@ -515,11 +481,8 @@ pub const COCOA: Rule = Rule { wait: Wait::NextInt(5), needs: &[Need::Below("age
 /// the same draw grows the tree (`TreeGrower.growTree`, the structure generator), which writes no
 /// cell here: the row stops at the stage the cell can hold.
 pub const SAPLING: Rule = Rule {
-    wait: Wait::NextInt(7),
-    needs: &[Need::AboveLight(9), Need::Is("stage", "0")],
-    own: Own::Cycle("stage", 2),
-    own_flag: 260,
-    ..SET
+    wait: Wait::NextInt(7), needs: &[Need::AboveLight(9), Need::Is("stage", "0")], own: Own::Cycle("stage", 2),
+    own_flag: 260, ..SET
 };
 
 /// `SaplingBlock.isBonemealSuccess@0-22`: `nextFloat() < 0.45` decides whether a bone meal spends the
@@ -531,19 +494,13 @@ pub const SAPLING_MEAL_ODDS: f32 = 0.45;
 /// shoot can hold — one stage on at flag 260. At stage 1 the same call grows the tree
 /// (`TreeGrower.growTree`), which writes no cell here, so the row stops at the stage.
 pub fn sapling_meal(cell: StateId, r: &mut impl RandomSource) -> Option<Writes> {
-    if !(r.next_float() < SAPLING_MEAL_ODDS) || value(cell, "stage") != Some(0) {
-        return None;
-    }
+    if !(r.next_float() < SAPLING_MEAL_ODDS) || value(cell, "stage") != Some(0) { return None; }
     Some(Writes { own: Some(cycle(cell, "stage", 2)), above: None, own_flag: 260, above_flag: 0 })
 }
 
 /// `MangrovePropaguleBlock.randomTick@29-53`: a hanging propagule that is not fully grown cycles its
 /// age at flag 2; a grow draw is not taken at all on that branch (`@4-28`).
-pub const MANGROVE_HANGING: Rule = Rule {
-    needs: &[Need::Is("hanging", "true"), Need::Below("age", 4)],
-    own: Own::Cycle("age", 4),
-    ..SET
-};
+pub const MANGROVE_HANGING: Rule = Rule { needs: &[Need::Is("hanging", "true"), Need::Below("age", 4)], own: Own::Cycle("age", 4), ..SET };
 
 /// `MangrovePropaguleBlock.randomTick@7-28`: a propagule on the ground takes `nextInt(7) == 0` and
 /// its parent's `advanceTree`, a stage on at flag 260. The tree at stage 1 is the generator's, as
@@ -556,11 +513,7 @@ pub const MANGROVE_GROUND: Rule = Rule {
 /// `WildflowersBlock.performBonemeal@0-60` with `isBonemealSuccess` = `true` (`@145-149`): below four
 /// flowers, a bone meal adds one at flag 2, and no draw is taken. At four the jar pops a flower as an
 /// item (`popResource`), which writes no cell.
-pub const WILDFLOWERS_MEAL: Rule = Rule {
-    needs: &[Need::Below("flower_amount", 4)],
-    own: Own::Step("flower_amount"),
-    ..SET
-};
+pub const WILDFLOWERS_MEAL: Rule = Rule { needs: &[Need::Below("flower_amount", 4)], own: Own::Step("flower_amount"), ..SET };
 
 /// `ShortDryGrassBlock.performBonemeal@8` with `isBonemealSuccess` = `true` (`@37-41`): the short
 /// grass becomes the tall one's default state, at flag 3 (`setBlockAndUpdate`), and no draw is taken.
@@ -588,11 +541,7 @@ pub const BAMBOO_TOP_HEIGHT: i32 = 15;
 /// The three cells `growBamboo@0-278` writes, all at flag 3: the two under the new stalk that carry
 /// its leaves down (only a `large` stalk costs them) and the stalk itself at `pos.above()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Bamboo {
-    pub below: Option<StateId>,
-    pub below2: Option<StateId>,
-    pub above: StateId,
-}
+pub struct Bamboo { pub below: Option<StateId>, pub below2: Option<StateId>, pub above: StateId }
 
 /// `BambooStalkBlock.growBamboo@0-278`: the stalk a column of `height` puts above it, and the leaves
 /// it costs the two cells below. `cell` is the stalk the tick ran on; `below` and `below2` are the
@@ -601,43 +550,26 @@ pub fn bamboo_grow(cell: StateId, below: StateId, below2: StateId, height: i32, 
     let bamboo = BlockId::of("bamboo");
     let stalk = |state: StateId| state.block() == bamboo;
     // `if (height >= 1)`: a stalk off the ground takes its leaves off the cell below it — `small`
-    // over bare bamboo, `large` over one that already has leaves.
-    let leaves = if height < 1 || !stalk(below) {
-        "none"
-    } else if below.get("leaves") == Some("none") {
-        "small"
-    } else {
-        "large"
-    };
-    // The leaves a `large` stalk costs: the cell below keeps `small`, the one below that loses them.
+    // over bare bamboo, `large` over one that already has leaves. A `large` stalk costs the two cells
+    // under it their leaves: the one below keeps `small`, the one below that loses them.
+    let leaves = if height < 1 || !stalk(below) { "none" } else if below.get("leaves") == Some("none") { "small" } else { "large" };
     let (under, under2) = match (leaves, stalk(below2)) {
         ("large", true) => (Some(below.with("leaves", "small")), Some(below2.with("leaves", "none"))),
         _ => (None, None),
     };
-    // `AGE`: thick when the old top was thick, or when a stalk stands under it at all.
-    let age = if value(cell, "age") == Some(1) || stalk(below) { 1 } else { 0 };
-    // `STAGE`: eleven high draws once (the row's only draw), and the column's last cell is a stage 1
-    // whatever it drew.
-    let stage = if height >= BAMBOO_STAGE_HEIGHT {
-        r.next_float() < BAMBOO_STAGE_ODDS || height == BAMBOO_TOP_HEIGHT
-    } else {
-        height == BAMBOO_TOP_HEIGHT
-    };
-    let (age, stage) = (age.to_string(), i32::from(stage).to_string());
-    Bamboo {
-        below: under,
-        below2: under2,
-        above: StateId::of(bamboo, &[("age", &age), ("leaves", leaves), ("stage", &stage)]),
-    }
+    // `AGE`: thick when the old top was thick, or when a stalk stands under it at all. `STAGE`: eleven
+    // high draws once (the row's only draw), and the column's last cell is a stage 1 whatever it drew.
+    let age = i32::from(value(cell, "age") == Some(1) || stalk(below));
+    let stage = i32::from((height >= BAMBOO_STAGE_HEIGHT && r.next_float() < BAMBOO_STAGE_ODDS) || height == BAMBOO_TOP_HEIGHT);
+    let (age, stage) = (age.to_string(), stage.to_string());
+    Bamboo { below: under, below2: under2, above: StateId::of(bamboo, &[("age", &age), ("leaves", leaves), ("stage", &stage)]) }
 }
 
 /// `BambooStalkBlock.randomTick@0-80`: a thin stalk (`stage` 0) draws `nextInt(3)` and, under open sky
 /// at light 9 with fewer than fifteen stalks below it (`getHeightBelowUpToMax + 1 < 16`), grows one.
 /// The stage is asked before the draw, so a thick stalk spends none.
 pub fn bamboo_tick(cell: StateId, around: &Around, below: StateId, below2: StateId, r: &mut impl RandomSource) -> Option<Bamboo> {
-    if !Need::Is("stage", "0").holds(cell, around) || !Wait::NextInt(BAMBOO_DRAW).fires_on(r) {
-        return None;
-    }
+    if !Need::Is("stage", "0").holds(cell, around) || !Wait::NextInt(BAMBOO_DRAW).fires_on(r) { return None; }
     let open = [Need::AboveEmpty, Need::AboveRawLight(9), Need::ColumnBelow(BAMBOO_MAX_HEIGHT - 1)];
     holds(&open, cell, around).then(|| bamboo_grow(cell, below, below2, around.column + 1, r))
 }
@@ -648,13 +580,9 @@ pub fn bamboo_tick(cell: StateId, around: &Around, below: StateId, below2: State
 /// `takes` answers that last guard, because it reads two cells of the column; each stalk grows with
 /// [`bamboo_grow`] at its own height, which is the loop's `i` and climbs with it.
 pub fn bamboo_meal(above: i32, below: i32, mut takes: impl FnMut(i32) -> bool, r: &mut impl RandomSource) -> i32 {
-    let stalks = 1 + r.next_int(2);
+    let (mut grown, stalks) = (0, 1 + r.next_int(2));
     let mut height = above + below + 1;
-    let mut grown = 0;
-    for _ in 0..stalks {
-        if height >= BAMBOO_MAX_HEIGHT || !takes(height) {
-            break;
-        }
+    while grown < stalks && height < BAMBOO_MAX_HEIGHT && takes(height) {
         grown += 1;
         height += 1;
     }
@@ -683,9 +611,7 @@ pub const BERRY_BRUSH: f64 = 0.003000000026077032;
 /// flag 2 — and the sound's pitch is the row's one draw, `0.8 + 0.4 * nextFloat`. A bush at age 1 or 0
 /// hands the use to its parent (`VegetationBlock`), which is not this row.
 pub fn berry_picked(cell: StateId, r: &mut impl RandomSource) -> Option<Writes> {
-    if !value(cell, "age").is_some_and(|age| age > 1) {
-        return None;
-    }
+    if !value(cell, "age").is_some_and(|age| age > 1) { return None; }
     let _pitch = r.next_float();
     Some(Writes { own: Some(set(cell, "age", 1)), above: None, own_flag: 2, above_flag: 0 })
 }
@@ -728,22 +654,13 @@ pub const VINE_BOX: i32 = 4;
 /// The one cell a vine's tick writes, and the state it leaves there: the vine's own cell (a face turned
 /// on), a neighbour (a new vine clinging to that neighbour), or the cell above.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Spread {
-    pub at: BlockPos,
-    pub state: StateId,
-}
+pub struct Spread { pub at: BlockPos, pub state: StateId }
 
-/// `VineBlock.getPropertyForFace@0-30`: a horizontal vine has a property per side, the one above `up`,
-/// and nothing for `down` — a vine never hangs from below.
+/// `VineBlock.getPropertyForFace@0-30`: a vine has a property per side, named after the direction,
+/// and none for `down` — a vine never hangs from below. The names are `DIRECTION`'s, the same table
+/// the state's properties are read through.
 fn face_property(dir: Direction) -> Option<&'static str> {
-    match dir {
-        Direction::Up => Some("up"),
-        Direction::North => Some("north"),
-        Direction::South => Some("south"),
-        Direction::West => Some("west"),
-        Direction::East => Some("east"),
-        Direction::Down => None,
-    }
+    (dir != Direction::Down).then(|| DIRECTION[dir as usize])
 }
 
 /// Whether the cell holds a face toward `dir`.
@@ -753,24 +670,20 @@ fn face(cell: StateId, dir: Direction) -> bool {
 
 /// The cell with `dir`'s face turned on.
 fn put(cell: StateId, dir: Direction) -> StateId {
-    let property = face_property(dir).expect("a vine's face");
-    cell.with(property, "true")
+    cell.with(face_property(dir).expect("a vine's face"), "true")
+}
+
+/// Every cell of the box `(±x, ±y, ±z)` about `pos`, the cell itself included: the vine's budget and
+/// the weathering scan are the two walks over it, one counting its own block and the other reading
+/// Manhattan's distance.
+fn box_cells(pos: BlockPos, [x, y, z]: [i32; 3]) -> impl Iterator<Item = BlockPos> {
+    (-y..=y).flat_map(move |dy| (-z..=z).flat_map(move |dz| (-x..=x).map(move |dx| [pos[0] + dx, pos[1] + dy, pos[2] + dz])))
 }
 
 /// The number of vines in [`VINE_BOX`] about the cell, which is the budget's one query.
 pub fn vines_in(world: &impl WorldMut, pos: BlockPos) -> i32 {
     let vine = BlockId::of("vine");
-    let mut n = 0;
-    for dy in -1..=1 {
-        for dz in -VINE_BOX..=VINE_BOX {
-            for dx in -VINE_BOX..=VINE_BOX {
-                if world.cell([pos[0] + dx, pos[1] + dy, pos[2] + dz]).block() == vine {
-                    n += 1;
-                }
-            }
-        }
-    }
-    n
+    box_cells(pos, [VINE_BOX, 1, VINE_BOX]).filter(|at| world.cell(*at).block() == vine).count() as i32
 }
 
 /// `VineBlock.canSpread@0-105`: at most four vines in the box, so the fifth ends the spread.
@@ -785,48 +698,39 @@ fn has_side(cell: StateId) -> bool { Direction::HORIZONTAL.iter().any(|side| fac
 /// `spread` is the `spread_vines` game rule (an off rule spends no draw at all); `accepts` is
 /// `MultifaceBlock.canAttachTo`, the one predicate of the row the law does not own, so the world that
 /// answers it is handed in: it says whether the block at a cell can hold a vine that faces `dir`.
-pub fn vine_tick(
-    world: &impl WorldMut,
-    pos: BlockPos,
-    spread: bool,
-    accepts: impl Fn(BlockPos, Direction) -> bool,
-    r: &mut impl Bits,
-) -> Option<Spread> {
-    if !spread || r.next_int(VINE_DRAW) != 0 {
-        return None;
-    }
+pub fn vine_tick(world: &impl WorldMut, pos: BlockPos, spread: bool, accepts: impl Fn(BlockPos, Direction) -> bool, r: &mut impl Bits) -> Option<Spread> {
+    if !spread || r.next_int(VINE_DRAW) != 0 { return None; }
     let cell = world.cell(pos);
+    let fresh = BlockId::of("vine").default_state();
     // `Direction.getRandom(random)`: one of the six, in the order `Direction.values()` names them.
     let dir = Direction::ALL[r.next_int(Direction::ALL.len() as i32) as usize];
     let above = Direction::Up.relative(pos);
+    let onward = |dir: Direction| put(fresh, dir);
     if dir.is_horizontal() && !face(cell, dir) {
         // Beside the vine: a new one, on the neighbour's face or on the face of the cell beside it.
-        if !vine_spreads(vines_in(world, pos)) {
-            return None;
-        }
+        if !vine_spreads(vines_in(world, pos)) { return None; }
         let at = dir.relative(pos);
-        if world.cell(at).is_air() {
-            let (cw, ccw) = (dir.clockwise(), dir.counter_clock_wise());
-            let (beside_cw, beside_ccw) = (cw.relative(at), ccw.relative(at));
-            let (on_cw, on_ccw) = (face(cell, cw), face(cell, ccw));
-            let fresh = BlockId::of("vine").default_state();
-            if on_cw && accepts(beside_cw, cw) {
-                return Some(Spread { at, state: put(fresh, cw) });
-            }
-            if on_ccw && accepts(beside_ccw, ccw) {
-                return Some(Spread { at, state: put(fresh, ccw) });
-            }
-            let opposite = dir.opposite();
-            if on_cw && world.cell(beside_cw).is_air() && accepts(cw.relative(pos), opposite) {
-                return Some(Spread { at: beside_cw, state: put(fresh, opposite) });
-            }
-            if on_ccw && world.cell(beside_ccw).is_air() && accepts(ccw.relative(pos), opposite) {
-                return Some(Spread { at: beside_ccw, state: put(fresh, opposite) });
-            }
-            return (r.next_float() < VINE_ODDS && accepts(above, Direction::Up))
-                .then(|| Spread { at: above, state: put(fresh, Direction::Up) });
+        if !world.cell(at).is_air() {
+            return accepts(at, dir).then(|| Spread { at: pos, state: put(cell, dir) });
         }
-        return accepts(at, dir).then(|| Spread { at: pos, state: put(cell, dir) });
+        let (cw, ccw) = (dir.clockwise(), dir.counter_clock_wise());
+        let (cw_at, ccw_at) = (cw.relative(at), ccw.relative(at));
+        let (on_cw, on_ccw) = (face(cell, cw), face(cell, ccw));
+        let opposite = dir.opposite();
+        if on_cw && accepts(cw_at, cw) {
+            return Some(Spread { at, state: onward(cw) });
+        }
+        if on_ccw && accepts(ccw_at, ccw) {
+            return Some(Spread { at, state: onward(ccw) });
+        }
+        if on_cw && world.cell(cw_at).is_air() && accepts(cw.relative(pos), opposite) {
+            return Some(Spread { at: cw_at, state: onward(opposite) });
+        }
+        if on_ccw && world.cell(ccw_at).is_air() && accepts(ccw.relative(pos), opposite) {
+            return Some(Spread { at: ccw_at, state: onward(opposite) });
+        }
+        return (r.next_float() < VINE_ODDS && accepts(above, Direction::Up))
+            .then(|| Spread { at: above, state: onward(Direction::Up) });
     }
     if dir == Direction::Up && pos[1] < world.dims().max_y {
         // The ceiling branch: the cell above holds, or a vine climbs onto it with the sides it kept.
@@ -834,9 +738,7 @@ pub fn vine_tick(
             return Some(Spread { at: pos, state: put(cell, Direction::Up) });
         }
         if world.cell(above).is_air() {
-            if !vine_spreads(vines_in(world, pos)) {
-                return None;
-            }
+            if !vine_spreads(vines_in(world, pos)) { return None; }
             let mut climbing = cell;
             for side in Direction::HORIZONTAL {
                 if !r.next_boolean() && accepts(side.relative(above), side) {
@@ -852,7 +754,7 @@ pub fn vine_tick(
         let below_pos = Direction::Down.relative(pos);
         let below = world.cell(below_pos);
         if below.is_air() || below.block() == cell.block() {
-            let target = if below.is_air() { BlockId::of("vine").default_state() } else { below };
+            let target = if below.is_air() { fresh } else { below };
             let mut hanging = target;
             for side in Direction::HORIZONTAL {
                 if r.next_boolean() && face(cell, side) {
@@ -943,29 +845,21 @@ pub fn weathers_to(block: &str) -> Option<&'static str> {
 /// The scan's counts around a cell: the neighbours that weather in the cell's age class, older or the
 /// same, and whether a younger one stands in the box (whose cell ends the scan with no next state).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Aged {
-    pub older: i32,
-    pub same: i32,
-    pub younger: bool,
-}
+pub struct Aged { pub older: i32, pub same: i32, pub younger: bool }
 
 /// `getNextState@17-171`: every cell within [`SCAN`] of `pos` (Manhattan, the cell itself skipped)
 /// whose block is a `ChangeOverTimeBlock` of the cell's own age enum class, counted by its ordinal
 /// against the cell's. The jar returns early on a younger neighbour; the count is the same answer, so
 /// the order `withinManhattan` walks in does not matter.
 pub fn aged(world: &impl WorldMut, pos: BlockPos) -> Aged {
-    let mine = world.cell(pos).block().name();
-    let Some(mine) = weather_of(mine) else { return Aged::default() };
+    let Some(mine) = weather_of(world.cell(pos).block().name()) else { return Aged::default() };
     let mut aged = Aged::default();
-    for dx in -SCAN..=SCAN {
-        for dy in -SCAN..=SCAN {
-            for dz in -SCAN..=SCAN {
-                let distance = dx.abs() + dy.abs() + dz.abs();
-                if distance == 0 || distance > SCAN { continue; }
-                let Some(theirs) = weather_of(world.cell([pos[0] + dx, pos[1] + dy, pos[2] + dz]).block().name()) else { continue; };
-                if theirs < mine { aged.younger = true; } else if theirs > mine { aged.older += 1; } else { aged.same += 1; }
-            }
-        }
+    for at in box_cells(pos, [SCAN; 3]) {
+        let [dx, dy, dz] = [at[0] - pos[0], at[1] - pos[1], at[2] - pos[2]];
+        let distance = dx.abs() + dy.abs() + dz.abs();
+        if distance == 0 || distance > SCAN { continue; }
+        let Some(theirs) = weather_of(world.cell(at).block().name()) else { continue; };
+        if theirs < mine { aged.younger = true; } else if theirs > mine { aged.older += 1; } else { aged.same += 1; }
     }
     aged
 }
@@ -977,19 +871,13 @@ pub fn aged(world: &impl WorldMut, pos: BlockPos) -> Aged {
 /// fire spends one draw, not two.
 pub fn weathered(world: &impl WorldMut, pos: BlockPos, r: &mut impl RandomSource) -> Option<Writes> {
     let cell = world.cell(pos);
-    if !(r.next_float() < WEATHER_GATE) {
-        return None;
-    }
+    if !(r.next_float() < WEATHER_GATE) { return None; }
     let mine = weather_of(cell.block().name())?;
     let aged = aged(world, pos);
-    if aged.younger {
-        return None;
-    }
+    if aged.younger { return None; }
     let f = (aged.older + 1) as f32 / (aged.older + aged.same + 1) as f32;
     let f1 = f * f * mine.chance_modifier();
-    if !(r.next_float() < f1) {
-        return None;
-    }
+    if !(r.next_float() < f1) { return None; }
     // `getNext` comes last: an `OXIDIZED` cell scans and rolls like every other, and only then finds
     // that its family has no next age — so its tick still spends both draws.
     let next = weathers_to(cell.block().name())?;
@@ -999,16 +887,6 @@ pub fn weathered(world: &impl WorldMut, pos: BlockPos, r: &mut impl RandomSource
 // ---------------------------------------------------------------------------
 // The eggs: the tick a cell books on itself, or the random tick, that cracks `hatch` and hatches.
 // ---------------------------------------------------------------------------
-
-/// What books a cell's tick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Booked {
-    /// `isRandomlyTicking`: the world's random tick, gated by the cell's own `chance` (the level's
-    /// `turtle_egg_hatch_chance`), which takes no draw at all when it is 0 or less.
-    Random,
-    /// `onPlace`'s `scheduleTick(pos, this, delay)`: the cell's own tick, at the delay it drew then.
-    Scheduled(Delay),
-}
 
 /// The delay a placed cell books on itself, from the one draw its `onPlace` takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1043,28 +921,20 @@ pub enum Count {
     Draw(i32, i32),
 }
 
-/// The bodies a hatching cell leaves (`EntityType.create(level, BREEDING)` + `addFreshEntity`).
+/// The bodies a tick leaves, counted: what the world model spawns at the cell
+/// (`EntityType.create(level, BREEDING)` + `addFreshEntity`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Brood {
-    pub kind: &'static str,
-    pub count: Count,
-    pub baby: bool,
-}
+pub struct Bodies { pub kind: &'static str, pub count: i32, pub baby: bool }
 
-/// The bodies a tick leaves, counted: what the world model spawns at the cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Bodies {
-    pub kind: &'static str,
-    pub count: i32,
-    pub baby: bool,
-}
-
-/// An egg: a cell whose `hatch` counts up and, at `ready`, hatches. The bodies' own placement draws —
-/// a tadpole's two clamped doubles and its `nextIntBetweenInclusive(1, 361)` yaw — are the spawned
-/// body's, and follow the tick's own draws in the stream.
+/// An egg: a cell whose `hatch` counts up and, at `ready`, hatches `kind` × `count`. `booked` is the
+/// delay its `onPlace` drew and booked on itself; `None` is the world's random tick, which the level's
+/// `turtle_egg_hatch_chance` gates and which takes no draw at all when that chance is 0 or less. The
+/// bodies' own placement draws — a tadpole's two clamped doubles and its
+/// `nextIntBetweenInclusive(1, 361)` yaw — are the spawned body's, and follow the tick's own draws in
+/// the stream.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Egg {
-    pub booked: Booked,
+    pub booked: Option<Delay>,
     /// The property that counts the cracks (`hatch`); `None` for a cell that hatches outright.
     pub hatch: Option<&'static str>,
     /// `MAX_HATCH_LEVEL`: the value that hatches.
@@ -1072,7 +942,9 @@ pub struct Egg {
     /// The cell's own predicate at its tick (`onSand`). A booked tick whose predicate fails destroys
     /// the cell (`FrogspawnBlock.tick@0-16`); a random tick that fails does nothing.
     pub needs: &'static [Need],
-    pub brood: Brood,
+    pub kind: &'static str,
+    pub count: Count,
+    pub baby: bool,
     /// `snapTo`'s yaw is the tick's draw (`Mth.wrapDegrees(nextFloat * 360)`), not zero.
     pub yaw: bool,
 }
@@ -1088,12 +960,6 @@ pub struct Hatched {
     pub bodies: Option<Bodies>,
 }
 
-impl Hatched {
-    fn cleared() -> Self {
-        Hatched { own: StateId::AIR, own_flag: 3, bodies: None }
-    }
-}
-
 /// `BlockTags.SAND`: what a turtle egg must stand on (`TurtleEggBlock.onSand@0-16`).
 pub const SAND: &[&str] = &["sand", "red_sand", "suspicious_sand"];
 
@@ -1101,11 +967,13 @@ pub const SAND: &[&str] = &["sand", "red_sand", "suspicious_sand"];
 /// holds the nest; below `hatch` 2 the egg cracks (`setBlock`, flag 2), at 2 it hatches one turtle per
 /// `eggs`, each a baby at `age -24000` (`snapTo(x + 0.3 + 0.2j, y, z + 0.3, 0, 0)`).
 pub const TURTLE_EGG: Egg = Egg {
-    booked: Booked::Random,
+    booked: None,
     hatch: Some("hatch"),
     ready: 2,
     needs: &[Need::BelowIn(SAND)],
-    brood: Brood { kind: "turtle", count: Count::Property("eggs"), baby: true },
+    kind: "turtle",
+    count: Count::Property("eggs"),
+    baby: true,
     yaw: false,
 };
 
@@ -1113,11 +981,13 @@ pub const TURTLE_EGG: Egg = Egg {
 /// 0.2`, `setBlock`, flag 2); at 2 it is destroyed and one baby sniffer stands at the cell's centre,
 /// its yaw the tick's second draw.
 pub const SNIFFER_EGG: Egg = Egg {
-    booked: Booked::Scheduled(Delay::Sniffer),
+    booked: Some(Delay::Sniffer),
     hatch: Some("hatch"),
     ready: 2,
     needs: &[],
-    brood: Brood { kind: "sniffer", count: Count::One, baby: true },
+    kind: "sniffer",
+    count: Count::One,
+    baby: true,
     yaw: true,
 };
 
@@ -1126,34 +996,26 @@ pub const SNIFFER_EGG: Egg = Egg {
 /// fluid below to be `#supports_frogspawn` (water) and the fluid above to be empty; the law asks the
 /// block below, so a waterlogged cell below is not this row.
 pub const FROGSPAWN: Egg = Egg {
-    booked: Booked::Scheduled(Delay::Frogspawn),
+    booked: Some(Delay::Frogspawn),
     hatch: None,
     ready: 0,
     needs: &[Need::BelowIn(&["water"])],
-    brood: Brood { kind: "tadpole", count: Count::Draw(2, 5), baby: false },
+    kind: "tadpole",
+    count: Count::Draw(2, 5),
+    baby: false,
     yaw: false,
 };
 
 /// One hatch tick at one cell: the draws it takes in the jar's order, then the cell it leaves and the
 /// bodies. `chance` is the level's `turtle_egg_hatch_chance`, read only by a random-tick row.
-pub fn egg_tick(
-    cell: StateId,
-    egg: &Egg,
-    around: &Around,
-    chance: f32,
-    r: &mut impl RandomSource,
-) -> Option<Hatched> {
+pub fn egg_tick(cell: StateId, egg: &Egg, around: &Around, chance: f32, r: &mut impl RandomSource) -> Option<Hatched> {
     match egg.booked {
         // `randomTick@0-24`: the chance draw is spent before `onSand` is asked, and a chance of 0 or
         // less spends none.
-        Booked::Random => {
-            if !(chance > 0.0 && r.next_float() < chance) || !holds(egg.needs, cell, around) {
-                return None;
-            }
-        }
+        None if !(chance > 0.0 && r.next_float() < chance) || !holds(egg.needs, cell, around) => return None,
         // `tick@0-16`: a cell that cannot stand is destroyed by its own tick.
-        Booked::Scheduled(_) if !holds(egg.needs, cell, around) => return Some(Hatched::cleared()),
-        Booked::Scheduled(_) => {}
+        Some(_) if !holds(egg.needs, cell, around) => return Some(Hatched { own: StateId::AIR, own_flag: 3, bodies: None }),
+        _ => {}
     }
     if let Some(property) = egg.hatch {
         // `playSound(…, 0.7F, 0.9F + nextFloat() * 0.2F)` at a crack and at a hatch: the pitch is
@@ -1165,16 +1027,12 @@ pub fn egg_tick(
         }
     }
     if egg.yaw { let _yaw = r.next_float(); }
-    let count = match egg.brood.count {
+    let count = match egg.count {
         Count::One => 1,
         Count::Property(property) => value(cell, property).unwrap_or(1),
         Count::Draw(origin, span) => origin + r.next_int(span),
     };
-    Some(Hatched {
-        own: StateId::AIR,
-        own_flag: 3,
-        bodies: Some(Bodies { kind: egg.brood.kind, count, baby: egg.brood.baby }),
-    })
+    Some(Hatched { own: StateId::AIR, own_flag: 3, bodies: Some(Bodies { kind: egg.kind, count, baby: egg.baby }) })
 }
 
 // ---------------------------------------------------------------------------
@@ -1198,9 +1056,7 @@ pub const fn turtle_fall_tramples(is_zombie: bool) -> bool { !is_zombie }
 /// without its drop, when that was the last egg. `permitted` is the jar's three gates (the cell is a
 /// turtle egg, the level is a server, `canDestroyEgg` answered), so a refused trample spends no draw.
 pub fn egg_trampled(cell: StateId, chance: i32, permitted: bool, r: &mut impl RandomSource) -> Option<Writes> {
-    if !permitted || chance <= 0 || r.next_int(chance) != 0 {
-        return None;
-    }
+    if !permitted || chance <= 0 || r.next_int(chance) != 0 { return None; }
     // `playSound(TURTLE_EGG_BREAK, 0.7F, 0.9F + nextFloat() * 0.2F)`: the pitch is the tick's second
     // draw, and it changes no cell.
     let _pitch = r.next_float();
@@ -1242,15 +1098,9 @@ pub enum Snow {
 /// `getEntityInsideCollisionShape@0-30` is the same answer, a full block where it is empty.
 #[inline]
 pub const fn powder_snow_shape(placement: bool, fall_distance: f64, falling_block: bool, walks_on: bool, above: bool, descending: bool) -> Snow {
-    if placement {
-        Snow::Empty
-    } else if fall_distance > POWDER_SNOW_FALL_INTO {
-        Snow::Falling
-    } else if falling_block || (walks_on && above && !descending) {
-        Snow::Block
-    } else {
-        Snow::Empty
-    }
+    if placement { return Snow::Empty; }
+    if fall_distance > POWDER_SNOW_FALL_INTO { return Snow::Falling; }
+    if falling_block || (walks_on && above && !descending) { Snow::Block } else { Snow::Empty }
 }
 
 /// `PowderSnowBlock.canEntityWalkOnPowderSnow@0-39`: a mob of `#powder_snow_walkable_mobs`, or a
@@ -1274,11 +1124,6 @@ pub enum Landing {
 /// freeze is the `entityInside` row of `core`.
 #[inline]
 pub const fn powder_snow_landing(fall_distance: f64, living: bool) -> Landing {
-    if !living || fall_distance < POWDER_SNOW_SOUND {
-        Landing::Silent
-    } else if fall_distance < POWDER_SNOW_BIG_SOUND {
-        Landing::Small
-    } else {
-        Landing::Big
-    }
+    if !living || fall_distance < POWDER_SNOW_SOUND { return Landing::Silent; }
+    if fall_distance < POWDER_SNOW_BIG_SOUND { Landing::Small } else { Landing::Big }
 }
