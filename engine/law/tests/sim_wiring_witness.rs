@@ -146,8 +146,8 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
     assert!(flown <= 4.5, "the arrow travelled west, toward the crystal");
 }
 
-/// The End's fight as the world holds it: the dragon `createNewDragon` makes, the crystals the fight
-/// finds, and the two cadences `EnderDragonFight.tick` runs.
+/// The End's fight as the world holds it: the dragon `createNewDragon` makes, the crystals its own
+/// scan finds, and the two cadences `EnderDragonFight.tick` runs.
 ///
 /// The counts are the jar's constants, and they are read off the world's own summary rather than a
 /// loop over entries: `TIME_BETWEEN_PLAYER_SCANS` is 20 with the counter starting at 21 (`@19-@261`,
@@ -163,13 +163,13 @@ fn the_end_arena_ticks_the_fight_the_dragon_and_its_crystals() {
     // `createNewDragon @84-@130`: `origin + (0, 128, 0)` and one `nextFloat * 360` of the level's.
     let arena = world.arena.as_ref().expect("setup_end_arena makes the fight");
     assert_eq!(arena.dragon, Some(dragon_body));
-    assert_eq!(arena.crystals, vec![near, far], "the fight finds the crystals already in the world");
     let body = &world.living_entities[dragon_body];
     assert_eq!(bits(body.position), bits(dragon::spawn_point(dragon::ORIGIN)));
     let mut level = law::math::JavaRandom::new(0);
     assert_eq!(body.yaw.to_bits(), dragon::spawn_yaw(&mut level).to_bits(), "the spawn's own draw");
     assert_eq!(body.health, dragon::MAX_HEALTH);
     assert!(body.no_physics && !body.apply_gravity, "EnderDragon.<init>@274 turns the sweep off");
+    assert!(body.dragon.is_some(), "the dragon carries its own tick state; the scan below is its own");
 
     // The body the world was given is short of its maximum, so the heal has something to do.
     world.living_entities[dragon_body].health = 100.0;
@@ -184,7 +184,8 @@ fn the_end_arena_ticks_the_fight_the_dragon_and_its_crystals() {
         assert_eq!(summary.arena_ticks, 1, "the fight ticks once per world tick, at tick {tick}");
         let (tick_count, players, crystals, nearest) = {
             let arena = world.arena.as_ref().expect("still there");
-            (arena.tick_count, arena.players, arena.fight.crystals, arena.nearest)
+            let d = world.living_entities[dragon_body].dragon.as_ref().expect("the dragon carries its tick");
+            (d.tick_count, arena.players, arena.fight.crystals, d.nearest_crystal)
         };
         assert_eq!(tick_count, tick as i32, "the dragon's own tickCount");
         if crystals == 0 {
@@ -212,6 +213,7 @@ fn the_end_arena_ticks_the_fight_the_dragon_and_its_crystals() {
     assert_eq!(player_scans, 10, "one player scan every {} ticks", dragon::TIME_BETWEEN_PLAYER_SCANS);
     assert_eq!(crystal_scans, 2, "one crystal scan every {} ticks", dragon::TIME_BETWEEN_CRYSTAL_SCANS);
     assert_eq!(found, Some(near), "the scan takes the nearest crystal inside the dragon's reach");
+    assert_ne!(found, Some(far), "and not the farther one, though both stand in reach");
     let health = world.living_entities[dragon_body].health;
     assert!(health > 100.0, "checkCrystals healed the dragon it stands beside: {health}");
     assert!(health <= dragon::MAX_HEALTH, "and never past its maximum: {health}");
@@ -221,5 +223,6 @@ fn the_end_arena_ticks_the_fight_the_dragon_and_its_crystals() {
     world.living_entities[near].removed = true;
     world.living_entities[near].alive = false;
     world.step_tick();
-    assert_ne!(world.arena.as_ref().unwrap().nearest, Some(near), "a removed crystal is dropped");
+    let nearest = world.living_entities[dragon_body].dragon.as_ref().unwrap().nearest_crystal;
+    assert_ne!(nearest, Some(near), "a removed crystal is dropped");
 }

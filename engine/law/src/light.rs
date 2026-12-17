@@ -36,7 +36,7 @@ pub const LIGHT: Row = Row { cost: 1, cap: MAX, depth: MAX, delay: 0 };
 /// `LightEngine.getLightDampeningInto @69`: a face that occludes returns `16`, one above `MAX`.
 pub const OPAQUE: u8 = 16;
 /// The falloff: an edit moves cells up to `MAX - 1` away, and `MAX` delivers nothing.
-pub const RADIUS: i32 = MAX as i32;
+pub const RADIUS: i32 = LIGHT.depth as i32;
 /// The inputs of one cell: a level-`MAX` source reaches `MAX - 1` cells, so `2 * MAX` holds them.
 pub const READ_RADIUS: i32 = 2 * MAX as i32;
 
@@ -219,9 +219,4 @@ pub fn ball(pos: BlockPos, radius: i32) -> Vec<BlockPos> {
         }
     }
     cells
-}
-
-/// The cells at exactly `radius`: the boundary of a ball.
-pub fn shell(pos: BlockPos, radius: i32) -> Vec<BlockPos> {
-    ball(pos, radius).into_iter().filter(|cell| distance(*cell, pos) == radius).collect()
 }
