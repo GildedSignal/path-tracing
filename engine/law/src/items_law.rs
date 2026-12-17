@@ -44,19 +44,28 @@
 //! `MAX_DAMAGE`, its rule table, or a caller for the scan — `evaluate_tool_rules` is reached
 //! only by `mining.rs`'s own in-file test, and `MiningModifiers.tool_base_speed` is still a
 //! plain field a caller sets. Nor the rules behind the two cell answers that are neither a block
-//! nor a bucket: the wax set (`HoneycombItem.WAXABLES`, fifteen weathering collections; the block
-//! table holds the sixty `waxed_*` ids they pair with), the frame's ring (which twelve frames make
-//! one, and which of them is `frontTopLeft`; the frame's own eye is `eye_in_frame` and the portal's
-//! nine cells are `portal_cells`), the brush's stroke gate (`BrushableBlockEntity`: ten strokes,
-//! ten ticks apart, the count resetting after forty), the bundle's contents, the map's saved data,
-//! the leash's knot, the crystal's body (`crystal.rs` owns it), the eye's throw (`projectiles.rs`
+//! nor a bucket: the frame's ring (which twelve frames make one, and which of them is
+//! `frontTopLeft`; the frame's own eye is `eye_in_frame` and the portal's nine cells are
+//! `portal_cells`), the crystal's body (`crystal.rs` owns it), the eye's throw (`projectiles.rs`
 //! hands it the spawn; its heading and its step are `eye_target` and `eye_step`), the rod's line
-//! (`fishing.rs` owns the hook; the retract's `0`/`3`/`5`/`1`/`2` ladder is `retrieve_use`), the
-//! knowledge book's recipe unlock, and the debug stick's game-master
-//! edit — `DebugStickItem.handleInteraction` writes the clicked state's one property only for a
-//! player of `canUseGameMasterBlocks`, which a survival use never is, so its cell answer is
-//! `Nothing`. A row states the item's own answer and names the gap; it never claims a mechanism
-//! the law does not have.
+//! (`fishing.rs` owns the hook; the retract's `0`/`3`/`5`/`1`/`2` ladder is `retrieve_use`), and the
+//! debug stick's game-master edit — `DebugStickItem.handleInteraction` writes the clicked state's one
+//! property only for a player of `canUseGameMasterBlocks`, which a survival use never is, so its
+//! cell answer is `Nothing`. A row states the item's own answer and names the gap; it never claims a
+//! mechanism the law does not have.
+//!
+//! **Eleven classes were one row and no law; they are five mechanisms and six gates.** The
+//! mechanisms: a distance ladder is the leash's (`leash_pull`, `can_have_leash_attached`,
+//! `lead_bind`), a rational capacity is the bundle's (`Weight`, `bundle_max_amount_to_add`,
+//! `bundle_insert`, `bundle_bar_width`), a square per scale is the map's (`map_centre`,
+//! `map_rotation`, `water_brightness`, `land_brightness`), a repeat count on a clock is the brush's
+//! (`Brush::brush`, `Brush::reset`, `brush_stroke`), and one boost window is the steering's
+//! (`boost_duration`, `boost_factor`). The gates say one thing between them: the item takes one and
+//! the body says yes — `lodestone_click`, `LodestoneTracker::tick`, `name_tag_applies`,
+//! `knowledge_book_use`, `waxed`, `dye_sheep`/`dye_collar`/`dye_sign`. Still not held, and named:
+//! the list of stacks a bundle carries and its selected index, the 16384 colour bytes a map saves,
+//! the recipe manager a book unlocks, the fifteen `WAXABLES` collections (`waxed` reads the twin off
+//! the block table instead), and `LeashFenceKnotEntity`'s own body.
 
 use crate::basis::cell::StateId;
 use crate::items::{Consumable, Stock};
@@ -736,4 +745,553 @@ pub const LINGERING_DURATION_SCALE: f32 = 0.25;
 /// `MobEffectInstance.withScaledDuration @0-…`: `max(floor(duration * scale), 1)`.
 pub fn scaled_duration(duration: i32, scale: f32) -> i32 {
     crate::math::floor_f32(duration as f32 * scale).max(1)
+}
+
+// ============================================================================
+// Leashable and LeadItem: three distances, and the knot a lead ties to
+// ============================================================================
+
+/// `Leashable.leashSnapDistance@0-3` and `leashElasticDistance@0-3`: twelve breaks a lead, six pulls.
+pub const LEASH_SNAP_DISTANCE: f64 = 12.0;
+pub const LEASH_ELASTIC_DISTANCE: f64 = 6.0;
+/// `Leashable.leashableInArea@0-60`: `AABB.ofSize(pos, 32, 32, 32)`, the box a fence's click sweeps.
+pub const LEASH_AREA: f64 = 32.0;
+
+/// What `tickLeash@142-252` does at a distance: break the lead, pull it, or nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeashPull {
+    /// Past the snap distance: `LEAD_BREAK` sounds and `leashTooFarBehaviour` drops the lead.
+    Snap,
+    /// Past the elastic distance less both bodies' widths: the spring pulls (`Wrench`), if it finds
+    /// anything to pull at all.
+    Elastic,
+    /// Inside: `closeRangeLeashBehaviour`, which is a no-op on every body.
+    Close,
+}
+
+/// `tickLeash@142-252`: `d > 12` snaps; else `d > 6 - holder.width - leashed.width` pulls — the
+/// subtraction at `@205-216` is `holder.getBbWidth()` and then the **leashed** body's own; else close.
+pub fn leash_pull(distance: f64, holder_width: f64, leashed_width: f64) -> LeashPull {
+    if distance > LEASH_SNAP_DISTANCE {
+        LeashPull::Snap
+    } else if distance > LEASH_ELASTIC_DISTANCE - holder_width - leashed_width {
+        LeashPull::Elastic
+    } else {
+        LeashPull::Close
+    }
+}
+
+/// `Leashable.canHaveALeashAttachedTo@0-32`: `e != this && leashDistanceTo(e) <= 12 && canBeLeashed()`.
+/// A knot is never the body it ties, so the `e != this` term is the caller's.
+pub const fn can_have_leash_attached(distance: f64, may_be_leashed: bool) -> bool {
+    may_be_leashed && distance <= LEASH_SNAP_DISTANCE
+}
+
+/// `LeadItem.bindPlayerMobs@0-155`: how many bodies the click tied, and whether the knot survives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeadBind {
+    /// Bodies tied to the knot: the ones `canHaveALeashAttachedTo` answered yes for.
+    pub tied: usize,
+    /// A knot that tied one body stays; otherwise the knot this click created is `discard`ed
+    /// (`@139-152`) and the use answers `PASS` having changed nothing.
+    pub knot_kept: bool,
+}
+
+/// `LeadItem.bindPlayerMobs@0-155`, over the leashables the fence's 32³ box already holds leashed to
+/// the player: each pair is `(leashDistanceTo(knot), canBeLeashed())`.
+pub fn lead_bind(leashables: &[(f64, bool)], knot_exists: bool) -> LeadBind {
+    let tied = leashables.iter().filter(|(distance, may)| can_have_leash_attached(*distance, *may)).count();
+    LeadBind { tied, knot_kept: tied > 0 || knot_exists }
+}
+
+// ============================================================================
+// CompassItem and LodestoneTracker: a lock, and a target that stops being there
+// ============================================================================
+
+/// The `LODESTONE_TRACKER` component: the `GlobalPos` a compass points at, and whether it is still
+/// tracked. 26.2's `CompassItem` has no spawn-point logic, so this record is the compass's whole
+/// state and `RECOVERY_COMPASS` is a plain `Item`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LodestoneTracker {
+    /// `target`: the lodestone's dimension and cell, once a click locked one.
+    pub target: Option<(&'static str, BlockPos)>,
+    /// `tracked`: a compass whose lodestone is gone keeps its place with the target cleared.
+    pub tracked: bool,
+}
+
+impl LodestoneTracker {
+    /// `LodestoneTracker.tick@0-89`: an untracked tracker, one with no target, and a target in
+    /// another dimension all stand; a target outside the world's bounds or on a cell whose POI is no
+    /// lodestone becomes `(empty, tracked)`. No RNG.
+    pub fn tick(self, dimension: &str, in_world_bounds: bool, lodestone: bool) -> Self {
+        match (self.target, self.tracked) {
+            (Some((target_dimension, _)), true) if target_dimension == dimension => {
+                if in_world_bounds && lodestone { self } else { Self { target: None, tracked: true } }
+            }
+            _ => self,
+        }
+    }
+}
+
+/// `Blocks.LODESTONE`: the one block `CompassItem.useOn@10-21` reads before it locks anything.
+pub const LODESTONE_BLOCK: &str = "minecraft:lodestone";
+
+/// What a click on a lodestone does to the compass in hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LodestoneClick {
+    /// `hasInfiniteMaterials || getCount() == 1` (`CompassItem.useOn@50-72`): the tracker is set on
+    /// the stack itself and nothing is taken — the row's `count: 0`.
+    InPlace,
+    /// Otherwise `transmuteCopy(Items.COMPASS, 1)` then `consume(1, …)` (`@114-130`): one compass of
+    /// the stack becomes one compass with the tracker, so the row's remainder is a compass.
+    Transmute,
+}
+
+pub const fn lodestone_click(has_infinite_materials: bool, count: i32) -> LodestoneClick {
+    if has_infinite_materials || count == 1 { LodestoneClick::InPlace } else { LodestoneClick::Transmute }
+}
+
+// ============================================================================
+// EmptyMapItem and MapItem: one square of 128 cells per scale
+// ============================================================================
+
+/// `MapItemSavedData.createFresh@0-88`: the square is `128 * (1 << scale)` cells wide, and a map
+/// zooms by one scale at a time up to `4` (`scaled@14-23`, `Mth.clamp(scale + 1, 0, 4)`).
+pub const MAP_SIDE: i32 = 128;
+pub const MAP_SCALE_MAX: i8 = 4;
+
+/// `createFresh@0-88`: `i = 128 << scale`, `j = floor((x + 64) / i)`, centre `j * i + i / 2 - 64` on
+/// each axis — the square the map draws, which is not the point the map was made at.
+pub const fn map_side(scale: i8) -> i32 {
+    MAP_SIDE * (1 << scale)
+}
+
+pub fn map_centre(x: f64, z: f64, scale: i8) -> (i32, i32) {
+    let side = map_side(scale);
+    let centre = |v: f64| crate::math::floor((v + 64.0) / side as f64) * side + side / 2 - 64;
+    (centre(x), centre(z))
+}
+
+/// `scaled@14-23`: the next zoom, clamped into `0..=4` by `Mth.clamp`.
+pub const fn map_zoomed(scale: i8) -> i8 {
+    let next = scale + 1;
+    if next < 0 { 0 } else if next > MAP_SCALE_MAX { MAP_SCALE_MAX } else { next }
+}
+
+/// `EmptyMapItem.use@61-77`: `MapItem.create(server, getBlockX(), getBlockZ(), (byte) 0, true,
+/// false)` — a blank map makes a scale `0` map that tracks its holder and is bounded by the world.
+pub const EMPTY_MAP_SCALE: i8 = 0;
+pub const EMPTY_MAP_TRACKING: bool = true;
+pub const EMPTY_MAP_UNLIMITED: bool = false;
+
+/// `clampMapCoordinate@0-35`: `f <= -63 → -128`, `f >= 63 → 127`, else `(byte)(int)(f * 2 + 0.5)`.
+pub fn clamp_map_coordinate(f: f32) -> i8 {
+    if f <= -63.0 { -128 } else if f >= 63.0 { 127 } else { (f as f64 * 2.0 + 0.5) as i32 as i8 }
+}
+
+/// `isInsideMap@0-40`: `x >= -63 && z >= -63 && x <= 63 && z <= 63`.
+pub const fn inside_map(x: f32, z: f32) -> bool {
+    x >= -63.0 && z >= -63.0 && x <= 63.0 && z <= 63.0
+}
+
+/// `Level.NETHER`: the one dimension whose decoration rotation is a clock hash instead of a heading.
+pub const NETHER: &str = "minecraft:the_nether";
+
+/// `calculateRotation@0-83`: in the nether `i = gameTime / 10` and the rotation is
+/// `(i * i * 34187121 + i * 121 + 15) >> 15 & 15` in wrapping `int` arithmetic — no draw anywhere;
+/// elsewhere `(byte)((rot < 0 ? rot - 8 : rot + 8) * 16 / 360)`, truncated toward zero.
+pub fn map_rotation(dimension: &str, game_time: i64, rot: f64) -> i8 {
+    if dimension == NETHER {
+        let i = (game_time / 10) as i32;
+        let hash = i.wrapping_mul(i).wrapping_mul(34_187_121).wrapping_add(i.wrapping_mul(121)).wrapping_add(15);
+        (hash >> 15 & 15) as i8
+    } else {
+        let d = if rot < 0.0 { rot - 8.0 } else { rot + 8.0 };
+        (d * 16.0 / 360.0) as i32 as i8
+    }
+}
+
+/// `MapColor.Brightness`: the three shades `MapColor.getPackedId` picks between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Brightness { Low, Normal, High }
+
+/// `MapItem.update@755-824`: over water `f = t * 0.1 + ((o + p) & 1) * 0.2`, `t` being the fluid
+/// depth over the square's cells — `f < 0.5` is high, `f > 0.9` low, the band between is normal.
+pub fn water_brightness(fluid_depth: i32, cells: i32, o: i32, p: i32) -> Brightness {
+    let f = (fluid_depth / cells) as f64 * 0.1 + ((o + p) & 1) as f64 * 0.2;
+    if f < 0.5 { Brightness::High } else if f > 0.9 { Brightness::Low } else { Brightness::Normal }
+}
+
+/// `MapItem.update@827-898`: on land `f = (average - previous) * 4 / (cells + 4) +
+/// (((o + p) & 1) - 0.5) * 0.4` — the slope to the last column, dithered by the cell's parity:
+/// `f > 0.6` high, `f < -0.6` low.
+pub fn land_brightness(average: f64, previous: f64, cells: i32, o: i32, p: i32) -> Brightness {
+    let f = (average - previous) * 4.0 / (cells + 4) as f64 + ((((o + p) & 1) as f64) - 0.5) * 0.4;
+    if f > 0.6 { Brightness::High } else if f < -0.6 { Brightness::Low } else { Brightness::Normal }
+}
+
+/// `toggleBanner@56-95`: a banner further than `±63` from the centre is off the map and the click
+/// answers `false`; `isTrackedCountOverLimit(256)` turns the next one away (`@144-151`).
+pub const BANNER_RANGE: f64 = 63.0;
+pub const MAP_TRACKED_LIMIT: i32 = 256;
+
+pub const fn banner_in_reach(dx: f64, dz: f64) -> bool {
+    dx >= -BANNER_RANGE && dz >= -BANNER_RANGE && dx <= BANNER_RANGE && dz <= BANNER_RANGE
+}
+
+// ============================================================================
+// BrushItem and BrushableBlockEntity: ten strokes, ten ticks apart
+// ============================================================================
+
+/// `BrushItem.onUseTick@65-96`: the stroke is `i = getUseDuration - remaining + 1`, and only
+/// `i % 10 == 5` touches the block — a brush ticks every tick and brushes every tenth.
+pub const BRUSH_STROKE_PERIOD: i32 = 10;
+pub const BRUSH_STROKE_PHASE: i32 = 5;
+/// `BrushableBlockEntity`'s three: one stroke per ten ticks, the count decaying after forty, and
+/// ten strokes to break the block. `BrushableBlock.TICK_DELAY` is the two-tick re-arm.
+pub const BRUSH_COOLDOWN_TICKS: i64 = 10;
+pub const BRUSH_RESET_TICKS: i64 = 40;
+pub const REQUIRED_BRUSHES: i32 = 10;
+pub const BRUSH_RESET_PERIOD: i64 = 4;
+pub const BRUSH_TICK_DELAY: i32 = 2;
+
+/// `onUseTick@0-25`: a use past its end, or one held by anything but a player, releases the item.
+pub const fn brush_holds(remaining: i32) -> bool {
+    remaining >= 0
+}
+
+/// `onUseTick@65-76`: the stroke's index in the hold.
+pub const fn brush_elapsed(duration: i32, remaining: i32) -> i32 {
+    duration - remaining + 1
+}
+
+/// `onUseTick@78-92`: `i % 10 == 5`.
+pub const fn brush_stroke(elapsed: i32) -> bool {
+    elapsed % BRUSH_STROKE_PERIOD == BRUSH_STROKE_PHASE
+}
+
+/// `BrushableBlockEntity.getCompletionState@0-31`: `0` at no brushes, `1` under three, `2` under
+/// six, `3` from six to nine — four `DUSTED` stages for ten strokes.
+pub const fn brush_stage(count: i32) -> i32 {
+    if count == 0 { 0 } else if count < 3 { 1 } else if count < 6 { 2 } else { 3 }
+}
+
+/// What one stroke did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushStroke {
+    /// The ten-tick cooldown had not run out: the stroke did not land (`false` at `@22-32`).
+    Cooling,
+    /// The tenth stroke: the block gives its loot and turns into its twin (`true` at `@68-83`).
+    Done,
+    /// The stage `DUSTED` takes, or `None` when the stroke changed no stage.
+    Stage(Option<i32>),
+}
+
+/// `BrushableBlockEntity`'s three fields, and the two methods its block ticks with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Brush {
+    /// `brushCount`: how many strokes have landed since the count was last reset.
+    pub count: i32,
+    /// `brushCountResetsAtTick`.
+    pub resets_at: i64,
+    /// `coolDownEndsAtTick`.
+    pub cooldown_ends_at: i64,
+}
+
+impl Brush {
+    pub const EMPTY: Self = Self { count: 0, resets_at: 0, cooldown_ends_at: 0 };
+
+    /// `brush@0-150`: the reset clock is armed before the cooldown gate, so a refused stroke still
+    /// postpones the decay; then the gate, the count, and the tenth stroke's break.
+    pub fn brush(&mut self, now: i64) -> BrushStroke {
+        self.resets_at = now + BRUSH_RESET_TICKS;
+        if now < self.cooldown_ends_at {
+            return BrushStroke::Cooling;
+        }
+        self.cooldown_ends_at = now + BRUSH_COOLDOWN_TICKS;
+        let before = brush_stage(self.count);
+        self.count += 1;
+        if self.count >= REQUIRED_BRUSHES {
+            return BrushStroke::Done;
+        }
+        let after = brush_stage(self.count);
+        BrushStroke::Stage((before != after).then_some(after))
+    }
+
+    /// `checkReset@0-131`: forty ticks after the last stroke the count falls by two and the clock
+    /// re-arms for four; at zero the direction and both clocks are cleared. `Some(stage)` is a
+    /// `DUSTED` write, and only when the stage moved.
+    pub fn reset(&mut self, now: i64) -> Option<i32> {
+        if self.count == 0 || now < self.resets_at {
+            return None;
+        }
+        let before = brush_stage(self.count);
+        self.count = (self.count - 2).max(0);
+        let after = brush_stage(self.count);
+        self.resets_at = now + BRUSH_RESET_PERIOD;
+        if self.count == 0 {
+            self.resets_at = 0;
+            self.cooldown_ends_at = 0;
+        }
+        (before != after).then_some(after)
+    }
+}
+
+// ============================================================================
+// BundleItem and BundleContents: one capacity, counted in fractions of a stack
+// ============================================================================
+
+/// `org.apache.commons.lang3.math.Fraction`, reduced: a bundle's weight is exact rational arithmetic
+/// and never a float, because `weight >= 1` decides whether a stack still fits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Weight {
+    pub numerator: i64,
+    pub denominator: i64,
+}
+
+const fn gcd(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a
+}
+
+impl Weight {
+    pub const ZERO: Self = Self { numerator: 0, denominator: 1 };
+    pub const ONE: Self = Self { numerator: 1, denominator: 1 };
+
+    /// `Fraction.getFraction(num, den)`: reduced, with a positive denominator.
+    pub const fn new(numerator: i64, denominator: i64) -> Self {
+        let (n, d) = if denominator < 0 { (-numerator, -denominator) } else { (numerator, denominator) };
+        if n == 0 {
+            return Self { numerator: 0, denominator: 1 };
+        }
+        let g = gcd(if n < 0 { -n } else { n }, d);
+        Self { numerator: n / g, denominator: d / g }
+    }
+
+    pub fn add(self, other: Self) -> Self {
+        Self::new(self.numerator * other.denominator + other.numerator * self.denominator, self.denominator * other.denominator)
+    }
+
+    pub fn subtract(self, other: Self) -> Self {
+        self.add(Self::new(-other.numerator, other.denominator))
+    }
+
+    pub fn multiply_by(self, times: i64) -> Self {
+        Self::new(self.numerator * times, self.denominator)
+    }
+
+    /// `Fraction.divideBy`; `None` where the jar throws instead.
+    pub fn divide_by(self, other: Self) -> Option<Self> {
+        (other.numerator != 0).then(|| Self::new(self.numerator * other.denominator, self.denominator * other.numerator))
+    }
+
+    /// `Fraction.intValue`: truncated toward zero.
+    pub fn int_value(self) -> i64 {
+        self.numerator / self.denominator
+    }
+
+    /// `Mth.mulAndTruncate`: `getNumerator() * factor / getDenominator()`.
+    pub fn mul_truncate(self, factor: i64) -> i64 {
+        self.numerator * factor / self.denominator
+    }
+
+    pub const fn at_least_one(self) -> bool {
+        self.numerator >= self.denominator
+    }
+}
+
+/// `BundleContents.<clinit>@68-83`: an empty bundle inside a bundle weighs `1/16`, and a body that
+/// carries bees weighs one whatever its stack size (`getWeight@32-63`).
+pub const BUNDLE_IN_BUNDLE_WEIGHT: Weight = Weight::new(1, 16);
+pub const BEEHIVE_WEIGHT: Weight = Weight::ONE;
+
+/// `BundleContents.getWeight@64-77`: `1 / getMaxStackSize()` — so 64 of a 64-stack fills the bundle,
+/// and one bee item fills it alone.
+pub const fn bundle_unit_weight(max_stack_size: i32) -> Weight {
+    Weight::new(1, max_stack_size as i64)
+}
+
+/// `computeContentWeight@0-94`: the sum of `weight * count` over the contents.
+pub fn bundle_content_weight(entries: &[(Weight, i32)]) -> Weight {
+    entries.iter().fold(Weight::ZERO, |total, (unit, count)| total.add(unit.multiply_by(i64::from(*count))))
+}
+
+/// `Mutable.getMaxAmountToAdd@0-23`: `max(0, (ONE - weight).divideBy(unit).intValue())` — how many of
+/// an item of that unit weight still fit.
+pub fn bundle_max_amount_to_add(weight: Weight, unit: Weight) -> i32 {
+    let room = Weight::ONE.subtract(weight).divide_by(unit).map(Weight::int_value).unwrap_or(0);
+    room.max(0) as i32
+}
+
+/// `Mutable.tryInsert@0-160`'s arithmetic: of `count` offered, how many went in, and the weight after.
+pub fn bundle_insert(weight: Weight, unit: Weight, count: i32) -> (i32, Weight) {
+    let taken = count.min(bundle_max_amount_to_add(weight, unit));
+    if taken == 0 { (0, weight) } else { (taken, weight.add(unit.multiply_by(i64::from(taken)))) }
+}
+
+/// `BundleItem.onUseTick@35-62`: the first drop is the first tick of the hold (`remaining ==
+/// duration`), then one every other tick once ten have passed — the three constants of `BundleItem`.
+pub const BUNDLE_THROW_FIRST: i32 = 10;
+pub const BUNDLE_THROW_PERIOD: i32 = 2;
+
+pub fn bundle_throws(remaining: i32, duration: i32) -> bool {
+    remaining == duration || (remaining < duration - BUNDLE_THROW_FIRST && remaining % BUNDLE_THROW_PERIOD == 0)
+}
+
+/// `BundleItem.getBarWidth@0-31`: `min(13, 1 + Mth.mulAndTruncate(weight, 12))`, visible from any
+/// weight at all (`isBarVisible@0-32`).
+pub fn bundle_bar_width(weight: Weight) -> i32 {
+    (1 + weight.mul_truncate(12)).min(13) as i32
+}
+
+pub const fn bundle_bar_visible(weight: Weight) -> bool {
+    weight.numerator > 0
+}
+
+/// `BundleItem.<clinit>@0-28`: `BAR_COLOR = ARGB(1, 0.44, 0.53, 1.0)` and `FULL_BAR_COLOR =
+/// ARGB(1, 0.33, 0.33, 0.33)`, picked by `weight >= 1` (`getBarColor@0-36`).
+pub const BUNDLE_BAR_COLOR: [f32; 3] = [0.44, 0.53, 1.0];
+pub const BUNDLE_FULL_BAR_COLOR: [f32; 3] = [0.33, 0.33, 0.33];
+
+pub const fn bundle_bar_color(weight: Weight) -> [f32; 3] {
+    if weight.at_least_one() { BUNDLE_FULL_BAR_COLOR } else { BUNDLE_BAR_COLOR }
+}
+
+/// `BundleContents.getNumberOfItemsToShow@0-44`: twelve in a `4 × 3` grid, eleven once a fourth row
+/// would start, and the last row padded — `min(n, max - pad)` with `pad = (4 - n % 4) % 4`.
+pub const fn bundle_items_shown(count: i32) -> i32 {
+    let max = if count > 12 { 11 } else { 12 };
+    let pad = if count % 4 == 0 { 0 } else { 4 - count % 4 };
+    if count < max - pad { count } else { max - pad }
+}
+
+// ============================================================================
+// NameTagItem: a name, on a body that can keep it
+// ============================================================================
+
+/// `NameTagItem.interactLivingEntity@0-80`: a `CUSTOM_NAME` on the stack, a body whose type
+/// `canSerialize`, a server call, and a live body — then the name is set, a `Mob` is made persistent,
+/// and the tag is one `shrink(1)`. Short of all four the use is a `PASS` and takes nothing, which is
+/// why the row's cost is the one number a client call never pays.
+pub const fn name_tag_applies(has_custom_name: bool, can_serialize: bool, is_client_side: bool, alive: bool) -> bool {
+    has_custom_name && can_serialize && !is_client_side && alive
+}
+
+// ============================================================================
+// FoodOnAStickItem and ItemBasedSteering: one boost, and the nine hundred ticks it can last
+// ============================================================================
+
+/// `ItemBasedSteering.boost@19-43`: `boostTime = random.nextInt(841) + 140`. `MAX_BOOST_TIME` (`700`)
+/// is a field `boost` never reads, so the band is `140..=980` and not `140..=700`.
+pub const BOOST_MIN_TICKS: i32 = 140;
+pub const BOOST_ROLL_BOUND: i32 = 841;
+
+/// The boost a roll of the steered body's own random opens.
+pub const fn boost_duration(roll: i32) -> i32 {
+    BOOST_MIN_TICKS + roll
+}
+
+/// `boost@0-8`: a boost already running refuses, and that refusal is the whole gate the stick's `use`
+/// reads before it spends a point of wear.
+pub const fn boost_starts(boosting: bool) -> bool {
+    !boosting
+}
+
+/// `tickBoost@0-30`: `if (boosting && ++boostTime > boostTimeTotal()) boosting = false` — the count
+/// only climbs while it is boosting, and the boost ends the tick past its total.
+pub fn boost_step(boosting: bool, boost_time: i32, total: i32) -> (bool, i32) {
+    if !boosting { return (false, boost_time) }
+    let next = boost_time + 1;
+    (next <= total, next)
+}
+
+/// `boostFactor@0-32`: `1.0f + 1.15f * Mth.sin((boostTime / boostTimeTotal) * PI)`, and `1.0f` while
+/// nothing is boosting — the one speed multiplier the stick's boost applies.
+pub fn boost_factor(boosting: bool, boost_time: i32, total: i32) -> f32 {
+    if !boosting { return 1.0 }
+    let phase = boost_time as f32 / total as f32 * std::f32::consts::PI;
+    1.0 + 1.15 * crate::math::sin(phase as f64)
+}
+
+// ============================================================================
+// HoneycombItem: the waxed twin of a copper block
+// ============================================================================
+
+/// `HoneycombItem.getWaxed@0-35`: the waxed twin of a copper block, carrying the clicked state's
+/// property values (`withPropertiesOf`). The pairing is derived — every waxed twin is `waxed_` plus
+/// the un-waxed path, and the block table is the judge of which pairs exist — so the fifteen
+/// weathering collections are not spelled here, and `WAX_OFF_BY_BLOCK` is this function's inverse.
+pub fn waxed(state: StateId) -> Option<StateId> {
+    let twin = format!("minecraft:waxed_{}", state.block().name());
+    StateId::parse(&twin, |_| None).ok()?;
+    let described = state.describe();
+    let props = described.split_once('[').map(|(_, rest)| rest.trim_end_matches(']')).unwrap_or("");
+    let pairs: Vec<(&str, &str)> = props.split(',').filter_map(|pair| pair.split_once('=')).collect();
+    StateId::parse(&twin, |name| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| *value)).ok()
+}
+
+/// `HoneycombItem.useOn@44-53`: the waxed state is written at flag `11` — block update and clients,
+/// without the neighbour shape pass waxing changes nothing in — and paid for by `shrink(1)`.
+pub const WAX_SET_FLAGS: i32 = 11;
+
+/// `lambda$useOn$0@80-139`: the other half of a double chest gets the same `BLOCK_CHANGE` game event
+/// and the same `3003` level event, so waxing one box never leaves its neighbour un-waxed.
+pub const fn waxes_second_half(chest_type_single: bool) -> bool {
+    !chest_type_single
+}
+
+// ============================================================================
+// KnowledgeBookItem: the recipe list, or a shouted error
+// ============================================================================
+
+/// `KnowledgeBookItem.use@0-183`, after the count is already taken (`consume(1)` at `@23-29`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookUse {
+    /// No recipes on the stack (`@30-43`), or a key the recipe manager does not know, which logs and
+    /// answers `FAIL` (`@143-158`).
+    Fail,
+    /// A client call awards nothing: the unlock is the server's (`@44-48`).
+    Nothing,
+    /// Every key resolved: the recipes are awarded and the use is a `SUCCESS`.
+    Unlock,
+}
+
+pub const fn knowledge_book_use(has_recipes: bool, all_resolved: bool, is_client_side: bool) -> BookUse {
+    if !has_recipes {
+        BookUse::Fail
+    } else if is_client_side {
+        BookUse::Nothing
+    } else if all_resolved {
+        BookUse::Unlock
+    } else {
+        BookUse::Fail
+    }
+}
+
+// ============================================================================
+// DyeItem: one shrink, three bodies
+// ============================================================================
+
+/// `DyeItem.interactLivingEntity@0-104`: a live, un-sheared sheep whose colour is not the dye's takes
+/// it. The `setColor` and the `shrink(1)` are both inside the server gate (`@79-94`) and the sound is
+/// not, so a client call answers `SUCCESS` having taken nothing.
+pub const fn dye_sheep(alive: bool, sheared: bool, dye_present: bool, same_colour: bool) -> bool {
+    alive && !sheared && dye_present && !same_colour
+}
+
+/// `Wolf.mobInteract@47-105` / `Cat.mobInteract@15-87`: a tamed collar owned by the clicking player
+/// takes a dye that is not already its colour. The sheep's `isAlive` is the body read here; a collar
+/// has none.
+pub const fn dye_collar(tame: bool, owned: bool, dye_present: bool, same_colour: bool) -> bool {
+    tame && owned && dye_present && !same_colour
+}
+
+/// `DyeItem.tryApplyToSign@0-53`: the sign's `updateText` is the gate — a sign that refuses the colour
+/// leaves the stack whole and the `DYE_USE` sound unplayed.
+pub const fn dye_sign(dye_present: bool, accepted: bool) -> bool {
+    dye_present && accepted
 }

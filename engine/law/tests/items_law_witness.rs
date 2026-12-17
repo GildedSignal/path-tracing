@@ -22,6 +22,10 @@
 //! the census (`tests/provenance.rs`) and the witness floor (`scripts/witnesses.floor`) both stand
 //! outside this lane's paths, so the rows are written in this file with their provenance, as
 //! `projectiles_witness.rs` does, and every row must carry one.
+//!
+//! The last five tests are the eleven classes that were a row with no law behind it — the leash, the
+//! compass, the map, the brush, the bundle, the name tag, the pig's boost, the wax, the book, the
+//! dye — and each one states its law's `Class.member@offsets` where the law has a number to defend.
 #[path = "support/walk.rs"]
 mod walk;
 
@@ -680,4 +684,377 @@ fn the_rod_pays_for_what_it_retracts_and_the_charge_waits_ten_ticks() {
     assert_eq!(items_law::scaled_duration(3600, items_law::LINGERING_DURATION_SCALE), 900);
     assert_eq!(items_law::scaled_duration(3600, 1.0), 3600, "the splash scales at one");
     assert_eq!(items_law::scaled_duration(1, items_law::LINGERING_DURATION_SCALE), 1, "never below one tick");
+}
+
+// ============================================================================
+// The eleven classes that were one row and no law
+// ============================================================================
+
+/// `Leashable.tickLeash@142-252`, `canHaveALeashAttachedTo@0-32` and `LeadItem.bindPlayerMobs@0-155`:
+/// the three distances, and the knot that outlives the click only if it tied something.
+#[test]
+fn a_lead_binds_a_fence_knot_and_three_distances_decide_the_pull() {
+    // Past twelve the lead breaks; twelve itself is still the elastic branch; the elastic branch
+    // subtracts BOTH bodies' widths (`@205-216`: the holder's then the leashed body's).
+    assert_eq!(items_law::leash_pull(12.0, 0.6, 0.6), items_law::LeashPull::Elastic, "twelve does not snap");
+    assert_eq!(items_law::leash_pull(12.0001, 0.6, 0.6), items_law::LeashPull::Snap);
+    assert_eq!(items_law::leash_pull(4.8, 0.6, 0.6), items_law::LeashPull::Close, "six less two 0.6-wide bodies");
+    assert_eq!(items_law::leash_pull(4.81, 0.6, 0.6), items_law::LeashPull::Elastic);
+    assert_eq!(items_law::leash_pull(5.1, 1.0, 0.0), items_law::LeashPull::Elastic, "the holder's width alone");
+    assert_eq!(items_law::leash_pull(5.1, 0.0, 1.0), items_law::LeashPull::Elastic, "and the leashed body's alone");
+    assert_eq!(items_law::leash_pull(5.1, 1.0, 1.0), items_law::LeashPull::Elastic);
+    assert_eq!(items_law::leash_pull(4.5, 1.0, 0.0), items_law::LeashPull::Close, "six less one width is five");
+    assert_eq!(items_law::leash_pull(4.5, 1.0, 1.0), items_law::LeashPull::Elastic, "six less both is four");
+    assert_eq!(items_law::leash_pull(0.0, 0.0, 0.0), items_law::LeashPull::Close);
+    assert_eq!(items_law::LEASH_AREA, 32.0, "`leashableInArea`'s 32³ box");
+
+    // `canHaveALeashAttachedTo`: `leashDistanceTo(e) <= 12 && canBeLeashed()`, the knot being no body.
+    assert!(items_law::can_have_leash_attached(0.0, true));
+    assert!(items_law::can_have_leash_attached(12.0, true), "twelve is within reach");
+    assert!(!items_law::can_have_leash_attached(12.5, true), "past it is not");
+    assert!(!items_law::can_have_leash_attached(1.0, false), "a body that may not be leashed never is");
+
+    // The bind: an empty list discards the knot it created and answers `PASS`.
+    assert_eq!(items_law::lead_bind(&[], false), items_law::LeadBind { tied: 0, knot_kept: false });
+    let one = items_law::lead_bind(&[(4.0, true), (20.0, true), (1.0, false)], false);
+    assert_eq!(one, items_law::LeadBind { tied: 1, knot_kept: true }, "one tie keeps the knot it made");
+    assert_eq!(items_law::lead_bind(&[(4.0, false)], true), items_law::LeadBind { tied: 0, knot_kept: true }, "an existing knot stays");
+    assert_eq!(items_law::lead_bind(&[(13.0, true)], false).tied, 0, "out of reach ties nothing");
+
+    // The row: a lead's use takes none of the stack — it ties bodies, not items.
+    let row = items_law::row("minecraft:lead").expect("the lead row");
+    assert_eq!((row.use_cost.count, row.use_cost.wear), (0, 0));
+}
+
+/// `CompassItem.useOn@0-175` and `LodestoneTracker.tick@0-89`: a lock, and a target that stops being
+/// there without a draw anywhere.
+#[test]
+fn a_compass_locks_to_a_lodestone_and_forgets_one_that_is_gone() {
+    let locked = items_law::LodestoneTracker { target: Some(("minecraft:overworld", [10, 64, -4])), tracked: true };
+    assert_eq!(locked.tick("minecraft:overworld", true, true), locked, "a lodestone still there stands");
+    let lost = locked.tick("minecraft:overworld", true, false);
+    assert_eq!(lost, items_law::LodestoneTracker { target: None, tracked: true }, "the target is cleared, tracking stays");
+    assert_eq!(lost.target, None);
+    assert!(lost.tracked);
+    assert_eq!(locked.tick("minecraft:overworld", false, true).target, None, "a cell outside the world is no target");
+    assert_eq!(locked.tick("minecraft:the_nether", true, true), locked, "another dimension stands");
+    let untracked = items_law::LodestoneTracker { target: Some(("minecraft:overworld", [0, 0, 0])), tracked: false };
+    assert_eq!(untracked.tick("minecraft:the_nether", false, false), untracked, "an untracked tracker is never touched");
+    let empty = items_law::LodestoneTracker { target: None, tracked: true };
+    assert_eq!(empty.tick("minecraft:overworld", false, false), empty, "no target, nothing to forget");
+
+    // The click: one compass in hand is set in place, a stack is transmuted and takes one.
+    assert_eq!(items_law::lodestone_click(false, 1), items_law::LodestoneClick::InPlace);
+    assert_eq!(items_law::lodestone_click(true, 64), items_law::LodestoneClick::InPlace, "infinite materials set in place");
+    assert_eq!(items_law::lodestone_click(false, 2), items_law::LodestoneClick::Transmute);
+    assert!(StateId::parse(items_law::LODESTONE_BLOCK, |_| None).is_ok(), "the block the gate reads");
+    // The row is the `InPlace` branch: nothing leaves the stack on a single compass.
+    let row = items_law::row("minecraft:compass").expect("the compass row");
+    assert_eq!((row.use_cost.count, row.use_cost.becomes), (0, None), "a compass is not spent by its lock");
+}
+
+/// `MapItemSavedData.createFresh@0-88`, `calculateRotation@0-83`, `clampMapCoordinate@0-35`,
+/// `isInsideMap@0-40` and `MapItem.update@755-898`: one square per scale, and its shade.
+#[test]
+fn a_map_is_a_square_per_scale_and_its_shade_is_the_slope() {
+    assert_eq!((items_law::MAP_SIDE, items_law::map_side(0)), (128, 128));
+    assert_eq!(items_law::map_side(items_law::MAP_SCALE_MAX), 2048, "128 << 4");
+    assert_eq!((items_law::map_zoomed(0), items_law::map_zoomed(3), items_law::map_zoomed(4)), (1, 4, 4), "clamped at four");
+
+    // The centre is the square's middle, `j * i + i / 2 - 64`, not the point the map was made at.
+    assert_eq!(items_law::map_centre(0.0, 0.0, 0), (0, 0));
+    assert_eq!(items_law::map_centre(100.0, -100.0, 0), (128, -128));
+    assert_eq!(items_law::map_centre(0.0, 0.0, 1), (64, 64));
+    assert_eq!(items_law::map_centre(100.0, -100.0, 2), (192, -320));
+    // A blank map makes a scale-0 square that tracks its holder and is bounded by the world.
+    assert_eq!((items_law::EMPTY_MAP_SCALE, items_law::EMPTY_MAP_TRACKING, items_law::EMPTY_MAP_UNLIMITED), (0, true, false));
+
+    // A decoration sits at `(byte)(int)(f * 2 + 0.5)`, clamped to the strip's ends.
+    assert_eq!(items_law::clamp_map_coordinate(0.0), 0);
+    assert_eq!(items_law::clamp_map_coordinate(1.0), 2, "2.5 truncates to 2");
+    assert_eq!(items_law::clamp_map_coordinate(62.9), 126);
+    assert_eq!(items_law::clamp_map_coordinate(-63.0), -128);
+    assert_eq!(items_law::clamp_map_coordinate(-64.0), -128);
+    assert_eq!(items_law::clamp_map_coordinate(63.0), 127);
+    assert!(items_law::inside_map(63.0, -63.0));
+    assert!(items_law::inside_map(-63.0, 63.0));
+    assert!(!items_law::inside_map(63.5, 0.0));
+    assert!(!items_law::inside_map(0.0, -63.5));
+
+    // Rotation: the nether's is `(i * i * 34187121 + i * 121 + 15) >> 15 & 15` with `i = gameTime / 10`
+    // — a clock, so the same tick always draws the same arrow.
+    assert_eq!(items_law::map_rotation(items_law::NETHER, 0, 0.0), 0);
+    assert_eq!(items_law::map_rotation(items_law::NETHER, 10, 0.0), 3);
+    assert_eq!(items_law::map_rotation(items_law::NETHER, 20, 0.0), 13);
+    assert_eq!(items_law::map_rotation(items_law::NETHER, 105, 0.0), items_law::map_rotation(items_law::NETHER, 100, 0.0), "gameTime / 10");
+    for time in [0, 10, 999, 12_345, 1 << 40] {
+        let r = items_law::map_rotation(items_law::NETHER, time, 0.0);
+        assert!((0..=15).contains(&r), "a rotation is a nibble: {r}");
+    }
+    // Elsewhere it is the heading, `(byte)((rot < 0 ? rot - 8 : rot + 8) * 16 / 360)`, truncated.
+    assert_eq!(items_law::map_rotation("minecraft:overworld", 0, 0.0), 0);
+    assert_eq!(items_law::map_rotation("minecraft:overworld", 0, 180.0), 8);
+    assert_eq!(items_law::map_rotation("minecraft:overworld", 0, -90.0), -4);
+    assert_eq!(items_law::map_rotation("minecraft:overworld", 0, -180.0), -8);
+
+    // The water shade: `t * 0.1 + ((o + p) & 1) * 0.2`, deeper is darker.
+    assert_eq!(items_law::water_brightness(0, 1, 0, 0), items_law::Brightness::High, "no fluid is bright");
+    assert_eq!(items_law::water_brightness(10, 1, 0, 0), items_law::Brightness::Low, "a full column is dark");
+    assert_eq!(items_law::water_brightness(5, 1, 0, 0), items_law::Brightness::Normal, "0.5 is the band");
+    assert_eq!(items_law::water_brightness(3, 1, 1, 0), items_law::Brightness::Normal, "0.3 + the 0.2 dither");
+    assert_eq!(items_law::water_brightness(3, 1, 0, 1), items_law::Brightness::Normal, "o + p, either way round");
+    // The land shade: `(average - previous) * 4 / (cells + 4) + (((o + p) & 1) - 0.5) * 0.4`.
+    assert_eq!(items_law::land_brightness(0.0, 0.0, 0, 0, 0), items_law::Brightness::Normal, "flat ground, negative parity");
+    assert_eq!(items_law::land_brightness(0.0, 0.0, 0, 1, 0), items_law::Brightness::Normal, "flat ground, positive parity");
+    assert_eq!(items_law::land_brightness(10.0, 0.0, 0, 0, 0), items_law::Brightness::High, "a climb is bright");
+    assert_eq!(items_law::land_brightness(-10.0, 0.0, 0, 0, 0), items_law::Brightness::Low, "a drop is dark");
+    assert_eq!(items_law::land_brightness(0.0, 0.0, 8, 0, 0), items_law::Brightness::Normal, "the slope is divided by the square");
+
+    assert!(items_law::banner_in_reach(63.0, -63.0));
+    assert!(items_law::banner_in_reach(-63.0, 63.0));
+    assert!(!items_law::banner_in_reach(63.5, 0.0), "off the map, the click answers false");
+    assert_eq!(items_law::MAP_TRACKED_LIMIT, 256, "the decoration cap");
+}
+
+/// `BrushItem.onUseTick@0-96` and `BrushableBlockEntity.brush@0-150` / `checkReset@0-131`: a stroke
+/// every tenth tick of the hold, ten strokes to break, and a count that decays by two every forty.
+#[test]
+fn a_brush_counts_ten_strokes_ten_ticks_apart_and_decays_by_two() {
+    // The stroke gate is `i = duration - remaining + 1` and `i % 10 == 5`: the fifth tick of the hold
+    // lands the first stroke, so a 200-tick hold brushes twenty times at most.
+    assert_eq!(items_law::brush_elapsed(200, 200), 1);
+    assert_eq!(items_law::brush_elapsed(200, 196), 5);
+    assert!(items_law::brush_stroke(5));
+    assert!(items_law::brush_stroke(15), "5 + 10");
+    assert!(!items_law::brush_stroke(1));
+    assert!(!items_law::brush_stroke(10));
+    assert!(items_law::brush_holds(0));
+    assert!(!items_law::brush_holds(-1), "a use past its end releases the item");
+
+    // Four stages for ten strokes.
+    assert_eq!(
+        [0, 1, 2, 3, 5, 6, 9, 10].map(items_law::brush_stage),
+        [0, 1, 1, 2, 2, 3, 3, 3],
+        "`getCompletionState`: 1 under three, 2 under six, 3 from six"
+    );
+    assert_eq!((items_law::REQUIRED_BRUSHES, items_law::BRUSH_TICK_DELAY), (10, 2));
+
+    // Ten strokes ten ticks apart, the way the hold lands them: stage 1, then 2 at the third, then 3
+    // at the sixth, and the tenth breaks the block.
+    let mut brush = items_law::Brush::EMPTY;
+    let mut strokes = Vec::new();
+    for tick in 0..10 {
+        strokes.push(brush.brush(tick * 10));
+    }
+    assert_eq!(brush.count, items_law::REQUIRED_BRUSHES);
+    assert_eq!(
+        strokes,
+        [
+            items_law::BrushStroke::Stage(Some(1)),
+            items_law::BrushStroke::Stage(None),
+            items_law::BrushStroke::Stage(Some(2)),
+            items_law::BrushStroke::Stage(None),
+            items_law::BrushStroke::Stage(None),
+            items_law::BrushStroke::Stage(Some(3)),
+            items_law::BrushStroke::Stage(None),
+            items_law::BrushStroke::Stage(None),
+            items_law::BrushStroke::Stage(None),
+            items_law::BrushStroke::Done,
+        ],
+    );
+
+    // Ten ticks of cooldown: a second stroke in the same tick is refused, and the refusal still arms
+    // the reset clock (`@13-19` precedes the gate at `@22-32`).
+    let mut cooling = items_law::Brush::EMPTY;
+    assert_eq!(cooling.brush(100), items_law::BrushStroke::Stage(Some(1)));
+    assert_eq!(cooling.brush(105), items_law::BrushStroke::Cooling);
+    assert_eq!(cooling.resets_at, 145, "a refused stroke postpones the decay");
+    assert_eq!(cooling.brush(110), items_law::BrushStroke::Stage(None), "ten ticks later it lands");
+
+    // The decay: forty ticks after the last stroke the count falls by two and the clock re-arms for
+    // four; at zero both clocks clear.
+    let mut decay = items_law::Brush { count: 10, resets_at: 130, cooldown_ends_at: 100 };
+    assert_eq!(decay.reset(129), None, "not due yet");
+    assert_eq!(decay.reset(130), None, "10 → 8 is the same stage");
+    assert_eq!(decay.count, 8);
+    assert_eq!(decay.resets_at, 134);
+    assert_eq!(decay.reset(134), None, "8 → 6 is the same stage");
+    assert_eq!(decay.reset(138), Some(2), "6 → 4 drops to stage 2");
+    assert_eq!(decay.reset(142), Some(1), "4 → 2 drops to stage 1");
+    assert_eq!(decay.reset(146), Some(0), "2 → 0 empties it");
+    assert_eq!((decay.count, decay.resets_at, decay.cooldown_ends_at), (0, 0, 0), "both clocks clear at zero");
+    assert_eq!(decay.reset(200), None, "nothing left to decay");
+
+    // The row: the brush is the item that holds 200 ticks and wears a point a stroke.
+    let row = items_law::row("minecraft:brush").expect("the brush row");
+    assert_eq!((row.hold_ticks(), row.use_cost.count, row.use_cost.wear), (200, 0, 1));
+}
+
+/// `BundleContents.getWeight@0-77` / `computeContentWeight@0-94` / `Mutable.getMaxAmountToAdd@0-23`
+/// and `BundleItem.getBarWidth@0-31` / `onUseTick@0-65` / `getNumberOfItemsToShow@0-44`: one capacity
+/// of one, counted in fractions of a stack.
+#[test]
+fn a_bundle_holds_one_stack_of_weight_and_its_bar_is_that_weight() {
+    let w = items_law::Weight::new;
+    // `Fraction.getFraction` reduces, and every reading of a weight is exact.
+    assert_eq!(w(2, 128), w(1, 64));
+    assert_eq!(w(-1, -2), w(1, 2));
+    assert_eq!(w(0, 5), items_law::Weight::ZERO);
+    assert_eq!(w(5, 1), items_law::Weight::ONE.multiply_by(5));
+    assert_eq!(w(1, 2).add(w(1, 3)), w(5, 6));
+    assert_eq!(w(1, 2).subtract(w(1, 4)), w(1, 4));
+    assert_eq!(w(3, 2).int_value(), 1, "intValue truncates");
+    assert_eq!(w(1, 2).divide_by(items_law::Weight::ZERO), None, "the jar throws where this answers None");
+    assert_eq!(w(1, 2).divide_by(w(1, 4)), Some(w(2, 1)));
+    assert_eq!(w(1, 2).mul_truncate(12), 6, "`Mth.mulAndTruncate`");
+
+    // One item weighs `1 / maxStackSize`, so 64 of a 64-stack fill the bundle and 63 do not.
+    assert_eq!(items_law::bundle_unit_weight(64), w(1, 64));
+    assert_eq!(items_law::bundle_unit_weight(1), items_law::Weight::ONE);
+    assert_eq!(items_law::bundle_content_weight(&[(w(1, 64), 64)]), items_law::Weight::ONE);
+    assert_eq!(items_law::bundle_max_amount_to_add(items_law::Weight::ZERO, w(1, 64)), 64);
+    assert_eq!(items_law::bundle_max_amount_to_add(items_law::Weight::ZERO, w(1, 16)), 16, "sixteen pearls fill it");
+    assert_eq!(items_law::bundle_max_amount_to_add(items_law::Weight::ZERO, items_law::Weight::ONE), 1);
+    assert_eq!(items_law::bundle_max_amount_to_add(items_law::Weight::ONE, w(1, 64)), 0, "a full bundle takes nothing");
+    assert_eq!(items_law::bundle_max_amount_to_add(w(1, 2), w(1, 64)), 32);
+
+    // Inserting takes what fits and leaves the weight at the sum.
+    assert_eq!(items_law::bundle_insert(items_law::Weight::ZERO, w(1, 64), 100), (64, items_law::Weight::ONE));
+    assert_eq!(items_law::bundle_insert(items_law::Weight::ONE, w(1, 64), 64), (0, items_law::Weight::ONE));
+    assert_eq!(items_law::bundle_insert(w(1, 2), w(1, 64), 100), (32, items_law::Weight::ONE));
+    assert_eq!(items_law::bundle_insert(w(1, 2), w(1, 16), 3), (3, w(11, 16)));
+
+    // A bundle inside a bundle weighs `1/16` plus its contents; a bee item weighs one alone.
+    assert_eq!(items_law::BUNDLE_IN_BUNDLE_WEIGHT, w(1, 16));
+    assert_eq!(items_law::BEEHIVE_WEIGHT, items_law::Weight::ONE);
+    assert_eq!(items_law::bundle_max_amount_to_add(items_law::Weight::ZERO, items_law::BUNDLE_IN_BUNDLE_WEIGHT), 16);
+    assert_eq!(items_law::bundle_max_amount_to_add(items_law::Weight::ZERO, items_law::BEEHIVE_WEIGHT), 1, "a hive is not a stack");
+
+    // The bar is the weight: `min(13, 1 + mulAndTruncate(weight, 12))`, visible from any weight at all.
+    assert_eq!(items_law::bundle_bar_width(items_law::Weight::ZERO), 1);
+    assert_eq!(items_law::bundle_bar_width(w(1, 16)), 1);
+    assert_eq!(items_law::bundle_bar_width(w(1, 8)), 2);
+    assert_eq!(items_law::bundle_bar_width(w(1, 2)), 7);
+    assert_eq!(items_law::bundle_bar_width(w(63, 64)), 12);
+    assert_eq!(items_law::bundle_bar_width(items_law::Weight::ONE), 13);
+    assert!(!items_law::bundle_bar_visible(items_law::Weight::ZERO));
+    assert!(items_law::bundle_bar_visible(w(1, 64)));
+    assert_eq!(items_law::bundle_bar_color(items_law::Weight::ZERO), items_law::BUNDLE_BAR_COLOR);
+    assert_eq!(items_law::bundle_bar_color(items_law::Weight::ONE), items_law::BUNDLE_FULL_BAR_COLOR);
+    assert_ne!(items_law::BUNDLE_BAR_COLOR, items_law::BUNDLE_FULL_BAR_COLOR);
+
+    // The drop: the first tick of the hold, then one every other tick once ten have passed.
+    assert!(items_law::bundle_throws(200, 200), "the first tick throws one");
+    assert!(!items_law::bundle_throws(199, 200));
+    assert!(!items_law::bundle_throws(190, 200), "ten ticks is not PAST ten");
+    assert!(items_law::bundle_throws(188, 200), "even, and ten have passed");
+    assert!(!items_law::bundle_throws(189, 200));
+
+    // The grid: twelve, eleven once a fourth row would start, and the last row padded.
+    assert_eq!(
+        [0, 1, 3, 4, 12, 13, 15, 16].map(items_law::bundle_items_shown),
+        [0, 1, 3, 4, 12, 8, 10, 11],
+    );
+
+    // The row: a bundle is one a slot, holds 200 ticks and takes no item — it spends its contents.
+    let row = items_law::row("minecraft:bundle").expect("the bundle row");
+    assert_eq!((row.max_stack_size, row.hold_ticks(), row.use_cost.count), (1, 200, 0));
+}
+
+/// `NameTagItem.interactLivingEntity@0-80`, `ItemBasedSteering.boost@0-47` / `boostFactor@0-32`,
+/// `KnowledgeBookItem.use@0-183` and `DyeItem@0-104`: the four one-line gates.
+#[test]
+fn a_name_tag_a_boost_a_book_and_a_dye_all_ask_the_body_first() {
+    // A name on a live, serialisable body, on the server.
+    assert!(items_law::name_tag_applies(true, true, false, true));
+    assert!(!items_law::name_tag_applies(false, true, false, true), "no custom name, nothing to set");
+    assert!(!items_law::name_tag_applies(true, false, false, true), "a type that cannot serialize keeps no name");
+    assert!(!items_law::name_tag_applies(true, true, true, true), "a client call sets nothing");
+    assert!(!items_law::name_tag_applies(true, true, false, false), "a dead body takes no name");
+    assert_eq!(items_law::row("minecraft:name_tag").expect("the tag row").use_cost.count, 1);
+
+    // The boost: `nextInt(841) + 140` bounds it, and the stick pays a point a boost.
+    assert_eq!(items_law::boost_duration(0), 140);
+    assert_eq!(items_law::boost_duration(items_law::BOOST_ROLL_BOUND - 1), 980, "841 rolls land on 140..=980");
+    assert!(items_law::boost_starts(false));
+    assert!(!items_law::boost_starts(true), "a boost already running refuses");
+    assert_eq!(items_law::boost_step(false, 500, 900), (false, 500), "the count only climbs while boosting");
+    assert_eq!(items_law::boost_step(true, 139, 140), (true, 140));
+    assert_eq!(items_law::boost_step(true, 140, 140), (false, 141), "the tick past the total ends it");
+    assert_eq!(items_law::boost_factor(false, 0, 0), 1.0, "no boost, no multiplier");
+    assert_eq!(items_law::boost_factor(true, 0, 140), 1.0, "sin(0) is zero: a boost starts at one");
+    assert!((items_law::boost_factor(true, 70, 140) - 2.15).abs() < 1e-4, "the peak is 1 + 1.15");
+    let carrot = items_law::row("minecraft:carrot_on_a_stick").expect("the carrot row");
+    let fungus = items_law::row("minecraft:warped_fungus_on_a_stick").expect("the fungus row");
+    assert_eq!((carrot.use_cost.wear, fungus.use_cost.wear), (7, 1), "a pig's carrot wears seven, a strider's fungus one");
+    assert_eq!(carrot.use_cost.becomes, Some("minecraft:fishing_rod"), "`hurtAndConvertOnBreak` hands back a rod");
+
+    // The book: the count is taken first, then the list is resolved.
+    assert_eq!(items_law::knowledge_book_use(false, true, false), items_law::BookUse::Fail, "no recipes is a FAIL");
+    assert_eq!(items_law::knowledge_book_use(true, true, false), items_law::BookUse::Unlock);
+    assert_eq!(items_law::knowledge_book_use(true, false, false), items_law::BookUse::Fail, "a stranger key logs and fails");
+    assert_eq!(items_law::knowledge_book_use(true, true, true), items_law::BookUse::Nothing, "a client unlocks nothing");
+    assert_eq!(items_law::knowledge_book_use(false, false, true), items_law::BookUse::Fail, "the emptiness is read on both sides");
+    assert_eq!(items_law::row("minecraft:knowledge_book").expect("the book row").use_cost.count, 1);
+
+    // The dye: a live un-sheared sheep, a tamed collar, a sign that accepts the colour.
+    assert!(items_law::dye_sheep(true, false, true, false));
+    assert!(!items_law::dye_sheep(false, false, true, false), "a dead sheep is not dyed");
+    assert!(!items_law::dye_sheep(true, true, true, false), "a sheared sheep takes no dye");
+    assert!(!items_law::dye_sheep(true, false, false, false), "no dye component, no colour");
+    assert!(!items_law::dye_sheep(true, false, true, true), "the same colour is a no-op");
+    assert!(items_law::dye_collar(true, true, true, false));
+    assert!(!items_law::dye_collar(false, true, true, false), "an untamed collar is not dyed");
+    assert!(!items_law::dye_collar(true, false, true, false), "someone else's collar is not dyed");
+    assert!(!items_law::dye_collar(true, true, false, false));
+    assert!(!items_law::dye_collar(true, true, true, true));
+    assert!(items_law::dye_sign(true, true));
+    assert!(!items_law::dye_sign(true, false), "a sign that refuses leaves the stack whole");
+    assert!(!items_law::dye_sign(false, true));
+    // One dye, three bodies: the same stack answers all three gates, and takes one wherever it lands.
+    for colour in ["white", "lime", "black"] {
+        let name = format!("minecraft:{colour}_dye");
+        let row = items_law::row(&name).expect("a dye row");
+        assert_eq!(row.use_cost.count, 1, "{name}");
+        assert_eq!(items_law::row("minecraft:red_dye").expect("a dye row"), row, "{name} is the same row");
+    }
+}
+
+/// `HoneycombItem.getWaxed@0-35` and `lambda$useOn$0@0-145`: the twin is the block table's, and the
+/// clicked state keeps its properties.
+#[test]
+fn a_comb_waxes_a_copper_block_and_keeps_its_shape() {
+    use law::basis::cell::BlockId;
+
+    // A block with no properties is its twin's default state.
+    for block in ["copper_block", "cut_copper", "chiseled_copper", "copper_grate", "copper_bulb", "lightning_rod"] {
+        let plain = BlockId::of(block).default_state();
+        let twin = items_law::waxed(plain).unwrap_or_else(|| panic!("{block} waxes"));
+        assert_eq!(twin, BlockId::of(&format!("waxed_{block}")).default_state(), "{block}");
+        assert_eq!(twin.block().name(), format!("waxed_{block}").as_str());
+    }
+    // A shape keeps its property values: a door's half, a slab's type, a stair's facing.
+    let upper_door = StateId::parse("minecraft:copper_door", |p| (p == "half").then_some("upper")).expect("a door half");
+    let waxed_door = items_law::waxed(upper_door).expect("a waxed door");
+    assert_eq!(waxed_door.get("half"), Some("upper"), "`withPropertiesOf` carries the half across");
+    assert_eq!(waxed_door.block().name(), "waxed_copper_door");
+    let top_slab = StateId::parse("minecraft:cut_copper_slab", |p| (p == "type").then_some("top")).expect("a slab type");
+    assert_eq!(items_law::waxed(top_slab).expect("a waxed slab").get("type"), Some("top"));
+    let east_stair = StateId::parse("minecraft:cut_copper_stairs", |p| (p == "facing").then_some("east")).expect("a stair facing");
+    assert_eq!(items_law::waxed(east_stair).expect("waxed stairs").get("facing"), Some("east"));
+
+    // Not everything waxes, and nothing waxes twice: the table is the judge of the pairing.
+    assert_eq!(items_law::waxed(BlockId::of("stone").default_state()), None);
+    assert_eq!(items_law::waxed(StateId::parse("minecraft:copper_door", |_| None).expect("a door")), Some(BlockId::of("waxed_copper_door").default_state()));
+    assert_eq!(items_law::waxed(BlockId::of("waxed_copper_block").default_state()), None, "no waxed_waxed_ pair");
+
+    // The write: flag 11, and a double chest's other half gets the same event.
+    assert_eq!(items_law::WAX_SET_FLAGS, 11);
+    assert!(!items_law::waxes_second_half(true), "a single chest has no other half");
+    assert!(items_law::waxes_second_half(false));
+    // The row's cell answer is the derivation's, and the wax costs one comb.
+    let row = items_law::row("minecraft:honeycomb").expect("the comb row");
+    assert_eq!(row.use_on_cell, UseOnCell::Wax);
+    assert_eq!(items_law::use_on_cell("minecraft:honeycomb"), row.use_on_cell);
+    assert_eq!((row.use_cost.count, row.use_cost.wear), (1, 0));
 }
