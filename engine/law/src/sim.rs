@@ -630,6 +630,13 @@ pub struct SimPlace {
     pub bits: Option<[bool; 3]>,
 }
 
+/// The supplier `tryMoveItems` is handed: `pushItemsTick` hands `suckInItems` (the container or the
+/// item entities above), and `entityInside` hands the one item entity that entered.
+enum HopperSuck<'a> {
+    Above,
+    Item(&'a mut SimItem),
+}
+
 /// One `ItemEntity` in this world: the row's body (`items::ItemBody`, which carries the position,
 /// the velocity, the id its cadence reads and the `Rest` the four crossings come from) plus what
 /// the trace prints and the row cannot derive — its yaw, its own random, and the tick it was born
@@ -3366,7 +3373,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// which is why the caller only asks when the block changed.
     fn place_written(&mut self, pos: BlockPos, new_cell: &StateId) {
         let name = new_cell.block().name();
-        if name == "brewing_stand" {
+        if name == "brewing_stand" || name == "hopper" {
             if !self.places.iter().any(|(at, _)| *at == pos) {
                 self.places.push((pos, SimPlace::default()));
             }
@@ -3383,21 +3390,37 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     /// `Level.tickBlockEntities` for the places this world holds a body for, in the order they were
-    /// made: a brewing stand's `serverTick` (`@0-305`). Its three `HAS_BOTTLE` bits are written from
-    /// the seats with flags `2` on the tick they move — the body's own write, no neighbour told —
-    /// and the body's **first** tick always writes them, because `lastPotionCount` is a `boolean[]`
-    /// the constructor leaves null and `Arrays.equals(bits, null)` is false. The ingredient slot's
-    /// mixes are `PotionBrewing`'s table and this world holds none, so `isBrewable` is false and no
-    /// brew starts; the fuel arm (`ItemTags.BREWING_FUEL`, `@13-46`) is the door the first scenario
-    /// that fuels a stand opens, and no seat of this world has held one yet.
+    /// made. A brewing stand runs `serverTick` (`@0-305`): its three `HAS_BOTTLE` bits are written
+    /// from the seats with flags `2` on the tick they move — the body's own write, no neighbour
+    /// told — and the body's **first** tick always writes them, because `lastPotionCount` is a
+    /// `boolean[]` the constructor leaves null and `Arrays.equals(bits, null)` is false. The
+    /// ingredient slot's mixes are `PotionBrewing`'s table and this world holds none, so
+    /// `isBrewable` is false and no brew starts; the fuel arm (`ItemTags.BREWING_FUEL`, `@13-46`)
+    /// is the door the first scenario that fuels a stand opens. A hopper runs `pushItemsTick`
+    /// (`@0-46`): the counter steps down every tick, and a place off its cooldown is pinned to zero
+    /// and released once into `tryMoveItems` ([`Self::hopper_try_move`]).
     fn tick_places(&mut self) -> usize {
         let order: Vec<BlockPos> = self.places.iter().map(|(pos, _)| *pos).collect();
         let mut ticked = 0usize;
         for pos in order {
             let cell = self.cell(pos);
-            if cell.block().name() != "brewing_stand" { continue; }
+            let name = cell.block().name();
+            if name != "brewing_stand" && name != "hopper" {
+                continue;
+            }
             ticked += 1;
             let Some(at) = self.places.iter().position(|(at, _)| *at == pos) else { continue };
+            if name == "hopper" {
+                let body = &mut self.places[at].1;
+                body.left -= 1;
+                body.ticked = self.game_time;
+                if body.left > 0 {
+                    continue;
+                }
+                body.left = 0;
+                self.hopper_try_move(pos, at, HopperSuck::Above);
+                continue;
+            }
             let body = &mut self.places[at].1;
             body.brew.tick(false, false, None);
             if !crate::containers::potion_bits_written(&mut body.bits, &body.seats) { continue; }
@@ -3409,6 +3432,213 @@ impl<'a, W: World> SimWorld<'a, W> {
             self.set_cell_with_flags(pos, state, 2);
         }
         ticked
+    }
+
+    /// `HopperBlockEntity.tryMoveItems` @9-90: the cooldown and `ENABLED` gates, then the eject,
+    /// then the supplier — both halves run whatever the first answered (`ior`, not a short-circuit)
+    /// — and only a move sets the counter to `MOVE_ITEM_SPEED`.
+    fn hopper_try_move(&mut self, pos: BlockPos, at: usize, suck: HopperSuck) -> bool {
+        if self.places[at].1.left > 0 {
+            return false;
+        }
+        if self.cell(pos).get("enabled") != Some("true") {
+            return false;
+        }
+        let mut moved = false;
+        if self.places[at].1.seats.iter().any(|s| !s.stock.empty()) {
+            moved = self.hopper_eject(pos, at);
+        }
+        if !crate::containers::inventory_full(&self.places[at].1.seats) {
+            let sucked = match suck {
+                HopperSuck::Above => self.hopper_suck(pos, at),
+                HopperSuck::Item(item) => self.hopper_suck_item(at, item),
+            };
+            moved |= sucked;
+        }
+        if moved {
+            self.places[at].1.left = crate::containers::MOVE_ITEM_SPEED;
+        }
+        moved
+    }
+
+    /// `HopperBlockEntity.ejectItems` @0-132: one item per call, out of the first seat that can
+    /// place it into the container the hopper faces, through that container's own face
+    /// (`facing.getOpposite()`); a receiver that refuses gives the item back.
+    fn hopper_eject(&mut self, pos: BlockPos, at: usize) -> bool {
+        let facing = self.cell(pos).direction("facing");
+        let to_pos = facing.relative_by(pos, 1);
+        let Some(to) = self.places.iter().position(|(p, _)| *p == to_pos) else {
+            return false;
+        };
+        let dir = facing.opposite();
+        let slots = self.place_slots(to, Some(dir));
+        // `isFullContainer` @379-414: every face slot non-empty and exactly at its top.
+        if slots.iter().all(|&s| {
+            let st = &self.places[to].1.seats[s];
+            !st.stock.empty() && st.stock.amount == st.stock.hi
+        }) {
+            return false;
+        }
+        for i in 0..self.places[at].1.seats.len() {
+            if self.places[at].1.seats[i].stock.empty() {
+                continue;
+            }
+            let count = self.places[at].1.seats[i].stock.amount;
+            let mut one = self.places[at].1.seats[i];
+            one.stock.amount = 1;
+            self.places[at].1.seats[i].stock.amount -= 1;
+            self.place_add_item(Some(at), to, &mut one, Some(dir));
+            if one.stock.empty() {
+                return true;
+            }
+            self.places[at].1.seats[i].stock.amount = count;
+        }
+        false
+    }
+
+    /// `HopperBlockEntity.suckInItems` @0-193: the container above, read through its `DOWN` face,
+    /// slot by slot; when there is none, the item entities in the suck AABB — unless the cell above
+    /// is a full collision block outside `DOES_NOT_BLOCK_HOPPERS` (26.2's tag: the beehives), which
+    /// keeps them out.
+    fn hopper_suck(&mut self, pos: BlockPos, at: usize) -> bool {
+        let above = [pos[0], pos[1] + 1, pos[2]];
+        if let Some(src) = self.places.iter().position(|(p, _)| *p == above) {
+            let slots = self.place_slots(src, Some(Direction::Down));
+            for &slot in slots {
+                let stack = self.places[src].1.seats[slot];
+                if stack.stock.empty() {
+                    continue;
+                }
+                // `canTakeItemFromContainer` @672-697: the source's `canTakeItem` (default true)
+                // and, for a `WorldlyContainer`, its own face gate.
+                let take = self.place_take(src, slot, stack.item);
+                if !take {
+                    continue;
+                }
+                let count = stack.stock.amount;
+                let mut one = stack;
+                one.stock.amount = 1;
+                self.places[src].1.seats[slot].stock.amount -= 1;
+                self.place_add_item(Some(src), at, &mut one, None);
+                if one.stock.empty() {
+                    return true;
+                }
+                self.places[src].1.seats[slot].stock.amount = count;
+            }
+            return false;
+        }
+        let above_cell = self.cell(above);
+        let blocks = !above_cell.is_air()
+            && self
+                .world
+                .collision_shape(above, CollisionContext::empty(f64::NEG_INFINITY))
+                .is_block()
+            && !matches!(above_cell.block().name(), "beehive" | "bee_nest");
+        if blocks {
+            return false;
+        }
+        let suck = crate::block_hooks::hopper_suck_aabb(pos);
+        for i in 0..self.items.len() {
+            if self.items[i].removed {
+                continue;
+            }
+            if !crate::items::aabb(self.items[i].body.position).intersects(suck) {
+                continue;
+            }
+            let mut item = self.items[i].clone();
+            if self.hopper_suck_item(at, &mut item) {
+                self.items[i] = item;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The `entityInside` supplier: `addItem(hopper, thatItemEntity)` @557-587 for the one body
+    /// that entered — the whole stack, and the entity discarded when it fits. The law's item
+    /// bodies carry no count (the judge's summon names only the id), so the stack is one of the
+    /// named item; a remainder would shrink the entity's stack, which no field holds (named hole).
+    fn hopper_suck_item(&mut self, at: usize, item: &mut SimItem) -> bool {
+        if item.removed {
+            return false;
+        }
+        let mut stack = crate::containers::stack_of(item.stack, 1);
+        self.place_add_item(None, at, &mut stack, None);
+        if stack.stock.empty() {
+            item.removed = true;
+            return true;
+        }
+        false
+    }
+
+    /// The slots a place's body exposes to a face: a brewing stand is a `WorldlyContainer`
+    /// (`getSlotsForFace`), a hopper is not, so it exposes all five seats.
+    fn place_slots(&self, at: usize, dir: Option<Direction>) -> &'static [usize] {
+        let name = self.cell(self.places[at].0).block().name();
+        match (name, dir) {
+            ("brewing_stand", Some(d)) => crate::containers::through(match d {
+                Direction::Up => crate::containers::Face::Up,
+                Direction::Down => crate::containers::Face::Down,
+                _ => crate::containers::Face::Side,
+            }),
+            _ => &crate::containers::HOPPER_SLOTS,
+        }
+    }
+
+    /// The receiver's gate for one slot: a stand's `canPlaceItem` (and face gate, the same answer),
+    /// anything else's default `true`.
+    fn place_admits(&self, at: usize, slot: usize, key: u32, seat_empty: bool) -> bool {
+        if self.cell(self.places[at].0).block().name() == "brewing_stand" {
+            crate::containers::stand_admits(slot, key, seat_empty)
+        } else {
+            true
+        }
+    }
+
+    /// The source's gate for giving one slot up: a stand's `canTakeItemThroughFace`, anything
+    /// else's default `true`.
+    fn place_take(&self, at: usize, slot: usize, key: u32) -> bool {
+        if self.cell(self.places[at].0).block().name() == "brewing_stand" {
+            crate::containers::stand_take(slot, key)
+        } else {
+            true
+        }
+    }
+
+    /// `HopperBlockEntity.addItem` @588-645 into a place this world holds a body for: the
+    /// receiver's face slots when it is a `WorldlyContainer` and a direction was named, all five
+    /// seats otherwise, each move gated by the receiver's own `canPlaceItem`. The giver is `None`
+    /// for an item entity (`addItem(Container, ItemEntity)` passes a null source). The
+    /// receiver-cooldown rule (`tryMoveInItem@119-188`) is applied here, where both clocks are
+    /// held: a hopper that received into an empty self, not on a custom cooldown, is set back to
+    /// `MOVE_ITEM_SPEED`, less one when it ticked at or after a hopper giver.
+    fn place_add_item(&mut self, giver: Option<usize>, to: usize, incoming: &mut crate::items::SlotStack, dir: Option<Direction>) -> bool {
+        let slots = self.place_slots(to, dir);
+        let key = incoming.item;
+        let was_empty = self.places[to].1.seats.iter().all(|s| s.stock.empty());
+        let giver_ticked = giver.map(|g| self.places[g].1.ticked);
+        let giver_is_hopper =
+            giver.is_some_and(|g| self.cell(self.places[g].0).block().name() == "hopper");
+        let to_is_hopper = self.cell(self.places[to].0).block().name() == "hopper";
+        let mut seats = self.places[to].1.seats;
+        let moved = crate::containers::pour(&mut seats, slots, incoming, |slot, seat| {
+            self.place_admits(to, slot, key, seat.stock.empty())
+        });
+        self.places[to].1.seats = seats;
+        if moved && to_is_hopper {
+            let body = &mut self.places[to].1;
+            let rate = match giver_ticked.filter(|_| giver_is_hopper) {
+                Some(g) => crate::containers::receiver_rate(was_empty, body.left, body.ticked, g),
+                None => {
+                    (was_empty && body.left <= crate::containers::MOVE_ITEM_SPEED)
+                        .then_some(crate::containers::MOVE_ITEM_SPEED)
+                }
+            };
+            if let Some(left) = rate {
+                body.left = left;
+            }
+        }
+        moved
     }
 
     /// `Level.tickBlockEntities` for the conduits: `ConduitBlockEntity.serverTick` (`@0-210`). The
@@ -4975,6 +5205,38 @@ impl<'a, W: World> SimWorld<'a, W> {
                     if crate::items::lava_hurt(&mut it.body, now, &mut it.random) {
                         it.removed = true;
                         break;
+                    }
+                }
+                // `HopperBlock.entityInside` → `HopperBlockEntity.entityInside` @0-78: an item
+                // entity whose box meets the suck AABB hands itself to the hopper's `tryMoveItems`.
+                // The cells are the same walk `checkInsideBlocks` reads; the firings are collected
+                // here and run after, where the world can be mutated.
+                let mut hoppers: Vec<BlockPos> = Vec::new();
+                crate::basis::ray::cells_along(from, to, crate::items::aabb(to).deflate(1.0e-5f32 as f64), |p, _| {
+                    let cell = self.cell(p);
+                    if cell.hooks().inside == crate::basis::cell::Hook::Hopper {
+                        let reaches = crate::items::aabb(it.body.position)
+                            .intersects(crate::block_hooks::hopper_suck_aabb(p));
+                        let ask = crate::block_hooks::evaluate_entity_inside(
+                            cell,
+                            crate::block_hooks::HookEntityKind::Item { non_empty: true },
+                            crate::block_hooks::HookContext {
+                                entity_intersects_suck_aabb: reaches,
+                                ..Default::default()
+                            },
+                        );
+                        if let crate::block_hooks::WorldHookAction::HopperTryMoveItems = ask.action {
+                            hoppers.push(p);
+                        }
+                    }
+                    true
+                });
+                for p in hoppers {
+                    if it.removed {
+                        break;
+                    }
+                    if let Some(at) = self.places.iter().position(|(q, _)| *q == p) {
+                        self.hopper_try_move(p, at, HopperSuck::Item(&mut it));
                     }
                 }
             }
