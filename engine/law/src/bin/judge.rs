@@ -179,6 +179,8 @@ enum Held {
     /// A minecart in `SimWorld::carts` and an arrow in `SimWorld::arrows`.
     Cart(usize),
     Arrow(usize),
+    /// A primed TNT in `SimWorld::tnt`.
+    Tnt(usize),
     /// The scenario's one server player: the law's own body in `SimWorld`.
     Player,
 }
@@ -230,12 +232,14 @@ impl<'a> Law<'a> {
             "look" => self.look(w)?,
             "hold" => self.hold(w)?,
             "select" => self.select(w)?,
-            // The verbs whose mechanism is a port lane's: each names the law's entry it waits for,
-            // so the refusal is the queue's next task and not a hole.
-            "use" => return Err("use: no law entry (ServerPlayerGameMode.useItem and the item's own use)".into()),
-            "use_on" => return Err("use_on: no law entry (ServerPlayerGameMode.useItemOn and the block's own use)".into()),
-            "release" => return Err("release: no law entry (the law's body holds no use in progress)".into()),
-            "attack" => return Err("attack: no law entry (Player.attack and the hurt chain that follows it)".into()),
+            // The hands: each verb is `SimWorld`'s own entry, the one the bot's planner calls.
+            "use" => self.use_item(w)?,
+            "use_on" => self.use_on(w)?,
+            "release" => {
+                self.player_mut("release")?;
+                self.world.release_use();
+            }
+            "attack" => self.attack(w)?,
             other => return Err(format!("op {other}: the judge cannot play it on the law yet")),
         }
         Ok(())
@@ -321,13 +325,71 @@ impl<'a> Law<'a> {
     }
 
     /// `select slot`: `ServerboundSetCarriedItemPacket` — a new selection stops the main hand's use
-    /// and moves the held slot. The law holds no use in progress (its entries are a port lane's), so
-    /// the selection is what it writes.
+    /// and moves the held slot. The law writes the selection; the stop is not played, and a scenario
+    /// that selects during a use is where the game names it.
     fn select(&mut self, w: &[String]) -> Result<(), String> {
         let slot = w[1].parse::<usize>().map_err(|e| format!("{}: {e}", w[1]))?;
         let p = self.player_mut(w[0].as_str())?;
         p.selected = slot;
         Ok(())
+    }
+
+    /// `use hand`: `ServerboundUseItemPacket` reaching `ServerPlayerGameMode.useItem` —
+    /// [`SimWorld::use_item`], the item's own `use` and the hold it starts.
+    fn use_item(&mut self, w: &[String]) -> Result<(), String> {
+        let hand = hand(w.get(1))?;
+        self.player_mut("use")?;
+        self.world.use_item(hand);
+        Ok(())
+    }
+
+    /// `use_on x y z face hand`: `ServerboundUseItemOnPacket` reaching
+    /// `ServerPlayerGameMode.useItemOn` — [`SimWorld::use_item_on`]. A lever's pull is
+    /// [`SimWorld::pull_lever`]; a bed the hand passes on is `BedBlock.useWithoutItem`
+    /// ([`SimWorld::explode_bed`], which answers only where the level's rule explodes it). A family the
+    /// law has no row for, and a button's press, are refused by name.
+    fn use_on(&mut self, w: &[String]) -> Result<(), String> {
+        let n = |i: usize| {
+            w.get(i).ok_or_else(|| format!("use_on: no word {i}"))?.parse::<i32>().map_err(|e| format!("use_on: {e}"))
+        };
+        let pos = [n(1)? + self.ox, n(2)?, n(3)? + self.oz];
+        let face_name = w.get(4).map(String::as_str).unwrap_or("");
+        let face = law::neighbor::Direction::ALL
+            .into_iter()
+            .find(|d| law::basis::cell::DIRECTION[*d as usize] == face_name)
+            .ok_or_else(|| format!("use_on: face {face_name} the judge cannot read"))?;
+        let hand = hand(w.get(5))?;
+        self.player_mut("use_on")?;
+        use law::interact::HandUse;
+        match self.world.use_item_on(pos, face, hand) {
+            None => return Err(format!("use_on: {} is a family the law's hand has no row for", self.world.cell(pos).describe())),
+            Some(HandUse::Pull) => {
+                self.world.pull_lever(pos);
+            }
+            Some(HandUse::Press) => {
+                return Err("use_on: a button's press is world_hooks' trigger pulse, which the hand does not land".into())
+            }
+            Some(HandUse::Pass) => {
+                self.world.explode_bed(pos);
+            }
+            Some(_) => {}
+        }
+        Ok(())
+    }
+
+    /// `attack n`: `ServerboundInteractPacket`'s attack on the scenario's body `n` —
+    /// [`SimWorld::attack`], `Player.attack` and the hurt chain behind it.
+    fn attack(&mut self, w: &[String]) -> Result<(), String> {
+        let n = w.get(1).ok_or("attack: no target")?.parse::<usize>().map_err(|e| format!("attack: {e}"))?;
+        self.player_mut("attack")?;
+        match self.entities.get(n) {
+            Some((_, Held::Living(i))) => {
+                self.world.attack(*i);
+                Ok(())
+            }
+            Some((kind, _)) => Err(format!("attack: body {n} ({kind}) is not a living body the law's swing reaches")),
+            None => Err(format!("attack: no body {n}")),
+        }
     }
 
     /// The scenario's player, named by the op that asked for it when there is none: every verb
@@ -363,6 +425,10 @@ impl<'a> Law<'a> {
         if kind == "arrow" {
             let i = self.world.summon_arrow(at, motion, yaw, pitch);
             return Ok(self.push(kind, Held::Arrow(i)));
+        }
+        if kind == "tnt" {
+            let i = self.world.summon_tnt(at, motion);
+            return Ok(self.push(kind, Held::Tnt(i)));
         }
         if kind == "end_crystal" {
             let i = self.world.summon_end_crystal(at, motion);
@@ -518,14 +584,22 @@ impl<'a> Law<'a> {
                 }
                 self.targets(verb, w.get(3).copied())?;
             }
-            // `ServerLevel.setDayTime` writes a clock the law does not hold and the trace does not
-            // print; played, so a scenario that pairs it with a cell it reaches is judged on the cell.
+            // `time set`: a marker moves the day clock forward to its next turn
+            // (`SimWorld::move_to_time_marker`), a number writes it (`SimWorld::set_day_time`); the
+            // sky reads it, and a daylight detector is the cell the trace prints it through.
             "time" => {
                 if arg(1) != "set" {
                     return Err(format!("cmd time {}: the judge plays `time set` only", arg(1)));
                 }
-                if arg(2).parse::<i64>().is_err() && !matches!(arg(2), "day" | "noon" | "night" | "midnight") {
-                    return Err(format!("cmd time set: {} the judge cannot read as a time", arg(2)));
+                match arg(2).parse::<i64>() {
+                    Ok(ticks) => {
+                        self.world.set_day_time(ticks);
+                    }
+                    Err(_) => {
+                        self.world
+                            .move_to_time_marker(arg(2))
+                            .ok_or_else(|| format!("cmd time set: {} the judge cannot read as a time", arg(2)))?;
+                    }
                 }
             }
             // `ServerLevel.setWeatherParameters` writes the level's four sky numbers; `SimWorld` holds
@@ -615,6 +689,7 @@ impl<'a> Law<'a> {
             Held::Item(i) => self.world.items[i].removed = true,
             Held::Cart(i) => self.world.carts[i].removed = true,
             Held::Arrow(i) => self.world.arrows[i].removed = true,
+            Held::Tnt(i) => self.world.tnt[i].removed = true,
             // `Entity.kill` on a player is `hurt(genericKill, Float.MAX_VALUE)`: the health is spent
             // and the body stays listed for its death ticks, as a mob's does.
             Held::Player => {
@@ -692,6 +767,11 @@ impl<'a> Law<'a> {
                 if let Some(m) = motion { e.vel = m; }
                 if let Some(p) = pos { e.pos = p; }
             }
+            Held::Tnt(b) => {
+                let e = &mut self.world.tnt[b].body;
+                if let Some(m) = motion { e.vel = m; }
+                if let Some(p) = pos { e.pos = p; }
+            }
             Held::Player => {
                 let p = self.world.player.as_mut().expect("a placed player");
                 if let Some(m) = motion { p.state.velocity = m; }
@@ -762,6 +842,11 @@ impl<'a> Law<'a> {
                 let a = &self.world.arrows[i];
                 (a.state.pos, a.state.vel, a.yaw, a.state.in_ground, a.removed, format!("{:x}", a.random.state()))
             }
+            // `PrimedTnt` holds no rotation: its yaw is the constructor's zero.
+            Held::Tnt(i) => {
+                let e = &self.world.tnt[i];
+                (e.body.pos, e.body.vel, 0.0, e.body.on_ground, e.removed, format!("{:x}", e.random.state()))
+            }
             // The player's own body: `PlayerState` carries the position, velocity, rotation, ground
             // flag and the body's random, and the tick writes them all.
             Held::Player => {
@@ -803,6 +888,7 @@ impl<'a> Law<'a> {
             Held::Pearl(i) => !self.world.pearls[i].removed,
             Held::Cart(i) => !self.world.carts[i].removed,
             Held::Arrow(i) => !self.world.arrows[i].removed,
+            Held::Tnt(i) => !self.world.tnt[i].removed,
             // The scenario's player is never removed: it is the level's body for the whole run.
             Held::Player => true,
         };
@@ -832,6 +918,15 @@ impl<'a> Law<'a> {
             (_, Held::Player) => player_state(self.world.player.as_ref().expect("a placed player")),
             _ => vec![],
         }
+    }
+}
+
+/// The hand a verb names: `main` or `off`, `InteractionHand`'s two.
+fn hand(word: Option<&String>) -> Result<law::interact::Hand, String> {
+    match word.map(String::as_str) {
+        Some("main") | None => Ok(law::interact::Hand::Main),
+        Some("off") => Ok(law::interact::Hand::Off),
+        Some(other) => Err(format!("hand {other}: the judge reads main or off")),
     }
 }
 
@@ -984,6 +1079,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, seeds: &HashMap<(String
                     Held::Pearl(i) => law.world.pearls[i].random.set_seed(seed),
                     Held::Cart(i) => law.world.carts[i].random.set_seed(seed),
                     Held::Arrow(i) => law.world.arrows[i].random.set_seed(seed),
+                    Held::Tnt(i) => law.world.tnt[i].random.set_seed(seed),
                     Held::Player => {
                         if let Some(p) = law.world.player.as_mut() { p.random.set_seed(seed); }
                     }
@@ -1222,6 +1318,12 @@ fn judge_one(scenario: &str, trace: &str, print: bool) -> (String, Verdict) {
     let Some((start, ox, oz, nature)) = nature_lines(trace, &s.name) else {
         return (s.name, verdict("NO-NATURE", "the trace holds no run of it".into(), vec![]));
     };
+    // An `X` line is nature's own refusal: the server threw playing the scenario, so the run holds
+    // nothing to hold the law to, whatever the law does with it.
+    if let Some(x) = trace.lines().find(|l| l.starts_with("X ") && l.split_whitespace().nth(1) == Some(s.name.as_str())) {
+        let why = x.splitn(3, ' ').nth(2).unwrap_or("").to_owned();
+        return (s.name, verdict("NO-NATURE", format!("nature could not play it: {why}"), vec![]));
+    }
     let (law, law_state) = match play(&s, start, ox, oz, &nature_seeds(&nature)) {
         Err(reason) => return (s.name, verdict("REFUSED", reason, vec![])),
         Ok(law) => law,
