@@ -264,11 +264,11 @@ door_signal_moved_by_piston.txt PASS
 door_stops_water.txt PASS
 door_through_wire.txt PASS
 dot_stays.txt PASS
-dragon_damage.txt FAIL
+dragon_damage.txt PASS
 dragon_explosion.txt FAIL
-dragon_heal.txt FAIL
-dragon_heal_wide.txt FAIL
-dragon_kill.txt FAIL
+dragon_heal.txt PASS
+dragon_heal_wide.txt PASS
+dragon_kill.txt PASS
 drop_lava_burn-min.txt PASS
 drop_lava_burn.txt PASS
 drop_mid_move.txt PASS
