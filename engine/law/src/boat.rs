@@ -62,9 +62,7 @@ pub fn control_boat(boat: &mut Boat, input: Controls) -> (bool, bool) {
     if input.backward { thrust -= 0.005f32; }
     boat.velocity.x += (math::sin((-boat.yaw * 0.017453292f32) as f64) * thrust) as f64;
     boat.velocity.z += (math::cos((boat.yaw * 0.017453292f32) as f64) * thrust) as f64;
-    let paddle_left = (input.right && !input.left) || input.forward;
-    let paddle_right = (input.left && !input.right) || input.forward;
-    (paddle_left, paddle_right)
+    ((input.right && !input.left) || input.forward, (input.left && !input.right) || input.forward)
 }
 
 // AbstractBoat.tick 150,164,191-199; floatBoat 138-167,270-359;
@@ -155,43 +153,28 @@ pub enum BoatHurtOutcome {
 
 impl BoatHurtState {
     /// `VehicleEntity.hurtServer @0-143` + `VehicleEntity.destroy @122-151`.
-    pub fn hurt_server(
-        &mut self,
-        amount: f32,
-        attacker_instabuild: bool,
-        should_source_destroy: bool,
-        invulnerable_to_base: bool,
-        do_entity_drops: bool,
-    ) -> (bool, BoatHurtOutcome) {
-        if self.removed {
-            return (true, BoatHurtOutcome::AlreadyRemoved);
-        }
-        if invulnerable_to_base {
-            return (false, BoatHurtOutcome::Invulnerable);
-        }
+    pub fn hurt_server(&mut self, amount: f32, attacker_instabuild: bool, should_source_destroy: bool, invulnerable_to_base: bool, do_entity_drops: bool) -> (bool, BoatHurtOutcome) {
+        if self.removed { return (true, BoatHurtOutcome::AlreadyRemoved); }
+        if invulnerable_to_base { return (false, BoatHurtOutcome::Invulnerable); }
         self.hurt_dir = -self.hurt_dir;
         self.hurt_time = BOAT_HURT_TIME;
         self.damage += amount * BOAT_HURT_MULTIPLIER;
-
-        let destroy = (!attacker_instabuild && self.damage > BOAT_BREAK_THRESHOLD)
-            || should_source_destroy;
-        if destroy {
-            self.removed = true;
-            (true, BoatHurtOutcome::Destroyed { drop_item: do_entity_drops })
+        let destroy = (!attacker_instabuild && self.damage > BOAT_BREAK_THRESHOLD) || should_source_destroy;
+        self.removed |= destroy || attacker_instabuild;
+        let outcome = if destroy {
+            BoatHurtOutcome::Destroyed { drop_item: do_entity_drops }
         } else if attacker_instabuild {
-            self.removed = true;
-            (true, BoatHurtOutcome::Discarded)
+            BoatHurtOutcome::Discarded
         } else {
-            (true, BoatHurtOutcome::Damaged)
-        }
+            BoatHurtOutcome::Damaged
+        };
+        (true, outcome)
     }
 
     /// `AbstractBoat.tick @79-112`: decays `hurtTime` and `damage` per tick.
     pub fn tick_decay(&mut self) {
         crate::basis::clock::COOLDOWN.cool(&mut self.hurt_time);
-        if self.damage > 0.0f32 {
-            self.damage -= BOAT_DAMAGE_DECAY;
-        }
+        if self.damage > 0.0f32 { self.damage -= BOAT_DAMAGE_DECAY; }
     }
 }
 
@@ -216,14 +199,7 @@ pub enum BoatPlaceResult {
 }
 
 /// `Item.getPlayerPOVHitResult` with `ClipContext.Block.OUTLINE` and caller fluid mode.
-pub fn boat_pov_hit(
-    world: &impl World,
-    eye_pos: Vec3,
-    yaw: f32,
-    pitch: f32,
-    block_interaction_range: f64,
-    fluid_mode: ClipFluidMode,
-) -> BlockHitResult {
+pub fn boat_pov_hit(world: &impl World, eye_pos: Vec3, yaw: f32, pitch: f32, block_interaction_range: f64, fluid_mode: ClipFluidMode) -> BlockHitResult {
     let view = math::calculate_view_vector(yaw, pitch);
     let end = Vec3::new(
         eye_pos.x + view.x * block_interaction_range,
@@ -232,13 +208,8 @@ pub fn boat_pov_hit(
     );
     interact::clip_blocks(eye_pos, end, fluid_mode, |cell| {
         let block = world.block(cell);
-        let fh = if block.fluid.kind != FluidKind::Empty {
-            block.fluid.surface_height(world, cell)
-        } else {
-            0.0
-        };
-        let is_source = block.fluid.raw_amount == Some(8);
-        (&block.shape, None, fh, is_source)
+        let fh = if block.fluid.kind != FluidKind::Empty { block.fluid.surface_height(world, cell) } else { 0.0 };
+        (&block.shape, None, fh, block.fluid.raw_amount == Some(8))
     })
 }
 
@@ -259,17 +230,8 @@ pub fn place_boat(
     pick_targets: &[BoatPickTarget],
 ) -> BoatPlaceResult {
     let eye = interact::get_eye_position(player_pos, eye_height);
-    let hit = boat_pov_hit(
-        world,
-        eye,
-        yaw,
-        pitch,
-        block_interaction_range,
-        ClipFluidMode::Any,
-    );
-    if !hit.is_hit() {
-        return BoatPlaceResult::Pass;
-    }
+    let hit = boat_pov_hit(world, eye, yaw, pitch, block_interaction_range, ClipFluidMode::Any);
+    if !hit.is_hit() { return BoatPlaceResult::Pass; }
 
     let view = math::calculate_view_vector(yaw, pitch);
     let search_box = player_bb.expand(view.scale(BOAT_EYE_OBSTRUCTION_RANGE)).deflate(-1.0);
@@ -277,15 +239,11 @@ pub fn place_boat(
     let blocked = pick_targets.iter().any(|t| {
         t.is_pickable && search_box.intersects(t.aabb) && t.aabb.deflate(-(t.pick_radius as f64)).contains(eye)
     });
-    if blocked {
-        return BoatPlaceResult::Pass;
-    }
+    if blocked { return BoatPlaceResult::Pass; }
 
     let pos = hit.location();
     let aabb = boat_aabb(pos);
-    if !world.no_collision(aabb, CollisionContext::empty(pos.y)) {
-        return BoatPlaceResult::Fail;
-    }
+    if !world.no_collision(aabb, CollisionContext::empty(pos.y)) { return BoatPlaceResult::Fail; }
 
     BoatPlaceResult::Success {
         pos,
@@ -388,16 +346,9 @@ pub fn get_status(body: &mut BoatBody, world: &impl World) -> BoatStatus {
         body.water_level = bb.max.y;
         return status;
     }
-    if check_in_water(world, bb, &mut body.water_level) {
-        return BoatStatus::InWater;
-    }
+    if check_in_water(world, bb, &mut body.water_level) { return BoatStatus::InWater; }
     let friction = get_ground_friction(world, body.boat.position);
-    if friction > 0.0f32 {
-        body.land_friction = friction;
-        BoatStatus::OnLand
-    } else {
-        BoatStatus::InAir
-    }
+    if friction > 0.0f32 { body.land_friction = friction; BoatStatus::OnLand } else { BoatStatus::InAir }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -407,27 +358,14 @@ pub enum WaterEntry {
 }
 
 /// `AbstractBoat.floatBoat @52-66`: `(float)(getWaterLevelAbove() - getBbHeight()) + 0.101`.
-pub fn water_entry_target(water_level_above: f32, bb_height: f32) -> f64 {
-    (water_level_above - bb_height) as f64 + 0.101
-}
+pub fn water_entry_target(water_level_above: f32, bb_height: f32) -> f64 { (water_level_above - bb_height) as f64 + 0.101 }
 
-/// `AbstractBoat.floatBoat @13-135`: air -> water entry transition.
-pub fn water_entry(
-    old_in_air: bool,
-    status_in_air: bool,
-    status_on_land: bool,
-    water_level_above: f32,
-    bb_height: f32,
-    ceiling_clear: bool,
-) -> Option<WaterEntry> {
-    if !old_in_air || status_in_air || status_on_land {
-        return None;
-    }
-    Some(if ceiling_clear {
-        WaterEntry::Snap(water_entry_target(water_level_above, bb_height))
-    } else {
-        WaterEntry::Blocked
-    })
+/// `AbstractBoat.floatBoat @13-135`: what the air -> water entry does once the hull has entered it.
+/// The jar's gate — the hull was in the air and is on neither the ground nor the air now — is the
+/// caller's own read ([`float_boat`], the one place that has the two statuses), so what is left here
+/// is the ceiling's verdict: a clear one snaps to [`water_entry_target`], an obstructed one blocks.
+pub fn water_entry(water_level_above: f32, bb_height: f32, ceiling_clear: bool) -> WaterEntry {
+    if ceiling_clear { WaterEntry::Snap(water_entry_target(water_level_above, bb_height)) } else { WaterEntry::Blocked }
 }
 
 // AbstractBoat.floatBoat @0-362
@@ -435,17 +373,14 @@ fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool)
     let Some(status) = body.status else { return };
     let row = status.row();
     let lift = row.gravity.unwrap_or(if body.no_gravity { 0.0 } else { -BOAT.gravity });
-    if body.old_status == Some(BoatStatus::InAir)
-        && !matches!(status, BoatStatus::InAir | BoatStatus::OnLand)
-    {
+    if body.old_status == Some(BoatStatus::InAir) && !matches!(status, BoatStatus::InAir | BoatStatus::OnLand) {
         // Air -> water: `water_entry` is the one rule; this only supplies what it reads.
         body.water_level = body.boat.position.y + BOAT_HEIGHT as f64;
         let bb = boat_aabb(body.boat.position);
         let wla = water_level_above(world, bb, body.last_yd);
-        let target = water_entry_target(wla, BOAT_HEIGHT);
-        let moved = bb.moved(Vec3::new(0.0, target - body.boat.position.y, 0.0));
+        let moved = bb.moved(Vec3::new(0.0, water_entry_target(wla, BOAT_HEIGHT) - body.boat.position.y, 0.0));
         let clear = world.no_collision(moved, CollisionContext::empty(body.boat.position.y));
-        if let Some(WaterEntry::Snap(y)) = water_entry(true, false, false, wla, BOAT_HEIGHT, clear) {
+        if let WaterEntry::Snap(y) = water_entry(wla, BOAT_HEIGHT, clear) {
             body.boat.position.y = y;
             // v.multiply(1, 0, 1): preserves negative zero when falling.
             body.boat.velocity = body.boat.velocity.multiply(Vec3::new(1.0, 0.0, 1.0));
@@ -473,22 +408,13 @@ fn float_boat(body: &mut BoatBody, world: &impl World, player_controlling: bool)
 /// `AbstractBoat.tick` (`@0-209`) + `Entity.move` (`maxUpStep = 0.0f`) +
 /// `Entity.restituteMovementAfterCollisions` (`b = 0.0`).
 /// Returns `true` if a passenger was ejected on this tick (`outOfControlTicks >= 60.0f` server-side).
-pub fn tick_body(
-    body: &mut BoatBody,
-    world: &impl World,
-    input: Controls,
-    server_side: bool,
-    player_controlling: bool,
-    apply_controls: bool,
-) -> bool {
+pub fn tick_body(body: &mut BoatBody, world: &impl World, input: Controls, server_side: bool, player_controlling: bool, apply_controls: bool) -> bool {
     body.old_status = body.status;
     let status = get_status(body, world);
     body.status = Some(status);
     body.out_of_control_ticks = if status.row().submerged { body.out_of_control_ticks + 1.0f32 } else { 0.0f32 };
     let ejected = server_side && body.has_passenger && body.out_of_control_ticks >= 60.0f32;
-    if ejected {
-        body.has_passenger = false;
-    }
+    if ejected { body.has_passenger = false; }
     body.hurt.tick_decay();
 
     // Occupied-player boat is client-authoritative; server zeroes velocity instead of stepping physics.
@@ -497,15 +423,10 @@ pub fn tick_body(
         return ejected;
     }
 
-    if !player_controlling {
-        body.paddle_left = false;
-        body.paddle_right = false;
-    }
+    if !player_controlling { (body.paddle_left, body.paddle_right) = (false, false); }
     float_boat(body, world, player_controlling);
     if apply_controls {
-        let (pl, pr) = control_boat(&mut body.boat, input);
-        body.paddle_left = pl;
-        body.paddle_right = pr;
+        (body.paddle_left, body.paddle_right) = control_boat(&mut body.boat, input);
     }
 
     // AbstractBoat.maxUpStep() == 0.0f: the sweep without step-up; Entity.move @546 ->
@@ -518,35 +439,17 @@ pub fn tick_body(
 }
 
 /// `AbstractBoat.interact` (`@20-35`) + `AbstractBoat.canAddPassenger` (`@0-31`).
-pub fn can_mount(
-    out_of_control_ticks: f32,
-    passengers_len: usize,
-    eye_in_water: bool,
-    sneaking: bool,
-) -> bool {
+pub fn can_mount(out_of_control_ticks: f32, passengers_len: usize, eye_in_water: bool, sneaking: bool) -> bool {
     !sneaking && out_of_control_ticks < 60.0f32 && passengers_len < 2 && !eye_in_water
 }
 
 /// `Entity.startRiding` (`@106-110`): forces `Pose::Standing` without altering position, yaw, or sprint.
-pub fn start_riding_pose() -> Pose {
-    Pose::Standing
-}
+pub fn start_riding_pose() -> Pose { Pose::Standing }
 
 /// `Entity.addPassenger` (`@40-94`): a server-side player takes seat 0 when seat 0 is non-player.
-pub fn add_passenger_seat<T: Copy>(
-    seats: &mut Vec<T>,
-    passenger: T,
-    is_player: bool,
-    is_seat_player: impl Fn(T) -> bool,
-) -> bool {
-    if seats.len() >= 2 {
-        return false;
-    }
-    if is_player && !seats.is_empty() && !is_seat_player(seats[0]) {
-        seats.insert(0, passenger);
-    } else {
-        seats.push(passenger);
-    }
+pub fn add_passenger_seat<T: Copy>(seats: &mut Vec<T>, passenger: T, is_player: bool, is_seat_player: impl Fn(T) -> bool) -> bool {
+    if seats.len() >= 2 { return false; }
+    if is_player && !seats.is_empty() && !is_seat_player(seats[0]) { seats.insert(0, passenger); } else { seats.push(passenger); }
     true
 }
 
@@ -571,12 +474,7 @@ pub fn clamp_rotation(hull_yaw: f32, mut rot: RiderRotation) -> RiderRotation {
 
 /// `AbstractBoat.positionRider` (`@6-45`): applies `delta_rotation` and `clamp_rotation`
 /// unless the rider is in `CAN_TURN_IN_BOATS` (`minecraft:breeze` only in 26.2).
-pub fn position_rider_rotation(
-    hull_yaw: f32,
-    delta_rotation: f32,
-    mut rot: RiderRotation,
-    can_turn_in_boats: bool,
-) -> RiderRotation {
+pub fn position_rider_rotation(hull_yaw: f32, delta_rotation: f32, mut rot: RiderRotation, can_turn_in_boats: bool) -> RiderRotation {
     if !can_turn_in_boats {
         rot.y_rot += delta_rotation;
         rot.y_head_rot += delta_rotation;
@@ -599,32 +497,17 @@ pub use crate::dismount::{block_floor_height, is_block_floor_valid};
 /// `AbstractBoat.getDismountLocationForPassenger` (`@0-271`) with player poses
 /// `[Standing, Crouching, Swimming]`. Returns `(exit_pos, Some(new_pose))` on candidate
 /// success, or `(boat_center_max_y, None)` on fallback / water below.
-pub fn dismount_location(
-    world: &impl World,
-    boat_pos: Vec3,
-    rider_yaw: f32,
-    rider_width: f32,
-) -> (Vec3, Option<Pose>) {
-    let sqrt2 = 2.0f32.sqrt();
-    let escape = collision_horizontal_escape_vector(
-        (BOAT_WIDTH * sqrt2) as f64,
-        rider_width as f64,
-        rider_yaw,
-    );
-    let exit_x = boat_pos.x + escape.x;
-    let exit_z = boat_pos.z + escape.z;
+pub fn dismount_location(world: &impl World, boat_pos: Vec3, rider_yaw: f32, rider_width: f32) -> (Vec3, Option<Pose>) {
+    let escape = collision_horizontal_escape_vector((BOAT_WIDTH * 2.0f32.sqrt()) as f64, rider_width as f64, rider_yaw);
+    let (exit_x, exit_z) = (boat_pos.x + escape.x, boat_pos.z + escape.z);
     let boat_bb = boat_aabb(boat_pos);
     let candidate_pos = block_pos(Vec3::new(exit_x, boat_bb.max.y, exit_z));
     let below = [candidate_pos[0], candidate_pos[1] - 1, candidate_pos[2]];
-
     if world.fluid_block(below).fluid.kind != FluidKind::Water {
-        if let Some((pos, pose)) = crate::dismount::clear_pose(
-            world, rider_width, [exit_x, exit_z], [candidate_pos, below],
-        ) {
+        if let Some((pos, pose)) = crate::dismount::clear_pose(world, rider_width, [exit_x, exit_z], [candidate_pos, below]) {
             return (pos, Some(pose));
         }
     }
-
     (Vec3::new(boat_pos.x, boat_bb.max.y, boat_pos.z), None)
 }
 

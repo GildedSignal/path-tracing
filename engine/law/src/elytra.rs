@@ -17,17 +17,11 @@ pub fn firework_boost(vel: Vec3, yaw: f32, pitch: f32) -> Vec3 {
 
 /// `FireworkRocketEntity.<init>(Level, double, double, double, ItemStack)` (`@47-141`):
 /// `lifetime = 10 * (1 + flight_duration) + nextInt(6) + nextInt(7)`.
-pub fn firework_lifetime_bounds(flight_duration: u8) -> (u32, u32) {
-    let base = 10 * (1 + flight_duration as u32);
-    (base, base + 11)
-}
+pub fn firework_lifetime_bounds(flight_duration: u8) -> (u32, u32) { let base = 10 * (1 + flight_duration as u32); (base, base + 11) }
 
 /// Inclusive range of boost ticks while the attached rider remains fall-flying:
 /// `FireworkRocketEntity.tick` boosts before `life++` and explodes when `life > lifetime`.
-pub fn firework_boost_ticks_bounds(flight_duration: u8) -> (u32, u32) {
-    let (lo, hi) = firework_lifetime_bounds(flight_duration);
-    (lo + 1, hi + 1)
-}
+pub fn firework_boost_ticks_bounds(flight_duration: u8) -> (u32, u32) { let (lo, hi) = firework_lifetime_bounds(flight_duration); (lo + 1, hi + 1) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FireworkStep { pub boosted: bool, pub exploded: bool }
@@ -40,9 +34,7 @@ impl AttachedFirework {
     pub fn new(lifetime: u32) -> Self { Self { life: 0, lifetime } }
 
     /// `FireworkRocketItem.use` (`@0-4,49-57`) only spawns when `isFallFlying()`.
-    pub fn try_use(fall_flying: bool, lifetime: u32) -> Option<Self> {
-        fall_flying.then_some(Self::new(lifetime))
-    }
+    pub fn try_use(fall_flying: bool, lifetime: u32) -> Option<Self> { fall_flying.then_some(Self::new(lifetime)) }
 
     /// `FireworkRocketEntity.tick` (`@40-174, 420-427, 510-540`).
     /// Runs in `EntityTickList` after the rider's same-tick `travelFallFlying`,
@@ -134,23 +126,15 @@ const NPIO2_HW: [i32; 32] = [
     1078380235, 1078431707, 1078483179, 1078534651,
 ];
 
-fn hi(x: f64) -> i32 {
-    (x.to_bits() >> 32) as i32
-}
+fn hi(x: f64) -> i32 { (x.to_bits() >> 32) as i32 }
 
-fn from_hi(h: i32) -> f64 {
-    f64::from_bits((h as u32 as u64) << 32)
-}
+fn from_hi(h: i32) -> f64 { f64::from_bits((h as u32 as u64) << 32) }
 
 // FdLibm$Cos.compute @4-120
 fn fdlibm_cos(x: f64) -> f64 {
     let ix = hi(x) & 0x7fff_ffff;
-    if ix <= 0x3FE9_21FB {
-        return kernel_cos(x, 0.0);
-    }
-    if ix >= 0x7FF0_0000 {
-        return x - x;
-    }
+    if ix <= 0x3FE9_21FB { return kernel_cos(x, 0.0); }
+    if ix >= 0x7FF0_0000 { return x - x; }
     let mut y = [0.0f64; 2];
     let n = rem_pio2(x, &mut y);
     match n & 3 {
@@ -164,9 +148,7 @@ fn fdlibm_cos(x: f64) -> f64 {
 // FdLibm$Cos.__kernel_cos @0-158
 fn kernel_cos(x: f64, y: f64) -> f64 {
     let ix = hi(x) & 0x7fff_ffff;
-    if ix < 0x3E40_0000 && (x as i32) == 0 {
-        return 1.0;
-    }
+    if ix < 0x3E40_0000 && (x as i32) == 0 { return 1.0; }
     let z = x * x;
     let r = z
         * (0.0416666666666666
@@ -174,14 +156,8 @@ fn kernel_cos(x: f64, y: f64) -> f64 {
                 + z * (2.480158728947673E-5
                     + z * (-2.7557314351390663E-7
                         + z * (2.087572321298175E-9 + z * -1.1359647557788195E-11)))));
-    if ix < 0x3FD3_3333 {
-        return 1.0 - (0.5 * z - (z * r - x * y));
-    }
-    let hx = if ix > 0x3FE9_0000 {
-        0.28125
-    } else {
-        from_hi(ix - 0x20_0000)
-    };
+    if ix < 0x3FD3_3333 { return 1.0 - (0.5 * z - (z * r - x * y)); }
+    let hx = if ix > 0x3FE9_0000 { 0.28125 } else { from_hi(ix - 0x20_0000) };
     let d = 0.5 * z - hx;
     let e = 1.0 - hx;
     e - (d - (z * r - x * y))
@@ -190,18 +166,14 @@ fn kernel_cos(x: f64, y: f64) -> f64 {
 // FdLibm$Sin.__kernel_sin @0-112
 fn kernel_sin(x: f64, y: f64, iy: i32) -> f64 {
     let ix = hi(x) & 0x7fff_ffff;
-    if ix < 0x3E40_0000 && (x as i32) == 0 {
-        return x;
-    }
+    if ix < 0x3E40_0000 && (x as i32) == 0 { return x; }
     let z = x * x;
     let w = z * x;
     let v = 0.00833333333332249
         + z * (-1.984126982985795E-4
             + z * (2.7557313707070068E-6
                 + z * (-2.5050760253406863E-8 + z * 1.58969099521155E-10)));
-    if iy == 0 {
-        return x + w * (-0.16666666666666632 + z * v);
-    }
+    if iy == 0 { return x + w * (-0.16666666666666632 + z * v); }
     x - ((z * (0.5 * y - w * v) - y) - w * -0.16666666666666632)
 }
 
@@ -209,40 +181,20 @@ fn kernel_sin(x: f64, y: f64, iy: i32) -> f64 {
 fn rem_pio2(x: f64, y: &mut [f64; 2]) -> i32 {
     let hx = hi(x);
     let ix = hx & 0x7fff_ffff;
-    if ix <= 0x3FE9_21FB {
-        y[0] = x;
-        y[1] = 0.0;
-        return 0;
-    }
+    if ix <= 0x3FE9_21FB { (y[0], y[1]) = (x, 0.0); return 0; }
     if ix < 0x4005_0D2E {
         if hx > 0 {
             let mut z = x - PIO2_1;
-            if ix != 0x3FF9_21FB {
-                y[0] = z - PIO2_1T;
-                y[1] = (z - y[0]) - PIO2_1T;
-            } else {
-                z -= PIO2_2;
-                y[0] = z - PIO2_2T;
-                y[1] = (z - y[0]) - PIO2_2T;
-            }
+            if ix != 0x3FF9_21FB { y[0] = z - PIO2_1T; y[1] = (z - y[0]) - PIO2_1T; }
+            else { z -= PIO2_2; y[0] = z - PIO2_2T; y[1] = (z - y[0]) - PIO2_2T; }
             return 1;
         }
         let mut z = x + PIO2_1;
-        if ix != 0x3FF9_21FB {
-            y[0] = z + PIO2_1T;
-            y[1] = (z - y[0]) + PIO2_1T;
-        } else {
-            z += PIO2_2;
-            y[0] = z + PIO2_2T;
-            y[1] = (z - y[0]) + PIO2_2T;
-        }
+        if ix != 0x3FF9_21FB { y[0] = z + PIO2_1T; y[1] = (z - y[0]) + PIO2_1T; }
+        else { z += PIO2_2; y[0] = z + PIO2_2T; y[1] = (z - y[0]) + PIO2_2T; }
         return -1;
     }
-    if ix > 0x4139_21FB {
-        y[0] = x.cos();
-        y[1] = 0.0;
-        return 0;
-    }
+    if ix > 0x4139_21FB { (y[0], y[1]) = (x.cos(), 0.0); return 0; }
     let t0 = x.abs();
     let n = (t0 * INVPIO2 + 0.5) as i32;
     let fn_ = n as f64;
@@ -271,11 +223,7 @@ fn rem_pio2(x: f64, y: &mut [f64; 2]) -> i32 {
         y[0] = r - w;
     }
     y[1] = (r - y[0]) - w;
-    if hx < 0 {
-        y[0] = -y[0];
-        y[1] = -y[1];
-        return -n;
-    }
+    if hx < 0 { (y[0], y[1]) = (-y[0], -y[1]); return -n; }
     n
 }
 
@@ -363,10 +311,7 @@ pub struct FallFlyingUpdateResult { pub worn_slot: Option<EquipmentSlot>, pub em
 /// - fires `gameEvent(ELYTRA_GLIDE)` whenever `(fall_fly_ticks + 1) % 10 == 0`;
 /// - wears (`+1` damage) the first `EquipmentSlot::VALUES` glider slot passing `can_glide_using`
 ///   whenever `((fall_fly_ticks + 1) / 10) % 2 == 0` (i.e. `fall_fly_ticks = 19, 39, 59, ...`).
-pub fn update_fall_flying(
-    flag7_fall_flying: &mut bool, fall_fly_ticks: i32, abilities_flying: bool, on_ground: bool,
-    is_passenger: bool, has_levitation: bool, is_server_level: bool, slots: &mut [Option<GliderSlotStack>; 8],
-) -> FallFlyingUpdateResult {
+pub fn update_fall_flying(flag7_fall_flying: &mut bool, fall_fly_ticks: i32, abilities_flying: bool, on_ground: bool, is_passenger: bool, has_levitation: bool, is_server_level: bool, slots: &mut [Option<GliderSlotStack>; 8]) -> FallFlyingUpdateResult {
     if !player_can_glide(abilities_flying, on_ground, is_passenger, has_levitation, slots) {
         let cleared_fall_flying = *flag7_fall_flying;
         *flag7_fall_flying = false;

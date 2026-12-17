@@ -1408,19 +1408,9 @@ fn jar_vehicles_and_wormholes() {
                     ..Default::default()
                 };
                 if old_status == boat::BoatStatus::InAir {
-                    let entry = boat::water_entry(
-                        true,
-                        false,
-                        false,
-                        f32::from_bits(wla_expected),
-                        boat::BOAT_HEIGHT,
-                        clear,
-                    );
-                    if clear {
-                        assert_eq!(entry, Some(boat::WaterEntry::Snap(d64(p[10]))), "{cid}");
-                    } else {
-                        assert_eq!(entry, Some(boat::WaterEntry::Blocked), "{cid}");
-                    }
+                    let entry = boat::water_entry(f32::from_bits(wla_expected), boat::BOAT_HEIGHT, clear);
+                    let want = if clear { boat::WaterEntry::Snap(d64(p[10])) } else { boat::WaterEntry::Blocked };
+                    assert_eq!(entry, want, "{cid}");
                 }
                 boat::tick_body(&mut body, &sea, boat::Controls::default(), true, false, false);
                 assert_eq!(body.boat.position.y.to_bits(), h64(p[10]), "SNAP {cid} y");

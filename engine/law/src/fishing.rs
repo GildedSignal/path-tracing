@@ -105,14 +105,10 @@ impl Hook {
 
     /// `hookedIn != null`.
     #[inline]
-    pub fn holds_entity(&self) -> bool {
-        self.held != Held::Nothing
-    }
+    pub fn holds_entity(&self) -> bool { self.held != Held::Nothing }
 
     #[inline]
-    pub fn aabb(&self) -> crate::Aabb {
-        crate::Aabb::from_bottom(self.pos, 0.25, 0.25)
-    }
+    pub fn aabb(&self) -> crate::Aabb { crate::Aabb::from_bottom(self.pos, 0.25, 0.25) }
 }
 
 /// `FishingHook.tick @590-704`, one server tick, with the world in hand for the move. The dry
@@ -120,8 +116,7 @@ impl Hook {
 /// a hook still `FLYING` stops dead on its first ground or horizontal collision, *before* the drag.
 pub fn tick(world: &impl crate::World, hook: &mut Hook) {
     if hook.in_water { SOAK.cool(&mut hook.out_of_water_time); } else { DRY.tick(&mut hook.out_of_water_time); }
-    let holds = hook.holds_entity();
-    HOOK.free_sink(&mut hook.vel, hook.in_water, hook.on_ground, holds); // @615-628
+    HOOK.free_sink(&mut hook.vel, hook.in_water, hook.on_ground, hook.held != Held::Nothing); // @615-628
     let settled = crate::basis::body::moves(world, hook.aabb(), &mut hook.pos, &mut hook.vel);
     hook.on_ground = settled.below();
     // The stop reads the *settled* body: a hook that touched down or was pushed sideways this tick
@@ -134,61 +129,40 @@ pub fn tick(world: &impl crate::World, hook: &mut Hook) {
 
 /// `Math.min(10, outOfWaterTime + 1)`: the dry counter, clamped where the jar clamps it.
 #[inline]
-pub fn out_of_water_time_after(before: i32) -> i32 {
-    let mut after = before;
-    DRY.tick(&mut after);
-    after
-}
+pub fn out_of_water_time_after(before: i32) -> i32 { let mut after = before; DRY.tick(&mut after); after }
 
 /// `FishingHook.catchingFish @16-75`: the lure's two `nextFloat` draws. Returns `speed`, the number
 /// the hook timer is stepped by: one for each draw that lands.
 #[inline]
 pub fn lure_speed(draw_rain: f32, raining: bool, draw_sky: f32, can_see_sky: bool) -> i32 {
     let mut speed = 1;
-    if draw_rain < RAIN_ODDS && raining {
-        speed += 1;
-    }
-    if draw_sky < SKY_ODDS && !can_see_sky {
-        speed -= 1;
-    }
+    if draw_rain < RAIN_ODDS && raining { speed += 1; }
+    if draw_sky < SKY_ODDS && !can_see_sky { speed -= 1; }
     speed
 }
 
 /// `timeUntilLured = Mth.nextInt(random, 100, 600) - lureSpeed`: `draw` is the `nextInt` value.
 #[inline]
-pub fn next_lured(draw: i32, lure_speed: i32) -> i32 {
-    debug_assert!((LURE_MIN..LURE_MAX).contains(&draw), "a nextInt(100, 600) draw is inside its range");
-    draw - lure_speed
-}
+pub fn next_lured(draw: i32, lure_speed: i32) -> i32 { debug_assert!((LURE_MIN..LURE_MAX).contains(&draw), "a nextInt(100, 600) draw is inside its range"); draw - lure_speed }
 
 /// `timeUntilHooked = Mth.nextInt(random, 20, 80)`.
 #[inline]
-pub fn next_hooked(draw: i32) -> i32 {
-    debug_assert!((HOOK_MIN..HOOK_MAX).contains(&draw), "a nextInt(20, 80) draw is inside its range");
-    draw
-}
+pub fn next_hooked(draw: i32) -> i32 { debug_assert!((HOOK_MIN..HOOK_MAX).contains(&draw), "a nextInt(20, 80) draw is inside its range"); draw }
 
 /// `nibble = Mth.nextInt(random, 20, 40)`.
 #[inline]
-pub fn next_nibble(draw: i32) -> i32 {
-    debug_assert!((NIBBLE_MIN..NIBBLE_MAX).contains(&draw), "a nextInt(20, 40) draw is inside its range");
-    draw
-}
+pub fn next_nibble(draw: i32) -> i32 { debug_assert!((NIBBLE_MIN..NIBBLE_MAX).contains(&draw), "a nextInt(20, 40) draw is inside its range"); draw }
 
 /// `fishAngle = Mth.nextFloat(random, 0.0f, 360.0f)`: `Mth.nextFloat` is
 /// `min + draw * (max - min)` in `f32`.
 #[inline]
-pub fn fish_angle(draw: f32) -> f32 {
-    0.0f32 + draw * (FISH_ANGLE_MAX - 0.0f32)
-}
+pub fn fish_angle(draw: f32) -> f32 { 0.0f32 + draw * (FISH_ANGLE_MAX - 0.0f32) }
 
 /// `FishingHook.shouldStopFishing @0-64`: the owner must still be able to interact with the level, a
 /// hand must still hold the rod, and the bobber must be within `REEL_REACH_SQR` of them. Past any of
 /// those the method discards the hook itself (`@59-64`) and the reel pays nothing.
 #[inline]
-pub fn stops(holds_rod: bool, can_interact: bool, reach_sqr: f64) -> bool {
-    !can_interact || !holds_rod || reach_sqr > REEL_REACH_SQR
-}
+pub fn stops(holds_rod: bool, can_interact: bool, reach_sqr: f64) -> bool { !can_interact || !holds_rod || reach_sqr > REEL_REACH_SQR }
 
 // ============================================================================
 // The rod: `FishingRodItem.use @0-222`, the throw and the reel
@@ -220,8 +194,7 @@ pub const RETRACT_VOLUME: f32 = 1.0;
 /// there.
 #[inline]
 pub fn cast_spread(draws: [f64; 6]) -> [f64; 3] {
-    let axis = |first: f64, second: f64| crate::basis::body::triangle(CAST_MEAN, CAST_SPREAD, [first, second]);
-    [axis(draws[0], draws[1]), axis(draws[2], draws[3]), axis(draws[4], draws[5])]
+    std::array::from_fn(|axis| crate::basis::body::triangle(CAST_MEAN, CAST_SPREAD, [draws[2 * axis], draws[2 * axis + 1]]))
 }
 
 /// `FishingRodItem.use @118-137` / `@64-83`: the sound one click plays — `FISHING_BOBBER_THROW`
@@ -229,24 +202,19 @@ pub fn cast_spread(draws: [f64; 6]) -> [f64; 3] {
 /// `0.4f / (nextFloat * 0.4f + 0.8f)` off one `level.getRandom().nextFloat`. The law keeps no sound
 /// store, so the two numbers and the draw they spend are the row.
 #[inline]
-pub fn bobber_sound(cast: bool, draw: f32) -> (f32, f32) {
-    (if cast { CAST_VOLUME } else { RETRACT_VOLUME }, 0.4f32 / (draw * 0.4f32 + 0.8f32))
-}
+pub fn bobber_sound(cast: bool, draw: f32) -> (f32, f32) { (if cast { CAST_VOLUME } else { RETRACT_VOLUME }, 0.4f32 / (draw * 0.4f32 + 0.8f32)) }
 
 /// `FishingHook.retrieve @29-443`: the wear `FishingRodItem.use @27-41` hands to `hurtAndBreak`. The
 /// ground is checked LAST and wins (`@430-438`), so a bobber lying on the floor costs `WEAR_GROUND`
 /// whatever it holds; `bitten` is `nibble > 0`.
 #[inline]
 pub const fn reel_wear(held: Held, bitten: bool, on_ground: bool) -> i32 {
-    if on_ground {
-        WEAR_GROUND
-    } else {
-        match held {
-            Held::Item => WEAR_ITEM,
-            Held::Body => WEAR_BODY,
-            Held::Nothing if bitten => WEAR_BITE,
-            Held::Nothing => WEAR_NOTHING,
-        }
+    if on_ground { return WEAR_GROUND; }
+    match held {
+        Held::Item => WEAR_ITEM,
+        Held::Body => WEAR_BODY,
+        Held::Nothing if bitten => WEAR_BITE,
+        Held::Nothing => WEAR_NOTHING,
     }
 }
 
@@ -264,17 +232,13 @@ pub fn wear_rod(rod: &mut Stock, amount: i32) -> bool {
 /// (`fishing_time_reduction` `add` `linear { base: 5.0, per_level_above_first: 5.0 }`), then
 /// `FishingRodItem.use @154-165`: `(int)(reduction * 20.0f)`, the constructor's `lureSpeed`.
 #[inline]
-pub fn lure_speed_of(lure_level: i32) -> i32 {
-    (items::linear(5.0, 5.0, lure_level).max(0.0) * 20.0f32) as i32
-}
+pub fn lure_speed_of(lure_level: i32) -> i32 { (items::linear(5.0, 5.0, lure_level).max(0.0) * 20.0f32) as i32 }
 
 /// `EnchantmentHelper.getFishingLuckBonus @0-30` over `luck_of_the_sea.json`
 /// (`fishing_luck_bonus` `add` `linear { base: 1.0, per_level_above_first: 1.0 }`):
 /// `max(0, (int) sum)`, the constructor's `luck`.
 #[inline]
-pub fn luck_of(luck_level: i32) -> i32 {
-    items::linear(1.0, 1.0, luck_level).max(0.0) as i32
-}
+pub fn luck_of(luck_level: i32) -> i32 { items::linear(1.0, 1.0, luck_level).max(0.0) as i32 }
 
 /// One click of a fishing rod, as the pipeline and `FishingRodItem.use @0-222` read the world.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -323,28 +287,16 @@ pub enum RodUse {
 /// the bobber — the wear, the pull, the constructor's spread — passes through here, so no caller
 /// spells one of them a second time.
 pub fn use_fishing_rod(input: &RodUseInput) -> RodUse {
-    if input.spectator || input.on_cooldown {
-        return RodUse::Pass;
-    }
+    if input.spectator || input.on_cooldown { return RodUse::Pass; }
     let Some(hook) = input.hook else {
-        let (pos, vel) = crate::projectiles::fishing_cast(
-            input.x_rot,
-            input.y_rot,
-            input.owner_pos,
-            input.owner_eye_y,
-            cast_spread(input.draws),
-        );
+        let (pos, vel) = crate::projectiles::fishing_cast(input.x_rot, input.y_rot, input.owner_pos, input.owner_eye_y, cast_spread(input.draws));
         return RodUse::Cast { hook: Hook::new(pos, vel), lure_speed: lure_speed_of(input.lure_level), luck: luck_of(input.luck_level) };
     };
     // `retrieve @0-28` answers 0 — and `shouldStopFishing @59-64` has already discarded the hook —
     // when the client, the owner or the rod's hand says so. The sound plays either way.
     let stopped = stops(input.holds_rod, input.can_interact, input.reach_sqr);
     let amount = if stopped { WEAR_NOTHING } else { reel_wear(hook.held, hook.nibble > 0, hook.on_ground) };
-    let pull = if stopped {
-        None
-    } else {
-        hook.holds_entity().then(|| crate::projectiles::fishing_pull_impulse(input.owner_pos, hook.pos))
-    };
+    let pull = (!stopped && hook.holds_entity()).then(|| crate::projectiles::fishing_pull_impulse(input.owner_pos, hook.pos));
     let mut damage = input.damage;
     let breaks = wear_rod(&mut damage, amount);
     RodUse::Retract { wear: amount, pull, damage, breaks }
