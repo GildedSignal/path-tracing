@@ -603,6 +603,14 @@ pub struct SimPearl {
     pub random: crate::math::JavaRandom,
 }
 
+/// The item `EnderpearlItem` answers for: `Items.ENDER_PEARL`'s registry name.
+pub const ENDER_PEARL: &str = "minecraft:ender_pearl";
+
+/// The owner [`SimPearl::owner_idx`] names when the pearl is the world player's own: that field is
+/// an index into `living_entities`, and a server player's body is not in that list — `PlayerList`
+/// owns it, not the level's entity loop. `None` is a pearl with no owner at all (a summoned one).
+pub const PLAYER_OWNER: usize = usize::MAX;
+
 /// One `ItemEntity` in this world: the row's body (`items::ItemBody`, which carries the position,
 /// the velocity, the id its cadence reads and the `Rest` the four crossings come from) plus what
 /// the trace prints and the row cannot derive — its yaw, its own random, and the tick it was born
@@ -650,9 +658,11 @@ pub struct SimLivingEntity {
     pub pitch: f32,
     pub on_ground: bool,
     pub alive: bool,
-    /// `Entity.isRemoved`: the body has left the level's list. Nothing in the world writes it yet -
-    /// a killed body dies (`alive` false) and the game keeps listing it for its death ticks - so a
-    /// command that discards a body is the one writer, and the trace prints it as it stands.
+    /// `LivingEntity.deathTime`: the turns a killed body has spent in the level's list since its
+    /// health ran out. `LivingEntity.tickDeath` closes the death at [`DEATH_TICKS`].
+    pub death_time: i32,
+    /// `Entity.isRemoved`: the body has left the level's list — a killed body's at the twentieth
+    /// death tick, a command's at once.
     pub removed: bool,
     pub spectator: bool,
     pub creative_flying: bool,
@@ -700,6 +710,7 @@ impl Default for SimLivingEntity {
             pitch: 0.0,
             on_ground: true,
             alive: true,
+            death_time: 0,
             removed: false,
             spectator: false,
             creative_flying: false,
@@ -772,7 +783,8 @@ impl SimLivingEntity {
     /// nothing, which is why a burning body pays one hit a second. A hit that lands spends two:
     /// `Mob.playHurtSound` resets the ambient clock and `LivingEntity.playHurtSound` plays
     /// `getHurtSound` at `getVoicePitch`, `(nextFloat() - nextFloat()) * 0.2f + 1.0f`; a hit that
-    /// kills spends the death sound's same two.
+    /// kills takes the death arm instead, which spends the same two and leaves the clock alone (the
+    /// reset and the hurt sound are the `else` of `hurtServer`'s dying test).
     ///
     /// What a body wears or blocks with is not a row the law holds, and none of it spends a random, so
     /// the stream is right without it. The health is not: the armour is [`crate::mob::armor`]'s,
@@ -799,8 +811,10 @@ impl SimLivingEntity {
             self.alive = false;
         }
         if landed {
-            if let (Some(mind), Some(schedule)) = (self.mind.as_mut(), crate::mob::schedule(self.kind)) {
-                mind.ambient = -schedule.ambient;           // resetAmbientSoundTime
+            if self.alive {
+                if let (Some(mind), Some(schedule)) = (self.mind.as_mut(), crate::mob::schedule(self.kind)) {
+                    mind.ambient = -schedule.ambient;       // resetAmbientSoundTime
+                }
             }
             self.random.next_float();
             self.random.next_float();
@@ -1278,6 +1292,8 @@ pub struct SimWorld<'a, W: World> {
     /// `RandomSupport`'s clock: the uniquifier the n-th unseeded source advances, and n itself.
     uniquifier: u64,
     unseeded: i64,
+    /// Whether the world player's own source (see [`SimWorld::unseeded_seed`]) has been counted.
+    player_sourced: bool,
     /// The scenario's seed, which the seed clock counts from (`CLOCK` starts there).
     seed: i64,
     pub living_entities: Vec<SimLivingEntity>,
@@ -1350,6 +1366,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             next_entity_id: 0,
             uniquifier: crate::items::SEED_UNIQUIFIER_START,
             unseeded: 0,
+            player_sourced: false,
             seed: 0,
             living_entities: Vec::new(),
             player: None,
@@ -3664,19 +3681,124 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
             // `FireBlock.tick` opens by naming its own next turn, `30 + nextInt(10)` from the level's
-            // random; then `ServerLevel.canSpreadFireAround` decides whether the fire burns at all.
-            // A world holds no player, so the gate is shut and the turn is all this world owes: the
-            // age, the burn-out and the 53-cell scan wait for a world that has one in range.
+            // random (`@0-10`); then `ServerLevel.canSpreadFireAround` (`@13-21`) decides whether the
+            // fire burns at all — the `fire_spread_radius_around_player` rule, 128 blocks by default,
+            // so a world with no player in range owes a fire only its turn.
             BlockTickKind::Fire
                 if BlockTickKind::of(cell.block()) == Some(BlockTickKind::Fire) =>
             {
                 let delay = crate::fire::ENTRY.0 + self.random.next_int(crate::fire::ENTRY.1);
                 self.schedule_block_tick(pos, BlockTickKind::Fire, delay.max(0) as u32);
-                if !crate::fire::can_spread_fire_around(crate::fire::NEAR_PLAYER_RADIUS, false) {
+                let radius = f64::from(crate::fire::NEAR_PLAYER_RADIUS);
+                let near = self.player.as_ref().is_some_and(|p| {
+                    !p.removed && p.state.position.minus(Vec3::block_corner(pos)).length_sqr() <= radius * radius
+                });
+                if !crate::fire::can_spread_fire_around(crate::fire::NEAR_PLAYER_RADIUS, near) {
                     return;
                 }
+                self.fire_tick(pos, cell);
             }
             BlockTickKind::Fire => {}
+        }
+    }
+
+    /// `FireBlock.tick@22-655` behind the turn and the player gate, in the jar's order: `canSurvive`,
+    /// the cell below's infiniburn, the rain's draw, the age's climb (`@128-180`), the two arms a
+    /// fire without infiniburn below has, the six neighbours ([`SimWorld::burn_out`]) and the 53-cell
+    /// scan ([`SimWorld::spread_fire`]). Every rate is [`crate::fire`]'s and every draw its row.
+    ///
+    /// Two gates the jar reads are not fields this world holds, and they stand named: the level's
+    /// rain (`ServerLevel.isRaining`, `isNearRain`) and the dimension's `infiniburn` tag — a clear sky
+    /// and the overworld's empty tag are what the two rows read here.
+    fn fire_tick(&mut self, pos: BlockPos, cell: StateId) {
+        const RAINING: bool = false;
+        const INFINIBURN_BELOW: bool = false;
+        let age = cell.get("age").and_then(|a| a.parse::<i32>().ok()).unwrap_or(0);
+        let burns = |cell: &StateId| cell.block().odds().1 > 0;
+        let around = Direction::ALL.map(|dir| burns(&self.cell(dir.relative_by(pos, 1))));
+        let below = self.cell(Direction::Down.relative_by(pos, 1));
+        let sturdy_up = below.is_sturdy(Direction::Up);
+        if !crate::fire::survives(sturdy_up, around) {
+            self.set_cell_with_flags(pos, StateId::AIR, 3);        // removeBlock(pos, false)
+        }
+        if !INFINIBURN_BELOW && RAINING && crate::fire::rain_puts_out(age, self.random.next_float()) {
+            self.set_cell_with_flags(pos, StateId::AIR, 3);
+            return;
+        }
+        let climbed = crate::fire::climb(age, self.random.next_int(crate::fire::STEP.0), crate::fire::STEP);
+        if climbed != age {
+            let next = self.cell(pos).with("age", &climbed.to_string());
+            self.set_cell_with_flags(pos, next, 260);
+        }
+        if !INFINIBURN_BELOW {
+            // `isValidFireLocation` is a neighbour that can burn; without one a fire stands only on
+            // the grace a sturdy top gives its first `GRACE + 1` ages, and the turn ends there.
+            if !around.iter().any(|can_burn| *can_burn) {
+                if !crate::fire::keeps_burning(sturdy_up, age) {
+                    self.set_cell_with_flags(pos, StateId::AIR, 3);
+                }
+                return;
+            }
+            if age == crate::fire::LAST_AGE
+                && crate::fire::burns_out_late(age, self.random.next_int(crate::fire::LATE), burns(&below))
+            {
+                self.set_cell_with_flags(pos, StateId::AIR, 3);
+                return;
+            }
+        }
+        for index in 0..crate::fire::BURN_CHECK.len() {
+            let at = crate::fire::BURN_CHECK[index].0.relative_by(pos, 1);
+            let odds = crate::fire::burn_odds(index, false);
+            let burn = self.cell(at).block().odds().1;
+            if crate::fire::ignites(self.random.next_int(odds), burn) {
+                self.burn_out(at, age);
+            }
+        }
+        self.spread_fire(pos, age);
+    }
+
+    /// `FireBlock.checkBurnOut@0-121` on one neighbour: the draw is spent on every cell whatever its
+    /// odds (`@11-21`), and a hit either makes it a fire of [`crate::fire::CATCH_AGE`]'s rung or takes
+    /// the cell out. `isRainingAt` is the clear sky the tick above names.
+    fn burn_out(&mut self, at: BlockPos, age: i32) {
+        let held = self.cell(at);
+        let caught = crate::fire::relights(self.random.next_int(crate::fire::relight_bound(age)));
+        if caught {
+            let rung = crate::fire::climb(age, self.random.next_int(crate::fire::CATCH_AGE.0), crate::fire::CATCH_AGE);
+            let next = if held.block().name() == "fire" { held } else { BlockId::of("fire").default_state() };
+            self.set_cell_with_flags(at, next.with("age", &rung.to_string()), 3);
+        } else {
+            self.set_cell_with_flags(at, StateId::AIR, 3);
+        }
+    }
+
+    /// `FireBlock.tick@420-655`: the 53 cells around a fire — x and z one either side, y from one
+    /// below to four above, less the fire's own cell — each offered a `getIgniteOdds` and, only where
+    /// that odds is positive, [`crate::fire::catches`]' draw. A cell that is not empty has no odds, and
+    /// the loop's `continue` is why a fire on bare stone and air costs the level's random nothing.
+    fn spread_fire(&mut self, pos: BlockPos, age: i32) {
+        let difficulty = i32::from(self.world.difficulty());
+        for dx in -1..=1 {
+            for dy in -1..=4 {
+                for dz in -1..=1 {
+                    if dx == 0 && dy == 0 && dz == 0 {
+                        continue;
+                    }
+                    let at = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
+                    let around = Direction::ALL.map(|dir| self.cell(dir.relative_by(at, 1)).block().odds().0);
+                    let ignite = crate::fire::ignite_odds(self.cell(at).is_air(), around);
+                    if ignite <= 0 {
+                        continue;
+                    }
+                    let chance = crate::fire::chance(ignite, difficulty, age, false);
+                    if !crate::fire::catches(self.random.next_int(crate::fire::spread_odds(dy)), chance) {
+                        continue;
+                    }
+                    let rung = crate::fire::climb(age, self.random.next_int(crate::fire::CATCH_AGE.0), crate::fire::CATCH_AGE);
+                    let next = BlockId::of("fire").default_state().with("age", &rung.to_string());
+                    self.set_cell_with_flags(at, next, 3);
+                }
+            }
         }
     }
     // ------------------------------------------------------------------------
@@ -4294,6 +4416,11 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn spawn_living(&mut self, mut entity: SimLivingEntity) -> usize {
         let id = self.take_entity_id();
+        // `Entity(EntityType, Level)` creates the body's own random (`RandomSource.create`), the
+        // n-th unseeded source: one turn of the world's clock, and the only place a summon spends it.
+        // What the body does with that seed is `adopt`'s to overwrite, but the sources created after
+        // it are its to shift, which is why the turn is taken here and not at `of_kind`.
+        entity.random = crate::math::JavaRandom::new(self.unseeded_seed());
         entity.mind = crate::mob::schedule(entity.kind).and(crate::mob::row(entity.kind)).map(|(_, row)| crate::mob::Mob::new(row, entity.position, id));
         let idx = self.living_entities.len();
         self.living_entities.push(entity);
@@ -4414,6 +4541,17 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// body's own random is one such source, created with the body; nature re-seeds it at first
     /// sight (`R` line), which is *after* the construction draws, so the law draws them here.
     pub fn unseeded_seed(&mut self) -> i64 {
+        // `Entity(EntityType, Level)` makes a random for **every** body, and a server player's is
+        // made when its connection logs in — before any scenario op. Its own seed is `adopt`'s to
+        // write, so a `SimPlayer` carries no seed of its own here, but the clock it took is not the
+        // world's to forget: the sources created after it are numbered from its turn. A scenario that
+        // summons a body before it places its player would number them the other way, which is the
+        // one order this reading does not cover.
+        if self.player.is_some() && !self.player_sourced {
+            self.player_sourced = true;
+            self.uniquifier = self.uniquifier.wrapping_mul(crate::items::SEED_MULTIPLIER);
+            self.unseeded += 1;
+        }
         self.uniquifier = self.uniquifier.wrapping_mul(crate::items::SEED_MULTIPLIER);
         let seed = (self.uniquifier as i64) ^ self.seed.wrapping_add(self.unseeded);
         self.unseeded += 1;
@@ -4727,22 +4865,44 @@ impl<'a, W: World> SimWorld<'a, W> {
             .map(|(i, e)| crate::basis::body::Target { id: i as u64, aabb: e.aabb(), can_hit: true })
             .collect();
         crate::basis::body::pass(&mut self.pearls, |p| p.removed, |p| {
-            let owner_ok = p
-                .owner_idx
-                .is_some_and(|idx| self.living_entities.get(idx).is_some_and(|e| e.alive));
+            let owner = p.owner_idx;
+            let owner_ok = match owner {
+                Some(PLAYER_OWNER) => self.player.as_ref().is_some_and(|pl| !pl.removed && pl.state.health > 0.0),
+                Some(idx) => self.living_entities.get(idx).is_some_and(|e| e.alive),
+                None => false,
+            };
             let Some(landing) = pearl::pearl_tick(&self.world, &mut p.state, &targets, owner_ok) else {
                 return;
             };
-            if let Some(owner) = p.owner_idx.and_then(|idx| self.living_entities.get_mut(idx)) {
-                owner.position = landing.teleport_pos;
-                owner.velocity = landing.owner_velocity(owner.velocity);
-                if landing.reset_fall_distance {
-                    owner.fall_distance = 0.0;
+            // `ThrownEnderpearl.onHit`: the owner goes back to the pearl's `oldPosition()`, its fall
+            // distance is cleared, and it pays `damageSources().fall()`'s five — the one hurt a pearl
+            // deals, and the law's fall row is the one that says so.
+            let pearl_hurt = crate::core::Hit { amount: crate::pearl::PEARL_DAMAGE, ..crate::core::Hit::FALL };
+            match owner {
+                Some(PLAYER_OWNER) => {
+                    if let Some(pl) = self.player.as_mut() {
+                        pl.state.position = landing.teleport_pos;
+                        pl.state.velocity = landing.owner_velocity(pl.state.velocity);
+                        if landing.reset_fall_distance {
+                            pl.state.fall_distance = 0.0;
+                        }
+                        crate::core::hurt(&mut pl.state, pearl_hurt);
+                    }
                 }
-                owner.health = (owner.health - landing.damage).max(0.0);
-                if owner.health == 0.0 {
-                    owner.alive = false;
+                Some(idx) => {
+                    if let Some(owner) = self.living_entities.get_mut(idx) {
+                        owner.position = landing.teleport_pos;
+                        owner.velocity = landing.owner_velocity(owner.velocity);
+                        if landing.reset_fall_distance {
+                            owner.fall_distance = 0.0;
+                        }
+                        owner.health = (owner.health - landing.damage).max(0.0);
+                        if owner.health == 0.0 {
+                            owner.alive = false;
+                        }
+                    }
                 }
+                None => {}
             }
             p.removed = true;
         })
@@ -4950,7 +5110,16 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         for i in 0..living_len {
             {
-                if !self.living_entities[i].alive || self.living_entities[i].spectator {
+                // `LivingEntity.tickDeath`: a killed body stays in the level's list for twenty turns
+                // and ticks nothing but that clock — no AI, no move, no draw — and at the twentieth
+                // `remove(KILLED)` takes it out. Its loot was dropped on the turn it died (`bury`).
+                if !self.living_entities[i].alive {
+                    let e = &mut self.living_entities[i];
+                    e.death_time += 1;
+                    if e.death_time >= DEATH_TICKS { e.removed = true; }
+                    continue;
+                }
+                if self.living_entities[i].spectator {
                     continue;
                 }
                 // `Entity.baseTick`'s fire, before the ambient clock and the AI: a body alight is hurt
@@ -5016,17 +5185,17 @@ impl<'a, W: World> SimWorld<'a, W> {
                     // `Entity.move`'s tail, `checkFallDamage`: the fall this move added (`dy < 0` and dry,
                     // as a `float`), then on the ground `Block.fallOn`'s price for the cell under the body
                     // (`getOnPosLegacy`), and `LivingEntity.calculateFallDamage`'s floor of it against the
-                    // three blocks every body falls free. A body that takes the damage makes its hurt
-                    // sound, and `LivingEntity.getVoicePitch` draws two `nextFloat`s of its own random
-                    // (`LivingEntity.txt:5981-5996`); the health it would spend is the health row's, which
-                    // no mob's trace holds yet.
+                    // three blocks every body falls free. The price is a hit like any other — the window,
+                    // the armour's row and the sound are [`SimLivingEntity::hurt`]'s, which is where a
+                    // fall that kills takes the death arm instead of the hurt sound.
                     let fall = if medium != crate::basis::body::Fluid::Water && moved.moved.y < 0.0 { fall - (moved.moved.y as f32) as f64 } else { fall };
-                    let hurt = on_ground && fall > 0.0 && {
+                    let fall_damage = if on_ground && fall > 0.0 {
                         let under = self.cell(block_pos(Vec3::new(position.x, position.y - 0.2, position.z))).model_block();
                         let (distance, multiplier) = crate::core::fall_on(&under, fall);
-                        crate::math::floor((distance + 1.0e-6 - 3.0) * multiplier as f64) >= 1
+                        crate::math::floor((distance + 1.0e-6 - 3.0) * multiplier as f64).max(0) as f32
+                    } else {
+                        0.0
                     };
-                    let ambient = crate::mob::schedule(e.kind).map_or(80, |s| s.ambient);
                     let wet = self.fluid_tracker(Aabb::from_bottom(position, e.width, e.height), FluidKind::Water).0 > 0.0;
                     let em = &mut self.living_entities[i];
                     em.position = position;
@@ -5034,8 +5203,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                     em.on_ground = on_ground;
                     em.yaw = yaw;
                     em.fall_distance = if on_ground { 0.0 } else { fall };
-                    if hurt {
-                        if let Some(mind) = em.mind.as_mut() { mind.hurt(ambient, &mut em.random); }
+                    if fall_damage >= 1.0 {
+                        em.hurt(fall_damage);
                     }
                     // The mind is the body: what the move did to the box is what the next tick's
                     // navigation, move control and gate read.
@@ -5125,10 +5294,28 @@ impl<'a, W: World> SimWorld<'a, W> {
                     e.fire_ticks = e.fire_ticks.max(crate::mob::SUN_FIRE_TICKS);
                 }
             }
+            // `LivingEntity.die`'s loot, dropped where the body stands on the turn its health ran
+            // out — whichever hit spent it: `hurtServer`'s dying arm is one arm for every cause.
+            if !self.living_entities[i].alive {
+                self.bury(i);
+            }
         }
 
         self.crowd_index = crowd_idx;
         cram_events
+    }
+
+    /// `LivingEntity.die`'s `dropAllDeathLoot` → `LivingEntity.dropFromLootTable` → one
+    /// `Entity.spawnAtLocation` per stack the kind's table makes, where the body stands. The table's
+    /// **counts** are its own `random_sequence` — a source the level's random never sees and the law
+    /// holds no row for — so the law stores the stacks and not their counts, which `judge` leaves
+    /// unjudged (`Item.id`, `Item.count`).
+    fn bury(&mut self, i: usize) {
+        let Some(stacks) = death_loot(self.living_entities[i].kind) else { return };
+        let at = self.living_entities[i].position;
+        for stack in stacks {
+            self.drop_item_at(at, stack);
+        }
     }
 
     /// A living body's schedule up to its move ([`crate::mob::Mob::think`]): its senses read off this
@@ -5324,10 +5511,53 @@ impl<'a, W: World> SimWorld<'a, W> {
         player.tick_use();
         player.attack_charge = player.attack_charge.ticked();
         let (input, start, fall) = (player.input, player.state.position, player.state.fall_distance);
+        let (window, health) = (player.state.hurt_cooldown.remaining_ticks, player.state.health);
+        let fire = player.state.remaining_fire_ticks;
         let body_input = crate::Input { forward: false, back: false, left: false, right: false, jump: false, ..input };
         match crate::core::server_tick(&mut player.state, &self.world, &body_input) {
-            Ok(_) => {}
+            // `BaseFireBlock.fireIgnite@27-56`: a `ServerPlayer` at `getRemainingFireTicks() >= 0` is
+            // given one **level** `nextInt(1, 3)` a tick, and `player::base_fire_ignite_ticks` answers
+            // with the draw's minimum because a `PlayerState` holds no random — the step is this
+            // world's. The cells' request is the op's own company (`core`'s collector adds
+            // `FIRE_IGNITE` and the `in_fire` hurt in the same arm), so its presence says the draw is
+            // owed. The value is not inert: the fire clock adds it every tick and `Entity.baseTick`
+            // takes one off, so a 2 walks the `% 20 == 0` beat off the tick it would otherwise land
+            // on, and that beat's `on_fire` (exhaustion 0) is not the cells' `in_fire` (0.1).
+            Ok(effect) => {
+                if matches!(effect.contact, Some(crate::ContactDamage::InFire { .. })) {
+                    // `BaseFireBlock.fireIgnite` (`@7-56`): a body at `>= 0` gets `i + nextInt(1, 3)`,
+                    // off the **level's** random, and `Entity.igniteForSeconds` then takes the max of
+                    // that and its own `8.0f * 20`. `i` is what `Entity.baseTick`'s fire clock left,
+                    // which is this tick's start less the one it takes — so the draw's two values are
+                    // a rung apart for ever after, and the beat `% 20 == 0` walks with them.
+                    let i = if fire > 0 { fire - 1 } else { fire };
+                    let draw = self.random.next_int_between(1, 3);
+                    if i >= 0 && !player.state.profile.invulnerable {
+                        player.state.remaining_fire_ticks = (i + draw).max(160);
+                    }
+                }
+            }
             Err(crate::core::Refusal(rule)) => player.refused = Some(rule),
+        }
+        // `Entity.lavaHurt@43-96`: the burn sound's pitch is `2.0f + random.nextFloat() * 0.4f` off
+        // the **body's** own random, played once a landed lava hit (`Player.getVoicePitch` is the
+        // constant 1.0f and `playSecondaryHurtSound` draws nothing, so the pitch is the draw). The
+        // hurt is `core`'s, so the world reads the landing off what the hit left: `lavaHurt` writes
+        // the fifteen seconds of fire before it asks, and `LivingEntity.hurtServer`'s window writes
+        // its 20 back only on the tick a hit lands whole.
+        if player.state.remaining_fire_ticks == crate::mob::LAVA_FIRE_TICKS
+            && player.state.hurt_cooldown.remaining_ticks == 20
+            && window < 20
+        {
+            player.random.next_float();
+        }
+        // `LivingEntity.die`'s sound on the turn the health runs out: like a mob's (`Player.getHurtSound`
+        // is `getVoicePitch`'s too, and `Player.getVoicePitch` is the constant `1.0f`, so the *hurt*
+        // sound draws nothing for a player) the dying arm still spends `getVoicePitch`'s two floats —
+        // `damage_in_lava`'s stream moves by exactly two on the tick its health reaches zero.
+        if health > 0.0 && player.state.health <= 0.0 {
+            player.random.next_float();
+            player.random.next_float();
         }
         player.state.position = start;
         player.state.fall_distance = player.state.fall_distance.min(fall);
@@ -5340,8 +5570,13 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// it (`interact::HELD_USE_TICKS`), and anything else passes the click on; a spectator's `PASS` and
     /// a running cooldown group are the caller's facts.
     pub fn use_item(&mut self, hand: crate::interact::Hand) -> crate::interact::UseStart {
+        let Some(item) = self.player.as_ref().and_then(|p| p.held_item(hand)) else { return crate::interact::UseStart::Pass };
+        // `EnderpearlItem.use` is a row of its own: it throws a body, and `interact::item_use`'s
+        // component table has no column for that.
+        if item == ENDER_PEARL {
+            return self.throw_pearl(hand);
+        }
         let Some(player) = self.player.as_mut() else { return crate::interact::UseStart::Pass };
-        let Some(item) = player.held_item(hand) else { return crate::interact::UseStart::Pass };
         let row = crate::player::held(item);
         let start = crate::interact::item_use(row, player.state.food_level, player.state.profile.invulnerable);
         let on_release = row.consumable.is_some_and(|consumable| consumable.use_on_release);
@@ -5355,6 +5590,57 @@ impl<'a, W: World> SimWorld<'a, W> {
             _ => {}
         }
         start
+    }
+
+    /// `EnderpearlItem.use` (`@0-`): `level.playSound(null, x, y, z, ENDER_PEARL_THROW, NEUTRAL,
+    /// 0.5F, 0.4F / (level.getRandom().nextFloat() * 0.4F + 0.8F))` — one **level** draw for the
+    /// sound's pitch, before anything of the throw — then
+    /// `Projectile.spawnProjectileFromRotation(…, 0.0F, 1.5F, 1.0F)`, whose `Entity.shoot` takes
+    /// three `triangle`s (six draws) off the **pearl's** own random, an `Entity` constructor source of
+    /// its own; then `ItemStack.consume(1)` and `UseCooldown`'s twenty ticks.
+    ///
+    /// The player's cooldown book is not a field the law holds yet, so the gate `item_use` shares is
+    /// asked of the profile alone and the book is read clear: a second throw inside a second reads as
+    /// a first.
+    fn throw_pearl(&mut self, hand: crate::interact::Hand) -> crate::interact::UseStart {
+        let Some(player) = self.player.as_ref() else { return crate::interact::UseStart::Pass };
+        let Some(item) = player.held_item(hand) else { return crate::interact::UseStart::Pass };
+        if item != ENDER_PEARL { return crate::interact::UseStart::Pass; }
+        let slot = player.hand_slot(hand);
+        let (count, position, eye) = (player.slots.get(&slot).map_or(0, |s| s.count), player.state.position, player.state.pose.eye_height());
+        let (pitch, yaw) = (player.state.pitch, player.state.yaw);
+        let (known, on_ground) = (player.state.movement_this_tick.unwrap_or_default(), player.state.on_ground);
+        let invulnerable = player.state.profile.invulnerable;
+        let gate = crate::pearl::PearlUseInput {
+            is_spectator: invulnerable, cooldown_end_tick: None, tick_count: self.game_time as i32,
+            stack_count: count, has_infinite_materials: invulnerable,
+            owner_pos: position, owner_eye_height: eye, x_rot: pitch, y_rot: yaw,
+            known_movement: known, on_ground, draws: [0.0; 6],
+        };
+        if crate::pearl::use_ender_pearl(&gate) == crate::pearl::PearlUseResult::Pass {
+            return crate::interact::UseStart::Pass;
+        }
+        self.random.next_float();
+        let mut source = crate::math::JavaRandom::new(self.unseeded_seed());
+        let mut draws = [0.0f64; 6];
+        for draw in &mut draws {
+            *draw = source.next_double();
+        }
+        let crate::pearl::PearlUseResult::Thrown { state, remaining_stack, .. } =
+            crate::pearl::use_ender_pearl(&crate::pearl::PearlUseInput { draws, ..gate })
+        else {
+            return crate::interact::UseStart::Pass;
+        };
+        let state = state.snapped_to(yaw);
+        if let Some(player) = self.player.as_mut() {
+            if remaining_stack <= 0 {
+                player.slots.remove(&slot);
+            } else if let Some(stack) = player.slots.get_mut(&slot) {
+                stack.count = remaining_stack;
+            }
+        }
+        self.pearls.push(SimPearl { state, owner_idx: Some(PLAYER_OWNER), removed: false, random: source });
+        crate::interact::UseStart::Pass
     }
 
     /// `ServerPlayerGameMode.useItemOn` for one click on a cell: `BlockItem.place` for the hand's
@@ -5837,6 +6123,19 @@ impl<W: World> WorldMut for Pending<'_, '_, W> {
 /// that the cell is worth asking".
 fn cell_box([x, y, z]: BlockPos) -> Aabb {
     Aabb::new(x as f64, y as f64, z as f64, x as f64 + 1.0, y as f64 + 1.0, z as f64 + 1.0)
+}
+
+/// `LivingEntity.tickDeath`'s twentieth turn: `if (deathTime == 20 && !level.isClientSide) {
+/// this.remove(RemovalReason.KILLED) }`.
+const DEATH_TICKS: i32 = 20;
+
+/// `Entity.getLootTable`, as the **stacks** its table makes, in the table's order: the cow's
+/// `entities/cow` gives leather and beef. The counts are the table's own `random_sequence` and the
+/// law holds no row for them, so a stack is its item and not its size. A kind with no row here is a
+/// table the law has not stated yet, and drops nothing — named, not guessed.
+fn death_loot(kind: &str) -> Option<&'static [&'static str]> {
+    const LOOT: [(&str, &[&str]); 1] = [("minecraft:cow", &["minecraft:leather", "minecraft:beef"])];
+    LOOT.iter().find(|(name, _)| *name == kind).map(|(_, stacks)| *stacks)
 }
 
 /// The sensor row a cell answers, and the field it holds now: the one decode from a cell to

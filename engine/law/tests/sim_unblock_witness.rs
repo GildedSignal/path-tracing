@@ -441,3 +441,277 @@ fn a_primed_body_is_one_tnt_row() {
     assert_eq!(world.tnt[index].body.vel.x.to_bits(), 0.1f64.to_bits(), "the command's `Motion` stands");
     assert_eq!(world.tnt[index].first_tick, 1, "born outside a tick, its first turn is the next one");
 }
+
+// ============================================================================
+// The two draws `core` cannot take: the fire's ignite and the lava's burn
+// ============================================================================
+
+/// `RandomSupport`'s own arithmetic, so a witness can say how many LCG steps a pair of states is
+/// apart — the unit the trace's head-less hex states are printed in.
+fn steps_apart(from: u64, to: u64) -> u32 {
+    let step = law::math::LcgJump::STEP;
+    let mut state = from;
+    for k in 1..=64 {
+        state = step.apply(state);
+        if state == to {
+            return k;
+        }
+    }
+    0
+}
+
+/// `BaseFireBlock.fireIgnite` (`@27-56`) gives a `ServerPlayer` at `getRemainingFireTicks() >= 0` one
+/// **level** `nextInt(1, 3)` a tick, and `Entity.igniteForSeconds` takes the max of `i + draw` and its
+/// own 160 — so a draw of 2 lifts the fire clock a rung and a draw of 1 holds it. `damage_in_fire`'s
+/// `Fire` line is where the difference shows (160, 161, 162, 163, 164, …), and its `foodExhaustionLevel`
+/// at tick 11 is where the beat `% 20 == 0` then walks.
+#[test]
+fn a_player_standing_in_fire_buys_the_level_one_draw_a_tick() {
+    let mut base = ground();
+    pad(&mut base);
+    let mut world = SimWorld::new(&base);
+    world.set_seed(3);
+    world.player = Some(SimPlayer::at(Vec3::new(0.5, 1.0, 0.5), 0.0, 0.0));
+    world.set_cell_raw([0, 1, 0], BlockId::of("fire").default_state());
+    let mut climbed = 0;
+    for _ in 0..8 {
+        let before = world.random_state();
+        world.step_tick();
+        let fire = world.player.as_ref().expect("the player").state.remaining_fire_ticks;
+        assert_eq!(steps_apart(before, world.random_state()), 1, "one level draw a tick, fire {fire}");
+        assert!(fire >= 160, "`igniteForSeconds`' floor: {fire}");
+        climbed += 1;
+    }
+    assert_eq!(climbed, 8);
+    // The clock is `i + draw` under the floor, and `i` is the tick's start less `Entity.baseTick`'s
+    // one — a draw of 2 therefore lifts it by a rung and a draw of 1 holds it.
+    let mut fire = world.player.as_ref().expect("the player").state.remaining_fire_ticks;
+    for _ in 0..4 {
+        world.step_tick();
+        let next = world.player.as_ref().expect("the player").state.remaining_fire_ticks;
+        assert!(next == fire || next == fire + 1, "a rung or not, never a clamp: {fire} -> {next}");
+        fire = next;
+    }
+}
+
+/// `Entity.lavaHurt` (`@43-96`) writes the body's fifteen seconds of fire and then plays the burn
+/// sound at `2.0f + random.nextFloat() * 0.4f` off the **body's** own random, once a landed hit;
+/// `Player.getVoicePitch` is the constant `1.0f`, so that pitch is the whole of the draw.
+/// `LivingEntity.hurtServer`'s window is what spaces the hits, so the stream moves once every ten
+/// ticks and not once a tick.
+#[test]
+fn a_landed_lava_hit_pays_the_burn_sounds_pitch() {
+    let base = ground();
+    let mut world = SimWorld::new(&base);
+    world.set_seed(5);
+    world.player = Some(SimPlayer::at(Vec3::new(0.5, 1.0, 0.5), 0.0, 0.0));
+    world.set_cell_raw([0, 1, 0], BlockId::of("lava").default_state());
+    let mut hits = 0;
+    let mut drawn = 0;
+    for _ in 0..21 {
+        let before = world.player.as_ref().expect("the player").random.state();
+        world.step_tick();
+        let player = world.player.as_ref().expect("the player");
+        if player.random.state() != before {
+            assert_eq!(steps_apart(before, player.random.state()), 1, "one float a landed hit");
+            assert_eq!(player.state.remaining_fire_ticks, law::mob::LAVA_FIRE_TICKS, "`lavaHurt` wrote 300");
+            hits += 1;
+            drawn += 1;
+        }
+    }
+    assert_eq!(hits, drawn);
+    assert!(hits >= 2, "the window spaces the hits ten ticks apart: {hits}");
+}
+
+// ============================================================================
+// Death: the arm a lethal hit takes, the loot, and the twenty turns after
+// ============================================================================
+
+/// `LivingEntity.hurtServer`'s dying test is the `else` of the hurt sound: a hit that lands spends
+/// `getVoicePitch`'s two floats either way, but only a hit that leaves the body alive resets
+/// `Mob.ambientSoundTime`. `LivingEntity.die` then drops the kind's table where the body stands, and
+/// `LivingEntity.tickDeath` closes the death at the twentieth turn.
+///
+/// `cow_onto_hay-min-min`'s trace is the whole of this row: the cow falls from `y = 12`, lands at
+/// `y = -60` with `Health 0.0` at tick 51, its two stacks appear at that position at tick 51, and the
+/// body draws nothing at all from tick 52 on.
+#[test]
+fn a_fall_that_kills_drops_the_kinds_loot_and_stops_the_body() {
+    let base = ground();
+    let mut world = SimWorld::new(&base);
+    let cow = world.spawn_living(body("cow", Vec3::new(0.5, 40.0, 0.5)));
+    for _ in 0..120 {
+        world.step_tick();
+        if !world.living_entities[cow].alive {
+            break;
+        }
+    }
+    let died = world.living_entities[cow].position;
+    assert!(
+        !world.living_entities[cow].alive,
+        "a twenty-block fall takes a cow's ten: y={} fall={} health={} ground={}",
+        died.y,
+        world.living_entities[cow].fall_distance,
+        world.living_entities[cow].health,
+        world.living_entities[cow].on_ground,
+    );
+    assert_eq!(world.living_entities[cow].health, 0.0);
+    let stacks: Vec<&str> = world.items.iter().map(|i| i.stack).collect();
+    assert_eq!(stacks, vec!["minecraft:leather", "minecraft:beef"], "`entities/cow`, in the table's order");
+    for item in &world.items {
+        assert_eq!(item.body.position, died, "`Entity.spawnAtLocation` puts each stack where the body stood");
+    }
+    // A dead body is still in the level's list, and ticks nothing but its death clock.
+    let still = world.living_entities[cow].random.state();
+    world.step_tick();
+    assert_eq!(world.living_entities[cow].random.state(), still, "no AI, no move, no draw");
+    assert_eq!(world.living_entities[cow].death_time, 1);
+    for _ in 0..19 {
+        world.step_tick();
+    }
+    assert!(world.living_entities[cow].removed, "`tickDeath`'s twentieth turn takes the body out");
+}
+
+/// The death arm against the hurt arm on the same body: the difference is the ambient clock, and
+/// nothing else. `Mob.playHurtSound` resets it; a hit that kills does not.
+#[test]
+fn a_hit_that_kills_leaves_the_ambient_clock_alone() {
+    /// A cow with the AI a `spawn` gives one: `spawn_living` is the only place the mind is made, so a
+    /// witness that wants one makes it the same way.
+    fn thinking_cow() -> SimLivingEntity {
+        let mut entity = body("cow", Vec3::new(0.5, 1.0, 0.5));
+        let (_, row) = law::mob::row("cow").expect("the cow's row");
+        entity.mind = Some(law::mob::Mob::new(row, entity.position, 1));
+        entity
+    }
+    let before = {
+        let mut entity = thinking_cow();
+        entity.health = 3.0;
+        assert!(entity.hurt(1.0), "one of three lands");
+        entity.mind.as_ref().expect("a cow thinks").ambient
+    };
+    assert!(before < 0, "the hurt sound resets `ambientSoundTime` to `-interval`");
+    let killed = {
+        let mut entity = thinking_cow();
+        entity.health = 1.0;
+        assert!(entity.hurt(4.0), "a killing hit still lands");
+        assert!(!entity.alive);
+        entity.mind.as_ref().expect("a cow thinks").ambient
+    };
+    assert_eq!(killed, 0, "the death arm leaves the ambient clock where the tick found it");
+}
+
+// ============================================================================
+// The hands: the pearl, and the source a summoned body takes
+// ============================================================================
+
+/// `EnderpearlItem.use` is a throw of its own: the sound's pitch is one **level** `nextFloat`, the
+/// pearl is a body of its own (`Entity`'s constructor's unseeded source, then `Entity.shoot`'s three
+/// `triangle`s), the stack is spent, and `ThrownEnderpearl.onHit` hands the owner back to the pearl's
+/// old position for `damageSources().fall()`'s five.
+#[test]
+fn a_thrown_pearl_pays_the_levels_pitch_and_carries_its_owner() {
+    let base = ground();
+    let mut world = SimWorld::new(&base);
+    world.player = Some(SimPlayer::at(Vec3::new(0.5, 1.0, 0.5), 90.0, 0.0));
+    {
+        let player = world.player.as_mut().expect("the player");
+        player.slots.insert(0, Stack { item: "minecraft:ender_pearl", count: 1 });
+        player.selected = 0;
+    }
+    let before = world.random_state();
+    world.use_item(Hand::Main);
+    assert_eq!(world.pearls.len(), 1, "the click threw a body");
+    assert_eq!(steps_apart(before, world.random_state()), 1, "`level.getRandom().nextFloat()` in the sound");
+    assert!(world.player.as_ref().expect("the player").slots.get(&0).is_none(), "`ItemStack.consume(1)`");
+    assert_eq!(world.pearls[0].owner_idx, Some(law::sim::PLAYER_OWNER), "the body the pearl is the player's");
+    let eye = 1.0 + f64::from(1.62f32) - 0.1;
+    assert!((world.pearls[0].state.pos.y - eye).abs() < 1.0e-6, "`ThrowableItemProjectile` leaves the eye less 0.1");
+    for _ in 0..40 {
+        world.step_tick();
+        if world.pearls[0].removed {
+            break;
+        }
+    }
+    let player = world.player.as_ref().expect("the player");
+    assert!(world.pearls[0].removed, "the pearl lands");
+    assert!(player.state.position.x < 0.5, "and carries the body west of where it stood");
+    assert!(player.state.health <= 15.0, "`damageSources().fall()`'s five, before the food's regen");
+}
+
+/// `Entity(EntityType, Level)` creates a random for every body, a summoned one included, so the
+/// world's unseeded clock turns once a spawn — and the bodies the spawn makes *after* it are numbered
+/// from there. The constructor's own draws (an item's yaw and its motion) come off that seed, which is
+/// why `cow_onto_hay-min-min`'s two stacks print `3fa361a0afc56084` and `bf813a7fa3de6a70`: the turns
+/// either side of one the cow took.
+#[test]
+fn a_summoned_body_turns_the_unseeded_clock_once() {
+    let spawn = |with_cow: bool| {
+        let base = ground();
+        let mut world = SimWorld::new(&base);
+        let first = world.spawn_item_loaded(Vec3::new(0.5, 1.0, 0.5), "minecraft:leather", None, None);
+        let first = world.items[first].body.velocity;
+        if with_cow {
+            world.spawn_living(body("cow", Vec3::new(4.5, 1.0, 0.5)));
+        }
+        let second = world.spawn_item_loaded(Vec3::new(0.5, 1.0, 0.5), "minecraft:leather", None, None);
+        (first, world.items[second].body.velocity)
+    };
+    let (first_alone, second_alone) = spawn(false);
+    let (first_with_cow, second_with_cow) = spawn(true);
+    assert_eq!(first_alone.x.to_bits(), first_with_cow.x.to_bits(), "the first stack's seed is the clock's first turn");
+    assert_ne!(
+        second_alone.x.to_bits(),
+        second_with_cow.x.to_bits(),
+        "a summon between two stacks turns the clock, so the second stack is not the second source"
+    );
+}
+
+// ============================================================================
+// The fire's turn: the player gate, the rung, and the draw the scan does not take
+// ============================================================================
+
+/// `FireBlock.tick@13-21` is `ServerLevel.canSpreadFireAround`: with no player inside the rule's 128
+/// blocks the turn names its next one and returns, so the age never climbs. With one in range the
+/// turn goes on to the climb (`@128-143`), and the 53-cell scan costs the level's random nothing at
+/// all because `getIgniteOdds` is zero for every cell of a fire on bare stone and air (`@518-523`).
+/// `damage_in_fire`'s `fire[age=1]` at tick 31 is this row.
+#[test]
+fn a_fire_climbs_a_rung_only_where_a_player_is_in_range() {
+    for player in [false, true] {
+        let mut base = ground();
+        pad(&mut base);
+        let mut world = SimWorld::new(&base);
+        world.set_seed(11);
+        if player {
+            world.player = Some(SimPlayer::at(Vec3::new(0.5, 1.0, 0.5), 0.0, 0.0));
+        }
+        let fire = BlockId::of("fire").default_state();
+        let placed = world.random_state();
+        world.set_cell_with_flags([6, 1, 6], fire.clone(), 3);
+        assert_eq!(steps_apart(placed, world.random_state()), 1, "`onPlace` names the first turn: `30 + nextInt(10)`");
+        let mut turn = None;
+        let mut turns = 0;
+        for _ in 0..200 {
+            let before = world.random_state();
+            world.step_tick();
+            let now = world.cell([6, 1, 6]);
+            if now != fire {
+                turn = Some((now.clone(), steps_apart(before, world.random_state())));
+                break;
+            }
+            turns += 1;
+        }
+        match (player, turn) {
+            // `min(15, 0 + nextInt(3) / 2)` is 0 on two draws of three, so the rung and the draws are
+            // read on the first turn that changes the cell rather than on the first turn.
+            (true, Some((now, draws))) => {
+                assert_eq!(now.get("age").as_deref(), Some("1"), "`min(15, 0 + nextInt(3) / 2)`");
+                assert_eq!(draws, 2, "that turn's own `nextInt(10)` and the climb's `nextInt(3)`");
+            }
+            (true, None) => panic!("a fire in range of a player must climb a rung inside 200 ticks"),
+            (false, None) => assert_eq!(turns, 200, "no player, no rung: the gate returns before the climb"),
+            (false, Some(_)) => panic!("no player, no rung: the gate returns before the climb"),
+        }
+    }
+}
