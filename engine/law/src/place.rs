@@ -396,8 +396,8 @@ pub fn wall_torch_facing(
 
 /// `StandingAndWallBlockItem.getPlacementState` (`@0-144`): one item, two blocks, and the look's
 /// order decides which. The wall state is computed once, before the scan (`@0-8`), the floor state
-/// is asked only on the look along the item's attachment axis (`UP` for a torch, `@66-83`), and the
-/// direction the item refuses outright — the attachment axis turned around, `DOWN` — is skipped
+/// is asked only on the look along the item's attachment axis ([`TORCH_ATTACHMENT`], `@66-83`), and
+/// the direction the item refuses outright — the attachment axis turned around, `UP` — is skipped
 /// before either is asked (`@51-63`). The first candidate that survives is the answer, so a click
 /// on a wall with no wall behind it falls through to the floor, and a click with neither places
 /// nothing. The refusal never changes the answer here — the wall state is one value for every
@@ -428,6 +428,42 @@ pub fn torch_get_state_for_placement(
         }
     }
     None
+}
+
+/// A torch item's own `attachmentDirection` — `StandingAndWallBlockItem`'s third argument, read off
+/// `Items`' `TORCH` row (`lambda$static$14 @0-15`): the look direction that places the standing
+/// torch, and, turned around, the one direction the item refuses. 26.2 passes `DOWN`, so a torch
+/// stands when the look goes down at a floor and the look's up hangs a wall torch instead.
+pub const TORCH_ATTACHMENT: Direction = Direction::Down;
+
+/// Where one torch item lands: the cell the item writes — `BlockPlaceContext.getClickedPos`, the
+/// cell every survive test reads — and which of its two blocks it writes there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TorchPlaceState {
+    pub pos: BlockPos,
+    pub placement: TorchPlacement,
+}
+
+/// The one torch item on one click: `StandingAndWallBlockItem.getPlacementState` (`@0-144`) over the
+/// world's one support read. `hit` is the cell the ray struck and `face` the side of it, so the torch
+/// lands at `hit.relative(face)` — `BlockPlaceContext`'s `relativePos`, which is the cell the wall
+/// scan reads behind and the floor torch stands on. `sturdy` is `BlockState.isFaceSturdy` asked on
+/// the face that points back at the shape: the floor torch asks it of the cell below
+/// (`BaseTorchBlock.canSurvive @0-11`, the read the item's own `canPlace` makes) and the wall scan of
+/// the cell behind each candidate. The floor's read happens whatever the scan finds — a pure read,
+/// so which cells are read is not part of the answer.
+pub fn torch_place(
+    ctx: &PlaceContext,
+    hit: BlockPos,
+    face: Direction,
+    sturdy: impl Fn(BlockPos, Direction) -> bool,
+) -> Option<TorchPlaceState> {
+    let pos = face.relative(hit);
+    let here = PlaceContext { clicked_pos: pos, clicked_face: face, ..*ctx };
+    let floor_survives = sturdy(Direction::Down.relative(pos), Direction::Up);
+    let wall = wall_torch_facing(&here, &sturdy);
+    torch_get_state_for_placement(&here, TORCH_ATTACHMENT, floor_survives, wall)
+        .map(|placement| TorchPlaceState { pos, placement })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

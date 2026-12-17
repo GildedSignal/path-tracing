@@ -115,6 +115,16 @@ const ROWS: &str = r##"
 #     `useItemOn`: fuel / off-hand fuel / the empty-hand click. The charge band is
 #     `player::death::respawn_anchor_charge`'s row and the empty-hand answer is
 #     `player::death::respawn_anchor_use`'s, so neither is spelled again here.
+# HOLD prov seconds ticks               `Consumable.consumeTicks` over the item's own seconds.
+# USE prov hold has_food always_eat swappable blocks kinetic food invulnerable answer
+#     a right click in the air. `hold` is the consumable's own seconds (`-` for none), the three
+#     flags are `FOOD`, `FoodProperties.canAlwaysEat` and `EQUIPPABLE.swappable`, `blocks`/`kinetic`
+#     are the two components that hold for `Item.getUseDuration`'s 72000, `food` is the bar the
+#     click is gated on and `invulnerable` a creative player's ability. The answer is `REFUSED`,
+#     `HOLD:<ticks>`, `CONSUMED`, `EQUIPPED` or `PASS`.
+# EAT prov food saturation nutrition baked want_food want_sat
+#     the finish, `FoodData.add`: the bar and the saturation before, the two amounts the item gives,
+#     and the pair after.
 #
 # The rows below, family by family.
 
@@ -188,13 +198,42 @@ ANCHOR_ITEM	jar:RespawnAnchorBlock.useItemOn@0-70	0	0	0	MAIN	EMPTY
 ANCHOR_ITEM	jar:RespawnAnchorBlock.useItemOn@0-70	0	1	0	MAIN	OFF_HAND
 ANCHOR_ITEM	jar:RespawnAnchorBlock.useItemOn@0-70	0	1	0	OFF	EMPTY
 ANCHOR_ITEM	jar:RespawnAnchorBlock.useItemOn@0-70	0	1	4	MAIN	EMPTY
+
+# The hand in the air. A consumable's countdown is `(int)(seconds * 20.0f)`, the `f2i` truncation, so
+# a hundredth of a second under the boundary is nothing at all.
+HOLD	jar:Consumable.consumeTicks@0-8	1.6	32
+HOLD	jar:Consumable.consumeTicks@0-8	0.8	16
+HOLD	jar:Consumable.consumeTicks@0-8	0.02	0
+
+# `Item.use`'s component table, in the jar's order. Bread is `Consumables.DEFAULT_FOOD`'s 1.6 s over
+# `Foods.BREAD` (`@99-118`: nutrition 5, saturationModifier 0.6f), so its click starts the 32-tick
+# countdown the bread scenario holds from tick 66, and a full belly is the one answer that spends the
+# click on nothing. A drink carries no `FOOD` and is never gated by the bar.
+USE	jar:Item.use@0-126	1.6	1	0	0	0	0	10	0	HOLD:32
+USE	jar:Consumable.canConsume@0-39	1.6	1	0	0	0	0	20	0	REFUSED
+USE	jar:Item.use@0-126	1.6	1	0	0	0	0	20	1	HOLD:32
+USE	jar:Player.canEat@0-29	1.6	1	1	0	0	0	20	0	HOLD:32
+USE	jar:Consumable.canConsume@0-39	1.6	0	0	0	0	0	20	0	HOLD:32
+# A shield is `BLOCKS_ATTACKS` and carries no consumable: the raise is `getUseDuration@40-43`'s 72000.
+USE	jar:Item.use@70-89	-	0	0	0	1	0	20	0	HOLD:72000
+USE	jar:Item.use@90-122	-	0	0	0	0	1	20	0	HOLD:72000
+USE	jar:Item.use@35-70	-	0	0	1	0	0	20	0	EQUIPPED
+USE	jar:Item.use@123-126	-	0	0	0	0	0	20	0	PASS
+USE	jar:Consumable.startConsuming@13-61	0.02	1	0	0	0	0	10	0	CONSUMED
+
+# The finish, `Consumable.onConsume` -> `FoodProperties.onConsume` -> `FoodData.eat(FoodProperties)`:
+# the bar moves first and its top is the saturation's, so bread at an empty bar fills the bar to five
+# and the saturation to five, not to the six the item names.
+EAT	jar:FoodData.add@0-35	10	0.0	5	6.0	15	6.0
+EAT	jar:FoodData.add@0-35	0	0.0	5	6.0	5	5.0
+EAT	jar:FoodData.add@0-35	19	18.0	5	6.0	20	20.0
 "##;
 
 #[test]
 fn the_hand_on_a_block_is_one_row_per_family() {
     let mut count = 0usize;
     let table = walk::Table::kinds("interact_witness.rs", ROWS)
-        .names(&["kind", "provenance", "a", "b", "c", "d", "e", "f", "g"]);
+        .names(&["kind", "provenance", "a", "b", "c", "d", "e", "f", "g", "h", "i"]);
     for row in table.rows() {
         let f = row.fields();
         let (kind, provenance) = (row.text("kind"), row.text("provenance"));
@@ -253,10 +292,55 @@ fn the_hand_on_a_block_is_one_row_per_family() {
                 };
                 assert_eq!(answer, f[6], "{at}: what the fuel click answers");
             }
+            "HOLD" => {
+                let got = law::items::consume_ticks(f[2].parse::<f32>().unwrap());
+                assert_eq!(got, f[3].parse::<i32>().unwrap(), "{at}: the countdown the item states");
+            }
+            "USE" => {
+                // The row states the fields the click reads; the amounts the finish writes are the
+                // `EAT` rows' business, so the wrapper's own nutrition and saturation stay empty.
+                let consumable = (f[2] != "-").then(|| law::items::Consumable {
+                    consume_ticks: law::items::consume_ticks(f[2].parse::<f32>().unwrap()),
+                    has_food: flag(f[3]),
+                    nutrition: 0,
+                    saturation: 0.0,
+                    can_always_eat: flag(f[4]),
+                    use_on_release: false,
+                });
+                let item = HeldItem {
+                    consumable,
+                    swappable_equipment: flag(f[5]),
+                    blocks_attacks: flag(f[6]),
+                    kinetic_weapon: flag(f[7]),
+                };
+                let answer = match item_use(item, f[8].parse::<i32>().unwrap(), flag(f[9])) {
+                    UseStart::Refused => "REFUSED".to_string(),
+                    UseStart::Holding { ticks } => format!("HOLD:{ticks}"),
+                    UseStart::Consumed => "CONSUMED".to_string(),
+                    UseStart::Equipped => "EQUIPPED".to_string(),
+                    UseStart::Pass => "PASS".to_string(),
+                };
+                assert_eq!(answer, f[10], "{at}: what the click starts");
+            }
+            "EAT" => {
+                let (mut food, mut saturation) = (f[2].parse::<i32>().unwrap(), f[3].parse::<f32>().unwrap());
+                law::items::eat_food(
+                    &mut food,
+                    &mut saturation,
+                    f[4].parse::<i32>().unwrap(),
+                    f[5].parse::<f32>().unwrap(),
+                );
+                assert_eq!(food, f[6].parse::<i32>().unwrap(), "{at}: the bar the finish leaves");
+                assert_eq!(
+                    saturation.to_bits(),
+                    f[7].parse::<f32>().unwrap().to_bits(),
+                    "{at}: the saturation the finish leaves"
+                );
+            }
             other => panic!("{at}: unknown row kind {other}"),
         }
     }
-    assert_eq!(count, 47, "every row of the table is an observation");
+    assert_eq!(count, 63, "every row of the table is an observation");
 }
 
 /// The bed's head is the cell its facing names, and the click's own cell when it lands on the head —
@@ -287,4 +371,33 @@ fn a_row_states_its_cells_in_one_spelling() {
     assert_eq!(pos_token([9, 1, 8]), "9 1 8");
     assert_eq!(absent("-"), -1);
     assert_eq!(absent("5"), 5);
+}
+
+/// The bread scenario's use end to end: `Item.use` starts the countdown, `LivingEntity.updateUsingItem`
+/// spends one a tick and completes on the thirty-second, and `Consumable.onConsume` eats the amounts
+/// the item states. The bar is the ten the scenario's hunger effect leaves behind.
+#[test]
+fn a_bread_use_completes_on_its_thirty_second_tick() {
+    let bread = law::items::Consumable {
+        consume_ticks: law::items::consume_ticks(1.6),
+        has_food: true,
+        nutrition: 5,
+        saturation: law::items::saturation_by_modifier(5, 0.6),
+        can_always_eat: false,
+        use_on_release: false,
+    };
+    let item = HeldItem { consumable: Some(bread), swappable_equipment: false, blocks_attacks: false, kinetic_weapon: false };
+    let UseStart::Holding { ticks } = item_use(item, 10, false) else { panic!("bread at half a bar is a hold") };
+    assert_eq!(ticks, 32, "the countdown `getUseDuration` reads");
+
+    let (mut remaining, mut spent) = (ticks, 0);
+    while !law::items::use_item_tick(&mut remaining, false, false) {
+        spent += 1;
+    }
+    assert_eq!(spent, 31, "the eleventh-hour tick is the one that completes");
+
+    let (mut food, mut saturation) = (10, 0.0f32);
+    law::items::eat_food(&mut food, &mut saturation, bread.nutrition, bread.saturation);
+    assert_eq!(food, 15, "the bar bread raises by five");
+    assert_eq!(saturation.to_bits(), 6.0f32.to_bits(), "the saturation it fills");
 }

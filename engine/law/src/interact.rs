@@ -11,6 +11,11 @@
 //! mechanism the law already holds (a lever's pull, a trigger's press), or the one write a family
 //! makes with its own flags, its own tick and its own draw. A bed and a respawn anchor are not
 //! `CellState` families yet, so their rows are their own functions and a caller picks by block.
+//!
+//! A fifth is the hand in the air, `use`: [`HeldItem`] is the components of the stack and
+//! [`UseStart`] is what the click starts — the countdown `items` counts, the item's own instant
+//! answer, or nothing at all. The block the hand is on answers first (`ServerPlayerGameMode`), then
+//! the item does, and the two never read each other.
 
 use crate::basis::cell::{StateId, DIRECTION};
 use crate::cell_state::CellState;
@@ -600,6 +605,71 @@ pub fn anchor_use_item_on(charges: u8, held_fuel: bool, off_hand_fuel: bool, ctx
         return AnchorClick::OffHandFuel;
     }
     AnchorClick::EmptyHand
+}
+
+// ============================================================================
+// 6. The hand in the air (`use`)
+// ============================================================================
+
+/// The item components a right click reads, one field per component `Item.use` asks about:
+/// `DataComponents.CONSUMABLE` (with the `FOOD` component, which `items::Consumable` carries beside
+/// its countdown), `EQUIPPABLE.swappable`, `BLOCKS_ATTACKS` and `KINETIC_WEAPON`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldItem {
+    pub consumable: Option<crate::items::Consumable>,
+    pub swappable_equipment: bool,
+    pub blocks_attacks: bool,
+    pub kinetic_weapon: bool,
+}
+
+/// `Item.getUseDuration`'s one literal for an item that holds while it is raised (`@40-43`): a
+/// `BLOCKS_ATTACKS` item — a shield — and a `KINETIC_WEAPON` one. It is the length of the hold, and
+/// the number `LivingEntity.getTicksUsingItem` counts the warm-up of a block from.
+pub const HELD_USE_TICKS: i32 = 72000;
+
+/// What a right click in the air answers, `InteractionResult` reduced to the five outcomes a replay
+/// writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseStart {
+    /// `InteractionResult.FAIL` (`Consumable.startConsuming @9-12`): `items::can_consume` refused —
+    /// a full belly in survival — so nothing is written and the click is spent.
+    Refused,
+    /// `LivingEntity.startUsingItem` (`@32`): `useItemRemaining` starts at this many ticks and
+    /// `items::use_item_tick` spends one a tick. A consumable's length is its `consume_ticks`
+    /// (`Item.getUseDuration @0-19`); a raised item's is [`HELD_USE_TICKS`].
+    Holding { ticks: i32 },
+    /// `Consumable.startConsuming`'s no-countdown branch (`@41-61`): the item is consumed on the
+    /// click itself, and the finish is `items::eat`'s row.
+    Consumed,
+    /// `Equippable.swapWithEquipmentSlot` (`@61-69`): the click puts the item on.
+    Equipped,
+    /// `InteractionResult.PASS` (`@123-126`): the item has no answer and the click goes on.
+    Pass,
+}
+
+/// `Item.use` (`@0-126`): the component table in the jar's order — a consumable first, behind
+/// `items::can_consume`; the swappable equipment second; the two items that hold third — over
+/// `Item.getUseDuration` (`@0-45`) for the hold's length. The two gates in front of the item are
+/// `ServerPlayerGameMode.useItem`'s (`@0-28`): a spectator and an item whose cooldown group is
+/// running both answer `PASS` before the item is asked, and both are the caller's facts.
+pub fn item_use(item: HeldItem, food_level: i32, invulnerable: bool) -> UseStart {
+    if let Some(consumable) = item.consumable {
+        if !crate::items::can_consume(&consumable, food_level, invulnerable) {
+            return UseStart::Refused;
+        }
+        return if consumable.consume_ticks > 0 {
+            UseStart::Holding { ticks: consumable.consume_ticks }
+        } else {
+            UseStart::Consumed
+        };
+    }
+    if item.swappable_equipment {
+        UseStart::Equipped
+    } else if item.blocks_attacks || item.kinetic_weapon {
+        UseStart::Holding { ticks: HELD_USE_TICKS }
+    } else {
+        UseStart::Pass
+    }
 }
 
 #[cfg(test)]
