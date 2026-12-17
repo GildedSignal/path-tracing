@@ -20,6 +20,17 @@
 //!    conduit's 42-cell frame is a predicate on an offset, its reach a division of the block count,
 //!    and its one server draw the ambient sound's delay; the command block books every tick one
 //!    tick ahead and walks its chain in the facing it holds.
+//! 10. The wither: a spawn phase that detonates on its last tick, three heads that plan, dart, drop
+//!    or fire on one counter each, and a shield at half health that turns arrows and wind charges
+//!    away. The flight is two pulls and a yaw; a head's aim is two `rotlerp`s, and the head's own
+//!    `rotlerp` does not wrap the sum the way `Mth.rotlerp` does.
+//! 11. The warden: the anger table — a capped sum, a two-tick conversion and a one-a-tick decay,
+//!    read every twentieth tick — the darkness on `(tickCount + id) % 120`, and a sonic boom that
+//!    lands thirty-four ticks into a sixty-tick behaviour for ten damage and 2.5 blocks of push. The
+//!    heartbeat and the tendril animation are the client's, and are not rows here.
+//! 12. The iron golem: a blow that halves its attack damage and draws the other half, a crackiness
+//!    band read off health over maximum, an ingot that heals twenty-five, and the anger band it
+//!    keeps for twenty to thirty-nine seconds.
 //!
 //! Block identity is strictly data-driven (`BlockId` and properties, never block-name strings), and
 //! so is every pressed-block answer: the numbers live in the rows, the code reads them.
@@ -30,6 +41,7 @@ use crate::basis::cell::{StateId, WaterContainer, WorldMut, DIRECTION};
 use crate::cell_state::CellState;
 use crate::fluid::FlowKind;
 use crate::neighbor::update_flags;
+use crate::math;
 use crate::sensors::{self, Map, Sensor, Support};
 use crate::{Aabb, BlockPos, Vec3};
 
@@ -1851,5 +1863,834 @@ pub fn command_chain_step(cell: ChainCell) -> ChainStep {
         (true, false) => ChainStep::Breaks,
         (false, _) => ChainStep::Continues,
     }
+}
+
+// ============================================================================
+// 10. Wither: the spawn phase's blast, the three heads, and the shield at half health
+// ============================================================================
+
+/// `EntityTypes.<clinit>@6783-6789`: `sized(0.9f, 3.5f)`.
+pub const WITHER_WIDTH: f32 = 0.9;
+pub const WITHER_HEIGHT: f32 = 3.5;
+/// `WitherBoss.INVULNERABLE_TICKS`: the spawn phase, and the denominator of its progress bar.
+pub const WITHER_INVULNERABLE_TICKS: i32 = 220;
+/// `createAttributes@3-9`: `MAX_HEALTH`.
+pub const WITHER_MAX_HEALTH: f32 = 300.0;
+/// `createAttributes@12-27`: `MOVEMENT_SPEED` and `FLYING_SPEED` are one number; the flying control
+/// reads whichever the feet say (`speed = onGround ? MOVEMENT_SPEED : FLYING_SPEED`).
+pub const WITHER_FLIGHT_SPEED: f32 = 0.6000000238418579;
+/// `createAttributes@30-36`: `FOLLOW_RANGE`.
+pub const WITHER_FOLLOW_RANGE: f32 = 40.0;
+/// `createAttributes@39-45`: `ARMOR`.
+pub const WITHER_ARMOR: f32 = 4.0;
+/// `<init>@110-113`: `xpReward`.
+pub const WITHER_XP: i32 = 50;
+/// `<init>@48-84`: the boss bar's name is `Mth.createInsecureUUID(random)` — two `nextLong` draws,
+/// taken before the body has ticked once.
+pub const WITHER_BAR_DRAWS: usize = 2;
+/// `customServerAiStep@33-54`: the phase's last tick detonates at the body's eye, radius seven.
+pub const WITHER_BLAST_RADIUS: f32 = 7.0;
+/// `customServerAiStep@81-95`: the phase heals ten every ten ticks.
+pub const WITHER_PHASE_HEAL: f32 = 10.0;
+pub const WITHER_PHASE_HEAL_TICKS: i32 = 10;
+/// `customServerAiStep@711-723`: one health every twenty ticks, for as long as it lives.
+pub const WITHER_HEAL: f32 = 1.0;
+pub const WITHER_HEAL_TICKS: i32 = 20;
+/// `hurtServer@107-120`: a blow reloads the block-breaking counter, and hurries every head by three.
+pub const WITHER_BREAK_TICKS: i32 = 20;
+pub const WITHER_HURT_HEAD_HASTE: i32 = 3;
+/// `customServerAiStep@126-152`: a due head re-plans ten ticks out, plus a draw of ten.
+pub const WITHER_HEAD_PLAN: i32 = 10;
+pub const WITHER_HEAD_PLAN_DRAW: i32 = 10;
+/// `@173-188`: a head that has idled past fifteen plans darts at a drawn point instead.
+pub const WITHER_IDLE_HEAD_LIMIT: i32 = 15;
+/// `@191-198`: the dart's box — ten out on each horizontal axis, five up and five down.
+pub const WITHER_DART_X: f64 = 10.0;
+pub const WITHER_DART_Y: f64 = 5.0;
+/// `@318-351`: a head drops a mark past nine hundred squared — thirty blocks — or out of sight.
+pub const WITHER_HEAD_REACH_SQR: f64 = 900.0;
+/// `@372-398`: a head that kept its mark re-plans forty ticks out, plus a draw of twenty.
+pub const WITHER_HEAD_KEEP: i32 = 40;
+pub const WITHER_HEAD_KEEP_DRAW: i32 = 20;
+/// `TARGETING_CONDITIONS` (`<clinit>@67-82`): the range a head's scan holds.
+pub const WITHER_TARGETING_RANGE: f64 = 20.0;
+/// `@411-437`: the box that scan reads is the body's, twenty wide and eight tall.
+pub const WITHER_SCAN_WIDTH: f64 = 20.0;
+pub const WITHER_SCAN_HEIGHT: f64 = 8.0;
+/// `performRangedAttack(head, target)@24-49`: only the centre head rolls, and one in a thousand is a
+/// dangerous skull. The shot itself leaves from that head at `mark.y + eyeHeight * 0.5`.
+pub const WITHER_DANGEROUS_DRAW: f32 = 0.001;
+/// `aiStep@0-12` and `@88-104`: the flight's vertical drag and the dive's gain — `0.6` and `0.3`.
+pub const WITHER_FLIGHT_DRAG: f64 = 0.6;
+pub const WITHER_FLIGHT_PUSH: f64 = 0.3;
+/// `aiStep@53-84`: the body dives while it is under its mark, or unpowered within five blocks of it.
+pub const WITHER_DIVE_REACH: f64 = 5.0;
+/// `aiStep@151-160`: the horizontal chase starts past three blocks, nine squares.
+pub const WITHER_CHASE_SQR: f64 = 9.0;
+/// `aiStep@217-225`: the yaw follows the flight past 0.05 of horizontal speed squared.
+pub const WITHER_TURN_SQR: f64 = 0.05;
+/// `aiStep@436-477`: a head turns forty degrees of pitch and ten of yaw in a tick.
+pub const WITHER_HEAD_PITCH: f32 = 40.0;
+pub const WITHER_HEAD_YAW: f32 = 10.0;
+/// `getHeadY@0-26`: the centre head three blocks up, the two side heads two and a fifth.
+pub const WITHER_CENTRE_HEAD_HEIGHT: f32 = 3.0;
+pub const WITHER_SIDE_HEAD_HEIGHT: f32 = 2.2;
+/// `getHeadX@34-50`: the side heads sit 1.3 blocks out along the body's yaw.
+pub const WITHER_HEAD_SPREAD: f64 = 1.3;
+
+/// `WitherBoss.customServerAiStep@0-98`: while the spawn phase runs, this is the whole tick — the
+/// jar returns at `@98` before the heads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WitherPhase {
+    /// What `setInvulnerableTicks` writes: the count, one lower.
+    pub ticks: i32,
+    /// `bossEvent.setProgress(1.0f - ticks / 220.0f)`.
+    pub progress: f32,
+    /// `ticks <= 0`: the blast at radius seven, and the level event 1023 at the body's cell.
+    pub bursts: bool,
+    /// `tickCount % 10 == 0`: ten health back, whatever the health stood at.
+    pub heals: bool,
+}
+
+/// `customServerAiStep@0-98`: `None` is a phase over, and then the heads' turn runs instead.
+pub fn wither_spawn_phase(invulnerable_ticks: i32, tick_count: i32) -> Option<WitherPhase> {
+    if invulnerable_ticks <= 0 {
+        return None;
+    }
+    let ticks = invulnerable_ticks - 1;
+    Some(WitherPhase {
+        ticks,
+        progress: 1.0 - ticks as f32 / WITHER_INVULNERABLE_TICKS as f32,
+        bursts: ticks <= 0,
+        heals: tick_count % WITHER_PHASE_HEAL_TICKS == 0,
+    })
+}
+
+/// `makeInvulnerable@0-27`: the phase restarts at its full count, the bar rewinds, and the health is
+/// a third of the maximum — the phase then heals back what the fight takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WitherSpawn {
+    pub ticks: i32,
+    pub health: f32,
+    pub progress: f32,
+}
+
+/// `makeInvulnerable@0-27`.
+pub fn wither_make_invulnerable(max_health: f32) -> WitherSpawn {
+    WitherSpawn { ticks: WITHER_INVULNERABLE_TICKS, health: max_health / 3.0, progress: 0.0 }
+}
+
+/// `isPowered@0-19`: `health <= maxHealth / 2` — the state that turns an arrow or a wind charge away
+/// (`hurtServer@52-82`), and the one the wither keeps for the rest of the fight.
+pub fn wither_is_powered(health: f32, max_health: f32) -> bool {
+    health <= max_health / 2.0
+}
+
+/// The answers `hurtServer@0-106` asks, in the jar's order. `isInvulnerableTo` is the first gate and
+/// `WitherBoss` overrides it to `false`, so it never fires and is not a column here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WitherBlow {
+    pub immune_tag: bool,
+    pub by_wither: bool,
+    pub spawn_phase: bool,
+    pub bypasses_invulnerability: bool,
+    pub powered: bool,
+    pub by_arrow_or_wind_charge: bool,
+    pub by_wither_friend: bool,
+}
+
+/// `hurtServer@0-106`: five refusals turn the blow away; a blow that passes reaches `super`.
+pub fn wither_accepts_blow(blow: WitherBlow) -> bool {
+    !(blow.immune_tag
+        || blow.by_wither
+        || (blow.spawn_phase && !blow.bypasses_invulnerability)
+        || (blow.powered && blow.by_arrow_or_wind_charge)
+        || blow.by_wither_friend)
+}
+
+/// `hurtServer@107-149`: a blow that passes reloads the break counter to twenty when it had run out,
+/// and hurries every head's idle count by three.
+pub fn wither_blow_hurries(destroy_blocks_tick: i32, idle_head_updates: [i32; 3]) -> (i32, [i32; 3]) {
+    let tick = if destroy_blocks_tick > 0 { destroy_blocks_tick } else { WITHER_BREAK_TICKS };
+    (tick, idle_head_updates.map(|idle| idle + WITHER_HURT_HEAD_HASTE))
+}
+
+/// What `aiStep@0-249` leaves of the body: the velocity it flies with, and the yaw that flight sets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WitherFlight {
+    pub velocity: Vec3,
+    pub y_rot: f32,
+}
+
+/// `WitherBoss.aiStep@0-249`: the vertical drag, the dive at the centre head's mark, the horizontal
+/// chase past nine squares, and the yaw the flight sets. `mark` is that mark's position — the body's
+/// own `y` is read for the height against it. The dive is `y < mark.y || (!powered && y < mark.y +
+/// 5)`, and both the dive and the chase pull by the same `0.3` against the same `0.6`.
+pub fn wither_flight(
+    velocity: Vec3,
+    position: Vec3,
+    mark: Option<Vec3>,
+    powered: bool,
+    y_rot: f32,
+) -> WitherFlight {
+    let mut velocity = Vec3::new(velocity.x, velocity.y * WITHER_FLIGHT_DRAG, velocity.z);
+    if let Some(mark) = mark {
+        let mut dy = velocity.y;
+        if position.y < mark.y || (!powered && position.y < mark.y + WITHER_DIVE_REACH) {
+            dy = dy.max(0.0);
+            dy = dy + WITHER_FLIGHT_PUSH - dy * WITHER_FLIGHT_DRAG;
+        }
+        velocity = Vec3::new(velocity.x, dy, velocity.z);
+        let toward = Vec3::new(mark.x - position.x, 0.0, mark.z - position.z);
+        if toward.horizontal_sqr() > WITHER_CHASE_SQR {
+            let aim = toward.normalize();
+            velocity = Vec3::new(
+                velocity.x + aim.x * WITHER_FLIGHT_PUSH - velocity.x * WITHER_FLIGHT_DRAG,
+                velocity.y,
+                velocity.z + aim.z * WITHER_FLIGHT_PUSH - velocity.z * WITHER_FLIGHT_DRAG,
+            );
+        }
+    }
+    let y_rot = if velocity.horizontal_sqr() > WITHER_TURN_SQR {
+        (math::atan2(velocity.z, velocity.x) as f32) * 57.295776 - 90.0
+    } else {
+        y_rot
+    };
+    WitherFlight { velocity, y_rot }
+}
+
+/// `WitherBoss.rotlerp@0-34`: `wrapDegrees` the turn, hold it inside `±limit`, and add — the sum is
+/// not wrapped, which is what separates this one from `Mth.rotlerp` (a body's yaw, `mob`'s).
+fn wither_rotlerp(from: f32, to: f32, limit: f32) -> f32 {
+    let mut turn = math::wrap_degrees(to - from);
+    if turn > limit {
+        turn = limit;
+    }
+    if turn < -limit {
+        turn = -limit;
+    }
+    from + turn
+}
+
+/// `getHeadX@9-50` and `getHeadZ@9-50`: the centre head sits on the body; a side head sits
+/// `1.3 * scale` out along `yBodyRot + 180 * (i - 1)` degrees — `cos` on x, `sin` on z, both read as
+/// the jar's floats and then widened.
+pub fn wither_head_offset(head: usize, body_rot: f32, scale: f32) -> (f64, f64) {
+    if head == 0 {
+        return (0.0, 0.0);
+    }
+    let angle = (body_rot + (180 * (head as i32 - 1)) as f32) * 0.017453292f32;
+    let reach = WITHER_HEAD_SPREAD * scale as f64;
+    (math::cos(angle as f64) as f64 * reach, math::sin(angle as f64) as f64 * reach)
+}
+
+/// `getHeadY@0-26`: `y + (i > 0 ? 2.2f : 3.0f) * scale`, the product taken as a float and the sum as
+/// a double — so this is the offset, and the caller widens it.
+pub fn wither_head_height(head: usize, scale: f32) -> f32 {
+    let height = if head > 0 { WITHER_SIDE_HEAD_HEIGHT } else { WITHER_CENTRE_HEAD_HEIGHT };
+    height * scale
+}
+
+/// `aiStep@293-507`: a side head turns toward its mark's eyes by two `rotlerp`s — forty degrees of
+/// pitch, ten of yaw. With no mark only its yaw moves, back toward the body's; its pitch stands.
+pub fn wither_head_angles(
+    head: Vec3,
+    mark_eye: Option<Vec3>,
+    x_rot: f32,
+    y_rot: f32,
+    body_rot: f32,
+) -> (f32, f32) {
+    let Some(eye) = mark_eye else {
+        return (x_rot, wither_rotlerp(y_rot, body_rot, WITHER_HEAD_YAW));
+    };
+    let (dx, dy, dz) = (eye.x - head.x, eye.y - head.y, eye.z - head.z);
+    let flat = (dx * dx + dz * dz).sqrt();
+    let yaw = (math::atan2(dz, dx) * 57.2957763671875) as f32 - 90.0;
+    let pitch = (-(math::atan2(dy, flat) * 57.2957763671875)) as f32;
+    (wither_rotlerp(x_rot, pitch, WITHER_HEAD_PITCH), wither_rotlerp(y_rot, yaw, WITHER_HEAD_YAW))
+}
+
+/// The answers `customServerAiStep@104-490` reads of one head, in the jar's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WitherHeadPlan {
+    /// `@111-123`: `tickCount >= nextHeadUpdate[i - 1]`.
+    pub due: bool,
+    /// `@173`: `++idleHeadUpdates[i - 1]` — the count that increment leaves.
+    pub idle: i32,
+    /// `@153`: the difficulty is NORMAL or HARD; on EASY and on PEACEFUL no head darts.
+    pub darts_allowed: bool,
+    /// `@304`: `getAlternativeTarget(i) > 0`.
+    pub has_mark: bool,
+    /// `@318-351`: the mark is there, attackable, within thirty blocks and in sight.
+    pub mark_holds: bool,
+}
+
+/// What one head's turn does, `customServerAiStep@104-490`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WitherHeadTurn {
+    /// `@126-152`: `nextHeadUpdate[i - 1] = tickCount + 10 + nextInt(10)`.
+    pub replans: bool,
+    /// `@173-286`: the head fires at a drawn point, and its idle count starts again at zero.
+    pub darts: bool,
+    /// `@354-357`: the mark is dropped — `setAlternativeTarget(i, 0)`.
+    pub drops_mark: bool,
+    /// `@363-398`: the head fires at the mark it kept, re-plans forty ticks out, and clears its idle
+    /// count. It fires even on the tick it darted: the dart is above that branch, not instead of it.
+    pub fires: bool,
+    /// `@411-484`: with no mark the head scans its box and takes one of the bodies it finds.
+    pub scans: bool,
+}
+
+/// `customServerAiStep@104-490`: the plan, the dart, the mark's answer and the scan, in one row. A
+/// dropped mark does not scan on the same tick — the jar's `if (id > 0)` is the whole of it.
+pub fn wither_head_turn(plan: WitherHeadPlan) -> WitherHeadTurn {
+    let replans = plan.due;
+    let darts = plan.due && plan.darts_allowed && plan.idle > WITHER_IDLE_HEAD_LIMIT;
+    WitherHeadTurn {
+        replans,
+        darts,
+        drops_mark: plan.has_mark && !plan.mark_holds,
+        fires: plan.has_mark && plan.mark_holds,
+        scans: !plan.has_mark,
+    }
+}
+
+/// `@126-152`: the head's next plan is ten ticks out, plus `nextInt(10)`.
+pub fn wither_head_plan_tick(tick_count: i32, draw: i32) -> i32 {
+    tick_count + WITHER_HEAD_PLAN + draw
+}
+
+/// `@372-398`: a head that kept its mark plans forty ticks out, plus `nextInt(20)`.
+pub fn wither_head_keep_tick(tick_count: i32, draw: i32) -> i32 {
+    tick_count + WITHER_HEAD_KEEP + draw
+}
+
+/// `@318-351`: the four questions a marked head asks of the body it had — `distanceToSqr > 900.0`
+/// drops it, and so does a body that is gone, unattackable, or in cover.
+pub fn wither_head_keeps_mark(present: bool, attackable: bool, distance_sqr: f64, in_sight: bool) -> bool {
+    present && attackable && distance_sqr <= WITHER_HEAD_REACH_SQR && in_sight
+}
+
+/// `@200-273`: `Mth.nextDouble(random, x - 10, x + 10)` on each horizontal axis, five up and down on
+/// the third. `Mth.nextDouble` is `a + draw * (b - a)`, the draw under one.
+pub fn wither_head_dart(centre: Vec3, draws: [f64; 3]) -> Vec3 {
+    let axis = |a: f64, b: f64, draw: f64| a + draw * (b - a);
+    Vec3::new(
+        axis(centre.x - WITHER_DART_X, centre.x + WITHER_DART_X, draws[0]),
+        axis(centre.y - WITHER_DART_Y, centre.y + WITHER_DART_Y, draws[1]),
+        axis(centre.z - WITHER_DART_X, centre.z + WITHER_DART_X, draws[2]),
+    )
+}
+
+/// `performRangedAttack(head, target)@24-49`: head 0 rolls one `nextFloat` against a thousandth; every
+/// other head's skull is a plain one and takes no draw at all.
+pub fn wither_skull_is_dangerous(head: usize, draw: f32) -> bool {
+    head == 0 && draw < WITHER_DANGEROUS_DRAW
+}
+
+/// `customServerAiStep@521-708`: the counter falls by one a tick, and the pass runs on the tick that
+/// reaches zero — twenty ticks after the blow that loaded it. The pass walks `betweenClosed` over
+/// `floor(width / 2 + 1)` on both horizontal axes and `floor(height)` up from the feet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WitherBreak {
+    pub tick: i32,
+    pub breaks: bool,
+    pub across: i32,
+    pub up: i32,
+}
+
+/// `customServerAiStep@521-561`.
+pub fn wither_break(destroy_blocks_tick: i32, width: f32, height: f32, mob_griefing: bool) -> WitherBreak {
+    let tick = if destroy_blocks_tick > 0 { destroy_blocks_tick - 1 } else { destroy_blocks_tick };
+    WitherBreak {
+        tick,
+        breaks: destroy_blocks_tick > 0 && tick == 0 && mob_griefing,
+        across: math::floor_f32(width / 2.0 + 1.0),
+        up: math::floor_f32(height),
+    }
+}
+
+/// `canDestroy@0-22`: not air, and not `#wither_immune`.
+pub fn wither_can_destroy(air: bool, immune: bool) -> bool {
+    !air && !immune
+}
+
+/// `checkDespawn@0-33`: a peaceful world with no place for the wither discards it. Any other world
+/// writes `noActionTime = 0`, so the wither never counts idle ticks and never despawns.
+pub fn wither_despawns(peaceful: bool, allowed_in_peaceful: bool) -> bool {
+    peaceful && !allowed_in_peaceful
+}
+
+/// `customServerAiStep@711-723`: one health every twenty ticks.
+pub fn wither_heals(tick_count: i32) -> bool {
+    tick_count % WITHER_HEAL_TICKS == 0
+}
+
+/// `customServerAiStep@726-739`: `bossEvent.setProgress(health / maxHealth)`.
+pub fn wither_health_progress(health: f32, max_health: f32) -> f32 {
+    health / max_health
+}
+
+// ============================================================================
+// 11. Warden: the anger table, the darkness's hundred-and-twentieth tick, and the sonic boom
+// ============================================================================
+
+/// `EntityTypes.<clinit>@6612-6618`: `sized(0.9f, 2.9f)`.
+pub const WARDEN_WIDTH: f32 = 0.9;
+pub const WARDEN_HEIGHT: f32 = 2.9;
+/// `EntityTypes.<clinit>@6633-6641`: `attach(WARDEN_CHEST, 0.0f, 1.6f, 0.0f)`, the boom's origin.
+pub const WARDEN_CHEST_HEIGHT: f32 = 1.6;
+/// `Warden.createAttributes@3-9`: `MAX_HEALTH`.
+pub const WARDEN_MAX_HEALTH: f32 = 500.0;
+/// `createAttributes@12-18`: `MOVEMENT_SPEED` — the warden's `MOVEMENT_SPEED_WHEN_FIGHTING`, its one
+/// speed.
+pub const WARDEN_SPEED: f32 = 0.30000001192092896;
+/// `createAttributes@21-25`: `KNOCKBACK_RESISTANCE` — a warden is not knocked back at all.
+pub const WARDEN_KNOCKBACK_RESISTANCE: f32 = 1.0;
+/// `createAttributes@28-34`: `ATTACK_KNOCKBACK`.
+pub const WARDEN_ATTACK_KNOCKBACK: f32 = 1.5;
+/// `createAttributes@37-43`: `ATTACK_DAMAGE`.
+pub const WARDEN_ATTACK_DAMAGE: f32 = 30.0;
+/// `createAttributes@46-52`: `FOLLOW_RANGE`.
+pub const WARDEN_FOLLOW_RANGE: f32 = 24.0;
+/// `<init>@134-136`: `xpReward`.
+pub const WARDEN_XP: i32 = 5;
+/// `getSoundVolume@0`: four, twice a body's.
+pub const WARDEN_SOUND_VOLUME: f32 = 4.0;
+/// `getSecondsToDisableBlocking@0`: five seconds, the longest a shield is held down.
+pub const WARDEN_SECONDS_TO_DISABLE_BLOCKING: f32 = 5.0;
+/// `nextStep@0-7`: `moveDist + 0.55` — the warden's stride.
+pub const WARDEN_STEP: f32 = 0.55;
+/// `getDefaultDimensions@0-23`: a digging or emerging body is one block tall, its width unchanged.
+pub const WARDEN_DIGGING_HEIGHT: f32 = 1.0;
+/// `DARKNESS_RADIUS`, `DARKNESS_DURATION` and `DARKNESS_DISPLAY_LIMIT`: the effect's reach, the ticks
+/// it lasts, and the ticks the client shows it.
+pub const WARDEN_DARKNESS_RADIUS: i32 = 20;
+pub const WARDEN_DARKNESS_DURATION: i32 = 260;
+pub const WARDEN_DARKNESS_LIMIT: i32 = 200;
+/// `DARKNESS_INTERVAL` (`customServerAiStep@33-45`): the darkness lands on `(tickCount + id) % 120`.
+pub const WARDEN_DARKNESS_INTERVAL: i32 = 120;
+/// `ANGERMANAGEMENT_TICK_DELAY` (`@59-66`): the anger table is read on `tickCount % 20`.
+pub const WARDEN_ANGER_TICK: i32 = 20;
+/// `DEFAULT_ANGER`, `PROJECTILE_ANGER` and `ON_HURT_ANGER_BOOST`.
+pub const WARDEN_DEFAULT_ANGER: i32 = 35;
+pub const WARDEN_PROJECTILE_ANGER: i32 = 10;
+pub const WARDEN_ON_HURT_ANGER_BOOST: i32 = 20;
+/// `VIBRATION_COOLDOWN_TICKS`, `RECENT_PROJECTILE_TICK_THRESHOLD`, `PROJECTILE_ANGER_DISTANCE`.
+pub const WARDEN_VIBRATION_COOLDOWN: i32 = 40;
+pub const WARDEN_RECENT_PROJECTILE: i32 = 100;
+pub const WARDEN_PROJECTILE_DISTANCE: i32 = 30;
+/// `TOUCH_COOLDOWN_TICKS` (`doPush@20-33`): a body that has just been felt is not felt again.
+pub const WARDEN_TOUCH_COOLDOWN: i32 = 20;
+/// `TIME_TO_USE_MELEE_UNTIL_SONIC_BOOM`: how long the fists are preferred to the boom.
+pub const WARDEN_MELEE_UNTIL_SONIC_BOOM: i32 = 200;
+/// `AngerManagement.MAX_ANGER`: the cap on one suspect's row.
+pub const ANGER_MAX: i32 = 150;
+/// `AngerManagement.CONVERSION_DELAY`: the carried uuids are folded in every second tick.
+pub const ANGER_CONVERSION_DELAY: i32 = 2;
+
+/// `AngerLevel` (`<clinit>`): three rungs, each with the anger it starts at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AngerLevel {
+    Calm,
+    Agitated,
+    Angry,
+}
+
+impl AngerLevel {
+    /// `getMinimumAnger`: `CALM` 0, `AGITATED` 40, `ANGRY` 80.
+    pub const fn minimum_anger(self) -> i32 {
+        match self {
+            AngerLevel::Calm => 0,
+            AngerLevel::Agitated => 40,
+            AngerLevel::Angry => 80,
+        }
+    }
+
+    /// `isAngry`: the top rung alone, which is what erases a mark and what a warden booms at.
+    pub const fn is_angry(self) -> bool {
+        matches!(self, AngerLevel::Angry)
+    }
+}
+
+/// `AngerLevel.byAnger@0-37`: the jar walks `SORTED_LEVELS` upward and keeps the last whose minimum
+/// the anger reaches, so a hundred and fifty is `ANGRY` and thirty-nine is `CALM`.
+pub fn anger_level(anger: i32) -> AngerLevel {
+    if anger >= AngerLevel::Angry.minimum_anger() {
+        AngerLevel::Angry
+    } else if anger >= AngerLevel::Agitated.minimum_anger() {
+        AngerLevel::Agitated
+    } else {
+        AngerLevel::Calm
+    }
+}
+
+/// `AngerManagement.increaseAnger@1-89`: the suspect's row rises by `amount` under `MAX_ANGER`; a
+/// suspect the table has not held before takes the anger its uuid carried (`@42-61`) — the entry the
+/// conversion kept while the body was out of the world — and only then joins the sorted list.
+pub fn anger_increase(row: Option<i32>, carried: Option<i32>, amount: i32) -> i32 {
+    let risen = (row.unwrap_or(0) + amount).min(ANGER_MAX);
+    if row.is_some() { risen } else { risen.max(carried.unwrap_or(0)) }
+}
+
+/// `AngerManagement.tick@1-24`: the delay falls first, and the tick that takes it to zero or below
+/// folds the carried uuids in and starts the delay again at two.
+pub fn anger_converts(conversion_delay: i32) -> (i32, bool) {
+    let delay = conversion_delay - 1;
+    if delay <= 0 { (ANGER_CONVERSION_DELAY, true) } else { (delay, false) }
+}
+
+/// `AngerManagement.tick@62-98`: a carried uuid loses one anger a tick, and an entry at one or less
+/// leaves the table.
+pub fn anger_decay(anger: i32) -> Option<i32> {
+    if anger <= 1 { None } else { Some(anger - 1) }
+}
+
+/// `Entity.RemovalReason`, the three the anger table carries a row through before handing its anger
+/// to the uuid (`AngerManagement.tick@217-270`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AngerRemoval {
+    ChangedDimension,
+    UnloadedToChunk,
+    UnloadedWithPlayer,
+}
+
+/// What one suspect's row leaves of a tick (`AngerManagement.tick@141-285`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AngerRow {
+    /// The anger the row holds after the tick; `None` is a row that left the table.
+    pub anger: Option<i32>,
+    /// The anger handed to the uuid's table, which the next body carrying that uuid inherits.
+    pub carried: Option<i32>,
+}
+
+/// `tick@141-285`: a row leaves when its anger is at most one, when the filter refuses the body, or
+/// when the body has left the world. A body that left through one of the three reasons hands
+/// `anger - 1` to its uuid; a body still in the world just loses one, and stays.
+pub fn anger_row(anger: i32, keeps: bool, removal: Option<AngerRemoval>) -> AngerRow {
+    if anger > 1 && keeps && removal.is_none() {
+        AngerRow { anger: Some(anger - 1), carried: None }
+    } else {
+        AngerRow { anger: None, carried: (anger > 1 && removal.is_some()).then(|| anger - 1) }
+    }
+}
+
+/// What an angering call does beyond the number, `increaseAngerAt@0-88`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WardenListening {
+    /// The guard: `!isNoAi() && canTargetEntity(e)`. A guard that fails does nothing at all.
+    pub angers: bool,
+    /// `@15-16`: `WardenAi.setDigCooldown`, so the warden is not caught in the ground.
+    pub digs: bool,
+    /// `@47-77`: a player that was not the mark, taken to `ANGRY`, erases `ATTACK_TARGET`.
+    pub erases_mark: bool,
+    /// `@80-85`: the listening sound, played when the caller asked for one and the warden is not
+    /// roaring. `asks_for_sound` is that conjunction.
+    pub hears: bool,
+}
+
+/// `increaseAngerAt(e, n, sound)` (`@0-88`): `was_player` is `!(getTarget() instanceof Player)`.
+pub fn warden_listens(
+    gated: bool,
+    is_player: bool,
+    was_player: bool,
+    anger: i32,
+    asks_for_sound: bool,
+) -> WardenListening {
+    WardenListening {
+        angers: gated,
+        digs: gated,
+        erases_mark: gated && is_player && was_player && anger_level(anger).is_angry(),
+        hears: gated && asks_for_sound,
+    }
+}
+
+/// `hurtServer@32-42`: `ANGRY.getMinimumAnger() + ON_HURT_ANGER_BOOST` — a hundred for one blow.
+pub fn warden_blow_anger() -> i32 {
+    AngerLevel::Angry.minimum_anger() + WARDEN_ON_HURT_ANGER_BOOST
+}
+
+/// `hurtServer@45-96`: the blow takes the mark only while `ATTACK_TARGET` is empty, and only from a
+/// blow that was direct or a body within five blocks — `closerThan` is strict, so five blocks is out.
+pub fn warden_blow_sets_mark(has_mark: bool, direct: bool, within_five: bool) -> bool {
+    !has_mark && (direct || within_five)
+}
+
+/// What a warden tick reads of its two clocks (`customServerAiStep@33-91`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WardenTick {
+    pub darkness: bool,
+    pub anger: bool,
+}
+
+/// `customServerAiStep@33-91`: the darkness on `(tickCount + id) % 120`, the anger table on
+/// `tickCount % 20`. The brain's tick and the activity update are the caller's.
+pub fn warden_tick(tick_count: i32, id: i32) -> WardenTick {
+    WardenTick {
+        darkness: (tick_count + id) % WARDEN_DARKNESS_INTERVAL == 0,
+        anger: tick_count % WARDEN_ANGER_TICK == 0,
+    }
+}
+
+/// `doPush@0-54`: the shove's anger runs while the body is not no-AI and holds no touch cooldown. The
+/// cooldown is then written for twenty ticks, the anger taken, and the disturbance located.
+pub fn warden_feels_push(no_ai: bool, touch_cooldown: bool) -> bool {
+    !no_ai && !touch_cooldown
+}
+
+/// The nine questions `canTargetEntity@0-99` asks, in the jar's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WardenTarget {
+    pub living: bool,
+    pub same_level: bool,
+    pub no_creative_or_spectator: bool,
+    pub not_allied: bool,
+    pub not_armor_stand: bool,
+    pub not_warden: bool,
+    pub not_invulnerable: bool,
+    pub not_dead_or_dying: bool,
+    pub in_world_border: bool,
+}
+
+/// `canTargetEntity@0-99`: every gate must pass; one that closes makes the body no enemy at all.
+pub fn warden_can_target(target: WardenTarget) -> bool {
+    target.living
+        && target.same_level
+        && target.no_creative_or_spectator
+        && target.not_allied
+        && target.not_armor_stand
+        && target.not_warden
+        && target.not_invulnerable
+        && target.not_dead_or_dying
+        && target.in_world_border
+}
+
+/// `isDiggingOrEmerging@0-25`: the pose the warden's gates all read.
+pub fn warden_digging(digging: bool, emerging: bool) -> bool {
+    digging || emerging
+}
+
+/// `isInvulnerableTo@0-25`: a digging or emerging warden takes nothing that does not bypass
+/// invulnerability; anything else is `super`'s answer, which this row does not state.
+pub fn warden_invulnerable(digging_or_emerging: bool, bypasses: bool) -> bool {
+    digging_or_emerging && !bypasses
+}
+
+/// `ignoreExplosion@0-4`: a body in the ground is not thrown by a blast.
+pub fn warden_ignores_explosion(digging_or_emerging: bool) -> bool {
+    digging_or_emerging
+}
+
+/// `getDefaultDimensions@0-23`: a digging body keeps its width and stands one block tall.
+pub fn warden_height(digging_or_emerging: bool) -> f32 {
+    if digging_or_emerging { WARDEN_DIGGING_HEIGHT } else { WARDEN_HEIGHT }
+}
+
+/// `isPushable@0-19`: a body in the ground is not pushed.
+pub fn warden_pushable(digging_or_emerging: bool) -> bool {
+    !digging_or_emerging
+}
+
+/// `nextStep@0-7`: `moveDist + 0.55`.
+pub fn warden_next_step(move_dist: f32) -> f32 {
+    move_dist + WARDEN_STEP
+}
+
+/// `SonicBoom.COOLDOWN`: the memory `stop@0-6` writes, and the one `doHurtTarget@20-23` writes — so a
+/// fist and a boom cannot land within forty ticks of each other.
+pub const SONIC_BOOM_COOLDOWN: i32 = 40;
+/// `SonicBoom.DURATION` (`<clinit>@9-15`): `Mth.ceil(60.0f)`, the behaviour's length.
+pub const SONIC_BOOM_DURATION: i32 = 60;
+/// `SonicBoom.TICKS_BEFORE_PLAYING_SOUND` (`<clinit>@0-6`): `Mth.ceil(34.0)` — the charge, and the
+/// tick the boom lands on.
+pub const SONIC_BOOM_SOUND_DELAY: i32 = 34;
+/// `tick@56-63`: the sound cooldown written on the tick the boom lands is
+/// `DURATION - TICKS_BEFORE_PLAYING_SOUND`, so one behaviour can boom only once.
+pub const SONIC_BOOM_SOUND_COOLDOWN: i32 = SONIC_BOOM_DURATION - SONIC_BOOM_SOUND_DELAY;
+/// `checkExtraStartConditions@17-26`: `closerThan(target, 15.0, 20.0)`.
+pub const SONIC_BOOM_REACH: f64 = 15.0;
+pub const SONIC_BOOM_REACH_Y: f64 = 20.0;
+/// `lambda$tick$2@131-134`: ten damage, a boom's, whatever the warden's fist does.
+pub const SONIC_BOOM_DAMAGE: f32 = 10.0;
+/// `KNOCKBACK_HORIZONTAL` and `KNOCKBACK_VERTICAL`: the push a landed boom gives, both scaled by
+/// `1 - knockback resistance`.
+pub const SONIC_BOOM_KNOCKBACK: f64 = 2.5;
+pub const SONIC_BOOM_KNOCKBACK_Y: f64 = 0.5;
+/// `start@42-49` and `lambda$tick$2@111-118`: the charge and the boom both play at volume three.
+pub const SONIC_BOOM_SOUND_VOLUME: f32 = 3.0;
+/// `lambda$tick$2@40-51`: the rays run from one to `floor(length) + 7`.
+pub const SONIC_BOOM_RAYS: i32 = 7;
+
+/// `Entity.closerThan(Entity, double, double)`: the horizontal distance squared under the first
+/// bound's square and the height's under the second's, strict on both.
+pub fn sonic_boom_in_range(dx: f64, dy: f64, dz: f64) -> bool {
+    dx * dx + dz * dz < SONIC_BOOM_REACH * SONIC_BOOM_REACH
+        && dy * dy < SONIC_BOOM_REACH_Y * SONIC_BOOM_REACH_Y
+}
+
+/// What the boom's tick does (`SonicBoom.tick@0-110`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SonicBoomTick {
+    /// `@50-64`: the sound cooldown is written, so this behaviour cannot boom twice.
+    pub arms: bool,
+    /// `@67-107`: the mark is still in reach, and the boom lands.
+    pub boom: bool,
+}
+
+/// `SonicBoom.tick@0-110`: the tick that finds neither memory writes the sound cooldown and only
+/// then, if the mark is still in reach, lands the boom. `age` counts the behaviour's own ticks, so
+/// the memory `start` sets for thirty-four is absent from the thirty-fourth on.
+pub fn sonic_boom_tick(age: i32, sound_cooldown: bool, in_reach: bool) -> SonicBoomTick {
+    let armed = age >= SONIC_BOOM_SOUND_DELAY && !sound_cooldown;
+    SonicBoomTick { arms: armed, boom: armed && in_reach }
+}
+
+/// `lambda$tick$2@0-51`: the rays leave the warden's chest along the normalized line to the mark's
+/// eyes, one a block, up to `floor(length) + 7` — the loop runs `1..<that`, so it draws one fewer
+/// than this bound.
+pub fn sonic_boom_rays(chest: Vec3, eye: Vec3) -> (Vec3, i32) {
+    let line = eye.minus(chest);
+    (line.normalize(), math::floor(line.length_sqr().sqrt()) + SONIC_BOOM_RAYS)
+}
+
+/// `lambda$tick$2@140-195`: a landed boom pushes the mark by `2.5 * (1 - resistance)` along the ray's
+/// horizontal and `0.5 * (1 - resistance)` along its height. A mark with full resistance is not moved.
+pub fn sonic_boom_push(direction: Vec3, knockback_resistance: f64) -> Vec3 {
+    let share = 1.0 - knockback_resistance;
+    let horizontal = SONIC_BOOM_KNOCKBACK * share;
+    let vertical = SONIC_BOOM_KNOCKBACK_Y * share;
+    Vec3::new(direction.x * horizontal, direction.y * vertical, direction.z * horizontal)
+}
+
+// ============================================================================
+// 12. Iron golem: a halved damage roll, a crackiness band, and the ingot that heals twenty-five
+// ============================================================================
+
+/// `IronGolem.createAttributes@3-9`: `MAX_HEALTH`.
+pub const IRON_GOLEM_MAX_HEALTH: f32 = 100.0;
+/// `createAttributes@12-18`: `MOVEMENT_SPEED`.
+pub const IRON_GOLEM_SPEED: f32 = 0.25;
+/// `createAttributes@21-25`: `KNOCKBACK_RESISTANCE` — a golem is not knocked back at all.
+pub const IRON_GOLEM_KNOCKBACK_RESISTANCE: f32 = 1.0;
+/// `createAttributes@28-34`: `ATTACK_DAMAGE`.
+pub const IRON_GOLEM_ATTACK_DAMAGE: f32 = 15.0;
+/// `createAttributes@37-41`: `STEP_HEIGHT`.
+pub const IRON_GOLEM_STEP_HEIGHT: f32 = 1.0;
+/// `IRON_INGOT_HEAL_AMOUNT` (`mobInteract@27-30`).
+pub const IRON_INGOT_HEAL: f32 = 25.0;
+/// `PERSISTENT_ANGER_TIME = TimeUtil.rangeOfSeconds(20, 39)` (`<clinit>@11-18`), read as
+/// `UniformInt.of(400, 780)` and sampled `min + nextInt(max - min + 1)`.
+pub const IRON_GOLEM_ANGER_TICKS: i32 = 400;
+pub const IRON_GOLEM_ANGER_DRAW: i32 = 381;
+/// `doHurtTarget@0-3`: `attackAnimationTick = 10`.
+pub const IRON_GOLEM_ATTACK_ANIMATION: i32 = 10;
+/// `offerFlower@0-39`: an offer is four hundred ticks and event 11; a refusal is none and event 34.
+pub const IRON_GOLEM_OFFER_TICKS: i32 = 400;
+pub const IRON_GOLEM_OFFER_EVENT: i32 = 11;
+pub const IRON_GOLEM_REFUSE_EVENT: i32 = 34;
+/// `doHurtTarget@97-105`: `0.4 * max(0, 1 - knockback resistance)` blocks of lift.
+pub const IRON_GOLEM_KNOCKBACK_LIFT: f64 = 0.4000000059604645;
+/// `canSpawnSprintParticle@0-32`: past `2.500000277905201E-7` of horizontal speed squared, and one
+/// draw of five.
+pub const IRON_GOLEM_SPRINT_SQR: f64 = 2.500000277905201e-7;
+pub const IRON_GOLEM_SPRINT_DRAW: i32 = 5;
+/// `doPush@14-33`: one shove in twenty turns an `Enemy` that is not a creeper into a mark.
+pub const IRON_GOLEM_PUSH_DRAW: i32 = 20;
+/// `Crackiness.GOLEM`'s three breakpoints (`Crackiness.<clinit>@0-15`, `@11-18`): the fraction is
+/// `health / maxHealth`, and the bands below a quarter, a half and three quarters are `HIGH`,
+/// `MEDIUM` and `LOW`.
+pub const IRON_GOLEM_CRACK_HIGH: f32 = 0.25;
+pub const IRON_GOLEM_CRACK_MEDIUM: f32 = 0.5;
+pub const IRON_GOLEM_CRACK_LOW: f32 = 0.75;
+
+/// `doHurtTarget@12-42`: `f1 = (int) f > 0 ? f / 2 + nextInt((int) f) : f` — the golem hits for half
+/// its attack damage plus a whole draw of it, so fifteen lands between 7.5 and 21.5.
+pub fn iron_golem_damage(attack_damage: f32, draw: i32) -> f32 {
+    if attack_damage as i32 > 0 { attack_damage / 2.0 + draw as f32 } else { attack_damage }
+}
+
+/// `doHurtTarget@97-123`: the lift a landed blow gives.
+pub fn iron_golem_lift(knockback_resistance: f64) -> f64 {
+    IRON_GOLEM_KNOCKBACK_LIFT * (1.0 - knockback_resistance).max(0.0)
+}
+
+/// `Crackiness.Level`: the four bands a damaged body is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Crackiness {
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+/// `Crackiness.byFraction@0-43` over `GOLEM`'s `(0.75f, 0.5f, 0.25f)`: three `fraction <` tests, from
+/// the highest band down, so a quarter exactly is `MEDIUM` and three quarters exactly is `NONE`.
+pub fn iron_golem_crackiness(fraction: f32) -> Crackiness {
+    if fraction < IRON_GOLEM_CRACK_HIGH {
+        Crackiness::High
+    } else if fraction < IRON_GOLEM_CRACK_MEDIUM {
+        Crackiness::Medium
+    } else if fraction < IRON_GOLEM_CRACK_LOW {
+        Crackiness::Low
+    } else {
+        Crackiness::None
+    }
+}
+
+/// `hurtServer@0-40`: the band is read before the blow, and a blow that moved it plays the damage
+/// sound at volume one.
+pub fn iron_golem_cracks(before: Crackiness, after: Crackiness) -> bool {
+    before != after
+}
+
+/// `doPush@0-41`: a shoved body that is an `Enemy`, is not a creeper, and draws a zero in twenty
+/// becomes the mark.
+pub fn iron_golem_shoves_into_mark(enemy: bool, creeper: bool, draw: i32) -> bool {
+    enemy && !creeper && draw == 0
+}
+
+/// `canSpawnSprintParticle@0-32`: a body moving horizontally, one tick in five.
+pub fn iron_golem_sprints(horizontal_sqr: f64, draw: i32) -> bool {
+    horizontal_sqr > IRON_GOLEM_SPRINT_SQR && draw == 0
+}
+
+/// `offerFlower@0-39`: the tick an offer leaves, and the event it broadcasts.
+pub fn iron_golem_flower(offering: bool) -> (i32, i32) {
+    if offering { (IRON_GOLEM_OFFER_TICKS, IRON_GOLEM_OFFER_EVENT) } else { (0, IRON_GOLEM_REFUSE_EVENT) }
+}
+
+/// `aiStep@4-35`: the attack and the offer counters each fall by one while they stand.
+pub fn iron_golem_animations(attack: i32, offer: i32) -> (i32, i32) {
+    let fall = |tick: i32| if tick > 0 { tick - 1 } else { tick };
+    (fall(attack), fall(offer))
+}
+
+/// `canAttack@0-36`: a player-made golem's enemies are never players, and no golem's is a creeper.
+pub fn iron_golem_can_attack(player_created: bool, mark_is_player: bool, mark_is_creeper: bool) -> bool {
+    !(player_created && mark_is_player) && !mark_is_creeper
+}
+
+/// What an iron ingot leaves (`mobInteract@20-93`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IronRepair {
+    /// The health the ingot leaves: `Mth.clamp(health + 25, 0, maxHealth)`, and nothing at all on a
+    /// body with no health left.
+    pub health: f32,
+    /// The repair sound's volume, `1 + (nextFloat - nextFloat) * 0.2`; `None` when nothing healed, and
+    /// then the interaction is a pass and the ingot is not spent.
+    pub volume: Option<f32>,
+}
+
+/// `mobInteract@20-93`.
+pub fn iron_golem_repair(health: f32, max_health: f32, draws: (f32, f32)) -> IronRepair {
+    let healed = if health > 0.0 { (health + IRON_INGOT_HEAL).min(max_health) } else { health };
+    let volume = (healed != health).then(|| 1.0 + (draws.0 - draws.1) * 0.2);
+    IronRepair { health: healed, volume }
+}
+
+/// `startPersistentAngerTimer@0-15`: `PERSISTENT_ANGER_TIME.sample(random)` — four hundred plus a draw
+/// of three hundred and eighty-one.
+pub fn iron_golem_anger_ticks(draw: i32) -> i32 {
+    IRON_GOLEM_ANGER_TICKS + draw
 }
 
