@@ -1381,6 +1381,9 @@ pub struct SimWorld<'a, W: World> {
     /// The End's fight, when the world has one: the dragon, its crystals and the counters between
     /// them. `None` in a world that never set one up, which is every world but the End's.
     pub arena: Option<SimArena>,
+    /// `ServerLevel.getDragonFight() != null`: the level is the End, whose constructor makes a fight
+    /// whether or not one ever ticks ([`SimWorld::enter_level`]). A crystal's tick reads it.
+    pub dragon_fight: bool,
     /// The world's items, in the order they were dropped: what a broken cell leaves behind.
     pub items: Vec<SimItem>,
     /// The world's primed TNT, in the order it was lit.
@@ -1472,6 +1475,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             arrows: Vec::new(),
             bullets: Vec::new(),
             arena: None,
+            dragon_fight: false,
             items: Vec::new(),
             tnt: Vec::new(),
             next_entity_id: 0,
@@ -5021,6 +5025,86 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.spawn_living(e)
     }
 
+    /// The level this world is: `overworld`, `the_nether` or `the_end` (with or without the
+    /// `minecraft:` prefix). The level's surface row ([`crate::entity_contact::DimensionSurface`]),
+    /// the water a bucket boils, and `ServerLevel.<init>`'s fight — made for the End's dimension
+    /// type alone — follow from the one name. `None` is a name no vanilla level has.
+    pub fn enter_level(&mut self, name: &str) -> Option<()> {
+        use crate::entity_contact::DimensionSurface;
+        let surface = match name.strip_prefix("minecraft:").unwrap_or(name) {
+            "overworld" => DimensionSurface::OVERWORLD,
+            "the_nether" => DimensionSurface::NETHER,
+            "the_end" => DimensionSurface::END,
+            _ => return None,
+        };
+        self.dimension = surface;
+        self.water_evaporates = surface.water_evaporates;
+        self.dragon_fight = surface == DimensionSurface::END;
+        Some(())
+    }
+
+    /// `EndCrystal.tick`'s server arm for every standing crystal: in a level with a fight, an empty
+    /// cell at the crystal's `blockPosition` takes `BaseFireBlock.getState` through
+    /// `setBlockAndUpdate` — the fire's `onPlace` spends the level's draw for its first turn. The
+    /// `time++` the client's bob reads is no field any judged path holds.
+    fn tick_crystals(&mut self) {
+        if !self.dragon_fight {
+            return;
+        }
+        for i in 0..self.living_entities.len() {
+            let e = &self.living_entities[i];
+            if e.kind != crate::crystal::END_CRYSTAL.name || e.removed || !e.alive {
+                continue;
+            }
+            let pos = crate::world::block_pos(e.position);
+            if self.cell(pos).is_air() {
+                let fire = self.fire_placed(pos);
+                self.set_cell_with_flags(pos, fire, update_flags::ALL);
+            }
+        }
+    }
+
+    /// `EndCrystal.hurtServer @0-104` on the crystal at `living_entities[i]`: any blow but the
+    /// dragon's removes it, and unless the blow was itself an explosion it bursts at its feet
+    /// ([`crate::blast::Blast::END_CRYSTAL`], through [`Self::execute_blast`]). Returns whether the
+    /// crystal went.
+    pub fn hurt_end_crystal(&mut self, i: usize, by_explosion: bool) -> bool {
+        let e = &self.living_entities[i];
+        if e.kind != crate::crystal::END_CRYSTAL.name || e.removed {
+            return false;
+        }
+        let blow = crate::crystal::hurt(false, false, by_explosion);
+        if blow.destroyed {
+            let e = &mut self.living_entities[i];
+            e.removed = true;
+            e.alive = false;
+        }
+        if blow.explodes {
+            let at = self.living_entities[i].position;
+            self.execute_blast(at, crate::blast::Blast::END_CRYSTAL);
+        }
+        blow.destroyed
+    }
+
+    /// `BaseFireBlock.getState`: soul fire over a soul base, else `FireBlock.getStateForPlacement` —
+    /// the plain fire over a floor that burns or holds it up, and otherwise one that joins each
+    /// [`crate::fire::REACH`] neighbour that can burn.
+    fn fire_placed(&self, pos: BlockPos) -> StateId {
+        let below = self.cell(Direction::Down.relative_by(pos, 1));
+        if matches!(below.block().name(), "soul_sand" | "soul_soil") {
+            return BlockId::of("soul_fire").default_state();
+        }
+        let fire = BlockId::of("fire").default_state();
+        let burns = |cell: StateId| cell.block().odds().1 > 0;
+        if below.is_sturdy(Direction::Up) || burns(below) {
+            return fire;
+        }
+        crate::fire::REACH.iter().fold(fire, |state, dir| {
+            let name = crate::basis::cell::DIRECTION[*dir as usize];
+            state.with(name, if burns(self.cell(dir.relative_by(pos, 1))) { "true" } else { "false" })
+        })
+    }
+
     /// `EnderDragonFight.<init>` and its first `trySpawnNewDragon`: the fight's counters and the
     /// dragon it makes at `origin + (0, 128, 0)` facing one `nextFloat * 360` of the level's random.
     /// Returns the dragon's index in [`SimWorld::living_entities`].
@@ -5514,10 +5598,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// One `AbstractArrow.tick` per arrow, in the jar's order: the two fluid samples the move reads,
     /// the bodies the box meets (`Projectile.tick` scans before it moves), the move, the block the
     /// segment clips, and the rotation the move points at.
-    ///
-    /// The blast an end crystal leaves is [`crate::blast`]'s and is not wired into this world yet: the
-    /// crystal is removed, and what its burst would do to the cells and the bodies is counted as
-    /// unjudged, never guessed.
+    /// An end crystal the box meets is [`Self::hurt_end_crystal`]'s.
     fn tick_arrows(&mut self) -> usize {
         let mut ticked = 0usize;
         for i in 0..self.arrows.len() {
@@ -5533,18 +5614,28 @@ impl<'a, W: World> SimWorld<'a, W> {
             let reach = Vec3::new(state.pos.x + state.vel.x, state.pos.y + state.vel.y, state.pos.z + state.vel.z);
             let wet = self.fluid_tracker(arrow_box(state.pos), FluidKind::Water).0 > 0.0;
             let wet_after = self.fluid_tracker(arrow_box(reach), FluidKind::Water).0 > 0.0;
-            // `Projectile.tick`: the bodies the arrow's box meets, before the move. A crystal's own
-            // `hurtServer` removes it in one blow, and a level-0 arrow is spent on the body it hits.
+            // `AbstractArrow.stepMoveAndHit`: the bodies the move's segment meets
+            // (`ProjectileUtil.getManyEntityHitResult`), each box grown by `computeMargin` — the
+            // arrow's `tickCount`, which `tickNonPassenger` has already raised for this tick. A
+            // crystal's own `hurtServer` removes it in one blow, and a level-0 arrow is spent on the
+            // body it hits.
             if !state.in_ground && !removed {
-                let bounds = arrow_box(state.pos);
-                let hit = (0..self.living_entities.len()).find(|&t| {
-                    let e = &self.living_entities[t];
-                    e.kind == crate::crystal::END_CRYSTAL.name && !e.removed && e.aabb().intersects(bounds)
-                });
+                let (from, to) = (state.pos, state.pos.plus(state.vel));
+                let age = (self.game_time - self.arrows[i].first_tick + 1) as i32;
+                let grow = crate::basis::body::margin(age) as f64;
+                let hit = (0..self.living_entities.len())
+                    .filter(|&t| {
+                        let e = &self.living_entities[t];
+                        e.kind == crate::crystal::END_CRYSTAL.name && !e.removed
+                    })
+                    .filter_map(|t| {
+                        let at = self.living_entities[t].aabb().deflate(-grow).clip_or_inside(from, to)?;
+                        Some((from.minus(at).length_sqr(), t))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, t)| t);
                 if let Some(t) = hit {
-                    let blow = crate::crystal::hurt(false, false, false);
-                    self.living_entities[t].removed = blow.destroyed;
-                    self.living_entities[t].alive = !blow.destroyed;
+                    self.hurt_end_crystal(t, false);
                     if state.pierce_level == 0 {
                         removed = true;
                     }
@@ -7109,6 +7200,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let pearls_ticked = self.tick_pearls();
         let carts_ticked = self.tick_minecarts();
         let arrows_ticked = self.tick_arrows();
+        self.tick_crystals();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
         self.tick_bullets();
         // The fight's own column — the respawn counter and the player scan. The dragon's tick,

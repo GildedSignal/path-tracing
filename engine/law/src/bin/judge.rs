@@ -729,6 +729,10 @@ impl<'a> Law<'a> {
     /// is the negative control today: what this parts on is the frontier's.
     fn hurt(&mut self, i: usize, amount: f32, verb: &str) -> Result<(), String> {
         match self.entities[i].1 {
+            // `EndCrystal.hurtServer`: the crystal's own rule, the blow and the burst.
+            Held::Living(body) if self.entities[i].0 == "end_crystal" => {
+                self.world.hurt_end_crystal(body, false);
+            }
             Held::Living(body) => {
                 let e = &mut self.world.living_entities[body];
                 e.health = (e.health - amount).max(0.0);
@@ -1086,6 +1090,8 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Re
     let base = BoxWorld::default();
     let mut law = Law { world: SimWorld::new(&base), entities: vec![], seen: [0; 7], ox, oz };
     law.world.game_time = start_time;
+    // The level every op plays in: its surface row, and the End's fight a crystal's tick reads.
+    law.world.enter_level(&s.dim).ok_or_else(|| format!("dim {}: no level the law knows", s.dim))?;
     // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
     law.world.set_seed(s.seed);
     let mut seeded = 0usize;
