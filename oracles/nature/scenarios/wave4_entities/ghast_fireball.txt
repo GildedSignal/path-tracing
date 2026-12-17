@@ -1,0 +1,15 @@
+# A ghast and a player ten blocks apart, eighty ticks: the other half of the kind — the fireball it
+# charges and throws, the `fireball` body the law never makes, and the blast it leaves on the floor.
+#
+# `GhastShootFireballGoal.tick` counts twenty ticks of charge once the target is inside 4096 squared
+# blocks and seen, then spawns the fireball four blocks along its view vector, aimed at the body it has:
+# the body is born at tick 56, crosses the six blocks to the player, and bursts at 75 — six cells of fire
+# and the player at fourteen of twenty health with a hurt window running. The ghast's own tick parts
+# first on `vy` at tick 1 (nothing where the law's body takes 0.0784 of a fall), and the blast is 1429
+# level draws the law does not take.
+box 0 -2 0 15 16 15
+ticks 80
+seed -5252525252525252525
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:ghast 4.5 6 8.5 0 0 0 -90
+at 0 player 14.5 1 8.5 90 0

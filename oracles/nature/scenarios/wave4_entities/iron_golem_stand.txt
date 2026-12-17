@@ -1,0 +1,15 @@
+# An iron golem alone on stone, thirty ticks: the heaviest body of the family, and the place its row will
+# stand.
+#
+# `EntityTypes` registers a golem under `MISC` and the law's `KINDS` holds the kinds outside `MISC`, so
+# the judge refuses the summon by name: `summon iron_golem: no law body`. With no enemy on the floor it
+# has no target and no walk — its goals are a melee, a move towards a target and a village stroll, none
+# of which a lone body on stone can start — so its tick here is its own draws, and its `x` never leaves
+# the cell's middle. The fight it would show needs a body the world's clock cannot move: a zombie's tick
+# asks the sky (`isSunBurnTick`'s gate is read off the light), and two runs of that world, one settle
+# count apart, part on the zombie's random — measured, not suspected.
+box 0 -2 0 15 8 15
+ticks 30
+seed -9191919191919191919
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:iron_golem 7.5 1 7.5 0 0 0 0

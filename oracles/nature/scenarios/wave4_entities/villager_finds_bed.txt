@@ -1,0 +1,18 @@
+# A villager, a bed and a composter on one floor, eighty ticks: the Brain's own walk — the memories it
+# acquires, the home it finds, the job site beside it, and the sleep it takes once it is there.
+#
+# `AcquirePoi` writes `Brain.memories.minecraft:home` at the seventeenth tick, the bed's cell, and
+# `potential_job_site` at the twentieth, the composter's; `SleepInBed` writes `sleeping_pos` and
+# `last_slept` at the forty-fifth. The walk between them is the brain setting a path and the body taking
+# it — 7.5, 7.5 to 11.35, 10.65 and a step up onto the bed at 1.5625 of `y`, none of which a row of
+# numbers holds. `EntityTypes` registers a villager under `MISC` and the law's `KINDS` holds the
+# kinds outside `MISC`, so the verdict is REFUSED — `summon villager: no law body` — and what this world
+# holds is where the row will stand.
+box 0 -2 0 15 8 15
+ticks 80
+seed 7711771177117711771
+fill 0 0 0 15 0 15 minecraft:stone
+set 4 1 4 minecraft:composter
+set 11 1 11 minecraft:red_bed[facing=north,occupied=false,part=foot]
+set 11 1 10 minecraft:red_bed[facing=north,occupied=false,part=head]
+at 0 summon minecraft:villager 7.5 1 7.5 0 0 0 0

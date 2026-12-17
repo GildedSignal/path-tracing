@@ -1,0 +1,14 @@
+# A warden alone on stone, thirty ticks: a tick that is entirely a Brain's — `WardenAi` and its vibration
+# listener, with no `registerGoals` behind it at all.
+#
+# Nothing here is a vibration: no body walks, no block is broken, so the listener's selector has nothing
+# to hand the brain and the warden stands where it was put. What its tick is, then, is the listener's
+# own cadence and its draws over its own random; the anger, the roar, the sonic boom and the darkness a
+# player would hear are the world this one waits for. The law holds the row — 0.9 x 2.9, 2.465 eye — and
+# no schedule: the parting is its own random at the first tick, 31 LCG steps short, and the level's at
+# the third (one step).
+box 0 -2 0 15 8 15
+ticks 30
+seed 6812312312312312312
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:warden 7.5 1 7.5 0 0 0 0

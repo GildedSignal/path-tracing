@@ -1,0 +1,14 @@
+# A ghast six blocks over the floor, sixty ticks: it flies, and the flight is the kind's own row — no
+# gravity in `Ghast.travel`, a `GhastMoveControl` that draws `nextInt(5) + 2` for how long it may keep
+# pushing, and a `RandomFloatAroundGoal` that picks a point sixteen blocks out with three `nextFloat`s
+# before it moves at all.
+#
+# The point it picks is east and south and above: by the fortieth tick it is 5.2 across, 3.1 up, and by
+# the last 8.2 across and 3.7 up — the drift the law has no row for. What the law holds is the row — 4 x
+# 4, 2.6 eye — and no schedule: its body falls, so the parting is `x` on the first tick, 0.052 of a
+# block east where the law's body stands at 7.5.
+box 0 -2 0 15 20 15
+ticks 60
+seed 3434343434343434343
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:ghast 7.5 9 7.5 0 0 0 0

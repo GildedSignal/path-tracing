@@ -1,0 +1,13 @@
+# A slime alone on stone, sixty ticks: a cube mob's tick, which is three goals the law's row does not
+# hold — the float, the random direction it takes off in, and the jump it keeps up.
+#
+# `CubeMobRandomDirectionGoal` turns the body on its own random — yaw 17.4 after the first tick, 107.4
+# and 166.0 as it leaves the ground — and `CubeMobKeepOnJumpingGoal` jumps it at tick 3, 1.65 up at the
+# eighth and back on the stone at the fourteenth, where the delay it draws keeps it until the trace
+# ends. The law holds the row — 0.52 x 0.52, 0.325 eye, a size-one cube — and no schedule for the kind:
+# the parting is `x` on the first tick, 0.0042 of a block west where the law's body stands at 7.5.
+box 0 -2 0 15 8 15
+ticks 60
+seed 5151515151515151515
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:slime 7.5 1 7.5 0 0 0 0

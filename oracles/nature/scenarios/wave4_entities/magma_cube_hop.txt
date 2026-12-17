@@ -1,0 +1,13 @@
+# A magma cube alone on stone, sixty ticks: the slime's tick on the other row — the same three goals,
+# its own speed, its own jump and its own warm-up.
+#
+# `AbstractCubeMob` is one mechanism and two rows, so this world is `slime_hop.txt`'s shape with the
+# other kind standing in it: the hop it takes at tick 3 is 1.8 blocks of `y` where the slime's is 1.25,
+# and it is still in the air at the sixteenth. What parts is the kind's cadence, never the world: the
+# law holds the row — 0.52 x 0.52, 0.325 eye — and no schedule, so the parting is `x` on the first
+# tick, 0.00088 of a block west where the law's body stands at 7.5.
+box 0 -2 0 15 8 15
+ticks 60
+seed -2828282828282828282
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:magma_cube 7.5 1 7.5 0 0 0 0

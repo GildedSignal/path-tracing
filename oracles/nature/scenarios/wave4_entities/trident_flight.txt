@@ -1,0 +1,15 @@
+# A thrown trident: the arrow family's flight, and the one kind of that family the law has no body for.
+#
+# The trident is made the way a throw makes one — mid-air and moving — and flies on its own row
+# (`AbstractArrow.tick`: water-drag, the move, air-drag 0.99, gravity 0.05, then `Projectile.tick`), turns
+# into its velocity (`updateRotation`), reaches the wall at x = 11 at the tenth tick and hangs there with
+# `inGround` set, the cell it struck in `inBlockState.Name`, and `life` and `shake` counting. The throw is
+# a port lane's (`use` has no law entry), so what the row needs first is the body: `mob::KINDS` holds no
+# `minecraft:trident`, and the verdict is REFUSED — `summon trident: no law body`.
+box 0 -2 0 15 8 15
+ticks 24
+seed 844674407370955161
+fill 0 0 0 15 0 15 minecraft:stone
+# the wall it sticks in, four cells tall so the flight's own drop ends inside it
+fill 11 1 5 11 4 11 minecraft:stone
+at 0 summon minecraft:trident 2.5 3 8.5 0.9 0.25 0 0
