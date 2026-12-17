@@ -1,0 +1,20 @@
+# A brewing stand fed by a hopper: the bottle bits follow the slots the transfer fills.
+#
+# A hopper beside the stand feeds the three bottle slots (`SLOTS_FOR_SIDES = {0,1,2,4}`;
+# `BrewingStandBlockEntity.getSlotsForFace`), and the stand's own tick then rewrites `has_bottle_0..2`
+# from `getPotionBits()` — a slot is non-empty — against `lastPotionCount`, with
+# `Level.setBlock(pos, state, 2)` (`serverTick@215-304`). Nothing is written by the transfer itself: the
+# cell changes one tick after each bottle lands, and the bits say what the entity holds. The hopper
+# pushes one item per eight ticks (`MOVE_ITEM_SPEED`), so the bits climb, then hold.
+#
+# The ingredient slot (3) is the one face a command cannot reach: `SLOTS_FOR_UP` is the only route to
+# it, and a summoned item can only land in the box's origin column (`~x`/`~z`). So the stand is fed
+# bottles and not wart, and no brew starts: `isBrewable` is false with an empty slot 3
+# (`isBrewable@0-75`), whatever the bottles hold.
+box -3 -2 -3 18 8 18
+ticks 40
+seed 6060606060606060606
+fill 0 0 0 15 0 15 minecraft:stone
+set 0 1 0 minecraft:hopper[facing=east]
+set 1 1 0 minecraft:brewing_stand
+at 0 cmd summon minecraft:item ~x 2 ~z {Item:{id:"minecraft:glass_bottle",count:3}}

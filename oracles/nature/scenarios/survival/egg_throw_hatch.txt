@@ -1,0 +1,19 @@
+# An egg thrown: a throwable's own body, and the chick one in eight eggs leaves behind.
+#
+# `EggItem.use@21-47` plays `EGG_THROW` with a pitch drawn from `level.random.nextFloat`
+# (`0.4/(nextFloat*0.4 + 0.8)`), spawns a `ThrownEgg` at the eye less 0.1 with
+# `spawnProjectileFromRotation(0.0, 1.5, 1.0)` — six `nextDouble`s on the projectile's own random for
+# the spread — and consumes one. The body is a throwable's: gravity 0.03, drag 0.99
+# (`ThrowableProjectile.getDefaultGravity`, `getAirDrag`). On the hit `ThrownEgg.onHit@0-181` rolls
+# `nextInt(8) == 0` for one chick, adds `CHICKEN.create(level, TRIGGERED)` with `setAge(-24000)` at the
+# egg's place, and discards the egg.
+#
+# The egg's own random is seeded at its first sight (`R`), so the roll is the scenario's to repeat: this
+# seed draws 0 and the chick is born where the egg breaks.
+box -3 -2 -3 32 10 18
+ticks 40
+seed 577215664901532861
+fill 0 0 0 30 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 270 0
+at 0 hold 0 minecraft:egg 16
+at 1 use main

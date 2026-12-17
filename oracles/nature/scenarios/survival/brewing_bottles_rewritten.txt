@@ -1,0 +1,12 @@
+# A brewing stand's three bottle bits are its block entity's, not the build's.
+#
+# `BrewingStandBlockEntity.serverTick` compares `getPotionBits()` (a slot is non-empty) with
+# `lastPotionCount` and writes `has_bottle_0..2` with `Level.setBlock(pos, state, 2)` — clients only,
+# no neighbour update, no shape update (`serverTick@215-304`; `getPotionBits@0-38`). So a stand placed
+# with its first bottle bit set, and nothing in its slots, is corrected on its first tick, and the
+# write is the entity's own: the cell changes at tick 1 without anything being put in or taken out.
+box -3 -2 -3 18 8 18
+ticks 3
+seed 3141592653589793238
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:brewing_stand[has_bottle_0=true,has_bottle_1=false,has_bottle_2=false]

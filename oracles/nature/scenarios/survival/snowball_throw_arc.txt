@@ -1,0 +1,15 @@
+# A snowball thrown level: gravity 0.03, drag 0.99, and nothing left where it lands.
+#
+# `SnowballItem.use@21-47` is the same launch as the egg's — `(0.0, 1.5, 1.0)`, one `nextFloat` for the
+# sound's pitch, six `nextDouble`s on the projectile — and the body is `ThrowableProjectile`'s:
+# `applyGravity` 0.03 then `applyInertia` 0.99, the hit tested against colliders and bodies each tick
+# (`tick@0-93`). `Snowball.onHit@0-28` broadcasts event 3 and discards; `onHitEntity@0-41` hurts for 3
+# only a blaze and for 0 anything else. Thrown level it breaks on the floor ten ticks out, and the
+# trace's last line for it is the tick before: a body discarded in a tick is gone by the tick's end.
+box -3 -2 -3 32 10 18
+ticks 24
+seed -577215664901532860
+fill 0 0 0 30 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 270 0
+at 0 hold 0 minecraft:snowball 16
+at 1 use main

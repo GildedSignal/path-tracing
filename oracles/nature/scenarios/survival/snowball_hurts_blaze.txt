@@ -1,0 +1,14 @@
+# A snowball at a blaze: the one body it hurts, for three.
+#
+# `Snowball.onHitEntity@0-41` is `damage = entity instanceof Blaze ? 3 : 0` and one `hurt` from the
+# thrown source. The blaze stands point-blank in the throw's path, so the snowball's own sweep
+# (`ProjectileUtil.getHitResultOnMoveVector`, box `inflate(1.0)` with the age margin) meets it on the
+# first or second tick and the trace carries the blaze's `Health` from the hurt, not the snowball's.
+box -3 -2 -3 18 8 18
+ticks 20
+seed 141421356237309504
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 270 0
+at 0 hold 0 minecraft:snowball 16
+at 0 summon minecraft:blaze 10.5 1 8.5 0 0 0 270
+at 1 use main

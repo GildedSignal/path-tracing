@@ -1,0 +1,22 @@
+# A beacon on a four-level pyramid, both powers chosen: the fourth level is the one that doubles them.
+#
+# `BeaconBlockEntity.updateBase` counts the full (2i+1)^2 rings of `#beacon_base_blocks` under the
+# beacon, up to four (`updateBase@0-129`); `applyEffects` then takes `range = levels*10 + 10`, the
+# amplifier `(levels >= 4 && primary.equals(secondary)) ? 1 : 0` and the duration
+# `(9 + 2*levels) * 20` (`applyEffects@0-216`). So a four-level pyramid with the same power in both
+# slots gives that power at amplifier 1 for 340 ticks, once every 80 game ticks (`tick@366-446`).
+# The beacon's powers are the block entity's, so they come from the block's tag: `primary_effect` and
+# `secondary_effect` are what `loadAdditional` reads.
+#
+# The tick the effect lands on is the game clock's phase (`gameTime % 80`), which the `S` header
+# carries: the claim is the amplifier and the duration, not the tick.
+box -9 -2 -9 9 12 9
+ticks 90
+seed 8675309235143286991
+fill -8 0 -8 8 0 8 minecraft:stone
+fill -4 1 -4 4 1 4 minecraft:iron_block
+fill -3 2 -3 3 2 3 minecraft:iron_block
+fill -2 3 -2 2 3 2 minecraft:iron_block
+fill -1 4 -1 1 4 1 minecraft:iron_block
+at 0 cmd setblock ~x 5 ~z minecraft:beacon{primary_effect:"minecraft:speed",secondary_effect:"minecraft:speed"}
+at 0 player 6.5 1 6.5 0 0

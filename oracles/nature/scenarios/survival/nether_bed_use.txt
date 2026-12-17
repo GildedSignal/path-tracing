@@ -1,0 +1,25 @@
+# A bed in the Nether, slept in: the level's own rule makes it a bomb.
+#
+# `BedBlock.useWithoutItem` reads `EnvironmentAttributes.BED_RULE` and, where the level's rule explodes
+# (`the_nether`'s dimension type: `bed_rule {can_sleep: never, explodes: true}`), calls `explodeBed` —
+# a power-5 blast with fire, whose damage source is `badRespawnPointExplosion` (`BedBlock@873-891`).
+# The player's own right click is the trigger, and the room is sealed so nothing outside the box
+# reaches the trace. The hand holds a stick because a use with an empty hand is not a packet the
+# harness plays. A player two blocks from the bed is inside the blast: `Health` 20 to 0 at tick 2,
+# and the room's cells go with it.
+dim the_nether
+box -10 0 -10 10 8 10
+ticks 40
+seed 271828182845904523
+fill -10 0 -10 10 0 10 minecraft:stone
+fill -10 1 -10 10 7 10 minecraft:air
+fill -10 1 -10 -10 7 10 minecraft:stone
+fill 10 1 -10 10 7 10 minecraft:stone
+fill -10 1 -10 10 7 -10 minecraft:stone
+fill -10 1 10 10 7 10 minecraft:stone
+fill -10 8 -10 10 8 10 minecraft:stone
+set 0 1 0 minecraft:red_bed[facing=north,occupied=false,part=foot]
+set 0 1 -1 minecraft:red_bed[facing=north,occupied=false,part=head]
+at 0 player 0.5 1 2.5 180 0
+at 0 hold 0 minecraft:stick 1
+at 2 use_on 0 1 0 up main

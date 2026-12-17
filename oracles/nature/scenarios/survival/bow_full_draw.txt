@@ -1,0 +1,21 @@
+# A bow drawn to the end and loosed: full power, a crit, and the arrow's own arc.
+#
+# `BowItem.releaseUsing@0-196` measures the draw `i = getUseDuration - timeLeft`, takes
+# `f = getPowerForTime(i)` — `i/20`, then `(f*f + 2f)/3`, capped at 1 (`getPowerForTime@0-26`) — and
+# shoots at `f * 3.0` with inaccuracy 1.0, a crit when `f == 1.0`, one `level.random.nextFloat` for the
+# shot's pitch (`1.0/(nextFloat*0.4 + 1.2) + f*0.5`), and `hurtAndBreak(1)`. Twenty-one ticks of draw is
+# past `i = 20`, so `f = 1` and the arrow leaves at 3.0; a single arrow has no spread draw
+# (`shoot@0-200`: `f1` is 0 for one projectile).
+#
+# Loosed level, the arrow falls on the level's terms: `applyGravity` 0.05 then `applyInertia` 0.99 a tick
+# (`AbstractArrow.tick`), so from eye height it reaches the floor seven ticks and twenty-two blocks
+# later. The box carries the whole flight and the arrow's rest.
+box -3 -2 -3 32 10 18
+ticks 36
+seed 112233445566778899
+fill 0 0 0 30 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 270 0
+at 0 hold 0 minecraft:bow 1
+at 0 hold 1 minecraft:arrow 8
+at 1 use main
+at 22 release

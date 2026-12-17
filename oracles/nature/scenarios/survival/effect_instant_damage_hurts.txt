@@ -1,0 +1,14 @@
+# Instant damage on a player: six health at once, over the hurt window it does not need.
+#
+# `HealOrHarmMobEffect` is instantaneous — its `shouldApplyEffectTickThisTick` is `duration >= 1` — and
+# its `applyEffectTick@0-44` hurts `6 << amp` from the magic source when the body's
+# `isInvertedHealAndHarm` agrees with the effect's harm (`#inverted_healing_and_harm` is the undead: a
+# player is not), so amplifier 0 is six health and nothing else. The run is short on purpose: the food
+# bar's own regeneration (`FoodData.tick`, `saturation/6` a tick pair while the bar is full) starts ten
+# ticks later, and the claim here is the one hit.
+box -3 -2 -3 18 8 18
+ticks 4
+seed -1414213562373095048
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 1 cmd effect give @p minecraft:instant_damage 1 0

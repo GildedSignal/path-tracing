@@ -1,0 +1,16 @@
+# The shortest draw a bow can fire: three ticks, and the arrow leaves at a tenth of full power.
+#
+# `BowItem.releaseUsing@0-196` refuses the shot below `f = 0.1` — at two ticks `f = (0.01 + 0.2)/3 =
+# 0.07`, so nothing leaves the bow; at three ticks `f = (0.0225 + 0.3)/3 = 0.1075`, the least that fires,
+# and the arrow's speed is `f * 3.0 = 0.3225` with no crit (`f == 1.0` is the crit). The spread is the
+# full 1.0 inaccuracy, so the flight is not straight: three `random.triangle(0.0, 0.0172275)` draws on
+# the projectile's own random bend it (`shoot@0-89`).
+box -3 -2 -3 18 8 18
+ticks 24
+seed -426614174000426614
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 270 30
+at 0 hold 0 minecraft:bow 1
+at 0 hold 1 minecraft:arrow 8
+at 1 use main
+at 4 release

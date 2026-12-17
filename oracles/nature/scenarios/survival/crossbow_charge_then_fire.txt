@@ -1,0 +1,19 @@
+# A crossbow charged and then fired: the charge is a use held, the shot is the next use.
+#
+# `CrossbowItem.use@0-87`: with `CHARGED_PROJECTILES` empty and a projectile in the inventory it starts
+# the use; `onUseTick@0-159` reads `f = (getUseDuration - remaining)/getChargeDuration`, and at `f >= 1`
+# loads the charge (`tryLoadProjectiles` calls `draw`), so a plain crossbow is charged in 25 ticks
+# (`getChargeDuration@0-17` = `floor(1.25*20)`). `releaseUsing@0-35` only ends the use (charged and
+# `f >= 1`); the shot is the *next* `use`, which takes the charged list and `performShooting`s it at
+# 3.15 (`getShootingPower@0-15`). So the bolt leaves a tick after the release, not during it, and it
+# flies a crossbow's line: gravity 0.05, drag 0.99, three ticks to the floor and the arrow stuck there.
+box -3 -2 -3 26 10 18
+ticks 40
+seed 9007199254740916
+fill 0 0 0 24 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 270 8
+at 0 hold 0 minecraft:crossbow 1
+at 0 hold 1 minecraft:arrow 3
+at 1 use main
+at 26 release
+at 27 use main

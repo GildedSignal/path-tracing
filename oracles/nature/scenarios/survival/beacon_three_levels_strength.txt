@@ -1,0 +1,19 @@
+# A beacon on a three-level pyramid: the tier's own power, and no second one.
+#
+# `BEACON_EFFECTS` is `[[SPEED, HASTE], [RESISTANCE, JUMP_BOOST], [STRENGTH], [REGENERATION]]` and
+# `getRequiredLevelsFor` is the row's index + 1 (`<clinit>@0-77`, `getRequiredLevelsFor@0-56`), so a
+# third-level pyramid can only carry strength, and the second power needs the fourth level:
+# `applyEffects` adds it only when `levels >= 4 && secondary != null && !primary.equals(secondary)`
+# (`applyEffects@0-216`). The two powers are set anyway — a strength in the first slot and a
+# regeneration in the second — and the pyramid, not the entity, decides which one lands: strength at
+# amplifier 0 for 300 ticks, and nothing else. The floor's fourth ring is stone, so `updateBase` stops
+# at three (`updateBase@0-129`).
+box -9 -2 -9 9 12 9
+ticks 90
+seed -6123456789012345678
+fill -8 0 -8 8 0 8 minecraft:stone
+fill -3 1 -3 3 1 3 minecraft:gold_block
+fill -2 2 -2 2 2 2 minecraft:gold_block
+fill -1 3 -1 1 3 1 minecraft:gold_block
+at 0 cmd setblock ~x 4 ~z minecraft:beacon{primary_effect:"minecraft:strength",secondary_effect:"minecraft:regeneration"}
+at 0 player 5.5 1 5.5 0 0
