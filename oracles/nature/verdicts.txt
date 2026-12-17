@@ -254,7 +254,7 @@ crystal_fire_wide.txt FAIL
 crystal_motion.txt PASS
 crystal_pair.txt PASS
 damage_drown.txt PASS
-damage_in_fire.txt FAIL
+damage_in_fire.txt PASS
 damage_in_lava.txt PASS
 door_by_button.txt PASS
 door_by_placed_signal.txt PASS
