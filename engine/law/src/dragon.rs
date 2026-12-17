@@ -15,10 +15,16 @@
 //!
 //! Not carried, named: `findPath`'s A* (`@0-@488`), whose tie-break is not witnessed, so the ring
 //! answers *which station next* and the path's own nodes wait for a scenario that parts on them; the
-//! flight integrator (`aiStep @526-@995`); the parts' boxes and placement (`@65-@263`, `@1163-@1735`);
-//! and the death payout's gateways (`spawnNewGateway@0-@109`: twenty blocks on a 96-block ring at y 75).
-//! What a part costs a body is here ([`hurt`]): the head takes a blow whole and every other box quarters
-//! it.
+//! parts' boxes and placement (`@65-@263`, `@1163-@1735`); `checkWalls`, so [`Dragon::in_wall`] is
+//! held false; the phase graph's gates ([`TRANSITIONS`]) are tables the tick does not evaluate yet,
+//! so a dragon holds its initial phase; and the death payout's gateways (`spawnNewGateway@0-@109`:
+//! twenty blocks on a 96-block ring at y 75). What a part costs a body is here ([`hurt`]): the head
+//! takes a blow whole and every other box quarters it.
+//!
+//! The flight itself is carried: [`fly_step`] is `aiStep @531-@992` operation for operation, verified
+//! bit-exact against nature's own trace for eighty ticks of a hovering dragon (position, velocity,
+//! yaw and the body's random all match), with [`ambient_tick`] the `Mob.baseTick` gate and
+//! [`Dragon`] the state the tick reads.
 
 use crate::basis::body::Moved;
 use crate::math::{self, JavaRandom};
@@ -361,3 +367,131 @@ pub fn sitting_takeoff(sitting_damage: f32, max_health: f32) -> bool { sitting_d
 /// `handleKillingBlow @0-@30`: a blow that would kill a standing dragon leaves it at one and dying; a
 /// sitting one is spared (the jar's `isSitting` gate).
 pub fn killing_blow(phase: Phase) -> Option<f32> { (!phase.is_sitting()).then_some(1.0) }
+
+/// `Mob.getAmbientSoundInterval @437`: the ambient clock's reset value, negated.
+pub const AMBIENT_INTERVAL: i32 = 80;
+
+/// The `f32` the turn gate and `Vec3.normalize` compare against, widened: `1.0e-5f`.
+const SMALL: f64 = 1.0e-5f32 as f64;
+
+/// The `f32` radians-per-degree a yaw is multiplied by before `Mth.sin`/`Mth.cos`.
+const RAD: f32 = 0.017453292;
+
+/// `EnderDragon`'s own tick state, carried on the body ([`crate::sim::SimLivingEntity::dragon`]).
+/// Read from the 26.2 jar's bytecode; each field names the site that writes it.
+#[derive(Clone, Debug)]
+pub struct Dragon {
+    /// `EnderDragonPhaseManager.getCurrentPhase`: a fresh manager begins at [`INITIAL`], and the
+    /// tick does not evaluate [`TRANSITIONS`] yet, so the phase holds.
+    pub phase: Phase,
+    /// `EnderDragon.yRotA`, the turn gate's smoothed rate (`aiStep @814-@858`).
+    pub y_rot_a: f32,
+    /// `Mob.ambientSoundTime`: counts up in `Mob.baseTick @36-@47`, reset to `-80` when the growl fires.
+    pub ambient: i32,
+    /// `DragonHoverPhase.targetLocation`: fixed at the dragon's position on the phase's first
+    /// server tick (`doServerTick @0-@18`).
+    pub target: Option<Vec3>,
+    /// `EnderDragon.nearestCrystal`: the crystal the heal reads, `None` until a scan finds one.
+    pub nearest_crystal: Option<usize>,
+    /// `Entity.tickCount`, which `ServerLevel.tickNonPassenger @9-@15` adds to before the tick.
+    pub tick_count: i32,
+    /// `EnderDragon.inWall`: `checkWalls` sets it and is not carried, so it is held false and named.
+    pub in_wall: bool,
+}
+
+impl Dragon {
+    /// `EnderDragon.<init>`'s fields the tick reads: the hover phase, a zero turn rate and ambient
+    /// clock (Java's field default — the `Mob` constructor does not write it), no target, no crystal.
+    pub fn new() -> Self {
+        Self { phase: INITIAL, y_rot_a: 0.0, ambient: 0, target: None, nearest_crystal: None, tick_count: 0, in_wall: false }
+    }
+}
+
+impl Default for Dragon {
+    fn default() -> Self { Self::new() }
+}
+
+/// `Mob.baseTick @17-@55`'s ambient gate, for a body the caller has already found alive: one
+/// `nextInt(1000)` drawn against the clock's value *before* it counts up; a draw under it resets
+/// the clock (`resetAmbientSoundTime @0-@9`) and spends the growl's two `nextFloat`s
+/// (`playAmbientSound` → `makeSound` → `getVoicePitch`).
+pub fn ambient_tick(rng: &mut JavaRandom, ambient: &mut i32) {
+    let draw = rng.next_int(1000);
+    let old = *ambient;
+    *ambient = old + 1;
+    if draw < old {
+        *ambient = -AMBIENT_INTERVAL;
+        rng.next_float();
+        rng.next_float();
+    }
+}
+
+// The `Vec3` rows the integrator reads that [`Vec3`] does not carry: `dot`, `horizontalDistance`,
+// `add(DDD)` and `multiply(DDD)`, each in the jar's operation order.
+fn dot(a: Vec3, b: Vec3) -> f64 { (a.x * b.x + a.y * b.y) + a.z * b.z }
+fn horizontal_distance(v: Vec3) -> f64 { (v.x * v.x + v.z * v.z).sqrt() }
+fn add3(v: Vec3, x: f64, y: f64, z: f64) -> Vec3 { Vec3::new(v.x + x, v.y + y, v.z + z) }
+fn multiply3(v: Vec3, x: f64, y: f64, z: f64) -> Vec3 { Vec3::new(v.x * x, v.y * y, v.z * z) }
+
+/// `Mth.clamp(DDD) @184`: under the minimum it answers the minimum, else the smaller of the value
+/// and the maximum.
+fn clamp_f64(v: f64, min: f64, max: f64) -> f64 { if v < min { min } else { v.min(max) } }
+
+/// `Entity.getInputVector @4672`: the relative move vector a speed and a yaw turn into world space —
+/// zero under `1.0e-7` squared, normalized over one, scaled by the speed widened, then turned by
+/// the yaw's sine and cosine (both `f32`, widened to the multiply).
+fn input_vector(rel: Vec3, speed: f32, yaw: f32) -> Vec3 {
+    let len_sqr = rel.length_sqr();
+    if len_sqr < 1.0e-7 {
+        return Vec3::default();
+    }
+    let v = if len_sqr > 1.0 { rel.normalize() } else { rel };
+    let sc = v.scale(speed as f64);
+    let arg = (yaw * RAD) as f64;
+    let (s, c) = (math::sin(arg) as f64, math::cos(arg) as f64);
+    Vec3::new(sc.x * c - sc.z * s, sc.y, sc.z * c + sc.x * s)
+}
+
+/// The flight integrator `EnderDragon.aiStep @531-@992`, which runs when the phase answers a fly
+/// target: the vertical step toward it (`@595-@651`), the facing vector (`@665-@731`), the turn
+/// gate (`@755-@858`), the speed (`@861-@891`), `moveRelative`'s input (`@892-@904`), the
+/// `noPhysics` move (`@907-@942`) and the drag (`@945-@992`). Every rounding is the jar's — `f32`
+/// where the bytecode narrows, `f64` elsewhere. Answers the moved position, the dragged delta, the
+/// yaw and the turn rate.
+pub fn fly_step(pos: Vec3, delta: Vec3, yaw: f32, y_rot_a: f32, phase: Phase, target: Vec3, in_wall: bool) -> (Vec3, Vec3, f32, f32) {
+    let d6 = target.x - pos.x;
+    let d8 = target.y - pos.y;
+    let d10 = target.z - pos.z;
+    let d12 = (d6 * d6 + d8 * d8) + d10 * d10;
+    let f14 = phase.fly_speed();
+    let d15 = (d6 * d6 + d10 * d10).sqrt();
+    let d8 = if d15 > 0.0 { clamp_f64(d8 / d15, -(f14 as f64), f14 as f64) } else { d8 };
+    let mut delta = add3(delta, 0.0, d8 * 0.01, 0.0);
+    let mut yaw = math::wrap_degrees(yaw);
+    let v17 = target.minus(pos).normalize();
+    let arg = (yaw * RAD) as f64;
+    let v18 = Vec3::new(math::sin(arg) as f64, delta.y, -(math::cos(arg) as f64)).normalize();
+    let f19 = ((dot(v18, v17) as f32 + 0.5f32) / 1.5f32).max(0.0f32);
+    let mut y_rot_a = y_rot_a;
+    if d6.abs() > SMALL || d10.abs() > SMALL {
+        let a = math::atan2(d6, d10) as f32;
+        let b = a * 57.295776f32;
+        let c = 180.0f32 - b;
+        let d = c - yaw;
+        let f20t = math::clamp_f32(math::wrap_degrees(d), -50.0f32, 50.0f32);
+        y_rot_a = y_rot_a * 0.8f32;
+        let ts = turn_speed(phase, horizontal_distance(delta) as f32);
+        y_rot_a = y_rot_a + f20t * ts;
+        yaw = yaw + y_rot_a * 0.1f32;
+    }
+    let f20 = (2.0f64 / (d12 + 1.0f64)) as f32;
+    let speed = 0.06f32 * ((f19 * f20) + (1.0f32 - f20));
+    let input = input_vector(Vec3::new(0.0, 0.0, -1.0), speed, yaw);
+    delta = delta.plus(input);
+    let mv = if in_wall { delta.scale(0.800000011920929f64) } else { delta };
+    let (pos, _) = move_no_physics(pos, mv);
+    let v22 = delta.normalize();
+    let d23 = 0.8f64 + (0.15f64 * (dot(v22, v18) + 1.0f64)) / 2.0f64;
+    delta = multiply3(delta, d23, 0.9100000262260437f64, d23);
+    (pos, delta, yaw, y_rot_a)
+}

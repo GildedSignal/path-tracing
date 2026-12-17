@@ -711,6 +711,10 @@ pub struct SimLivingEntity {
     pub mind: Option<crate::mob::Mob>,
     /// `Entity.wasTouchingWater`: the splash is paid on the tick a body first finds itself in water.
     pub wet: bool,
+    /// The dragon's own tick state ([`crate::dragon::Dragon`]): a body that carries it takes
+    /// [`SimWorld::tick_dragon`] instead of the living chain — `EnderDragon.aiStep` replaces that
+    /// chain outright. `None` for every other kind.
+    pub dragon: Option<crate::dragon::Dragon>,
 }
 
 impl Default for SimLivingEntity {
@@ -756,6 +760,7 @@ impl Default for SimLivingEntity {
             random: crate::math::JavaRandom::new(0),
             mind: None,
             wet: false,
+            dragon: None,
         }
     }
 }
@@ -784,6 +789,24 @@ impl SimLivingEntity {
             });
         }
         let (name, row) = crate::mob::row(kind)?;
+        // `EnderDragon`: the mob row's box, the sweep off (`EnderDragon.<init>@274`), no gravity and
+        // no push, the boss's own health (`getMaxHealth` 200, which a fresh body starts at), and the
+        // tick state [`crate::dragon::Dragon`] — the flight integrator moves it, not `travel`.
+        if name == "minecraft:ender_dragon" {
+            return Some(Self {
+                kind: name,
+                width: row.width,
+                height: row.height,
+                eye_height: row.eye,
+                on_ground: false,
+                no_physics: true,
+                apply_gravity: false,
+                pushable: false,
+                health: crate::dragon::MAX_HEALTH,
+                dragon: Some(crate::dragon::Dragon::new()),
+                ..Self::default()
+            });
+        }
         Some(Self {
             kind: name,
             width: row.width,
@@ -993,15 +1016,9 @@ pub struct SimArena {
     /// The podium: `ServerLevel.<init>@517` hands the fight `BlockPos.ZERO`.
     pub origin: BlockPos,
     pub fight: crate::dragon::Fight,
-    /// The dragon's index in `living_entities`, once the fight has made one.
+    /// The dragon's index in `living_entities`, once the fight has made one. The crystal scan and
+    /// the heal are the dragon's own tick ([`SimWorld::tick_dragon`]), not the arena's.
     pub dragon: Option<usize>,
-    /// The fight's crystals, in the order it found them: indices into `living_entities`. One the
-    /// level no longer lists stays here; `EndCrystal.isRemoved()` is the gate, not the list.
-    pub crystals: Vec<usize>,
-    /// `EnderDragon.nearestCrystal`: the crystal the heal reads, `None` until a scan finds one.
-    pub nearest: Option<usize>,
-    /// `EnderDragon.tickCount`.
-    pub tick_count: i32,
     /// `EnderDragonFight.alivePlayers`: what the last player scan counted.
     pub players: i32,
 }
@@ -4528,39 +4545,24 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.spawn_living(e)
     }
 
-    /// `EnderDragonFight.<init>` and its first `trySpawnNewDragon`: the fight's counters, the crystals
-    /// already in the world (the arena a scenario built), and the dragon it makes at
-    /// `origin + (0, 128, 0)` facing one `nextFloat * 360` of the level's random. Returns the
-    /// dragon's index in [`SimWorld::living_entities`].
+    /// `EnderDragonFight.<init>` and its first `trySpawnNewDragon`: the fight's counters and the
+    /// dragon it makes at `origin + (0, 128, 0)` facing one `nextFloat * 360` of the level's random.
+    /// Returns the dragon's index in [`SimWorld::living_entities`].
     ///
-    /// The dragon it makes is [`crate::mob`]'s box with the sweep off (`EnderDragon.<init>@274`): the
-    /// world never moves it, because the flight that would (`aiStep @526-@995`) is not ported, and
-    /// what the fight owes a dragon until then is [`SimWorld`]'s arena column — the scans, the crystal
-    /// heal, and the respawn counter.
+    /// The dragon it makes is [`crate::mob`]'s box with the sweep off (`EnderDragon.<init>@274`) and
+    /// the tick state [`crate::dragon::Dragon`] carries: the flight ([`crate::dragon::fly_step`])
+    /// moves it, and the crystal scan and heal are its own tick's.
     pub fn setup_end_arena(&mut self, origin: BlockPos) -> usize {
-        let crystals: Vec<usize> = self
-            .living_entities
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.kind == crate::crystal::END_CRYSTAL.name && !e.removed)
-            .map(|(i, _)| i)
-            .collect();
         self.arena = Some(SimArena {
             origin,
             fight: crate::dragon::Fight::new(),
             dragon: None,
-            crystals,
-            nearest: None,
-            tick_count: 0,
             players: 0,
         });
         let mut e = SimLivingEntity::of_kind("minecraft:ender_dragon")
             .expect("mob::KINDS holds ender_dragon, so of_kind answers it");
         e.position = crate::dragon::spawn_point(origin);
         e.yaw = crate::dragon::spawn_yaw(&mut self.random);
-        e.health = crate::dragon::MAX_HEALTH;
-        e.no_physics = true;
-        e.apply_gravity = false;
         let dragon = self.spawn_living(e);
         if let Some(arena) = self.arena.as_mut() {
             arena.dragon = Some(dragon);
@@ -5083,52 +5085,72 @@ impl<'a, W: World> SimWorld<'a, W> {
                 .expect("mob::KINDS holds ender_dragon, so of_kind answers it");
             e.position = crate::dragon::spawn_point(arena.origin);
             e.yaw = crate::dragon::spawn_yaw(&mut self.random);
-            e.health = crate::dragon::MAX_HEALTH;
-            e.no_physics = true;
-            e.apply_gravity = false;
             arena.dragon = Some(self.spawn_living(e));
-        }
-        if arena.dragon.is_some() {
-            arena.tick_count += 1;
-            self.check_crystals(&mut arena);
         }
         self.arena = Some(arena);
         1
     }
 
-    /// `EnderDragon.checkCrystals @25-@63`: the heal first — one health on every tenth tick while the
-    /// crystal it last found is still listed and the dragon is short of its maximum — then the one
-    /// `nextInt(10)` whose zero rescans the crystals the dragon's box reaches (`bb.inflate(32)`).
-    fn check_crystals(&mut self, arena: &mut SimArena) {
-        let Some(d) = arena.dragon else { return };
-        if arena.nearest.is_some_and(|c| self.living_entities.get(c).is_none_or(|e| e.removed)) {
-            arena.nearest = None;
-        }
-        if arena.nearest.is_some() {
-            if let Some(h) = crate::crystal::heal(arena.tick_count, self.living_entities[d].health, crate::dragon::MAX_HEALTH) {
-                self.living_entities[d].health = h.min(crate::dragon::MAX_HEALTH);
+    /// `EnderDragon`'s server tick, in the jar's order: `Mob.baseTick`'s ambient gate
+    /// ([`crate::dragon::ambient_tick`]), the `tickCount` `ServerLevel.tickNonPassenger @9-@15` adds
+    /// before the tick, the hold's decrement (`LivingEntity.baseTick @467-@488`), `checkCrystals`
+    /// (`EnderDragon.checkCrystals @0-@157`: the removed crystal let go, the heal, then the one
+    /// `nextInt(10)` whose zero rescans), the hover phase's target (`DragonHoverPhase.doServerTick
+    /// @0-@18`), and the flight integrator ([`crate::dragon::fly_step`]). What the living chain
+    /// around it would do — the fire's burn, the lava's touch, the crowd's push — is named here and
+    /// not carried: no scenario this tick answers witnesses it.
+    fn tick_dragon(&mut self, i: usize) {
+        let Some(mut d) = self.living_entities[i].dragon.take() else { return };
+        crate::dragon::ambient_tick(&mut self.living_entities[i].random, &mut d.ambient);
+        d.tick_count += 1;
+        self.living_entities[i].invulnerable_time = (self.living_entities[i].invulnerable_time - 1).max(0);
+        // `checkCrystals @0-@54`: a removed crystal is let go; the heal is one health on every tenth
+        // tick while the crystal it last found still stands and the health is short of the maximum.
+        if let Some(c) = d.nearest_crystal {
+            if self.living_entities.get(c).is_none_or(|e| e.removed) {
+                d.nearest_crystal = None;
+            } else if let Some(h) = crate::crystal::heal(d.tick_count, self.living_entities[i].health, crate::dragon::MAX_HEALTH) {
+                // `LivingEntity.setHealth` clamps to `[0, getMaxHealth]`.
+                self.living_entities[i].health = h.clamp(0.0, crate::dragon::MAX_HEALTH);
             }
         }
-        if crate::crystal::rescans(&mut self.living_entities[d].random) {
+        // `@57-@68`: the draw; a zero rescans the crystals the dragon's box grown by 32 reaches,
+        // nearest by distance squared, the first winning a tie, and the answer set whether or not
+        // it found one (`@152-@154`).
+        if crate::crystal::rescans(&mut self.living_entities[i].random) {
             let r = crate::crystal::SCAN_RADIUS;
-            let b = self.living_entities[d].aabb();
+            let b = self.living_entities[i].aabb();
             let scan = Aabb::new(b.min.x - r, b.min.y - r, b.min.z - r, b.max.x + r, b.max.y + r, b.max.z + r);
-            let here = self.living_entities[d].position;
+            let here = self.living_entities[i].position;
             let mut best: Option<(usize, f64)> = None;
-            for &c in &arena.crystals {
-                let Some(e) = self.living_entities.get(c) else { continue };
-                if e.removed || !e.aabb().intersects(scan) {
+            for (c, e) in self.living_entities.iter().enumerate() {
+                if e.kind != crate::crystal::END_CRYSTAL.name || e.removed || !e.aabb().intersects(scan) {
                     continue;
                 }
                 let d2 = e.position.minus(here).length_sqr();
-                if best.map_or(true, |(_, best_d2)| d2 < best_d2) {
+                if best.is_none_or(|(_, best_d2)| d2 < best_d2) {
                     best = Some((c, d2));
                 }
             }
-            if let Some((c, _)) = best {
-                arena.nearest = Some(c);
-            }
+            d.nearest_crystal = best.map(|(c, _)| c);
         }
+        // `DragonHoverPhase.doServerTick @0-@18`: the target is fixed at the position the phase
+        // first ticks at; a phase that answers none skips the integrator (`aiStep @526-@528`).
+        if d.target.is_none() {
+            d.target = Some(self.living_entities[i].position);
+        }
+        let Some(target) = d.target else {
+            self.living_entities[i].dragon = Some(d);
+            return;
+        };
+        let e = &self.living_entities[i];
+        let (pos, vel, yaw, y_rot_a) = crate::dragon::fly_step(e.position, e.velocity, e.yaw, d.y_rot_a, d.phase, target, d.in_wall);
+        let e = &mut self.living_entities[i];
+        e.position = pos;
+        e.velocity = vel;
+        e.yaw = yaw;
+        d.y_rot_a = y_rot_a;
+        self.living_entities[i].dragon = Some(d);
     }
 
     fn tick_living_and_crowd_push(&mut self) -> usize {
@@ -5162,6 +5184,16 @@ impl<'a, W: World> SimWorld<'a, W> {
                     continue;
                 }
                 if self.living_entities[i].spectator {
+                    continue;
+                }
+                // `EnderDragon.aiStep` replaces the living chain outright — no `drop_small_motion`
+                // (nature's dragon keeps a velocity under the drop threshold), no gravity, no crowd
+                // push — so a body the dragon state rides takes [`SimWorld::tick_dragon`] and nothing
+                // else. A removed body is out of the level's list and ticks nothing.
+                if self.living_entities[i].dragon.is_some() {
+                    if !self.living_entities[i].removed {
+                        self.tick_dragon(i);
+                    }
                     continue;
                 }
                 // `Entity.baseTick`'s fire, before the ambient clock and the AI: a body alight is hurt
@@ -6141,8 +6173,8 @@ impl<'a, W: World> SimWorld<'a, W> {
         let carts_ticked = self.tick_minecarts();
         let arrows_ticked = self.tick_arrows();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
-        // The fight is the dragon's own tick and it reads the crystals the living pass just left, so
-        // it runs after that pass: `EnderDragon.checkCrystals` is the last thing a dragon's tick does.
+        // The fight's own column — the respawn counter and the player scan. The dragon's tick,
+        // `checkCrystals` included, is the living pass above ([`SimWorld::tick_dragon`]).
         let arena_ticks = self.tick_arena();
         self.check_world_hooks();
         self.entity_phase = false;
