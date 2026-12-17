@@ -32,9 +32,7 @@
 
 pub use crate::ticks::TickPriority;
 
-pub(crate) const fn binary_signal(active: bool) -> u8 {
-    if active { 15 } else { 0 }
-}
+pub(crate) const fn binary_signal(active: bool) -> u8 { if active { 15 } else { 0 } }
 
 /// The one test a redstone field makes: `true` when the field and what feeds it disagree, which is
 /// exactly when a crossing is owed. Seven rules are rows of this one predicate and a delay — the
@@ -45,9 +43,7 @@ pub(crate) const fn binary_signal(active: bool) -> u8 {
 /// on the *level* it computes ([`comparator::neighbor_schedule`]), so a comparator whose level moved
 /// while its bit stood still still fires.
 #[inline]
-pub const fn owes(field: bool, input: bool) -> bool {
-    field != input
-}
+pub const fn owes(field: bool, input: bool) -> bool { field != input }
 
 /// What a cell answers a **control input** query with — the read a diode's side input and a
 /// repeater's lock are both made of (`DiodeBlock.getAlternateSignal` @0-67 asks it twice).
@@ -94,9 +90,7 @@ pub(crate) const fn signal_on_face(signal: u8, face: crate::neighbor::Direction,
 
 /// `TickPriority.getValue` (`TickPriority` static init `-3..=3`).
 #[inline]
-pub const fn tick_priority_value(priority: TickPriority) -> i32 {
-    priority as i32
-}
+pub const fn tick_priority_value(priority: TickPriority) -> i32 { priority as i32 }
 
 /// One scheduling law: a delayed block tick is a delay in game ticks and the priority its queue
 /// entry drains at — `LevelTicks.schedule(now + ticks, priority)`, the entry a witness reads back
@@ -159,9 +153,7 @@ pub const DIODE_PRIORITY: [[TickPriority; 2]; 2] = [
 /// holds a diode whose `FACING` is not our output direction — practically, a
 /// chained diode we feed gets `EXTREMELY_HIGH`.
 #[inline]
-pub const fn feeds_into_diode(front_is_diode: bool, front_facing_not_my_output: bool) -> bool {
-    front_is_diode && front_facing_not_my_output
-}
+pub const fn feeds_into_diode(front_is_diode: bool, front_facing_not_my_output: bool) -> bool { front_is_diode && front_facing_not_my_output }
 
 /// `DiodeBlock.checkTickOnNeighbor` (`@0-102`). Returns the `(delay, priority)` it schedules, or
 /// `None` when nothing is scheduled.
@@ -177,9 +169,7 @@ pub const fn diode_neighbor_schedule(
     will_tick_this_tick: bool,
     prioritize: bool,
 ) -> Option<(i32, TickPriority)> {
-    if locked || will_tick_this_tick || !owes(powered, should_turn_on) {
-        return None;
-    }
+    if locked || will_tick_this_tick || !owes(powered, should_turn_on) { return None; }
     Some((game_delay, DIODE_PRIORITY[prioritize as usize][powered as usize]))
 }
 
@@ -209,22 +199,12 @@ pub const fn diode_tick(
     should_turn_on: bool,
     game_delay: i32,
 ) -> DiodeTick {
-    if locked {
-        return DiodeTick::IgnoredLocked;
-    }
+    if locked { return DiodeTick::IgnoredLocked; }
     if owes(powered, should_turn_on) {
-        return if powered {
-            DiodeTick::TurnOff
-        } else {
-            DiodeTick::TurnOn { held_off_after: None }
-        };
+        return if powered { DiodeTick::TurnOff } else { DiodeTick::TurnOn { held_off_after: None } };
     }
-    if powered {
-        return DiodeTick::NoChange;
-    }
-    DiodeTick::TurnOn {
-        held_off_after: Some((game_delay, DIODE_PRIORITY[false as usize][true as usize])),
-    }
+    if powered { return DiodeTick::NoChange; }
+    DiodeTick::TurnOn { held_off_after: Some((game_delay, DIODE_PRIORITY[false as usize][true as usize])) }
 }
 
 /// The two devices that are one `DiodeBlock` in the jar: a repeater carries a bit and can be
@@ -234,55 +214,42 @@ pub mod diode {
     use crate::neighbor::Direction;
 
     /// `DiodeBlock.getAlternateSignal` @0-67: the two cells a diode reads at its sides, in the jar's
-    /// order — `facing.getClockWise()` first, `facing.getCounterClockWise()` second.
-    /// `Direction.getClockWise()` @0-77 is `North->East, South->West, West->North, East->South`
-    /// and `getCounterClockWise()` @0-77 the mirror; both throw for a vertical direction (`@60-76`),
-    /// which is `None` here. A diode's `FACING` is always horizontal
-    /// (`getStateForPlacement` @0-20 takes `getHorizontalDirection()`), so `None` is the throw the
-    /// jar keeps for a state no item can place.
+    /// order — `facing.getClockWise()` first, `getCounterClockWise()` second, which is the ROW's
+    /// quarter-turn and its opposite. Both throw for a vertical direction (`@60-76`), which is
+    /// `None` here: a diode's `FACING` is always horizontal (`getStateForPlacement` @0-20 takes
+    /// `getHorizontalDirection()`), so `None` is the throw the jar keeps for a state no item can
+    /// place.
     #[inline]
     pub const fn sides(facing: Direction) -> Option<(Direction, Direction)> {
-        match facing {
-            Direction::North => Some((Direction::East, Direction::West)),
-            Direction::South => Some((Direction::West, Direction::East)),
-            Direction::West => Some((Direction::North, Direction::South)),
-            Direction::East => Some((Direction::South, Direction::North)),
-            Direction::Up | Direction::Down => None,
-        }
+        if !facing.is_horizontal() { return None; }
+        let clockwise = facing.clockwise();
+        Some((clockwise, clockwise.opposite()))
     }
 
     /// `DiodeBlock.getAlternateSignal` @0-67's answer: the greater of the two sides' control reads —
     /// a comparator's *side input*, and (asked through [`super::control_input`] with `diodes_only`)
     /// a repeater's *lock*.
     #[inline]
-    pub const fn alternate(clock_wise: i32, counter_clock_wise: i32) -> i32 {
-        if clock_wise > counter_clock_wise { clock_wise } else { counter_clock_wise }
-    }
+    pub const fn alternate(clock_wise: i32, counter_clock_wise: i32) -> i32 { if clock_wise > counter_clock_wise { clock_wise } else { counter_clock_wise } }
 
     /// `DiodeBlock.getSignal` @0-23: a diode answers on the face it points at and nowhere else —
     /// [`super::signal_on_face`], which is the same rule the lever's `u8` answer reads. A signal is
     /// `0..=15` ([`super::binary_signal`] and [`super::comparator::calculate_output_signal`] both
     /// stay inside it), so the narrowing is exact rather than a clamp.
     #[inline]
-    pub const fn get_signal(facing: Direction, query: Direction, own: i32) -> i32 {
-        super::signal_on_face(own as u8, facing, query) as i32
-    }
+    pub const fn get_signal(facing: Direction, query: Direction, own: i32) -> i32 { super::signal_on_face(own as u8, facing, query) as i32 }
 
     /// `DiodeBlock.getDirectSignal` @0-8 is `getSignal`: unlike a torch, a diode's direct signal is
     /// its ordinary one, so a comparator reading a repeater through a block sees the same 15.
     #[inline]
-    pub const fn get_direct_signal(facing: Direction, query: Direction, own: i32) -> i32 {
-        get_signal(facing, query, own)
-    }
+    pub const fn get_direct_signal(facing: Direction, query: Direction, own: i32) -> i32 { get_signal(facing, query, own) }
 
     /// `DiodeBlock.getInputSignal` @0-82, the read in front of a repeater: the cell's `getSignal`,
     /// and — because a wire answers `getSignal` only on the faces it points at — a wire in front
     /// also reports its own `POWER`. A signal already at `15` returns before the wire is looked at.
     #[inline]
     pub const fn input_signal(front_signal: i32, front_is_wire: bool, front_wire_power: i32) -> i32 {
-        if front_signal >= 15 {
-            return front_signal;
-        }
+        if front_signal >= 15 { return front_signal; }
         let wire = if front_is_wire { front_wire_power } else { 0 };
         if front_signal > wire { front_signal } else { wire }
     }
@@ -291,9 +258,7 @@ pub mod diode {
     /// [`super::control_input`] with `diodes_only = true` (`sideInputDiodesOnly` @0-3). `DiodeBlock`'s
     /// own `isLocked` @0-3 is `false`, which is the comparator: it has no `LOCKED` property to write.
     #[inline]
-    pub const fn locked(alternate: i32) -> bool {
-        alternate > 0
-    }
+    pub const fn locked(alternate: i32) -> bool { alternate > 0 }
 
     /// `RepeaterBlock.updateShape` @27-96: the `LOCKED` property is written **only** by a lateral
     /// shape update, server side — a comparator ticking beside a repeater rewrites nothing here, and
@@ -307,18 +272,14 @@ pub mod diode {
     /// bit wearing a level's clothes. A comparator's is the block entity's stored level instead
     /// ([`super::comparator::output_signal`]), which is the whole difference between the two.
     #[inline]
-    pub const fn repeater_own_signal(powered: bool) -> i32 {
-        if powered { 15 } else { 0 }
-    }
+    pub const fn repeater_own_signal(powered: bool) -> i32 { if powered { 15 } else { 0 } }
 
     /// `RepeaterBlock.useWithoutItem` @0-35: the `DELAY` property cycles `1 -> 2 -> 3 -> 4 -> 1`,
     /// and only a player who may build can turn it. `RepeaterBlock.getDelay` @0-15 is that setting
     /// doubled ([`super::repeater_game_delay`]).
     #[inline]
     pub const fn delay_cycle(may_build: bool, delay_setting: i32) -> Option<i32> {
-        if !may_build {
-            return None;
-        }
+        if !may_build { return None; }
         Some(if delay_setting >= 4 { 1 } else { delay_setting + 1 })
     }
 }
@@ -335,9 +296,7 @@ pub const fn observer_arms(
     has_scheduled_tick: bool,
     client_side: bool,
 ) -> Option<(i32, TickPriority)> {
-    if !change_on_observed_side || powered || has_scheduled_tick || client_side {
-        return None;
-    }
+    if !change_on_observed_side || powered || has_scheduled_tick || client_side { return None; }
     Some(OBSERVER)
 }
 
@@ -352,11 +311,7 @@ pub enum ObserverTick {
 
 #[inline]
 pub const fn observer_tick(powered: bool) -> ObserverTick {
-    if powered {
-        ObserverTick::PowerOff
-    } else {
-        ObserverTick::PowerOn { off_after: OBSERVER.0 }
-    }
+    if powered { ObserverTick::PowerOff } else { ObserverTick::PowerOn { off_after: OBSERVER.0 } }
 }
 
 /// `DispenserBlock.neighborChanged` (`@0-113`): the dispenser's input is read at `pos` and at
@@ -406,9 +361,7 @@ pub mod torch {
         /// `isToggledTooFrequently @18-105`, which is this count against `MAX_RECENT_TOGGLES`).
         pub fn recent(&mut self, game_time: i64, record_turn_off: bool) -> usize {
             self.off_times.retain(|&when| game_time - when <= RECENT_TOGGLE_TIMER);
-            if record_turn_off {
-                self.off_times.push(game_time);
-            }
+            if record_turn_off { self.off_times.push(game_time); }
             self.off_times.len()
         }
 
@@ -416,8 +369,8 @@ pub mod torch {
         /// too many, so the torch burns out instead of toggling.
         #[inline]
         pub fn toggled_too_frequently(&mut self, game_time: i64, record_turn_off: bool) -> bool {
-            self.recent(game_time, record_turn_off) as i32 >= MAX_RECENT_TOGGLES
-        }
+        self.recent(game_time, record_turn_off) as i32 >= MAX_RECENT_TOGGLES
+    }
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -443,9 +396,7 @@ pub mod torch {
             return TorchTick { lit, burnt_out: false, restart_after: None };
         }
         if !lit {
-            if toggles.toggled_too_frequently(game_time, false) {
-                return TorchTick { lit, burnt_out: false, restart_after: None };
-            }
+            if toggles.toggled_too_frequently(game_time, false) { return TorchTick { lit, burnt_out: false, restart_after: None }; }
             return TorchTick { lit: true, burnt_out: false, restart_after: None };
         }
         let burnt_out = toggles.toggled_too_frequently(game_time, true);
@@ -454,31 +405,24 @@ pub mod torch {
 
     /// `RedstoneTorchBlock.ownSignal @0-22`: `15` if `lit`, `0` otherwise.
     #[inline]
-    pub const fn own_signal(lit: bool) -> i32 {
-        binary_signal(lit) as i32
-    }
+    pub const fn own_signal(lit: bool) -> i32 { binary_signal(lit) as i32 }
 
     /// One rule: a torch answers on every face but its own — `Direction::Up` for a standing torch
     /// (`RedstoneTorchBlock.getSignal @0-19`), `FACING` for a wall one
     /// (`RedstoneWallTorchBlock.getSignal @0-23`).
     #[inline]
-    pub const fn standing_get_signal(lit: bool, query_dir: Direction) -> i32 {
-        wall_get_signal(lit, Direction::Up, query_dir)
-    }
+    pub const fn standing_get_signal(lit: bool, query_dir: Direction) -> i32 { wall_get_signal(lit, Direction::Up, query_dir) }
 
-    /// A torch answers on every face but one — the complement of `signal_on_face`, which is why it is
-    /// not `Face::Fixed`: the blanked face is `Direction::Up` standing, `FACING` on a wall.
+    /// A torch answers on every face but one — the complement of [`super::signal_on_face`], which is
+    /// why it is not `Face::Fixed`: the blanked face is `Direction::Up` standing, `FACING` on a wall.
     #[inline]
     pub const fn wall_get_signal(
         lit: bool,
         torch_facing: Direction,
         query_dir: Direction,
     ) -> i32 {
-        if (torch_facing as u8) == (query_dir as u8) {
-            0
-        } else {
-            own_signal(lit)
-        }
+        let own = own_signal(lit);
+        own - super::signal_on_face(own as u8, torch_facing, query_dir) as i32
     }
 
     /// `RedstoneTorchBlock.getDirectSignal @0-18`: delegates to `getSignal` for `Direction::Down` only.
@@ -488,9 +432,7 @@ pub mod torch {
         wall_facing: Option<Direction>,
         query_dir: Direction,
     ) -> i32 {
-        if !matches!(query_dir, Direction::Down) {
-            return 0;
-        }
+        if !matches!(query_dir, Direction::Down) { return 0; }
         match wall_facing {
             None => standing_get_signal(lit, query_dir),
             Some(facing) => wall_get_signal(lit, facing, query_dir),
@@ -515,9 +457,7 @@ pub mod comparator {
 
     /// `ComparatorBlock.checkTickOnNeighbor @91-114`: the row `shouldPrioritize` picks.
     #[inline]
-    pub const fn priority(should_prioritize: bool) -> TickPriority {
-        super::COMPARATOR[should_prioritize as usize].1
-    }
+    pub const fn priority(should_prioritize: bool) -> TickPriority { super::COMPARATOR[should_prioritize as usize].1 }
 
     /// `ComparatorBlock.getOutputSignal` @0-31: the *level* the comparator last computed, kept on
     /// its `ComparatorBlockEntity` (`getOutputSignal`/`setOutputSignal` — there is no `OUTPUT`
@@ -525,9 +465,7 @@ pub mod comparator {
     /// `mode` and `powered`), and `DiodeBlock.ownSignal` @0-27 gates it on `POWERED`. That level is
     /// the one thing a comparator has that a repeater does not: a repeater's own signal is `15`.
     #[inline]
-    pub const fn output_signal(powered: bool, stored: i32) -> i32 {
-        if powered { stored } else { 0 }
-    }
+    pub const fn output_signal(powered: bool, stored: i32) -> i32 { if powered { stored } else { 0 } }
 
     /// `ComparatorBlock.checkTickOnNeighbor` @0-117: the comparator's queue entry. It is **not**
     /// [`super::owes`] — the entry is keyed on the level it computes against the level it stored,
@@ -543,9 +481,7 @@ pub mod comparator {
         should_turn_on: bool,
         should_prioritize: bool,
     ) -> Option<super::Delay> {
-        if will_tick_this_tick || (output == stored && powered == should_turn_on) {
-            return None;
-        }
+        if will_tick_this_tick || (output == stored && powered == should_turn_on) { return None; }
         Some((DELAY, priority(should_prioritize)))
     }
 
@@ -570,13 +506,7 @@ pub mod comparator {
     #[inline]
     pub const fn refresh(output: i32, stored: i32, mode: Mode, powered: bool, should_turn_on: bool) -> Refresh {
         let settled = output == stored && matches!(mode, Mode::Compare);
-        let write = if powered && !should_turn_on {
-            Some(false)
-        } else if !powered && should_turn_on {
-            Some(true)
-        } else {
-            None
-        };
+        let write = if powered == should_turn_on { None } else { Some(should_turn_on) };
         Refresh { stored: output, write, notify: !settled }
     }
 
@@ -585,9 +515,7 @@ pub mod comparator {
     /// comparator leaves it where it started with its level recomputed.
     #[inline]
     pub const fn cycle_mode(may_build: bool, mode: Mode) -> Option<Mode> {
-        if !may_build {
-            return None;
-        }
+        if !may_build { return None; }
         Some(match mode {
             Mode::Compare => Mode::Subtract,
             Mode::Subtract => Mode::Compare,
@@ -597,9 +525,7 @@ pub mod comparator {
     /// `ComparatorBlock.calculateOutputSignal @0-55`.
     #[inline]
     pub const fn calculate_output_signal(input: i32, side: i32, mode: Mode) -> i32 {
-        if input == 0 || side > input {
-            return 0;
-        }
+        if input == 0 || side > input { return 0; }
         match mode {
             Mode::Subtract => input - side,
             Mode::Compare => input,
@@ -609,9 +535,7 @@ pub mod comparator {
     /// `ComparatorBlock.shouldTurnOn @0-59`: the comparator turns its output on exactly when the
     /// signal it computes is not zero — the same rule as `calculate_output_signal`, read as a bit.
     #[inline]
-    pub const fn should_turn_on(input: i32, side: i32, mode: Mode) -> bool {
-        calculate_output_signal(input, side, mode) > 0
-    }
+    pub const fn should_turn_on(input: i32, side: i32, mode: Mode) -> bool { calculate_output_signal(input, side, mode) > 0 }
 
     /// `ComparatorBlock.getInputSignal @0-168`:
     /// - direct analog block behind overrides `behind_diode_signal`;
@@ -625,13 +549,9 @@ pub mod comparator {
         far_item_frame: Option<i32>,
         far_analog: Option<i32>,
     ) -> i32 {
-        if let Some(analog) = behind_analog {
-            return analog;
-        }
+        if let Some(analog) = behind_analog { return analog; }
         if behind_diode_signal < 15 && behind_is_conductor {
-            if let Some(value) = far_item_frame.max(far_analog) {
-                return value;
-            }
+            if let Some(value) = far_item_frame.max(far_analog) { return value; }
         }
         behind_diode_signal
     }
@@ -639,21 +559,15 @@ pub mod comparator {
     /// `Mth.lerpDiscrete(fill, 0, 15)` (`@0-27`):
     /// `Mth.floor(fill * 14.0f) + (fill > 0.0f ? 1 : 0)`.
     #[inline]
-    pub fn container_analog_from_fill(fill: f32) -> i32 {
-        math::floor_f32(fill * 14.0f32) + i32::from(fill > 0.0f32)
-    }
+    pub fn container_analog_from_fill(fill: f32) -> i32 { math::floor_f32(fill * 14.0f32) + i32::from(fill > 0.0f32) }
 
     /// `AbstractContainerMenu.getRedstoneSignalFromContainer @0-75`:
     /// `slots` is `(count, max_stack_size)` for non-empty slots.
     pub fn container_analog_from_slots(container_size: usize, slots: &[(i32, i32)]) -> i32 {
-        if container_size == 0 {
-            return 0;
-        }
+        if container_size == 0 { return 0; }
         let mut fill = 0.0f32;
         for &(count, max_stack) in slots {
-            if count > 0 && max_stack > 0 {
-                fill += (count as f32) / (max_stack as f32);
-            }
+            if count > 0 && max_stack > 0 { fill += (count as f32) / (max_stack as f32); }
         }
         fill /= container_size as f32;
         container_analog_from_fill(fill)
@@ -725,48 +639,32 @@ pub mod note {
     pub const MAX_NOTE: i32 = 24;
 
     /// The ordinal of an instrument's serialized name, or `None` when the jar has no such voice.
-    pub fn index(name: &str) -> Option<usize> {
-        VOICES.iter().position(|(known, _)| *known == name)
-    }
+    pub fn index(name: &str) -> Option<usize> { VOICES.iter().position(|(known, _)| *known == name) }
 
     /// The voice of an instrument's ordinal.
     #[inline]
-    pub const fn voice(instrument: usize) -> Voice {
-        VOICES[instrument].1
-    }
+    pub const fn voice(instrument: usize) -> Voice { VOICES[instrument].1 }
 
     /// `NoteBlockInstrument.worksAboveNoteBlock` @0-16: every voice but a base-block one sounds only
     /// from above the note block.
     #[inline]
-    pub const fn works_above(voice: Voice) -> bool {
-        !matches!(voice, Voice::BaseBlock)
-    }
+    pub const fn works_above(voice: Voice) -> bool { !matches!(voice, Voice::BaseBlock) }
 
     /// `NoteBlockInstrument.isTunable` @0-11: only a base-block voice takes the note's pitch — the
     /// others play one fixed sound.
     #[inline]
-    pub const fn tunable(voice: Voice) -> bool {
-        matches!(voice, Voice::BaseBlock)
-    }
+    pub const fn tunable(voice: Voice) -> bool { matches!(voice, Voice::BaseBlock) }
 
     /// `NoteBlockInstrument.hasCustomSound` @0-16: a head whose sound is its item's.
     #[inline]
-    pub const fn custom_sound(voice: Voice) -> bool {
-        matches!(voice, Voice::Custom)
-    }
+    pub const fn custom_sound(voice: Voice) -> bool { matches!(voice, Voice::Custom) }
 
     /// `NoteBlock.setInstrument` @0-81: the cell above wins when its voice works from above;
     /// otherwise the cell below's, and a voice that works *from* above becomes `HARP` — a head under
     /// a note block is not heard through it.
     #[inline]
     pub const fn instrument(above: usize, below: usize) -> usize {
-        if works_above(voice(above)) {
-            above
-        } else if works_above(voice(below)) {
-            HARP
-        } else {
-            below
-        }
+        if works_above(voice(above)) { above } else if works_above(voice(below)) { HARP } else { below }
     }
 
     /// `NoteBlock.getPitchFromNote` @0-16: `(float) Math.pow(2.0, (note - 12) / 12.0)` — the double
@@ -774,27 +672,19 @@ pub mod note {
     /// `pow` that moves by an ulp in the double cannot move the `float` unless the exact value sits
     /// within `2^-29` of a `float` boundary, which it does not for any note.
     #[inline]
-    pub fn pitch(note: i32) -> f32 {
-        (2.0f64).powf((note - 12) as f64 / 12.0) as f32
-    }
+    pub fn pitch(note: i32) -> f32 { (2.0f64).powf((note - 12) as f64 / 12.0) as f32 }
 
     /// `NoteBlock.useWithoutItem` @0-43: the note cycles `0 -> 1 -> … -> 24 -> 0`
     /// (`BlockState.cycle` on the property above).
     #[inline]
-    pub const fn cycle(note: i32) -> i32 {
-        if note < MAX_NOTE { note + 1 } else { MIN_NOTE }
-    }
+    pub const fn cycle(note: i32) -> i32 { if note < MAX_NOTE { note + 1 } else { MIN_NOTE } }
 
     /// `NoteBlock.neighborChanged` @0-59: the `POWERED` edge is [`super::owes`] with no delay at all,
     /// the note plays on the rising edge only, and `POWERED` is written with flags `3` on both. The
     /// answer is `(the value written, whether it sounds)`, and `None` is a settled cell.
     #[inline]
     pub const fn power_edge(powered: bool, has_signal: bool) -> Option<(bool, bool)> {
-        if super::owes(powered, has_signal) {
-            Some((has_signal, has_signal))
-        } else {
-            None
-        }
+        if super::owes(powered, has_signal) { Some((has_signal, has_signal)) } else { None }
     }
 }
 
@@ -807,17 +697,13 @@ pub mod copper_bulb {
     /// the rising edge (`!powered && signal`) flips `LIT`.
     #[inline]
     pub const fn check_and_flip(lit: bool, powered: bool, signal: bool) -> Option<(bool, bool)> {
-        if !super::owes(powered, signal) {
-            return None;
-        }
+        if !super::owes(powered, signal) { return None; }
         Some((if powered { lit } else { !lit }, signal))
     }
 
     /// `CopperBulbBlock.getAnalogOutputSignal @0-26`: `15` when `lit`, `0` when dark.
     #[inline]
-    pub const fn analog_output(lit: bool) -> i32 {
-        super::binary_signal(lit) as i32
-    }
+    pub const fn analog_output(lit: bool) -> i32 { super::binary_signal(lit) as i32 }
 }
 
 /// `CrafterBlock`: a cell with nine seats that, on a `TRIGGERED` rising edge, waits four ticks, crafts
@@ -920,9 +806,7 @@ pub mod crafter {
     /// disabled, `0..=9` — and not the fill formula a container answers
     /// ([`super::comparator::container_analog_from_slots`]). A crafter and a chest with the same
     /// contents read different levels.
-    pub fn analog(slots: impl IntoIterator<Item = Slot>) -> i32 {
-        slots.into_iter().filter(|slot| !matches!(slot, Slot::Empty)).count() as i32
-    }
+    pub fn analog(slots: impl IntoIterator<Item = Slot>) -> i32 { slots.into_iter().filter(|slot| !matches!(slot, Slot::Empty)).count() as i32 }
 
     /// `FrontAndTop.front`, for the twelve orientations a crafter can hold, in the enum's order —
     /// which is `crafter`'s `orientation` property's value order
@@ -943,9 +827,7 @@ pub mod crafter {
     ];
 
     /// The front of an orientation's serialized name.
-    pub fn front(orientation: &str) -> Option<Direction> {
-        FRONTS.iter().find(|(known, _)| *known == orientation).map(|(_, front)| *front)
-    }
+    pub fn front(orientation: &str) -> Option<Direction> { FRONTS.iter().find(|(known, _)| *known == orientation).map(|(_, front)| *front) }
 
     /// `CrafterBlock.dispenseItem` @167-297 with `DefaultDispenseItemBehavior.spawnItem` @0-166: the
     /// item is spawned centred on the cell, pushed `0.7` along the front, then dropped `0.125` for a
@@ -1016,11 +898,8 @@ pub mod daylight {
         if inverted {
             i = 15 - i;
         } else if i > 0 {
-            let target = if angle < 3.1415927f32 {
-                0.0f32
-            } else {
-                6.2831855f32
-            };
+            // The sun's angle is blended a fifth of the way to the phase's target before the cosine.
+            let target = if angle < 3.1415927f32 { 0.0f32 } else { 6.2831855f32 };
             angle += (target - angle) * 0.2f32;
             i = math::round((i as f32) * math::cos(angle as f64));
         }
@@ -1065,9 +944,7 @@ pub mod daylight_schedule {
     impl Key {
         /// `Level.getEffectiveSkyBrightness(pos)`: `skyLight - skyDarken`.
         pub const fn brightness(self) -> i32 { self.sky_access - self.darken }
-        pub fn strength(self, angle_deg: f32) -> i32 {
-            update_signal_strength(self.brightness(), angle_deg, self.inverted)
-        }
+        pub fn strength(self, angle_deg: f32) -> i32 { update_signal_strength(self.brightness(), angle_deg, self.inverted) }
     }
 
     /// What ends a certificate. `Time` is the dimension's time row (the phase's origin and rate):

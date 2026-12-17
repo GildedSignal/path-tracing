@@ -50,28 +50,18 @@ pub struct PistonBlock {
 
 impl PistonBlock {
     #[inline]
-    pub const fn air() -> Self {
-        Self { air: true, destroy_speed: 0.0, has_block_entity: false, push_reaction: PushReaction::Normal, kind: BlockKind::Other }
-    }
+    pub const fn air() -> Self { Self { air: true, destroy_speed: 0.0, has_block_entity: false, push_reaction: PushReaction::Normal, kind: BlockKind::Other } }
 
     /// An ordinary pushable full block (stone: destroy speed 1.5).
     #[inline]
-    pub const fn pushable() -> Self {
-        Self { air: false, destroy_speed: 1.5, ..Self::air() }
-    }
+    pub const fn pushable() -> Self { Self { air: false, destroy_speed: 1.5, ..Self::air() } }
 }
 
 pub trait PistonWorld {
     fn block(&self, position: BlockPos) -> PistonBlock;
-    fn min_y(&self) -> i32 {
-        -64
-    }
-    fn max_y(&self) -> i32 {
-        319
-    }
-    fn within_world_border(&self, _position: BlockPos) -> bool {
-        true
-    }
+    fn min_y(&self) -> i32 { -64 }
+    fn max_y(&self) -> i32 { 319 }
+    fn within_world_border(&self, _position: BlockPos) -> bool { true }
 }
 
 /// `PistonStructureResolver.MAX_PUSH_DEPTH` and `bipush 12` comparisons:
@@ -94,6 +84,9 @@ struct Bounds {
 impl Bounds {
     /// A `TriggerView` carries no level, so its cell is judged in the default one.
     const DEFAULT: Self = Self { min_y: -64, max_y: 319, inside_border: true };
+
+    /// The level's three answers, read once at the cell being judged.
+    fn of(world: &impl PistonWorld, position: BlockPos) -> Self { Self { min_y: world.min_y(), max_y: world.max_y(), inside_border: world.within_world_border(position) } }
 }
 
 /// `PistonBaseBlock.isPushable(state, level, pos, moveDirection, destroy, pistonDirection)`.
@@ -103,14 +96,7 @@ pub fn is_pushable(
     move_direction: Direction,
     destroy: bool,
     piston_direction: Direction,
-) -> bool {
-    let bounds = Bounds {
-        min_y: world.min_y(),
-        max_y: world.max_y(),
-        inside_border: world.within_world_border(position),
-    };
-    pushable(world.block(position), position[1], bounds, move_direction, destroy, piston_direction)
-}
+) -> bool { pushable(world.block(position), position[1], Bounds::of(world, position), move_direction, destroy, piston_direction) }
 
 /// One cell's refusal: the whole predicate, so a level and a `TriggerView` ask the same question.
 fn pushable(
@@ -121,31 +107,22 @@ fn pushable(
     destroy: bool,
     piston_direction: Direction,
 ) -> bool {
-    if y < bounds.min_y || y > bounds.max_y || !bounds.inside_border {
-        return false;
-    }
-    if state.air {
-        return true;
-    }
+    if y < bounds.min_y || y > bounds.max_y || !bounds.inside_border { return false; }
+    if state.air { return true; }
+    // A cell is a wall to every push when it is one of the kinds nothing moves, or a piston
+    // already out: its `PushReaction` never gets asked.
     match state.kind {
         BlockKind::Obsidian
         | BlockKind::CryingObsidian
         | BlockKind::RespawnAnchor
-        | BlockKind::ReinforcedDeepslate => return false,
-        BlockKind::Piston { extended: true } | BlockKind::StickyPiston { extended: true } => {
-            return false
-        }
+        | BlockKind::ReinforcedDeepslate
+        | BlockKind::Piston { extended: true }
+        | BlockKind::StickyPiston { extended: true } => return false,
         _ => {}
     }
-    if move_direction == Direction::Down && y == bounds.min_y {
-        return false;
-    }
-    if move_direction == Direction::Up && y == bounds.max_y {
-        return false;
-    }
-    if state.destroy_speed == -1.0 {
-        return false;
-    }
+    // The level's own floor and ceiling refuse a move that would take the cell out of the level.
+    if (move_direction == Direction::Down && y == bounds.min_y) || (move_direction == Direction::Up && y == bounds.max_y) { return false; }
+    if state.destroy_speed == -1.0 { return false; }
     match state.push_reaction {
         PushReaction::Block => false,
         PushReaction::Destroy => destroy,
@@ -155,9 +132,7 @@ fn pushable(
 }
 
 #[inline]
-const fn is_sticky(kind: BlockKind) -> bool {
-    matches!(kind, BlockKind::SlimeBlock | BlockKind::HoneyBlock)
-}
+const fn is_sticky(kind: BlockKind) -> bool { matches!(kind, BlockKind::SlimeBlock | BlockKind::HoneyBlock) }
 
 #[inline]
 pub const fn can_stick_to_each_other(a: BlockKind, b: BlockKind) -> bool {
@@ -198,26 +173,23 @@ impl Set {
     const EMPTY: Self = Self { cells: [[0; 3]; MAX_PUSH_DEPTH], len: 0 };
 
     #[inline]
-    fn clear(&mut self) {
-        self.len = 0;
-    }
+    fn clear(&mut self) { self.len = 0; }
 
     #[inline]
-    fn len(&self) -> usize {
-        self.len as usize
-    }
+    fn len(&self) -> usize { self.len as usize }
 
     #[inline]
-    fn cells(&self) -> &[BlockPos] {
-        &self.cells[..self.len()]
-    }
+    fn cells(&self) -> &[BlockPos] { &self.cells[..self.len()] }
+
+    /// The cap: `n` more cells fit under `MAX_PUSH_DEPTH`. One rule, asked before a whole run is
+    /// taken and before a frontier cell is added.
+    #[inline]
+    fn room_for(&self, n: usize) -> bool { self.len() + n <= MAX_PUSH_DEPTH }
 
     /// The frontier's next cell: it continues the run being walked.
     fn extend(&mut self, cell: BlockPos) -> Result<(), Refusal> {
+        if !self.room_for(1) { return Err(Refusal::TooDeep); }
         let end = self.len();
-        if end >= MAX_PUSH_DEPTH {
-            return Err(Refusal::TooDeep);
-        }
         self.cells[end] = cell;
         self.len = (end + 1) as u8;
         Ok(())
@@ -231,20 +203,15 @@ impl Set {
         self.cells[seam..len].rotate_right(added);
     }
 
-    /// The runs the order is made of: every maximal segment that steps one cell along `step`.
+    /// The runs the order is made of: every maximal segment that steps one cell along `dir`.
     /// Derived from the cells, never stored beside them.
-    fn runs(&self, step: [i32; 3]) -> impl Iterator<Item = &[BlockPos]> {
+    fn runs(&self, dir: Direction) -> impl Iterator<Item = &[BlockPos]> {
         let cells = self.cells();
         let mut start = 0;
         std::iter::from_fn(move || {
-            if start == cells.len() {
-                return None;
-            }
-            let next = |i: usize| [cells[i][0] + step[0], cells[i][1] + step[1], cells[i][2] + step[2]];
+            if start == cells.len() { return None; }
             let mut end = start + 1;
-            while end < cells.len() && cells[end] == next(end - 1) {
-                end += 1;
-            }
+            while end < cells.len() && cells[end] == dir.relative_by(cells[end - 1], 1) { end += 1; }
             let run = &cells[start..end];
             start = end;
             Some(run)
@@ -268,7 +235,6 @@ pub struct Resolver {
     piston_direction: Direction,
     extending: bool,
     push_direction: Direction,
-    step: [i32; 3],
     start_pos: BlockPos,
     set: Set,
     to_destroy_buf: [BlockPos; MAX_DESTROY_DEPTH],
@@ -282,18 +248,13 @@ impl Resolver {
         let (push_direction, start_pos) = if extending {
             (piston_direction, piston_direction.relative_by(piston_pos, 1))
         } else {
-            (
-                piston_direction.opposite(),
-                piston_direction.relative_by(piston_pos, 2),
-            )
+            (piston_direction.opposite(), piston_direction.relative_by(piston_pos, 2))
         };
-        let step = push_direction.relative_by([0, 0, 0], 1);
         Self {
             piston_pos,
             piston_direction,
             extending,
             push_direction,
-            step,
             start_pos,
             set: Set::EMPTY,
             to_destroy_buf: [[0; 3]; MAX_DESTROY_DEPTH],
@@ -304,39 +265,27 @@ impl Resolver {
     }
 
     #[inline]
-    pub const fn push_direction(&self) -> Direction {
-        self.push_direction
-    }
+    pub const fn push_direction(&self) -> Direction { self.push_direction }
 
     /// The cells to push, in the order the edit commits them: the runs of the candidate set,
     /// concatenated.
     #[inline]
-    pub fn to_push(&self) -> &[BlockPos] {
-        self.set.cells()
-    }
+    pub fn to_push(&self) -> &[BlockPos] { self.set.cells() }
 
     /// The runs `to_push()` is made of, nearest the piston first inside each.
     #[inline]
-    pub fn runs(&self) -> impl Iterator<Item = &[BlockPos]> {
-        self.set.runs(self.step)
-    }
+    pub fn runs(&self) -> impl Iterator<Item = &[BlockPos]> { self.set.runs(self.push_direction) }
 
     #[inline]
-    pub fn to_destroy(&self) -> &[BlockPos] {
-        &self.to_destroy_buf[..self.to_destroy_len]
-    }
+    pub fn to_destroy(&self) -> &[BlockPos] { &self.to_destroy_buf[..self.to_destroy_len] }
 
     /// Why the last resolve refused, `None` when it did not.
     #[inline]
-    pub const fn refusal(&self) -> Option<Refusal> {
-        self.refusal
-    }
+    pub const fn refusal(&self) -> Option<Refusal> { self.refusal }
 
     /// How many splices the last resolve made. One is what the seam rows were found by; two is
     /// what the `nest` rows are.
-    pub const fn splices(&self) -> u8 {
-        self.splices
-    }
+    pub const fn splices(&self) -> u8 { self.splices }
 
     /// The writes the edit commits, in order: the destroy list backwards, then the pushed cells
     /// backwards, each into the cell one step along `push_direction`. Two passes, one traversal —
@@ -344,11 +293,11 @@ impl Resolver {
     /// no cell is overwritten before it has been read. The head is placed after these, by the
     /// caller, because it is the body's own cell and not part of the set.
     pub fn writes(&self) -> impl Iterator<Item = Write> + '_ {
-        let step = self.step;
+        let push = self.push_direction;
         let destroy = self.to_destroy().iter().rev().copied().map(Write::Destroy);
         let moves = self.to_push().iter().rev().copied().map(move |from| Write::Move {
             from,
-            to: [from[0] + step[0], from[1] + step[1], from[2] + step[2]],
+            to: push.relative_by(from, 1),
         });
         destroy.chain(moves)
     }
@@ -380,13 +329,7 @@ impl Resolver {
         self.refusal = None;
         self.splices = 0;
         let state = world.block(self.start_pos);
-        if !is_pushable(
-            world,
-            self.start_pos,
-            self.push_direction,
-            false,
-            self.piston_direction,
-        ) {
+        if !is_pushable(world, self.start_pos, self.push_direction, false, self.piston_direction) {
             if self.extending && state.push_reaction == PushReaction::Destroy {
                 self.push_destroy(self.start_pos);
                 return Ok(());
@@ -394,15 +337,20 @@ impl Resolver {
             return Err(Refusal::Blocked);
         }
         self.add_block_line(world, self.start_pos)?;
+        self.branch_sticky(world, None)?;
+        self.check_once();
+        Ok(())
+    }
+
+    /// Every sticky cell the set already holds sounds its sides: `upto` is the first index left
+    /// alone, `None` the set's own length — which a branch may still grow, so the walk follows it.
+    fn branch_sticky(&mut self, world: &impl PistonWorld, upto: Option<usize>) -> Result<(), Refusal> {
         let mut i = 0;
-        while i < self.set.len() {
+        while i < upto.unwrap_or(self.set.len()) {
             let pos = self.set.cells[i];
-            if is_sticky(world.block(pos).kind) {
-                self.add_branching_blocks(world, pos)?;
-            }
+            if is_sticky(world.block(pos).kind) { self.add_branching_blocks(world, pos)?; }
             i += 1;
         }
-        self.check_once();
         Ok(())
     }
 
@@ -410,80 +358,44 @@ impl Resolver {
     /// frontier closes on a cell already collected — the splice.
     fn add_block_line(&mut self, world: &impl PistonWorld, front: BlockPos) -> Result<(), Refusal> {
         let mut state = world.block(front);
-        if state.air {
-            return Ok(());
-        }
-        if !is_pushable(world, front, self.push_direction, false, self.piston_direction) {
-            return Ok(());
-        }
-        if front == self.piston_pos {
-            return Ok(());
-        }
-        if self.set.cells().contains(&front) {
-            return Ok(());
-        }
-        let mut line = 1usize;
-        if line + self.set.len() > MAX_PUSH_DEPTH {
-            return Err(Refusal::TooDeep);
-        }
+        // Air, the body itself, a cell already collected, or one that refuses to move: no line.
+        if state.air
+            || front == self.piston_pos
+            || self.set.cells().contains(&front)
+            || !is_pushable(world, front, self.push_direction, false, self.piston_direction)
+        { return Ok(()); }
+        // The run behind `front`: a sticky cell drags the cell behind it while the two stick, the
+        // neighbour may be moved by this piston and it is not the body. The cap is asked once, on
+        // the length the walk reached: a run that does not fit is refused, never half-collected.
         let back = self.push_direction.opposite();
+        let mut line = 1usize;
         while is_sticky(state.kind) {
             let behind = back.relative_by(front, line as i32);
             let previous = state;
             state = world.block(behind);
-            if state.air {
-                break;
-            }
-            if !can_stick_to_each_other(previous.kind, state.kind) {
-                break;
-            }
-            if !is_pushable(world, behind, self.push_direction, false, back) {
-                break;
-            }
-            if behind == self.piston_pos {
-                break;
-            }
+            if state.air
+                || !can_stick_to_each_other(previous.kind, state.kind)
+                || behind == self.piston_pos
+                || !is_pushable(world, behind, self.push_direction, false, back)
+            { break; }
             line += 1;
-            if line + self.set.len() > MAX_PUSH_DEPTH {
-                return Err(Refusal::TooDeep);
-            }
         }
+        if !self.set.room_for(line) { return Err(Refusal::TooDeep); }
         // farthest cell behind `front` first, so the run reads nearest-first from the piston
-        for offset in (0..line).rev() {
-            self.set.extend(back.relative_by(front, offset as i32))?;
-        }
+        for offset in (0..line).rev() { self.set.extend(back.relative_by(front, offset as i32))?; }
         let mut frontier = front;
         loop {
             frontier = self.push_direction.relative_by(frontier, 1);
             if let Some(seam) = self.set.cells().iter().position(|p| *p == frontier) {
                 self.splices += 1;
                 self.set.splice(line, seam);
-                let mut j = 0;
-                while j <= seam + line {
-                    let pos = self.set.cells[j];
-                    if is_sticky(world.block(pos).kind) {
-                        self.add_branching_blocks(world, pos)?;
-                    }
-                    j += 1;
-                }
+                self.branch_sticky(world, Some(seam + line + 1))?;
                 return Ok(());
             }
             let frontier_state = world.block(frontier);
-            if frontier_state.air {
-                return Ok(());
-            }
-            if !is_pushable(
-                world,
-                frontier,
-                self.push_direction,
-                true,
-                self.push_direction,
-            ) {
-                return Err(Refusal::Blocked);
-            }
-            if frontier == self.piston_pos {
-                return Err(Refusal::OwnBody);
-            }
+            if frontier_state.air { return Ok(()); }
+            if !is_pushable(world, frontier, self.push_direction, true, self.push_direction) { return Err(Refusal::Blocked); }
+            if frontier == self.piston_pos { return Err(Refusal::OwnBody); }
             if frontier_state.push_reaction == PushReaction::Destroy {
                 self.push_destroy(frontier);
                 return Ok(());
@@ -492,21 +404,13 @@ impl Resolver {
         }
     }
 
-    fn add_branching_blocks(
-        &mut self,
-        world: &impl PistonWorld,
-        origin: BlockPos,
-    ) -> Result<(), Refusal> {
+    fn add_branching_blocks(&mut self, world: &impl PistonWorld, origin: BlockPos) -> Result<(), Refusal> {
         let state = world.block(origin);
         for direction in Direction::ALL {
-            if direction.axis() == self.push_direction.axis() {
-                continue;
-            }
+            if direction.axis() == self.push_direction.axis() { continue; }
             let side = direction.relative_by(origin, 1);
             let side_state = world.block(side);
-            if !can_stick_to_each_other(side_state.kind, state.kind) {
-                continue;
-            }
+            if !can_stick_to_each_other(side_state.kind, state.kind) { continue; }
             self.add_block_line(world, side)?;
         }
         Ok(())
@@ -526,23 +430,21 @@ impl Resolver {
 pub mod set_block_flags {
     use super::update;
     pub const EXTEND_BODY: i32 = update::MOVE_BY_PISTON | update::CLIENTS | update::NEIGHBORS; // 67
+    /// The body goes to its moving block, hidden from the shape pass; `RETRACT_HEAD_TO_AIR` is the
+    /// same write for the head, so the two call sites cannot drift apart.
     pub const RETRACT_BODY_TO_MOVING: i32 =
         update::SKIP_BLOCK_ENTITY_SIDEEFFECTS | update::KNOWN_SHAPE | update::INVISIBLE; // 276
-    pub const RETRACT_HEAD_TO_AIR: i32 =
-        update::SKIP_BLOCK_ENTITY_SIDEEFFECTS | update::KNOWN_SHAPE | update::INVISIBLE; // 276
+    pub const RETRACT_HEAD_TO_AIR: i32 = RETRACT_BODY_TO_MOVING; // 276
     /// `Level.removeBlock(pos, false)`: `setBlock(pos, fluidState.createLegacyBlock(), 3)`, so the
     /// head's neighbours hear the cell go (a piston that drops its head, not one that retracts it).
     pub const REMOVED_BLOCK: i32 = update::ALL; // 3
     pub const DESTROYED_TO_AIR: i32 = update::KNOWN_SHAPE | update::CLIENTS; // 18
     pub const PUSHED_TO_MOVING: i32 =
         update::SKIP_BLOCK_ENTITY_SIDEEFFECTS | update::MOVE_BY_PISTON | update::INVISIBLE; // 324
-    pub const LEFTOVER_TO_AIR: i32 =
-        update::MOVE_BY_PISTON | update::KNOWN_SHAPE | update::CLIENTS; // 82
+    pub const LEFTOVER_TO_AIR: i32 = update::MOVE_BY_PISTON | update::KNOWN_SHAPE | update::CLIENTS; // 82
     pub const FINAL_RESTORE: i32 = update::MOVE_BY_PISTON | update::CLIENTS | update::NEIGHBORS; // 67
-    pub const FINAL_RESTORE_ORPHAN: i32 = update::SKIP_BLOCK_ENTITY_SIDEEFFECTS
-        | update::MOVE_BY_PISTON
-        | update::KNOWN_SHAPE
-        | update::INVISIBLE; // 340
+    pub const FINAL_RESTORE_ORPHAN: i32 =
+        update::SKIP_BLOCK_ENTITY_SIDEEFFECTS | update::MOVE_BY_PISTON | update::KNOWN_SHAPE | update::INVISIBLE; // 340
     pub const EVENT_CANCEL: i32 = update::CLIENTS; // 2
 }
 
@@ -580,14 +482,10 @@ impl TriggerActions {
     const EMPTY: Self = Self { items: [TriggerAction::RemoveHead; 4], len: 0 };
 
     /// The one action an event answers with when nothing about it is in doubt.
-    const fn single(action: TriggerAction) -> Self {
-        Self { items: [action; 4], len: 1 }
-    }
+    const fn single(action: TriggerAction) -> Self { Self { items: [action; 4], len: 1 } }
 
     #[inline]
-    pub fn as_slice(&self) -> &[TriggerAction] {
-        &self.items[..self.len as usize]
-    }
+    pub fn as_slice(&self) -> &[TriggerAction] { &self.items[..self.len as usize] }
 
     #[inline]
     fn push(&mut self, action: TriggerAction) {
@@ -598,54 +496,30 @@ impl TriggerActions {
 }
 
 /// Server-side `PistonBaseBlock.triggerEvent`.
-pub fn trigger_event(
-    sticky: bool,
-    facing: Direction,
-    piston_pos: BlockPos,
-    event: i32,
-    view: TriggerView,
-) -> Option<TriggerActions> {
+pub fn trigger_event(sticky: bool, facing: Direction, piston_pos: BlockPos, event: i32, view: TriggerView) -> Option<TriggerActions> {
     if view.neighbor_signal {
-        if event == trigger::CONTRACT || event == trigger::DROP {
-            return Some(TriggerActions::single(TriggerAction::SetBlock { flags: set_block_flags::EVENT_CANCEL }));
-        }
-    } else if event == trigger::EXTEND {
-        return None;
-    }
+        if event == trigger::CONTRACT || event == trigger::DROP { return Some(TriggerActions::single(TriggerAction::SetBlock { flags: set_block_flags::EVENT_CANCEL })); }
+    } else if event == trigger::EXTEND { return None; }
     let mut actions = TriggerActions::EMPTY;
     match event {
         trigger::EXTEND => {
             actions.push(TriggerAction::MoveBlocks { extending: true });
-            actions.push(TriggerAction::SetBlock {
-                flags: set_block_flags::EXTEND_BODY,
-            });
+            actions.push(TriggerAction::SetBlock { flags: set_block_flags::EXTEND_BODY });
             Some(actions)
         }
         trigger::CONTRACT | trigger::DROP => {
             let head = facing.relative_by(piston_pos, 1);
-            if view.front_moving_piston {
-                actions.push(TriggerAction::FinalTick { position: head });
-            }
-            actions.push(TriggerAction::SetBlock {
-                flags: set_block_flags::RETRACT_BODY_TO_MOVING,
-            });
-            if sticky {
-                let front2 = facing.relative_by(head, 1);
-                if view.front2_moving_piston_extending_same_direction {
-                    actions.push(TriggerAction::FinalTick { position: front2 });
-                } else if event == trigger::CONTRACT
-                    && !view.front2_block.air
-                    && pushable(view.front2_block, front2[1], Bounds::DEFAULT, facing.opposite(), false, facing)
-                    && (view.front2_block.push_reaction == PushReaction::Normal
-                        || matches!(
-                            view.front2_block.kind,
-                            BlockKind::Piston { .. } | BlockKind::StickyPiston { .. }
-                        ))
-                {
-                    actions.push(TriggerAction::StickyPull);
-                } else {
-                    actions.push(TriggerAction::RemoveHead);
-                }
+            if view.front_moving_piston { actions.push(TriggerAction::FinalTick { position: head }); }
+            actions.push(TriggerAction::SetBlock { flags: set_block_flags::RETRACT_BODY_TO_MOVING });
+            // The cell in front of the head: a move still running there is finished, and a retract
+            // pulls the cell that will be there when it has gone, when that cell may move.
+            let front2 = facing.relative_by(head, 1);
+            let running = sticky && view.front2_moving_piston_extending_same_direction;
+            let pulls = sticky && event == trigger::CONTRACT && pullable(view.front2_block, front2, facing);
+            if running {
+                actions.push(TriggerAction::FinalTick { position: front2 });
+            } else if pulls {
+                actions.push(TriggerAction::StickyPull);
             } else {
                 actions.push(TriggerAction::RemoveHead);
             }
@@ -655,6 +529,16 @@ pub fn trigger_event(
     }
 }
 
+/// The cell a retracting sticky piston pulls: it is not air, it may be moved by this piston in the
+/// default level, and it is a full block (or a piston, which the pull keeps whole).
+#[inline]
+fn pullable(state: PistonBlock, pos: BlockPos, facing: Direction) -> bool {
+    !state.air
+        && pushable(state, pos[1], Bounds::DEFAULT, facing.opposite(), false, facing)
+        && (state.push_reaction == PushReaction::Normal
+            || matches!(state.kind, BlockKind::Piston { .. } | BlockKind::StickyPiston { .. }))
+}
+
 pub const TICKS_TO_EXTEND: i32 = 2;
 pub const PUSH_OFFSET: f64 = crate::shapes::ENTITY_PUSH_PADDING;
 pub const TICK_MOVEMENT: f64 = 0.51;
@@ -662,46 +546,22 @@ pub const PROGRESS_STEP: f32 = 0.5;
 pub const STUCK_BOX_HEIGHT: f64 = 1.500001;
 
 #[inline]
-pub const fn extended_progress(extending: bool, progress: f32) -> f32 {
-    if extending {
-        progress - 1.0
-    } else {
-        1.0 - progress
-    }
-}
+pub const fn extended_progress(extending: bool, progress: f32) -> f32 { if extending { progress - 1.0 } else { 1.0 - progress } }
 
 #[inline]
-pub const fn movement_direction(extending: bool, direction: Direction) -> Direction {
-    if extending {
-        direction
-    } else {
-        direction.opposite()
-    }
-}
+pub const fn movement_direction(extending: bool, direction: Direction) -> Direction { if extending { direction } else { direction.opposite() } }
 
 #[inline]
-pub fn movement_area(box_: Aabb, direction: Direction, distance: f64) -> Aabb {
-    box_.expand_axis(direction.axis(), distance * direction.axis_step() as f64)
-}
+pub fn movement_area(box_: Aabb, direction: Direction, distance: f64) -> Aabb { box_.expand_axis(direction.axis(), distance * direction.axis_step() as f64) }
 
 #[inline]
 pub fn get_movement(area: Aabb, direction: Direction, entity: Aabb) -> f64 {
     let axis = direction.axis();
-    if direction.axis_step() > 0 {
-        area.max.get(axis) - entity.min.get(axis)
-    } else {
-        entity.max.get(axis) - area.min.get(axis)
-    }
+    if direction.axis_step() > 0 { area.max.get(axis) - entity.min.get(axis) } else { entity.max.get(axis) - area.min.get(axis) }
 }
 
 #[inline]
-pub fn box_at(
-    position: BlockPos,
-    box_: Aabb,
-    extending: bool,
-    direction: Direction,
-    progress: f32,
-) -> Aabb {
+pub fn box_at(position: BlockPos, box_: Aabb, extending: bool, direction: Direction, progress: f32) -> Aabb {
     let offset = extended_progress(extending, progress) as f64;
     box_.moved(Vec3::block_corner(position).plus(direction.vector(offset)))
 }
@@ -734,17 +594,11 @@ pub(crate) struct Stroke {
 }
 
 impl Stroke {
-    pub fn movement(&self) -> Direction {
-        movement_direction(self.extending, self.direction)
-    }
+    pub fn movement(&self) -> Direction { movement_direction(self.extending, self.direction) }
 
-    pub fn bounds(&self, local: Aabb) -> Aabb {
-        box_at(self.position, local, self.extending, self.direction, self.progress)
-    }
+    pub fn bounds(&self, local: Aabb) -> Aabb { box_at(self.position, local, self.extending, self.direction, self.progress) }
 
-    pub fn swept(&self, bounds: Aabb) -> Aabb {
-        movement_area(bounds, self.movement(), self.distance)
-    }
+    pub fn swept(&self, bounds: Aabb) -> Aabb { movement_area(bounds, self.movement(), self.distance) }
 
     pub fn push(
         &self,
@@ -755,9 +609,7 @@ impl Stroke {
         source: bool,
         out: &mut Vec<Push>,
     ) {
-        if entity.push_reaction == PushReaction::Ignore || (slime && entity.server_player) {
-            return;
-        }
+        if entity.push_reaction == PushReaction::Ignore || (slime && entity.server_player) { return; }
         let movement = self.movement();
         let velocity_snap = slime.then(|| {
             entity.delta_movement = entity.delta_movement.with(movement.axis(), movement.axis_step() as f64);
@@ -767,18 +619,15 @@ impl Stroke {
         for area in areas {
             if entity.aabb.intersects(area) {
                 overlap = overlap.max(get_movement(area, movement, entity.aabb));
-                if overlap >= self.distance {
-                    break;
-                }
+                if overlap >= self.distance { break; }
             }
         }
-        if overlap <= 0.0 && velocity_snap.is_none() {
-            return;
-        }
+        if overlap <= 0.0 && velocity_snap.is_none() { return; }
         let distance = if overlap <= 0.0 { 0.0 } else { overlap.min(self.distance) + PUSH_OFFSET };
         out.push(Push { entity: index, direction: movement, distance, velocity_snap });
         if overlap > 0.0 && !self.extending && source {
-            if let Some(distance) = fix_entity_within_piston_base(self.position, &entity.aabb, movement, self.distance) {
+            let back = fix_entity_within_piston_base(self.position, &entity.aabb, movement, self.distance);
+            if let Some(distance) = back {
                 out.push(Push { entity: index, direction: movement.opposite(), distance, velocity_snap: None });
             }
         }
@@ -798,9 +647,7 @@ pub fn move_collided_entities(
     slime_moved_state: bool,
 ) -> Vec<Push> {
     let mut out = Vec::new();
-    if boxes.is_empty() {
-        return out;
-    }
+    if boxes.is_empty() { return out; }
     let stroke = Stroke { position, direction, extending, progress: old_progress, distance: (new_progress - old_progress) as f64 };
     for (index, entity) in entities.iter_mut().enumerate() {
         let areas = boxes.iter().map(|&local| stroke.swept(stroke.bounds(local)));
@@ -816,18 +663,12 @@ pub fn fix_entity_within_piston_base(
     delta: f64,
 ) -> Option<f64> {
     let base = Aabb::UNIT.moved(Vec3::block_corner(position));
-    if !entity_aabb.intersects(base) {
-        return None;
-    }
+    if !entity_aabb.intersects(base) { return None; }
     let back = movement.opposite();
     let intersection = entity_aabb.overlap(base);
     let to_face = get_movement(base, back, *entity_aabb) + PUSH_OFFSET;
     let through = get_movement(base, back, intersection) + PUSH_OFFSET;
-    if (to_face - through).abs() < PUSH_OFFSET {
-        Some(to_face.min(delta) + PUSH_OFFSET)
-    } else {
-        None
-    }
+    if (to_face - through).abs() < PUSH_OFFSET { Some(to_face.min(delta) + PUSH_OFFSET) } else { None }
 }
 
 #[inline]
@@ -837,9 +678,7 @@ pub fn stuck_entity(
     stuck_box: Aabb,
     entity: &PistonEntity,
 ) -> bool {
-    if !honey_moved_state || !horizontal {
-        return false;
-    }
+    if !honey_moved_state || !horizontal { return false; }
     entity.push_reaction == PushReaction::Normal
         && entity.on_ground
         && (entity.supported_by_block
@@ -860,14 +699,10 @@ pub struct MovingPiston {
 }
 
 impl MovingPiston {
-    pub const fn new(direction: Direction, extending: bool, is_source_piston: bool) -> Self {
-        Self { direction, extending, is_source_piston, progress: 0.0, progress_o: 0.0, death_ticks: 0 }
-    }
+    pub const fn new(direction: Direction, extending: bool, is_source_piston: bool) -> Self { Self { direction, extending, is_source_piston, progress: 0.0, progress_o: 0.0, death_ticks: 0 } }
 
     #[inline]
-    pub fn next_progress(&self) -> f32 {
-        crate::basis::clock::Crossing { step: PROGRESS_STEP, at: 1.0, land: 1.0 }.next(self.progress).0.min(1.0)
-    }
+    pub fn next_progress(&self) -> f32 { crate::basis::clock::Crossing { step: PROGRESS_STEP, at: 1.0, land: 1.0 }.next(self.progress).0.min(1.0) }
 
     pub fn advance(&mut self, client_side: bool) -> bool {
         self.progress_o = self.progress;

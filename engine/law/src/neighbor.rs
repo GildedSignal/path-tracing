@@ -65,37 +65,19 @@ const ROW: [Row; 6] = [
 
 impl Direction {
     /// `Direction.values()` and `SignalGetter.hasNeighborSignal` scan order.
-    pub const ALL: [Direction; 6] = [
-        Direction::Down,
-        Direction::Up,
-        Direction::North,
-        Direction::South,
-        Direction::West,
-        Direction::East,
-    ];
+    pub const ALL: [Direction; 6] = [Direction::Down, Direction::Up, Direction::North, Direction::South, Direction::West, Direction::East];
 
     /// `Direction.Plane.HORIZONTAL`: North, East, South, West.
-    pub const HORIZONTAL: [Direction; 4] = [
-        Direction::North,
-        Direction::East,
-        Direction::South,
-        Direction::West,
-    ];
+    pub const HORIZONTAL: [Direction; 4] = [Direction::North, Direction::East, Direction::South, Direction::West];
 
     #[inline]
-    const fn row(self) -> Row {
-        ROW[self as usize]
-    }
+    const fn row(self) -> Row { ROW[self as usize] }
 
     #[inline]
-    pub const fn from_3d_data(v: u8) -> Self {
-        ROW[(v & 7) as usize % 6].id
-    }
+    pub const fn from_3d_data(v: u8) -> Self { ROW[(v & 7) as usize % 6].id }
 
     #[inline]
-    pub const fn step(self) -> BlockPos {
-        self.row().step
-    }
+    pub const fn step(self) -> BlockPos { self.row().step }
 
     pub(crate) fn vector(self, length: f64) -> crate::Vec3 {
         let [x, y, z] = self.step();
@@ -103,33 +85,23 @@ impl Direction {
     }
 
     #[inline]
-    pub const fn opposite(self) -> Direction {
-        self.row().opposite
-    }
+    pub const fn opposite(self) -> Direction { self.row().opposite }
 
     #[inline]
-    pub const fn axis(self) -> Axis {
-        self.row().axis
-    }
+    pub const fn axis(self) -> Axis { self.row().axis }
 
     /// `Direction.getClockWise`: North→East→South→West→North, and the vertical axis unchanged.
     /// A block that reads the two cells beside it along this quarter-turn (`FenceGateBlock`'s
     /// `IN_WALL`) asks the row, never a hand-written table of its own.
     #[inline]
-    pub const fn clockwise(self) -> Direction {
-        self.row().clockwise
-    }
+    pub const fn clockwise(self) -> Direction { self.row().clockwise }
 
     /// Sign along `self.axis()`: `+1` for Up/South/East, `-1` for Down/North/West.
     #[inline]
-    pub const fn axis_step(self) -> i32 {
-        self.step()[self.axis() as usize]
-    }
+    pub const fn axis_step(self) -> i32 { self.step()[self.axis() as usize] }
 
     #[inline]
-    pub const fn is_horizontal(self) -> bool {
-        !matches!(self.axis(), Axis::Y)
-    }
+    pub const fn is_horizontal(self) -> bool { !matches!(self.axis(), Axis::Y) }
 
     #[inline]
     pub const fn relative_by(self, [x, y, z]: BlockPos, n: i32) -> BlockPos {
@@ -144,25 +116,12 @@ pub const UPDATE_ORDER: [Direction; 6] = if cfg!(feature = "mutant-neighbor-orde
     // `mutant-neighbor-order`: East before West, the two directions transposed.
     [Direction::East, Direction::West, Direction::Down, Direction::Up, Direction::North, Direction::South]
 } else {
-    [
-        Direction::West,
-        Direction::East,
-        Direction::Down,
-        Direction::Up,
-        Direction::North,
-        Direction::South,
-    ]
+    [Direction::West, Direction::East, Direction::Down, Direction::Up, Direction::North, Direction::South]
 };
 
 /// `BlockBehaviour.UPDATE_SHAPE_ORDER` (neighbor shape updates): `{WEST, EAST, NORTH, SOUTH, DOWN, UP}`.
-pub const UPDATE_SHAPE_ORDER: [Direction; 6] = [
-    Direction::West,
-    Direction::East,
-    Direction::North,
-    Direction::South,
-    Direction::Down,
-    Direction::Up,
-];
+pub const UPDATE_SHAPE_ORDER: [Direction; 6] =
+    [Direction::West, Direction::East, Direction::North, Direction::South, Direction::Down, Direction::Up];
 
 /// `Block.UPDATE_*` bitflags and `Level.setBlock` propagation helpers.
 pub mod update_flags {
@@ -183,33 +142,23 @@ pub mod update_flags {
 
     /// `LevelChunk.setBlockState @525`: server `onPlace` fires unless `SKIP_ON_PLACE` (512) is set.
     #[inline]
-    pub const fn triggers_on_place(flags: i32) -> bool {
-        (flags & SKIP_ON_PLACE) == 0
-    }
+    pub const fn triggers_on_place(flags: i32) -> bool { (flags & SKIP_ON_PLACE) == 0 }
 
     /// `Level.setBlock @140-153`: neighbor block updates fire iff `NEIGHBORS` (1) is set.
     #[inline]
-    pub const fn triggers_neighbor_updates(flags: i32) -> bool {
-        (flags & NEIGHBORS) != 0
-    }
+    pub const fn triggers_neighbor_updates(flags: i32) -> bool { (flags & NEIGHBORS) != 0 }
 
     /// `Level.setBlock @177-186`: shape phase fires iff `(flags & KNOWN_SHAPE) == 0 && limit > 0`.
     #[inline]
-    pub const fn triggers_shape_updates(flags: i32, limit: i32) -> bool {
-        (flags & KNOWN_SHAPE) == 0 && limit > 0
-    }
+    pub const fn triggers_shape_updates(flags: i32, limit: i32) -> bool { (flags & KNOWN_SHAPE) == 0 && limit > 0 }
 
     /// `Level.setBlock @190`: `flags & -34` (clears `NEIGHBORS` (1) and `SUPPRESS_DROPS` (32)).
     #[inline]
-    pub const fn propagated_shape_flags(flags: i32) -> i32 {
-        flags & -34
-    }
+    pub const fn propagated_shape_flags(flags: i32) -> i32 { flags & -34 }
 
     /// `NeighborUpdater.executeShapeUpdate @9-29`: skips shape update when targeting wire with flag 128.
     #[inline]
-    pub const fn skip_shape_update_on_wire(flags: i32, current_is_wire: bool) -> bool {
-        (flags & SKIP_SHAPE_UPDATE_ON_WIRE) != 0 && current_is_wire
-    }
+    pub const fn skip_shape_update_on_wire(flags: i32, current_is_wire: bool) -> bool { (flags & SKIP_SHAPE_UPDATE_ON_WIRE) != 0 && current_is_wire }
 }
 
 /// What `Block.updateOrDestroy(oldState, newState, level, pos, flags, recursionLeft)` does.
@@ -235,9 +184,7 @@ pub const fn decide_update_or_destroy(
     flags: i32,
     recursion_left: i32,
 ) -> UpdateOrDestroyAction {
-    if !changed {
-        return UpdateOrDestroyAction::NoOp;
-    }
+    if !changed { return UpdateOrDestroyAction::NoOp; }
     if new_is_air {
         UpdateOrDestroyAction::Destroy {
             drop_resources: (flags & update_flags::SUPPRESS_DROPS) == 0,
@@ -294,15 +241,11 @@ pub struct NeighborQueue<B: Copy> {
 }
 
 impl<B: Copy> Default for NeighborQueue<B> {
-    fn default() -> Self {
-        Self::new(0)
-    }
+    fn default() -> Self { Self::new(0) }
 }
 
 impl<B: Copy> NeighborQueue<B> {
-    pub fn new(limit: i32) -> Self {
-        Self { stack: Vec::new(), layer: Vec::new(), added: 0, limit, stats: DrainStats::default() }
-    }
+    pub fn new(limit: i32) -> Self { Self { stack: Vec::new(), layer: Vec::new(), added: 0, limit, stats: DrainStats::default() } }
 
     pub fn neighbor_changed(&mut self, pos: BlockPos, source_block: B, moved_by_piston: bool) {
         self.add(pos, Pending::One(UpdateEvent::Simple { pos, source_block, moved_by_piston }))
@@ -310,28 +253,19 @@ impl<B: Copy> NeighborQueue<B> {
 
     pub fn update_neighbors_except(&mut self, center: BlockPos, source: B, skip: Option<Direction>) {
         let mut remaining = 0b11_1111;
-        if let Some(idx) = UPDATE_ORDER.iter().position(|&dir| Some(dir) == skip) {
-            remaining ^= 1 << idx;
-        }
+        if let Some(idx) = UPDATE_ORDER.iter().position(|&dir| Some(dir) == skip) { remaining ^= 1 << idx; }
         self.add(center, Pending::Around { center, source, remaining })
     }
 
-    pub fn shape_update(
-        &mut self, direction: Direction, neighbor_state: B, pos: BlockPos, neighbor_pos: BlockPos,
-        flags: i32, recursion_left: i32,
-    ) {
-        self.add(pos, Pending::One(UpdateEvent::Shape {
-            pos, direction, neighbor_pos, neighbor_state, flags, recursion_left,
-        }))
+    pub fn shape_update(&mut self, direction: Direction, neighbor_state: B, pos: BlockPos, neighbor_pos: BlockPos, flags: i32, recursion_left: i32) {
+        self.add(pos, Pending::One(UpdateEvent::Shape { pos, direction, neighbor_pos, neighbor_state, flags, recursion_left }))
     }
 
     /// The cap is the whole of `CollectingNeighborUpdater`'s limit: **every** add advances the
     /// count, a negative limit disables it, and the one add that would pass it is the first cell
     /// skipped (a count of causes, not of stored rows).
     fn add(&mut self, pos: BlockPos, pending: Pending<B>) {
-        if self.limit < 0 || self.added < self.limit {
-            self.layer.push(pending);
-        } else if self.added == self.limit {
+        if self.limit < 0 || self.added < self.limit { self.layer.push(pending); } else if self.added == self.limit {
             self.stats.overflowed = true;
             self.stats.first_skipped_pos = Some(pos);
         }
@@ -345,25 +279,15 @@ impl<B: Copy> NeighborQueue<B> {
             Pending::Around { center, source, mut remaining } => {
                 let dir = UPDATE_ORDER[remaining.trailing_zeros() as usize];
                 remaining &= remaining - 1;
-                if remaining != 0 {
-                    self.stack.push(Pending::Around { center, source, remaining });
-                }
-                Some(UpdateEvent::Simple {
-                    pos: dir.relative_by(center, 1), source_block: source, moved_by_piston: false,
-                })
+                if remaining != 0 { self.stack.push(Pending::Around { center, source, remaining }); }
+                Some(UpdateEvent::Simple { pos: dir.relative_by(center, 1), source_block: source, moved_by_piston: false })
             }
         }
     }
 
-    pub fn drain_with(
-        &mut self,
-        seed: impl FnOnce(&mut Self),
-        mut handle: impl FnMut(&mut Self, UpdateEvent<B>),
-    ) -> DrainStats {
+    pub fn drain_with(&mut self, seed: impl FnOnce(&mut Self), mut handle: impl FnMut(&mut Self, UpdateEvent<B>)) -> DrainStats {
         seed(self);
-        while let Some(event) = self.pop() {
-            handle(self, event);
-        }
+        while let Some(event) = self.pop() { handle(self, event); }
         self.added = 0;
         std::mem::take(&mut self.stats)
     }
@@ -382,19 +306,11 @@ pub enum RedstoneSide {
 impl RedstoneSide {
     /// `RedstoneSide.isConnected()`.
     #[inline]
-    pub const fn is_connected(self) -> bool {
-        !matches!(self, RedstoneSide::None)
-    }
+    pub const fn is_connected(self) -> bool { !matches!(self, RedstoneSide::None) }
 
     /// The property value the state carries.
     #[inline]
-    pub const fn property(self) -> &'static str {
-        match self {
-            RedstoneSide::None => "none",
-            RedstoneSide::Side => "side",
-            RedstoneSide::Up => "up",
-        }
-    }
+    pub const fn property(self) -> &'static str { match self { RedstoneSide::None => "none", RedstoneSide::Side => "side", RedstoneSide::Up => "up" } }
 }
 
 /// A wire's four sides in `Direction.Plane.HORIZONTAL` order: north, east, south, west.
@@ -437,17 +353,9 @@ pub struct WireSide {
 #[inline]
 pub const fn wire_connecting_side(read: WireSide, above_is_not_conductor: bool) -> RedstoneSide {
     if above_is_not_conductor && read.can_stand && read.wire_above {
-        return if read.face_sturdy {
-            RedstoneSide::Up
-        } else {
-            RedstoneSide::Side
-        };
+        return if read.face_sturdy { RedstoneSide::Up } else { RedstoneSide::Side };
     }
-    if read.connects || (!read.conductor && read.wire_below) {
-        RedstoneSide::Side
-    } else {
-        RedstoneSide::None
-    }
+    if read.connects || (!read.conductor && read.wire_below) { RedstoneSide::Side } else { RedstoneSide::None }
 }
 
 /// `RedStoneWireBlock.getConnectionState`: the four sides read fresh, then the straight-line fill —
@@ -459,38 +367,26 @@ pub fn wire_connection_state(
     was_dot: bool,
 ) -> WireShape {
     let mut sides = reads.map(|read| wire_connecting_side(read, above_is_not_conductor));
-    if was_dot && wire_is_dot(sides) {
-        return sides;
-    }
+    if was_dot && wire_is_dot(sides) { return sides; }
     let connected = sides.map(RedstoneSide::is_connected);
     let north_south_empty = !connected[0] && !connected[2];
     let east_west_empty = !connected[1] && !connected[3];
-    if !connected[3] && north_south_empty {
-        sides[3] = RedstoneSide::Side;
-    }
-    if !connected[1] && north_south_empty {
-        sides[1] = RedstoneSide::Side;
-    }
-    if !connected[0] && east_west_empty {
-        sides[0] = RedstoneSide::Side;
-    }
-    if !connected[2] && east_west_empty {
-        sides[2] = RedstoneSide::Side;
+    // The fill, one rule for the four sides: an empty side takes one when the two sides across
+    // from it are empty too, so a wire with a single connection is a line and never an L.
+    let fills = [(3, north_south_empty), (1, north_south_empty), (0, east_west_empty), (2, east_west_empty)];
+    for (side, across_empty) in fills {
+        if !connected[side] && across_empty { sides[side] = RedstoneSide::Side; }
     }
     sides
 }
 
 /// `RedStoneWireBlock.isDot`: no side connected, a wire with nothing to reach.
 #[inline]
-pub fn wire_is_dot(sides: WireShape) -> bool {
-    !sides.iter().any(|side| side.is_connected())
-}
+pub fn wire_is_dot(sides: WireShape) -> bool { !sides.iter().any(|side| side.is_connected()) }
 
 /// `RedStoneWireBlock.isCross`: all four sides connected.
 #[inline]
-pub fn wire_is_cross(sides: WireShape) -> bool {
-    sides.iter().all(|side| side.is_connected())
-}
+pub fn wire_is_cross(sides: WireShape) -> bool { sides.iter().all(|side| side.is_connected()) }
 
 /// `RedStoneWireBlock.updateShape`'s horizontal arm: a side whose connectedness did not move keeps
 /// the wire's other three sides; a side that moved — on a wire that is not already a cross —
@@ -507,9 +403,7 @@ pub fn wire_after_side_change(
         let mut next = current;
         next[index] = side;
         next
-    } else {
-        rebuilt
-    }
+    } else { rebuilt }
 }
 
 /// `RedStoneWireBlock.shouldConnectTo(state, direction)`: a wire reaches a wire anywhere, a
@@ -533,9 +427,7 @@ pub fn wire_should_connect_to(
 
 /// `RedStoneWireBlock.canSurviveOn`: a sturdy top face, or a hopper (whose funnel top is not one).
 #[inline]
-pub const fn wire_can_survive_on(sturdy_top: bool, is_hopper: bool) -> bool {
-    sturdy_top || is_hopper
-}
+pub const fn wire_can_survive_on(sturdy_top: bool, is_hopper: bool) -> bool { sturdy_top || is_hopper }
 
 /// `BlockTags.SUPPORTS_VEGETATION` (`data/minecraft/tags/block/supports_vegetation.json`:
 /// `#minecraft:substrate_overworld` plus farmland), and `#substrate_overworld` is `#dirt`, `#mud`,
@@ -559,11 +451,7 @@ pub const fn powered_toggle_on_signal(
     current_powered: bool,
     has_neighbor_signal: bool,
 ) -> Option<(bool, i32)> {
-    if has_neighbor_signal != current_powered {
-        Some((has_neighbor_signal, update_flags::CLIENTS))
-    } else {
-        None
-    }
+    if has_neighbor_signal != current_powered { Some((has_neighbor_signal, update_flags::CLIENTS)) } else { None }
 }
 
 #[cfg(test)]
