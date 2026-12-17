@@ -128,6 +128,7 @@ box_13.txt FAIL
 box_14.txt FAIL
 box_15.txt FAIL
 box_16.txt FAIL
+box_17-min.txt FAIL
 box_17.txt FAIL
 box_18.txt FAIL
 box_19.txt FAIL
@@ -206,6 +207,7 @@ cow_into_water.txt PASS
 cow_on_ice.txt FAIL
 cow_on_soul_sand-min.txt PASS
 cow_on_soul_sand.txt PASS
+cow_onto_hay-min-min.txt FAIL
 cow_onto_hay-min.txt FAIL
 cow_onto_hay.txt PASS
 cow_onto_slime.txt PASS
