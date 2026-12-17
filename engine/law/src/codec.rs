@@ -180,17 +180,28 @@ pub struct JointPatternId(pub u32);
 pub struct LabelId(pub(crate) u32);
 impl LabelId { pub fn index(self) -> u32 { self.0 } }
 
+/// Bytes interned behind a digest that only selects a bucket; equality is the bytes.
+#[derive(Default)]
+struct Table { buckets: HashMap<u128, Vec<u32>>, bytes: Vec<Box<[u8]>> }
+impl Table {
+    fn find(&self, hash: u128, bytes: &[u8]) -> Option<u32> { self.buckets.get(&hash)?.iter().copied().find(|&id| &*self.bytes[id as usize] == bytes) }
+    /// The id for `bytes` and whether it is new; `cap` is the id space's exclusive width.
+    fn intern(&mut self, hash: u128, bytes: &[u8], cap: u32) -> Option<(u32,bool)> {
+        if let Some(id) = self.find(hash, bytes) { return Some((id,false)); }
+        let id = u32::try_from(self.bytes.len()).ok().filter(|&id| id < cap)?;
+        self.bytes.push(bytes.into()); self.buckets.entry(hash).or_default().push(id); Some((id,true))
+    }
+}
+
 pub struct Interner {
     pub(crate) owner: std::sync::Arc<()>,
     hash: fn(&[u8]) -> u128,
-    classes: Vec<Box<[u8]>>,
+    classes: Table,
     digests: Vec<u128>,
-    buckets: HashMap<u128, Vec<ClassId>>,
-    labels: Vec<Box<[u8]>>,
-    label_buckets: HashMap<u128, Vec<LabelId>>,
+    labels: Table,
     bare_labels: HashMap<([ClassId;4],Option<ClassId>),LabelId>,
-    states: HashMap<Vec<u8>,StateClassId>,
-    legs_cache:Vec<(Block,bool,LegsRole,ClassId)>,label_scratch:Vec<u8>,
+    states: Table,
+    label_scratch:Vec<u8>,
 }
 impl Default for Interner { fn default() -> Self { Self::with_digest(digest) } }
 
@@ -202,30 +213,23 @@ pub fn digest(bytes: &[u8]) -> u128 {
 impl Interner {
     /// Alternate bucket function for qualification, including forced collisions.
     pub fn with_digest(hash: fn(&[u8]) -> u128) -> Self {
-        Self { owner: std::sync::Arc::new(()), hash, classes: Vec::new(), digests: Vec::new(), buckets: HashMap::default(), labels: Vec::new(), label_buckets: HashMap::default(),bare_labels:HashMap::default(),states:HashMap::default(),legs_cache:Vec::new(),label_scratch:Vec::new() }
+        Self { owner: std::sync::Arc::new(()), hash, classes: Table::default(), digests: Vec::new(), labels: Table::default(),bare_labels:HashMap::default(),states:Table::default(),label_scratch:Vec::new() }
     }
     pub fn intern_state(&mut self,bytes:&[u8])->Option<StateClassId> {
-        if let Some(&id)=self.states.get(bytes) {return Some(id);}
-        let id=StateClassId(u32::try_from(self.states.len()).ok()?);self.states.insert(bytes.to_vec(),id);Some(id)
+        self.states.intern((self.hash)(bytes),bytes,u32::MAX).map(|(id,_)|StateClassId(id))
     }
-    pub fn find_state(&self,bytes:&[u8])->Option<StateClassId> {self.states.get(bytes).copied()}
+    pub fn find_state(&self,bytes:&[u8])->Option<StateClassId> {self.states.find((self.hash)(bytes),bytes).map(StateClassId)}
     pub fn find(&self, bytes: &[u8]) -> Option<ClassId> { self.find_in((self.hash)(bytes), bytes) }
-    fn find_in(&self, hash: u128, bytes: &[u8]) -> Option<ClassId> {
-        self.buckets.get(&hash)?.iter().copied().find(|id| &*self.classes[id.0 as usize] == bytes)
-    }
+    fn find_in(&self, hash: u128, bytes: &[u8]) -> Option<ClassId> { self.classes.find(hash, bytes).map(|id| ClassId(id as u16)) }
     pub fn intern(&mut self, bytes: &[u8]) -> Option<ClassId> { self.intern_in((self.hash)(bytes), bytes) }
     fn intern_in(&mut self, hash: u128, bytes: &[u8]) -> Option<ClassId> {
-        if let Some(id) = self.find_in(hash, bytes) { return Some(id); }
-        let id = ClassId(u16::try_from(self.classes.len()).ok().filter(|&n| n != u16::MAX)?);
-        self.classes.push(bytes.into());
-        self.digests.push(hash);
-        self.buckets.entry(hash).or_default().push(id);
-        Some(id)
+        let (id, fresh) = self.classes.intern(hash, bytes, u16::MAX as u32)?;
+        if fresh { self.digests.push(hash); }
+        Some(ClassId(id as u16))
     }
     pub fn digests(&self) -> &[u128] { &self.digests }
     pub fn legs(&mut self, block: &Block, loaded: bool, role: LegsRole) -> Result<ClassId, PatternError> {
-        if let Some((_,_,_,id))=self.legs_cache.iter().find(|(b,l,r,_)|*l==loaded && *r==role && model_same(b,block)) {return Ok(*id);}
-        let id=self.intern(&legs_bytes(block,loaded,role)?).ok_or(PatternError::TableFull)?;self.legs_cache.push((block.clone(),loaded,role,id));Ok(id)
+        self.intern(&legs_bytes(block,loaded,role)?).ok_or(PatternError::TableFull)
     }
     pub fn unknown_verb(&mut self, verb: UnportedVerb, registry_hash: &[u8], fine_state: &[u8], kit: &[u8]) -> Option<Projection> {
         self.intern(&unknown_verb_bytes(verb, registry_hash, fine_state, kit)).map(Projection::Unknown)
@@ -254,14 +258,7 @@ impl Interner {
         let answer=self.intern_label(&bytes);self.label_scratch=bytes;answer
     }
     fn intern_label(&mut self, bytes: &[u8]) -> Option<LabelId> {
-        let hash = (self.hash)(bytes);
-        if let Some(ids) = self.label_buckets.get(&hash) {
-            if let Some(id) = ids.iter().copied().find(|id| &*self.labels[id.0 as usize] == bytes) { return Some(id); }
-        }
-        let id = LabelId(u32::try_from(self.labels.len()).ok()?);
-        self.labels.push(bytes.into());
-        self.label_buckets.entry(hash).or_default().push(id);
-        Some(id)
+        self.labels.intern((self.hash)(bytes),bytes,u32::MAX).map(|(id,_)|LabelId(id))
     }
 }
 
@@ -295,53 +292,6 @@ mod tests {
         assert_ne!(first, table.unknown_verb(UnportedVerb::Break, b"registry", b"grass", b"silk"));
         assert_ne!(first, table.unknown_verb(UnportedVerb::Break, b"registry", b"stone", b"bare"));
     }
-}
-
-trait Same {fn same(&self,other:&Self)->bool;}
-macro_rules! same_eq {($($t:ty),*)=>{$(impl Same for $t {fn same(&self,b:&Self)->bool {self==b}})*};}
-same_eq!(bool,u8,String,crate::Inside,crate::FluidKind,crate::GroundedContact,crate::FluidFlowBlock);
-impl Same for f32 {fn same(&self,b:&Self)->bool {self.to_bits()==b.to_bits()}}
-impl Same for f64 {fn same(&self,b:&Self)->bool {self.to_bits()==b.to_bits()}}
-impl Same for crate::Vec3 {fn same(&self,b:&Self)->bool {self.x.same(&b.x)&&self.y.same(&b.y)&&self.z.same(&b.z)}}
-impl<T:Same> Same for Option<T> {fn same(&self,b:&Self)->bool {match (self,b) {(None,None)=>true,(Some(a),Some(b))=>a.same(b),_=>false}}}
-impl Same for crate::VoxelShape {fn same(&self,b:&Self)->bool {self.same_owner(b)}}
-impl Same for crate::Fluid {fn same(&self,b:&Self)->bool {self.kind.same(&b.kind)&&self.height.same(&b.height)&&self.flow.same(&b.flow)&&self.raw_amount.same(&b.raw_amount)&&self.raw_falling.same(&b.raw_falling)}}
-
-fn model_same(a:&Block,b:&Block)->bool {
-    let Block {shape,inside_shape,water_block,above_shape,below_shape,sneak_shape,inside_cell_shape,friction,speed_factor,jump_factor,climbable,scaffolding,ladder_facing,open_trapdoor_facing,fluid,fluid_flow,inside,grounded_contact,stuck_multiplier,unsupported_fall_on,fall_on_multiplier,bed,suffocating,bounce,suppresses_bounce,slime,fence,wall_or_gate,resets_fall_distance,end_portal_or_gateway,world_hook,lily_pad,air}=a;let _=(shape,inside_shape,water_block,above_shape,below_shape,sneak_shape,inside_cell_shape,friction,speed_factor,jump_factor,climbable,scaffolding,ladder_facing,open_trapdoor_facing,fluid,fluid_flow,inside,grounded_contact,stuck_multiplier,unsupported_fall_on,fall_on_multiplier,bed,suffocating,bounce,suppresses_bounce,slime,fence,wall_or_gate,resets_fall_distance,end_portal_or_gateway,world_hook,lily_pad,air);
-        Same::same(&a.shape,&b.shape) &&
-        Same::same(&a.inside_shape,&b.inside_shape) &&
-        Same::same(&a.water_block,&b.water_block) &&
-        Same::same(&a.above_shape,&b.above_shape) &&
-        Same::same(&a.below_shape,&b.below_shape) &&
-        Same::same(&a.sneak_shape,&b.sneak_shape) &&
-        Same::same(&a.inside_cell_shape,&b.inside_cell_shape) &&
-        Same::same(&a.friction,&b.friction) &&
-        Same::same(&a.speed_factor,&b.speed_factor) &&
-        Same::same(&a.jump_factor,&b.jump_factor) &&
-        Same::same(&a.climbable,&b.climbable) &&
-        Same::same(&a.scaffolding,&b.scaffolding) &&
-        Same::same(&a.ladder_facing,&b.ladder_facing) &&
-        Same::same(&a.open_trapdoor_facing,&b.open_trapdoor_facing) &&
-        Same::same(&a.fluid,&b.fluid) &&
-        Same::same(&a.fluid_flow,&b.fluid_flow) &&
-        Same::same(&a.inside,&b.inside) &&
-        Same::same(&a.grounded_contact,&b.grounded_contact) &&
-        Same::same(&a.stuck_multiplier,&b.stuck_multiplier) &&
-        Same::same(&a.unsupported_fall_on,&b.unsupported_fall_on) &&
-        Same::same(&a.fall_on_multiplier,&b.fall_on_multiplier) &&
-        Same::same(&a.bed,&b.bed) &&
-        Same::same(&a.suffocating,&b.suffocating) &&
-        Same::same(&a.bounce,&b.bounce) &&
-        Same::same(&a.suppresses_bounce,&b.suppresses_bounce) &&
-        Same::same(&a.slime,&b.slime) &&
-        Same::same(&a.fence,&b.fence) &&
-        Same::same(&a.wall_or_gate,&b.wall_or_gate) &&
-        Same::same(&a.resets_fall_distance,&b.resets_fall_distance) &&
-        Same::same(&a.end_portal_or_gateway,&b.end_portal_or_gateway) &&
-        Same::same(&a.world_hook,&b.world_hook) &&
-        Same::same(&a.lily_pad,&b.lily_pad) &&
-        Same::same(&a.air,&b.air)
 }
 
 pub use state::resource_guards;

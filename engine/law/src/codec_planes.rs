@@ -40,14 +40,13 @@ impl SectionRoles {
     pub fn query(&self, role: LegsRole, requested: &[(usize, u64)]) -> Result<Vec<(usize, u64)>, Missing> {
         let mut exceptions = Vec::new();
         for pair in requested.chunks(2) {
-            let mut masks = [0;2]; let mut complete = [0;2]; let mut loaded = [0;2]; let mut bits = [0;2];
-            for (lane, &(index, mask)) in pair.iter().enumerate() {
-                masks[lane] = mask;
-                complete[lane] = self.complete.word(index).ok_or(Missing::Address)?;
-                loaded[lane] = self.loaded.word(index).ok_or(Missing::Address)?;
-                bits[lane] = self.roles[role as usize].word(index).ok_or(Missing::Address)?;
-            }
-            let (unknown, unloaded, found) = masked_pair(masks, complete, loaded, bits);
+            let lane = |plane: &Plane| -> Result<[u64;2], Missing> {
+                let mut words = [0;2];
+                for (lane, &(index, _)) in pair.iter().enumerate() { words[lane] = plane.word(index).ok_or(Missing::Address)?; }
+                Ok(words)
+            };
+            let masks = std::array::from_fn(|at| pair.get(at).map_or(0, |&(_, mask)| mask));
+            let (unknown, unloaded, found) = masked_pair(masks, lane(&self.complete)?, lane(&self.loaded)?, lane(&self.roles[role as usize])?);
             if unknown.iter().any(|&v| v != 0) { return Err(Missing::Coverage); }
             if unloaded.iter().any(|&v| v != 0) { return Err(Missing::Loaded); }
             for (lane, &(index, _)) in pair.iter().enumerate() { if found[lane] != 0 { exceptions.push((index, found[lane])); } }
@@ -56,23 +55,11 @@ impl SectionRoles {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+/// A pair of 64-bit lanes as one word: the mask carries the coverage, so each lane
+/// answers its own cell and the pair answers two.
 fn masked_pair(mask: [u64;2], complete: [u64;2], loaded: [u64;2], bits: [u64;2]) -> ([u64;2], [u64;2], [u64;2]) {
-    use std::arch::x86_64::*;
-    // SSE2 is mandatory on x86_64. Unaligned loads/stores accept these stack arrays.
-    unsafe {
-        let m = _mm_loadu_si128(mask.as_ptr().cast());
-        let c = _mm_loadu_si128(complete.as_ptr().cast());
-        let l = _mm_loadu_si128(loaded.as_ptr().cast());
-        let b = _mm_loadu_si128(bits.as_ptr().cast());
-        let (mut unknown, mut unloaded, mut found) = ([0;2], [0;2], [0;2]);
-        _mm_storeu_si128(unknown.as_mut_ptr().cast(), _mm_andnot_si128(c, m));
-        _mm_storeu_si128(unloaded.as_mut_ptr().cast(), _mm_andnot_si128(l, m));
-        _mm_storeu_si128(found.as_mut_ptr().cast(), _mm_and_si128(b, m));
-        (unknown, unloaded, found)
-    }
+    let (mask, complete, loaded, bits) = (pack(mask), pack(complete), pack(loaded), pack(bits));
+    (unpack(mask & !complete), unpack(mask & !loaded), unpack(mask & bits))
 }
-#[cfg(not(target_arch = "x86_64"))]
-fn masked_pair(mask: [u64;2], complete: [u64;2], loaded: [u64;2], bits: [u64;2]) -> ([u64;2], [u64;2], [u64;2]) {
-    (std::array::from_fn(|i| mask[i] & !complete[i]), std::array::from_fn(|i| mask[i] & !loaded[i]), std::array::from_fn(|i| mask[i] & bits[i]))
-}
+fn pack(pair: [u64;2]) -> u128 { (pair[0] as u128) | (pair[1] as u128) << 64 }
+fn unpack(lanes: u128) -> [u64;2] { [lanes as u64, (lanes >> 64) as u64] }
