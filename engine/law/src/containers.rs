@@ -112,14 +112,9 @@ pub fn hand_over(
             // tryMoveInItem @31-63: an empty seat takes any item whole, a filled one only the same
             // item, and the room is read from the incoming stack's own band.
             let merges = to[seat].item == one.item && to[seat].stock.amount <= to[seat].stock.hi;
-            if (to[seat].stock.empty() || merges) && admits(seat, &one) {
-                add_resource(&mut to[seat], &mut one, false);
-            }
+            if (to[seat].stock.empty() || merges) && admits(seat, &one) { add_resource(&mut to[seat], &mut one, false); }
         }
-        if one.stock.empty() {
-            from[at].stock.amount -= 1;
-            return Some(at);
-        }
+        if one.stock.empty() { from[at].stock.amount -= 1; return Some(at); }
     }
     None
 }
@@ -177,9 +172,18 @@ pub fn receiver_rate(receiver_was_empty: bool, receiver_left: i32, receiver_tick
 // ---------------------------------------------------------------------------------------------------
 
 /// The side that runs a place's ticker. `BaseEntityBlock.getTicker` is asked once per block, so the
-/// side belongs to the block, not to the tick.
+/// side belongs to the block, not to the tick; a menu's `useWithoutItem` asks the same three values,
+/// which is why `decoration`'s `MenuSide` is this type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side { Client, Server, Both }
+
+impl Side {
+    /// Whether a row of this side runs on the side asking (`is_client`): a client row only there, a
+    /// server row only on the server, a row of both sides everywhere.
+    pub const fn runs(self, is_client: bool) -> bool {
+        match self { Side::Client => is_client, Side::Server => !is_client, Side::Both => true }
+    }
+}
 
 /// Where a place's draws come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,9 +238,7 @@ pub const FUEL_SLOT: usize = 4;
 /// `BrewingStandBlockEntity.getSlotsForFace@0-25`: `{3}` from above, `{0,1,2,3}` from below and
 /// `{0,1,2,4}` from a side — an ingredient only from above, a bottle out below, fuel only from a side.
 pub const fn through(face: Face) -> &'static [usize] {
-    match face {
-        Face::Up => &[INGREDIENT_SLOT], Face::Down => &[0, 1, 2, INGREDIENT_SLOT], Face::Side => &[0, 1, 2, FUEL_SLOT],
-    }
+    match face { Face::Up => &[INGREDIENT_SLOT], Face::Down => &[0, 1, 2, INGREDIENT_SLOT], Face::Side => &[0, 1, 2, FUEL_SLOT] }
 }
 
 /// `BrewingStandBlockEntity.FUEL_USES` = `20`: one fuel item is twenty ticks of the stand.
@@ -264,11 +266,7 @@ impl Brew {
             if !brewable || slot != self.ingredient { self.time = 0; }
             return false;
         }
-        if brewable && self.fuel > 0 {
-            self.fuel -= 1;
-            self.time = BREW_TICKS;
-            self.ingredient = slot;
-        }
+        if brewable && self.fuel > 0 { (self.fuel, self.time, self.ingredient) = (self.fuel - 1, BREW_TICKS, slot); }
         false
     }
 }
@@ -357,10 +355,7 @@ pub enum Beat {
 /// a finished song stops and clears its clock (@8-36); a twentieth tick is announced (@37-68); the
 /// clock rises last (@69-78).
 pub fn song_tick(ticks: &mut i64, length: i64) -> Beat {
-    if *ticks >= length + SONG_GRACE_TICKS {
-        *ticks = 0;
-        return Beat::Stop;
-    }
+    if *ticks >= length + SONG_GRACE_TICKS { *ticks = 0; return Beat::Stop; }
     let announce = *ticks % PLAY_EVENT_INTERVAL_TICKS == 0;
     *ticks += 1;
     if announce { Beat::Announce } else { Beat::Idle }
@@ -429,17 +424,13 @@ pub const BOOK_FLIP_STEP: i32 = 4;
 /// the jar adds the turn to an `f32` `flipT` and repeats while that sum has not moved, which is the
 /// `turned != 0` here for every magnitude a table reaches.
 pub fn book_tick(open: &mut f32, near: bool, mut draw: impl FnMut(i32) -> i32) -> i32 {
+    *open += if near { BOOK_OPEN_STEP } else { -BOOK_OPEN_STEP };
     let mut turned = 0;
-    if near {
-        *open += BOOK_OPEN_STEP;
-        if *open < 0.5 || draw(BOOK_FLIP_GATE) == 0 {
-            loop {
-                turned = draw(BOOK_FLIP_STEP) - draw(BOOK_FLIP_STEP);
-                if turned != 0 { break; }
-            }
+    if near && (*open < 0.5 || draw(BOOK_FLIP_GATE) == 0) {
+        loop {
+            turned = draw(BOOK_FLIP_STEP) - draw(BOOK_FLIP_STEP);
+            if turned != 0 { break; }
         }
-    } else {
-        *open -= BOOK_OPEN_STEP;
     }
     *open = crate::math::clamp_f32(*open, 0.0, 1.0);
     turned
@@ -472,8 +463,7 @@ pub const SHELF_CHAIN: i32 = 3;
 /// arithmetic would have made the last column a single sixteenth.
 pub fn section(fraction: f32, count: usize) -> usize {
     let step = 16.0f32 / count as f32;
-    let at = crate::math::floor_f32(fraction * 16.0f32 / step);
-    at.clamp(0, count as i32 - 1) as usize
+    crate::math::floor_f32(fraction * 16.0f32 / step).clamp(0, count as i32 - 1) as usize
 }
 
 /// `getRelativeHitCoordinatesForBlockFace@20-209`: the face's own point — the hit's location less the
@@ -482,14 +472,11 @@ pub fn section(fraction: f32, count: usize) -> usize {
 /// two vertical faces divide nothing and answer `None` (`@206`).
 pub fn relative_hit(face: Direction, local: [f64; 3]) -> Option<(f32, f32)> {
     let [x, y, z] = local;
-    let (u, v) = match face {
-        Direction::North => (1.0 - x, y),
-        Direction::South => (x, y),
-        Direction::West => (z, y),
-        Direction::East => (1.0 - z, y),
+    let u = match face {
+        Direction::North => 1.0 - x, Direction::South => x, Direction::West => z, Direction::East => 1.0 - z,
         Direction::Up | Direction::Down => return None,
     };
-    Some((u as f32, v as f32))
+    Some((u as f32, y as f32))
 }
 
 /// `getHitSlot@0-25` → `lambda$getHitSlot$0@0-43`: the seat is `column + row * columns`, the row read
@@ -542,10 +529,7 @@ pub const fn pot_admits(holds: bool, same_item: bool, held_empty: bool, count: i
 /// `DecoratedPotBlock.useItemOn@117-189`: the count the pot holds after the click and the pitch
 /// factor that count makes — the pot's stack over its own max, divided in `f32` as the jar divides
 /// it, and the sound at `0.7f + 0.5f * f`, `@181-190`.
-pub fn pot_after_insert(count: i32, max: i32) -> (i32, f32) {
-    let after = count + 1;
-    (after, after as f32 / max as f32)
-}
+pub fn pot_after_insert(count: i32, max: i32) -> (i32, f32) { (count + 1, (count + 1) as f32 / max as f32) }
 
 /// `useItemOn@181-190`: `0.7f + 0.5f * f` — a pot that is filling up sounds higher.
 pub fn pot_pitch(fraction: f32) -> f32 { 0.7 + 0.5 * fraction }
@@ -607,11 +591,7 @@ pub struct Copper { pub oxidised: u8, pub waxed: bool }
 /// neighbour that is no copper chest, or a `SINGLE` one, keeps what it was placed as (`@167-168`).
 pub fn least_oxidised(here: Copper, beside: Option<Copper>) -> Copper {
     let Some(beside) = beside else { return here; };
-    let (here, beside) = if here.waxed != beside.waxed {
-        (Copper { waxed: false, ..here }, Copper { waxed: false, ..beside })
-    } else {
-        (here, beside)
-    };
+    let (here, beside) = if here.waxed == beside.waxed { (here, beside) } else { (Copper { waxed: false, ..here }, Copper { waxed: false, ..beside }) };
     if here.oxidised <= beside.oxidised { here } else { beside }
 }
 
@@ -758,16 +738,11 @@ impl Sensor {
     /// `activate@0-144`: `ACTIVE` at the level the vibration carries, the frequency kept, thirty
     /// ticks scheduled (`@39-46`) and the top and the cell below notified (`@47-53`).
     pub fn activate(&mut self, power: i32, frequency: i32) {
-        self.phase = SensorPhase::Active;
-        self.power = power;
-        self.frequency = frequency;
+        (self.phase, self.power, self.frequency) = (SensorPhase::Active, power, frequency);
     }
 
     /// `deactivate@3-47`: `COOLDOWN`, level `0`, ten ticks scheduled, the neighbours notified.
-    pub fn deactivate(&mut self) {
-        self.phase = SensorPhase::Cooldown;
-        self.power = 0;
-    }
+    pub fn deactivate(&mut self) { (self.phase, self.power) = (SensorPhase::Cooldown, 0); }
 
     /// `tick@1-91`, on the tick the phase was due: a sounding sensor is silenced (`@85-91`), a
     /// cooling one goes `INACTIVE` and clicks (`@20-83`).
@@ -781,9 +756,7 @@ impl Sensor {
 
     /// `getAnalogOutputSignal@0-43`: the frequency it last heard, while it is sounding, and nothing
     /// once the phase has moved — so a comparator reads a sensor's frequency only inside its thirty.
-    pub const fn signal(&self) -> i32 {
-        if matches!(self.phase, SensorPhase::Active) { self.frequency } else { 0 }
-    }
+    pub const fn signal(&self) -> i32 { if matches!(self.phase, SensorPhase::Active) { self.frequency } else { 0 } }
 
     /// `ownSignal@0-13` = `POWER`, and `getDirectSignal@0-18`: the level reaches a comparator through
     /// the top face alone, and every other side reads nothing of it.
@@ -833,13 +806,10 @@ impl Shrieker {
     /// refused. Without `CAN_SUMMON`, or with a shrieker that cannot respond, it screams at once.
     pub fn try_shriek(&mut self, has_player: bool, can_respond: bool, warned: Option<i32>) -> Shriek {
         if !has_player { return Shriek::Silent; }
-        if self.can_summon && can_respond {
-            if let Some(level) = warned {
-                self.warning = level;
-                return Shriek::Warned;
-            }
-        }
-        Shriek::Shrieking
+        if !self.can_summon || !can_respond { return Shriek::Shrieking; }
+        let Some(level) = warned else { return Shriek::Shrieking; };
+        self.warning = level;
+        Shriek::Warned
     }
 
     /// `tryRespond@0-42`: a shrieker that may answer and whose warning is above zero either attempts a
