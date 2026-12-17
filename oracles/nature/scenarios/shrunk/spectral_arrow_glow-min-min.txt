@@ -1,0 +1,6 @@
+# spectral_arrow_glow-min-min: the smallest world that still parts where spectral_arrow_glow-min.txt does (oracles/nature/shrink.sh)
+# signature: REFUSED summon spectral_arrow: no law body
+# source: 3 lines, 0 cells; here: 3 lines, 0 cells
+box 0 -2 0 15 8 15
+ticks 1
+at 0 summon minecraft:spectral_arrow 3.5 2.6 8.5 0.8 0.15 0 0
