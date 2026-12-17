@@ -252,7 +252,7 @@ crystal_motion.txt PASS
 crystal_pair.txt PASS
 damage_drown.txt PASS
 damage_in_fire.txt FAIL
-damage_in_lava.txt FAIL
+damage_in_lava.txt PASS
 door_by_button.txt PASS
 door_by_placed_signal.txt PASS
 door_by_signal_above_upper_half.txt PASS
@@ -485,6 +485,7 @@ snowball_hurts_blaze.txt FAIL
 snowball_throw_arc.txt FAIL
 soul_campfire_burns_double.txt PASS
 source_beside_wire.txt PASS
+spectral_arrow_glow-min-min.txt REFUSED
 spectral_arrow_glow-min.txt REFUSED
 spectral_arrow_glow.txt REFUSED
 step_up.txt PASS
