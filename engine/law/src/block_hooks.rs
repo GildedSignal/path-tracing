@@ -3105,3 +3105,173 @@ pub const fn multiface_update(
     }
     MultifaceUpdate { faces, air: false, water }
 }
+
+// ---- 8.6 SculkShriekerBlock: the half cell, the turn it owes and the summon's search ---------------
+
+/// `SculkShriekerBlock.<clinit>@29-36` and `@42-51`: `SHAPE_COLLISION = Block.column(16.0, 0.0, 8.0)` —
+/// a whole cell wide and half of one tall — and `TOP_Y` is that shape's `max(Axis.Y)`, `0.5`.
+pub const SCULK_SHRIEKER_TOP_Y: f64 = 0.5;
+
+/// `getCollisionShape@0-3`, `getOcclusionShape@0-3` and `useShapeForLightOcclusion@0-1` are that one
+/// constant shape: a body walks onto a half cell, and light is shaded by the same half.
+#[inline]
+pub fn sculk_shrieker_box(cell: BlockPos) -> Aabb {
+    Aabb::block_column(16.0, 0.0, 8.0).moved(Vec3::block_corner(cell))
+}
+
+/// `createBlockStateDefinition@0-45` and `<init>@5-58`: the three booleans a registered shrieker
+/// starts with — `SHRIEKING`, `WATERLOGGED` and `CAN_SUMMON`, each `BlockStateProperties`' own
+/// property, each `false` in the default state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShriekerState {
+    pub shrieking: bool,
+    pub waterlogged: bool,
+    pub can_summon: bool,
+}
+
+pub const SCULK_SHRIEKER_DEFAULT: ShriekerState =
+    ShriekerState { shrieking: false, waterlogged: false, can_summon: false };
+
+/// `getStateForPlacement@0-33`: the default state with `WATERLOGGED` taken from the fluid in the
+/// clicked cell, which is why a shrieker placed in a pool reads `getFluidState@0-23` as the water
+/// source and every other one reads `BaseEntityBlock`'s empty fluid.
+#[inline]
+pub const fn shrieker_placement(cell_holds_water: bool) -> ShriekerState {
+    ShriekerState { waterlogged: cell_holds_water, ..SCULK_SHRIEKER_DEFAULT }
+}
+
+/// `updateShape@0-16`: a waterlogged shell owes the water's own tick and nothing else here — the
+/// `BaseEntityBlock` tail (`@34-48`) answers the state unchanged.
+#[inline]
+pub const fn shrieker_update_shape(waterlogged: bool) -> Option<u32> {
+    if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None }
+}
+
+/// The four sources `SculkShriekerBlockEntity.tryGetPlayer@0-100` asks about, in the order it asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerSource {
+    /// `@1-13`: the entity itself is a `ServerPlayer`.
+    ThisBody,
+    /// `@14-36`: the body it drives — `getControllingPassenger` — is one.
+    Passenger,
+    /// `@37-67`: the owner of a `Projectile` is one.
+    ProjectileOwner,
+    /// `@68-98`: the owner of an `ItemEntity` is one.
+    ItemOwner,
+    /// `@99-100`: nothing the shrieker may scream at, and `tryShriek@0-4` then returns at once.
+    None,
+}
+
+/// What `tryGetPlayer` was handed, as the four questions it asks of it (`@1`, `@18-27`, `@38-58`,
+/// `@69-89`): a player on the shrieker, a body that drives one, a projectile's owner, an item's owner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stepping {
+    pub player: bool,
+    pub passenger_player: bool,
+    pub projectile: bool,
+    pub item: bool,
+    pub owner_player: bool,
+}
+
+/// `tryGetPlayer@0-100`: the first source that answers wins, in the jar's order — a rider is asked
+/// after the body itself, and a projectile's owner before an item's, so a player sitting on a thrown
+/// item is found by the item's branch and not by the seat's.
+pub const fn shrieker_player_source(who: Stepping) -> PlayerSource {
+    if who.player {
+        PlayerSource::ThisBody
+    } else if who.passenger_player {
+        PlayerSource::Passenger
+    } else if who.projectile && who.owner_player {
+        PlayerSource::ProjectileOwner
+    } else if who.item && who.owner_player {
+        PlayerSource::ItemOwner
+    } else {
+        PlayerSource::None
+    }
+}
+
+/// `stepOn@0-55`: the client writes nothing (`@1-4`); on the server the entity is resolved by
+/// `tryGetPlayer` and handed to `tryShriek` only while the cell carries a block entity (`@28-31`)
+/// and the state is not already `SHRIEKING` (`tryShriek@10-26`). What the warning then owes is
+/// [`crate::containers::Shrieker::try_shriek`]'s, and the warning level that may summon is
+/// [`crate::containers::can_respond`]'s.
+#[inline]
+pub const fn shrieker_step_on(
+    is_server: bool,
+    stepped_by: PlayerSource,
+    has_block_entity: bool,
+    shrieking: bool,
+) -> bool {
+    is_server && has_block_entity && !shrieking && !matches!(stepped_by, PlayerSource::None)
+}
+
+/// `shriek@11-63`: the write is `SHRIEKING = true` at `flags = 2` — the clients are told and the
+/// neighbours are not — the block's own turn is owed [`SCULK_SHRIEKER_DELAY`] ticks on, and the cell
+/// raises level event `3007` and the `SHRIEK` game event in the same call.
+pub const SCULK_SHRIEKER_WRITE_FLAGS: i32 = update_flags::CLIENTS;
+pub const SCULK_SHRIEKER_LEVEL_EVENT: i32 = 3007;
+
+/// What one scheduled turn of a shrieker owes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShriekerTurn {
+    /// `tick@0-13`: `SHRIEKING` is `false` and the tick returns before the block entity is read.
+    Silent,
+    /// `tick@16-51`: `SHRIEKING = false` at `flags = 3` and the block entity then `tryRespond`s — one
+    /// turn, so the clear and the answer cannot be separated.
+    Cleared { flags: i32 },
+}
+
+#[inline]
+pub const fn shrieker_turn(shrieking: bool) -> ShriekerTurn {
+    if shrieking { ShriekerTurn::Cleared { flags: update_flags::ALL } } else { ShriekerTurn::Silent }
+}
+
+/// `preRemoveSideEffects@0-41` — the block entity's `onRemove`: a `SHRIEKING` cell hands its warning
+/// to `tryRespond` while it is removed, so a shrieker broken mid-warning still summons; a silent one
+/// goes quietly, and the client never answers (`@22-27`).
+#[inline]
+pub const fn shrieker_removal_responds(shrieking: bool, is_server: bool) -> bool { shrieking && is_server }
+
+/// `tryRespond@28-39`: the darkness is laid about the cell's centre at radius `40` whether the summon
+/// was attempted or not. `Warden.applyDarknessAround@18-28` reads that number as the reach of a
+/// `DARKNESS` of `260` ticks that lasts `200` ticks on the client — the effect's own row is
+/// [`crate::world_hooks::WARDEN_DARKNESS_DURATION`]'s, and `WARDEN_DARKNESS_RADIUS` there is the
+/// warden's periodic call site, not this one.
+pub const SHRIEK_DARKNESS_RADIUS: i32 = 40;
+
+/// `playWardenReplySound@16-23`: `SOUND_BY_LEVEL` holds `1..=4`, so a shrieker at level `0` returns
+/// before the three draws are spent; `@79-98` plays the sound at volume `5.0f` and pitch `1.0f` from
+/// the cell [`crate::containers::warden_reply`] moves.
+pub const WARDEN_REPLY_VOLUME: f32 = 5.0;
+pub const WARDEN_REPLY_PITCH: f32 = 1.0;
+
+#[inline]
+pub const fn warden_reply_heard(warning: i32) -> bool { warning >= 1 && warning <= crate::containers::WARNING_MAX }
+
+/// `SpawnUtil.trySpawnMob@22-55`: one attempt's two draws, `dx` then `dz`, each
+/// `randomBetweenInclusive(-5, 5)` on the level's stream, and the walk starts
+/// [`crate::containers::WARDEN_SPAWN_RANGE_Y`] above the shrieker.
+#[inline]
+pub fn summon_walk_start(origin: BlockPos, dx: i32, dz: i32) -> BlockPos {
+    [origin[0] + dx, origin[1] + crate::containers::WARDEN_SPAWN_RANGE_Y, origin[2] + dz]
+}
+
+/// `SpawnUtil.moveToPossibleSpawnPosition@21-93`: from one cell below the start down through
+/// `2 * WARDEN_SPAWN_RANGE_Y + 1` cells, the first cell that `SpawnUtil$Strategy.ON_TOP_OF_COLLIDER`
+/// accepts — its own `UP` face full and the cell above it empty (`Strategy@0-33`) — takes the body
+/// into that empty cell (`@73-82`). The jar caches the upper read between steps; the law asks about
+/// the candidate alone, which is the same answer in the same order.
+pub fn summon_cell(start: BlockPos, mut stands_on: impl FnMut(BlockPos) -> bool) -> Option<BlockPos> {
+    let walked = 2 * crate::containers::WARDEN_SPAWN_RANGE_Y + 1;
+    (1..=walked).find_map(|step| {
+        let cell = [start[0], start[1] - step, start[2]];
+        stands_on(cell).then(|| [cell[0], cell[1] + 1, cell[2]])
+    })
+}
+
+/// `trySummonWarden@0-36`: a warning below `WARNING_MAX` returns `false` before a cell is read
+/// (`@0-9`), which is why a level `1..=3` shrieker answers with a sound; at the top the whole summon
+/// is one `SpawnUtil.trySpawnMob` of `WARDEN_SPAWN_ATTEMPTS` attempts in a `WARDEN_SPAWN_RANGE_XZ`
+/// box `WARDEN_SPAWN_RANGE_Y` tall, `ON_TOP_OF_COLLIDER`, with the spawn's own AABB check off.
+#[inline]
+pub const fn warden_summon_reached(warning: i32) -> bool { warning >= crate::containers::WARNING_MAX }

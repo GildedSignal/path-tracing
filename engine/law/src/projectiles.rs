@@ -689,6 +689,181 @@ pub const fn experience_bottle_orbs(draws: [i32; 2]) -> i32 { 3 + draws[0] + dra
 #[inline]
 pub const fn snowball_damage(is_blaze: bool) -> f32 { if is_blaze { 3.0f32 } else { 0.0f32 } }
 
+// ---- The throwable bodies: one row each, one flight, five landings ---------------------------------
+
+/// What a throwable's landing leaves, the branch its `onHit` takes once it knows it is on the server:
+/// the burst is the entity event and happens on both sides, these five are the server's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lands {
+    /// `Snowball.onHit @5-28`: the burst, and the body is gone.
+    Nothing,
+    /// `ThrownEgg.onHit @15-181`: chicks.
+    Chicks,
+    /// `ThrownExperienceBottle.onHit @35-118`: orbs.
+    Orbs,
+    /// `ThrownSplashPotion.onHitAsPotion @0-349`: every body inside the reach.
+    Splash,
+    /// `ThrownLingeringPotion.onHitAsPotion @0-113`: one cloud at the body's own position.
+    Cloud,
+}
+
+/// One row of the throwable **entity** table. The flight is the item row's — `Throwable.body`, which is
+/// `basis::body`'s `THROWABLE` (`0.03`/`0.99`/`0.8`), `EXPERIENCE_BOTTLE_BODY` (`0.07`) or `POTION_BODY`
+/// (`0.05`) — so a row here adds only what a projectile entity knows and an item does not.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThrownBody {
+    pub item: Throwable,
+    pub lands: Lands,
+    /// `handleEntityEvent(3)`'s count: `8` for the egg and the snowball (`@12-44`, `@35-119`), and `0`
+    /// for the three that override the event not at all — their landing is the level event alone.
+    pub burst: u8,
+    /// `ThrownEgg.handleEntityEvent @59-112` gives each particle `(nextFloat - 0.5) * 0.08` on each
+    /// axis; `Snowball.handleEntityEvent @35-38` gives it `0.0`.
+    pub burst_spread: f64,
+}
+
+/// `ThrownEgg.onHit @15-181`: eight particles with the `0.08` spread, a hatch.
+pub const EGG_ENTITY: ThrownBody = ThrownBody { item: EGG, lands: Lands::Chicks, burst: 8, burst_spread: 0.08 };
+/// `Snowball.onHit @0-28` and `handleEntityEvent @12-44`: eight particles at rest, nothing else.
+pub const SNOWBALL_ENTITY: ThrownBody = ThrownBody { item: SNOWBALL, lands: Lands::Nothing, burst: 8, burst_spread: 0.0 };
+/// `ThrownExperienceBottle.onHit @0-119`: no entity event of its own, `2002` and the orbs.
+pub const EXPERIENCE_BOTTLE_ENTITY: ThrownBody =
+    ThrownBody { item: EXPERIENCE_BOTTLE, lands: Lands::Orbs, burst: 0, burst_spread: 0.0 };
+/// `ThrownSplashPotion.onHitAsPotion @0-349`: the reach, and no particle burst.
+pub const SPLASH_POTION_ENTITY: ThrownBody =
+    ThrownBody { item: SPLASH_POTION, lands: Lands::Splash, burst: 0, burst_spread: 0.0 };
+/// `ThrownLingeringPotion.onHitAsPotion @0-113`: the cloud, and no particle burst. Its throw is the
+/// splash's row exactly (`Items.<clinit>` differs only in `potionDurationScale`), so the two bodies
+/// differ in `lands` alone.
+pub const LINGERING_POTION_ENTITY: ThrownBody =
+    ThrownBody { item: LINGERING_POTION, lands: Lands::Cloud, burst: 0, burst_spread: 0.0 };
+
+/// The five rows as one table, in `EntityTypes`' registration order — the witness walks it, so a sixth
+/// throwable is a row and not a sixth branch.
+pub const THROWABLES: [ThrownBody; 5] = [
+    EGG_ENTITY, SNOWBALL_ENTITY, EXPERIENCE_BOTTLE_ENTITY, SPLASH_POTION_ENTITY, LINGERING_POTION_ENTITY,
+];
+
+/// `Snowball.handleEntityEvent @12-15` and `ThrownEgg.handleEntityEvent @35-39`: eight draws, always.
+pub const BURST_PARTICLES: usize = 8;
+
+/// One burst particle's velocity: the row's spread over the three `nextFloat` the event reads, in x, y,
+/// z order — `nextFloat` is widened before the `0.5d` and the `0.08d`, so the arithmetic is `f64`.
+#[inline]
+pub fn burst_velocity(spread: f64, draws: [f32; 3]) -> Vec3 {
+    Vec3::new(
+        (f64::from(draws[0]) - 0.5) * spread,
+        (f64::from(draws[1]) - 0.5) * spread,
+        (f64::from(draws[2]) - 0.5) * spread,
+    )
+}
+
+/// `ThrownEgg.onHit @77-85`: `chicken.setAge(-24000)` — a hatched chick is a baby.
+pub const EGG_CHICK_AGE: i32 = -24000;
+
+/// What one egg hit hatched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hatch {
+    pub chicks: i32,
+    pub age: i32,
+}
+
+/// `ThrownEgg.onHit @15-49` and `@72-161`: the count is [`egg_chicks`]', the age the row's, and each
+/// chick lands on the egg's own `(x, y, z)` at the egg's `yRot` with a `0.0f` pitch. `fits` is
+/// `fudgePositionAfterSizeChange(EntityDimensions.fixed(0.0f, 0.0f))` (`@138-146`): a chick with no room
+/// ends the hatch at once (`@149`) and the egg is spent all the same.
+#[inline]
+pub fn egg_hatch(roll8: i32, roll32: i32, fits: bool) -> Hatch {
+    Hatch { chicks: if fits { egg_chicks(roll8, || roll32) } else { 0 }, age: EGG_CHICK_AGE }
+}
+
+/// `ThrownExperienceBottle.onHit @22-34`: the level event and the colour it carries.
+pub const EXPERIENCE_BOTTLE_EVENT: (i32, i32) = (2002, -13_083_194);
+
+/// `ThrownExperienceBottle.onHit @59-113`: the orbs are awarded at the hit's own location with a
+/// direction — the face's unit vector when a block was hit (`@72-89`), the body's negated delta
+/// otherwise (`@96-108`) — so a bottle that hits the ground throws its orbs straight up.
+#[inline]
+pub fn orbs_direction(face: Option<Direction>, delta: Vec3) -> Vec3 {
+    match face {
+        Some(dir) => {
+            let [x, y, z] = dir.step();
+            Vec3::new(f64::from(x), f64::from(y), f64::from(z))
+        }
+        None => delta.scale(-1.0),
+    }
+}
+
+/// `AbstractThrownPotion.SPLASH_RANGE @0-3`, `SPLASH_RANGE_SQ @8-11`, and the box `ThrownSplashPotion`
+/// `onHitAsPotion @61-75` inflates: `4.0` on x and z, `2.0` on y. A victim is inside while the squared
+/// distance from that box is under the `16.0` the radius squares to (`@172-178`).
+pub const POTION_SPLASH: (f64, f64, f64) = (4.0, 16.0, 2.0);
+
+/// `ThrownSplashPotion.onHitAsPotion @181-192`: `1 - sqrt(distSqr) / 4.0` — one at the hit, zero at
+/// the rim, and never negative because the gate above has already refused a `distSqr` of `16.0` or more.
+#[inline]
+pub fn splash_falloff(dist_sqr: f64) -> f64 { 1.0 - dist_sqr.sqrt() / POTION_SPLASH.0 }
+
+/// `MobEffectInstance.mapDuration @0-29` under `lambda$onHitAsPotion$0 @0-12`: an infinite (`-1`) or a
+/// spent (`0`) duration passes through, everything else is `(int)(d * duration * scale + 0.5)`.
+/// **This row rounds; the cloud's [`crate::items::scale_effect_duration`] floors and clamps at one**.
+#[inline]
+pub fn splash_duration(duration: i32, falloff: f64, scale: f32) -> i32 {
+    if duration == -1 || duration == 0 { duration } else { (falloff * f64::from(duration) * f64::from(scale) + 0.5) as i32 }
+}
+
+/// `MobEffectInstance.endsWithin @0-20` at the `20` of `onHitAsPotion @323-330`: an instance that would
+/// run at most twenty ticks is not applied at all, and an infinite one always is.
+pub const SPLASH_MIN_TICKS: i32 = 20;
+#[inline]
+pub const fn splash_applies(duration: i32) -> bool { duration == -1 || duration > SPLASH_MIN_TICKS }
+
+/// `AbstractThrownPotion.onHit @116-139`: the landing raises `2007` for a potion one of whose effects is
+/// instantaneous and `2002` for every other, and the datum is the contents' colour either way.
+pub const POTION_EVENT: (i32, i32) = (2002, 2007);
+
+/// `AbstractThrownPotion.onHitAsWater @0-181`: a water potion's box is the same `4.0`/`2.0`/`4.0`; a body
+/// inside that is `isSensitiveToWater` takes `1.0f` of indirect magic (`@78-105`), every burning body
+/// inside is put out (`@106-127`), and an axolotl in reach rehydrates.
+pub const WATER_POTION_DAMAGE: f32 = 1.0;
+
+/// `ThrownLingeringPotion.onHitAsPotion @0-113`: the cloud is laid at the body's own `(x, y, z)` — not
+/// at the hit's — and it is [`crate::items_law::LINGERING_CLOUD`], the creeper's row as well: radius
+/// `3.0`, `600` ticks, a `10`-tick wait, `-0.5` of radius a victim and `-radius / duration` per tick.
+pub use crate::items_law::LINGERING_CLOUD;
+
+/// `LlamaSpit.getDefaultGravity @0-3` and `getAirDrag @0-2`: `0.06d` over `0.99f`. A spit is discarded
+/// in water (`tick @91-102`), so its water branch is never read; the row states the air factor twice
+/// rather than name one that cannot happen.
+pub const LLAMA_SPIT_BODY: AffineBody = flying(0.06, 0.99, 0.99);
+
+/// `LlamaSpit.<init> @13-80`: the mouth is `(getBbWidth() + 1.0f) * 0.5` out along the body's own
+/// `yBodyRot` — back on x, forward on z, `Mth.sin`/`cos` of the rotation in `f32` — and
+/// `getEyeY() - 0.10000000149011612` above it.
+pub fn llama_spit_spawn(at: Vec3, width: f32, eye_y: f64, body_rot: f32) -> Vec3 {
+    let reach = f64::from(width + 1.0f32) * 0.5;
+    let radians = f64::from(body_rot * crate::interact::DEGREES_TO_RADIANS);
+    let sin = f64::from(math::sin(radians));
+    Vec3::new(at.x - reach * sin, eye_y - THROWABLE_SPAWN_EYE_DROP, at.z + reach * f64::from(math::cos(radians)))
+}
+
+/// `LlamaSpit.tick @62-102`: the body is gone when the cells its box covers hold no air (`@62-90`) or
+/// when it is in water (`@91-102`) — which is how a spit dies on a wall without an `onHitBlock`.
+#[inline]
+pub const fn llama_spit_survives(any_air: bool, in_water: bool) -> bool { any_air && !in_water }
+
+/// `LlamaSpit.tick @103-129`: M, D, G — a face of the order [`Order`] does not have. The move reads the
+/// delta the drag has not touched yet, the drag is `getAirDrag`, and the gravity lands in the velocity
+/// the *next* move reads, so a spit's first tick leaves flat and every later one falls.
+#[inline]
+pub fn llama_spit_tick(body: AffineBody, pos: Vec3, v: Vec3) -> (Vec3, Vec3) {
+    (pos.plus(v), v.scale(f64::from(body.air_drag)).plus(Vec3::new(0.0, -body.gravity, 0.0)))
+}
+
+/// `LlamaSpit.onHitEntity @59-79`: `damageSources().spit` for `1.0f`; `onHitBlock @5-19` discards the
+/// body on the server and does nothing on a client.
+pub const LLAMA_SPIT_DAMAGE: f32 = 1.0;
+
 
 // ============================================================================
 // FireworkRocketItem and FireworkRocketEntity

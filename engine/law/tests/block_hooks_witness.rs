@@ -10,6 +10,7 @@
 
 use law::block_hooks::*;
 use law::interact::Direction;
+use law::neighbor::update_flags;
 use law::world_hooks::WATER_TICK_DELAY;
 use law::{Axis, BlockPos, Vec3};
 
@@ -1710,3 +1711,134 @@ fn a_multiface_update_drops_one_face_or_the_whole_cell() {
         MultifaceUpdate { faces: two, air: false, water: None }
     );
 }
+
+// --- SculkShriekerBlock (`<clinit> @29-51`, `stepOn @0-55`, `tick @0-54`, `preRemoveSideEffects @0-41`) ---
+
+/// `SculkShriekerBlock.<clinit> @29-36` and `@42-51`: `SHAPE_COLLISION` is `Block.column(16.0, 0.0, 8.0)`
+/// and `TOP_Y` is its `max(Axis.Y)` — a half cell a body steps onto, not a full one it cannot.
+#[test]
+fn a_shrieker_is_a_half_cell() {
+    let cell = [1, 2, 3];
+    let shape = sculk_shrieker_box(cell);
+    assert_eq!(shape, law::Aabb::new(1.0, 2.0, 3.0, 2.0, 2.5, 4.0));
+    assert_eq!(SCULK_SHRIEKER_TOP_Y, 0.5);
+    assert_eq!(shape.max.y - shape.min.y, SCULK_SHRIEKER_TOP_Y, "TOP_Y is the shape's own height");
+    // `getCollisionShape @0-3` and `getOcclusionShape @0-3` return that constant, so the cell above the
+    // half is air for a body: 2.5 is not the top of the block.
+    assert!(shape.max.y < (cell[1] + 1) as f64);
+}
+
+/// `createBlockStateDefinition @0-45` and `<init> @5-58`: the three booleans start `false`; `@14-24` of
+/// `getStateForPlacement` overrides exactly one of them, from the clicked cell's fluid.
+#[test]
+fn a_shrieker_is_placed_dry_or_under_water() {
+    assert_eq!(SCULK_SHRIEKER_DEFAULT, ShriekerState { shrieking: false, waterlogged: false, can_summon: false });
+    assert_eq!(shrieker_placement(false), SCULK_SHRIEKER_DEFAULT);
+    assert_eq!(shrieker_placement(true), ShriekerState { shrieking: false, waterlogged: true, can_summon: false });
+    // `updateShape @0-16`: the water tick is owed by the shell, and by it alone.
+    assert_eq!(shrieker_update_shape(true), Some(WATER_TICK_DELAY));
+    assert_eq!(shrieker_update_shape(false), None);
+}
+
+/// `SculkShriekerBlockEntity.tryGetPlayer @0-100`: the four sources in the jar's order — the body, then
+/// the seat it drives, then a projectile's owner, then an item's.
+#[test]
+fn a_shriekers_player_is_found_in_four_places() {
+    let none = Stepping::default();
+    assert_eq!(shrieker_player_source(none), PlayerSource::None);
+    assert_eq!(shrieker_player_source(Stepping { player: true, ..none }), PlayerSource::ThisBody);
+    assert_eq!(shrieker_player_source(Stepping { passenger_player: true, ..none }), PlayerSource::Passenger);
+    assert_eq!(
+        shrieker_player_source(Stepping { projectile: true, owner_player: true, ..none }),
+        PlayerSource::ProjectileOwner
+    );
+    assert_eq!(shrieker_player_source(Stepping { item: true, owner_player: true, ..none }), PlayerSource::ItemOwner);
+    // `@38-58` reads the owner before it reads what it owns: a projectile of an owner that is not a
+    // player falls through to the item branch, and a player at the top wins over everything.
+    assert_eq!(shrieker_player_source(Stepping { projectile: true, item: true, ..none }), PlayerSource::None);
+    assert_eq!(
+        shrieker_player_source(Stepping { player: true, passenger_player: true, projectile: true, item: true, owner_player: true }),
+        PlayerSource::ThisBody
+    );
+}
+
+/// `stepOn @0-55`: the client answers before anything is read, and on the server the step speaks only for
+/// a live block entity on a cell that is not already `SHRIEKING`.
+#[test]
+fn only_a_silent_shrieker_with_a_block_entity_speaks() {
+    assert!(shrieker_step_on(true, PlayerSource::ThisBody, true, false));
+    assert!(shrieker_step_on(true, PlayerSource::ItemOwner, true, false), "an item's owner is a player");
+    assert!(!shrieker_step_on(false, PlayerSource::ThisBody, true, false), "`@1-4` is the client");
+    assert!(!shrieker_step_on(true, PlayerSource::ThisBody, false, false), "`@28-31` wants a block entity");
+    assert!(!shrieker_step_on(true, PlayerSource::ThisBody, true, true), "`tryShriek@10-26` refuses a shrieking cell");
+    assert!(!shrieker_step_on(true, PlayerSource::None, true, false));
+}
+
+/// `tick @0-54`: a shrieking cell is written back `false` at `flags = 3` — the neighbour and the client —
+/// and the block entity is then asked to respond in the same turn; a silent cell owes nothing.
+#[test]
+fn a_shrieking_cell_clears_itself_before_it_answers() {
+    assert_eq!(shrieker_turn(true), ShriekerTurn::Cleared { flags: update_flags::ALL });
+    assert_eq!(shrieker_turn(true), ShriekerTurn::Cleared { flags: 3 });
+    assert_eq!(shrieker_turn(false), ShriekerTurn::Silent);
+    // `shriek @11-29` writes the flag at `flags = 2`, which is the client alone: the neighbours are not
+    // asked to re-derive a shrieker that just started screaming.
+    assert_eq!(SCULK_SHRIEKER_WRITE_FLAGS, update_flags::CLIENTS);
+    assert_eq!(SCULK_SHRIEKER_WRITE_FLAGS, 2);
+    assert_eq!(SCULK_SHRIEKER_LEVEL_EVENT, 3007);
+    assert_eq!(SCULK_SHRIEKER_DELAY, 90, "`shriek @40` schedules the block's own turn ninety ticks on");
+}
+
+/// `preRemoveSideEffects @0-41`: a shrieking cell answers on its way out, and only on the server — a
+/// broken shrieker still summons the warden its warning earned.
+#[test]
+fn a_broken_shrieker_still_answers_its_warning() {
+    assert!(shrieker_removal_responds(true, true));
+    assert!(!shrieker_removal_responds(true, false), "`@22-27` is the server's check");
+    assert!(!shrieker_removal_responds(false, true));
+}
+
+/// `SpawnUtil.trySpawnMob @22-55`: one attempt draws `dx` then `dz` inside `±5` and starts the walk `6`
+/// above the shrieker, so the first cell it can stand on is `+5` and the last is `-7`, and the body it
+/// leaves sits at `+6` and `-6`.
+#[test]
+fn the_warden_walk_starts_six_above_and_ends_six_below() {
+    let origin = [0, 64, 0];
+    assert_eq!(summon_walk_start(origin, 3, -4), [3, 70, -4]);
+    let start = summon_walk_start(origin, 0, 0);
+
+    let walked = std::cell::RefCell::new(Vec::new());
+    assert_eq!(
+        summon_cell(start, |cell| {
+            walked.borrow_mut().push(cell[1]);
+            false
+        }),
+        None
+    );
+    let walked = walked.into_inner();
+    assert_eq!(walked.len(), 13, "`2 * WARDEN_SPAWN_RANGE_Y + 1` cells are asked");
+    assert_eq!((walked[0], walked[12]), (69, 57), "the first candidate is start - 1, the last start - 13");
+    assert_eq!((walked[0] - origin[1], walked[12] - origin[1]), (5, -7), "the cells are +5 down to -7");
+
+    // The first cell `ON_TOP_OF_COLLIDER` accepts takes the body into the empty cell above it (`@73-82`).
+    assert_eq!(summon_cell(start, |cell| cell[1] == 67), Some([0, 68, 0]));
+    assert_eq!(summon_cell(start, |cell| cell[1] == 57), Some([0, 58, 0]), "the last cell is still reachable");
+}
+
+/// `trySummonWarden @0-9`: nothing is attempted below `WARNING_MAX`; `playWardenReplySound @16-23` reads
+/// `SOUND_BY_LEVEL`, which holds `1..=4` and stops at both ends.
+#[test]
+fn the_warning_summons_at_four_and_answers_below_it() {
+    assert_eq!(law::containers::WARNING_MAX, 4);
+    assert!(!warden_summon_reached(0));
+    assert!(!warden_summon_reached(3));
+    assert!(warden_summon_reached(4));
+    assert!(warden_summon_reached(5), "the level is clamped, so the row is a >= and not an ==");
+
+    assert!(!warden_reply_heard(0), "level 0 has no sound and spends no draw");
+    assert!(warden_reply_heard(1) && warden_reply_heard(4));
+    assert!(!warden_reply_heard(5));
+    assert_eq!((WARDEN_REPLY_VOLUME, WARDEN_REPLY_PITCH), (5.0, 1.0));
+    assert_eq!(SHRIEK_DARKNESS_RADIUS, 40, "`tryRespond @28-39` lays darkness at 40 either way");
+}
+
