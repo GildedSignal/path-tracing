@@ -114,6 +114,7 @@ beacon_four_levels_speed.txt REFUSED
 beacon_three_levels_strength.txt REFUSED
 beside_lava.txt PASS
 beside_water.txt PASS
+blaze_still.txt FAIL
 boat_drop.txt PASS
 boat_on_water.txt PASS
 bow_full_draw.txt FAIL
@@ -178,6 +179,8 @@ campfire_burns_standing_player.txt PASS
 campfire_not_doused_by_flowing_water.txt PASS
 carried_and_head.txt PASS
 chain_of_three.txt PASS
+chicken_in_water.txt FAIL
+chicken_still.txt FAIL
 chipped_anvil_h1.txt PASS
 chipped_anvil_h16.txt PASS
 chipped_anvil_h2.txt PASS
@@ -220,6 +223,7 @@ cow_drop_3.txt PASS
 cow_fling-min.txt FAIL
 cow_fling.txt PASS
 cow_idle_400.txt PASS
+cow_idle_control.txt PASS
 cow_into_water-min.txt PASS
 cow_into_water.txt PASS
 cow_on_ice.txt PASS
@@ -231,6 +235,7 @@ cow_onto_hay.txt PASS
 cow_onto_slime.txt PASS
 cow_under_anvil.txt FAIL
 cows_crammed.txt PASS
+creeper_still.txt FAIL
 crossbow_charge_then_fire.txt FAIL
 crystal_alone.txt PASS
 crystal_destroy.txt FAIL
@@ -276,6 +281,8 @@ end_crystal_arrow-min-min.txt INERT
 end_crystal_arrow-min.txt INERT
 end_crystal_arrow.txt FAIL
 end_crystal_arrow_wide.txt FAIL
+enderman_in_water.txt FAIL
+enderman_still.txt FAIL
 fence_beside_fence_gate.txt PASS
 fence_beside_gate_across.txt PASS
 fence_beside_leaves.txt PASS
@@ -308,6 +315,7 @@ infinite_source.txt PASS
 inside_obstructed.txt PASS
 into_wire.txt PASS
 iron_door_by_placed_signal.txt PASS
+iron_golem_still.txt REFUSED
 item_drop_ice.txt PASS
 item_drop_rest.txt PASS
 item_in_water.txt PASS
@@ -357,6 +365,7 @@ parallel_diode.txt PASS
 pearl_throw-min.txt PASS
 pearl_throw.txt PASS
 pearl_yaw_wrap.txt PASS
+phantom_air.txt FAIL
 pig_drop_3-min.txt PASS
 pig_drop_3.txt PASS
 pig_fling-min.txt PASS
@@ -432,6 +441,7 @@ sand_onto_slab.txt PASS
 sand_onto_torch.txt PASS
 sand_through_water.txt PASS
 sand_tower_10.txt PASS
+sheep_still.txt FAIL
 short_pulse.txt PASS
 shulker_box_broken_by_piston.txt REFUSED
 shulker_box_lid_lifts_cow.txt REFUSED
@@ -472,6 +482,7 @@ two_bodies.txt PASS
 up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
+villager_still.txt REFUSED
 villager_wants_the_loaf.txt REFUSED
 w7-10-min-min.txt INERT
 w7-10-min.txt INERT
@@ -504,6 +515,9 @@ white_concrete_powder_h16.txt PASS
 white_concrete_powder_h2.txt PASS
 white_concrete_powder_h40.txt PASS
 white_concrete_powder_h5.txt PASS
+witch_still.txt FAIL
+wolf_and_sheep.txt FAIL
+wolf_still.txt FAIL
 zombie_drop_3-min.txt PASS
 zombie_drop_3.txt PASS
 zombie_fling.txt PASS
