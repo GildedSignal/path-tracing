@@ -8,7 +8,7 @@
 mod walk;
 
 use law::basis::cell::StateId;
-use law::interact::{AttachFace, BlockId, Direction};
+use law::interact::{AttachFace, BedPart, BlockId, Direction};
 use law::place::*;
 use law::{Axis, Vec3};
 
@@ -135,6 +135,18 @@ const ROWS: &str = r##"
 #                             the world has one solid cell (`solid_cell`); the scan takes the first
 #                             horizontal look direction whose sign would hang on it, `FACING` turned
 #                             back, and `want` is that `FACING`.
+# WALL_TORCH prov pitch yaw face replace sturdy_cell want
+#                             the torch's wall: the first horizontal look direction whose wall — the
+#                             cell on `FACING.getOpposite()` — is sturdy, and `want` is the `FACING`
+#                             it lands on.
+# TORCH prov pitch yaw face replace floor wall want
+#                             the one torch item: `floor` is whether the cell below would hold a
+#                             standing torch, `wall` the wall state the scan found (`-` for none),
+#                             and `want` is `FLOOR`, `WALL:<facing>` or `-`.
+# BED_PLACE prov look replace head_replaceable head_in_border want
+#                             a bed's foot: `want` is the `FACING` it keeps, or `-` when the head's
+#                             cell refuses.
+# BED_HEAD prov facing x y z flags      the head `setPlacedBy` writes and the flags it uses.
 # SKULL_FACING prov pitch yaw face replace solid_cell want
 #                             as above, but the skull is glued to any cell that is not replaceable,
 #                             which is the one solid cell here.
@@ -167,6 +179,10 @@ SUPPORT	jar:FaceAttachedHorizontalDirectionalBlock.canAttach@0-22	STURDY_ON:DOWN
 SUPPORT	jar:FaceAttachedHorizontalDirectionalBlock.canAttach@0-22	STURDY_ON:DOWN	DOWN	STURDY	0	0
 SUPPORT	jar:GrindstoneBlock.canSurvive@0-1	ALWAYS	-	-	-	1
 SUPPORT	jar:BlockBehaviour.canSurvive@0-1	ALWAYS	-	-	-	1
+SUPPORT	jar:BaseTorchBlock.canSurvive@0-11	STURDY_ON:DOWN	DOWN	STURDY	1	1
+SUPPORT	jar:BaseTorchBlock.canSurvive@0-11	STURDY_ON:DOWN	DOWN	STURDY	0	0
+SUPPORT	jar:WallTorchBlock.canSurvive@0-15	STURDY_ON:E	E	STURDY	1	1
+SUPPORT	jar:WallTorchBlock.canSurvive@0-15	STURDY_ON:E	E	STURDY	0	0
 
 # The sixteen-way angle: convertToSegment(float) and convertToDegrees(int).
 ROTATION	jar:RotationSegment.convertToSegment@0-7	0	0
@@ -214,6 +230,34 @@ SKULL_FACING	jar:WallSkullBlock.getStateForPlacement@49-112	0	180	N	1	S	N
 SKULL_FACING	jar:WallSkullBlock.getStateForPlacement@49-112	0	180	N	1	N	S
 SKULL_FACING	jar:WallSkullBlock.getStateForPlacement@49-112	0	180	N	1	-	-
 SKULL_FACING	jar:WallSkullBlock.getStateForPlacement@49-112	0	180	N	0	N	S
+
+# A torch's wall: the scan asks the first horizontal look direction whose wall holds, and the state
+# it lands on looks away from that wall. The clicked face's opposite comes first, so a click on a
+# north face offers south before the look's own order does.
+WALL_TORCH	jar:WallTorchBlock.getStateForPlacement@0-101	0	180	N	0	S	N
+WALL_TORCH	jar:WallTorchBlock.getStateForPlacement@0-101	0	180	N	0	N	S
+WALL_TORCH	jar:WallTorchBlock.getStateForPlacement@0-101	0	0	N	0	E	W
+WALL_TORCH	jar:WallTorchBlock.getStateForPlacement@0-101	0	0	N	0	-	-
+WALL_TORCH	jar:WallTorchBlock.getStateForPlacement@0-101	0	0	N	0	UP	-
+
+# One torch item, two blocks: the floor state is asked only on the look along the attachment axis
+# and the wall state is the scan's one answer, so a click with no wall behind it falls to the floor
+# and a look that offers the axis first takes the floor even with a wall found.
+TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	-90	N	1	1	-	FLOOR
+TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	-90	N	1	0	-	-
+TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	-90	0	N	1	1	N	FLOOR
+TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	180	N	0	1	N	WALL:N
+TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	180	N	0	1	-	FLOOR
+TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	180	N	0	0	-	-
+
+# A bed's foot keeps the look and is refused when the head's own cell will not take it; the head is
+# then written one cell along the facing, with the same flags a door's upper half is.
+BED_PLACE	jar:BedBlock.getStateForPlacement@0-66	S	0	1	1	S
+BED_PLACE	jar:BedBlock.getStateForPlacement@0-66	S	0	0	1	-
+BED_PLACE	jar:BedBlock.getStateForPlacement@0-66	S	0	1	0	-
+BED_PLACE	jar:BedBlock.getStateForPlacement@0-66	W	0	1	1	W
+BED_HEAD	jar:BedBlock.setPlacedBy@0-47	N	0	64	-1	3
+BED_HEAD	jar:BedBlock.setPlacedBy@0-47	W	-1	64	0	3
 
 # The seven states a connector does not hold by being solid (Block.isExceptionForConnection), then
 # the connector rule itself: a sturdy neighbour unless it is one of the seven, or its own kind.
@@ -281,7 +325,7 @@ LIGHT	jar:LightBlock.useWithoutItem@15-31	0	1
 fn place_shapes_are_what_a_neighbour_writes() {
     let mut count = 0usize;
     let table = walk::Table::kinds("place_witness.rs", ROWS)
-        .names(&["kind", "provenance", "a", "b", "c", "d", "e", "f"]);
+        .names(&["kind", "provenance", "a", "b", "c", "d", "e", "f", "g"]);
     for row in table.rows() {
         let f = row.fields();
         let (kind, provenance) = (row.text("kind"), row.text("provenance"));
@@ -355,6 +399,46 @@ fn place_shapes_are_what_a_neighbour_writes() {
                     wall_skull_facing(&ctx, |neighbour| solid != Some(neighbour))
                 };
                 assert_eq!(got.map(dir_token).unwrap_or("-"), f[7], "{at}: the facing the scan lands on");
+            }
+            "WALL_TORCH" => {
+                let (pitch, yaw) = (f[2].parse::<f32>().unwrap(), f[3].parse::<f32>().unwrap());
+                let ctx = click(dir(f[4]), flag(f[5]), Direction::North, pitch, yaw);
+                let wall = if f[6] == "-" { None } else { Some(dir(f[6]).relative(ctx.clicked_pos)) };
+                let got = wall_torch_facing(&ctx, |cell, facing| {
+                    assert_eq!(facing.opposite().relative(ctx.clicked_pos), cell, "{at}: the cell a torch asks about");
+                    wall == Some(cell)
+                });
+                assert_eq!(got.map(dir_token).unwrap_or("-"), f[7], "{at}: the facing a wall torch takes");
+            }
+            "TORCH" => {
+                let (pitch, yaw) = (f[2].parse::<f32>().unwrap(), f[3].parse::<f32>().unwrap());
+                let ctx = click(dir(f[4]), flag(f[5]), Direction::North, pitch, yaw);
+                let wall = if f[7] == "-" { None } else { Some(dir(f[7])) };
+                let got = torch_get_state_for_placement(&ctx, Direction::Up, flag(f[6]), wall);
+                let shown = match got {
+                    None => "-".to_string(),
+                    Some(TorchPlacement::Floor) => "FLOOR".to_string(),
+                    Some(TorchPlacement::Wall(facing)) => format!("WALL:{}", dir_token(facing)),
+                };
+                assert_eq!(shown, f[8], "{at}: the one state a torch item places");
+            }
+            "BED_PLACE" => {
+                let ctx = click(Direction::North, flag(f[3]), dir(f[2]), 0.0, 0.0);
+                let got = bed_get_state_for_placement(&ctx, flag(f[4]), flag(f[5]));
+                assert_eq!(got.map(|bed| dir_token(bed.facing)).unwrap_or("-"), f[6], "{at}: the foot a bed keeps");
+                if let Some(bed) = got {
+                    assert_eq!(bed.part, BedPart::Foot, "{at}: the cell the item lands on is the foot");
+                    assert!(!bed.occupied, "{at}: a bed is placed unoccupied");
+                }
+            }
+            "BED_HEAD" => {
+                let foot = BedPlaceState { facing: dir(f[2]), part: BedPart::Foot, occupied: false };
+                let (head, state, flags) = bed_set_placed_by(foot, [0, 64, 0]);
+                let want: [i32; 3] = [f[3].parse().unwrap(), f[4].parse().unwrap(), f[5].parse().unwrap()];
+                assert_eq!(head, want, "{at}: the cell the head lands on");
+                assert_eq!(state.part, BedPart::Head, "{at}: the head's part");
+                assert_eq!(state.facing, foot.facing, "{at}: the head keeps the foot's facing");
+                assert_eq!(flags, f[6].parse::<u8>().unwrap(), "{at}: the flags it writes with");
             }
             "EXCEPTION" => {
                 let flags = ConnectionException {
@@ -436,5 +520,5 @@ fn place_shapes_are_what_a_neighbour_writes() {
             other => panic!("{at}: unknown row kind {other}"),
         }
     }
-    assert_eq!(count, 102, "every row of the table is an observation");
+    assert_eq!(count, 123, "every row of the table is an observation");
 }

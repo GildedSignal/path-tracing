@@ -5,8 +5,14 @@
 //! direction's order by nearest, the reach's box-to-point distance, the clip), and `cell` is what
 //! the hand meets (the direction algebra on the grid, the attachment faces, a source's `Power`
 //! row, and the four openables as one rule with a class column).
+//!
+//! A fourth section is the hand itself, `use on`: [`UseOnContext`] is the click and the two player
+//! facts a use rule reads, and [`HandUse`] is what the click answers — refused, answered, a
+//! mechanism the law already holds (a lever's pull, a trigger's press), or the one write a family
+//! makes with its own flags, its own tick and its own draw. A bed and a respawn anchor are not
+//! `CellState` families yet, so their rows are their own functions and a caller picks by block.
 
-use crate::basis::cell::StateId;
+use crate::basis::cell::{StateId, DIRECTION};
 use crate::cell_state::CellState;
 use crate::{Aabb, BlockPos, Vec3};
 
@@ -370,6 +376,232 @@ pub(crate) fn lever_events(pos: BlockPos, lever: LeverState) -> [RedstoneEvent; 
         RedstoneEvent::Sound { pos, class: OpenableClass::Lever, open: powered },
     ]
 }
+
+// ============================================================================
+// 5. The hand on a block (`use on`)
+// ============================================================================
+
+/// `InteractionHand`: the two hands a click comes out of. Only a respawn anchor reads the
+/// difference — it passes the click to the off hand rather than spend it ([`anchor_use_item_on`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hand {
+    Main,
+    Off,
+}
+
+/// `UseOnContext` (`<init> @0-31`, and the three reads a use rule makes of it): the cell the ray
+/// hit, the hand it came out of, and the side (`Level.isClientSide` — the lever's first line and the
+/// bed's first line).
+///
+/// It is not a placement context: `BlockPlaceContext extends UseOnContext` in the jar, and the law
+/// keeps the two apart because a placement reads six facets of the click and a use reads none of
+/// them. `look` is `getHorizontalDirection` (`@0-20`) — `Player.getDirection`, and `NORTH` for the
+/// null player that method answers for (the same row [`crate::place::PlaceContext`] holds). The two
+/// diode families also read `Player.getAbilities().mayBuild`, and their rows are
+/// [`crate::redstone::repeater::delay_cycle`] and [`crate::redstone::comparator::cycle_mode`], which
+/// take that gate as their own argument rather than keeping a second copy of it here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UseOnContext {
+    pub pos: BlockPos,
+    pub hand: Hand,
+    pub is_client_side: bool,
+    pub look: Direction,
+}
+
+impl UseOnContext {
+    /// A server click out of the main hand: the ordinary case, named once.
+    pub const fn server(pos: BlockPos, look: Direction) -> Self {
+        Self { pos, hand: Hand::Main, is_client_side: false, look }
+    }
+}
+
+/// What a cell does with a hand, `InteractionResult` reduced to the five outcomes a replay must
+/// tell apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandUse {
+    /// `InteractionResult.PASS`: the class refused the hand, nothing was written, and the click
+    /// goes on to the item.
+    Pass,
+    /// `InteractionResult.CONSUME`/`SUCCESS` with nothing written: a button that is already pressed.
+    Answered,
+    /// `LeverBlock.pull` (`@0-66`): the toggle, both announcements and the pitchless click are
+    /// [`lever_events`], so the click's whole share is to name it.
+    Pull,
+    /// `ButtonBlock.press` (`@0-57`) on an idle button: `world_hooks`'s trigger pulse owns the
+    /// write, the announcement and the `ticksToStayPressed` it schedules.
+    Press,
+    /// The click's own write: `state` with `flags`, the water tick a waterlogged trapdoor now
+    /// owes, and `draws` — the one `nextFloat` the class's sound spends (a door, a trapdoor and a
+    /// gate pitch their click; a lever, a button, a diode and an anchor do not).
+    Wrote { state: StateId, flags: u8, water_tick: Option<u32>, draws: bool },
+}
+
+/// `BlockSetType.canOpenByHand` (`@0-26`) for the members of the one set type that answers `false`:
+/// `BlockSetType.IRON` (`static {} @34-79`, `canOpenByHand = 0`) is the iron door and the iron
+/// trapdoor, and every other door and trapdoor in the tables is a wood or copper (`COPPER`,
+/// `@82-127`, `canOpenByHand = 1`). `GOLD` is the other `false` type and no door or trapdoor uses it.
+pub fn can_open_by_hand(block_id: BlockId) -> bool {
+    !matches!(block_id.name(), "iron_door" | "iron_trapdoor")
+}
+
+/// `DoorBlock.useWithoutItem` (`@0-82`): a hand that may open the material toggles `OPEN` with
+/// flags `10` and pitches its click; an iron door answers `PASS` before it looks at anything.
+pub fn door_use(state: StateId, door: crate::place::DoorPlaceState) -> HandUse {
+    if !can_open_by_hand(door.block_id) {
+        return HandUse::Pass;
+    }
+    HandUse::Wrote { state: state.with_bool("open", !door.open), flags: 10, water_tick: None, draws: true }
+}
+
+/// `TrapDoorBlock.useWithoutItem` (`@0-26`) and its `toggle` (`@0-75`): the same material gate,
+/// then the `OPEN` cycle with flags `2` — flags `2` because nothing beside a trapdoor is told, the
+/// shape update is what carries the half — the water a waterlogged cell now owes
+/// (`@38-50`, `Fluids.WATER.getTickDelay` = [`crate::world_hooks::WATER_TICK_DELAY`]), and the
+/// pitched click.
+pub fn trapdoor_use(state: StateId, open: bool, waterlogged: bool) -> HandUse {
+    if !can_open_by_hand(state.block()) {
+        return HandUse::Pass;
+    }
+    HandUse::Wrote {
+        state: state.with_bool("open", !open),
+        flags: 2,
+        water_tick: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY),
+        draws: true,
+    }
+}
+
+/// `FenceGateBlock.useWithoutItem` (`@0-186`): an open gate closes with flags `10`; a closed one
+/// first turns to the player's own direction when it faces away (`@43-77`) — a gate opens away from
+/// the hand that pushed it — and then opens. Either way the click is pitched, and a gate never
+/// refuses a hand.
+pub fn fence_gate_use(state: StateId, facing: Direction, open: bool, look: Direction) -> HandUse {
+    let state = if open {
+        state.with_bool("open", false)
+    } else {
+        let state = if facing == look.opposite() { state.with("facing", DIRECTION[look as usize]) } else { state };
+        state.with_bool("open", true)
+    };
+    HandUse::Wrote { state, flags: 10, water_tick: None, draws: true }
+}
+
+/// The hand's table over the families `CellState` decodes. A lever pulls whatever the hand holds
+/// (`LeverBlock.useWithoutItem` `@0-58` — the server pulls, the client only draws the spark), a
+/// button refuses while pressed and presses when idle (`@0-32`), a door and a trapdoor answer only
+/// for a material that opens by hand, and a gate answers always. Every other cell — a fence, a
+/// slab, a bed, an anchor, a diode — answers nothing here and is the caller's row.
+pub fn use_without_item(cell: StateId, ctx: &UseOnContext) -> HandUse {
+    match cell.kind() {
+        CellState::Lever(_) => HandUse::Pull,
+        CellState::Button(button) if button.powered => HandUse::Answered,
+        CellState::Button(_) => HandUse::Press,
+        CellState::Door(door) => door_use(cell, door),
+        CellState::TrapDoor { open, waterlogged, .. } => trapdoor_use(cell, open, waterlogged),
+        CellState::FenceGate { facing, open, .. } => fence_gate_use(cell, facing, open, ctx.look),
+        _ => HandUse::Pass,
+    }
+}
+
+/// `BedPart`: the foot keeps the `FACING` and is the cell the item was used on; the head is the
+/// cell that facing names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BedPart {
+    Foot,
+    Head,
+}
+
+/// The three fields of a bed a use reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BedState {
+    pub part: BedPart,
+    pub facing: Direction,
+    pub occupied: bool,
+}
+
+/// The two level facts a bed's use reads off the cell it lands on, and the one body in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BedLevel {
+    /// `state.is(this)` (`@45-50`): the half `FACING` names is the same bed.
+    pub other_half_is_bed: bool,
+    /// `EnvironmentAttributes.BED_RULE` (`@57-78`) — the level's own row, a
+    /// [`crate::player::death::BedRule`] a [`crate::entity_contact::DimensionSurface`] carries; the
+    /// Nether and the End explode and the overworld does not.
+    pub bed_rule: crate::player::death::BedRule,
+    /// `kickVillagerOutOfBed` (`@198-203`): a villager is asleep in the head's cell.
+    pub villager_in_bed: bool,
+}
+
+/// `BedBlock.useWithoutItem` (`@0-240`): four answers, and the block writes nothing of its own —
+/// the `OCCUPIED` bit belongs to the sleep chain, not to the click.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BedUse {
+    /// `SUCCESS_SERVER`/`CONSUME` and no cell read further: the client's own line (`@4-10`) and a
+    /// foot whose head is not this bed (`@45-50`).
+    Nothing,
+    /// `@73-180`: both halves go and a `5.0f` blast lands on the head's centre.
+    Explodes { head: BlockPos, foot: BlockPos, power: f32 },
+    /// `@181-219`: `OCCUPIED` — the villager in the head's box is woken, or the player is told.
+    Occupied { head: BlockPos, kicked: bool },
+    /// `@220-236`: `Player.startSleepInBed(head)`, and the sleep chain owns everything after it.
+    Sleep { head: BlockPos },
+}
+
+/// `BedBlock.useWithoutItem` (`@0-240`), one row: the click folds to the head first, then the
+/// level's bed rule explodes, then an occupied bed refuses the player, then the sleep starts.
+pub fn bed_use(state: BedState, level: BedLevel, ctx: &UseOnContext) -> BedUse {
+    if ctx.is_client_side {
+        return BedUse::Nothing;
+    }
+    let head = if state.part == BedPart::Foot { state.facing.relative(ctx.pos) } else { ctx.pos };
+    if state.part == BedPart::Foot && !level.other_half_is_bed {
+        return BedUse::Nothing;
+    }
+    if level.bed_rule.explodes {
+        return BedUse::Explodes {
+            head,
+            foot: state.facing.opposite().relative(head),
+            power: crate::player::death::BAD_RESPAWN_EXPLOSION_RADIUS,
+        };
+    }
+    if state.occupied {
+        return BedUse::Occupied { head, kicked: level.villager_in_bed };
+    }
+    BedUse::Sleep { head }
+}
+
+/// `RespawnAnchorBlock.isRespawnFuel` (`@0-7`): glowstone, and nothing else.
+pub fn anchor_is_fuel(item: &str) -> bool {
+    item == "minecraft:glowstone"
+}
+
+/// `RespawnAnchorBlock.useItemOn` (`@0-70`): three answers for one click. The fuel charges the cell
+/// while `canBeCharged` (`@8-11`) has room; a main hand with no fuel of its own hands the click to
+/// the off hand when that one is fuel and the cell has room (`@34-66`, `PASS`); everything else is
+/// `TRY_WITH_EMPTY_HAND` (`@67-70`), and the click becomes the cell's own `useWithoutItem`, which is
+/// `player::death::respawn_anchor_use` — the crate's row, not a second one here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorClick {
+    /// `charge` (`@0-93`): `CHARGE + 1` written with flags `3`, a `1.0` pitch and a `BLOCK_CHANGE`,
+    /// and the stack spent by the caller. `player::death::respawn_anchor_charge` names the next charge.
+    Charge { charges: u8 },
+    /// `PASS`: the off hand is fuel and the cell has room, so its own click is asked next.
+    OffHandFuel,
+    /// `TRY_WITH_EMPTY_HAND`: the click becomes the anchor's own `useWithoutItem`.
+    EmptyHand,
+}
+
+pub fn anchor_use_item_on(charges: u8, held_fuel: bool, off_hand_fuel: bool, ctx: &UseOnContext) -> AnchorClick {
+    let next = crate::player::death::respawn_anchor_charge(charges);
+    if held_fuel {
+        if let Some(charges) = next {
+            return AnchorClick::Charge { charges };
+        }
+    }
+    if ctx.hand == Hand::Main && off_hand_fuel && next.is_some() {
+        return AnchorClick::OffHandFuel;
+    }
+    AnchorClick::EmptyHand
+}
+
 #[cfg(test)]
 mod part1_tests {
     use super::*;
