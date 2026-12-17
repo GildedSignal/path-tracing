@@ -525,6 +525,8 @@ pub struct MovingPistonEntry {
 
 #[derive(Clone, Debug)]
 pub struct FallingEntity {
+    /// `Entity.getId`, from the level's one counter: the jar walks one entity list in id order.
+    pub id: i32,
     pub pos: Vec3,
     pub vel: Vec3,
     /// `Entity.getYRot` — `FallingBlockEntity`'s two constructors leave it at the zero, and only a
@@ -620,6 +622,17 @@ pub struct SimItem {
     /// `Entity.wasInWater`: the splash is paid on the tick a body first finds itself in water.
     pub wet: bool,
     /// The body's own random (`Entity.random`), seeded from `RandomSupport` at construction.
+    pub random: crate::math::JavaRandom,
+}
+
+/// One `PrimedTnt` in this world: the body [`crate::tnt`] steps, the id the level's one list orders it
+/// by, the tick it takes its first turn, and the random `Entity`'s constructor gives it.
+#[derive(Clone, Debug)]
+pub struct SimTnt {
+    pub body: crate::tnt::PrimedTnt,
+    pub id: i32,
+    pub first_tick: i64,
+    pub removed: bool,
     pub random: crate::math::JavaRandom,
 }
 
@@ -986,9 +999,24 @@ pub struct SimPlayer {
     pub removed: bool,
     /// `Entity.random`, seeded from the trace's `R` line as every other body's is.
     pub random: crate::math::JavaRandom,
+    /// `LivingEntity`'s use in progress: `useItemRemaining`, the hand it came out of, and whether the
+    /// row finishes on the countdown or on the release.
+    pub using: Option<Using>,
+    /// `Player.attackStrengthTicker`: `Player.tick` adds one a tick and `Player.onAttack` spends it.
+    pub attack_charge: crate::combat::AttackCharge,
     /// The rule the body's tick refused, by name. The law's own body stops there rather than run
     /// half a tick, and the judge prints the name instead of guessing the rest.
     pub refused: Option<String>,
+}
+
+/// `LivingEntity`'s use in progress (`useItemRemaining`): the slot the click raised, the ticks the row
+/// still holds, and `isUseOnRelease`'s answer — a countdown finishes at zero, a release-only row
+/// finishes when the hand lets go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Using {
+    pub slot: usize,
+    pub remaining: i32,
+    pub on_release: bool,
 }
 
 impl Default for SimPlayer {
@@ -1000,6 +1028,8 @@ impl Default for SimPlayer {
             selected: 0,
             removed: false,
             random: crate::math::JavaRandom::new(0),
+            using: None,
+            attack_charge: crate::combat::AttackCharge::default(),
             refused: None,
         }
     }
@@ -1022,8 +1052,73 @@ impl SimPlayer {
 
     /// `InteractionHand.values()`: the selected hotbar slot's stack and the off hand's (slot 40).
     fn hands(&self) -> [Option<&'static str>; 2] {
-        let item = |slot: usize| self.slots.get(&slot).filter(|s| s.count > 0).map(|s| s.item);
-        [item(self.selected), item(crate::items::SLOT_OFFHAND as usize)]
+        [self.held_item(crate::interact::Hand::Main), self.held_item(crate::interact::Hand::Off)]
+    }
+
+    /// The slot a hand names: the selected hotbar slot, the off hand's fixed 40.
+    pub fn hand_slot(&self, hand: crate::interact::Hand) -> usize {
+        match hand {
+            crate::interact::Hand::Main => self.selected,
+            crate::interact::Hand::Off => crate::items::SLOT_OFFHAND as usize,
+        }
+    }
+
+    /// The stack one hand holds, when it holds one: `getItemInHand`'s item name.
+    pub fn held_item(&self, hand: crate::interact::Hand) -> Option<&'static str> {
+        self.slots.get(&self.hand_slot(hand)).filter(|s| s.count > 0).map(|s| s.item)
+    }
+
+    /// `LivingEntity.startUsingItem` (`@32`) into `updatingUsingItem` (`@0-48`): the row's length into
+    /// `useItemRemaining`, the hand's slot kept, and `getUseEffects`' default row (the speed the
+    /// body's move reads and the flag its sprint gate reads) written while the hold runs.
+    fn start_use(&mut self, hand: crate::interact::Hand, ticks: i32, on_release: bool) {
+        self.using = Some(Using { slot: self.hand_slot(hand), remaining: ticks, on_release });
+        self.state.profile.using_item = true;
+        self.state.profile.use_item_can_sprint = Some(crate::player::USE_EFFECTS_CAN_SPRINT);
+        self.state.profile.use_item_speed_multiplier = Some(crate::player::USE_EFFECTS_SPEED_MULTIPLIER);
+    }
+
+    /// `updatingUsingItem`'s one step: a countdown spends a tick and completes at zero
+    /// ([`crate::items::use_item_tick`]); a release-only row waits for the release.
+    fn tick_use(&mut self) {
+        let Some(using) = self.using.as_mut() else { return };
+        if !crate::items::use_item_tick(&mut using.remaining, false, using.on_release) { return; }
+        let using = self.using.take().expect("a use in progress");
+        self.complete_use(using);
+    }
+
+    /// `LivingEntity.releaseUsingItem`: the row that finishes on the release completes, and a
+    /// countdown that has not reached zero is abandoned.
+    fn release_use(&mut self) -> bool {
+        let Some(using) = self.using.take() else { return false };
+        if using.on_release { self.complete_use(using) } else { self.state.profile.using_item = false }
+        true
+    }
+
+    /// `LivingEntity.completeUsingItem`: the row's `onConsume` (a consumable's
+    /// [`crate::items::eat`]), then `ItemStack.applyAfterUseComponentSideEffects`, the one stack the
+    /// use takes ([`crate::items_law::after_use`]) and the remainder a spent stack becomes.
+    pub fn complete_use(&mut self, using: Using) {
+        self.state.profile.using_item = false;
+        let Some(stack) = self.slots.get(&using.slot).copied() else { return };
+        let row = crate::items_law::row(stack.item);
+        if let Some(consumable) = crate::player::held(stack.item).consumable {
+            crate::items::eat(&mut self.state.food_level, &mut self.state.saturation, &consumable);
+        }
+        let taken = row.map_or(1, |row| row.use_cost.count);
+        let remainder = row.and_then(|row| row.use_cost.becomes)
+            .map(|item| crate::items_law::Remainder { item, count: 1 });
+        match crate::items_law::after_use(stack.count, taken, remainder, self.state.profile.instabuild) {
+            crate::items_law::Hand::Untouched => {}
+            crate::items_law::Hand::Replaced => {
+                let item = remainder.expect("a replacement names the item it becomes").item;
+                self.slots.insert(using.slot, Stack { item, count: 1 });
+            }
+            crate::items_law::Hand::Shrinks { remaining } => match self.slots.get_mut(&using.slot) {
+                Some(stack) if remaining > 0 => stack.count = remaining,
+                _ => { self.slots.remove(&using.slot); }
+            },
+        }
     }
 
     /// `LivingEntity.hurtServer@370`, with `ItemStack.shrink(1)` for the stack it spends. The jar
@@ -1068,6 +1163,10 @@ pub struct WorldTick {
     pub arena_ticks: usize,
     /// The item bodies `ItemEntity.tick` ran for this tick: one row per body the world holds.
     pub items_ticked: usize,
+    /// The primed bodies `PrimedTnt.tick` ran for this tick.
+    pub tnt_ticked: usize,
+    /// The daylight detectors the sky's beat moved this tick.
+    pub daylight_ticked: usize,
     pub crowd_cram_damage_events: usize,
     pub neighbor_stats: DrainStats,
 }
@@ -1106,9 +1205,15 @@ impl MobTurnLog {
 pub struct SimWorld<'a, W: World> {
     world: WorldDelta<'a, W>,
     pub game_time: i64,
+    /// `Level.getDayTime`, the `minecraft:overworld` clock of `timeline/day.json`: one tick a tick,
+    /// and the only clock the sky reads. `/time set` is its one writer ([`Self::set_day_time`]).
+    pub day_time: i64,
     pub min_y: i32,
     pub max_y: i32,
     pub fast_lava: bool,
+    /// The level's own surface row (`dimension_type`'s environment attributes): the bed's rule, the
+    /// anchor's licence, the water that evaporates. `overworld` unless the scenario names a level.
+    pub dimension: crate::entity_contact::DimensionSurface,
     pub lava_source_conversion: bool,
     pub entity_drops: bool,
     pub max_entity_cramming: i32,
@@ -1166,6 +1271,8 @@ pub struct SimWorld<'a, W: World> {
     pub arena: Option<SimArena>,
     /// The world's items, in the order they were dropped: what a broken cell leaves behind.
     pub items: Vec<SimItem>,
+    /// The world's primed TNT, in the order it was lit.
+    pub tnt: Vec<SimTnt>,
     /// `ServerLevel.ENTITY_COUNTER`: one id for every body in the level, from 1.
     next_entity_id: i32,
     /// `RandomSupport`'s clock: the uniquifier the n-th unseeded source advances, and n itself.
@@ -1179,6 +1286,10 @@ pub struct SimWorld<'a, W: World> {
     pub player: Option<SimPlayer>,
     pub pressure_plate_positions: BTreeSet<BlockPos>,
     pub tripwire_positions: BTreeSet<BlockPos>,
+    /// The daylight detectors the world holds: the one class whose field moves on a clock rather
+    /// than on an edit, so the block-entity phase walks them on the sky's beat
+    /// ([`Self::tick_daylight`]).
+    daylight_positions: BTreeSet<BlockPos>,
     crowd_index: SpatialCrowdIndex,
     piston_push_scratch: Vec<Push>,
     /// The pushes one moving block hands the world's items: `Level.getEntities` walks one list of
@@ -1203,11 +1314,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             fast_lava: base.fast_lava(),
             world: WorldDelta::new(base),
             game_time: 0,
+            day_time: 0,
             max_y: 319,
             lava_source_conversion: false,
             entity_drops: true,
             max_entity_cramming: crate::entity_contact::CRAMMING_DEFAULT_MAX,
             water_evaporates: false,
+            dimension: crate::entity_contact::DimensionSurface::OVERWORLD,
             handling_tick: false,
             ticking: false,
             sub_tick_counter: SubTickCounter::default(),
@@ -1233,6 +1346,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             arrows: Vec::new(),
             arena: None,
             items: Vec::new(),
+            tnt: Vec::new(),
             next_entity_id: 0,
             uniquifier: crate::items::SEED_UNIQUIFIER_START,
             unseeded: 0,
@@ -1241,6 +1355,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             player: None,
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
+            daylight_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
             piston_item_push_scratch: Vec::new(),
@@ -1298,16 +1413,18 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.world.set(pos, cell);
     }
 
-    /// The two classes the entity phase polls are indexed by position: a cell claims its index
-    /// when written and gives up every index when another class overwrites it.
+    /// The classes the entity phase and the block-entity phase poll are indexed by position: a cell
+    /// claims its index when written and gives up every index when another class overwrites it.
     fn update_hook_tracking(&mut self, pos: BlockPos, cell: &StateId) {
         self.pressure_plate_positions.remove(&pos);
         self.tripwire_positions.remove(&pos);
+        self.daylight_positions.remove(&pos);
         match cell.kind() {
             CellState::PressurePlate(_) => { self.pressure_plate_positions.insert(pos); }
             CellState::TripwireWire(_) => { self.tripwire_positions.insert(pos); }
             _ => {}
         }
+        if cell.block().name() == "daylight_detector" { self.daylight_positions.insert(pos); }
     }
 
     #[inline]
@@ -3242,15 +3359,6 @@ impl<'a, W: World> SimWorld<'a, W> {
         collide_with_shapes(wanted, body, &self.collect_world_collisions(body.expand(wanted), ctx))
     }
 
-    /// `Entity.onGround` for a body whose move the world does not sweep — a cart that has left its
-    /// rail, whose `comeOffTrack` wrote the position itself: the world's collision shapes under the
-    /// box's own floor. The slab is what `Entity.move` would have stopped on, asked directly.
-    fn resting_on_ground(&self, body: Aabb) -> bool {
-        let probe = Aabb::new(body.min.x, body.min.y - 1.0e-3, body.min.z, body.max.x, body.min.y, body.max.z);
-        let ctx = CollisionContext { feet_y: probe.min.y, descending: true, fall_distance: 0.0, leather_boots: false };
-        !self.collect_world_collisions(probe, ctx).is_empty()
-    }
-
     /// `EntityFluidInteraction.update 33-423` for one fluid: the tracker's `height` over the cells
     /// a body's box stands in, and the current those cells carry. The bounds are
     /// `Entity.getFluidInteractionBox 0-34` (the body's own box less a thousandth, so a face lying
@@ -3451,7 +3559,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     pub fn spawn_falling_block(&mut self, pos: BlockPos, cell: StateId) -> usize {
-        self.take_entity_id();
+        let id = self.take_entity_id();
         let (x, y, z) = falling::spawn(pos[0], pos[1], pos[2]);
         let kind = cell.kind();
         // `FallingBlockEntity`'s hurt row: the max is the field's own default for every kind (40), and
@@ -3478,6 +3586,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         // seed clock is the level's, every body advances it once.
         let random = crate::math::JavaRandom::new(self.unseeded_seed());
         self.falling_born.push(FallingEntity {
+            id,
             pos: Vec3::new(x, y, z),
             vel: Vec3::default(),
             yaw: 0.0,
@@ -3853,16 +3962,58 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.schedule_block_tick(pos, kind, delay)
     }
 
-    fn tick_falling_blocks(&mut self) -> usize {
-        let mut ticked = 0usize;
-        // Bodies the cells' or the fluids' phase made in this tick join the list here, in the order
-        // they were made, and the one entity loop walks them last: `ServerLevel` numbers a body from
-        // one counter, so a born body's id is the newest and its turn the last of its birth tick.
+    /// `ServerLevel.tickNonPassenger` over the level's one `entityTickList`, walked **in entity id
+    /// order** (`getNextEntityId` numbers every body in the level from one counter). The falling
+    /// bodies, the items and the primed blocks are three of this world's lists and the jar's is one, so
+    /// the pass merges them by that id: an item that exists before a falling block moves before it
+    /// lands, and each body takes its own row, one at a time, in the merged order.
+    fn tick_loose_bodies(&mut self) -> (usize, usize, usize) {
+        // Bodies the cells' or the fluids' phase made in this tick join the list here; the pass has
+        // not begun, so they take their first turn in it.
         let listed = self.falling_blocks.len();
         let born = std::mem::take(&mut self.falling_born);
         self.falling_blocks.extend(born);
-        let len = self.falling_blocks.len();
-        for i in 0..len {
+        let (falling, items, tnt) = (self.falling_blocks.len(), self.items.len(), self.tnt.len());
+        let (mut f, mut i, mut t) = (0usize, 0usize, 0usize);
+        let (mut falling_blocks_ticked, mut items_ticked, mut tnt_ticked) = (0usize, 0usize, 0usize);
+        while f < falling || i < items || t < tnt {
+            let next = [
+                self.falling_blocks.get(f).map(|body| (body.id, 0usize)),
+                self.items.get(i).map(|body| (body.body.id, 1)),
+                self.tnt.get(t).map(|body| (body.id, 2)),
+            ]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(id, _)| *id)
+            .map(|(_, kind)| kind);
+            match next {
+                Some(0) => { falling_blocks_ticked += self.tick_falling_blocks(&[f]); f += 1; }
+                Some(1) => { items_ticked += self.tick_items(&[i]); i += 1; }
+                Some(_) => { tnt_ticked += self.tick_tnt(&[t]); t += 1; }
+                None => break,
+            }
+        }
+        // `ServerLevel`'s list is `getAllEntities` at the tick's end: a body born in this tick and
+        // discarded by it is not in that list at all — the fall it made is a block write and, at
+        // most, a dropped item, and the trace names neither. Its index was handed to nobody, so the
+        // bodies born after it close the gap.
+        let mut j = listed.min(self.falling_blocks.len());
+        while j < self.falling_blocks.len() {
+            if self.falling_blocks[j].removed {
+                self.falling_blocks.remove(j);
+            } else {
+                j += 1;
+            }
+        }
+        (falling_blocks_ticked, items_ticked, tnt_ticked)
+    }
+
+    /// One falling body's `FallingBlockEntity.tick`, for the index the merged entity pass hands
+    /// over ([`Self::tick_loose_bodies`]). `ticked` counts the bodies this call walked, so the
+    /// caller's total is the sum over the indices it named.
+    fn tick_falling_blocks(&mut self, due: &[usize]) -> usize {
+        let mut ticked = 0usize;
+        for &i in due {
             if self.falling_blocks[i].removed {
                 continue;
             }
@@ -4089,18 +4240,6 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
             self.falling_blocks[i] = fb;
-        }
-        // `ServerLevel`'s list is `getAllEntities` at the tick's end: a body born in this tick and
-        // discarded by it is not in that list at all — the fall it made is a block write and, at
-        // most, a dropped item, and the trace names neither. Its index was handed to nobody, so the
-        // bodies born after it close the gap.
-        let mut i = listed.min(self.falling_blocks.len());
-        while i < self.falling_blocks.len() {
-            if self.falling_blocks[i].removed {
-                self.falling_blocks.remove(i);
-            } else {
-                i += 1;
-            }
         }
         ticked
     }
@@ -4374,13 +4513,14 @@ impl<'a, W: World> SimWorld<'a, W> {
         (block.bounce * 0.8f32) as f64
     }
 
-    /// `ItemEntity.tick` for every body the world holds. `items::tick` is the row (its schedule, its
-    /// fluid float, its move, its drag, its bounce, its age); the world here reads what the row
-    /// cannot: the fluid the body stands in, the sweep it moves through, and the friction of the
-    /// cell the jar's `getBlockPosBelowThatAffectsMyMovement` names.
-    fn tick_items(&mut self) -> usize {
+    /// `ItemEntity.tick` for every body the merged entity pass hands over
+    /// ([`Self::tick_loose_bodies`]). `items::tick` is the row (its schedule, its fluid float, its
+    /// move, its drag, its bounce, its age); the world here reads what the row cannot: the fluid the
+    /// body stands in, the sweep it moves through, and the friction of the cell the jar's
+    /// `getBlockPosBelowThatAffectsMyMovement` names.
+    fn tick_items(&mut self, due: &[usize]) -> usize {
         let mut ticked = 0usize;
-        for i in 0..self.items.len() {
+        for &i in due {
             if self.items[i].removed || self.game_time < self.items[i].first_tick {
                 // A body born inside this tick's entity pass is in the level's list but not in the
                 // walk already running it: its first tick is the next one. One born in the cells'
@@ -4557,6 +4697,13 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// itself, `@694-744`): the jar's `Entity.move` is the caller's there and this world does not
     /// sweep a cart, so a body that has left its rail can pass through a wall. That is the law's own
     /// row, named here rather than papered over.
+    ///
+    /// The cart's `onGround` is the one field the tick does not write back: a rail-borne cart's
+    /// position is `getPos`'s snap (`blockY + 0.0625`) and an off-track one's is `comeOffTrack`'s own
+    /// write, so neither runs `Entity.move` and neither sets the flag — the `false` that
+    /// `EntityType.create` left stands, which is what nature prints for a summoned cart's first
+    /// turns. A probe under the box's floor instead reads the rail's own 1/16 shape and calls every
+    /// rail-borne cart "on the ground" on its first tick, which is where `minecart_on_rail` parts.
     fn tick_minecarts(&mut self) -> usize {
         let mut ticked = 0usize;
         for i in 0..self.carts.len() {
@@ -4578,10 +4725,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                 ..crate::minecart::CartConditions::default()
             };
             let rail = crate::rail_wire::tick(&*self, &mut cart, conditions, &mut facing);
-            let landed = self.resting_on_ground(bounds);
             self.carts[i].cart = cart;
             self.carts[i].facing = facing;
-            self.carts[i].on_ground = landed;
             self.carts[i].rail = rail;
         }
         ticked
@@ -5106,6 +5251,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         // `LivingEntity.hurtServer`'s dying branch, at the first cause after the health was spent.
         player.spend_death_protection();
+        // `LivingEntity.tick`'s `updatingUsingItem`, which the jar runs inside the body's tick and
+        // before the food's own (`Player.tick`'s `foodData.tick` is the last thing it does).
+        player.tick_use();
+        player.attack_charge = player.attack_charge.ticked();
         let (input, start, fall) = (player.input, player.state.position, player.state.fall_distance);
         let body_input = crate::Input { forward: false, back: false, left: false, right: false, jump: false, ..input };
         match crate::core::server_tick(&mut player.state, &self.world, &body_input) {
@@ -5114,6 +5263,257 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         player.state.position = start;
         player.state.fall_distance = player.state.fall_distance.min(fall);
+    }
+
+    // The player's hands: `use`, `use on`, `release`, `attack`
+
+    /// `ServerPlayerGameMode.useItem` (`@0-28`) into `Item.use` (`@0-126`): the hand's stack against
+    /// [`crate::player::held`]'s row. A consumable starts its countdown, a row that raises an item holds
+    /// it (`interact::HELD_USE_TICKS`), and anything else passes the click on; a spectator's `PASS` and
+    /// a running cooldown group are the caller's facts.
+    pub fn use_item(&mut self, hand: crate::interact::Hand) -> crate::interact::UseStart {
+        let Some(player) = self.player.as_mut() else { return crate::interact::UseStart::Pass };
+        let Some(item) = player.held_item(hand) else { return crate::interact::UseStart::Pass };
+        let row = crate::player::held(item);
+        let start = crate::interact::item_use(row, player.state.food_level, player.state.profile.invulnerable);
+        let on_release = row.consumable.is_some_and(|consumable| consumable.use_on_release);
+        match start {
+            crate::interact::UseStart::Holding { ticks } => player.start_use(hand, ticks, on_release),
+            // `Consumable.startConsuming`'s no-countdown branch: the click consumes it outright.
+            crate::interact::UseStart::Consumed => {
+                let slot = player.hand_slot(hand);
+                player.complete_use(Using { slot, remaining: 0, on_release: false });
+            }
+            _ => {}
+        }
+        start
+    }
+
+    /// `ServerPlayerGameMode.useItemOn` for one click on a cell: `BlockItem.place` for the hand's
+    /// block item (a torch, whose `StandingAndWallBlockItem.getPlacementState` picks the standing or
+    /// the wall cell the look names, written at `BlockItem.placeBlock`'s fork `11` and spent by one),
+    /// then the cell's own `useWithoutItem` ([`crate::interact`]'s table). `None` is a family the law
+    /// has no row for, named by the caller.
+    pub fn use_item_on(&mut self, pos: BlockPos, face: Direction, hand: crate::interact::Hand)
+        -> Option<crate::interact::HandUse>
+    {
+        let player = self.player.as_ref()?;
+        if player.removed { return None; }
+        let (crouching, pitch, yaw) = (player.state.crouching, player.state.pitch, player.state.yaw);
+        if player.held_item(hand).is_some_and(|item| crate::items_law::use_on_cell(item) == crate::items_law::UseOnCell::Place) {
+            // The one placement row the law states is the torch's; another block item is a family it
+            // has no row for, and the caller names it rather than the law placing something else.
+            if player.held_item(hand) != Some("minecraft:torch") { return None; }
+            let ctx = crate::place::PlaceContext {
+                clicked_pos: face.relative(pos), clicked_face: face,
+                click_location: Vec3::new(pos[0] as f64 + 0.5, pos[1] as f64 + 0.5, pos[2] as f64 + 0.5),
+                replace_clicked: false, is_inside: false, is_sneaking: crouching,
+                player_look_direction: Some(Direction::from_y_rot(yaw as f64)), player_pitch_yaw: (pitch, yaw),
+                held_block_id: BlockId::of("torch"), is_client_side: false,
+            };
+            let placed = crate::place::torch_place(&ctx, pos, face, |at, dir| self.cell(at).is_sturdy(dir))?;
+            let state = match placed.placement {
+                crate::place::TorchPlacement::Floor => BlockId::of("torch").default_state(),
+                crate::place::TorchPlacement::Wall(facing) => BlockId::of("wall_torch")
+                    .default_state()
+                    .with("facing", crate::basis::cell::DIRECTION[facing as usize]),
+            };
+            self.set_cell_with_flags(placed.pos, state, 11);
+            if let Some(player) = self.player.as_mut() {
+                let slot = player.hand_slot(hand);
+                if let Some(stack) = player.slots.get_mut(&slot) {
+                    stack.count -= 1;
+                    if stack.count <= 0 { player.slots.remove(&slot); }
+                }
+            }
+            return Some(crate::interact::HandUse::Wrote { state, flags: 11, water_tick: None, draws: false });
+        }
+        let look = Direction::from_y_rot(yaw as f64);
+        let ctx = crate::interact::UseOnContext { pos, hand, is_client_side: false, look };
+        let answer = crate::interact::use_without_item(self.cell(pos), &ctx);
+        // The row's own write, at the jar's fork; a lever's `Pull` and a button's `Press` are the
+        // trigger pulse's (`world_hooks`' schedule) and are handed back unlanded, never half-written.
+        if let crate::interact::HandUse::Wrote { state, flags, draws, .. } = answer {
+            self.set_cell_with_flags(pos, state, i32::from(flags));
+            if draws {
+                if let Some(player) = self.player.as_mut() { player.random.next_float(); }
+            }
+        }
+        Some(answer)
+    }
+
+    /// `ServerPlayerGameMode.releaseUsingItem` → `LivingEntity.releaseUsingItem`: the countdown is
+    /// abandoned, or the release-only row completes. True when a use was running.
+    pub fn release_use(&mut self) -> bool {
+        match self.player.as_mut() {
+            Some(player) => player.release_use(),
+            None => false,
+        }
+    }
+
+    /// `Player.attack(Entity)` (`@0-355`) for a swing at one of the level's living bodies: the reach
+    /// ([`crate::player::ENTITY_ATTACK_RANGE`], eye to box), the damage chain [`crate::combat::swing`]
+    /// states, the hurt the window takes ([`SimLivingEntity::hurt`]) and the knockback the attacker's
+    /// own arm pays. The hurt is asked first, because `hurtOrSimulate`'s answer is what the knockback,
+    /// the exhaustion and the sweep read; the jitter is the *target's* random, drawn only by a landed
+    /// hit. `cannotAttack` and a spectator are the caller's gates.
+    pub fn attack(&mut self, target: usize) -> bool {
+        let Some(player) = self.player.as_ref() else { return false };
+        let Some(entity) = self.living_entities.get(target) else { return false };
+        if player.removed || !entity.alive || entity.spectator { return false; }
+        let eye = player.state.position.plus(Vec3::new(0.0, player.state.pose.eye_height() as f64, 0.0));
+        let range = crate::player::ENTITY_ATTACK_RANGE;
+        if crate::interact::aabb_distance_to_sqr(entity.aabb(), eye) > range * range { return false; }
+        let input = crate::combat::AttackInput {
+            base_attack_damage: crate::player::HAND_ATTACK_DAMAGE,
+            enchanted_full_damage: crate::player::HAND_ATTACK_DAMAGE,
+            item_damage_bonus: 0.0,
+            attack_strength_ticker: player.attack_charge.0, attack_speed: crate::player::ATTACK_SPEED,
+            attacker_velocity: player.state.velocity,
+            attacker_known_movement: player.state.movement_this_tick.unwrap_or_default(),
+            attacker_speed: player.state.speed, attacker_yaw: player.state.yaw,
+            crit: crate::combat::CritGate {
+                fall_distance: player.state.fall_distance, on_ground: player.state.on_ground,
+                on_climbable: player.state.on_climbable, in_water: player.state.in_water,
+                blind: player.state.profile.blindness, passenger: player.state.profile.riding,
+                target_is_living: true, sprinting: player.state.sprinting,
+            },
+            holding_sword: false, weapon_knockback: 0.0, target_is_living: true,
+            target_is_server_player: entity.is_server_player, target_on_ground: entity.on_ground,
+            target_velocity: entity.velocity, target_kb_resistance: entity.knockback_resistance,
+            hurt_succeeded: false,
+        };
+        let damage = crate::combat::resolve_player_attack(input, || 0.0).total_damage;
+        let landed = self.living_entities[target].hurt(damage);
+        let mut random = self.living_entities[target].random.clone();
+        let swing = crate::combat::swing(
+            crate::combat::AttackInput { hurt_succeeded: landed, ..input },
+            || random.next_double(),
+        );
+        if landed {
+            let knockback = swing.attack.knockback;
+            let entity = &mut self.living_entities[target];
+            entity.velocity = knockback.target_server_velocity;
+            entity.random = random;
+            if let Some(player) = self.player.as_mut() {
+                player.state.exhaustion += swing.attack.exhaustion_added;
+                player.state.velocity = knockback.attacker_velocity;
+                player.state.sprinting = knockback.attacker_sprinting;
+            }
+        }
+        if let Some(player) = self.player.as_mut() { player.attack_charge = swing.charge; }
+        landed
+    }
+
+    /// `EntityTypes.TNT.create(level, COMMAND)`, as a `summon` makes it: `PrimedTnt`'s constructor
+    /// behind `setFuse(80)` at the position the command names, and the command's `Motion` written over
+    /// the zero the constructor leaves. Nothing hops it or nudges it. Returns its index in `tnt`.
+    pub fn summon_tnt(&mut self, at: Vec3, motion: Vec3) -> usize {
+        let id = self.take_entity_id();
+        let (first_tick, seed, idx) = (self.born_now(), self.unseeded_seed(), self.tnt.len());
+        let mut body = crate::tnt::PrimedTnt::new(at, crate::tnt::DEFAULT_FUSE_TIME, crate::tnt::DEFAULT_EXPLOSION_POWER);
+        body.vel = motion;
+        self.tnt.push(SimTnt { body, id, first_tick, removed: false, random: crate::math::JavaRandom::new(seed) });
+        idx
+    }
+
+    /// `PrimedTnt.tick` for the bodies the merged pass hands over, through [`crate::tnt::tick`]: the
+    /// medium is the box's own water column (`Entity.isInWater`), the spend is the fuse, and the burst
+    /// is [`crate::blast`]'s — which this world does not apply yet, the same gap the crystal's
+    /// leaves: the body leaves the list and what it would have broken is the verdict's parting.
+    fn tick_tnt(&mut self, due: &[usize]) -> usize {
+        let mut ticked = 0usize;
+        for &i in due {
+            if self.tnt[i].removed || self.game_time < self.tnt[i].first_tick { continue; }
+            ticked += 1;
+            let mut body = self.tnt[i].body;
+            body.in_water = self.fluid_tracker(crate::tnt::PrimedTnt::aabb(&body), FluidKind::Water).0 > 0.0;
+            match crate::tnt::tick(&self.world, &mut body) {
+                crate::tnt::Tick::Running => {}
+                crate::tnt::Tick::Spent { .. } => self.tnt[i].removed = true,
+            }
+            self.tnt[i].body = body;
+        }
+        ticked
+    }
+
+    /// `BedBlock.useWithoutItem` (`@0-240`) on a click: in a level whose
+    /// [`crate::entity_contact::DimensionSurface`] explodes beds (the Nether, the End) both halves go
+    /// with flags `27` and the burst is [`crate::blast::Blast::BED`]'s (`5.0f`, fire), handed back
+    /// because the cells and bodies it would reach are a mechanism this world does not apply yet.
+    pub fn explode_bed(&mut self, pos: BlockPos) -> Option<crate::blast::Blast> {
+        let cell = self.cell(pos);
+        if cell.block().name() != "red_bed" { return None; }
+        let part = match cell.get("part").as_deref() {
+            Some("head") => crate::interact::BedPart::Head,
+            Some("foot") => crate::interact::BedPart::Foot,
+            _ => return None,
+        };
+        let facing = Direction::BY_2D.into_iter()
+            .find(|dir| crate::basis::cell::DIRECTION[*dir as usize] == cell.get("facing").unwrap_or_default())?;
+        let state = crate::interact::BedState {
+            part, facing, occupied: cell.get("occupied").as_deref() == Some("true"),
+        };
+        let head = if part == crate::interact::BedPart::Foot { facing.relative(pos) } else { pos };
+        let other_half_is_bed = self.cell(facing.opposite().relative(head)).block().name() == "red_bed";
+        let level = crate::interact::BedLevel {
+            other_half_is_bed, bed_rule: self.dimension.bed_rule, villager_in_bed: false,
+        };
+        let ctx = crate::interact::UseOnContext { pos, hand: crate::interact::Hand::Main, is_client_side: false, look: facing };
+        let crate::interact::BedUse::Explodes { head, foot, .. } = crate::interact::bed_use(state, level, &ctx) else {
+            return None;
+        };
+        self.set_cell_with_flags(head, StateId::AIR, 27);
+        self.set_cell_with_flags(foot, StateId::AIR, 27);
+        Some(crate::blast::Blast::BED)
+    }
+
+    /// `ServerClockManager.moveToTimeMarker`: `/time set day|noon|night|midnight` moves the day clock
+    /// **forward** to the marker's next turn ([`crate::weather::day::forward_to`]); `None` is no name.
+    pub fn move_to_time_marker(&mut self, name: &str) -> Option<i64> {
+        let ticks = crate::weather::day::marker(name)?;
+        self.day_time = crate::weather::day::forward_to(self.day_time, ticks);
+        Some(self.day_time)
+    }
+
+    /// `/time set <number>`: `ServerClockManager`'s own write, the clock the sky reads.
+    pub fn set_day_time(&mut self, ticks: i64) -> i64 {
+        self.day_time = ticks;
+        ticks
+    }
+    /// The daylight detectors' beat: `DaylightDetectorBlock.tickEntity` (`@0-19`) asks
+    /// `getGameTime() % 20 == 0` before it reads the sky and the clock, so the cadence is the world's
+    /// ([`crate::sensors::daylight::beats`]) and the row is that module's.
+    fn tick_daylight(&mut self) -> usize {
+        if !crate::sensors::daylight::beats(self.game_time) { return 0; }
+        let (sky_darken, sun_angle) =
+            (crate::weather::day::sky_darken(self.day_time), crate::weather::day::sun_angle(self.day_time));
+        let mut written = 0usize;
+        for pos in std::mem::take(&mut self.daylight_positions) {
+            let cell = self.cell(pos);
+            let inverted = cell.get("inverted").as_deref() == Some("true");
+            let held = cell.get("power").and_then(|p| p.parse::<u8>().ok()).unwrap_or(0);
+            if let Some((power, flags)) = crate::sensors::daylight::tick(held, self.sky_light(pos), sky_darken, sun_angle, inverted) {
+                self.set_cell_with_flags(pos, cell.with("power", &power.to_string()), flags);
+                written += 1;
+            }
+            if self.cell(pos).block().name() == "daylight_detector" { self.daylight_positions.insert(pos); }
+        }
+        written
+    }
+
+    /// `Level.getBrightness(SKY, pos)` under the open sky: [`crate::light::MAX`] less the column's own
+    /// losses (anything opaque stops it, a fluid cell costs one) — the column [`crate::mob::daylight`]
+    /// walks for a body's verdict, asked for its level.
+    fn sky_light(&self, pos: BlockPos) -> u8 {
+        let mut level = crate::light::MAX;
+        for y in pos[1] + 1..=self.max_y {
+            let block = self.world().fluid_block([pos[0], y, pos[2]]);
+            if block.air { continue; }
+            if block.fluid.kind == crate::FluidKind::Empty { return 0; }
+            level = level.saturating_sub(1);
+        }
+        level
     }
 
     fn trigger_entities(&self) -> Vec<TriggerEntity> {
@@ -5180,6 +5580,9 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// `looked()`, `fired()`, `wakes()` — is the account it gave before there was a mob column.
     pub fn step_tick(&mut self) -> WorldTick {
         self.game_time += 1;
+        // `ServerClockManager`: the `minecraft:overworld` clock is one tick a tick, and `/time set`
+        // is the only other writer ([`Self::move_to_time_marker`], [`Self::set_day_time`]).
+        self.day_time += 1;
         let gt = self.game_time;
         let now = gt.max(0) as u64;
         self.mob_log.clear();
@@ -5228,12 +5631,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         // phase but after its own pass waits for the next tick (see `entity_phase`). A body born
         // in the cells' or the fluids' phase does not wait: the pass has not begun.
         self.entity_phase = true;
-        let falling_blocks_ticked = self.tick_falling_blocks();
+        let (falling_blocks_ticked, items_ticked, tnt_ticked) = self.tick_loose_bodies();
         let boats_ticked = self.tick_boats();
         let pearls_ticked = self.tick_pearls();
         let carts_ticked = self.tick_minecarts();
         let arrows_ticked = self.tick_arrows();
-        let items_ticked = self.tick_items();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
         // The fight is the dragon's own tick and it reads the crystals the living pass just left, so
         // it runs after that pass: `EnderDragon.checkCrystals` is the last thing a dragon's tick does.
@@ -5241,8 +5643,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.check_world_hooks();
         self.entity_phase = false;
 
-        // Phase 5: BlockEntities (moving pistons)
+        // Phase 5: BlockEntities (moving pistons), then the one class whose field moves on the sky's
+        // clock rather than on an edit: the daylight detector's block entity, on its own beat.
         let block_entities_ticked = self.tick_block_entities();
+        let daylight_ticked = self.tick_daylight();
         self.ticking = false;
 
         // The player's own game tick, after the level's: its connection makes it, not the level's
@@ -5263,6 +5667,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             arrows_ticked,
             arena_ticks,
             items_ticked,
+            tnt_ticked,
+            daylight_ticked,
             crowd_cram_damage_events,
             neighbor_stats: DrainStats::default(),
         }

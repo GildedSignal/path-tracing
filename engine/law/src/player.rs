@@ -60,6 +60,49 @@ pub const fn wither_should_apply_effect_tick(duration: i32, amplifier: i32) -> b
 }
 
 // ============================================================================
+// The hands: the item row `Item.use` asks, and the arm `Player.attack` swings
+// ============================================================================
+
+/// `minecraft:bread`: `FoodProperties` `nutrition 5`, `saturationModifier 0.6f` baked by
+/// [`crate::items::saturation_by_modifier`] (`5 * 0.6 * 2 = 6.0`), `canAlwaysEat` false, and
+/// `Consumable.consumeSeconds 1.6f` → `32` ticks. The registry has no bread; its hand is this one.
+pub const BREAD: crate::items::Consumable = crate::items::Consumable {
+    consume_ticks: crate::items::consume_ticks(1.6), has_food: true, nutrition: 5,
+    saturation: crate::items::saturation_by_modifier(5, 0.6), can_always_eat: false, use_on_release: false,
+};
+
+/// The hand's row: the four components `Item.use` (`@0-126`) asks about the stack in a slot, as
+/// [`crate::interact::HeldItem`] reads them. The consumable is [`crate::items_law`]'s registry row or
+/// [`BREAD`]'s; `BLOCKS_ATTACKS` is [`crate::combat::SHIELD`]'s item (`minecraft:shield`), and nothing
+/// the law holds is a `EQUIPPABLE.swappable` or a `KINETIC_WEAPON`, so an item with no component at
+/// all is the jar's `InteractionResult.PASS`, which is this row's default.
+pub fn held(item: &str) -> crate::interact::HeldItem {
+    let consumable = match item {
+        "minecraft:bread" => Some(BREAD),
+        other => crate::items_law::row(other).and_then(|row| row.consumable),
+    };
+    crate::interact::HeldItem {
+        consumable, swappable_equipment: false,
+        blocks_attacks: item == "minecraft:shield", kinetic_weapon: false,
+    }
+}
+
+/// `Player.createPlayerAttributes`' `ATTACK_DAMAGE` base (`1.0f`): what an empty hand swings for.
+pub const HAND_ATTACK_DAMAGE: f32 = 1.0;
+
+/// `Player.createPlayerAttributes`' `Attributes.ATTACK_SPEED` base (`4.0`): the cooldown
+/// [`crate::combat::attack_strength_delay`] counts in ticks.
+pub const ATTACK_SPEED: f64 = 4.0;
+
+/// `Player.getAttackRange()`'s default (`3.0`): eye to the target's box.
+pub const ENTITY_ATTACK_RANGE: f64 = 3.0;
+
+/// `UseEffects.DEFAULT`, the row `DataComponents.USE_EFFECTS` answers when a stack carries no
+/// component of its own: `canSprint` true, a `0.2f` speed multiplier while the hold runs.
+pub const USE_EFFECTS_CAN_SPRINT: bool = true;
+pub const USE_EFFECTS_SPEED_MULTIPLIER: f32 = 0.2;
+
+// ============================================================================
 // Part 9: The game-mode switch's abilities
 // ============================================================================
 
