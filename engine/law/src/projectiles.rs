@@ -1,10 +1,15 @@
 //! Bow, crossbow, arrow, throwable (snowball/egg), and fishing-hook laws ported
 //! bit-for-bit from Mojang 26.2 `server-26.2.jar` + JOML 1.10.8. Every launch is
 //! `basis::body::launch` with the item's power, inaccuracy and roll.
+//!
+//! The arrow family (`AbstractArrow`, `SpectralArrow`, `ThrownTrident`), the two
+//! hurting projectiles whose rows differ from a fireball's (`DragonFireball`,
+//! `WitherSkull`) and the one projectile that steers (`ShulkerBullet`) sit below them.
 
-use crate::{math, Vec3};
+use crate::{math, BlockPos, Vec3};
 use crate::basis::body::{launch, triangle, AffineBody, Launch, THROWABLE};
 use crate::items::linear;
+use crate::neighbor::Direction;
 use crate::pearl::{add_cooldown_end_tick, is_on_cooldown};
 
 /// `Entity.calculateViewVector @0-67` in `f32`:
@@ -499,6 +504,219 @@ pub fn arrow_punch_push(
     }
 }
 
+/// `AbstractArrow.onHitBlock @123-148` and `onHitEntity @552-578`: the hit's own sound is pitched
+/// `1.2f / (nextFloat() * 0.2f + 0.9f)` — one draw on the arrow's own random, taken when the hit
+/// lands.
+#[inline]
+pub fn arrow_hit_pitch(draw: f32) -> f32 {
+    1.2f32 / (draw * 0.2f32 + 0.9f32)
+}
+
+/// `AbstractArrow.onHitEntity @268-284`: a burning arrow ignites what it hits for `5.0f` seconds —
+/// an enderman excepted, which takes the damage and no fire.
+pub const ARROW_IGNITE_SECONDS: f32 = 5.0;
+
+/// `AbstractArrow.onHitEntity @156-191`: a piercing arrow discards once its ignore set is full —
+/// the jar compares `size() >= pierceLevel + 1`, and it compares it *before* adding the body it
+/// has just hit, so a level-1 arrow stops at the second body.
+#[inline]
+pub const fn arrow_pierce_spent(ignored: usize, pierce_level: u8) -> bool {
+    ignored >= pierce_level as usize + 1
+}
+
+/// `AbstractArrow.canHitEntity @42-76`: a body the pierce set already holds is not hit again.
+#[inline]
+pub fn arrow_pierce_hits(ignored: &[u64], id: u64) -> bool {
+    !ignored.contains(&id)
+}
+
+/// `AbstractArrow.tick @398-484`: the facing a flying arrow turns toward — `yRot` toward
+/// `Mth.atan2(vx, vz) * 57.2957763671875` (both components negated while the arrow is
+/// no-physics) and `xRot` toward `Mth.atan2(vy, horizontalDistance) * 57.2957763671875`, each
+/// through `Projectile.lerpRotation`.
+pub fn arrow_face(x_rot: f32, y_rot: f32, vel: Vec3, no_physics: bool) -> (f32, f32) {
+    let deg = 57.295_776_367_187_5f64;
+    let (x, z) = if no_physics { (-vel.x, -vel.z) } else { (vel.x, vel.z) };
+    let f6 = (math::atan2(x, z) * deg) as f32;
+    let f7 = (math::atan2(vel.y, vel.horizontal_sqr().sqrt()) * deg) as f32;
+    (
+        crate::basis::body::lerp_rotation(x_rot, f7),
+        crate::basis::body::lerp_rotation(y_rot, f6),
+    )
+}
+
+/// `AbstractArrow.shouldFall @0-43`: the box the jar inflates an arrow's own point by.
+pub const ARROW_FALL_INFLATE: f64 = 0.06;
+
+/// `AbstractArrow.shouldFall @0-43`: `isInGround() && level.noCollision(aabb.inflate(0.06))`; the
+/// collision answer is the caller's, the gate is the row's.
+#[inline]
+pub const fn arrow_should_fall(in_ground: bool, collides: bool) -> bool {
+    in_ground && !collides
+}
+
+/// `AbstractArrow.startFalling @0-65`: `velocity.multiply(nextFloat() * 0.2f, …)` per axis in x, y,
+/// z order — each product taken in `f32` and widened, three draws on the arrow's own random.
+pub fn arrow_start_falling(vel: Vec3, draws: [f32; 3]) -> Vec3 {
+    Vec3::new(
+        vel.x * (draws[0] * 0.2f32) as f64,
+        vel.y * (draws[1] * 0.2f32) as f64,
+        vel.z * (draws[2] * 0.2f32) as f64,
+    )
+}
+
+/// `Arrow.EXPOSED_POTION_DECAY_TIME`: a potion arrow that has lain this long in the ground turns
+/// back into a plain one.
+pub const ARROW_POTION_DECAY_TIME: i32 = 600;
+
+/// `Arrow.tick @46-106`:
+/// `isInGround() && inGroundTime != 0 && potion != PotionContents.EMPTY && inGroundTime >= 600`.
+#[inline]
+pub const fn arrow_potion_wears_off(in_ground: bool, in_ground_time: i32, has_potion: bool) -> bool {
+    in_ground && in_ground_time != 0 && has_potion && in_ground_time >= ARROW_POTION_DECAY_TIME
+}
+
+// ============================================================================
+// SpectralArrow
+// ============================================================================
+
+/// `SpectralArrow.DEFAULT_DURATION`: every constructor sets `duration = 200`.
+pub const SPECTRAL_GLOW_DURATION: i32 = 200;
+/// `SpectralArrow.doPostHurtEffects @5-27`: `GLOWING` at amplifier `0`.
+pub const SPECTRAL_GLOW_AMPLIFIER: u8 = 0;
+
+/// `SpectralArrow.doPostHurtEffects @0-31`: the effect one spectral hit leaves, `(ticks, amplifier)`
+/// — the arrow's whole difference from an arrow of the same flight.
+#[inline]
+pub const fn spectral_glow() -> (i32, u8) {
+    (SPECTRAL_GLOW_DURATION, SPECTRAL_GLOW_AMPLIFIER)
+}
+
+// ============================================================================
+// ThrownTrident
+// ============================================================================
+
+/// `ThrownTrident.WATER_INERTIA` (`0.99f`, where an arrow holds `0.6f`): the water barely slows a
+/// trident, which is what lets a loyal one fly home through a lake.
+pub const TRIDENT_WATER_INERTIA: f32 = 0.99;
+/// `ThrownTrident.onHitEntity @5`: `8.0f`.
+pub const TRIDENT_DAMAGE: f32 = 8.0;
+/// `ThrownTrident.tick @0-10`: `inGroundTime > 4` marks the trident as having dealt its damage.
+pub const TRIDENT_SETTLED_TICKS: i32 = 4;
+/// `ThrownTrident.getLoyaltyFromItem @20-29`: the acceleration clamped into a byte, `0..=127`.
+pub const TRIDENT_LOYALTY_MAX: i32 = 127;
+/// `ThrownTrident.tick @192-198`: the return's speed per loyalty level, `0.05 * loyalty`.
+pub const TRIDENT_RETURN_SPEED: f64 = 0.05;
+/// `ThrownTrident.tick @200-223`: the velocity keeps `0.95` of itself before the pull is added.
+pub const TRIDENT_RETURN_DRAG: f64 = 0.95;
+/// `ThrownTrident.tick @173-184`: the lift above the owner's feet, `vec.y * 0.015 * loyalty`.
+pub const TRIDENT_RETURN_RISE: f64 = 0.015;
+
+/// `ThrownTrident`: the arrow's gravity and air drag with the trident's own water inertia.
+pub const TRIDENT: AffineBody =
+    AffineBody { water_drag: TRIDENT_WATER_INERTIA, ..crate::basis::body::ARROW };
+
+/// `ThrownTrident.getLoyaltyFromItem @0-32`: `(byte) Mth.clamp(getTridentReturnToOwnerAcceleration, 0, 127)`
+/// on the server, `0` off it.
+#[inline]
+pub const fn trident_loyalty(acceleration: i32) -> u8 {
+    if acceleration < 0 {
+        0
+    } else if acceleration > TRIDENT_LOYALTY_MAX {
+        TRIDENT_LOYALTY_MAX as u8
+    } else {
+        acceleration as u8
+    }
+}
+
+/// `ThrownTrident.tick @0-10`: `inGroundTime > 4`.
+#[inline]
+pub const fn trident_settled(in_ground_time: i32) -> bool {
+    in_ground_time > TRIDENT_SETTLED_TICKS
+}
+
+/// `ThrownTrident.tick @35-57`: the return runs for a loyal trident once it has dealt damage or
+/// lost its physics, and only while it still has an owner.
+#[inline]
+pub const fn trident_returns(loyalty: u8, dealt_damage: bool, no_physics: bool, has_owner: bool) -> bool {
+    loyalty > 0 && (dealt_damage || no_physics) && has_owner
+}
+
+/// `ThrownTrident.isAcceptibleReturnOwner @0-35` (the jar's spelling): an owner that is there,
+/// alive, and not a spectator.
+#[inline]
+pub const fn trident_acceptable_owner(has_owner: bool, alive: bool, spectator_server_player: bool) -> bool {
+    has_owner && alive && !spectator_server_player
+}
+
+/// What one loyalty tick leaves: the position the trident is held at and the velocity it flies on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TridentReturn {
+    pub pos: Vec3,
+    pub vel: Vec3,
+}
+
+/// `ThrownTrident.tick @147-223`: the trident is re-centred on its owner's x and z, lifted
+/// `vec.y * 0.015 * loyalty` above the owner's feet, and its velocity becomes
+/// `v * 0.95 + normalize(vec) * (0.05 * loyalty)`, where `vec` is the owner's eye less the position
+/// the trident held before the tick.
+pub fn trident_return_step(
+    pos: Vec3,
+    vel: Vec3,
+    owner_feet: Vec3,
+    owner_eye: Vec3,
+    loyalty: u8,
+) -> TridentReturn {
+    let vec = owner_eye.minus(pos);
+    let speed = TRIDENT_RETURN_SPEED * loyalty as f64;
+    TridentReturn {
+        pos: Vec3::new(
+            owner_feet.x,
+            owner_feet.y + vec.y * TRIDENT_RETURN_RISE * loyalty as f64,
+            owner_feet.z,
+        ),
+        vel: vel.scale(TRIDENT_RETURN_DRAG).plus(vec.normalize().scale(speed)),
+    }
+}
+
+/// `ThrownTrident.tick @120-146`: a trident whose owner is not a player is consumed once its eye
+/// is within `bbWidth + 1.0` of it (`Vec3.distanceTo`, so the root of the squared distance).
+pub fn trident_within_reach(pos: Vec3, owner_eye: Vec3, owner_width: f32) -> bool {
+    pos.minus(owner_eye).length_sqr().sqrt() < owner_width as f64 + 1.0
+}
+
+/// `ThrownTrident.onHitEntity @164-195`: after the hit the trident deflects and its velocity keeps
+/// `(0.02, 0.2, 0.02)`.
+#[inline]
+pub fn trident_deflected(vel: Vec3) -> Vec3 {
+    vel.multiply(Vec3::new(0.02, 0.2, 0.02))
+}
+
+/// `ThrownTrident.tickDespawn @0-35`: `super.tickDespawn()` runs unless the trident is collectable
+/// and loyal — a loyal trident never times out of the world.
+#[inline]
+pub const fn trident_despawns(pickup_allowed: bool, loyalty: u8) -> bool {
+    !(pickup_allowed && loyalty > 0)
+}
+
+/// `ThrownTrident.tryPickup @0-42`: the arrow's own pickup, or — no-physics and still owned by the
+/// player touching it — straight into that player's inventory.
+pub fn trident_try_pickup(
+    super_pickup: bool,
+    no_physics: bool,
+    owned_by_player: bool,
+    add: impl FnOnce() -> bool,
+) -> bool {
+    super_pickup || (no_physics && owned_by_player && add())
+}
+
+/// `ThrownTrident.playerTouch @0-20`: a trident answers the touch of its owner only, and of anyone
+/// while it has no owner at all.
+#[inline]
+pub const fn trident_takes_touch(owned_by_player: bool, has_owner: bool) -> bool {
+    owned_by_player || !has_owner
+}
+
 // ============================================================================
 // ThrowableProjectile (Snowball, ThrownEgg, shared with EnderPearl)
 // ============================================================================
@@ -903,3 +1121,454 @@ pub fn fishing_pull_velocity(owner_pos: Vec3, hook_pos: Vec3, target_vel: Vec3) 
     target_vel.plus(fishing_pull_impulse(owner_pos, hook_pos))
 }
 
+
+// ============================================================================
+// AbstractHurtingProjectile: DragonFireball and WitherSkull
+// ============================================================================
+
+/// `DragonFireball.SPLASH_RANGE` (`4.0f`): the burst looks in the body's own box inflated `4.0` on
+/// x and z, and `2.0` on y.
+pub const DRAGON_FIREBALL_SPLASH_RANGE: f32 = 4.0;
+/// `DragonFireball.onHit @50-59`: the vertical half of the splash box.
+pub const DRAGON_FIREBALL_SPLASH_LIFT: f64 = 2.0;
+/// `DragonFireball.onHit @129`: `AreaEffectCloud.setRadius(3.0f)` — the cloud starts at the radius
+/// a fresh cloud is built with.
+pub const DRAGON_BREATH_RADIUS: f32 = 3.0;
+/// `DragonFireball.onHit @135`: `setDuration(600)`.
+pub const DRAGON_BREATH_DURATION: i32 = 600;
+/// `DragonFireball.onHit @141-155`: `(7.0f - getRadius()) / (float) getDuration()`, in `f32`.
+pub const DRAGON_BREATH_FINAL_RADIUS: f32 = 7.0;
+/// `DragonFireball.onHit @158-161`: `setPotionDurationScale(0.25f)`.
+pub const DRAGON_BREATH_POTION_SCALE: f32 = 0.25;
+/// `DragonFireball.onHit @164-177`: `INSTANT_DAMAGE` for `1` tick at amplifier `1`.
+pub const DRAGON_BREATH_EFFECT: (i32, u8) = (1, 1);
+/// `DragonFireball.onHit @261-284`: the level event whose data is `-1` when the body is silent.
+pub const DRAGON_BREATH_EVENT: i32 = 2006;
+/// `DragonFireball.onHit @180-258`: a living body nearer than the square root of `16.0` to the
+/// cloud's own position moves the cloud onto itself.
+pub const DRAGON_BREATH_REPOSITION_SQR: f64 = 16.0;
+
+/// `WitherSkull.getInertia @0-16`: `0.73f` while the skull is dangerous, `AbstractHurtingProjectile`'s
+/// `0.95f` before.
+pub const WITHER_SKULL_DANGEROUS_INERTIA: f32 = 0.73;
+/// `WitherSkull.onHitEntity @68`: `8.0f` through `DamageSources.witherSkull`.
+pub const WITHER_SKULL_DAMAGE: f32 = 8.0;
+/// `WitherSkull.onHitEntity @116`: `5.0f` through `DamageSources.magic()`, the row an owner that is
+/// not living — a dispenser, or none — leaves.
+pub const WITHER_SKULL_MAGIC_DAMAGE: f32 = 5.0;
+/// `WitherSkull.onHitEntity @97-101`: the living owner heals this much when the skull's kill lands.
+pub const WITHER_SKULL_HEAL: f32 = 5.0;
+/// `WitherSkull.onHitEntity @144-179`: `NORMAL` withers for `10` seconds, `HARD` for `40`, and no
+/// other difficulty at all.
+pub const WITHER_SKULL_WITHER_SECONDS: (i32, i32) = (10, 40);
+/// `WitherSkull.onHitEntity @186-208`: `MobEffectInstance(WITHER, 20 * seconds, 1)`.
+pub const WITHER_SKULL_WITHER_AMPLIFIER: u8 = 1;
+/// `WitherSkull.getBlockExplosionResistance @15-22`: `min(0.8f, resistance)`.
+pub const WITHER_SKULL_RESISTANCE_CAP: f32 = 0.8;
+/// `WitherSkull.onHit @15-37`: `level.explode(this, x, y, z, 1.0f, false, MOB)`.
+pub const WITHER_SKULL_EXPLOSION_POWER: f32 = 1.0;
+
+/// `AbstractHurtingProjectile`'s row as `DragonFireball` flies it: no gravity, the `0.95f` air
+/// inertia and the `0.8f` liquid one — the row `crate::fireball::HURTING` states for the two
+/// fireballs, cited here rather than restated.
+pub const DRAGON_FIREBALL: AffineBody = crate::fireball::HURTING;
+/// `WitherSkull` with `DATA_DANGEROUS` unset: the dragon fireball's row exactly.
+pub const WITHER_SKULL: AffineBody = DRAGON_FIREBALL;
+/// `WitherSkull` with `DATA_DANGEROUS` set: the air inertia drops to `0.73f`, the liquid one stays.
+pub const WITHER_SKULL_DANGEROUS: AffineBody =
+    AffineBody { gravity: 0.0, water_gravity: None, air_drag: WITHER_SKULL_DANGEROUS_INERTIA, drag_y: WITHER_SKULL_DANGEROUS_INERTIA, water_drag: 0.8 };
+
+/// `WitherSkull.getInertia @0-16`: the row a skull of either kind flies.
+#[inline]
+pub const fn wither_skull_body(dangerous: bool) -> AffineBody {
+    if dangerous { WITHER_SKULL_DANGEROUS } else { WITHER_SKULL }
+}
+
+/// `DragonFireball.onHit @40-65`: the box the burst looks for living bodies in — the body's own,
+/// grown by `4.0` on x and z and `2.0` on y on both sides (`AABB.inflate`).
+#[inline]
+pub fn dragon_fireball_splash(body: crate::Aabb) -> crate::Aabb {
+    let (dx, dy) = (DRAGON_FIREBALL_SPLASH_RANGE as f64, DRAGON_FIREBALL_SPLASH_LIFT);
+    crate::Aabb {
+        min: Vec3::new(body.min.x - dx, body.min.y - dy, body.min.z - dx),
+        max: Vec3::new(body.max.x + dx, body.max.y + dy, body.max.z + dx),
+    }
+}
+
+/// `DragonFireball.onHit @141-155`: `(7.0f - 3.0f) / 600.0f`, the whole division taken in `f32` —
+/// the cloud grows by this each tick until it reaches `7.0f` on its last.
+#[inline]
+pub fn dragon_fireball_radius_per_tick() -> f32 {
+    (DRAGON_BREATH_FINAL_RADIUS - DRAGON_BREATH_RADIUS) / DRAGON_BREATH_DURATION as f32
+}
+
+/// `DragonFireball.onHit @261-284`: `levelEvent(2006, blockPosition, isSilent ? -1 : 1)`.
+#[inline]
+pub const fn dragon_fireball_event_data(silent: bool) -> i32 {
+    if silent { -1 } else { 1 }
+}
+
+/// `DragonFireball.onHit @180-258`: the cloud lands on the first living body of the list whose own
+/// position is within `16.0` squared of the cloud's; with none it stays where the fireball died.
+pub fn dragon_fireball_cloud_lands_at(
+    cloud: Vec3,
+    candidates: impl IntoIterator<Item = Vec3>,
+) -> Vec3 {
+    for candidate in candidates {
+        if cloud.minus(candidate).length_sqr() < DRAGON_BREATH_REPOSITION_SQR {
+            return candidate;
+        }
+    }
+    cloud
+}
+
+/// `WitherSkull.onHitEntity @37-121`: the damage a living owner's skull deals, and the magic damage
+/// every other owner's does.
+#[inline]
+pub const fn wither_skull_damage(owner_living: bool) -> f32 {
+    if owner_living { WITHER_SKULL_DAMAGE } else { WITHER_SKULL_MAGIC_DAMAGE }
+}
+
+/// `WitherSkull.onHitEntity @75-101`: the living owner heals `5.0f` when the hurt killed the
+/// target, and nothing when the target survived.
+#[inline]
+pub const fn wither_skull_heal(target_alive: bool) -> f32 {
+    if target_alive { 0.0 } else { WITHER_SKULL_HEAL }
+}
+
+/// `WitherSkull.onHitEntity @135-211`: `20 * seconds` ticks of wither at amplifier `1`, `0` ticks
+/// where the difficulty grants none (`EASY` and `PEACEFUL` both fall to the zero).
+#[inline]
+pub const fn wither_skull_wither_ticks(difficulty: crate::weather::Difficulty) -> i32 {
+    use crate::weather::Difficulty::*;
+    let seconds = match difficulty {
+        Normal => WITHER_SKULL_WITHER_SECONDS.0,
+        Hard => WITHER_SKULL_WITHER_SECONDS.1,
+        Peaceful | Easy => 0,
+    };
+    20 * seconds
+}
+
+/// `WitherSkull.getBlockExplosionResistance @0-25`: a dangerous skull caps the resistance of a cell
+/// the wither can break at `0.8f`; every other cell keeps the resistance it had.
+#[inline]
+pub const fn wither_skull_resistance(dangerous: bool, wither_can_destroy: bool, resistance: f32) -> f32 {
+    if dangerous && wither_can_destroy && resistance > WITHER_SKULL_RESISTANCE_CAP {
+        WITHER_SKULL_RESISTANCE_CAP
+    } else {
+        resistance
+    }
+}
+
+/// `WitherSkull.onHit @15-37`: the burst a skull leaves, power `1.0f`, no fire, `Mob` the cause.
+#[inline]
+pub const fn wither_skull_blast() -> crate::blast::Blast {
+    crate::blast::Blast { power: WITHER_SKULL_EXPLOSION_POWER, fire: false, source: crate::blast::Source::Mob }
+}
+
+// ============================================================================
+// ShulkerBullet
+// ============================================================================
+
+/// `ShulkerBullet.SPEED` (`0.15d`): the length of the delta a chosen direction aims with.
+pub const SHULKER_BULLET_SPEED: f64 = 0.15;
+/// `ShulkerBullet.tick @77-130`: each axis of the delta grows by `1.025` and is clamped to `±1`.
+pub const SHULKER_BULLET_TARGET_GROWTH: f64 = 1.025;
+pub const SHULKER_BULLET_TARGET_LIMIT: f64 = 1.0;
+/// `ShulkerBullet.tick @134-182`: `v += (targetDelta - v) * 0.2` per axis.
+pub const SHULKER_BULLET_CHASE: f64 = 0.2;
+/// `ShulkerBullet.getDefaultGravity` (`0.04d`), read only while the bullet has no target to chase.
+pub const SHULKER_BULLET_GRAVITY: f64 = 0.04;
+/// `ShulkerBullet.onHitEntity @48-57`: `4.0f` through `mobProjectile`.
+pub const SHULKER_BULLET_DAMAGE: f32 = 4.0;
+/// `ShulkerBullet.onHitEntity @93-132`: `MobEffectInstance(LEVITATION, 200, 0)` on a living target.
+pub const SHULKER_BULLET_LEVITATION: (i32, u8) = (200, 0);
+/// `EntityTypes.SHULKER_BULLET`'s `sized(0.3125f, 0.3125f)`.
+pub const SHULKER_BULLET_SIZE: (f32, f32) = (0.3125, 0.3125);
+/// `ShulkerBullet.selectNextMoveDirection @621-638`: `10 + nextInt(5) * 10` steps between turns.
+pub const SHULKER_BULLET_FLIGHT_STEPS: i32 = 10;
+pub const SHULKER_BULLET_FLIGHT_STEPS_BOUND: i32 = 5;
+/// `ShulkerBullet.selectNextMoveDirection @387`: the retries a direction gets before a wall is
+/// taken as it is.
+pub const SHULKER_BULLET_DIRECTION_RETRIES: i32 = 5;
+/// `ShulkerBullet.selectNextMoveDirection @85-96`: a target whose cell's centre is under `2.0`
+/// away stops being steered around.
+pub const SHULKER_BULLET_ARRIVAL: f64 = 2.0;
+
+/// `ShulkerBullet`'s body: `getDefaultGravity` `0.04d`, and no drag of any medium at all (the
+/// bullet's move is `pos + velocity`, so the two drags never multiply anything).
+pub const SHULKER_BULLET_BODY: AffineBody =
+    AffineBody { gravity: SHULKER_BULLET_GRAVITY, water_gravity: None, air_drag: 1.0, drag_y: 1.0, water_drag: 1.0 };
+
+/// One shulker bullet, as the jar keeps it: where it is, what it is flying, the delta the last
+/// direction selection aimed at, and the direction and countdown that decide when it turns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShulkerBullet {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub target_delta: Vec3,
+    /// `currentMoveDirection`: the axis the bullet steers along; the jar's `null` is `None`.
+    pub move_direction: Option<Direction>,
+    pub flight_steps: i32,
+    pub tick_count: i32,
+}
+
+impl Default for ShulkerBullet {
+    fn default() -> Self {
+        Self {
+            pos: Vec3::default(),
+            vel: Vec3::default(),
+            target_delta: Vec3::default(),
+            move_direction: Some(Direction::Up),
+            flight_steps: 0,
+            tick_count: 0,
+        }
+    }
+}
+
+/// The target a bullet chases: the four facts the jar reads off it — its position, its height, and
+/// whether it is still worth chasing (`isAlive() && !(Player && isSpectator())`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShulkerTarget {
+    pub pos: Vec3,
+    pub height: f32,
+    pub alive: bool,
+    pub spectator: bool,
+}
+
+impl ShulkerTarget {
+    /// `ShulkerBullet.tick @52-74`: `target != null && target.isAlive() && !(target is Player && spectator)`.
+    #[inline]
+    pub fn chases(&self) -> bool {
+        self.alive && !self.spectator
+    }
+}
+
+/// `Vec3i.closerToCenterThan(Position, double)`: the body is nearer than `distance` to the cell's
+/// centre, compared squared.
+#[inline]
+pub fn shulker_bullet_closer_than(cell: BlockPos, p: Vec3, distance: f64) -> bool {
+    let dx = cell[0] as f64 + 0.5 - p.x;
+    let dy = cell[1] as f64 + 0.5 - p.y;
+    let dz = cell[2] as f64 + 0.5 - p.z;
+    dx * dx + dy * dy + dz * dz < distance * distance
+}
+
+/// `ShulkerBullet.tick @77-130`: `Mth.clamp(d * 1.025, -1.0, 1.0)` per axis.
+#[inline]
+pub fn shulker_bullet_grow(delta: Vec3) -> Vec3 {
+    let axis = |d: f64| {
+        let grown = d * SHULKER_BULLET_TARGET_GROWTH;
+        if grown < -SHULKER_BULLET_TARGET_LIMIT {
+            -SHULKER_BULLET_TARGET_LIMIT
+        } else if grown > SHULKER_BULLET_TARGET_LIMIT {
+            SHULKER_BULLET_TARGET_LIMIT
+        } else {
+            grown
+        }
+    };
+    Vec3::new(axis(delta.x), axis(delta.y), axis(delta.z))
+}
+
+/// `ShulkerBullet.tick @134-182`: `velocity + (delta - velocity) * 0.2` per axis.
+#[inline]
+pub fn shulker_bullet_chase(vel: Vec3, delta: Vec3) -> Vec3 {
+    let axis = |v: f64, d: f64| v + (d - v) * SHULKER_BULLET_CHASE;
+    Vec3::new(axis(vel.x, delta.x), axis(vel.y, delta.y), axis(vel.z, delta.z))
+}
+
+/// `ShulkerBullet.tick @188-189`: `applyGravity()` — the bullet's `0.04d`, on the vertical alone.
+#[inline]
+pub fn shulker_bullet_fall(vel: &mut Vec3) {
+    SHULKER_BULLET_BODY.gravity(vel, false);
+}
+
+/// `ShulkerBullet.tick @42-189`: the steering half of the tick — a chased target grows its delta
+/// and pulls the velocity onto it; no target at all leaves the bullet to fall.
+pub fn shulker_bullet_steer(bullet: &mut ShulkerBullet, target: Option<ShulkerTarget>) {
+    match target.filter(|t| t.chases()) {
+        Some(_) => {
+            bullet.target_delta = shulker_bullet_grow(bullet.target_delta);
+            bullet.vel = shulker_bullet_chase(bullet.vel, bullet.target_delta);
+        }
+        None => shulker_bullet_fall(&mut bullet.vel),
+    }
+}
+
+/// `ShulkerBullet.tick @193-217`: the tick's move, which is `pos + velocity` — the sweep is only
+/// asked what it ran into, and the bullet lands on the ray's hit only by not using it.
+pub fn shulker_bullet_move(
+    world: &impl crate::World,
+    bullet: &mut ShulkerBullet,
+    targets: &[crate::basis::body::Target],
+) -> crate::basis::body::Hit {
+    bullet.tick_count += 1;
+    let (hit, _) = crate::basis::body::trace(
+        world,
+        bullet.pos,
+        bullet.vel,
+        bullet.tick_count,
+        SHULKER_BULLET_SIZE,
+        targets,
+    );
+    bullet.pos = bullet.pos.plus(bullet.vel);
+    hit
+}
+
+/// `ShulkerBullet.selectNextMoveDirection @0-641`: the direction and the delta the bullet steers
+/// on for the next `flightSteps` ticks. `axis` is the axis of the direction being replaced (the
+/// jar's `null` when the bullet has none), `empty` is `Level.isEmptyBlock` and `rng` the bullet's
+/// own random: one `nextInt(6)` for the first guess, one per retry, then — when a face beside the
+/// target is open toward it — one more `nextInt(list.size())` that overrides the guess, and
+/// finally one `nextInt(5)` for the step count.
+pub fn shulker_bullet_select<R: crate::math::RandomSource + ?Sized>(
+    bullet: &mut ShulkerBullet,
+    axis: Option<crate::Axis>,
+    target: Option<ShulkerTarget>,
+    rng: &mut R,
+    empty: impl Fn(BlockPos) -> bool,
+) {
+    let mut d = 0.5f64;
+    let at = match target {
+        None => {
+            let [x, y, z] = crate::world::block_pos(bullet.pos);
+            [x, y - 1, z]
+        }
+        Some(t) => {
+            d = t.height as f64 * 0.5;
+            crate::world::block_pos(Vec3::new(t.pos.x, t.pos.y + d, t.pos.z))
+        }
+    };
+    let (mut e, mut f, mut g) = (at[0] as f64 + 0.5, at[1] as f64 + d, at[2] as f64 + 0.5);
+    let mut direction: Option<Direction> = None;
+    if !shulker_bullet_closer_than(at, bullet.pos, SHULKER_BULLET_ARRIVAL) {
+        let here = crate::world::block_pos(bullet.pos);
+        let open = match axis {
+            Some(crate::Axis::X) if here[0] < at[0] && empty([here[0] + 1, here[1], here[2]]) => {
+                Some(Direction::East)
+            }
+            Some(crate::Axis::X) if here[0] > at[0] && empty([here[0] - 1, here[1], here[2]]) => {
+                Some(Direction::West)
+            }
+            Some(crate::Axis::Y) if here[1] < at[1] && empty([here[0], here[1] + 1, here[2]]) => {
+                Some(Direction::Up)
+            }
+            Some(crate::Axis::Y) if here[1] > at[1] && empty([here[0], here[1] - 1, here[2]]) => {
+                Some(Direction::Down)
+            }
+            Some(crate::Axis::Z) if here[2] < at[2] && empty([here[0], here[1], here[2] + 1]) => {
+                Some(Direction::South)
+            }
+            Some(crate::Axis::Z) if here[2] > at[2] && empty([here[0], here[1], here[2] - 1]) => {
+                Some(Direction::North)
+            }
+            _ => None,
+        };
+        // `Direction.getRandom(random)`: `VALUES[nextInt(6)]`, the 3D data order. The jar draws it
+        // even when a face beside the target is open, and then draws again to pick that face.
+        let mut dir = Direction::ALL[rng.next_int(6) as usize];
+        match open {
+            None => {
+                let mut i = SHULKER_BULLET_DIRECTION_RETRIES;
+                while !empty(dir.relative_by(at, 1)) {
+                    if i <= 0 {
+                        break;
+                    }
+                    dir = Direction::ALL[rng.next_int(6) as usize];
+                    i -= 1;
+                }
+            }
+            Some(face) => {
+                // `list.get(random.nextInt(list.size()))`: one axis holds at most one face, so the
+                // bound is one and the draw is that index.
+                let _ = rng.next_int(1);
+                dir = face;
+            }
+        }
+        direction = Some(dir);
+        let step = dir.step();
+        e = bullet.pos.x + step[0] as f64;
+        f = bullet.pos.y + step[1] as f64;
+        g = bullet.pos.z + step[2] as f64;
+    }
+    // `setMoveDirection(dir)`: the far branch lands on a direction, the near one clears it.
+    bullet.move_direction = direction;
+    let (h, i, j) = (e - bullet.pos.x, f - bullet.pos.y, g - bullet.pos.z);
+    let k = (h * h + i * i + j * j).sqrt();
+    bullet.target_delta = if k == 0.0 {
+        Vec3::default()
+    } else {
+        Vec3::new(
+            h / k * SHULKER_BULLET_SPEED,
+            i / k * SHULKER_BULLET_SPEED,
+            j / k * SHULKER_BULLET_SPEED,
+        )
+    };
+    bullet.flight_steps = SHULKER_BULLET_FLIGHT_STEPS
+        + rng.next_int(SHULKER_BULLET_FLIGHT_STEPS_BOUND) * SHULKER_BULLET_FLIGHT_STEPS;
+}
+
+/// `ShulkerBullet.<init> @0-71`: the bullet starts at its owner's box centre — its facing is the
+/// owner's rotation, which this state does not carry — its direction `UP`, and the constructor's
+/// own direction selection runs before the first tick.
+pub fn shulker_bullet_spawn<R: crate::math::RandomSource + ?Sized>(
+    owner_center: Vec3,
+    axis: Option<crate::Axis>,
+    target: Option<ShulkerTarget>,
+    rng: &mut R,
+    empty: impl Fn(BlockPos) -> bool,
+) -> ShulkerBullet {
+    let mut bullet = ShulkerBullet { pos: owner_center, ..ShulkerBullet::default() };
+    shulker_bullet_select(&mut bullet, axis, target, rng, empty);
+    bullet
+}
+
+/// `ShulkerBullet.tick @336-515`: the turn the flight steps and the wall ahead earn — the countdown
+/// runs first and may turn the bullet, and the direction it lands on is then tested against the
+/// cell it is flying into (`loadedAndEntityCanStandOn`) and against the target's own plane along
+/// that axis. Either test may choose again, so one tick can draw twice.
+pub fn shulker_bullet_maintain<R: crate::math::RandomSource + ?Sized>(
+    bullet: &mut ShulkerBullet,
+    target: Option<ShulkerTarget>,
+    rng: &mut R,
+    empty: impl Fn(BlockPos) -> bool,
+    stands_on: impl Fn(BlockPos) -> bool,
+) {
+    let Some(target) = target else { return };
+    if bullet.flight_steps > 0 {
+        bullet.flight_steps -= 1;
+        if bullet.flight_steps == 0 {
+            let axis = bullet.move_direction.map(|d| d.axis());
+            shulker_bullet_select(bullet, axis, Some(target), rng, &empty);
+        }
+    }
+    let Some(direction) = bullet.move_direction else { return };
+    let axis = direction.axis();
+    let here = crate::world::block_pos(bullet.pos);
+    let there = crate::world::block_pos(target.pos);
+    let blocked = stands_on(direction.relative_by(here, 1));
+    let alongside = here[axis as usize] == there[axis as usize];
+    if blocked || alongside {
+        shulker_bullet_select(bullet, Some(axis), Some(target), rng, &empty);
+    }
+}
+
+/// `ShulkerBullet.canHitEntity @0-20`: the projectile's own test, and a target of no physics is
+/// still not hit.
+#[inline]
+pub const fn shulker_bullet_can_hit(projectile_can_hit: bool, target_no_physics: bool) -> bool {
+    projectile_can_hit && !target_no_physics
+}
+
+/// `ShulkerBullet.onHitEntity @93-132`: a living target takes `LEVITATION` `200` ticks at amplifier
+/// `0` when the hurt landed.
+#[inline]
+pub const fn shulker_bullet_levitates(hurt_landed: bool) -> bool {
+    hurt_landed
+}
+
+/// `ShulkerBullet.checkDespawn @0-17`: on `PEACEFUL` the bullet removes itself at once.
+#[inline]
+pub const fn shulker_bullet_despawns(peaceful: bool) -> bool {
+    peaceful
+}
