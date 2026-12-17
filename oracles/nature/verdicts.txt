@@ -140,7 +140,7 @@ box_13.txt FAIL
 box_14.txt FAIL
 box_15.txt FAIL
 box_16.txt FAIL
-box_17-min.txt FAIL
+box_17-min.txt PASS
 box_17.txt FAIL
 box_18.txt FAIL
 box_19.txt FAIL
@@ -324,8 +324,8 @@ gravel_short_drop.txt PASS
 gravel_through_water_column-min.txt PASS
 gravel_through_water_column.txt PASS
 half_way_contact.txt PASS
-honeycomb_waxes_copper-min.txt FAIL
-honeycomb_waxes_copper.txt FAIL
+honeycomb_waxes_copper-min.txt PASS
+honeycomb_waxes_copper.txt PASS
 infinite_source.txt PASS
 inside_obstructed.txt PASS
 into_wire.txt PASS
