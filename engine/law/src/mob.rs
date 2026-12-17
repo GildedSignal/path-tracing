@@ -12,10 +12,12 @@
 //! and what a kind draws a tick is its [`Schedule`]: the goals in insertion order, each one's gate,
 //! start and flags, run by one selector (`Mob`'s) whether the body is the world's or nature's.
 //!
-//! What the module does not own is the **route**. `PathNavigation` searches for a path, and the
-//! planner already answers that question for its own body: `Step::drawn` hands a goal's point out,
-//! and `Mob::route` takes the waypoints a caller filled in for it, advancing them by
-//! `PathNavigation.followThePath`'s own rule. On clear ground a route is the point itself.
+//! What the module does not own is the **route search**. `PathNavigation` searches for a path, and
+//! the planner already answers that question for its own body: `Step::drawn` hands a goal's point
+//! out, and `Mob::route` takes the waypoints a caller filled in for it, advancing them by
+//! `PathNavigation.followThePath`'s own rule. A goal that starts on clear ground fills the route
+//! itself, with the line of nodes a search on open ground finds ([`clear_route`]), so a body whose
+//! caller never steers still walks; a caller with a search of its own takes the route over.
 //!
 //! The **schedule** is the last piece and it is the world's: a mob's entry sits on
 //! [`SimWorld`](crate::sim::SimWorld)'s calendar, in the mob column, beside the cells' turns and the
@@ -1202,16 +1204,34 @@ impl Mob {
         body::drop_small_motion(&mut self.velocity);                  // LivingEntity.aiStep
         let in_water = fluid_height(world, self.box_of(), crate::FluidKind::Water) > 0.0;
         self.ai(&[], self.row.goals, world, Senses { in_water, foes, ..Senses::default() }, draws, &mut out);
-        // PathNavigation.tick: drop the waypoints the body stands on, then steer at the next.
+        out.jumped = self.steer(world);                              // the navigation, MoveControl, the jump
+        travel(world, self, false);                                  // LivingEntity.aiStep: travelInAir
+        out
+    }
+
+    /// `Mob.playHurtSound`: a hurt body resets its ambient clock before it makes the sound, so a
+    /// body that has just been struck is quiet for its kind's interval (`resetAmbientSoundTime`,
+    /// `Mob.txt:497`). The sound is `LivingEntity.makeSound`'s `getVoicePitch`, which is two
+    /// `nextFloat`s of the body's own random whatever the body's age.
+    pub fn hurt(&mut self, interval: i32, draws: &mut (impl RandomSource + ?Sized)) {
+        self.ambient = -interval;
+        draws.next_float();
+        draws.next_float();
+    }
+
+    /// `Mob.serverAiStep` from the navigation to the jump gate, once the selectors have run:
+    /// `PathNavigation.followThePath` drops the waypoints the body stands on, `MoveControl` turns
+    /// at most 90° toward the next and takes the goal's speed, and the gate lifts. A world whose
+    /// own sweep moves the body ([`SimWorld`](crate::sim::SimWorld)) stops here and reads the
+    /// velocity the gate left; [`Mob::tick`] goes on to the move.
+    pub fn steer(&mut self, world: &impl World) -> bool {
         advance(self);
         let steer = match self.route.first().copied() {
             Some([x, y, z]) => Steer::To { at: Vec3::new(x, y, z), speed_modifier: self.speed_modifier },
             None => Steer::Wait,
         };
         move_control(world, self, steer);                            // MoveControl.tick, JumpControl.tick
-        out.jumped = jump_gate(world, self);                         // LivingEntity.aiStep: the jump
-        travel(world, self, false);                                  // LivingEntity.aiStep: travelInAir
-        out
+        jump_gate(world, self)                                       // LivingEntity.aiStep: the jump
     }
 }
 
@@ -1415,7 +1435,8 @@ fn solid(world: &impl World, cell: BlockPos) -> bool {
 
 impl Mob {
     /// One tick of a body nature runs up to its move: `Mob.baseTick`'s ambient sound, then
-    /// [`Mob::ai`] over the kind's two selectors. Returns whether `JumpControl` was asked to jump.
+    /// [`Mob::ai`] over the kind's two selectors and [`Mob::steer`]. Returns whether `JumpControl`
+    /// was asked to jump.
     pub fn think<R: RandomSource + ?Sized>(&mut self, s: &Schedule, world: &impl World, senses: Senses, r: &mut R) -> bool {
         let time = self.ambient;
         self.ambient += 1;
@@ -1424,7 +1445,9 @@ impl Mob {
             r.next_float();
             r.next_float();
         }
-        self.ai(s.targets, s.goals, world, senses, r, &mut Step::default())
+        let float = self.ai(s.targets, s.goals, world, senses, r, &mut Step::default());
+        self.steer(world);
+        float
     }
 
     /// `Mob.serverAiStep` up to the navigation: the clocks, both selectors whole on the AI's parity,
@@ -1468,7 +1491,7 @@ impl Mob {
             if !self.can_use(base + i, slot.rule, world, s, r, out) { continue; }
             for j in 0..slots.len() { if held(j) { self.stop(base + j, slots[j].rule); } }
             self.running[base + i] = true;
-            self.start(base + i, slot.rule, s.foes, r);
+            self.start(base + i, slot.rule, s, r);
         }
     }
 
@@ -1521,14 +1544,25 @@ impl Mob {
         }
     }
 
-    fn start<R: RandomSource + ?Sized>(&mut self, i: usize, rule: Rule, foes: &[Body], r: &mut R) {
+    fn start<R: RandomSource + ?Sized>(&mut self, i: usize, rule: Rule, s: Senses, r: &mut R) {
+        let foes = s.foes;
+        // `GroundPathNavigation.canUpdatePath`: a body on the ground or in a liquid can be given a
+        // path; one in the air cannot, and `moveTo` hands it none — the goal then has no route and
+        // stops on its next tick, which is why a mob falling past its own point never walks to it.
+        let pathable = self.on_ground || s.in_water;
         match rule {
             Rule::Look { .. } => self.count[i] = 40 + r.next_int(40),
             Rule::LookAround => { r.next_double(); self.count[i] = 20 + r.next_int(20); }
-            // RandomStrollGoal.start: navigation.moveTo(x, y, z, speedModifier) replaces the path.
+            // RandomStrollGoal.start: navigation.moveTo(x, y, z, speedModifier) replaces the path
+            // with the one to the point `canUse` drew. On clear ground the search finds the straight
+            // line of nodes to it, so that line is the route; a caller with a search of its own
+            // overwrites it after the tick, which is one route later and never a different one.
             Rule::Stroll { speed_modifier, .. } => {
                 self.speed_modifier = speed_modifier;
-                self.route.clear();            // the caller fills the route from `Step::drawn`
+                self.route = match self.wanted {
+                    Some(point) if pathable => clear_route(self.position, point),
+                    _ => Vec::new(),
+                };
             }
             // MeleeAttackGoal.start: navigation.moveTo(path, speedModifier) — the path `canUse` found
             // stays, so the route the caller supplied is the one walked.
@@ -1715,13 +1749,37 @@ fn blocked(world: &impl World, from: Vec3, to: Vec3) -> bool {
 
 /// `PathNavigation.followThePath`: a waypoint is reached when the horizontal distance is under
 /// `bbWidth > 0.75 ? bbWidth/2 : 0.75 - bbWidth/2` and the vertical under
-/// `getMaxVerticalDistanceToWaypoint`, which is 1.
+/// `getMaxVerticalDistanceToWaypoint`, which is 1. The waypoint is `Path.getNextEntityPos`, the
+/// node's centre, which is what a route entry holds.
 fn advance(m: &mut Mob) {
     let max = if m.row.width > 0.75 { m.row.width / 2.0 } else { 0.75 - m.row.width / 2.0 } as f64;
     while let Some([x, y, z]) = m.route.first().copied() {
-        let (dx, dz) = ((m.position.x - (x + 0.5)).abs(), (m.position.z - (z + 0.5)).abs());
+        let (dx, dz) = ((m.position.x - x).abs(), (m.position.z - z).abs());
         if dx < max && dz < max && (m.position.y - y).abs() < 1.0 { m.route.remove(0); } else { break }
     }
+}
+
+/// The path a search on clear ground finds, as `Path.getNextEntityPos` hands each node to
+/// `MoveControl`: one block along each axis the point differs on, at the block's centre.
+/// `Path.nextNodeIndex` starts at one because node zero is the cell the body stands in, so the
+/// body's own cell is never a waypoint, and `PathNavigation.moveTo` searches to within one cell
+/// (`createPath(x, y, z, 1)`), so the last node is the one that close and not the point's own cell.
+/// A point in the body's own cell is one node.
+fn clear_route(from: Vec3, to: Vec3) -> Vec<[f64; 3]> {
+    let (here, goal) = (block_pos(from), block_pos(to));
+    let step = |a: i32, b: i32| (b - a).signum();
+    let (mut x, mut z) = (here[0], here[2]);
+    let mut route = Vec::new();
+    while x != goal[0] || z != goal[2] {
+        x += step(x, goal[0]);
+        z += step(z, goal[2]);
+        let last = (x - goal[0]).abs() + (z - goal[2]).abs() <= 1;
+        let y = if x == goal[0] && z == goal[2] { to.y } else { here[1] as f64 };
+        route.push([x as f64 + 0.5, y, z as f64 + 0.5]);
+        if last { break }
+    }
+    if route.is_empty() { route.push([to.x, to.y, to.z]); }
+    route
 }
 
 /// `MoveControl.tick` then `JumpControl.tick`: turn up to 90° a tick toward the waypoint, take the
@@ -1774,19 +1832,27 @@ fn jump_gate(world: &impl World, m: &mut Mob) -> bool {
     true
 }
 
-/// `LivingEntity.travel`: the medium's acceleration (`getFrictionInfluencedSpeed` on the ground in
-/// air, `0.02` aloft or in lava) on the input vector, then [`body::travel`]. `rest` is the calendar's
-/// promise that the ground is unchanged ([`Mob::idle`]): a body with nowhere to be ([`Mob::moving`])
-/// then knows the clip's answer without a sweep — its horizontal move is below the box's last bit and
-/// its vertical points at the ground it stands on. The live tick always sweeps, so a stale
-/// `on_ground` over a removed block falls as the jar's does. No kind carries `Attributes.BOUNCINESS`.
+/// `LivingEntity.travel`'s one input line: `getFrictionInfluencedSpeed`, in f32 as the jar computes
+/// it, on the vector `MoveControl` wrote. A body in either fluid strokes at the water's own `0.02`
+/// and not at the ground's `getSpeed`; on the ground a friction factor above the default's `0.6`
+/// divides the speed down. One expression, because the world's own sweep moves a body with the same
+/// stroke the mind's does.
+pub fn stroke(m: &Mob, medium: body::Fluid, on_ground: bool, f: f32) -> Vec3 {
+    let speed = if medium != body::Fluid::Air || !on_ground { 0.02f32 } else if f as f64 > 0.6 { m.speed * (0.21600002f32 / (f * f * f)) } else { m.speed };
+    body::input_vector(Vec3::new(m.sideways as f64, 0.0, m.forward as f64), speed, m.y_rot)
+}
+
+/// `LivingEntity.travel`: the medium's acceleration ([`stroke`]) on the input vector, then
+/// [`body::travel`]. `rest` is the calendar's promise that the ground is unchanged ([`Mob::idle`]):
+/// a body with nowhere to be ([`Mob::moving`]) then knows the clip's answer without a sweep — its
+/// horizontal move is below the box's last bit and its vertical points at the ground it stands on.
+/// The live tick always sweeps, so a stale `on_ground` over a removed block falls as the jar's does.
+/// No kind carries `Attributes.BOUNCINESS`.
 fn travel(world: &impl World, m: &mut Mob, rest: bool) {
     let medium = body::fluid(fluid_height(world, m.box_of(), crate::FluidKind::Water), fluid_height(world, m.box_of(), crate::FluidKind::Lava), m.row.eye);
     let f = if m.on_ground { math::modified_friction(world.block(body::below_cell(m.position)).friction, 1.0) } else { 1.0 };
-    // getFrictionInfluencedSpeed, in f32 as the jar computes it. A body in either fluid strokes at
-    // the water's own `0.02` and not at the ground's `getSpeed`.
-    let speed = if medium != body::Fluid::Air || !m.on_ground { 0.02f32 } else if f as f64 > 0.6 { m.speed * (0.21600002f32 / (f * f * f)) } else { m.speed };
-    m.velocity = m.velocity.plus(body::input_vector(Vec3::new(m.sideways as f64, 0.0, m.forward as f64), speed, m.y_rot));
+    let input = stroke(m, medium, m.on_ground, f);
+    m.velocity = m.velocity.plus(input);
     let known = rest && medium == body::Fluid::Air && !m.moving() && m.velocity.y <= 0.0;
     let (bounds, step, on_ground) = (m.box_of(), m.row.step, m.on_ground);
     let moved = body::travel(&mut m.position, &mut m.velocity, medium, f,
