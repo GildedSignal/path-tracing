@@ -303,17 +303,28 @@ pub mod death {
     /// The items carrying the `DEATH_PROTECTION` component the totem's row reads.
     pub const DEATH_PROTECTION: &[&str] = &["minecraft:totem_of_undying"];
 
-    /// `LivingEntity.checkTotemDeathProtection(DamageSource)`, the row `hurtServer@370` asks when
-    /// the hurt it applied left the body dead or dying: the first hand carrying a
-    /// `DEATH_PROTECTION` stack is the one spent (the caller shrinks it, the slots are its own),
-    /// `setHealth(1.0f)` (`@143`), every effect cleared then the totem's own granted (`@150`) behind
-    /// the one `random.nextFloat()` of `ApplyStatusEffectsConsumeEffect`.
+    /// `LivingEntity.checkTotemDeathProtection(DamageSource)` (`@0-172`), the row `hurtServer@379`
+    /// asks when the hurt it applied left the body dead or dying: a source carrying
+    /// `BYPASSES_INVULNERABILITY` answers `false` (`@0-11`); the hands walk in
+    /// `InteractionHand.values()` order and the first stack whose `DEATH_PROTECTION` component is
+    /// present is copied and spent (`@12-85`); `setHealth(1.0f)` (`@142-146`) then
+    /// `DeathProtection.applyEffects` (`@147-150`) walks the component's `death_effects` in the list's
+    /// order (`@0-47`). The stat, the criterion and the vibration a found stack screens (`@92-139`)
+    /// are the server's ledger: the law holds no row for them.
+    ///
+    /// That list is `DeathProtection.TOTEM_OF_UNDYING` (`<clinit> @38-109`):
+    /// `ClearAllStatusEffectsConsumeEffect` (`@0-4`: `removeAllEffects`, the book cleared through its
+    /// removal hooks, never a `tickServer`), then one `ApplyStatusEffectsConsumeEffect` (`@0-79`)
+    /// holding `REGENERATION 900/1`, `ABSORPTION 100/1` and `FIRE_RESISTANCE 800/0` (`@53-94`) behind
+    /// the one `nextFloat` its probability `1.0f` draws.
     ///
     /// `hands` is what the main hand (the selected hotbar slot) and the off hand (slot 40) hold.
     /// `bypasses_invulnerability` is the source's tag (`out_of_world`, `generic_kill`): the totem
-    /// does not buy a body back from those (`@0`). FIRE_RESISTANCE (800 ticks) is the totem's third
-    /// effect and `EffectKind` holds no row for it yet, so a fire hurt inside those ticks is where
-    /// the judge would name the third.
+    /// does not buy a body back from those (`@0`).
+    ///
+    /// One parting stays named: the jar asks this inside the hurt, one draw after that hurt's own
+    /// (`hurtServer`'s sound, an armour break); the law asks at the head of the next tick
+    /// (`SimPlayer::spend_death_protection`) and so draws after them.
     pub fn check_totem_death_protection(
         state: &mut PlayerState,
         hands: [Option<&str>; 2],
@@ -323,19 +334,16 @@ pub mod death {
         if bypasses_invulnerability { return None; }
         let (hand, _) = [Hand::Main, Hand::Off].into_iter().zip(hands)
             .find(|(_, stack)| stack.is_some_and(|item| DEATH_PROTECTION.contains(&item)))?;
-        // `LivingEntity.setHealth`: `Mth.clamp(health, 0.0f, getMaxHealth())`.
+        // `LivingEntity.setHealth`: `Mth.clamp(health, 0.0f, getMaxHealth())`, before the effects.
         state.health = 1.0f32.clamp(0.0, state.max_health);
-        // `DeathProtection.applyEffects`: `ClearAllStatusEffects` — every instance leaves through
-        // the removal hook `tick_effects` runs on expiry, reached by spending its duration — then
-        // REGENERATION 900/1 and ABSORPTION 100/1 behind the one draw. The probability is 1.0, so
-        // the answer is never no; the draw happens because the game's random is a state the trace
-        // reads.
-        for instance in &mut state.effect_book { instance.duration = 0; }
-        let tick = state.t as i32;
-        state.tick_effects(tick);
+        // `ClearAllStatusEffects`: a clear is not a tick, so no instance fires as it leaves.
+        state.remove_all_effects();
         if random.next_float() < 1.0 {
+            // `DeathProtection.TOTEM_OF_UNDYING`'s `ApplyStatusEffectsConsumeEffect` list, in the
+            // jar's order (`<clinit> @53-94`).
             state.add_effect(EffectKind::Regeneration, 900, 1);
             state.add_effect(EffectKind::Absorption, 100, 1);
+            state.add_effect(EffectKind::FireResistance, 800, 0);
             state.effects = true;
         }
         Some(hand)
@@ -459,5 +467,36 @@ pub mod death {
         } else {
             Some(charges)
         }
+    }
+}
+
+#[cfg(test)]
+mod death_witnesses {
+    use super::death::{check_totem_death_protection, Hand};
+    use crate::{math::JavaRandom, EffectKind, PlayerState};
+
+    /// Jar: `DeathProtection.TOTEM_OF_UNDYING` (`<clinit> @38-109`) through `@142-150`: `setHealth`,
+    /// the clear, then the three instances in the list's order, behind one draw.
+    #[test]
+    fn the_totem_grants_the_components_effects_in_order() {
+        let mut state = PlayerState { health: 0.0, ..Default::default() };
+        // Poison and wither at the phase that fires now: a clear that ticked would debit them.
+        state.add_effect(EffectKind::Poison, 12, 1);
+        state.add_effect(EffectKind::Wither, 40, 0);
+        state.add_effect(EffectKind::HealthBoost, 100, 2);
+        state.effects = true;
+        let mut random = JavaRandom::new(7);
+        let hands = [None, Some("minecraft:totem_of_undying")];
+        assert_eq!(check_totem_death_protection(&mut state, hands, false, &mut random), Some(Hand::Off));
+        assert_eq!(state.health, 1.0, "setHealth(1.0f) lands and no effect ticks on the way out");
+        assert_eq!((state.max_health, state.absorption), (20.0, 8.0), "MAX_HEALTH left, ABSORPTION II granted");
+        let book: Vec<_> = state.effect_book.iter().map(|i| (i.kind, i.duration, i.amplifier)).collect();
+        assert_eq!(book, vec![(EffectKind::Regeneration, 900, 1),
+            (EffectKind::Absorption, 100, 1), (EffectKind::FireResistance, 800, 0)]);
+        assert!(state.effects);
+        // One draw: `ApplyStatusEffectsConsumeEffect.apply`'s `nextFloat` at probability 1.0f.
+        let mut twin = JavaRandom::new(7);
+        twin.next_float();
+        assert_eq!(random.next_double().to_bits(), twin.next_double().to_bits(), "one draw, no more");
     }
 }
