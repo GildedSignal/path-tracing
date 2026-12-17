@@ -18,6 +18,7 @@ import net.minecraft.tags.EntityTypeTags;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.*;
@@ -446,8 +447,11 @@ public final class ModelTable {
         System.out.println(rows.size()+" effects carry properties, "+modifiers+" attribute modifiers between them");
     }
 
-    // mob_kinds.tsv (the law's `mob::KINDS`): one row per kind outside MISC that `DefaultAttributes`
-    // holds a supplier for, in registry order. Every value is a getter's or a tag's answer.
+    // mob_kinds.tsv (the law's `mob::KINDS`): one row per kind `DefaultAttributes` holds a supplier
+    // for whose supplier carries `FOLLOW_RANGE`, in registry order — every kind a mob's AI runs, and
+    // only those: `Mob.createMobAttributes` puts `FOLLOW_RANGE` on each `Mob` subclass, and a `MISC`
+    // kind that carries one (`villager`, the three golems) is a `Mob` too. Every value is a getter's
+    // or a tag's answer.
     // `getAmbientSoundInterval` is no column: it is an instance method, and `HappyGhast`'s override
     // is not a constant. The cites are generated: each names its member's whole extent in this jar.
     static java.lang.classfile.MethodModel method(Class<?> c, String name) throws IOException {
@@ -470,9 +474,10 @@ public final class ModelTable {
         var rows=new ArrayList<String>();
         int[] counts=new int[4];
         for (EntityType<?> t:BuiltInRegistries.ENTITY_TYPE) {
-            if (t.getCategory()==MobCategory.MISC || !DefaultAttributes.hasSupplier(t)) continue;
-            String name=BuiltInRegistries.ENTITY_TYPE.getKey(t).toString();
+            if (!DefaultAttributes.hasSupplier(t)) continue;
             var s=DefaultAttributes.getSupplier((EntityType<? extends LivingEntity>)t);
+            if (!s.hasAttribute(Attributes.FOLLOW_RANGE)) continue;
+            String name=BuiltInRegistries.ENTITY_TYPE.getKey(t).toString();
             var d=t.getDimensions();
             boolean[] flags={t.fireImmune(),t.canSpawnFarFromPlayer(),undead.contains(name),burns.contains(name)};
             for (int i=0;i<4;i++) if (flags[i]) counts[i]++;
@@ -481,7 +486,7 @@ public final class ModelTable {
             for (var h:attributes) row.append('\t').append(s.hasAttribute(h)?String.format("%016x",Double.doubleToRawLongBits(s.getBaseValue(h))):"-");
             rows.add(row.toString());
         }
-        if (rows.size()!=86) throw new AssertionError(rows.size()+" kinds, not 86");
+        if (rows.size()!=90) throw new AssertionError(rows.size()+" kinds, not 90");
         var lines=new ArrayList<String>(List.of(
             cite(DefaultAttributes.class,"getSupplier"),cite(DefaultAttributes.class,"hasSupplier"),
             cite(AttributeSupplier.class,"hasAttribute"),cite(AttributeSupplier.class,"getBaseValue"),
@@ -492,7 +497,8 @@ public final class ModelTable {
         lines.add("# source: jar "+version+" data/minecraft/tags/entity_type/undead.json");
         lines.add("# source: jar "+version+" data/minecraft/tags/entity_type/burn_in_daylight.json");
         lines.addAll(List.of(
-            "# mob_kinds.tsv: one row per kind outside MISC with a `DefaultAttributes` supplier, in registry",
+            "# mob_kinds.tsv: one row per kind with a `DefaultAttributes` supplier that carries",
+            "# `FOLLOW_RANGE` (a `Mob`'s AI reads it), in registry",
             "# order. Floats are raw bits (f32 = 8 hex, f64 = 16); an attribute is the supplier's base value,",
             "# or `-` where the supplier lacks it. `undead` and `burns` are the `undead` and `burn_in_daylight`",
             "# tags; `Mob.aiStep` reads the second.",

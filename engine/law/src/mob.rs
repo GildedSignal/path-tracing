@@ -34,7 +34,8 @@
 //! The four numbers a kind's cadences come down to ([`Cadences`]) are read where they act.
 //! ## The kinds
 //!
-//! `KINDS` holds the 86 kinds `EntityTypes` registers outside `MISC`, in registry-id order, each a
+//! `KINDS` holds the 90 kinds whose `DefaultAttributes` supplier carries `FOLLOW_RANGE` — every kind
+//! a mob's AI runs, `MISC` ones included — in registry-id order, each a
 //! `const Row` read from the jar: its numbers are its `tests/data/mob_kinds.tsv` row ([`kind`]), and
 //! its goals are the ones its selectors hold, `&[]` where none of them is a `Rule`. A row names a
 //! goal only where a [`Rule`] implements it —
@@ -271,6 +272,11 @@ pub const CHICKEN: Row = kind("minecraft:chicken", &[slot(5, MOVE, Rule::Stroll 
 /// No other goal its selectors hold has a row yet: FollowFlockLeaderGoal(5).
 pub const COD: Row = kind("minecraft:cod", &[]);
 
+/// `EntityTypes.COPPER_GOLEM`.
+/// No goal at all to name: the kind holds no `registerGoals`, so its AI is a Brain's
+/// (`CopperGolemAi`), which no `Rule` reads.
+pub const COPPER_GOLEM: Row = kind("minecraft:copper_golem", &[]);
+
 /// `EntityTypes.CREAKING`.
 pub const CREAKING: Row = kind("minecraft:creaking", &[]);
 
@@ -364,6 +370,11 @@ pub const HUSK: Row = kind("minecraft:husk", &[slot(3, MOVE | LOOK, Rule::Melee 
 /// No other goal its selectors hold has a row yet: FloatGoal(0) SpellcasterIllager$SpellcasterCastingSpellGoal(1) AvoidEntityGoal(3) Illusioner$IllusionerMirrorSpellGoal(4) Illusioner$IllusionerBlindnessSpellGoal(5) RangedBowAttackGoal(6) RandomStrollGoal(8) LookAtPlayerGoal(9) LookAtPlayerGoal(10).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3).
 pub const ILLUSIONER: Row = kind("minecraft:illusioner", &[]);
+
+/// `EntityTypes.IRON_GOLEM`.
+/// No goal its selectors hold has a row yet: MeleeAttackGoal(1, 1.0, followingTargetEvenIfNotSeen = true — the one flag `Rule::Melee` does not carry) MoveTowardsTargetGoal(2) MoveBackToVillageGoal(2) GolemRandomStrollInVillageGoal(4) OfferFlowerGoal(5) LookAtPlayerGoal(7) RandomLookAroundGoal(8). The wander and the walk home are their own classes over a village's points of interest, not `WaterAvoidingRandomStrollGoal`, and the two that move at a target need a player or a mob's body.
+/// Its target goals, which the caller's foe slice stands in for: DefendVillageTargetGoal(1) HurtByTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3) ResetUniversalAngerTargetGoal(4).
+pub const IRON_GOLEM: Row = kind("minecraft:iron_golem", &[]);
 
 /// `EntityTypes.LLAMA`: `Llama.registerGoals`'s rows a `Rule` holds: the shot at 3 — `RangedAttackGoal(this, 1.25, 40, 20.0f)`, whose `performRangedAttack` is `spit` — and the wander at 7 (0.7).
 /// `spit` is `Projectile.spawnProjectileUsingShoot(..., dx, dy + horiz, dz, 1.5f, 10.0f)`: a direction, not a pitch and yaw, so the row's shot is `body::spread` + `body::shoot` + `body::facing` — the three functions `body::launch` is made of — with the power and inaccuracy `shot llama 0` carries. `RangedAttackGoal`'s clamped distance factor is passed to `performRangedAttack` and dropped there, which is the jar's own code.
@@ -481,6 +492,11 @@ pub const SLIME: Row = kind("minecraft:slime", &[]);
 /// `EntityTypes.SNIFFER`.
 pub const SNIFFER: Row = kind("minecraft:sniffer", &[]);
 
+/// `EntityTypes.SNOW_GOLEM`.
+/// No goal its selectors hold has a row yet: RangedAttackGoal(1, 1.25, 20, 10.0f) — whose `performRangedAttack` shoots a `Snowball`, so its row is a `shot` this table does not carry — WaterAvoidingRandomStrollGoal(2, 1.0, 1.0000001E-5f) — the third argument is the water test's probability, which `stroll_point` holds at `0.001f`, so a `Stroll` row here would take the wrong branch once in a hundred thousand draws — LookAtPlayerGoal(3) RandomLookAroundGoal(4).
+/// Its target goals, which the caller's foe slice stands in for: NearestAttackableTargetGoal(1).
+pub const SNOW_GOLEM: Row = kind("minecraft:snow_golem", &[]);
+
 /// `EntityTypes.SPIDER`: `Spider.registerGoals`'s rows: the leap at 3 (`yd` 0.4f) and the wander at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) AvoidEntityGoal(2) Spider$SpiderAttackGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) Spider$SpiderTargetGoal(2) Spider$SpiderTargetGoal(3).
@@ -524,6 +540,11 @@ pub const TURTLE: Row = kind("minecraft:turtle", &[]);
 /// No other goal its selectors hold has a row yet: FloatGoal(0) Vex$VexChargeAttackGoal(4) Vex$VexRandomMoveGoal(8) LookAtPlayerGoal(9) LookAtPlayerGoal(10).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) Vex$VexCopyOwnerTargetGoal(2) NearestAttackableTargetGoal(3).
 pub const VEX: Row = kind("minecraft:vex", &[]);
+
+/// `EntityTypes.VILLAGER`.
+/// No goal at all to name: neither `Villager` nor `AbstractVillager` holds a `registerGoals`, so its
+/// AI is a Brain's (`VillagerGoalPackages`), which no `Rule` reads.
+pub const VILLAGER: Row = kind("minecraft:villager", &[]);
 
 /// `EntityTypes.VINDICATOR`: `Vindicator.registerGoals`'s row: `Melee` at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) AvoidEntityGoal(1) Vindicator$VindicatorBreakDoorGoal(2) AbstractIllager$RaiderOpenDoorGoal(3) Raider$HoldGroundAttackGoal(4) RandomStrollGoal(8) LookAtPlayerGoal(9) LookAtPlayerGoal(10).
@@ -581,7 +602,7 @@ pub const ZOMBIE_VILLAGER: Row = kind("minecraft:zombie_villager", &[slot(3, MOV
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(5).
 pub const ZOMBIFIED_PIGLIN: Row = kind("minecraft:zombified_piglin", &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-pub const KINDS: [(&str, &Row); 86] = [
+pub const KINDS: [(&str, &Row); 90] = [
     ("minecraft:allay", &ALLAY),
     ("minecraft:armadillo", &ARMADILLO),
     ("minecraft:axolotl", &AXOLOTL),
@@ -596,6 +617,7 @@ pub const KINDS: [(&str, &Row); 86] = [
     ("minecraft:cave_spider", &CAVE_SPIDER),
     ("minecraft:chicken", &CHICKEN),
     ("minecraft:cod", &COD),
+    ("minecraft:copper_golem", &COPPER_GOLEM),
     ("minecraft:cow", &COW),
     ("minecraft:creaking", &CREAKING),
     ("minecraft:creeper", &CREEPER),
@@ -619,6 +641,7 @@ pub const KINDS: [(&str, &Row); 86] = [
     ("minecraft:horse", &HORSE),
     ("minecraft:husk", &HUSK),
     ("minecraft:illusioner", &ILLUSIONER),
+    ("minecraft:iron_golem", &IRON_GOLEM),
     ("minecraft:llama", &LLAMA),
     ("minecraft:magma_cube", &MAGMA_CUBE),
     ("minecraft:mooshroom", &MOOSHROOM),
@@ -645,6 +668,7 @@ pub const KINDS: [(&str, &Row); 86] = [
     ("minecraft:skeleton_horse", &SKELETON_HORSE),
     ("minecraft:slime", &SLIME),
     ("minecraft:sniffer", &SNIFFER),
+    ("minecraft:snow_golem", &SNOW_GOLEM),
     ("minecraft:spider", &SPIDER),
     ("minecraft:squid", &SQUID),
     ("minecraft:stray", &STRAY),
@@ -655,6 +679,7 @@ pub const KINDS: [(&str, &Row); 86] = [
     ("minecraft:tropical_fish", &TROPICAL_FISH),
     ("minecraft:turtle", &TURTLE),
     ("minecraft:vex", &VEX),
+    ("minecraft:villager", &VILLAGER),
     ("minecraft:vindicator", &VINDICATOR),
     ("minecraft:wandering_trader", &WANDERING_TRADER),
     ("minecraft:warden", &WARDEN),
@@ -744,6 +769,10 @@ pub struct Mob {
     count: [i32; SLOTS],
     /// `Mob.ambientSoundTime`.
     pub ambient: i32,
+    /// `Blaze.nextHeightOffsetChangeTick`: the ticks until `customServerAiStep` draws its height
+    /// offset again. A blaze's constructor starts it at `1`, which is every kind's start here — a
+    /// kind whose [`Schedule::height`] is `0` never reads it.
+    pub breathe: i32,
     /// The point the running goal wants walked to.
     pub wanted: Option<Vec3>,
     /// The body the melee chases, as an index into the tick's slice.
@@ -765,7 +794,7 @@ impl Mob {
         Self {
             row, position, velocity: Vec3::default(), y_rot: 0.0, on_ground: false, horizontal_collision: false,
             speed: 0.0, forward: 0.0, sideways: 0.0, jumping: false, no_jump_delay: 0, tick_count: 0, game_time: 0, id,
-            no_action_time: 0, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, wanted: None, target: None,
+            no_action_time: 0, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, breathe: 1, wanted: None, target: None,
             ticks_until_next_attack: 0, last_can_use_check: 0, attack_time: -1, see_time: 0, speed_modifier: 0.0,
         }
     }
@@ -875,6 +904,13 @@ pub enum Rule {
     /// `FloatGoal`: held while the body is in water past `getFluidJumpThreshold`; its tick, every
     /// tick, asks the jump on `nextFloat() < 0.8f`.
     Float,
+    /// A goal whose `canUse` is one draw against its own bound and whose `start` is a gap: a sheep's
+    /// `EatBlockGoal` (`nextInt(adjustedTickDelay(isBaby ? 50 : 1000))`, then the cell at the feet or
+    /// under them for grass) and an enderman's `EndermanTakeBlockGoal`
+    /// (`nextInt(adjustedTickDelay(20))`, then the cell it carries). Both eat or carry a block — a
+    /// world edit no `Row` holds — so the draw is read and nothing starts; the bound is the jar's own
+    /// number, halved where `Goal.reducedTickDelay` halves it.
+    Gate { bound: i32 },
     /// `WaterAvoidingRandomStrollGoal`: a hundred ticks of no action close it, then one draw in
     /// `reduced(interval)`, then the point ([`stroll_point`]) `xz` out and `y` up or down. `start`
     /// walks there at `speed_modifier`; held while the route lasts.
@@ -908,12 +944,45 @@ pub enum Rule {
     Seek,
 }
 
-/// A kind's schedule: `getAmbientSoundInterval` (`Mob` 80, `Animal` 120), whether it burns in
-/// daylight (`EntityTypeTags.BURN_IN_DAYLIGHT`, `Mob.aiStep`'s `burnUndead`), and its two selectors
-/// in the order `registerGoals` added them. `GoalSelector.availableGoals` is a `LinkedHashSet`, so
-/// the walk is insertion order and a priority only decides who may replace whom.
+/// A kind's schedule: `getAmbientSoundInterval` (`Mob` 80, `Animal` 120), what its ambient sound
+/// spends, whether it burns in daylight (`EntityTypeTags.BURN_IN_DAYLIGHT`, `Mob.aiStep`'s
+/// `burnUndead`), its `customServerAiStep`'s height offset if it has one ([`Schedule::height`]), and
+/// its two selectors in the order `registerGoals` added them.
+/// `GoalSelector.availableGoals` is a `LinkedHashSet`, so the walk is insertion order and a priority
+/// only decides who may replace whom.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Schedule { pub ambient: i32, pub burns: bool, pub targets: &'static [Slot], pub goals: &'static [Slot] }
+pub struct Schedule {
+    pub ambient: i32,
+    pub voice: Voice,
+    pub burns: bool,
+    /// `Blaze.customServerAiStep`'s height offset: the count `nextHeightOffsetChangeTick` is reset to
+    /// (`100`), and one `triangle(0.5, 0.5)` — two `nextDouble`s, since `triangle` is
+    /// `center + spread * (nextDouble() - nextDouble())` — when it comes round. The constructor starts
+    /// the count at `1`, so the first tick draws it; `0` is a kind with no such step. The offset is a
+    /// flyer's height, which no `Row` carries: the draws are read and the value dropped.
+    pub height: i32,
+    pub targets: &'static [Slot],
+    pub goals: &'static [Slot],
+}
+
+/// `Mob.baseTick`'s ambient hit, `resetAmbientSoundTime()` then `playAmbientSound()`: the gate is one
+/// `nextInt(1000)` on every tick, and what the hit spends past the reset is the kind's own
+/// `playAmbientSound` → `makeSound(getAmbientSound())` → `playSound(..., getVoicePitch())`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Voice {
+    /// `getAmbientSound` is `Mob`'s own: null. `Creeper` never overrides it, so its hit plays nothing
+    /// and draws nothing — `makeSound(null)` returns before the pitch.
+    Silent,
+    /// One event whatever the body's state (`Sheep`'s bleat, `Blaze`'s, `EnderMan`'s scream or
+    /// ambient, `Zombie`'s, `Skeleton`'s): the hit is `LivingEntity.getVoicePitch`'s two
+    /// `nextFloat`s, `(f - f) * 0.2f + 1.0f`.
+    Plain,
+    /// `Wolf.getAmbientSound`: a growl while angry, and otherwise one `nextInt(3)` that picks among
+    /// the whine, the pant and the ambient — then the same two-floats pitch. A wolf nothing has hurt
+    /// is not angry (the anger is a hurt's, which a lone body's tick does not carry), so the hit is
+    /// one `nextInt(3)` and two `nextFloat`s.
+    Wolf,
+}
 
 pub const fn slot(priority: u8, flags: u8, rule: Rule) -> Slot { Slot { priority, flags, rule } }
 
@@ -964,7 +1033,7 @@ pub const LAVA_FIRE_TICKS: i32 = 300;
 /// the same four one priority on (0, 6, 7, 8), which replaces nobody differently. Panic, breed,
 /// tempt and follow-parent draw nothing until a hurt, a partner, a held food or a parent holds them,
 /// and the law's bodies have none of the four.
-pub const GRAZER: Schedule = Schedule { ambient: 120, burns: false, targets: &[], goals: &[
+pub const GRAZER: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, targets: &[], goals: &[
     slot(0, JUMP, Rule::Float),
     slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
     slot(6, LOOK, Rule::Look { range: 6.0 }),
@@ -974,7 +1043,7 @@ pub const GRAZER: Schedule = Schedule { ambient: 120, burns: false, targets: &[]
 /// `Zombie.registerGoals` then `addBehaviourGoals`: the turtle egg 4, look 8, look around 8, then the
 /// attack 2 and the village walk 6 (no draw before a target or a village) and the stroll 7. Its
 /// targets: hurt-by 1 (no draw), then players 2, villagers 3, golems 3 and baby turtles 5.
-pub const ZOMBIE_SCHEDULE: Schedule = Schedule { ambient: 80, burns: true,
+pub const ZOMBIE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: true, height: 0,
     targets: &[
         slot(2, TARGET, Rule::Hunt { player: true }),
         slot(3, TARGET, Rule::Hunt { player: false }),
@@ -992,7 +1061,7 @@ pub const ZOMBIE_SCHEDULE: Schedule = Schedule { ambient: 80, burns: true,
 /// `AbstractSkeleton.registerGoals`: restrict-sun 2, flee-sun 3 and avoid-wolf 3 (no draw before a
 /// fire or a wolf), the stroll 5, look 6, look around 6; the bow goal `reassessWeaponGoal` adds draws
 /// nothing without a target. Its targets: hurt-by 1, then players 2, golems 3 and baby turtles 3.
-pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, burns: true,
+pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: true, height: 0,
     targets: &[
         slot(2, TARGET, Rule::Hunt { player: true }),
         slot(3, TARGET, Rule::Hunt { player: false }),
@@ -1020,6 +1089,92 @@ pub fn absorb(amount: f32, armor: f32) -> f32 {
     (amount * (1.0f32 - cover / 25.0f32)).max(0.0)
 }
 
+/// `Sheep.registerGoals`: float 0, the graze 5, the stroll 6, look 7 (six), look around 8. Panic 1,
+/// breed 2, tempt 3 and follow-parent 4 draw nothing at a lone sheep on stone (a hurt, a partner, a
+/// held wheat or a parent, none of which the law's bodies have), so the row is `&[]` and this list is
+/// the whole of its draws. The graze is the one goal a sheep holds that a cow does not, and it is the
+/// whole of the extra draw a sheep's idle turn spends: four, where a cow's spends three.
+pub const SHEEP_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, targets: &[], goals: &[
+    slot(0, JUMP, Rule::Float),
+    slot(5, MOVE | LOOK | JUMP, Rule::Gate { bound: 1000 }),
+    slot(6, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
+    slot(7, LOOK, Rule::Look { range: 6.0 }),
+    slot(8, MOVE | LOOK, Rule::LookAround),
+]};
+
+/// `Wolf.registerGoals`: float 1, the leap 4 (`yd` 0.4f), the melee 5, the stroll 8, look 10 (eight),
+/// look around 10; the sit, the avoid-llama, the follow-owner, the breed and the beg draw nothing
+/// without an owner, a llama, a partner or a held bone. Its targets: owner-hurt-by 1, owner-hurt 2,
+/// hurt-by 3 (none of them draws without an owner or a hurt), players 4, animals 5, turtles 6,
+/// skeletons 7 (one draw in `reduced(10)` each) and the anger reset 8 (no draw), which is four draws
+/// a turn — seven with the stroll's and the two looks'. The melee at 5 is no slot, for
+/// [`CREEPER_SCHEDULE`]'s reason.
+pub const WOLF_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Wolf, burns: false, height: 0,
+    targets: &[
+        slot(4, TARGET, Rule::Hunt { player: true }),
+        slot(5, TARGET, Rule::Hunt { player: false }),
+        slot(6, TARGET, Rule::Hunt { player: false }),
+        slot(7, TARGET, Rule::Hunt { player: false }),
+    ],
+    goals: &[
+        slot(1, JUMP, Rule::Float),
+        slot(4, JUMP | MOVE, Rule::Leap { yd: 0.4f32 }),
+        slot(8, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
+        slot(10, LOOK, Rule::Look { range: 8.0 }),
+        slot(10, MOVE | LOOK, Rule::LookAround),
+    ],
+};
+
+/// `Creeper.registerGoals`: float 1, swell 2 (nothing swells without a fuse lit), the two avoids 3
+/// (an ocelot and a cat), the melee 4, the stroll 5 (0.8), look 6 (eight), look around 6; its targets
+/// are players 1 (one draw in `reduced(10)`) and hurt-by 2 (no draw). Four draws a turn.
+///
+/// The melee is not a slot here: `MeleeAttackGoal.canUse` draws nothing (its two draws are in `tick`,
+/// and a goal that never starts never ticks), while `Rule::Melee` stands in for a *target* goal the
+/// law has no row of — which the target selector's `Hunt` is here. A schedule with both would draw
+/// twice for one goal. Named, not doubled.
+pub const CREEPER_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Silent, burns: false, height: 0,
+    targets: &[slot(1, TARGET, Rule::Hunt { player: true })],
+    goals: &[
+        slot(1, JUMP, Rule::Float),
+        slot(5, MOVE, Rule::Stroll { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 }),
+        slot(6, LOOK, Rule::Look { range: 8.0 }),
+        slot(6, MOVE | LOOK, Rule::LookAround),
+    ],
+};
+
+/// `EnderMan.registerGoals`: float 0, the freeze-when-looked-at 1 (a player's stare, which the law has
+/// no look control for), the melee 2, the stroll 7, look 8 (eight), look around 8, the block it puts
+/// back 10 (nothing carried: no draw) and the block it takes 11 (one draw in `reduced(20)`); its
+/// targets are the look-for-player 1 (no draw), hurt-by 2 (no draw), endermites 3 (one draw in
+/// `reduced(10)`) and the anger reset 4 (no draw). Five draws a turn. The melee at 2 is no slot, for
+/// [`CREEPER_SCHEDULE`]'s reason.
+pub const ENDERMAN_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 0,
+    targets: &[slot(3, TARGET, Rule::Hunt { player: false })],
+    goals: &[
+        slot(0, JUMP, Rule::Float),
+        slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
+        slot(8, LOOK, Rule::Look { range: 8.0 }),
+        slot(8, MOVE | LOOK, Rule::LookAround),
+        slot(11, MOVE, Rule::Gate { bound: 20 }),
+    ],
+};
+
+/// `Blaze.registerGoals`: the attack 4 (a target, which the caller's foe slice stands in for), the
+/// restriction walk 5 (no restriction), the stroll 7 (`WaterAvoidingRandomStrollGoal(this, 1.0, 0.0f)`
+/// — the water test's probability is zero, so the float is drawn and `LandRandomPos` always taken),
+/// look 8 (eight), look around 8; its targets: hurt-by 1 (no draw) and players 2 (one draw in
+/// `reduced(10)`). Four draws a turn, and `height`'s two doubles on the tick that count comes round —
+/// the first tick, and every hundredth after.
+pub const BLAZE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 100,
+    targets: &[slot(2, TARGET, Rule::Hunt { player: true })],
+    goals: &[
+        slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
+        slot(8, LOOK, Rule::Look { range: 8.0 }),
+        slot(8, MOVE | LOOK, Rule::LookAround),
+    ],
+};
+
 /// The kinds whose schedule is read from the jar and measured against nature, by `EntityTypes` name.
 pub fn schedule(kind: &str) -> Option<&'static Schedule> {
     let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
@@ -1027,6 +1182,11 @@ pub fn schedule(kind: &str) -> Option<&'static Schedule> {
         "cow" | "pig" => Some(&GRAZER),
         "zombie" => Some(&ZOMBIE_SCHEDULE),
         "skeleton" => Some(&SKELETON_SCHEDULE),
+        "sheep" => Some(&SHEEP_SCHEDULE),
+        "wolf" => Some(&WOLF_SCHEDULE),
+        "creeper" => Some(&CREEPER_SCHEDULE),
+        "enderman" => Some(&ENDERMAN_SCHEDULE),
+        "blaze" => Some(&BLAZE_SCHEDULE),
         _ => None,
     }
 }
@@ -1044,8 +1204,9 @@ pub struct Senses<'a> {
     pub foes: &'a [Body],
 }
 
-/// The goals a body can hold: a selector's slots, the target selector's first.
-pub const SLOTS: usize = 8;
+/// The goals a body can hold: a selector's slots, the target selector's first. Nine, because a wolf
+/// holds four target slots and five that draw — `Zombie`'s four and three are the next widest.
+pub const SLOTS: usize = 9;
 
 // ---------------------------------------------------------------------------------------------
 // The points a goal draws.
@@ -1104,11 +1265,24 @@ impl Mob {
         let time = self.ambient;
         self.ambient += 1;
         if r.next_int(1000) < time {
-            self.ambient = -s.ambient;          // resetAmbientSoundTime, then getVoicePitch's two
-            r.next_float();
-            r.next_float();
+            self.ambient = -s.ambient;          // resetAmbientSoundTime, then playAmbientSound
+            match s.voice {
+                Voice::Silent => {}                       // makeSound(null) returns at once
+                Voice::Plain => { r.next_float(); r.next_float(); }   // getVoicePitch's two
+                Voice::Wolf => { r.next_int(3); r.next_float(); r.next_float(); }
+            }
         }
         let float = self.ai(s.targets, s.goals, world, senses, r, &mut Step::default());
+        // `Mob.serverAiStep`: `PathNavigation.tick`, then `customServerAiStep`, then the controls —
+        // the one step a kind owns past its goals.
+        if s.height > 0 {
+            self.breathe -= 1;
+            if self.breathe <= 0 {
+                self.breathe = s.height;
+                r.next_double();                    // RandomSource.triangle(0.5, 0.5)
+                r.next_double();
+            }
+        }
         self.steer(world);
         float
     }
@@ -1170,6 +1344,7 @@ impl Mob {
         let near = |range: f64| s.player.is_some_and(|d| d <= range * range);
         match rule {
             Rule::Float => s.floats,
+            Rule::Gate { bound } => { r.next_int(clock::reduced(bound)); false }
             Rule::Look { range } => r.next_float() < 0.02f32 && near(range),
             Rule::LookAround => r.next_float() < 0.02f32,
             Rule::Hunt { player } => r.next_int(clock::reduced(10)) == 0 && player && near(self.row.follow),
@@ -1255,6 +1430,7 @@ impl Mob {
         let target = self.target.is_some_and(|t| t < s.foes.len());
         match rule {
             Rule::Float => s.floats,
+            Rule::Gate { .. } => false,                  // never starts, so never continues
             Rule::Look { range } => near(range) && self.count[i] > 0,
             Rule::LookAround => self.count[i] >= 0,
             Rule::Hunt { player } => player && near(self.row.follow),
