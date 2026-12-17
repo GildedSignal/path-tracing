@@ -638,6 +638,12 @@ enum HopperSuck<'a> {
 pub struct SimItem {
     /// The stack it carries, as the drop it came from names it: today only a cell's loot.
     pub stack: &'static str,
+    /// `ItemStack.getCount`: one for a drop the law pays stack by stack, the `Item` tag's for a
+    /// summon; a hopper or a hand that takes part of it leaves the rest here.
+    pub count: i32,
+    /// `ItemEntity.pickupDelay`: [`crate::items::DEFAULT_PICKUP_DELAY`] for a drop, zero for a
+    /// loaded body (`readAdditionalSaveData` reads an absent `PickupDelay` as `0`); the tick spends it.
+    pub pickup_delay: i32,
     pub body: crate::items::ItemBody,
     pub yaw: f32,
     pub removed: bool,
@@ -939,6 +945,8 @@ impl SimLivingEntity {
 pub const MINECART_WIDTH: f32 = 0.98;
 pub const MINECART_HEIGHT: f32 = 0.7;
 /// `EntityTypes.ARROW`'s `sized(0.5f, 0.5f)`.
+/// `EntityType.PLAYER`'s `sized(0.6f, 1.8f)` width; the height is the pose's.
+pub const PLAYER_WIDTH: f32 = 0.6;
 pub const ARROW_WIDTH: f32 = 0.5;
 pub const ARROW_HEIGHT: f32 = 0.5;
 
@@ -1023,6 +1031,9 @@ pub struct SimArrow {
     pub removed: bool,
     pub first_tick: i64,
     pub random: crate::math::JavaRandom,
+    /// `AbstractArrow.pickup == ALLOWED`: an arrow a survival player loosed, which its touch takes
+    /// back once it is grounded and still; a summoned arrow has no owner and is `DISALLOWED`.
+    pub pickup: bool,
 }
 
 impl SimArrow {
@@ -1144,6 +1155,34 @@ impl SimPlayer {
             self.slots.iter().filter(|(_, s)| s.count > 0).map(|(slot, s)| (*slot, *s)).collect();
         stacks.sort_by(|a, b| a.1.item.cmp(b.1.item));
         stacks
+    }
+
+    /// `Inventory.add(-1, stack)` for `count` of `item`: until nothing more moves, the first seat
+    /// with room for the same item (`getSlotWithRemainingSpace`: the selected hotbar slot, the off
+    /// hand, then `0..36`), else the first empty slot of `0..36` (`getFreeSlot`), each filled to
+    /// `min(maxStackSize, 99)`. An item the registry states no row for is an `Item.Properties` with
+    /// the default `64`. Returns what did not fit.
+    pub fn add_to_inventory(&mut self, item: &'static str, mut count: i32) -> i32 {
+        let cap = crate::items_law::row(item).map_or(64, |row| row.max_stack_size).min(crate::items::SLOT_CAP);
+        while count > 0 {
+            let room = |s: &Stack| s.item == item && s.count > 0 && s.count < cap;
+            let mut seats = [self.selected, crate::items::SLOT_OFFHAND as usize].into_iter().chain(0..36);
+            let seat = seats
+                .find(|at| self.slots.get(at).is_some_and(room))
+                .or_else(|| (0..36).find(|at| self.slots.get(at).map_or(true, |s| s.count <= 0)));
+            let Some(at) = seat else { break };
+            let stack = self.slots.entry(at).or_insert(Stack { item, count: 0 });
+            if stack.count <= 0 {
+                *stack = Stack { item, count: 0 };
+            }
+            let moved = count.min(cap - stack.count);
+            if moved <= 0 {
+                break;
+            }
+            stack.count += moved;
+            count -= moved;
+        }
+        count
     }
 
     /// `InteractionHand.values()`: the selected hotbar slot's stack and the off hand's (slot 40).
@@ -3632,20 +3671,21 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     /// The `entityInside` supplier: `addItem(hopper, thatItemEntity)` @557-587 for the one body
-    /// that entered — the whole stack, and the entity discarded when it fits. The law's item
-    /// bodies carry no count (the judge's summon names only the id), so the stack is one of the
-    /// named item; a remainder would shrink the entity's stack, which no field holds (named hole).
+    /// that entered — the whole stack, the entity discarded when it all fits, and a remainder left
+    /// as the entity's count. True when anything moved.
     fn hopper_suck_item(&mut self, at: usize, item: &mut SimItem) -> bool {
         if item.removed {
             return false;
         }
-        let mut stack = crate::containers::stack_of(item.stack, 1);
+        let mut stack = crate::containers::stack_of(item.stack, item.count);
         self.place_add_item(None, at, &mut stack, None);
         if stack.stock.empty() {
             item.removed = true;
             return true;
         }
-        false
+        let moved = stack.stock.amount != item.count;
+        item.count = stack.stock.amount;
+        moved
     }
 
     /// The slots a place's body exposes to a face: a brewing stand is a `WorldlyContainer`
@@ -5010,6 +5050,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             removed: false,
             first_tick,
             random: crate::math::JavaRandom::new(seed),
+            pickup: false,
         });
         idx
     }
@@ -5214,6 +5255,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     ) -> usize {
         let idx = self.spawn_item(at, stack);
         let item = &mut self.items[idx];
+        item.pickup_delay = 0;
         if let Some(motion) = motion {
             item.body.velocity = motion;
         }
@@ -5242,6 +5284,8 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         self.items.push(SimItem {
             stack,
+            count: 1,
+            pickup_delay: crate::items::DEFAULT_PICKUP_DELAY,
             body,
             yaw,
             removed: false,
@@ -5330,6 +5374,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             ticked += 1;
             let mut it = self.items[i].clone();
+            // `ItemEntity.tick`: the pickup delay counts down, a never-pickup body excepted.
+            if it.pickup_delay > 0 && it.pickup_delay != crate::items::INFINITE_PICKUP_DELAY {
+                it.pickup_delay -= 1;
+            }
             // `ItemEntity.tick 16` runs `Entity.tick` → `baseTick 100` → `updateFluidInteraction`
             // before anything else the item does, so the current's push meets the velocity the body
             // held and the fluid float then drags it like any other speed. `@484-494` runs the same
@@ -5643,18 +5691,31 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             if !removed {
                 let from = state.pos;
-                let alive = crate::projectiles::arrow_free_tick(&mut state, wet, wet_after);
-                // `Entity.move`'s clip over the segment the row wanted: a clip is `onHitBlock`, which
-                // backs the body off and grounds it.
-                let wanted = state.pos.minus(from);
-                let moved = self.swept_move(arrow_box(from), wanted, 0.0);
-                if moved != wanted {
-                    state.pos = from.plus(moved);
-                    crate::projectiles::arrow_hit_block(&mut state);
+                // `AbstractArrow.tick @398-484`: a flying arrow turns toward the velocity it starts
+                // the move with (the water's inertia already in it), before the move and its hit; a
+                // grounded one holds its facing.
+                if !state.in_ground {
+                    let mut facing = state.vel;
+                    if wet {
+                        crate::basis::body::ARROW.inertia(&mut facing);
+                    }
+                    (pitch, yaw) = crate::projectiles::arrow_face(pitch, yaw, facing, false);
                 }
-                let (x, y) = crate::projectiles::arrow_face(pitch, yaw, state.vel, false);
-                pitch = x;
-                yaw = y;
+                let alive = crate::projectiles::arrow_free_tick(&mut state, wet, wet_after);
+                // `Level.clipIncludingBorder(COLLIDER, Fluid.NONE)` down the segment the row wanted —
+                // a point's ray, not the box's sweep, so a wall stops the arrow at its face and not a
+                // half-width short — and a clip is `onHitBlock` at the ray's location, which backs the
+                // body off and grounds it.
+                let ctx = crate::CollisionContext::empty(from.y);
+                let ray = crate::basis::ray::clip(from, state.pos, crate::basis::ray::ClipFluidMode::None, |pos| {
+                    (self.world.collision_shape(pos, ctx), None, 0.0, false)
+                });
+                if ray.is_hit() {
+                    state.pos = ray.location();
+                    crate::projectiles::arrow_hit_block(&mut state);
+                    // The hit's sound: `arrow_hit_pitch` over one `nextFloat` of the arrow's own random.
+                    crate::projectiles::arrow_hit_pitch(self.arrows[i].random.next_float());
+                }
                 removed = !alive;
             }
             self.arrows[i].state = state;
@@ -6282,6 +6343,41 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         player.state.position = start;
         player.state.fall_distance = player.state.fall_distance.min(fall);
+        self.player_touch();
+    }
+
+    /// `Player.aiStep @115-146`: a living, non-spectator player touches every body its box grown by
+    /// `(1.0, 0.5, 1.0)` meets (`items::pickup_box`) — an item whose delay is spent goes into the
+    /// inventory (`ItemEntity.playerTouch`, whatever fits; the rest stays on the ground), and an
+    /// arrow grounded and done shaking goes back when it may (`AbstractArrow.playerTouch` →
+    /// `tryPickup`). `Player.take` sends a packet and draws nothing.
+    fn player_touch(&mut self) {
+        let Some(player) = self.player.as_ref() else { return };
+        if player.removed || player.state.health <= 0.0 || player.state.profile.invulnerable {
+            return;
+        }
+        let pose = player.state.pose;
+        let body = Aabb::from_bottom(player.state.position, PLAYER_WIDTH, pose.height());
+        let reach = crate::items::pickup_box(body, None);
+        for i in 0..self.items.len() {
+            let it = &self.items[i];
+            if it.removed || !crate::items::can_pickup(body, None, it.body.position, it.pickup_delay) {
+                continue;
+            }
+            let (item, count) = (it.stack, it.count);
+            let left = self.player.as_mut().map_or(count, |p| p.add_to_inventory(item, count));
+            self.items[i].count = left;
+            self.items[i].removed = left == 0;
+        }
+        for i in 0..self.arrows.len() {
+            let a = &self.arrows[i];
+            if a.removed || !a.state.in_ground || a.state.shake_time > 0 || !a.pickup || !reach.intersects(a.aabb()) {
+                continue;
+            }
+            if self.player.as_mut().is_some_and(|p| p.add_to_inventory("minecraft:arrow", 1) == 0) {
+                self.arrows[i].removed = true;
+            }
+        }
     }
 
     /// `BrushItem.onUseTick` @0-324, on the player's tick while the brush is held down: the hit is
@@ -6480,6 +6576,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let (pos, eye, pitch, yaw) =
             (player.state.position, player.state.pose.eye_height(), player.state.pitch, player.state.yaw);
         let (known, on_ground) = (player.state.movement_this_tick.unwrap_or_default(), player.state.on_ground);
+        let instabuild = player.state.profile.instabuild;
         self.take_entity_id();
         let mut source = crate::math::JavaRandom::new(self.unseeded_seed());
         crate::items::body_identity_draws(&mut source);
@@ -6509,6 +6606,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             removed: false,
             first_tick,
             random: source,
+            // `AbstractArrow(type, owner, …)`: a player's arrow is `ALLOWED`, and `BowItem` /
+            // `CrossbowItem` make it `CREATIVE_ONLY` for a player with infinite materials.
+            pickup: !instabuild,
         });
         self.arrows.len() - 1
     }

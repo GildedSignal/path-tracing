@@ -143,7 +143,7 @@ fn nbt_vec(nbt: &str, name: &str) -> Option<Vec3> {
 }
 
 /// The stack a `summon minecraft:item … {Item:{id:"minecraft:stone",count:1}}` carries: the law names
-/// a body by its stack, and the count is no field it has.
+/// a body by its item; the count is read beside it (`summon_body`).
 fn nbt_stack(nbt: &str) -> Option<&'static str> {
     let id = nbt_field(nbt_field(nbt, "Item")?, "id")?.trim_matches('"');
     id.starts_with("minecraft:").then(|| leak(id))
@@ -465,6 +465,9 @@ impl<'a> Law<'a> {
                 format!("summon {kind}: no Item tag to name the law's body by")
             })?;
             let i = self.world.spawn_item_loaded(at, stack, Some(motion), Some(yaw));
+            // `ItemStack.CODEC`'s `count`, one when the tag names none.
+            let count = nbt.and_then(|n| nbt_field(nbt_field(n, "Item")?, "count")).and_then(nbt_number);
+            self.world.items[i].count = count.map_or(1, |c| c as i32);
             return Ok(self.push(kind, Held::Item(i)));
         }
         let mut e = law::sim::SimLivingEntity::of_kind(kind)
@@ -901,9 +904,11 @@ impl<'a> Law<'a> {
                 let c = &self.world.carts[i];
                 (c.cart.position, c.cart.velocity, c.facing.yaw, c.on_ground, c.removed, format!("{:x}", c.random.state()))
             }
+            // `Entity.onGround` is written by `Entity.move` alone, and an arrow's `stepMoveAndHit`
+            // places it with `setPos`: stuck in a wall or a floor, it is never on the ground.
             Held::Arrow(i) => {
                 let a = &self.world.arrows[i];
-                (a.state.pos, a.state.vel, a.yaw, a.state.in_ground, a.removed, format!("{:x}", a.random.state()))
+                (a.state.pos, a.state.vel, a.yaw, false, a.removed, format!("{:x}", a.random.state()))
             }
             Held::Bullet(i) => {
                 let b = &self.world.bullets[i];
