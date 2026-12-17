@@ -56,9 +56,9 @@
 //! `bundle_insert`, `bundle_bar_width`), a square per scale the map's (`map_centre`, `map_rotation`,
 //! `water_brightness`, `land_brightness`), a repeat count on a clock the brush's (`Brush::brush`,
 //! `Brush::reset`, `brush_stroke`), and one boost window the steering's (`boost_duration`,
-//! `boost_factor`). The gates say one thing between them: the item takes one and the body says yes —
-//! `lodestone_click`, `LodestoneTracker::tick`, `name_tag_applies`, `knowledge_book_use`, `waxed`,
-//! `dye_sheep`/`dye_collar`/`dye_sign`.
+//! `boost_step`, and `mounts::boost_factor`, which the mount holds). The gates say one thing between
+//! them: the item takes one and the body says yes — `lodestone_click`, `LodestoneTracker::tick`,
+//! `name_tag_applies`, `knowledge_book_use`, `waxed`, `dye_sheep`/`dye_collar`/`dye_sign`.
 
 use crate::basis::cell::StateId;
 use crate::items::{Consumable, Stock};
@@ -245,7 +245,7 @@ const DYE_IDS: [&str; 16] = [
 /// `BucketItem@210`/`PotionItem@105-111` (`createFilledResult`).
 const REGISTRY: &[(&str, ItemRow)] = &[
     ("minecraft:stone", ItemRow::new(64).cell(UseOnCell::Place)),
-    ("minecraft:ender_pearl", ItemRow::new(16).cooldown(Cooldown::Ticks(20))),
+    ("minecraft:ender_pearl", ItemRow::new(16).cooldown(Cooldown::Ticks(crate::pearl::PEARL_COOLDOWN_TICKS))),
     ("minecraft:elytra", ItemRow::new(1).band(crate::elytra::ELYTRA_MAX_DAMAGE).keeps()),
     ("minecraft:water_bucket", ItemRow::new(1).cell(UseOnCell::Fluid).leaving("minecraft:bucket")),
     ("minecraft:bucket", ItemRow::new(16).cell(UseOnCell::Fluid)),
@@ -581,8 +581,9 @@ pub const WIND_CHARGE_SPREAD_DRAWS: usize = 0;
 
 // ================================================================================= fishing rod
 
-/// `Items.<clinit>`: `durability(64)` on the rod — one point a retract, and none for a cast.
-pub const FISHING_ROD_MAX_DAMAGE: i32 = 64;
+/// `Items.<clinit>`: `durability(64)` on the rod — one point a retract, and none for a cast. The row
+/// is `fishing::ROD_MAX_DAMAGE` read, not a second spelling of the 64.
+pub const FISHING_ROD_MAX_DAMAGE: i32 = crate::fishing::ROD_MAX_DAMAGE;
 
 /// `FishingRodItem.use @7-95`: with a hook out the use retracts it — `hurtAndBreak(retrieve(stack))`
 /// — and otherwise casts one through `spawnProjectile` for `ITEM_USED`. The rod states no
@@ -1089,13 +1090,9 @@ pub fn boost_step(boosting: bool, boost_time: i32, total: i32) -> (bool, i32) {
     (next <= total, next)
 }
 
-/// `boostFactor@0-32`: `1.0f + 1.15f * Mth.sin((boostTime / boostTimeTotal) * PI)`, and `1.0f` while
-/// nothing is boosting — the one speed multiplier the stick's boost applies.
-pub fn boost_factor(boosting: bool, boost_time: i32, total: i32) -> f32 {
-    if !boosting { return 1.0 }
-    let phase = boost_time as f32 / total as f32 * std::f32::consts::PI;
-    1.0 + 1.15 * crate::math::sin(phase as f64)
-}
+// The third steer read, `boostFactor@0-32`, is `mounts::boost_factor` — the mount is where
+// `ItemBasedSteering`'s state lives and `tests/jar.rs` holds it to the jar's rows, so this file does
+// not spell the sine twice.
 
 // ===================================================================================== honeycomb
 

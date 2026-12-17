@@ -969,9 +969,11 @@ fn a_name_tag_a_boost_a_book_and_a_dye_all_ask_the_body_first() {
     assert_eq!(items_law::boost_step(false, 500, 900), (false, 500), "the count only climbs while boosting");
     assert_eq!(items_law::boost_step(true, 139, 140), (true, 140));
     assert_eq!(items_law::boost_step(true, 140, 140), (false, 141), "the tick past the total ends it");
-    assert_eq!(items_law::boost_factor(false, 0, 0), 1.0, "no boost, no multiplier");
-    assert_eq!(items_law::boost_factor(true, 0, 140), 1.0, "sin(0) is zero: a boost starts at one");
-    assert!((items_law::boost_factor(true, 70, 140) - 2.15).abs() < 1e-4, "the peak is 1 + 1.15");
+    // The multiplier is the mount's: `ItemBasedSteering`'s state lives there and `tests/jar.rs` holds
+    // `mounts::boost_factor` to the jar's rows, so the stick's row does not spell the sine.
+    assert_eq!(law::mounts::boost_factor(false, 0, 0), 1.0, "no boost, no multiplier");
+    assert_eq!(law::mounts::boost_factor(true, 0, 140), 1.0, "sin(0) is zero: a boost starts at one");
+    assert!((law::mounts::boost_factor(true, 70, 140) - 2.15).abs() < 1e-4, "the peak is 1 + 1.15");
     let carrot = items_law::row("minecraft:carrot_on_a_stick").expect("the carrot row");
     let fungus = items_law::row("minecraft:warped_fungus_on_a_stick").expect("the fungus row");
     assert_eq!((carrot.use_cost.wear, fungus.use_cost.wear), (7, 1), "a pig's carrot wears seven, a strider's fungus one");
