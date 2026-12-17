@@ -1,19 +1,17 @@
-//! The sensor cell: a bounded integer field that a trigger set sets, announced through the cell it
-//! is attached to, and released by the one tick it owes.
+//! The sensor cell: a bounded integer field that a trigger set sets, announced through the cell it is
+//! attached to, and released by the one tick it owes.
 //!
-//! Nine behaviours are thirteen rows of one table, [`SENSORS`] — the plates, the buttons, the
-//! tripwire's wire and hook, the observer, the daylight detector, the target, the rail, the sculk
-//! sensor — column for column `data/sensors.tsv`, which the witness re-derives from the jar tables
-//! each row's provenance cites. The plate, the button and the tripwire are `world_hooks`'; the
-//! observer and the daylight detector `redstone`'s; the target `redstone::target`'s; the rail
-//! `block_hooks`'; the sculk sensor has no world caller yet. What separates them is data, never a
-//! case.
+//! Nine behaviours are thirteen rows of one table, [`SENSORS`] — the plates, the buttons, the tripwire's
+//! wire and hook, the observer, the daylight detector, the target, the rail, the sculk sensor — column for
+//! column `data/sensors.tsv`. The plate, the button and the tripwire are `world_hooks`'; the observer and
+//! the daylight detector `redstone`'s; the target `redstone::target`'s; the rail `block_hooks`'; the sculk
+//! sensor has no world caller yet. What separates them is data, never a case.
 //!
-//! `press`/`release` are the `clock`'s one step, [`Sensor::owed`]: a rising field re-reads itself on
-//! `press` (the plate's 20, the rail's 20), a falling one owes `release` (the wire's delay-0 echo),
-//! and [`Sensor::sense_tick`], [`Sensor::recheck`] and [`Sensor::fall_tick`] are that step gated by
-//! the one event that asks it. The announcement is the cell the block is attached to, and a row that
-//! announces neither states `support: None`.
+//! `press`/`release` are the `clock`'s one step, [`Sensor::owed`]: a rising field re-reads itself on `press`
+//! (the plate's 20, the rail's 20), a falling one owes `release` (the wire's delay-0 echo), and
+//! [`Sensor::sense_tick`], [`Sensor::recheck`] and [`Sensor::fall_tick`] are that step gated by the event
+//! that asks it. The announcement is the cell the block is attached to; a row that announces none states
+//! `support: None`.
 
 use crate::interact::{direct, Direction, Power};
 use crate::BlockPos;
@@ -114,30 +112,28 @@ pub enum Feedback {
 /// certificate: that is what `DetectorRail`'s `powered` and `SculkSensor`'s `phase_inactive` were.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Until {
-    /// The cell is the size of what it reads, so nothing inside it can move on its own: the plate,
-    /// the button, the wire, the hook, the observer. The certificate ends at an edit of the cell
-    /// (or, for the hook, at the run changing under it), and there is no deadline, because that
-    /// emptiness is the proof. The daylight detector is the column's one row whose field *does*
-    /// move on its own, and it moves on its block entity's cadence (`% 20` of the game clock,
-    /// [`daylight`]) rather than on a deadline this table could place.
+    /// The cell is the size of what it reads, so nothing inside it can move on its own: the plate, the
+    /// button, the wire, the hook, the observer. The certificate ends at an edit of the cell (or, for the
+    /// hook, at the run changing under it), and there is no deadline, because that emptiness is the proof.
+    /// The daylight detector is the column's one row whose field *does* move on its own, on its block
+    /// entity's cadence (`% 20` of the game clock, [`daylight`]) rather than on a deadline.
     Edit,
-    /// A box larger than its cause, with only a deadline to end it: the rail. `HOOK_DETECTOR_STEP`
-    /// row `1 0 1 0 0 0` is a powered rail whose cart has gone and the jar answers `NoOp` — a
-    /// **leave is not an event the port observes** through `entityInside` — so what bounds the claim
-    /// is `PRESSED_CHECK_PERIOD = 20` alone, and only an edit of the cell ends it early.
+    /// A box larger than its cause, with only a deadline to end it: the rail. `HOOK_DETECTOR_STEP` row
+    /// `1 0 1 0 0 0` is a powered rail whose cart has gone and the jar answers `NoOp` — a **leave is not an
+    /// event the port observes** through `entityInside` — so `PRESSED_CHECK_PERIOD = 20` alone bounds the
+    /// claim, and only an edit of the cell ends it early.
     Deadline,
-    /// A timed phase: the field's end is the scheduled cause the trigger put in the queue, and any
-    /// later event that re-arms the phase **cancels** that pending end. The sculk sensor's
-    /// `active_until`, and the target's: a hit schedules the reset (20 ticks for an arrow, 8 for
-    /// anything else) and a second hit replaces that end rather than adding one.
+    /// A timed phase: the field's end is the scheduled cause the trigger put in the queue, and any later
+    /// event that re-arms the phase **cancels** that pending end — the sculk sensor's `active_until` and the
+    /// target's: a hit schedules the reset (20 ticks for an arrow, 8 for anything else) and a second hit
+    /// replaces that end rather than adding one.
     Timer,
 }
 
 impl Until {
-    /// The entry this column makes, as the event it carries: a row whose certificate ends at an
-    /// edit owes **no** entry (that emptiness is the proof), a `Deadline` row owes a re-check and a
-    /// `Timer` row owes an end. This is the column read as the entry, so a row that says `Timer` is
-    /// the only thing that has to say so (`certificate::Cause` ↔ `Until`, one per row).
+    /// The entry this column makes, as the event it carries: an `Edit` row owes **no** entry (that emptiness
+    /// is the proof), a `Deadline` row owes a re-check, a `Timer` row an end (`certificate::Cause` ↔
+    /// `Until`, one per row).
     pub const fn cause(self) -> Option<deadline::Cause> {
         match self {
             Self::Edit => None,
@@ -146,11 +142,9 @@ impl Until {
         }
     }
 
-    /// Is a row's field a timed phase, whose pending end a second trigger **replaces** instead of
-    /// being refused a second request? One column read. The wheel's verb for it is
-    /// [`crate::certificate::Wheel::replace`]; the rows that state it (`detector_rail`, the two
-    /// targets, `sculk_sensor`) have no world caller yet — their blocks' tick arms and their trigger
-    /// paths are `block_hooks`' and `projectiles`', not this lane's.
+    /// Is a row's field a timed phase, whose pending end a second trigger **replaces** instead of being
+    /// refused a second request? The wheel's verb for it is [`crate::certificate::Wheel::replace`]; the rows
+    /// that state it (`detector_rail`, the two targets, `sculk_sensor`) have no world caller yet.
     pub const fn is_timer(self) -> bool {
         matches!(self, Self::Timer)
     }
@@ -192,9 +186,8 @@ impl Sensor {
         if up { self.press } else { self.release }
     }
 
-    /// The tick a cell owes at the field an event leaves it in, when the event is one it owes: the
-    /// one gate the three questions below are. `up` is where the cell now stands and `moved` is
-    /// whether the event moved it there, so no caller writes the gate out again.
+    /// The tick a cell owes at the field an event leaves it in, when the event is one it owes: the gate the
+    /// three questions below are. `up` is where the cell now stands, `moved` whether the event moved it there.
     pub const fn owed_when(self, up: bool, moved: bool) -> Option<u32> {
         if moved { self.owed(up) } else { None }
     }
@@ -253,14 +246,10 @@ impl Sensor {
         }
     }
 
-    /// The tick this row's cell next changes at, and what that change is: [`deadline::at`]'s one
-    /// number, the same arithmetic [`deadline::derive`] hands the wheel — no second schedule is
-    /// computed here to be read for its first crossing.
-    ///
-    /// `pressed` is the field the cell holds now, and it is the row's own column that says what the
-    /// cell owes next — `press` while the field stands, `release` when it has fallen, nothing where
-    /// the row states neither. This is the world's question, answered by the row and never re-asked
-    /// per tick; `None` is a result (a cell that owes nothing schedules nothing).
+    /// The tick this row's cell next changes at, and what that change is: [`deadline::at`]'s one number, the
+    /// same arithmetic [`deadline::derive`] hands the wheel — no second schedule is computed for its first
+    /// crossing. `pressed` is the field the cell holds now, and the row's own column says what it owes next;
+    /// `None` is a result (a cell that owes nothing schedules nothing).
     pub fn next_change(
         self,
         pos: BlockPos,
@@ -285,16 +274,16 @@ impl Sensor {
     }
 }
 
-/// The shape most rows share, written once: a box sense, `> 0 ? 15 : 0`, every face and no
-/// announcement of its own, the write's flags 3, no feedback, a certificate that ends at an edit.
-/// Each row below states only the columns it changes.
+/// The shape most rows share, written once: a box sense, `> 0 ? 15 : 0`, every face, no announcement of its
+/// own, flags 3, no feedback, a certificate that ends at an edit; each row below states only what it changes.
 const BOX: Sensor = Sensor {
     sense: Sense::Box, map: Map::Binary, face: Face::Every, support: None,
     press: None, release: None, flags: Some(3), feedback: Feedback::None, until: Until::Edit,
 };
 
-/// Wooden, stone and polished blackstone plates (`BasePressurePlateBlock`, `PressurePlateBlock`):
-/// a body in `TOUCH_AABB`, the signal out of the top, the cell below announced, pressed 20.
+/// Wooden, stone and polished blackstone plates (`BasePressurePlateBlock`, `PressurePlateBlock`): a body in
+/// `TOUCH_AABB`, the signal out of the top, the cell below announced, pressed 20 — the two weighted rows
+/// change the map and the hold, and nothing else.
 pub const PLATE_STANDARD: Sensor = Sensor {
     face: Face::Fixed(Direction::Up), support: Some(Support::Below), press: Some(20),
     flags: Some(2), feedback: Feedback::Level, ..BOX
@@ -307,8 +296,9 @@ pub const PLATE_WEIGHTED_LIGHT: Sensor = Sensor { map: Map::Weighted { max: 15 }
 /// Heavy weighted plates (`max_weight = 150`, pressed 10): one number differs.
 pub const PLATE_WEIGHTED_HEAVY: Sensor = Sensor { map: Map::Weighted { max: 150 }, ..PLATE_WEIGHTED_LIGHT };
 
-/// Stone and polished blackstone buttons (`ButtonBlock`, `ticksToStayPressed = 20`): a click or an
-/// arrow in its shape, out of the face it hangs by, into the cell it hangs on.
+/// Stone and polished blackstone buttons (`ButtonBlock`, `ticksToStayPressed = 20`): a click or an arrow in
+/// its shape, out of the face it hangs by, into the cell it hangs on — the twelve wooden buttons differ in
+/// the hold alone.
 pub const BUTTON_STONE: Sensor = Sensor {
     face: Face::State, support: Some(Support::Attached), press: Some(20), feedback: Feedback::Level, ..BOX
 };
@@ -316,12 +306,12 @@ pub const BUTTON_STONE: Sensor = Sensor {
 /// The twelve wooden buttons (`BUTTON_META`: 12 buttons, 30 ticks).
 pub const BUTTON_WOOD: Sensor = Sensor { press: Some(30), ..BUTTON_STONE };
 
-/// The tripwire wire (`TripWireBlock`): a body in its own shape, and the delay-0 echo — the one
-/// `release` in the table, which leaves a tick pending on the fall (`TRIPWIRE_TRACE/ew_leave_release`).
+/// The tripwire wire (`TripWireBlock`): a body in its own shape and the delay-0 echo — the table's one
+/// `release`, leaving a tick pending on the fall (`TRIPWIRE_TRACE/ew_leave_release`).
 pub const TRIPWIRE_WIRE: Sensor = Sensor { press: Some(10), release: Some(0), ..BOX };
 
-/// The tripwire hook (`TripWireHookBlock`): a `ray` over the run of ≤ 41 cells on its `FACING`,
-/// announced through the cell it hangs on, re-read every 10 (`TRIPWIRE_HOOK_SIGNAL` pins the face).
+/// The tripwire hook (`TripWireHookBlock`): a `ray` over the run of ≤ 41 cells on its `FACING`, announced
+/// through the cell it hangs on, re-read every 10 (`TRIPWIRE_HOOK_SIGNAL` pins the face).
 pub const TRIPWIRE_HOOK: Sensor = Sensor {
     sense: Sense::Run, face: Face::State, support: Some(Support::Attached), press: Some(10),
     feedback: Feedback::TwoBit, ..BOX

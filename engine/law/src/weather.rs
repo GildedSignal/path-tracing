@@ -1,11 +1,11 @@
 //! The sky: a slow global clock, the day's own clock, and the rows it answers about a cell.
 //!
-//! `Sky::advance` is **clock** rows — two timers count down a tick and toggle their switch on the
-//! tick they land on 0 (`Crossing`), the clear-weather timer cools onto its pin (`Cooldown`), the two
-//! levels ramp `0.01f` a tick and rest on the bound their switch names (`Crossing<f32>`).
-//! `precipitation_at` and `effect_at` are **cell** rows over a column: rain is global, but whether a
-//! *cell* gets it is the sky above it, an unobstructed column and the biome's temperature at that
-//! height. The rest is one cell's row of "what it does when the sky says Rain or Snow".
+//! `Sky::advance` is **clock** rows — two timers count down a tick and toggle their switch on the tick they
+//! land on 0 (`Crossing`), the clear-weather timer cools onto its pin (`Cooldown`), the two levels ramp
+//! `0.01f` a tick and rest on the bound their switch names (`Crossing<f32>`). `precipitation_at` and
+//! `effect_at` are **cell** rows over a column: rain is global, but whether a *cell* gets it is the sky above
+//! it, an unobstructed column and the biome's temperature at that height; the rest is one cell's row of "what
+//! it does when the sky says Rain or Snow".
 //!
 //! Jar: every constant and comparison below is read from `minecraft-26.2-server.jar`
 //! (`META-INF/versions/26.2/server-26.2.jar`, class major 69), cited as `Class.method@offset`; the
@@ -14,59 +14,55 @@
 
 use crate::basis::clock::{Crossing, COOLDOWN};
 
-/// `ServerLevel.<clinit>@15-24`: `RAIN_DELAY = UniformInt.of(12000, 180000)`.
+/// `ServerLevel.<clinit>@15-24`: `RAIN_DELAY = UniformInt.of(12000, 180000)`; `@27-36`:
+/// `RAIN_DURATION = UniformInt.of(12000, 24000)`; `@39-48`: `THUNDER_DELAY = UniformInt.of(12000, 180000)`;
+/// `@51-60`: `THUNDER_DURATION = UniformInt.of(3600, 15600)`.
 pub const RAIN_DELAY: (i32, i32) = (12000, 180000);
-/// `ServerLevel.<clinit>@27-36`: `RAIN_DURATION = UniformInt.of(12000, 24000)`.
 pub const RAIN_DURATION: (i32, i32) = (12000, 24000);
-/// `ServerLevel.<clinit>@39-48`: `THUNDER_DELAY = UniformInt.of(12000, 180000)`.
 pub const THUNDER_DELAY: (i32, i32) = (12000, 180000);
-/// `ServerLevel.<clinit>@51-60`: `THUNDER_DURATION = UniformInt.of(3600, 15600)`.
 pub const THUNDER_DURATION: (i32, i32) = (3600, 15600);
 
-/// `advanceWeatherCycle@282`/`@297`/`@337`/`@352`: `0.00999999977648258f`, the ramp's one step.
+/// `advanceWeatherCycle@282`/`@297`/`@337`/`@352`: `0.00999999977648258f`, the ramp's one step;
+/// `Mth.clamp`'s bounds for both levels (`advanceWeatherCycle@309-311`/`@364-366`), the top at `advanceWeatherCycle@310`/`@365`.
 pub const LEVEL_STEP: f32 = 0.01f32;
-/// `Mth.clamp`'s bounds for both levels (`advanceWeatherCycle@309-311`, `@364-366`).
 pub const LEVEL_MIN: f32 = 0.0f32;
-/// The top of both levels (`advanceWeatherCycle@310`/`@365`).
 pub const LEVEL_MAX: f32 = 1.0f32;
-/// `Level.isRaining@13-17`: `(double) getRainLevel(1.0f) > 0.2` — the threshold is a `double`.
+/// `Level.isRaining@13-17` (`(double) getRainLevel(1.0f) > 0.2`, the threshold a `double`) and
+/// `Level.isThundering@13-17` (`(double) getThunderLevel(1.0f) > 0.9`).
 pub const RAINING_LEVEL: f64 = 0.2;
-/// `Level.isThundering@13-17`: `(double) getThunderLevel(1.0f) > 0.9`.
 pub const THUNDERING_LEVEL: f64 = 0.9;
 
-/// `Biome.warmEnoughToRain@6-9`: `getTemperature(pos, seaLevel) >= 0.15f`.
-pub const SNOW_TEMPERATURE: f32 = 0.15f32;
+/// `Biome.warmEnoughToRain@6-9`: `getTemperature(pos, seaLevel) >= 0.15f`, and
 /// `Biome.getHeightAdjustedTemperature@16-20`: the falloff starts `seaLevel + 17`.
+pub const SNOW_TEMPERATURE: f32 = 0.15f32;
 pub const TEMPERATURE_FALLOFF_START: i32 = 17;
-/// `@76`: `0.0500000007450581f`, the per-block falloff's numerator.
+/// `@76`: `0.0500000007450581f`, the per-block falloff's numerator, over `40f` (`@79`) — the jar divides.
 pub const TEMPERATURE_FALLOFF: f32 = 0.05f32;
-/// `@79`: `40f`, its divisor — the jar divides, so the port divides.
 pub const TEMPERATURE_FALLOFF_DIVISOR: f32 = 40.0f32;
-/// `@39`/`@48`: the caller samples the temperature noise at `x / 93.0` and `z / 93.0`.
+/// `@39`/`@48`: the caller samples the temperature noise at `x / 93.0` and `z / 93.0`; `@56`: `8.0d`, its
+/// amplitude before it is narrowed to `f32`.
 pub const TEMPERATURE_NOISE_SCALE: f32 = 93.0f32;
-/// `@56`: `8.0d`, the noise's amplitude before it is narrowed to `f32`.
 pub const TEMPERATURE_NOISE_AMPLITUDE: f64 = 8.0;
 
-/// `Biome.shouldFreeze@39-41` and `Biome.shouldSnow@42-44`: block light `>= 10` stops both writes.
+/// `Biome.shouldFreeze@39-41` and `Biome.shouldSnow@42-44`: block light `>= 10` stops both writes;
+/// `IceBlock.randomTick@8-15` melts past `11 - lightDampening`; `SnowLayerBlock` tops out at 8 layers
+/// (`tickPrecipitation@129-131` writes `Math.min(max, 8)`).
 pub const PRECIPITATION_LIGHT_LIMIT: i32 = 10;
-/// `IceBlock.randomTick@8-15`: melt when `getBrightness(BLOCK, pos) > 11 - lightDampening`.
 pub const ICE_MELT_LIGHT: i32 = 11;
-/// `SnowLayerBlock` tops out at 8 layers; `tickPrecipitation@129-131` writes `Math.min(max, 8)`.
 pub const SNOW_LAYERS_MAX: i32 = 8;
-/// `CauldronBlock.shouldHandlePrecipitation@16-19`: rain `nextFloat() < 0.05f`.
-pub const CAULDRON_RAIN_CHANCE: f32 = 0.05f32;
-/// `CauldronBlock.shouldHandlePrecipitation@44-47`: snow `nextFloat() < 0.1f`.
-pub const CAULDRON_SNOW_CHANCE: f32 = 0.1f32;
+/// `CauldronBlock.shouldHandlePrecipitation@16-19`: rain `nextFloat() < 0.05f`,
+/// `CauldronBlock.shouldHandlePrecipitation@44-47`: snow `nextFloat() < 0.1f` — and
 /// `LayeredCauldronBlock.handlePrecipitation@22`: level 3 is full and never cycles.
+pub const CAULDRON_RAIN_CHANCE: f32 = 0.05f32;
+pub const CAULDRON_SNOW_CHANCE: f32 = 0.1f32;
 pub const CAULDRON_FULL_LEVEL: u8 = 3;
-/// `ServerLevel.tickChunk@45-52`: 16 `nextInt(48) == 0` draws per chunk, each a precipitation tick.
-/// The chunk tick is the world model's and no rule here runs it yet, so this row has no caller.
+/// `ServerLevel.tickChunk@45-52`: 16 `nextInt(48) == 0` draws per chunk, each a precipitation tick — the
+/// chunk tick is the world model's and no rule here runs it yet, so this row has no caller; its draw's bound
+/// is `ServerLevel.tickChunk@45-47`; `ServerLevel.tickThunder@52-60`: one strike per chunk tick when
+/// `nextInt(100000) == 0`; `LightningBolt.tick@133`: a normal-or-hard strike asks for `spawnFire(4)`.
 pub const PRECIPITATION_TRIES: i32 = 16;
-/// `ServerLevel.tickChunk@45-47`: the draw's bound.
 pub const PRECIPITATION_ODDS: i32 = 48;
-/// `ServerLevel.tickThunder@52-60`: one strike per chunk tick when `nextInt(100000) == 0`.
 pub const LIGHTNING_ODDS: i32 = 100000;
-/// `LightningBolt.tick@133`: a normal-or-hard strike asks for `spawnFire(4)`.
 pub const LIGHTNING_FIRE_SPREAD: u32 = 4;
 
 /// The world's own answers the clock reads: `Level.canHaveWeather` (the dimension has sky light),
