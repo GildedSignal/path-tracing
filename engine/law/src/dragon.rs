@@ -291,6 +291,10 @@ pub const ARENA_TICKET_LEVEL: i32 = 9;
 pub const DRAGON_SPAWN_Y: i32 = 128;
 pub const PLAYER_SCAN_RADIUS: f64 = 192.0;
 
+/// `EnderDragon.createAttributes`: `Attributes.MAX_HEALTH, 200.0` — the health a fresh fight gives its
+/// dragon, and the ceiling the crystal heal's gate ([`crate::crystal::heal`]) is short of.
+pub const MAX_HEALTH: f32 = 200.0;
+
 /// `ServerLevel.<init>@517` hands the fight `BlockPos.ZERO`; the podium sits at it.
 pub const ORIGIN: BlockPos = [0, 0, 0];
 
