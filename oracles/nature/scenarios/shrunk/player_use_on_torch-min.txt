@@ -1,6 +1,11 @@
 # player_use_on_torch-min: the smallest world that still parts where player_use_on_torch.txt does (oracles/nature/shrink.sh)
 # signature: REFUSED use_on: no law entry 
-# source: 10 lines, 256 cells; here: 3 lines, 0 cells
+# source: 10 lines, 256 cells; here: 6 lines, 1 cell
+# The shrink dropped the `player` and `hold` ops and the floor, which nature needs before a `use_on`
+# can be played (NO-NATURE): they are restored from the source, the floor as the one cell clicked.
 box -2 -2 -2 17 12 17
 ticks 2
+set 9 0 9 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 0 hold 0 minecraft:torch 1
 at 2 use_on 9 0 9 up main
