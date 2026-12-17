@@ -235,6 +235,7 @@ cow_into_water.txt PASS
 cow_on_ice.txt PASS
 cow_on_soul_sand-min.txt PASS
 cow_on_soul_sand.txt PASS
+cow_onto_hay-min-min-min.txt FAIL
 cow_onto_hay-min-min.txt FAIL
 cow_onto_hay-min.txt FAIL
 cow_onto_hay.txt PASS
@@ -407,6 +408,7 @@ player_hold.txt PASS
 player_hunger-min.txt PASS
 player_hunger.txt PASS
 player_look.txt PASS
+player_pearl_throw-min.txt FAIL
 player_pearl_throw.txt FAIL
 player_shield_arrow-min.txt PASS
 player_shield_arrow.txt FAIL
