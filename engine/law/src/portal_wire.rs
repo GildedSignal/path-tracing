@@ -63,22 +63,17 @@ impl Shape {
 }
 
 /// `PortalShape.getDistanceUntilEdgeAboveFrame`: how far the frame is along `dir`, walking only over
-/// inside cells that stand on the frame.
+/// inside cells that stand on the frame. The first cell the walk refuses is the frame — that is the
+/// distance — or nothing at all, which is `0`.
 fn distance_until_edge_above_frame(world: &impl WorldMut, pos: BlockPos, dir: Direction) -> i32 {
-    for i in 0..=FRAME_LIMIT {
+    let room = |i: i32| {
         let probe = dir.relative_by(pos, i);
-        let state = world.cell(probe);
-        if is_empty(state) {
-            if !is_frame(world.cell([probe[0], probe[1] - 1, probe[2]])) {
-                return 0;
-            }
-        } else if is_frame(state) {
-            return i;
-        } else {
-            return 0;
-        }
+        is_empty(world.cell(probe)) && is_frame(world.cell([probe[0], probe[1] - 1, probe[2]]))
+    };
+    match (0..=FRAME_LIMIT).find(|&i| !room(i)) {
+        Some(i) if is_frame(world.cell(dir.relative_by(pos, i))) => i,
+        _ => 0,
     }
-    0
 }
 
 /// `PortalShape.calculateBottomLeft`: the inside's low corner, after the search drops to the frame's
@@ -305,14 +300,7 @@ struct IntBounds {
 
 /// `BlockUtil.getLimit`: how many cells `dir` away satisfy `held`, at most `limit`.
 fn get_limit(held: &impl Fn(BlockPos) -> bool, from: BlockPos, dir: Direction, limit: i32) -> i32 {
-    let mut n = 0;
-    while n < limit {
-        if !held(dir.relative_by(from, n + 1)) {
-            break;
-        }
-        n += 1;
-    }
-    n
+    (1..=limit).take_while(|n| held(dir.relative_by(from, *n))).count() as i32
 }
 
 /// `BlockUtil.getMaxRectangleLocation`: the largest rectangle in a histogram, by a stack scan.
@@ -357,30 +345,25 @@ pub fn largest_rectangle_around(
 ) -> FoundRectangle {
     let held = |p: BlockPos| held(world.cell(p));
     let (neg1, neg2) = (axis1.opposite(), axis2.opposite());
-    let back1 = get_limit(&held, pos, neg1, limit1);
-    let fore1 = get_limit(&held, pos, axis1, limit1);
+    // One column of the histogram: the run held either way from `at`, each side capped by the
+    // column nearer to `pos`.
+    let run = |at: BlockPos, cap: IntBounds| IntBounds {
+        min: get_limit(&held, at, neg2, cap.min),
+        max: get_limit(&held, at, axis2, cap.max),
+    };
+    let (back1, fore1) = (get_limit(&held, pos, neg1, limit1), get_limit(&held, pos, axis1, limit1));
     let base = back1 as usize;
     let mut bounds = vec![IntBounds { min: 0, max: 0 }; base + 1 + fore1 as usize];
-    bounds[base] = IntBounds {
-        min: get_limit(&held, pos, neg2, limit2),
-        max: get_limit(&held, pos, axis2, limit2),
-    };
+    bounds[base] = run(pos, IntBounds { min: limit2, max: limit2 });
     let min_min = bounds[base].min;
-    for i in 1..=back1 as usize {
-        let previous = bounds[base - i + 1];
-        let at = neg1.relative_by(pos, i as i32);
-        bounds[base - i] = IntBounds {
-            min: get_limit(&held, at, neg2, previous.min),
-            max: get_limit(&held, at, axis2, previous.max),
-        };
-    }
-    for i in 1..=fore1 as usize {
-        let previous = bounds[base + i - 1];
-        let at = axis1.relative_by(pos, i as i32);
-        bounds[base + i] = IntBounds {
-            min: get_limit(&held, at, neg2, previous.min),
-            max: get_limit(&held, at, axis2, previous.max),
-        };
+    // Both legs are this one walk: away from `pos` on `axis1`, each column capped by its neighbour.
+    for (dir, step) in [(neg1, -1i32), (axis1, 1)] {
+        let leg = if step < 0 { back1 } else { fore1 };
+        for i in 1..=leg {
+            let at = dir.relative_by(pos, i);
+            let previous = bounds[(base as i32 + step * (i - 1)) as usize];
+            bounds[(base as i32 + step * i) as usize] = run(at, previous);
+        }
     }
     let (mut best_min, mut best_at, mut best_along, mut best_across) = (0, 0, 0, 0);
     let mut heights = vec![0i32; bounds.len()];

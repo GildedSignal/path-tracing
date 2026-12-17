@@ -220,18 +220,15 @@ fn to_radians(deg: f64) -> f64 {
     deg / 180.0 * std::f64::consts::PI
 }
 
-/// `Vec3.xRot(float)` using `Mth.cos/sin`.
-fn rotate_x(v: Vec3, angle: f32) -> Vec3 {
-    let cos = math::cos(angle as f64) as f64;
-    let sin = math::sin(angle as f64) as f64;
-    Vec3::new(v.x, v.y * cos + v.z * sin, v.z * cos - v.y * sin)
-}
-
-/// `Vec3.yRot(float)` using `Mth.cos/sin`.
-fn rotate_y(v: Vec3, angle: f32) -> Vec3 {
-    let cos = math::cos(angle as f64) as f64;
-    let sin = math::sin(angle as f64) as f64;
-    Vec3::new(v.x * cos + v.z * sin, v.y, v.z * cos - v.x * sin)
+/// `Vec3.xRot(float)` / `Vec3.yRot(float)` using `Mth.cos/sin`: one rotation, turning the two
+/// components named and leaving the third.
+fn rotate(v: Vec3, angle: f32, (b, c): (usize, usize)) -> Vec3 {
+    let (cos, sin) = (math::cos(angle as f64) as f64, math::sin(angle as f64) as f64);
+    let mut out = [v.x, v.y, v.z];
+    let (u, w) = (out[b], out[c]);
+    out[b] = u * cos + w * sin;
+    out[c] = w * cos - u * sin;
+    Vec3::new(out[0], out[1], out[2])
 }
 
 /// `PositionMoveRotation.calculateAbsolute @92-240` for `Relative.union(DELTA, ROTATION)`:
@@ -247,7 +244,7 @@ pub fn transit(
     let pitch = entry.pitch.clamp(-90.0, 90.0);
     let x_rot_angle = to_radians((entry.pitch - pitch) as f64) as f32;
     let y_rot_angle = to_radians((entry.yaw - yaw) as f64) as f32;
-    let velocity = rotate_y(rotate_x(entry.velocity, x_rot_angle), y_rot_angle);
+    let velocity = rotate(rotate(entry.velocity, x_rot_angle, (1, 2)), y_rot_angle, (0, 2));
     PortalTransit {
         position: exit_pos,
         velocity,
@@ -480,6 +477,20 @@ pub fn nether_exit(
     })
 }
 
+/// One of `createPortal`'s three boxes: `along` columns of the frame, `up` rows, `out` cells on the
+/// frame's `clockwise` side, each cell asked of `cell` (`None` writes nothing — how the obsidian
+/// ring leaves its inside alone), in the jar's own order: outward, along, then up.
+fn fill(world: &mut impl WorldMut, base: BlockPos, axis: PortalAxis,
+    (along, up, out): (std::ops::Range<i32>, std::ops::Range<i32>, std::ops::Range<i32>),
+    cell: impl Fn(i32, i32) -> Option<StateId>, flags: i32) {
+    let ([dx, _, dz], [cx, _, cz]) = (axis.along().step(), axis.clockwise().step());
+    for b in out { for a in along.clone() { for y in up.clone() {
+        if let Some(state) = cell(a, y) {
+            world.set_flags([base[0] + a * dx + b * cx, base[1] + y, base[2] + a * dz + b * cz], state, flags);
+        }
+    }}}
+}
+
 /// `PortalForcer.createPortal(BlockPos, Axis)`: every block write in the jar's order.
 pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis) -> Option<FoundRectangle> {
     let [dx, _, dz] = axis.along().step();
@@ -540,128 +551,45 @@ pub fn create_portal(world: &mut impl WorldMut, pos: BlockPos, axis: PortalAxis)
         Some(b) => b,
         None => {
             let p = create_portal_fallback_base(pos, axis, dims, world.border())?;
-            let [cx, _, cz] = axis.clockwise().step();
-            for b in -1..2i32 {
-                for a in 0..2i32 {
-                    for y in -1..3i32 {
-                        let cell = if y < 0 { obsidian } else { StateId::AIR };
-                        world.set_flags([p[0] + a * dx + b * cx, p[1] + y, p[2] + a * dz + b * cz], cell, 3);
-                    }
-                }
-            }
+            fill(world, p, axis, (0..2, -1..3, -1..2), |_, y| Some(if y < 0 { obsidian } else { StateId::AIR }), 3);
             p
         }
     };
-    for a in -1..3i32 {
-        for y in -1..4i32 {
-            if a == -1 || a == 2 || y == -1 || y == 3 {
-                world.set_flags([base[0] + a * dx, base[1] + y, base[2] + a * dz], obsidian, 3);
-            }
-        }
-    }
+    fill(world, base, axis, (-1..3, -1..4, 0..1), |a, y| {
+        (a == -1 || a == 2 || y == -1 || y == 3).then_some(obsidian)
+    }, 3);
     let inside = portal_cell(axis);
-    for a in 0..2i32 {
-        for y in 0..3i32 {
-            world.set_flags([base[0] + a * dx, base[1] + y, base[2] + a * dz], inside, 18);
-        }
-    }
+    fill(world, base, axis, (0..2, 0..3, 0..1), |_, _| Some(inside), 18);
     Some(FoundRectangle { min_corner: base, axis1_size: 2, axis2_size: 3 })
 }
 #[cfg(test)]
 mod part12_tests {
     use super::*;
 
+    /// `harness-output.txt:1-7` and `check-output.txt:1-5`: `(name, (min_y, max_y, logical_height),
+    /// entry, expected)` on the level's default border. One case a row, so a new witness is a line.
+    const CASES: &[(&str, (i32, i32, i32), BlockPos, Option<BlockPos>)] = &[
+        ("case1-nether", (0, 255, 128), [0, 200, 0], Some([-1, 118, 0])),
+        ("case2a-overworld-low", (-64, 319, 384), [0, 40, 0], Some([-1, 70, 0])),
+        ("case2b-overworld-high", (-64, 319, 384), [0, 999, 0], Some([-1, 310, 0])),
+        ("case3-maxY-leg", (0, 256, 256), [0, 999, 0], Some([-1, 246, 0])),
+        ("case4-empty", (0, 78, 128), [0, 70, 0], None),
+        ("case6-empty-gate", (0, 319, 78), [0, 999, 0], None),
+        ("A-ceiling-eq-floor", (0, 79, 128), [0, 999, 0], Some([-1, 70, 0])),
+        ("B-floor-leg-minY100", (100, 319, 384), [0, 50, 0], Some([-1, 101, 0])),
+        ("C-mid-passthrough", (0, 319, 384), [0, 150, 0], Some([-1, 150, 0])),
+        ("E-floor-gt-ceiling", (90, 99, 128), [0, 999, 0], None),
+    ];
+
     #[test]
     fn part12_portal_create_ceiling_and_fallback_witnesses() {
-        let default_border = WorldBorderBounds::default_mc();
-
-        // harness-output.txt:1-7 & check-output.txt:1-5
-        let cases: &[(&str, DimensionHeightBounds, WorldBorderBounds, BlockPos, Option<BlockPos>)] = &[
-            (
-                "case1-nether",
-                DimensionHeightBounds { min_y: 0, max_y: 255, logical_height: 128 },
-                default_border,
-                [0, 200, 0],
-                Some([-1, 118, 0]),
-            ),
-            (
-                "case2a-overworld-low",
-                DimensionHeightBounds { min_y: -64, max_y: 319, logical_height: 384 },
-                default_border,
-                [0, 40, 0],
-                Some([-1, 70, 0]),
-            ),
-            (
-                "case2b-overworld-high",
-                DimensionHeightBounds { min_y: -64, max_y: 319, logical_height: 384 },
-                default_border,
-                [0, 999, 0],
-                Some([-1, 310, 0]),
-            ),
-            (
-                "case3-maxY-leg",
-                DimensionHeightBounds { min_y: 0, max_y: 256, logical_height: 256 },
-                default_border,
-                [0, 999, 0],
-                Some([-1, 246, 0]),
-            ),
-            (
-                "case4-empty",
-                DimensionHeightBounds { min_y: 0, max_y: 78, logical_height: 128 },
-                default_border,
-                [0, 70, 0],
-                None,
-            ),
-            (
-                "case6-empty-gate",
-                DimensionHeightBounds { min_y: 0, max_y: 319, logical_height: 78 },
-                default_border,
-                [0, 999, 0],
-                None,
-            ),
-            (
-                "A-ceiling-eq-floor",
-                DimensionHeightBounds { min_y: 0, max_y: 79, logical_height: 128 },
-                default_border,
-                [0, 999, 0],
-                Some([-1, 70, 0]),
-            ),
-            (
-                "B-floor-leg-minY100",
-                DimensionHeightBounds { min_y: 100, max_y: 319, logical_height: 384 },
-                default_border,
-                [0, 50, 0],
-                Some([-1, 101, 0]),
-            ),
-            (
-                "C-mid-passthrough",
-                DimensionHeightBounds { min_y: 0, max_y: 319, logical_height: 384 },
-                default_border,
-                [0, 150, 0],
-                Some([-1, 150, 0]),
-            ),
-            (
-                "D-small-border-far",
-                DimensionHeightBounds { min_y: -64, max_y: 319, logical_height: 384 },
-                WorldBorderBounds::from_center_size(0.0, 0.0, 10.0),
-                [1000, 999, 1000],
-                Some([4, 310, 4]),
-            ),
-            (
-                "E-floor-gt-ceiling",
-                DimensionHeightBounds { min_y: 90, max_y: 99, logical_height: 128 },
-                default_border,
-                [0, 999, 0],
-                None,
-            ),
-        ];
-
-        for &(name, dims, border, entry, expected) in cases {
-            assert_eq!(
-                create_portal_fallback_base(entry, PortalAxis::X, dims, border),
-                expected,
-                "{name}"
-            );
+        for &(name, (min_y, max_y, logical_height), entry, expected) in CASES {
+            let dims = DimensionHeightBounds { min_y, max_y, logical_height };
+            assert_eq!(create_portal_fallback_base(entry, PortalAxis::X, dims, WorldBorderBounds::default_mc()), expected, "{name}");
         }
+        // `D-small-border-far`: the one row off the default border, a `10`-wide one at the origin.
+        let dims = DimensionHeightBounds { min_y: -64, max_y: 319, logical_height: 384 };
+        let border = WorldBorderBounds::from_center_size(0.0, 0.0, 10.0);
+        assert_eq!(create_portal_fallback_base([1000, 999, 1000], PortalAxis::X, dims, border), Some([4, 310, 4]), "D-small-border-far");
     }
 }
