@@ -5696,17 +5696,25 @@ impl<'a, W: World> SimWorld<'a, W> {
             return crate::interact::UseStart::Pass;
         }
         self.random.next_float();
+        // `Entity(EntityType, Level)@43-100`: the pearl's own random is created, and
+        // `Mth.createInsecureUUID(this.random)` spends its first two `nextLong` (four LCG steps) on
+        // the body's uuid before `Entity.shoot`'s six `nextDouble` — the same construction draws
+        // [`Self::spawn_item`] makes, and without them the six land one uuid off the jar's stream.
         let mut source = crate::math::JavaRandom::new(self.unseeded_seed());
+        crate::items::body_identity_draws(&mut source);
         let mut draws = [0.0f64; 6];
         for draw in &mut draws {
             *draw = source.next_double();
         }
-        let crate::pearl::PearlUseResult::Thrown { state, remaining_stack, .. } =
+        let crate::pearl::PearlUseResult::Thrown { state, y_rot, remaining_stack, .. } =
             crate::pearl::use_ender_pearl(&crate::pearl::PearlUseInput { draws, ..gate })
         else {
             return crate::interact::UseStart::Pass;
         };
-        let state = state.snapped_to(yaw);
+        // `Projectile.shoot@32-86`: the shot writes the motion's facing into `yRot` and `yRotO`
+        // before the thrower's known movement is added, so the pearl is born holding the launch's
+        // facing in both — not the player's yaw, which only aimed the shot.
+        let state = state.snapped_to(y_rot);
         if let Some(player) = self.player.as_mut() {
             if remaining_stack <= 0 {
                 player.slots.remove(&slot);
