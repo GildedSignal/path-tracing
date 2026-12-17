@@ -511,63 +511,37 @@ pub fn tick_at(
     let move_runs = !body.on_ground
         || h2 > REST_HORIZ_SPEED_SQR
         || gait;
+    // `applyEffectsFromBlocks` -> `Block.stepOn` at `getOnPosLegacy()`, after the move and before the
+    // drag: an item never steps carefully, so slime damps the horizontal speed whenever the vertical
+    // one is under a tenth.
+    let step_on = |v: &mut Vec3, slime: bool| {
+        if let Some(f) = slime.then(|| crate::block_hooks::slime_step_on(v.y.abs(), false)).flatten() { v.x *= f; v.z *= f; }
+    };
     if move_runs {
-        let wanted = body.velocity;
-        let at = body.position;
-        if through {
-            // `Entity.move`'s `noPhysics` arm: `setPos` straight, no axis stops, no restitution,
-            // and `applyEffectsFromBlocks` refuses the body (`isAffectedByBlocks`), so no `stepOn`.
-            body.position = at.plus(wanted);
-            body.walk = Some((at, body.position));
-            let row = foot(at, body.position, None);
-            let contact = if body.on_ground { row.friction } else { 1.0 };
-            body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, contact);
-            if body.on_ground && body.velocity.y < 0.0 {
-                body.velocity.y *= -0.5;
-            }
-        } else {
-            let moved = move_body(at, wanted);
-            let m = crate::basis::body::Moved::new(wanted, moved);
-            if m.applies() {
-                body.position = at.plus(moved);
-            }
-            // `Entity.move` hands `checkInsideBlocks` the segment it walked, `Movement(from, to)`; the
-            // walk is read after the move, so `to` is the position the body landed at.
-            body.walk = Some((at, body.position));
-            // `restituteMovementAfterCollisions` inside `Entity.move`, its state read at
-            // `getOnPosLegacy()` after `setPos`: the hit axes reflect by the body's own bounciness
-            // (none for an item) and the vertical one by the support's, at eight tenths for a
-            // non-living body, keeping the fraction of gravity and drag the move used.
-            let row = foot(at, body.position, Some(m));
-            m.restitute(&mut body.velocity, 0.0, row.bounce, || {
-                (crate::basis::body::ITEM.gravity, crate::basis::body::ITEM.drag_y)
-            });
+        let (wanted, at) = (body.velocity, body.position);
+        // `Entity.move`: the `noPhysics` arm is `setPos` straight — no axis stops, no restitution, and
+        // `applyEffectsFromBlocks` refuses the body (`isAffectedByBlocks`), so no `stepOn`. Otherwise
+        // the sweep, then `restituteMovementAfterCollisions` read at `getOnPosLegacy()` after `setPos`:
+        // the hit axes reflect by the body's own bounciness (none for an item) and the vertical one by
+        // the support's, keeping the fraction of gravity and drag the move used. The walk
+        // `checkInsideBlocks` is handed is the segment the move ended, `Movement(from, to)`.
+        let m = (!through).then(|| crate::basis::body::Moved::new(wanted, move_body(at, wanted)));
+        if m.map_or(true, |m| m.applies()) { body.position = at.plus(m.map_or(wanted, |m| m.moved)); }
+        body.walk = Some((at, body.position));
+        let row = foot(at, body.position, m);
+        if let Some(m) = m {
+            m.restitute(&mut body.velocity, 0.0, row.bounce, || (crate::basis::body::ITEM.gravity, crate::basis::body::ITEM.drag_y));
             body.on_ground = m.below();
-            // `applyEffectsFromBlocks` -> `Block.stepOn` at `getOnPosLegacy()`, after the move and
-            // before the drag; an item never steps carefully, so slime damps the horizontal speed
-            // whenever the vertical one is under a tenth.
-            if body.on_ground && row.slime {
-                if let Some(f) = crate::block_hooks::slime_step_on(body.velocity.y.abs(), false) {
-                    body.velocity.x *= f;
-                    body.velocity.z *= f;
-                }
-            }
-            let contact = if body.on_ground { row.friction } else { 1.0 };
-            body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, contact);
-            if body.on_ground && body.velocity.y < 0.0 {
-                body.velocity.y *= -0.5;
-            }
+            step_on(&mut body.velocity, body.on_ground && row.slime);
         }
+        let contact = if body.on_ground { row.friction } else { 1.0 };
+        body.velocity = crate::basis::body::ITEM.friction_drag(body.velocity, body.velocity.y, contact);
+        if body.on_ground && body.velocity.y < 0.0 { body.velocity.y *= -0.5; }
     } else if body.on_ground && !through {
         // The rest skip still runs `applyEffectsFromBlocksForLastMovements` (362-363), which asks
         // `stepOn` at `getOnPosLegacy()` all the same — only the move and the drag are skipped.
-        let row = foot(body.position, body.position, None);
-        if row.slime {
-            if let Some(f) = crate::block_hooks::slime_step_on(body.velocity.y.abs(), false) {
-                body.velocity.x *= f;
-                body.velocity.z *= f;
-            }
-        }
+        let slime = foot(body.position, body.position, None).slime;
+        step_on(&mut body.velocity, slime);
     }
     let crossed = old.x.floor() != body.position.x.floor()
         || old.y.floor() != body.position.y.floor()
