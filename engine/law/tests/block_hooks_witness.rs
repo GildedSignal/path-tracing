@@ -1,4 +1,4 @@
-//! The block-hook witness: the eleven gameplay blocks ported into `block_hooks` section 5.
+//! The block-hook witness: the gameplay blocks ported into `block_hooks`.
 //!
 //! Every expectation is the jar's own branch, read from `server-26.2` with the rig's class reader:
 //! the offsets in each test's name are the bytecode the law cites. A test that only restates the
@@ -1018,4 +1018,339 @@ fn a_beetroot_grows_on_a_zero_draw_and_pays_a_third_of_the_meal() {
     assert_eq!(beetroot_bonemeal_increase(9), 3);
     assert_eq!(beetroot_bonemeal_increase(2), 0);
     assert_eq!(beetroot_bonemeal_increase(0), 0);
+}
+
+// ============================================================================
+// 7. The block gaps, wave 6a: the waterlogged shells, the segmentables and the
+//    placement rows (Mojang 26.2)
+// ============================================================================
+//
+// The tests above pin the branches of the earlier sections; these pin the ones where this batch could
+// be read the other way: the shell's face that can kill, the lantern's connected face, the pose that
+// wraps, the stack that stops at four, the snow layer that outranks the fluid, the mushroom's fifth
+// neighbour, and the `UP` face that is the only one a spore blossom hears.
+
+#[test]
+fn the_shell_schedules_its_water_on_every_face_but_the_one_that_kills() {
+    // `BarrierBlock@0-51`, `HeavyCoreBlock@0-51`, `MangroveRootsBlock@0-51`,
+    // `WaterloggedTransparentBlock@0-51`: no face is read, so every direction answers the fluid.
+    for dir in Direction::ALL {
+        assert_eq!(
+            waterlogged_shell_update(None, dir, false, true),
+            ShellShape::Owed { water: Some(5) }
+        );
+    }
+    // `HangingRootsBlock@0-25`: `UP` is the one face that kills, and `@26-77` still answers the
+    // parent for every other face.
+    assert_eq!(
+        waterlogged_shell_update(Some(Direction::Up), Direction::Up, false, true),
+        ShellShape::Air
+    );
+    assert_eq!(
+        waterlogged_shell_update(Some(Direction::Up), Direction::Down, false, true),
+        ShellShape::Owed { water: Some(5) }
+    );
+    // A dry cell owes nothing (`@13` is the only branch of the `if`).
+    assert_eq!(waterlogged_shell_update(None, Direction::Up, true, false), ShellShape::Owed { water: None });
+    // `WATERLOGGED = level.getFluidState(pos).is(Fluids.WATER)` (`WaterloggedTransparentBlock@12-36`).
+    assert!(waterlogged_placement(true));
+    assert!(!waterlogged_placement(false));
+    // `BarrierBlock.pickupBlock@0-34`: a survival player gets `ItemStack.EMPTY` whatever the fluid.
+    assert!(barrier_fluid_needs_creative(true, true));
+    assert!(!barrier_fluid_needs_creative(true, false));
+    assert!(!barrier_fluid_needs_creative(false, true));
+    // `getHorizontalDirection().getOpposite()`, one row for four classes (`@0-20`, `@0-32`).
+    assert_eq!(faces_the_player(Direction::North), Direction::South);
+}
+
+#[test]
+fn a_lantern_hangs_from_the_face_it_points_at() {
+    // `getConnectedDirection@0-25`: `HANGING ? DOWN : UP`.
+    assert_eq!(lantern_connected(true), Direction::Down);
+    assert_eq!(lantern_connected(false), Direction::Up);
+    // `canSurvive@0-24`: the support is `connected.getOpposite()`, the face is that reversed again —
+    // a hanging lantern reads the cell above's `DOWN`, a standing one the cell below's `UP`.
+    assert_eq!(lantern_support(true), (Direction::Up, Direction::Down));
+    assert_eq!(lantern_support(false), (Direction::Down, Direction::Up));
+    // `updateShape@34-62`: the connected face is the one that can kill it. A hanging lantern dies on
+    // `UP`; a standing one dies on `DOWN`, not on `UP`.
+    assert_eq!(
+        lantern_update_shape(true, Direction::Up, false, false),
+        ShellShape::Air
+    );
+    assert_eq!(
+        lantern_update_shape(false, Direction::Down, false, false),
+        ShellShape::Air
+    );
+    assert_eq!(
+        lantern_update_shape(false, Direction::Up, false, false),
+        ShellShape::Owed { water: None }
+    );
+}
+
+#[test]
+fn a_lantern_takes_the_first_vertical_looking_direction_that_survives() {
+    // `getStateForPlacement@37-46`: a direction off the Y axis is skipped outright, so a horizontal
+    // click cannot place a lantern even when every cell would survive.
+    assert_eq!(lantern_placement(&[Direction::North, Direction::East], |_| true), None);
+    // `@17-120`: `HANGING = dir == UP`, and the survive test is the state's own.
+    assert_eq!(lantern_placement(&[Direction::Up], |_| true), Some(true));
+    assert_eq!(lantern_placement(&[Direction::Down], |_| true), Some(false));
+    // A first direction that fails the survive test is passed over for the second.
+    assert_eq!(
+        lantern_placement(&[Direction::Down, Direction::Up], |hanging| hanging),
+        Some(true)
+    );
+    // `aconst_null@123`: no surviving direction places nothing.
+    assert_eq!(lantern_placement(&[Direction::Down], |_| false), None);
+}
+
+#[test]
+fn the_statue_cycles_its_pose_and_wears_it_as_a_signal() {
+    // `Pose.<clinit>@66-80` wraps through `ByIdMap.continuous(..., ZERO)`: the last pose is the first.
+    assert_eq!(statue_next_pose(CopperGolemPose::Standing), CopperGolemPose::Sitting);
+    assert_eq!(statue_next_pose(CopperGolemPose::Sitting), CopperGolemPose::Running);
+    assert_eq!(statue_next_pose(CopperGolemPose::Running), CopperGolemPose::Star);
+    assert_eq!(statue_next_pose(CopperGolemPose::Star), CopperGolemPose::Standing);
+    // `getAnalogOutputSignal@0-15` is `ordinal + 1`, so no pose answers `0`.
+    assert_eq!(statue_output_signal(CopperGolemPose::Standing), 1);
+    assert_eq!(statue_output_signal(CopperGolemPose::Star), 4);
+    // `useItemOn@0-13`: an axe is the one `PASS`; everything else turns the pose on both sides.
+    assert!(!statue_use_item_on(true));
+    assert!(statue_use_item_on(false));
+}
+
+#[test]
+fn a_pickle_stacks_to_four_and_a_dead_one_lights_nothing() {
+    // `getStateForPlacement@20-52`: `Math.min(4, PICKLES + 1)` and the old `WATERLOGGED` kept.
+    assert_eq!(sea_pickle_placement(true, 1, false), PicklePlacement::Stack { pickles: 2 });
+    assert_eq!(sea_pickle_placement(true, 3, false), PicklePlacement::Stack { pickles: 4 });
+    // The literal `4` in the bytecode is the cap even at the maximum.
+    assert_eq!(sea_pickle_placement(true, 4, false), PicklePlacement::Stack { pickles: 4 });
+    // `@53-93`: a fresh pickle takes the fluid it is placed in.
+    assert_eq!(sea_pickle_placement(false, 4, true), PicklePlacement::Fresh { waterlogged: true });
+    assert_eq!(sea_pickle_placement(false, 4, false), PicklePlacement::Fresh { waterlogged: false });
+    // `isDead@0-21` is `!WATERLOGGED`.
+    assert!(sea_pickle_dead(false));
+    assert!(!sea_pickle_dead(true));
+    // `mayPlaceOn@0-35` is an OR: an empty top face stands a pickle on a non-sturdy floor.
+    assert!(sea_pickle_can_survive(true, false));
+    assert!(sea_pickle_can_survive(false, true));
+    assert!(!sea_pickle_can_survive(false, false));
+}
+
+#[test]
+fn hay_keeps_the_distance_and_pays_a_fifth() {
+    // `fallOn@0-7`: `ldc float 0.200000002980232`.
+    assert_eq!(HAY_FALL_DAMAGE_MULTIPLIER, 0.2);
+}
+
+#[test]
+fn a_pot_plants_only_an_empty_pot_with_a_pottable_item() {
+    // `useItemOn@0-62`: an unpottable item answers before the pot is read — even a filled pot.
+    assert_eq!(pot_plant(true, false), PotPlant::TryEmptyHand);
+    // `@63-73`: a filled pot consumes the click before the `setBlock`.
+    assert_eq!(pot_plant(false, false), PotPlant::Consume);
+    assert_eq!(pot_plant(false, true), PotPlant::Plant);
+    // `useWithoutItem@0-10`: the empty pot is the one that consumes.
+    assert_eq!(pot_click_without_item(true), PotEmpty::Consume);
+    assert_eq!(pot_click_without_item(false), PotEmpty::Take);
+}
+
+#[test]
+fn a_potted_eyeblossom_flips_only_when_the_attribute_disagrees() {
+    // `randomTick@1-5`: a pot that is not randomly ticking never reads the attribute.
+    assert_eq!(pot_eyeblossom_flip(false, true, false), None);
+    // `@46-50`: agreement does nothing, whichever side it is.
+    assert_eq!(pot_eyeblossom_flip(true, true, true), None);
+    assert_eq!(pot_eyeblossom_flip(true, false, false), None);
+    // `opposite@10-33`: an open bloom closes, a closed one opens.
+    assert_eq!(pot_eyeblossom_flip(true, true, false), Some(false));
+    assert_eq!(pot_eyeblossom_flip(true, false, true), Some(true));
+}
+
+#[test]
+fn a_snow_layer_outranks_the_fluid_but_a_dark_floor_goes_to_its_base() {
+    // `canStayAlive@14-44` comes first: a one-layer snow keeps a floor alive even under a full fluid.
+    assert!(spreading_snowy_can_stay(true, 1, true, 15));
+    // `@45-57`: a full fluid with no snow above kills the floor whatever the light.
+    assert!(!spreading_snowy_can_stay(false, 0, true, 0));
+    // `@58-86`: the dampening must be under `15`, so `14` stays and `15` dies.
+    assert!(spreading_snowy_can_stay(false, 0, false, 14));
+    assert!(!spreading_snowy_can_stay(false, 0, false, 15));
+    // A two-layer snow is not the `LAYERS == 1` of `@25-43`.
+    assert!(!spreading_snowy_can_stay(true, 2, false, 15));
+    // `canPropagate@14-27`: water over the target refuses the spread.
+    assert!(spreading_snowy_can_propagate(true, false));
+    assert!(!spreading_snowy_can_propagate(true, true));
+    assert!(!spreading_snowy_can_propagate(false, false));
+    // `randomTick@63-76` is `>= 9`: light `9` spreads, `8` does not; a dead floor goes to its base.
+    assert_eq!(spreading_snowy_tick(true, 9), SpreadingTick::Spread);
+    assert_eq!(spreading_snowy_tick(true, 8), SpreadingTick::Nothing);
+    assert_eq!(spreading_snowy_tick(false, 15), SpreadingTick::ToBase);
+    assert_eq!(SNOWY_SPREAD_TRIES, 4);
+    // `@91-122`: `(nextInt(3) - 1, nextInt(5) - 3, nextInt(3) - 1)`, in the order x, y, z.
+    assert_eq!(spreading_snowy_offset([0, 4, 2]), [-1, 1, 1]);
+    assert_eq!(spreading_snowy_offset([2, 0, 0]), [1, -3, -1]);
+}
+
+#[test]
+fn a_mycelium_spore_is_one_tick_in_ten_and_sits_above_the_cell() {
+    // `animateTick@9-18`: `nextInt(10) != 0` is no particle.
+    assert_eq!(MYCELIUM_PARTICLE_GATE, 10);
+    assert!(mycelium_particle(1, 0.0, 0.0, [3, 70, -5]).is_none());
+    let spore = mycelium_particle(0, 0.25, 0.75, [3, 70, -5]).unwrap();
+    // `@21-59`: `getX() + nextDouble`, `getY() + 1.1`, `getZ() + nextDouble`.
+    assert_eq!((spore.x, spore.y, spore.z), (3.25, 71.1, -4.25));
+    assert_eq!(MYCELIUM_PARTICLE_HEIGHT, 1.1);
+}
+
+#[test]
+fn nylium_dies_to_the_full_light_of_the_cell_above() {
+    // `canBeNylium@30-42`: `getLightDampeningInto(...) < 15`.
+    assert!(nylium_can_stay(14));
+    assert!(!nylium_can_stay(15));
+    // `randomTick@0-20`: only the failure is replaced, and it is replaced at once.
+    assert!(nylium_random_tick(false));
+    assert!(!nylium_random_tick(true));
+}
+
+#[test]
+fn a_hanging_moss_reads_its_ceiling_and_names_its_tip() {
+    // `canStayAtPosition@17-36`: an attachable above or another moss.
+    assert!(hanging_moss_can_stay(true, false));
+    assert!(hanging_moss_can_stay(false, true));
+    assert!(!hanging_moss_can_stay(false, false));
+    // `updateShape@10-15` owes a tick of `1` when the ceiling fails, `@20-47` sets `TIP`.
+    assert_eq!(
+        hanging_moss_update(false, false),
+        HangingMossUpdate { vote: Some(1), tip: true }
+    );
+    assert_eq!(
+        hanging_moss_update(true, true),
+        HangingMossUpdate { vote: None, tip: false }
+    );
+    // `tick@0-16`: the owed tick destroys the block with `drop = true`; the decline is `canStay`.
+}
+
+#[test]
+fn a_segment_stacks_to_four_and_faces_the_player_when_fresh() {
+    // `SegmentableBlock.getStateForPlacement@22-52`: `Math.min(4, AMOUNT + 1)`.
+    assert_eq!(segment_placement(true, 1, Direction::North), SegmentPlacement::Stack { amount: 2 });
+    assert_eq!(segment_placement(true, 3, Direction::North), SegmentPlacement::Stack { amount: 4 });
+    assert_eq!(segment_placement(true, 4, Direction::North), SegmentPlacement::Stack { amount: 4 });
+    // `@53-72`: a fresh block faces the player, `getHorizontalDirection().getOpposite()`.
+    assert_eq!(
+        segment_placement(false, 4, Direction::North),
+        SegmentPlacement::Fresh { facing: Direction::South }
+    );
+    // `canBeReplaced@0-44`: a secondary use is never a stack, and the cap is the same `4`.
+    assert!(!segment_replaceable(true, true, 1));
+    assert!(!segment_replaceable(false, false, 1));
+    assert!(segment_replaceable(false, true, 3));
+    assert!(!segment_replaceable(false, true, 4));
+    // `LeafLitterBlock.getShapeHeight@0-1` is `1.0`, `FlowerBedBlock@0-3` is `3.0`.
+    assert_eq!(SegmentKind::LeafLitter.shape_height(), 1.0);
+    assert_eq!(SegmentKind::FlowerBed.shape_height(), 3.0);
+    // `LeafLitterBlock.canSurvive@0-23` is the floor's `UP` face, and nothing else.
+    assert!(leaf_litter_can_survive(true));
+    assert!(!leaf_litter_can_survive(false));
+}
+
+#[test]
+fn a_spore_blossom_hangs_from_its_ceiling_out_of_water() {
+    // `canSurvive@0-11` and `@14-21`: both gates, and water is the one that can be read alone.
+    assert!(spore_blossom_can_survive(true, false));
+    assert!(!spore_blossom_can_survive(true, true));
+    assert!(!spore_blossom_can_survive(false, false));
+    // `updateShape@0-25`: only the `UP` face turns it to air; a `DOWN` change leaves it standing.
+    assert!(spore_blossom_becomes_air(Direction::Up, false));
+    assert!(!spore_blossom_becomes_air(Direction::Down, false));
+    assert!(!spore_blossom_becomes_air(Direction::Up, true));
+}
+
+#[test]
+fn a_small_dripleaf_is_a_head_on_a_foot_or_a_foot_in_water() {
+    // `canSurvive@13-20`: the head only asks that its foot is below.
+    assert!(small_dripleaf_can_survive(true, true, false));
+    assert!(!small_dripleaf_can_survive(true, false, true));
+    // `@21-46`: the foot asks the floor.
+    assert!(small_dripleaf_can_survive(false, false, true));
+    assert!(!small_dripleaf_can_survive(false, false, false));
+    // `mayPlaceOn@0-44`: the tag alone, or a water source here **and** a vegetation floor.
+    assert!(small_dripleaf_may_place_on(true, false, false));
+    assert!(small_dripleaf_may_place_on(false, true, true));
+    assert!(!small_dripleaf_may_place_on(false, true, false));
+    assert!(!small_dripleaf_may_place_on(false, false, true));
+}
+
+#[test]
+fn a_seagrass_wants_full_water_and_a_floor_that_supports_it() {
+    // `mayPlaceOn@0-27`: sturdy on `UP` **and** not `CANNOT_SUPPORT_SEAGRASS`.
+    assert!(seagrass_may_place_on(true, false));
+    assert!(!seagrass_may_place_on(true, true));
+    assert!(!seagrass_may_place_on(false, false));
+    // `getStateForPlacement@12-26`: the fluid must be water and full — a flowing cell places nothing.
+    assert!(seagrass_placement(true, true));
+    assert!(!seagrass_placement(true, false));
+    assert!(!seagrass_placement(false, true));
+    // `placeLiquid@0-1` is `false`: neither seagrass takes a fluid.
+    assert!(!SEAGRASS_PLACE_LIQUID);
+    // `TallSeagrassBlock.canSurvive@13-53` is the head's pair, `@54-97` the foot's water.
+    assert!(tall_seagrass_can_survive(true, true, false, false));
+    assert!(!tall_seagrass_can_survive(true, false, true, true));
+    assert!(tall_seagrass_can_survive(false, false, true, true));
+    assert!(!tall_seagrass_can_survive(false, false, true, false));
+}
+
+#[test]
+fn a_powered_block_answers_fifteen_from_every_face() {
+    assert_eq!(POWERED_SIGNAL, 15);
+    assert!(POWERED_IS_SIGNAL_SOURCE);
+}
+
+#[test]
+fn a_structure_block_turns_a_rising_signal_into_one_trigger() {
+    // `neighborChanged@57-81` is the rising edge only; `@84-99` clears the flag.
+    assert_eq!(structure_neighbor_changed(true, false), StructureNeighbor::Trigger);
+    assert_eq!(structure_neighbor_changed(false, true), StructureNeighbor::Unpower);
+    assert_eq!(structure_neighbor_changed(true, true), StructureNeighbor::Nothing);
+    assert_eq!(structure_neighbor_changed(false, false), StructureNeighbor::Nothing);
+    // `trigger@0-67`: the mode is the action, and `DATA` is not a world edit.
+    assert_eq!(structure_trigger(StructureMode::Save), StructureTrigger::Save);
+    assert_eq!(structure_trigger(StructureMode::Load), StructureTrigger::Place);
+    assert_eq!(structure_trigger(StructureMode::Corner), StructureTrigger::Unload);
+    assert_eq!(structure_trigger(StructureMode::Data), StructureTrigger::Nothing);
+}
+
+#[test]
+fn a_vault_opens_only_for_a_key_while_it_is_active() {
+    // `useItemOn@0-23`: an empty hand or a spent vault is `TRY_WITH_EMPTY_HAND`.
+    assert!(vault_accepts_key(false, true));
+    assert!(!vault_accepts_key(true, true));
+    assert!(!vault_accepts_key(false, false));
+}
+
+#[test]
+fn a_mushroom_takes_one_tick_in_twenty_five_and_stops_at_five() {
+    // `randomTick@0-9`: `nextInt(25) != 0` is no growth.
+    assert_eq!(MUSHROOM_GROWTH_GATE, 25);
+    assert_eq!(mushroom_tick(1, 0), MushroomTick::Refused);
+    // `@18-90`: the counter starts at `5`, so the fifth neighbour refuses before any draw.
+    assert_eq!(mushroom_tick(0, 4), MushroomTick::Try);
+    assert_eq!(mushroom_tick(0, 5), MushroomTick::Full);
+    assert_eq!(mushroom_tick(0, 0), MushroomTick::Try);
+    assert_eq!(MUSHROOM_SPREAD_TRIES, 4);
+    // `@233-238`: `iconst_2` — clients, no neighbours.
+    assert_eq!(MUSHROOM_SPREAD_FLAGS, 2);
+    // `@91-129`: `(a - 1, b - c, d - 1)`; the y axis is a difference, so `(0,0)` is `0`.
+    assert_eq!(mushroom_offset([0, 1, 1, 0]), [-1, 0, -1]);
+    assert_eq!(mushroom_offset([2, 1, 0, 2]), [1, 1, 1]);
+    assert_eq!(mushroom_offset([1, 0, 1, 1]), [0, -1, 0]);
+    // `canSurvive@16-28`: the floor's tag answers before the light is read.
+    assert!(mushroom_can_survive(true, 15, false));
+    // `@29-41`: raw brightness must be under `13`, and the floor must render solid.
+    assert!(mushroom_can_survive(false, 12, true));
+    assert!(!mushroom_can_survive(false, 13, true));
+    assert!(!mushroom_can_survive(false, 0, false));
 }
