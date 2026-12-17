@@ -1,0 +1,15 @@
+# A shulker bullet with nothing to follow: its own flight, and the `noPhysics` that lets it cross the
+# floor the room is made of.
+#
+# Without a target the bullet takes the other arm of `ShulkerBullet.tick`: `applyGravity` (0.04) and
+# `setPos(position + velocity)` — no drag, no block sweep, because the kind is made `noPhysics` in its
+# constructor — and `rotateTowardsMovement(this, 0.5f)` turns it into the arc: yaw 45 after one tick,
+# 89.96 by the eleventh and 90 at the last, where it stands at y −0.1, a block inside the stone it passed
+# through. That arc is the body's whole row, so this file isolates it: no owner, no `finalTarget`, no
+# shulker drawing for it. `mob::KINDS` holds no `minecraft:shulker_bullet`, so the verdict is REFUSED —
+# `summon shulker_bullet: no law body`.
+box 0 -2 0 15 10 15
+ticks 20
+seed 3141592653589793238
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:shulker_bullet 3.5 7.5 8.5 0.15 0 0

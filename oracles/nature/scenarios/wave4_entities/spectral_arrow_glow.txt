@@ -1,0 +1,15 @@
+# A spectral arrow through a cow: the arrow family's flight, the glowing it writes on the body it hits,
+# and the `active_effects[0]` the law counts as unjudged until its bodies hold effects.
+#
+# The arrow is made mid-air with a velocity through the cow's box, so the hit is its own
+# (`getHitResultOnMoveVector`, then `hitTargetOrDeflectSelf`): `AbstractArrow.onHitEntity`'s two of
+# damage, the knockback that slides the cow two blocks, and `SpectralArrow`'s `Glowing` for 200 ticks —
+# the cow is at eight of ten health with `glowing` on it at tick 7. `mob::KINDS` holds no
+# `minecraft:spectral_arrow`, so the verdict is REFUSED — `summon spectral_arrow: no law body` — and
+# what this world holds is where that body's row will stand.
+box 0 -2 0 15 8 15
+ticks 24
+seed -6112233445566778801
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:cow 9.5 1 8.5 0 0 0 0
+at 0 summon minecraft:spectral_arrow 3.5 2.6 8.5 0.8 0.15 0 0

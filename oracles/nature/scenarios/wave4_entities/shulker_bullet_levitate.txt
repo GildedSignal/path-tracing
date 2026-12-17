@@ -1,0 +1,15 @@
+# A shulker bullet that finds a body: `onHitEntity`'s four damage and the 200 ticks of levitation it
+# leaves on the pig — the half of the kind a flight alone never reaches.
+#
+# The bullet is made two blocks out with a velocity through the pig's box, so the hit is its own
+# (`getHitResultOnMoveVector`, then `hitTargetOrDeflectSelf`) and not an `attack` op: at tick 6 the pig
+# is at six of ten health with `minecraft:levitation` on it, and by tick 29 it has risen 2.5 blocks.
+# That lift is the `Motion` the effect gives a body the law's own body would have to carry, and the
+# `active_effects[0]` beside it is the game's state the law counts as unjudged. `mob::KINDS` holds no
+# `minecraft:shulker_bullet`: the verdict is REFUSED — `summon shulker_bullet: no law body`.
+box 0 -2 0 15 8 15
+ticks 30
+seed 2718281828459045235
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:pig 8.5 1 8.5 0 0 0 0
+at 0 summon minecraft:shulker_bullet 6.5 1.7 8.5 0.25 0.08 0

@@ -1,0 +1,17 @@
+# A wither and a player in one room, 120 ticks: the skulls, the bodies they are, and the player they kill.
+#
+# The circle that makes a wither invulnerable is `Mob.finalizeSpawn`'s, and the scenario op's summon
+# skips it, so this body is born active: `Invul` is 0 at first sight and `WitherDoNothingGoal` never
+# holds. What its tick is instead: nine `nextGaussian` a tick for the smoke of its three heads, a draw
+# per head for the next barrage, and `RangedAttackGoal(1.0, 40, 20)` throwing a `wither_skull` at the
+# body it targets — six of them, born at ticks 14, 17, 41, 69, 70 and 80, the last of which kills the
+# player at the eightieth. The law holds the row — 0.9 x 3.5, 2.975 eye — and no schedule for the kind:
+# it parts on `x` at the first tick (0.0085 of a block east), the skull at 14 is a body it never makes,
+# the player's `vx` parts at 30, and the level's random is 1392 draws behind by then.
+box 0 -2 0 15 16 15
+ticks 120
+seed -4040404040404040404
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:wither 3.5 1 3.5 0 0 0 0
+# fourteen blocks off: inside its follow range, and far enough that the skulls are what reach
+at 0 player 14.5 1 14.5 135 0
