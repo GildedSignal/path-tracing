@@ -272,6 +272,194 @@ impl<M: WorldMut> WorldMut for Wire<M> {
     }
 }
 
+// ============================================================================
+// `EndPortalFrameBlock.getOrCreatePortalShape`: twelve frames, and the 3 × 3
+// ============================================================================
+//
+// The pattern is one `aisle(...)` call of five strings of five — height 5, width 5, depth 1 — so it
+// is a flat 5 × 5 in the plane `BlockPattern.matches @0-96` builds from a `(forwards, up)` pair:
+//
+//   cell(i, j, k) = translateAndRotate(origin, forwards, up, i, j, k)
+//                 = origin + up·(-j) + (forwards × up)·i + forwards·k      (`@0-156`)
+//
+// read as `pattern[k][j][i]`. `find @0-186` walks `betweenClosed(pos, pos.offset(max - 1))` — `pos` to
+// `pos + 4` on each axis, `max = max(width, height, depth) = 5` — and, at each cell, every ordered
+// `(forwards, up)` pair but the equal and the opposite ones, first match winning.
+//
+// Only one pair can lay a *horizontal* 5 × 5: `forwards` must be vertical (else `forwards × up` leaves
+// the plane) and `up` horizontal. Of the four that remain, three put a glyph on an edge whose `FACING`
+// contradicts its neighbours; `forwards = DOWN, up = SOUTH` is the one that fits, and it fits a ring
+// whose twelve frames all face the ring's centre: row 0 (`'?vvv?'`, eye and NORTH) on the high-Z edge,
+// row 4 (`'?^^^?'`, SOUTH) on the low-Z edge, column 0 (`'>'`, WEST) on the high-X edge, column 4
+// (`'<'`, EAST) on the low-X edge. The four corners and the nine inside cells are `'?'` — the jar's
+// `BlockStatePredicate.ANY`, which reads nothing.
+//
+// The fill is then `frontTopLeft.offset(-3, 0, -3)`, which under that orientation is the hole's low
+// corner, and `(i, 0, j)` for `i, j ∈ 0..3`: the 3 × 3 inside.
+
+/// `BlockPattern.translateAndRotate @0-156`: `origin + up·(-height) + (forwards × up)·width +
+/// forwards·depth`, with `Vec3i.cross` the jar's.
+pub fn pattern_cell(origin: BlockPos, forwards: Direction, up: Direction, width: i32, height: i32, depth: i32) -> BlockPos {
+    let (f, u) = (forwards.step(), up.step());
+    let cross = [
+        f[1] * u[2] - f[2] * u[1],
+        f[2] * u[0] - f[0] * u[2],
+        f[0] * u[1] - f[1] * u[0],
+    ];
+    std::array::from_fn(|axis| origin[axis] + u[axis] * -height + cross[axis] * width + f[axis] * depth)
+}
+
+/// `EndPortalFrameBlock.getOrCreatePortalShape @6-38`, verbatim: `'?'` any cell, `'^'`/`'v'`/`'>'`/`'<'`
+/// a frame with its eye whose `FACING` is south/north/west/east.
+pub const END_PORTAL_PATTERN: [&str; 5] = ["?vvv?", ">???<", ">???<", ">???<", "?^^^?"];
+
+/// One cell of that pattern: any state at all, or a frame with its eye facing one way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameGlyph {
+    Any,
+    Eye(Direction),
+}
+
+/// `'?'` is ANY and the four letters are the `where` predicates at `@52-205`.
+pub fn end_portal_glyph(width: i32, height: i32) -> FrameGlyph {
+    match END_PORTAL_PATTERN[height as usize].as_bytes()[width as usize] {
+        b'?' => FrameGlyph::Any,
+        b'^' => FrameGlyph::Eye(Direction::South),
+        b'v' => FrameGlyph::Eye(Direction::North),
+        b'>' => FrameGlyph::Eye(Direction::West),
+        b'<' => FrameGlyph::Eye(Direction::East),
+        other => panic!("{} is not an end portal frame glyph", other as char),
+    }
+}
+
+/// `HorizontalDirectionalBlock.FACING`'s value for one direction.
+const fn facing_name(facing: Direction) -> &'static str {
+    match facing {
+        Direction::North => "north",
+        Direction::South => "south",
+        Direction::West => "west",
+        Direction::East => "east",
+        _ => panic!("an end portal frame faces a horizontal direction"),
+    }
+}
+
+/// `BlockInWorld.hasState` over one glyph: the frame's block, `HAS_EYE` true and the `FACING`.
+fn glyph_holds(state: StateId, frame: BlockId, glyph: FrameGlyph) -> bool {
+    match glyph {
+        FrameGlyph::Any => true,
+        FrameGlyph::Eye(facing) => {
+            state.block() == frame
+                && state.get("eye") == Some("true")
+                && state.get("facing") == Some(facing_name(facing))
+        }
+    }
+}
+
+/// One ring's match: the corner `find` kept, and the `(forwards, up)` frame it read the pattern in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndRing {
+    pub front_top_left: BlockPos,
+    pub forwards: Direction,
+    pub up: Direction,
+}
+
+/// `BlockPattern.matches @0-96`: every non-`'?'` glyph's cell, in the order `i` then `j`.
+fn end_portal_matches(world: &impl WorldMut, frame: BlockId, origin: BlockPos, forwards: Direction, up: Direction) -> bool {
+    for i in 0..END_PORTAL_PATTERN[0].len() as i32 {
+        for j in 0..END_PORTAL_PATTERN.len() as i32 {
+            let glyph = end_portal_glyph(i, j);
+            if glyph == FrameGlyph::Any {
+                continue;
+            }
+            if !glyph_holds(world.cell(pattern_cell(origin, forwards, up, i, j, 0)), frame, glyph) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// `BlockPattern.find @0-186`: the first ring whose twelve frames are whole, scanned
+/// `x`, then `y`, then `z` up from `clicked` and, at each cell, `forwards` then `up` over
+/// `Direction.values()`. The scan box is `betweenClosed(pos, pos.offset(max - 1))` — `pos` to
+/// `pos + 4` on every axis, since `betweenClosed` only orders the two corners — so a ring can only be
+/// found from a cell at or before its `frontTopLeft` corner. That is the whole of why a ring built
+/// outward never opens: its corner sits one cell *before* the frame that was clicked, so `find` never
+/// reaches it (26.2, checked by reflection: an outward ring answers no match while the inward one
+/// answers `frontTopLeft = hole.offset(3, 0, 3)`, `down`, `south`).
+pub fn find_end_portal(world: &impl WorldMut, clicked: BlockPos) -> Option<EndRing> {
+    let frame = BlockId::of("end_portal_frame");
+    let span = END_PORTAL_PATTERN.len() as i32 - 1;
+    for x in clicked[0]..=clicked[0] + span {
+        for y in clicked[1]..=clicked[1] + span {
+            for z in clicked[2]..=clicked[2] + span {
+                let origin = [x, y, z];
+                for forwards in Direction::ALL {
+                    for up in Direction::ALL {
+                        if up == forwards || up == forwards.opposite() {
+                            continue;
+                        }
+                        if end_portal_matches(world, frame, origin, forwards, up) {
+                            return Some(EndRing { front_top_left: origin, forwards, up });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `EnderEyeItem.useOn @136-149`: `frontTopLeft.offset(-3, 0, -3)`, then `offset(i, 0, j)` for
+/// `i, j ∈ 0..3` — the nine cells of the hole, `i` outer and `j` inner, as the jar writes them.
+pub fn end_portal_cells(ring: &EndRing) -> [BlockPos; 9] {
+    let [x, y, z] = ring.front_top_left;
+    std::array::from_fn(|n| [x - 3 + (n / 3) as i32, y, z - 3 + (n % 3) as i32])
+}
+
+/// `EnderEyeItem.useOn @169-203`: each hole cell destroyed with its drop and set to `end_portal` at
+/// flag 2; the drop is the caller's, as it is for the platform. Returns the cells written.
+pub fn fill_end_portal(world: &mut impl WorldMut, ring: &EndRing) -> [BlockPos; 9] {
+    let cells = end_portal_cells(ring);
+    let portal = BlockId::of("end_portal").default_state();
+    for at in cells {
+        world.set_flags(at, portal, 2);
+    }
+    cells
+}
+
+/// `EnderEyeItem.useOn @17-235`: the click that charges the twelfth frame. `None` when the click is
+/// not a frame without its eye (the jar's `PASS`) or the ring still has a gap (`match == null`); the
+/// nine cells otherwise.
+pub fn eye_opens_portal(world: &mut impl WorldMut, clicked: BlockPos) -> Option<[BlockPos; 9]> {
+    let state = world.cell(clicked);
+    if state.block() != BlockId::of("end_portal_frame") || state.get("eye") == Some("true") {
+        return None;
+    }
+    world.set_flags(clicked, state.with_bool("eye", true), 2);
+    let ring = find_end_portal(world, clicked)?;
+    Some(fill_end_portal(world, &ring))
+}
+
+/// The inverse of [`end_portal_cells`], and the only placement the pattern can match: the twelve cells
+/// a ring's hole at `base` needs, in the pattern's own order (`j` the row, `i` the column), each with
+/// the `FACING` its glyph names. Inward, every one: north on the ring's high-Z edge, south on its low-Z
+/// edge, west on its high-X edge, east on its low-X edge.
+pub fn ring_frames(base: BlockPos) -> [(BlockPos, Direction); 12] {
+    let origin = [base[0] + 3, base[1], base[2] + 3];
+    let mut out = [([0, 0, 0], Direction::North); 12];
+    let mut n = 0;
+    for j in 0..END_PORTAL_PATTERN.len() as i32 {
+        for i in 0..END_PORTAL_PATTERN[0].len() as i32 {
+            if let FrameGlyph::Eye(facing) = end_portal_glyph(i, j) {
+                out[n] = (pattern_cell(origin, Direction::Down, Direction::South, i, j, 0), facing);
+                n += 1;
+            }
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // `BlockUtil.getLargestRectangleAround`: the frame read back out of the cells.
 //
