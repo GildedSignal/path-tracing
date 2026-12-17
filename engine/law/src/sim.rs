@@ -6861,27 +6861,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             let cell = self.cell(pos);
             let inverted = cell.get("inverted").as_deref() == Some("true");
             let held = cell.get("power").and_then(|p| p.parse::<u8>().ok()).unwrap_or(0);
-            if let Some((power, flags)) = crate::sensors::daylight::tick(held, self.sky_light(pos), sky_darken, sun_angle, inverted) {
+            if let Some((power, flags)) = crate::sensors::daylight::tick(held, crate::mob::sky_level(self.world(), pos, self.max_y), sky_darken, sun_angle, inverted) {
                 self.set_cell_with_flags(pos, cell.with("power", &power.to_string()), flags);
                 written += 1;
             }
             if self.cell(pos).block().name() == "daylight_detector" { self.daylight_positions.insert(pos); }
         }
         written
-    }
-
-    /// `Level.getBrightness(SKY, pos)` under the open sky: [`crate::light::MAX`] less the column's own
-    /// losses (anything opaque stops it, a fluid cell costs one) — the column [`crate::mob::daylight`]
-    /// walks for a body's verdict, asked for its level.
-    fn sky_light(&self, pos: BlockPos) -> u8 {
-        let mut level = crate::light::MAX;
-        for y in pos[1] + 1..=self.max_y {
-            let block = self.world().fluid_block([pos[0], y, pos[2]]);
-            if block.air { continue; }
-            if block.fluid.kind == crate::FluidKind::Empty { return 0; }
-            level = level.saturating_sub(1);
-        }
-        level
     }
 
     fn trigger_entities(&self) -> Vec<TriggerEntity> {
