@@ -107,27 +107,23 @@ impl<P: FnMut(i32, i32) -> bool, H: FnMut(i32, i32) -> bool> Memo<P, H> {
     #[inline]
     fn ask(&mut self, x: i32, z: i32, hole: bool) -> bool {
         let (dx, dz) = (x - self.origin.0, z - self.origin.1);
-        if !(-5..=5).contains(&dx) || !(-5..=5).contains(&dz) {
-            return if hole { (self.hole)(x, z) } else { (self.passable)(x, z) };
-        }
-        let i = ((dx + 5) * 11 + (dz + 5)) as usize;
+        let inside = (-5..=5).contains(&dx) && (-5..=5).contains(&dz);
+        let i = if inside { Some(((dx + 5) * 11 + (dz + 5)) as usize) } else { None };
         let (known, value) = if hole { (4u8, 8u8) } else { (1u8, 2u8) };
-        let s = self.state[i];
-        if s & known != 0 {
-            return s & value != 0;
+        if let Some(i) = i.filter(|&i| self.state[i] & known != 0) {
+            return self.state[i] & value != 0;
         }
         let answer = if hole { (self.hole)(x, z) } else { (self.passable)(x, z) };
-        self.state[i] = s | known | if answer { value } else { 0 };
+        if let Some(i) = i {
+            self.state[i] |= known | if answer { value } else { 0 };
+        }
         answer
     }
 
     /// `FlowingFluid.getSlopeDistance@0-150`: never back where it came from, the first hole returns.
     fn distance(&mut self, depth: u8, from: (i32, i32), came_from: Direction, distance: u8) -> u16 {
         let mut best = NO_HOLE;
-        for dir in Direction::HORIZONTAL {
-            if dir == came_from {
-                continue;
-            }
+        for dir in Direction::HORIZONTAL.into_iter().filter(|&dir| dir != came_from) {
             let [sx, _, sz] = dir.step();
             let next = (from.0 + sx, from.1 + sz);
             if !self.ask(next.0, next.1, false) {
@@ -169,9 +165,7 @@ where
         }
     }
     for (i, dir) in Direction::HORIZONTAL.into_iter().enumerate() {
-        if mask & (1 << i) != 0 && !can_replace(dir) {
-            mask &= !(1 << i);
-        }
+        if mask & (1 << i) != 0 && !can_replace(dir) { mask &= !(1 << i); }
     }
     (mask, min)
 }

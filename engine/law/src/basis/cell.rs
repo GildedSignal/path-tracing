@@ -632,11 +632,11 @@ pub trait WorldMut {
     fn sturdy(&self, pos: BlockPos, face: Direction) -> bool { self.cell(pos).is_sturdy(face) }
     fn can_survive(&self, pos: BlockPos, state: StateId) -> bool {
         let Some(support) = state.survive_support() else { return true };
+        let under = support.relative(pos);
         // A floor set is not sturdiness: `VegetationBlock.mayPlaceOn` asks the block's identity.
         if let SurviveRule::FloorIn(admissible) = state.survive_rule() {
-            return admissible.contains(&self.cell(support.relative(pos)).block().name());
+            return admissible.contains(&self.cell(under).block().name());
         }
-        let under = support.relative(pos);
         let sturdy = self.sturdy(under, support.opposite());
         // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
         // sturdy face, and a wire stood on one does not pop.
@@ -754,11 +754,7 @@ impl StateId {
     /// happened beside it. `VegetationBlock.updateShape` is the exception: it re-asks wherever the
     /// change comes from.
     pub fn reasks_survival_on(self, changed: Direction) -> bool {
-        match self.survive_rule() {
-            SurviveRule::Always => false,
-            SurviveRule::FloorIn(_) => true,
-            _ => self.survive_support() == Some(changed),
-        }
+        matches!(self.survive_rule(), SurviveRule::FloorIn(_)) || self.survive_support() == Some(changed)
     }
 
     /// `BlockTags.FENCES`, read off the name: every fence the jar has is a `FenceBlock`
@@ -855,13 +851,13 @@ impl StateId {
         if above.is_wall() && above.get("up") == Some("true") {
             return true;
         }
-        let side = |name: &str| self.get(name) != Some("none");
-        let (n, e, s, w) = (side("north"), side("east"), side("south"), side("west"));
-        if (!n && !e && !s && !w) || n != s || e != w {
+        let side = ["north", "east", "south", "west"].map(|name| self.get(name).unwrap_or("none"));
+        let [n, e, s, w] = side.map(|side| side != "none");
+        if !(n || e || s || w) || n != s || e != w {
             return true;
         }
-        let tall = |name: &str| self.get(name) == Some("tall");
-        if tall("north") && tall("south") || tall("east") && tall("west") {
+        let [n, e, s, w] = side.map(|side| side == "tall");
+        if n && s || e && w {
             return false;
         }
         above.face_full(Direction::Down) || wall_post_override(above.block().name())
@@ -912,9 +908,7 @@ impl StateId {
 /// turned along it does not (nature, `scenarios/connect/fence_beside_gate_across`).
 fn gate_across(neighbour: StateId, direction: Direction) -> bool {
     neighbour.block().name().ends_with("_fence_gate")
-        && neighbour.get("facing").is_some_and(|facing| {
-            Direction::ALL[DIRECTION.iter().position(|d| *d == facing).expect("direction value")].axis() != direction.axis()
-        })
+        && neighbour.get("facing").is_some_and(|_| neighbour.direction("facing").axis() != direction.axis())
 }
 
 /// `Block.isExceptionForConnection` (`cannotAttach`): the blocks a fence or a wall never joins,
