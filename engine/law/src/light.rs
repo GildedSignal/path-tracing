@@ -112,9 +112,9 @@ pub trait Cells {
 /// cells its row names, and a reader cannot tell the difference, which is the point.
 pub trait Brightness {
     /// `LevelReader.getMaxLocalRawBrightness(pos, sky_darken)`: `max(block, sky - sky_darken)`,
-    /// and with `0` a crop's `getRawBrightness(pos, 0)`.
+    /// and with `0` a crop's `getRawBrightness(pos, 0)`; a clear noon is `0`, a night `11`.
     fn brightness(&self, pos: BlockPos, sky_darken: i32) -> u8;
-    /// `Level.getBrightness(LightLayer, pos)`.
+    /// `Level.getBrightness(LightLayer, pos)`: the one query growth, fire and a sensor make.
     fn level(&self, channel: Channel, pos: BlockPos) -> u8;
     /// `BlockState.getLightDampening` of the cell: ice 1, snow 0, stone 15.
     fn dampening(&self, pos: BlockPos) -> u8;
@@ -143,23 +143,6 @@ impl<W: Cells> Plane<W> {
     }
 
     pub fn world(&self) -> &W { &self.world }
-
-    /// `Level.getBrightness(LightLayer, pos)`: the one query growth, fire and a sensor make.
-    pub fn level(&self, channel: Channel, pos: BlockPos) -> u8 {
-        match channel {
-            // `SkyLightEngine.isSourceLevel`: a cell at or above its column's top is a source.
-            Channel::Sky if pos[1] >= self.world.column_top(pos[0], pos[2]) => MAX,
-            Channel::Sky => self.sky.get(&pos).copied().unwrap_or(0),
-            Channel::Block => self.block.get(&pos).copied().unwrap_or(0),
-        }
-    }
-
-    /// `LevelReader.getMaxLocalRawBrightness(pos) @0-13`: the same query with the level's
-    /// `getSkyDarken()`, `max(block, sky - darken)`; a clear noon is `0`, a night `11`.
-    pub fn brightness(&self, pos: BlockPos, sky_darken: i32) -> u8 {
-        let sky = (self.level(Channel::Sky, pos) as i32 - sky_darken).max(0) as u8;
-        self.level(Channel::Block, pos).max(sky)
-    }
 
     /// An edit happened at `pos`, or a reader asks about it for the first time: both derive the same
     /// balls, and neither looks at what an earlier derivation left behind.
@@ -195,36 +178,27 @@ impl<W: Cells> Plane<W> {
         pos[1] >= self.world.column_top(pos[0], pos[2])
     }
 
-    fn store(&mut self, channel: Channel) -> &mut HashMap<BlockPos, u8> {
-        match channel {
-            Channel::Sky => &mut self.sky,
-            Channel::Block => &mut self.block,
-        }
-    }
-
     /// Only a cell that is below its column and lit is stored: an open cell's sky is its column's
     /// and a dark cell is the map's absence, so a query never pays for what it already knows.
     fn write(&mut self, channel: Channel, pos: BlockPos, level: u8) {
-        let open = channel == Channel::Sky && pos[1] >= self.world.column_top(pos[0], pos[2]);
-        let stored = if open || level == 0 { None } else { Some(level) };
-        match stored {
-            Some(level) => {
-                self.store(channel).insert(pos, level);
-            }
-            None => {
-                self.store(channel).remove(&pos);
-            }
-        }
+        let column = channel == Channel::Sky && self.open(pos);
+        let store = match channel { Channel::Sky => &mut self.sky, Channel::Block => &mut self.block };
+        if column || level == 0 { store.remove(&pos); } else { store.insert(pos, level); }
     }
 }
 
 impl<W: Cells> Brightness for Plane<W> {
     fn brightness(&self, pos: BlockPos, sky_darken: i32) -> u8 {
-        Plane::brightness(self, pos, sky_darken)
+        let sky = (self.level(Channel::Sky, pos) as i32 - sky_darken).max(0) as u8;
+        self.level(Channel::Block, pos).max(sky)
     }
 
     fn level(&self, channel: Channel, pos: BlockPos) -> u8 {
-        Plane::level(self, channel, pos)
+        match channel {
+            Channel::Sky if self.open(pos) => MAX,
+            Channel::Sky => self.sky.get(&pos).copied().unwrap_or(0),
+            Channel::Block => self.block.get(&pos).copied().unwrap_or(0),
+        }
     }
 
     fn dampening(&self, pos: BlockPos) -> u8 {
