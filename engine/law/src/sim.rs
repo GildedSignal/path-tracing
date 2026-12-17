@@ -77,13 +77,6 @@ fn zyx(p: BlockPos) -> (i32, i32, i32) {
     (p[2], p[1], p[0])
 }
 
-/// `Entity.getOnPosLegacy` = `getOnPos(0.2f)`: the cell a landing is priced, hooked and bounced at —
-/// two tenths below the body's point, so a body on a slab names the slab and not the air under it.
-#[inline]
-fn on_pos_legacy(at: Vec3) -> BlockPos {
-    block_pos(Vec3::new(at.x, at.y - 0.2f32 as f64, at.z))
-}
-
 /// `Blocks.REDSTONE_BLOCK`: the one source that is not a device. It answers 15 into every side and
 /// strongly powers nothing (its `getDirectSignal` is the block default), so a wire beside it reads 15
 /// and a conductor it touches is not powered through it.
@@ -4675,16 +4668,6 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.items.len() - 1
     }
 
-    /// `Entity.restituteMovementAfterCollisions`'s vertical branch for a body that is not living:
-    /// `getEntityBounciness` answers zero, so only a cell with a restitution of its own throws the
-    /// body back, at eight tenths of it, and only a landing faster than its own gravity.
-    fn landing_bounce(&self, at: Vec3, wanted: Vec3, moved: crate::basis::body::Moved) -> f64 {
-        if !moved.below() || -wanted.y < crate::basis::body::ITEM.gravity { return 0.0; }
-        let block = self.world().block(on_pos_legacy(at));
-        if block.suppresses_bounce { return 0.0; }
-        (block.bounce * 0.8f32) as f64
-    }
-
     /// `CollisionGetter.findSupportingBlock`: of the cells whose collision shape meets `plane`, the one
     /// whose centre is nearest `at`, and on a tie the greatest cell — `BlockPos.compareTo`'s order, x
     /// then y then z. A body that only grazes a cell's corner therefore stands on that cell.
@@ -4715,25 +4698,32 @@ impl<'a, W: World> SimWorld<'a, W> {
         best
     }
 
-    /// `ItemEntity.getBlockPosBelowThatAffectsMyMovement`, which is `Entity.getOnPos(0.999999f)`: the
-    /// **main supporting block**'s column, its y the body's own under the feet — the cell `@285-304`
-    /// reads the friction of. `getOnPos` answers the supporting cell itself for a wall and a fence
-    /// gate, and the body's own middle when it has no support under its feet at all. `Entity.move`
-    /// names that support after the move (`checkSupportingBlock`), and when the feet found none it
-    /// scans again from where the body was before the move, so a body that walked off the lead of a
-    /// cell keeps reading it for this tick.
-    fn item_friction_cell(&self, from: Vec3, to: Vec3) -> BlockPos {
+    /// The support scan `checkSupportingBlock` runs after a move, shared by every `getOnPos` read:
+    /// `findSupportingBlock` on the plane a thousandth under the box, and — when that plane found
+    /// none — the same plane shifted back by the move's own x and z, so a body that walked off the
+    /// lead of a cell keeps reading it for this tick.
+    fn item_support(&self, from: Vec3, to: Vec3) -> Option<BlockPos> {
         let plane = |at: Vec3| {
             let b = crate::items::aabb(at);
             Aabb::new(b.min.x, b.min.y - 1.0e-6, b.min.z, b.max.x, b.min.y, b.max.z)
         };
-        let support = self.supporting_block(to, plane(to)).or_else(|| {
-            self.supporting_block(from, plane(Vec3::new(from.x, to.y, from.z)))
-        });
-        let below = crate::world::block_pos(Vec3::new(to.x, to.y - 0.9999989867210388, to.z));
+        self.supporting_block(to, plane(to))
+            .or_else(|| self.supporting_block(from, plane(Vec3::new(from.x, to.y, from.z))))
+    }
+
+    /// `Entity.getOnPos(yOffset)` for an item, given the main supporting block the scan named: a
+    /// fence gate, a wall and — for an offset up to a half — a fence answer the support cell
+    /// itself; anything else answers the support's column at the body's own height under the
+    /// offset, and a body with no support under its feet answers the cell under its middle. The
+    /// friction read is `ItemEntity.getBlockPosBelowThatAffectsMyMovement` = `getOnPos(0.999999f)`
+    /// (`ItemEntity.tick 285-304`); the landing's restitution and slime's `stepOn` read
+    /// `getOnPosLegacy()` = `getOnPos(0.2f)`.
+    fn item_on_pos_cell(&self, support: Option<BlockPos>, to: Vec3, y_offset: f64) -> BlockPos {
+        let below = crate::world::block_pos(Vec3::new(to.x, to.y - y_offset, to.z));
         match support {
             Some(p) if matches!(self.cell(p).kind(), CellState::FenceGate { .. }) => p,
-            Some(p) if self.cell(p).block().name().ends_with("_wall") => p,
+            Some(p) if self.cell(p).is_wall() => p,
+            Some(p) if y_offset <= 0.5 && self.cell(p).is_fence() => p,
             Some(p) => [p[0], below[1], p[2]],
             None => below,
         }
@@ -4784,14 +4774,30 @@ impl<'a, W: World> SimWorld<'a, W> {
             } else {
                 crate::items::Fluid::None
             };
-            let friction = |from: Vec3, to: Vec3| self.world().block(self.item_friction_cell(from, to)).friction;
+            // The feet read once per tick, every read at the post-move position: the friction cell
+            // (`getOnPos(0.999999f)`) and the ground cell (`getOnPosLegacy()` = `getOnPos(0.2f)`,
+            // the main supporting block) for the landing's restitution and slime's `stepOn`.
+            // `moved` is None when no sweep ran, when only the friction and the slime flag are read.
+            let foot = |from: Vec3, to: Vec3, moved: Option<crate::basis::body::Moved>| {
+                let support = self.item_support(from, to);
+                let friction = self.world().block(self.item_on_pos_cell(support, to, 0.999999f32 as f64)).friction;
+                let block = self.world().block(self.item_on_pos_cell(support, to, 0.2f32 as f64));
+                // `restituteMovementAfterCollisions`' vertical gate: a landing below, faster than
+                // the body's own gravity, on a support that does not suppress the bounce; a
+                // non-living body takes eight tenths of the support's own restitution.
+                let bounce = match moved {
+                    Some(m) if m.below() && -m.wanted.y >= crate::basis::body::ITEM.gravity && !block.suppresses_bounce => {
+                        (block.bounce * 0.8f32) as f64
+                    }
+                    _ => 0.0,
+                };
+                crate::items::FootRow { friction, bounce, slime: block.slime }
+            };
             // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
             // `tickCount` grows: the body's first walk reads 1, so its clock is one past
             // `first_tick` however long it waited to be walked.
             let now = (self.game_time - it.first_tick + 1) as i32;
             let random = &mut it.random;
-            // The sweep `Entity.move` was handed and the one it gave back: the row reads both.
-            let mut swept = None;
             // `noPhysics`, the flag the escape below sets: a body whose box clashes is pushed out
             // instead of swept, and it is what `Entity.isAffectedByBlocks` refuses the tick's walk for.
             let mut no_physics = false;
@@ -4804,26 +4810,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                 no_physics = true;
                 Some(crate::basis::body::closest_space(centre, v, random.next_float(), |p| self.world.collision_shape(p, ctx).is_block()))
             };
-            let events = crate::items::tick_at(&mut it.body, now, fluid, friction, escape, |at, wanted| {
+            let events = crate::items::tick_at(&mut it.body, now, fluid, foot, escape, |at, wanted| {
                 // `AbstractBoat.maxUpStep() == 0.0f`'s cousin: a non-living body never steps up, so
                 // the move is the sweep alone (`Entity.collide` with no candidate heights).
-                let moved = self.swept_move(crate::items::aabb(at), wanted, 0.0);
-                swept = Some((wanted, moved));
-                moved
+                self.swept_move(crate::items::aabb(at), wanted, 0.0)
             });
             if events.despawn {
                 it.removed = true;
-            }
-            // The bounce `Entity.move` makes inside the sweep, which `items::tick`'s `settle` cannot
-            // see: the cell below throws the body back and the tick's own drag cuts what it gave.
-            if let Some((wanted, moved)) = swept {
-                let m = crate::basis::body::Moved::new(wanted, moved);
-                let bounce = self.landing_bounce(it.body.position, wanted, m);
-                if bounce > 0.0 {
-                    let mut v = wanted;
-                    m.restitute(&mut v, 0.0, bounce, || (crate::basis::body::ITEM.gravity, crate::basis::body::ITEM.drag_y));
-                    it.body.velocity.y = v.y * crate::basis::body::ITEM.drag_y as f64;
-                }
             }
             // `Entity.applyEffectsFromBlocks 0-7` asks `isAffectedByBlocks` first: a body the push
             // took (`noPhysics`) meets no block and no fluid at all this tick.
