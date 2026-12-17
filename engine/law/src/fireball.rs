@@ -10,7 +10,7 @@
 //! Ported from `META-INF/versions/26.2/server-26.2.jar` with the rig's `javap`; every constant names
 //! the bytecode range that printed it.
 
-use crate::basis::body::{trace, AffineBody, Hit, Order, Target};
+use crate::basis::body::{trace, AffineBody, Hit, Medium, Order, Target};
 use crate::blast::{Blast, Source};
 use crate::Vec3;
 
@@ -57,11 +57,6 @@ impl Kind {
             Self::Small => (SMALL_WIDTH, SMALL_WIDTH),
         }
     }
-
-    /// `getClipType @0-3`: both read `ClipContext.Block.COLLIDER`.
-    pub const fn collider_only(self) -> bool {
-        true
-    }
 }
 
 /// One fireball, as the jar keeps it: the position, the velocity, and the acceleration power a
@@ -97,14 +92,14 @@ pub fn on_deflection(acceleration_power: f64, deflected: bool) -> f64 {
 
 /// `AbstractHurtingProjectile.tick @0-152` to the hit: the acceleration along the body's own
 /// velocity, the medium's inertia, the move with the ray and the entity sweep, and the position set
-/// onto the hit point. The subclass's answer is [`burst`] and [`small`].
+/// onto the hit point. The subclass's answer is [`burst`], [`small_ignite_then_hurt`] and
+/// [`small_places_fire`].
 pub fn tick(world: &impl crate::World, body: &mut FireballBody, kind: Kind, targets: &[Target]) -> Hit {
     body.tick_count += 1;
-    // `applyInertia @110-131`: `(v + normalize(v) * accelerationPower) * inertia`.
-    let scaled = body.vel.plus(body.vel.normalize().scale(body.acceleration_power));
-    body.vel = scaled;
-    let moved = HURTING.advance(Order::GravityDragMove, &mut body.vel, crate::basis::body::Medium::Steady(body.in_water), 1.0, |delta| delta);
-    let (hit, endpoint) = trace(world, body.pos, moved, body.tick_count, kind.size(), targets);
+    // `applyInertia @110-131`: `(v + normalize(v) * accelerationPower) * inertia`, applied by the
+    // tick's own `G D M` — the ray runs inside the move, as a throwable's does.
+    body.vel = body.vel.plus(body.vel.normalize().scale(body.acceleration_power));
+    let (hit, endpoint) = HURTING.advance(Order::GravityDragMove, &mut body.vel, Medium::Steady(body.in_water), 1.0, |delta| trace(world, body.pos, delta, body.tick_count, kind.size(), targets));
     body.pos = endpoint;
     hit
 }
