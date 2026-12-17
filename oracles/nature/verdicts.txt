@@ -123,7 +123,7 @@ bow_full_draw.txt FAIL
 bow_threshold_shot-min.txt FAIL
 bow_threshold_shot.txt FAIL
 box_01-min.txt PASS
-box_01.txt FAIL
+box_01.txt PASS
 box_02.txt PASS
 box_03.txt PASS
 box_04.txt PASS
@@ -138,14 +138,14 @@ box_11-min.txt PASS
 box_11.txt PASS
 box_12.txt PASS
 box_13.txt PASS
-box_14.txt FAIL
+box_14.txt PASS
 box_15.txt PASS
 box_16.txt PASS
 box_17-min.txt PASS
 box_17.txt PASS
 box_18.txt PASS
 box_19.txt PASS
-box_20.txt FAIL
+box_20.txt PASS
 box_21.txt PASS
 box_22.txt PASS
 box_23-min.txt PASS
