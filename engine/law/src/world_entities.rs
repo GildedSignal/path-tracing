@@ -3,6 +3,9 @@
 //! Read out of `server-26.2.jar` with `javap -p -c -constants`; `Class.method@N` is a bytecode offset
 //! in that method. Rows held once elsewhere are used, not copied: a strike's fire count is
 //! [`crate::weather::strike_fire_spread`], the rocket's boost [`crate::elytra`]'s, the effects [`crate::effects`]'.
+//! The last half of the file is the behaviour the mob table holds no row for: the cube's hop and split,
+//! the ghast's float and charge, the blaze's hover and burst, the enderman's stare and teleports, the
+//! villager's day, the creeper's fuse and the piglin's barter — one clock each, in the jar's own order.
 
 use crate::effects::{EffectKind, MobEffectInstance};
 use crate::math::{self, JavaRandom};
@@ -646,3 +649,647 @@ pub fn set_pumpkin(flags: i8, pumpkin: bool) -> i8 { if pumpkin { flags | GOLEM_
 /// `mobInteract@0-79` with `readyForShearing@386-390`: only shears on a golem still wearing the pumpkin
 /// shear it, and anything else is a `PASS` the caller must not claim.
 pub fn shearable(flags: i8, shears: bool) -> bool { shears && has_pumpkin(flags) }
+
+// --------------------------------------------------------------- The clocks every kind shares
+
+/// `--n <= 0`, the countdown-and-act: the blaze's hover (`Blaze.customServerAiStep@0-14`) and a
+/// villager's merchant timer (`Villager.customServerAiStep@53-67`) are this. True when the counter
+/// reaches zero. The cube's hop is its mirror image, the count read before it falls
+/// (`if (jumpDelay-- > 0)`, `CubeMobMoveControl.tick@141-152`), so it keeps its own line.
+#[inline]
+pub fn due(left: &mut i32) -> bool {
+    *left -= 1;
+    *left <= 0
+}
+
+/// `LivingEntity.aiStep@848-877` over `isSensitiveToWater`: a body sensitive to water, in water or
+/// rain, takes a `drown()` of [`WATER_DAMAGE`] and nothing in lava (`Blaze@0`, `EnderMan@0`).
+pub fn water_hurt(sensitive: bool, in_water_or_rain: bool) -> Option<f32> {
+    (sensitive && in_water_or_rain).then_some(WATER_DAMAGE)
+}
+
+/// `LivingEntity.aiStep@872`: the `fconst_1` of that drown.
+pub const WATER_DAMAGE: f32 = 1.0;
+
+// -------------------------------------------------------- The cube: Slime / MagmaCube (hop, split)
+
+/// `AbstractCubeMob`: `setSize@0-7`'s clamp (`MIN_SIZE` 1, `MAX_SIZE` 127), the spawn's roll
+/// (`setSpawnSize@0-55`), the hop (`getJumpDelay@0-14`, `MagmaCube@0-6`), the squish (`tick@8-26`,
+/// `decreaseSquish@0-9`), the split (`remove@0-146`, `getSplitCount@0-12`) and the two rows the size
+/// rewrites (`setSize@30-51`, `Slime.setSize@23-37`, `MagmaCube.setSize@23-51`).
+pub const CUBE_MIN: i32 = 1;
+pub const CUBE_MAX: i32 = 127;
+pub const CUBE_HOP_BOUND: i32 = 20;
+pub const CUBE_HOP_ADD: i32 = 10;
+pub const CUBE_MAGMA_HOP: i32 = 4;
+pub const CUBE_HUNT_DIVISOR: i32 = 3;
+pub const CUBE_SPLIT_BOUND: i32 = 3;
+pub const CUBE_SPLIT_ADD: i32 = 2;
+pub const CUBE_SQUISH_RATE: f32 = 0.5;
+pub const CUBE_SQUISH_SLIME: f32 = 0.6;
+pub const CUBE_SQUISH_MAGMA: f32 = 0.9;
+
+/// `setSize@0-66`'s four rows from the clamped size: `MAX_HEALTH = size²`, `MOVEMENT_SPEED =
+/// 0.2 + 0.1·size`, `ATTACK_DAMAGE = size` (`Slime.setSize@23-32`), magma's `ARMOR = 3·size`.
+pub fn cube_size(size: i32) -> i32 { size.clamp(CUBE_MIN, CUBE_MAX) }
+pub fn cube_health(size: i32) -> f32 { (size * size) as f32 }
+pub fn cube_speed(size: i32) -> f32 { 0.2 + 0.1 * size as f32 }
+pub fn cube_attack(size: i32) -> f32 { size as f32 }
+pub fn cube_armour(size: i32) -> f32 { 3.0 * size as f32 }
+
+/// `setSpawnSize@0-55`: the *level's* random draws `nextInt(3)`, and a second draw lifts the size
+/// while it is under two and falls under half the difficulty's multiplier (0.75 easy, 1.5 hard).
+pub fn cube_spawn_size(random: &mut JavaRandom, special_multiplier: f32) -> i32 {
+    let mut i = random.next_int(3);
+    if i < 2 && random.next_float() < 0.5 * special_multiplier { i += 1; }
+    1 << i
+}
+
+/// `getJumpDelay@0-14`: `nextInt(20) + 10`; `MagmaCube.getJumpDelay@0-6`: four times that, which is
+/// why a magma cube hops in slow bounds where a slime dribbles.
+pub fn cube_hop_delay(random: &mut JavaRandom, magma: bool) -> i32 {
+    let delay = random.next_int(CUBE_HOP_BOUND) + CUBE_HOP_ADD;
+    if magma { delay * CUBE_MAGMA_HOP } else { delay }
+}
+
+/// `CubeMobMoveControl.tick@141-196`: the delay is spent on the ground alone and refilled from the
+/// kind's own draw the tick it runs out, cut to a third while the cube is hunting (`@169-183`), and
+/// the jump follows. Off the ground nothing moves (`@291-317`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CubeHop {
+    pub delay: i32,
+    /// `isAggressive`, set from `isDealsDamage` (`CubeMobAttackGoal@24-59`).
+    pub hunting: bool,
+}
+
+impl CubeHop {
+    pub const fn new(delay: i32) -> Self { Self { delay, hunting: false } }
+
+    /// One move-control tick: the refilled delay on the tick the cube jumps, `None` otherwise. The
+    /// test is on the delay *before* it falls (`if (jumpDelay-- > 0) return`, `@141-152`), so a delay
+    /// of one still leaves a whole turn before the hop.
+    pub fn tick(&mut self, on_ground: bool, magma: bool, random: &mut JavaRandom) -> Option<i32> {
+        if !on_ground { return None; }
+        let spent = self.delay <= 0;
+        self.delay -= 1;
+        if !spent { return None; }
+        self.delay = cube_hop_delay(random, magma);
+        if self.hunting { self.delay /= CUBE_HUNT_DIVISOR; }
+        Some(self.delay)
+    }
+}
+
+/// `tick@8-26` and `decreaseSquish@0-9`: the squish chases its target by half the gap, and the target
+/// decays by `0.6` a tick on a slime and `0.9` on a magma cube. A landing sets it to `-0.5`
+/// (`@222-226`), a take-off to `1.0` (`@232-248`).
+pub fn cube_squish(squish: f32, target: f32) -> f32 { squish + (target - squish) * CUBE_SQUISH_RATE }
+
+pub fn cube_squish_decay(target: f32, magma: bool) -> f32 {
+    target * if magma { CUBE_SQUISH_MAGMA } else { CUBE_SQUISH_SLIME }
+}
+
+/// One cube a death leaves behind (`setUpSplitCube@0-47`): half the size, its place on the grid, its yaw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CubeSplit {
+    pub size: i32,
+    pub dx: f64,
+    pub dz: f64,
+    pub yaw: f32,
+}
+
+/// `remove@0-146`: a cube above size one that is dying splits into `2 + nextInt(3)` cubes of half its
+/// size, laid on the half-width's grid `(i % 2 - 0.5)·f`, `((i / 2) % 2 - 0.5)·f`, each spun by its
+/// own `nextFloat()·360`, the children at one, two or four.
+pub fn cube_split(size: i32, width: f32, random: &mut JavaRandom) -> Vec<CubeSplit> {
+    let f = f64::from(width / 2.0);
+    let count = random.next_int(CUBE_SPLIT_BOUND) + CUBE_SPLIT_ADD;
+    (0..count).map(|i| CubeSplit {
+        size: size / 2,
+        dx: ((i % 2) as f64 - 0.5) * f,
+        dz: (((i / 2) % 2) as f64 - 0.5) * f,
+        yaw: random.next_float() * 360.0,
+    }).collect()
+}
+
+// ---------------------------------------------------------------- Ghast: the float and the charge
+
+/// `Ghast`: the shot's reach and four marks (`Ghast$GhastShootFireballGoal.tick@13-366`), the mouth
+/// four blocks out (`@263-311`), the float's draw and its shove (`Ghast$GhastMoveControl.tick@51-166`)
+/// and the wander's box (`Ghast$RandomFloatAroundGoal.canUse@0-96`).
+pub const GHAST_REACH: f64 = 4096.0;
+pub const GHAST_CHARGE_SOUND: i32 = 10;
+pub const GHAST_CHARGE_FIRE: i32 = 20;
+pub const GHAST_CHARGE_SPENT: i32 = -40;
+pub const GHAST_MOUTH: f64 = 4.0;
+pub const GHAST_FLYING_SPEED: f64 = 0.06;
+pub const GHAST_FLOAT_BOUND: i32 = 5;
+pub const GHAST_FLOAT_ADD: i32 = 2;
+pub const GHAST_WANDER: f32 = 16.0;
+pub const GHAST_WANDER_NEAR: f64 = 1.0;
+pub const GHAST_WANDER_FAR: f64 = 3600.0;
+
+/// One tick of `Ghast$GhastShootFireballGoal.tick@0-369`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GhastCharge {
+    /// `chargeTime`: `-40` the tick after a shot, and climbing again.
+    pub charge: i32,
+    /// Level event 1015 this tick (`@62-98`), the sound a player hears first.
+    pub announce: bool,
+    /// A large fireball left the ghast this tick (`@98-325`).
+    pub fire: bool,
+}
+
+/// The goal's machine (`@13-366`): inside `4096` squared and in sight the counter rises, announces at
+/// ten, fires at twenty and is spent to `-40`; out of reach it falls by one while it is above zero.
+/// The `else` is the outer test's, so a ghast that loses its target winds the charge down instead.
+pub fn ghast_charge(charge: i32, target_in_reach: bool) -> GhastCharge {
+    let mut out = GhastCharge { charge, announce: false, fire: false };
+    if target_in_reach {
+        out.charge += 1;
+        if out.charge == GHAST_CHARGE_FIRE {
+            out.charge = GHAST_CHARGE_SPENT;
+            out.fire = true;
+        } else {
+            out.announce = out.charge == GHAST_CHARGE_SOUND;
+        }
+    } else if charge > 0 {
+        out.charge = charge - 1;
+    }
+    out
+}
+
+/// `setCharging(chargeTime > 10)` (`@348-366`), written every tick: lit from eleven to nineteen.
+pub fn ghast_charging(charge: i32) -> bool { charge > 10 }
+
+/// `@263-311`: four blocks along the view it faces, `getY(0.5) + 0.5` up (`Entity.getY(double)` adds).
+pub fn ghast_mouth(pos: Vec3, view: Vec3) -> Vec3 {
+    Vec3::new(pos.x + view.x * GHAST_MOUTH, pos.y + 1.0, pos.z + view.z * GHAST_MOUTH)
+}
+
+/// `@112-258`: the line from the mouth to the target's half-block centre, at `explosionPower` 1
+/// (`<init>@6-8`).
+pub fn ghast_shot(mouth: Vec3, target: Vec3) -> Vec3 { target.minus(mouth).normalize() }
+
+/// `Ghast$RandomFloatAroundGoal.canUse@0-96`: the goal re-asks when it has nowhere to be, or its
+/// point is under a block or past sixty blocks.
+pub fn ghast_wanders(has_wanted: bool, dist_sqr: f64) -> bool {
+    !has_wanted || dist_sqr < GHAST_WANDER_NEAR || dist_sqr > GHAST_WANDER_FAR
+}
+
+/// `chooseRandomPosition@0-74`: three draws, `(nextFloat·2 − 1)·16` per axis in x, y, z order. The
+/// goal's `distanceToBlocks` is zero, so `isGoodTarget@0-5` answers true at once and the sixty-four
+/// attempts end on the first candidate.
+pub fn ghast_wander_point(pos: Vec3, random: &mut JavaRandom) -> Vec3 {
+    let axis = |r: &mut JavaRandom| f64::from(r.next_float() * 2.0 - 1.0) * f64::from(GHAST_WANDER);
+    let (dx, dy, dz) = (axis(random), axis(random), axis(random));
+    Vec3::new(pos.x + dx, pos.y + dy, pos.z + dz)
+}
+
+/// `Ghast$GhastMoveControl.tick@51-166`: the float's countdown is post-decremented — it reads zero a
+/// tick before it is spent — and is topped up on what is left by a draw, `2..6`; the shove is the
+/// wanted direction normalized, scaled by `FLYING_SPEED·5/3`.
+pub fn ghast_float_delay(left: i32, random: &mut JavaRandom) -> i32 {
+    let spent = left <= 0;
+    let left = left - 1;
+    if spent { left + random.next_int(GHAST_FLOAT_BOUND) + GHAST_FLOAT_ADD } else { left }
+}
+
+pub fn ghast_shove(wanted: Vec3, pos: Vec3) -> Vec3 {
+    wanted.minus(pos).normalize().scale(GHAST_FLYING_SPEED * 5.0 / 3.0)
+}
+
+// --------------------------------------------------------------- Blaze: the hover and the burst
+
+/// `Blaze`: the hover's period, centre and spread (`customServerAiStep@0-40`), the rise's `0.3`
+/// (`@79-105`), and the burst's three cooldowns, its reach and its follow range
+/// (`Blaze$BlazeAttackGoal.tick@0-517`, `getFollowDistance@0-10` over `FOLLOW_RANGE` 48).
+pub const BLAZE_HOVER_PERIOD: i32 = 100;
+pub const BLAZE_HOVER_CENTRE: f64 = 0.5;
+pub const BLAZE_HOVER_SPREAD: f64 = 6.891;
+pub const BLAZE_RISE: f64 = 0.30000001192092896;
+pub const BLAZE_MELEE_REACH: f64 = 4.0;
+pub const BLAZE_MELEE_COOLDOWN: i32 = 20;
+pub const BLAZE_FOLLOW: f64 = 48.0;
+pub const BLAZE_BURST_INTERVAL: [i32; 3] = [60, 6, 100];
+pub const BLAZE_SHOT_SPREAD: f64 = 2.297;
+pub const BLAZE_CHASE_UNSEEN: i32 = 5;
+
+/// `customServerAiStep@0-105`: the height it holds is one triangle draw every hundred ticks; while the
+/// target's eyes are above its own plus that offset it rises by a third of the gap to `0.3`.
+pub fn blaze_hover(mut left: i32, offset: f32, random: &mut JavaRandom) -> (i32, f32) {
+    if due(&mut left) {
+        (BLAZE_HOVER_PERIOD, random.triangle(BLAZE_HOVER_CENTRE, BLAZE_HOVER_SPREAD) as f32)
+    } else {
+        (left, offset)
+    }
+}
+
+pub fn blaze_rises(target_eye: f64, eye: f64, offset: f32) -> bool {
+    target_eye > eye + f64::from(offset)
+}
+
+pub fn blaze_rise(delta_y: f64) -> f64 { (BLAZE_RISE - delta_y) * BLAZE_RISE }
+
+/// The one small fireball: its direction, and the column it starts from half a block up (`tick@416-442`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlazeShot {
+    pub dir: Vec3,
+    pub spawn: Vec3,
+}
+
+/// What one turn of the goal did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlazeTick {
+    /// Inside two blocks (`d < 4.0`) with the cooldown spent: `doHurtTarget` (`@92-107`).
+    pub melee: bool,
+    /// A small fireball left this tick (`@286-457`).
+    pub shot: Option<BlazeShot>,
+    /// `setCharged`: lit from the burst's first step until it resets (`@231-275`).
+    pub charged: bool,
+}
+
+/// `Blaze$BlazeAttackGoal`, whose `requiresUpdateEveryTick` makes a turn of it a tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlazeBurst {
+    /// `attackStep`: 0 outside a burst, 1 to 4 inside it.
+    pub step: i32,
+    /// `attackTime`, spent a tick a turn whatever the goal then does.
+    pub cooldown: i32,
+    /// `lastSeen`, which is what keeps the blaze walking (`@482-510`, under [`BLAZE_CHASE_UNSEEN`]).
+    pub unseen: i32,
+}
+
+impl BlazeBurst {
+    pub const fn new() -> Self { Self { step: 0, cooldown: 0, unseen: 0 } }
+
+    /// `setCharged(true)` at the first step and `false` when the burst resets.
+    pub fn charged(&self) -> bool { (1..=4).contains(&self.step) }
+
+    /// One turn, in the jar's order: the cooldown, the sight counter, the two-block melee, then the
+    /// burst between two blocks and the follow range, with its one shot a step.
+    pub fn tick(&mut self, sight: bool, pos: Vec3, target: Vec3, random: &mut JavaRandom) -> BlazeTick {
+        self.cooldown -= 1;
+        self.unseen = if sight { 0 } else { self.unseen + 1 };
+        let off = target.minus(pos);
+        let dist = off.length_sqr();
+        let mut out = BlazeTick { melee: false, shot: None, charged: self.charged() };
+        if dist < BLAZE_MELEE_REACH {
+            if !sight { return out; }
+            if self.cooldown <= 0 {
+                self.cooldown = BLAZE_MELEE_COOLDOWN;
+                out.melee = true;
+            }
+            return out;
+        }
+        if dist >= BLAZE_FOLLOW * BLAZE_FOLLOW || !sight { return out; }
+        if self.cooldown <= 0 {
+            self.step += 1;
+            self.cooldown = match self.step {
+                1 => BLAZE_BURST_INTERVAL[0],
+                2..=4 => BLAZE_BURST_INTERVAL[1],
+                _ => { self.step = 0; BLAZE_BURST_INTERVAL[2] }
+            };
+        }
+        out.charged = self.charged();
+        if self.step > 1 {
+            let spread = BLAZE_SHOT_SPREAD * dist.sqrt().sqrt() * 0.5;
+            let dir = Vec3::new(off.x, random.triangle(off.y, spread), random.triangle(off.z, spread));
+            out.shot = Some(BlazeShot { dir: dir.normalize(), spawn: Vec3::new(pos.x, pos.y + 1.0, pos.z) });
+        }
+        out
+    }
+}
+
+impl Default for BlazeBurst { fn default() -> Self { Self::new() } }
+
+// ------------------------------------------------------- EnderMan: the stare, the teleport, water
+
+/// `EnderMan`: the stare's cone and reach (`isBeingStaredBy@0-34`, `LivingEntity.isLookingAtMe
+/// @89-135`), the random teleport's three draws (`teleport@19-85`), the flight from a stare
+/// (`teleportTowards@47-142`, `EndermanLookForPlayerGoal.tick@73-178`) and the attack's speed
+/// (`<clinit>@0-25`).
+pub const ENDERMAN_STARE: f64 = 0.025;
+pub const ENDERMAN_CLOSE: f64 = 16.0;
+pub const ENDERMAN_CHASE: f64 = 256.0;
+pub const ENDERMAN_CLOCK: i32 = 30;
+pub const ENDERMAN_SPAN: f64 = 64.0;
+pub const ENDERMAN_LIFT: i32 = 64;
+pub const ENDERMAN_DROP: i32 = 32;
+pub const ENDERMAN_TOWARDS_SPAN: f64 = 8.0;
+pub const ENDERMAN_TOWARDS_LIFT: i32 = 16;
+pub const ENDERMAN_TOWARDS_DROP: i32 = 8;
+pub const ENDERMAN_TOWARDS_AWAY: f64 = 16.0;
+pub const ENDERMAN_ANGRY_SPEED: f64 = 0.15000000596046448;
+
+/// `isBeingStaredBy@0-34` over `LivingEntity.isLookingAtMe@89-135`: the player's view has to point
+/// within `0.025` of the line from the enderman's eyes to the player's — `dot > 1 - 0.025/len`, so the
+/// cone opens with distance — and the ray has to be clear, which is the caller's answer.
+pub fn enderman_stared(view: Vec3, eye: Vec3, player_eye: Vec3) -> bool {
+    let to = player_eye.minus(eye);
+    let len = to.length_sqr().sqrt();
+    let (v, to) = (view.normalize(), to.normalize());
+    v.x * to.x + v.y * to.y + v.z * to.z > 1.0 - ENDERMAN_STARE / len
+}
+
+/// `teleport@19-85`: three draws — `nextDouble` across `±32`, `nextInt(64) − 32` up or down, `nextDouble`
+/// across `±32`. Whether the ground there takes it (`teleport(x, y, z)@0-183`) is the world's.
+pub fn enderman_teleport(pos: Vec3, random: &mut JavaRandom) -> Vec3 {
+    Vec3::new(
+        pos.x + (random.next_double() - 0.5) * ENDERMAN_SPAN,
+        pos.y + f64::from(random.next_int(ENDERMAN_LIFT) - ENDERMAN_DROP),
+        pos.z + (random.next_double() - 0.5) * ENDERMAN_SPAN,
+    )
+}
+
+/// `teleportTowards@47-142`: the same shape at an eighth of the span, thrown sixteen blocks *away*
+/// from the target — `pos + jitter − v·16`, with `v` normalized from the enderman's own side of the
+/// line: its x and z against the target's, its `getY(0.5)` against the target's *eye*.
+pub fn enderman_teleport_away(pos: Vec3, target: Vec3, target_eye_y: f64, random: &mut JavaRandom) -> Vec3 {
+    let v = Vec3::new(pos.x - target.x, pos.y + 0.5 - target_eye_y, pos.z - target.z).normalize();
+    Vec3::new(
+        pos.x + (random.next_double() - 0.5) * ENDERMAN_TOWARDS_SPAN - v.x * ENDERMAN_TOWARDS_AWAY,
+        pos.y + f64::from(random.next_int(ENDERMAN_TOWARDS_LIFT) - ENDERMAN_TOWARDS_DROP)
+            - v.y * ENDERMAN_TOWARDS_AWAY,
+        pos.z + (random.next_double() - 0.5) * ENDERMAN_TOWARDS_SPAN - v.z * ENDERMAN_TOWARDS_AWAY,
+    )
+}
+
+/// Which of the enderman's two teleports a turn asks for (`EndermanLookForPlayerGoal.tick@73-178`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnderTeleport {
+    None,
+    /// Stared at from inside two blocks: the random teleport, at once.
+    Now,
+    /// Stared at from past sixteen blocks for thirty turns: the flight from the stare.
+    Away,
+}
+
+/// The chase's clock. A stare resets it, and out past sixteen blocks every thirty turns asks for a
+/// flight, restarted only when the landing was taken; a refused one asks again on the next turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EndermanChase { pub ticks: i32 }
+
+impl EndermanChase {
+    pub fn tick(&mut self, stared_at: bool, dist_sqr: f64) -> EnderTeleport {
+        if stared_at {
+            self.ticks = 0;
+            return if dist_sqr < ENDERMAN_CLOSE { EnderTeleport::Now } else { EnderTeleport::None };
+        }
+        if dist_sqr > ENDERMAN_CHASE {
+            self.ticks += 1;
+            if self.ticks >= ENDERMAN_CLOCK { return EnderTeleport::Away; }
+        }
+        EnderTeleport::None
+    }
+
+    /// The world took the landing: `teleportTime = 0`.
+    pub fn arrived(&mut self) { self.ticks = 0; }
+}
+
+// -------------------------------------------------------------- Villager: the day and its trades
+
+/// `data/minecraft/timeline/villager_schedule.json` (26.2): one period and two tracks of five
+/// keyframes each on the overworld clock. The villager's day is `10 idle, 2000 work, 9000 meet, 11000
+/// idle, 12000 rest` — `rest` is the bed, `work` the job site its profession claims — and a baby's is
+/// `10 idle, 3000 play, 6000 idle, 10000 play, 12000 rest`.
+pub const VILLAGER_PERIOD: i64 = 24000;
+/// `Villager.<clinit>`'s `GOSSIP_COOLDOWN` and `GOSSIP_DECAY_INTERVAL` (`MAX_GOSSIP_TOPICS` is the ten
+/// of `gossip`'s transfer), and `golemSpawnConditionsMet@0-24`'s sleep window.
+pub const VILLAGER_GOSSIP_COOLDOWN: i64 = 1200;
+pub const VILLAGER_GOSSIP_DECAY: i64 = 24000;
+pub const VILLAGER_SLEEP_WINDOW: i64 = 24000;
+
+/// What a villager is doing, the schedule's five values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VillagerActivity { Idle, Work, Meet, Rest, Play }
+
+pub const VILLAGER_DAY: [(i64, VillagerActivity); 5] = [
+    (10, VillagerActivity::Idle), (2000, VillagerActivity::Work), (9000, VillagerActivity::Meet),
+    (11000, VillagerActivity::Idle), (12000, VillagerActivity::Rest)];
+
+pub const BABY_VILLAGER_DAY: [(i64, VillagerActivity); 5] = [
+    (10, VillagerActivity::Idle), (3000, VillagerActivity::Play), (6000, VillagerActivity::Idle),
+    (10000, VillagerActivity::Play), (12000, VillagerActivity::Rest)];
+
+/// The timeline's reading: the value of the last keyframe at or before the tick, wrapped by the period.
+/// Before the first keyframe the track says nothing and the villager idles, its first value anyway.
+pub fn villager_activity(tick: i64, baby: bool) -> VillagerActivity {
+    let day = tick.rem_euclid(VILLAGER_PERIOD);
+    let track = if baby { &BABY_VILLAGER_DAY[..] } else { &VILLAGER_DAY[..] };
+    track.iter().rev().find(|(at, _)| day >= *at).map_or(VillagerActivity::Idle, |(_, what)| *what)
+}
+
+/// `golemSpawnConditionsMet@0-24`: a `LAST_SLEPT` memory and a sleep inside the last day. The same
+/// memory is what `wantsToSpawnGolem@0-34` tests, so a villager that has not slept gathers no golem.
+pub fn villager_slept_recently(last_slept: Option<i64>, now: i64) -> bool {
+    last_slept.is_some_and(|slept| now - slept < VILLAGER_SLEEP_WINDOW)
+}
+
+/// `gossip@0-79`: two villagers may gossip when each is off its twelve-hundred-tick cooldown, and then
+/// both clocks are set; the container moves at most ten entries (`transferFrom(other, random, 10)`).
+/// `maybeDecayGossip@0-49` dates the decay the same way.
+pub fn villager_gossips(now: i64, mine: i64, theirs: i64) -> bool {
+    let clear = |at: i64| now < at || now >= at + VILLAGER_GOSSIP_COOLDOWN;
+    clear(mine) && clear(theirs)
+}
+
+pub fn villager_gossip_decay(last_decay: i64, now: i64) -> Option<i64> {
+    if last_decay == 0 { return Some(now); }
+    (now >= last_decay + VILLAGER_GOSSIP_DECAY).then_some(now)
+}
+
+/// `rewardTradeXp@0-98`: the orb is worth `3 + nextInt(4)`, five more when the trade levels the
+/// villager — which also arms the forty-tick merchant timer and the two-hundred-tick regeneration of
+/// `customServerAiStep@46-105`. The draw is taken either way.
+pub fn villager_trade_xp(random: &mut JavaRandom, levels_up: bool) -> i32 {
+    let base = 3 + random.next_int(4);
+    if levels_up { base + 5 } else { base }
+}
+
+// --------------------------------------------------------------- Creeper: swell, fuse and ignite
+
+/// `Creeper`: `DEFAULT_MAX_SWELL` 30 and `DEFAULT_EXPLOSION_RADIUS` 3 (`<init>@7-14`), the two reaches
+/// of `SwellGoal` (`canUse@37`, `tick@37`), the prime's sound and event (`tick@43-57`), the doubling a
+/// charged creeper's blast takes (`explodeCreeper@17-29`), the lingering cloud's five numbers
+/// (`spawnLingeringCloud@38-84`) and the two items that light it (`mobInteract@6-35`).
+pub const CREEPER_MAX_SWELL: i32 = 30;
+pub const CREEPER_RADIUS: i32 = 3;
+pub const CREEPER_CHARGED: f32 = 2.0;
+pub const CREEPER_CLOSE: f64 = 9.0;
+pub const CREEPER_REACH: f64 = 49.0;
+pub const CREEPER_PRIME_SOUND: (f32, f32) = (1.0, 0.5);
+pub const CREEPER_CLOUD_RADIUS: f32 = 2.5;
+pub const CREEPER_CLOUD_DURATION: i32 = 300;
+pub const CREEPER_CLOUD_WAIT: i32 = 10;
+pub const CREEPER_CLOUD_USE: f32 = -0.5;
+pub const CREEPER_CLOUD_SCALE: f32 = 0.25;
+pub const CREEPER_IGNITERS: [&str; 2] = ["minecraft:fire_charge", "minecraft:flint_and_steel"];
+
+/// `SwellGoal.canUse@0-49`: the goal keeps the fuse lit while it is already burning, and lights it when
+/// a live target stands inside three blocks. `tick@0-87` then holds it at `1` only while the target is
+/// alive, inside seven blocks and in sight, and drops it to `-1` otherwise.
+pub fn creeper_wants_to_swell(dir: i32, target_alive: bool, dist_sqr: f64) -> bool {
+    dir > 0 || (target_alive && dist_sqr < CREEPER_CLOSE)
+}
+
+pub fn creeper_swell_dir(target_alive: bool, dist_sqr: f64, sight: bool) -> i32 {
+    if !target_alive || dist_sqr > CREEPER_REACH || !sight { -1 } else { 1 }
+}
+
+/// The fuse's state. `isIgnited()` (`tick@15-24`) forces the direction to `1` before anything else,
+/// which is what a flint and steel buys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreeperFuse {
+    pub swell: i32,
+    pub dir: i32,
+}
+
+/// What one tick of the fuse did, and the two one-shot facts it carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreeperTick {
+    pub swell: i32,
+    /// `swellDir > 0 && swell == 0` before the step (`tick@33-57`): the prime sound and
+    /// `GameEvent.PRIME_FUSE`, once per fuse.
+    pub primed: bool,
+    /// `swell >= maxSwell` after the step (`tick@82-102`): `explodeCreeper`, which clamps the swell to
+    /// the top and marks the body dead before the blast.
+    pub exploded: bool,
+}
+
+/// `Creeper.tick@0-102`: the step is added, the swell is floored at zero, and at the top it explodes.
+pub fn creeper_fuse(fuse: CreeperFuse, max_swell: i32) -> CreeperTick {
+    let primed = fuse.dir > 0 && fuse.swell == 0;
+    let swell = (fuse.swell + fuse.dir).max(0);
+    if swell >= max_swell {
+        CreeperTick { swell: max_swell, primed, exploded: true }
+    } else {
+        CreeperTick { swell, primed, exploded: false }
+    }
+}
+
+/// `getSwelling@0-22`: `lerp(partial, oldSwell, swell) / (maxSwell - 2)`, the scale the flash is drawn
+/// by — the two-tick head start is why a fuse of thirty looks full at twenty-eight.
+pub fn creeper_swelling(old_swell: i32, swell: i32, partial: f32, max_swell: i32) -> f32 {
+    let lerped = math::lerp(f64::from(partial), f64::from(old_swell), f64::from(swell));
+    (lerped / f64::from(max_swell - 2)) as f32
+}
+
+/// `explodeCreeper@17-56`: a charged creeper's power is twice the radius it holds, and the blast is
+/// `ExplosionInteraction.MOB`'s — the caller's [`crate::blast`] row, not a second one.
+pub fn creeper_power(radius: i32, charged: bool) -> f32 {
+    radius as f32 * if charged { CREEPER_CHARGED } else { 1.0 }
+}
+
+/// `spawnLingeringCloud@13-138`: a creeper that died carrying effects leaves a radius-`2.5` cloud lasting
+/// `300` ticks after a `10`-tick wait, costing `-0.5` of radius per victim and shrinking by its own
+/// radius over its duration; its effects are scaled by [`CREEPER_CLOUD_SCALE`].
+pub fn creeper_cloud() -> Cloud {
+    Cloud {
+        radius: CREEPER_CLOUD_RADIUS,
+        duration: CREEPER_CLOUD_DURATION,
+        wait_time: CREEPER_CLOUD_WAIT,
+        duration_on_use: 0,
+        radius_on_use: CREEPER_CLOUD_USE,
+        radius_per_tick: -CREEPER_CLOUD_RADIUS / CREEPER_CLOUD_DURATION as f32,
+        ..Cloud::DEFAULT
+    }
+}
+
+/// `mobInteract@6-23` and `@61-118`: anything in [`CREEPER_IGNITERS`] lights the fuse with one pitch draw.
+pub fn creeper_ignite_pitch(random: &mut JavaRandom) -> f32 { random.next_float() * 0.4 + 0.8 }
+
+// ----------------------------------------------------- Piglin: the barter, the anger and the crossbow
+
+/// `PiglinAi`: the anger's life, the admire's length and a player's blow's memory (`<clinit>@17-58`), and
+/// the fight's three rows — the crossbow's minimum distance, its strafe, the melee's cooldown
+/// (`initFightActivity@19-62`).
+pub const PIGLIN_ANGER_DURATION: i64 = 600;
+pub const PIGLIN_ADMIRE: i32 = 119;
+pub const PIGLIN_HIT_MEMORY: i64 = 400;
+pub const PIGLIN_BABY_FLEE: i64 = 100;
+pub const PIGLIN_CROSSBOW_DIST: f64 = 5.0;
+pub const PIGLIN_STRAFE: f32 = 0.75;
+pub const PIGLIN_MELEE_COOLDOWN: i32 = 20;
+pub const PIGLIN_BARTER_ITEM: &str = "minecraft:gold_ingot";
+/// `data/minecraft/loot_table/gameplay/piglin_bartering.json` (26.2): one roll over nineteen entries,
+/// total weight 469.
+pub const PIGLIN_BARTER_TOTAL: i32 = 469;
+pub const PIGLIN_BARTER_TABLE: [(&str, i32); 19] = [
+    ("minecraft:book", 5), ("minecraft:iron_boots", 8), ("minecraft:potion", 8),
+    ("minecraft:splash_potion", 8), ("minecraft:potion", 10), ("minecraft:iron_nugget", 10),
+    ("minecraft:ender_pearl", 10), ("minecraft:dried_ghast", 10), ("minecraft:string", 20),
+    ("minecraft:quartz", 20), ("minecraft:obsidian", 40), ("minecraft:crying_obsidian", 40),
+    ("minecraft:fire_charge", 40), ("minecraft:leather", 40), ("minecraft:soul_sand", 40),
+    ("minecraft:nether_brick", 40), ("minecraft:spectral_arrow", 40), ("minecraft:gravel", 40),
+    ("minecraft:blackstone", 40),
+];
+
+/// `getBarterResponseItems@0-49` over that table: one weighted draw. It is the *table's* own
+/// `random_sequence` (`LootContextParamSets.PIGLIN_BARTER`), never the piglin's.
+pub fn piglin_barter(roll: i32) -> &'static str {
+    let mut left = roll;
+    for (item, weight) in PIGLIN_BARTER_TABLE {
+        left -= weight;
+        if left < 0 { return item; }
+    }
+    PIGLIN_BARTER_TABLE[PIGLIN_BARTER_TABLE.len() - 1].0
+}
+
+/// What a piglin's off hand does when it is emptied (`stopHoldingOffHandItem@0-149`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffHand {
+    /// An adult that finished admiring a bartering item: the loot is thrown to its player.
+    Throw,
+    /// Anything else adult is worn, and what will not fit goes to the inventory.
+    Equip,
+    /// The gold is still being admired: the hand is held.
+    Hold,
+}
+
+pub fn piglin_off_hand(adult: bool, barter_currency: bool, admire_finished: bool) -> OffHand {
+    if !adult { return OffHand::Equip; }
+    match (barter_currency, admire_finished) {
+        (true, true) => OffHand::Throw,
+        (true, false) => OffHand::Hold,
+        (false, _) => OffHand::Equip,
+    }
+}
+
+/// Who a piglin was hit by, the cases `wasHurtBy@0-150` sorts apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PiglinFoe { Piglin, Player, Hoglin, Other }
+
+/// What one blow grants: a player's disables admiring for [`PIGLIN_HIT_MEMORY`], a baby flees for
+/// [`PIGLIN_BABY_FLEE`] instead of answering, and anything else is retaliation — the attacker becomes
+/// the anger target for [`PIGLIN_ANGER_DURATION`] (`setAngerTarget@0-104`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PiglinHurt {
+    pub admiring_disabled: i64,
+    pub flee: i64,
+    pub anger: bool,
+}
+
+pub fn piglin_hurt(by: PiglinFoe, baby: bool) -> PiglinHurt {
+    if by == PiglinFoe::Piglin {
+        return PiglinHurt { admiring_disabled: 0, flee: 0, anger: false };
+    }
+    let player = by == PiglinFoe::Player;
+    PiglinHurt {
+        admiring_disabled: if player { PIGLIN_HIT_MEMORY } else { 0 },
+        flee: if player && baby { PIGLIN_BABY_FLEE } else { 0 },
+        anger: !baby,
+    }
+}
+
+/// `BackUpIfTooClose.create(5, 0.75f)` (`initFightActivity@19-22`): a piglin whose target stands
+/// inside five blocks strafes back at `-0.75` instead of closing.
+pub fn piglin_backs_off(dist_sqr: f64) -> bool { dist_sqr < PIGLIN_CROSSBOW_DIST * PIGLIN_CROSSBOW_DIST }
+
+/// `CrossbowItem.getChargeDuration@0-17` over `EnchantmentHelper.modifyCrossbowChargingTime@0-28`:
+/// `floor(max(0, 1.25 - 0.25·level) * 20)` — twenty-five ticks plain, twenty at Quick Charge I, ten at
+/// III. The shot follows when the charge is full (`CrossbowAttack`); the melee sharing the same fight
+/// row waits [`PIGLIN_MELEE_COOLDOWN`].
+pub fn piglin_crossbow_charge(quick_charge: i32) -> i32 {
+    let base = 1.25 - 0.25 * quick_charge as f32;
+    math::floor_f32(base.max(0.0) * 20.0)
+}

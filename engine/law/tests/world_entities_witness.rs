@@ -594,3 +594,494 @@ fn golem_pumpkin_shear() {
     assert_eq!(set_pumpkin(-1, false), -17);
     assert_eq!(GOLEM_SHEAR_DROP, "minecraft:carved_pumpkin", "loot_table/shearing/snow_golem.json");
 }
+
+// ------------------------------------------------------ The mob AI the table holds no row for
+//
+// The seven kinds below are `mob::KINDS` rows — numbers, a box, a goal list — and their behaviour is
+// the laws under test: the cube's hop and split, the ghast's float and charge, the blaze's hover and
+// burst, the enderman's stare and teleports, the villager's day, the creeper's fuse and the piglin's
+// barter. Each assertion names the bytecode offset or the data file it is read from.
+
+/// `--n <= 0` is one statement in the jar and two here (`Blaze.customServerAiStep@0-14`,
+/// `Villager.customServerAiStep@53-67`), and the drown a water-sensitive body takes is
+/// `LivingEntity.aiStep@848-877`'s `1.0f`.
+#[test]
+fn due_and_the_water_drown_are_shared_rows() {
+    let mut left = 3;
+    assert_eq!((due(&mut left), left), (false, 2), "@5-7: the fall is first");
+    assert_eq!((due(&mut left), left), (false, 1));
+    assert_eq!((due(&mut left), left), (true, 0), "the tick it reaches zero");
+    assert_eq!((due(&mut left), left), (true, -1), "and every tick past it");
+
+    // The blaze and the enderman are the two kinds that answer `isSensitiveToWater` true.
+    assert_eq!(WATER_DAMAGE, 1.0, "aiStep@872 fconst_1");
+    assert_eq!(water_hurt(true, true), Some(1.0));
+    assert_eq!(water_hurt(true, false), None, "lava is not water, and neither is dry land");
+    assert_eq!(water_hurt(false, true), None, "@849-852: the predicate comes first");
+}
+
+/// `setSize@0-66`: the clamp of `1..127`, `MAX_HEALTH = size²`, `MOVEMENT_SPEED = 0.2 + 0.1·size`,
+/// `ATTACK_DAMAGE = size` (`Slime.setSize@23-32`) and magma's `ARMOR = 3·size`.
+#[test]
+fn cube_size_rewrites_four_rows() {
+    assert_eq!([cube_size(0), cube_size(1), cube_size(4), cube_size(128)], [1, 1, 4, 127]);
+    assert_eq!(cube_health(4), 16.0, "@30-32: size squared, not size");
+    assert_eq!(cube_speed(0), 0.2, "@35-51: the base a spawn of one still moves at");
+    assert!((cube_speed(4) - 0.6).abs() < 1e-6, "0.2 + 0.1·4 in f32");
+    assert_eq!(cube_attack(4), 4.0);
+    assert_eq!(cube_armour(4), 12.0, "MagmaCube.setSize@35-46, and a slime has none");
+}
+
+/// `setSpawnSize@0-55`: the *level's* random draws `nextInt(3)`, a second `nextFloat` lifts the size
+/// under two and under half the difficulty's multiplier, and the size is `1 << i`.
+#[test]
+fn cube_spawn_roll_reads_the_levels_random() {
+    let mut random = JavaRandom::new(42);
+    let i = random.next_int(3);
+    let lifted = i < 2 && random.next_float() < 0.5 * 0.0;
+    assert_eq!(
+        cube_spawn_size(&mut JavaRandom::new(42), 0.0),
+        1 << (i + i32::from(lifted)),
+        "the two draws in that order, and a peaceful multiplier lifts nothing"
+    );
+
+    // A cube is one, two or four blocks big: never three, never eight.
+    for seed in 0..128 {
+        let size = cube_spawn_size(&mut JavaRandom::new(seed), 1.0);
+        assert!([1, 2, 4].contains(&size), "seed {seed} rolled {size}");
+        let hard = cube_spawn_size(&mut JavaRandom::new(seed), 1000.0);
+        assert!([2, 4].contains(&hard), "a multiplier over one always lifts: {hard}");
+    }
+}
+
+/// `getJumpDelay@0-14`: `nextInt(20) + 10`, four times that on a magma cube (`MagmaCube@0-6`); and
+/// `CubeMobMoveControl.tick@141-152`, whose count is read *before* it falls.
+#[test]
+fn cube_hop_delay_and_the_move_controls_clock() {
+    let mut random = JavaRandom::new(42);
+    let expected = random.next_int(20) + 10;
+    assert_eq!(cube_hop_delay(&mut JavaRandom::new(42), false), expected);
+    assert_eq!(cube_hop_delay(&mut JavaRandom::new(42), true), expected * 4, "MagmaCube@0-6");
+    for seed in 0..64 {
+        let delay = cube_hop_delay(&mut JavaRandom::new(seed), false);
+        assert!((10..=29).contains(&delay), "nextInt(20) + 10: {delay}");
+    }
+
+    // `if (jumpDelay-- > 0) return` — the old value is the test, so one still leaves a turn.
+    let mut hop = CubeHop::new(1);
+    assert_eq!(hop.tick(true, false, &mut JavaRandom::new(1)), None, "old delay 1 > 0");
+    assert_eq!(hop.delay, 0, "it fell anyway, @146-149");
+    let refilled = hop.tick(true, false, &mut JavaRandom::new(1)).expect("old delay 0 hops");
+    assert_eq!(refilled, hop.delay, "the tick the cube jumps");
+    assert!((10..=29).contains(&refilled));
+
+    // Off the ground the delay does not move at all (@291-317).
+    let mut air = CubeHop::new(7);
+    assert_eq!(air.tick(false, false, &mut JavaRandom::new(1)), None);
+    assert_eq!(air.delay, 7);
+
+    // Hunting cuts the refilled delay to a third (@169-183), after the draw.
+    let mut hunting = CubeHop { delay: 0, hunting: true };
+    let cut = hunting.tick(true, false, &mut JavaRandom::new(9)).expect("hops");
+    assert_eq!(cut, cube_hop_delay(&mut JavaRandom::new(9), false) / 3);
+}
+
+/// `tick@8-26` and `decreaseSquish@0-9`; `remove@0-146` over `getSplitCount@0-12` and
+/// `setUpSplitCube@0-47`: `2 + nextInt(3)` children of half the size, on the half-width's grid, each
+/// with a `nextFloat()·360` yaw of its own.
+#[test]
+fn cube_squish_and_the_split_on_death() {
+    assert_eq!(cube_squish(0.0, 1.0), 0.5, "half the gap, @8-26");
+    assert_eq!(cube_squish(0.5, 0.5), 0.5, "there is nothing left to close");
+    assert_eq!(cube_squish_decay(1.0, false), 0.6, "a slime's target, @0-9");
+    assert_eq!(cube_squish_decay(1.0, true), 0.9, "MagmaCube@0-11");
+
+    let splits = cube_split(4, 0.6, &mut JavaRandom::new(3));
+    // The half-width is the *float* box's, so the grid is that number and not 0.3.
+    let f = f64::from(0.6_f32 / 2.0);
+    assert!((2..=4).contains(&splits.len()), "2 + nextInt(3): {}", splits.len());
+    for (i, split) in splits.iter().enumerate() {
+        assert_eq!(split.size, 2, "half the size, and a size-one cube does not split");
+        assert_eq!(split.dx, ((i % 2) as f64 - 0.5) * f, "child {i} across");
+        assert_eq!(split.dz, (((i / 2) % 2) as f64 - 0.5) * f, "child {i} along");
+        assert!((0.0..360.0).contains(&split.yaw), "nextFloat()·360: {}", split.yaw);
+    }
+
+    // The draw schedule: the count first, then one yaw per child in the order they are made.
+    let mut random = JavaRandom::new(3);
+    let count = random.next_int(3) + 2;
+    let yaws: Vec<f32> = (0..count).map(|_| random.next_float() * 360.0).collect();
+    assert_eq!(splits.iter().map(|s| s.yaw).collect::<Vec<_>>(), yaws);
+}
+
+/// `Ghast$GhastShootFireballGoal.tick@13-366`: the counter climbs inside `4096` squared with sight,
+/// announces at ten, fires at twenty and is spent to `-40`; the `else` on the outer test winds it
+/// down by one while it is above zero, and `setCharging` reads it every tick.
+#[test]
+fn ghast_charge_winds_up_fires_and_winds_down() {
+    // Out of reach: a charge above zero falls, and one at zero stays there.
+    assert_eq!(ghast_charge(5, false), GhastCharge { charge: 4, announce: false, fire: false });
+    assert_eq!(ghast_charge(0, false), GhastCharge { charge: 0, announce: false, fire: false });
+    assert_eq!(ghast_charge(-1, false), GhastCharge { charge: -1, announce: false, fire: false });
+
+    // In reach: sixty ticks from the spent `-40` to the shot on `20`, then spent again.
+    let mut charge = GHAST_CHARGE_SPENT;
+    let mut ticks = 0;
+    let mut announced = 0;
+    loop {
+        let out = ghast_charge(charge, true);
+        ticks += 1;
+        assert!(!(out.announce && out.fire), "a tick cannot both announce and fire");
+        if out.announce {
+            announced += 1;
+            assert_eq!(out.charge, 10, "the announce is the tenth tick of the climb");
+            assert!(!ghast_charging(out.charge), "and the glow is still dark at ten");
+        }
+        charge = out.charge;
+        if out.fire {
+            assert_eq!(ticks, 60, "-40 to 20 is sixty rises");
+            assert_eq!(charge, GHAST_CHARGE_SPENT);
+            break;
+        }
+    }
+    assert_eq!(announced, 1, "one sound per charge");
+
+    // The glow is lit from eleven to nineteen and dark on the shot's own tick.
+    let lit: Vec<i32> = (-40..=19).filter(|c| ghast_charging(*c)).collect();
+    assert_eq!(lit, (11..=19).collect::<Vec<_>>(), "the glow is lit from eleven to nineteen");
+    assert!(ghast_charging(20), "the bit itself reads 20 as lit");
+    assert_eq!(ghast_charge(19, true).charge, -40, "but the machine spends 20 the tick it reaches it");
+}
+
+/// `@263-311` and `@112-258` for the mouth and the shot; `RandomFloatAroundGoal@0-96` and
+/// `chooseRandomPosition@0-74` for the float's point; `GhastMoveControl.tick@51-166` for its countdown.
+#[test]
+fn ghast_mouth_shot_float_and_the_point_it_wanders_to() {
+    let mouth = ghast_mouth(Vec3::new(0.0, 64.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    assert_eq!(mouth, Vec3::new(0.0, 65.0, 4.0), "four along the view, one up");
+    assert_eq!(
+        ghast_shot(mouth, Vec3::new(0.0, 65.0, 20.0)),
+        Vec3::new(0.0, 0.0, 1.0),
+        "the shot is the line to the target's half-block centre, normalized"
+    );
+
+    assert!(ghast_wanders(false, 4.0), "nowhere to be: @0-96");
+    assert!(ghast_wanders(true, 0.5), "under a block");
+    assert!(!ghast_wanders(true, 4.0));
+    assert!(ghast_wanders(true, 3600.1), "past sixty blocks");
+    assert!(!ghast_wanders(true, 3600.0), "exactly sixty is still a place");
+
+    // Three draws, x then y then z, each inside the sixteen-block box.
+    let pos = Vec3::new(8.0, 70.0, -8.0);
+    let point = ghast_wander_point(pos, &mut JavaRandom::new(5));
+    let mut random = JavaRandom::new(5);
+    let axis = |r: &mut JavaRandom| f64::from(r.next_float() * 2.0 - 1.0) * 16.0;
+    let expected = Vec3::new(pos.x + axis(&mut random), pos.y + axis(&mut random), pos.z + axis(&mut random));
+    assert_eq!(point, expected);
+    assert!((point.x - pos.x).abs() <= 16.0 && (point.z - pos.z).abs() <= 16.0);
+
+    // `floatDuration--` reads zero a tick before it is spent, and then draws 2..6 on what is left.
+    let mut random = JavaRandom::new(11);
+    assert_eq!(ghast_float_delay(5, &mut random), 4, "a live countdown draws nothing");
+    assert_eq!(random.next_int(1000), JavaRandom::new(11).next_int(1000), "no draw was taken");
+    let mut random = JavaRandom::new(11);
+    let spent = ghast_float_delay(0, &mut random);
+    assert!((1..=5).contains(&spent), "-1 + nextInt(5) + 2: {spent}");
+    assert_eq!(spent, -1 + JavaRandom::new(11).next_int(5) + 2);
+
+    // The shove is the wanted direction at `FLYING_SPEED·5/3`, an attribute of 0.06.
+    let shove = ghast_shove(Vec3::new(10.0, 64.0, 0.0), Vec3::new(0.0, 64.0, 0.0));
+    assert!((shove.x - 0.1).abs() < 1e-9 && shove.y == 0.0, "{shove:?}");
+}
+
+/// `customServerAiStep@0-14`'s hover — one `triangle(0.5, 6.891)` every hundred ticks — and the rise
+/// of `@79-105`: a third of the gap between the velocity's y and `0.3`, taken while the target's eyes
+/// are above the blaze's plus the offset it holds.
+#[test]
+fn blaze_hover_height_and_the_rise_it_asks_for() {
+    // The count falls on every tick and is re-armed on the tick it reaches zero.
+    assert_eq!(blaze_hover(100, 0.0, &mut JavaRandom::new(4)), (99, 0.0), "a live counter draws nothing");
+    assert_eq!(blaze_hover(50, 7.0, &mut JavaRandom::new(4)), (49, 7.0));
+    let mut random = JavaRandom::new(4);
+    let refreshed = blaze_hover(1, 2.0, &mut random);
+    assert_eq!(refreshed.0, BLAZE_HOVER_PERIOD, "the counter is re-armed at a hundred");
+    let mut restated = JavaRandom::new(4);
+    assert_eq!(refreshed.1, restated.triangle(0.5, 6.891) as f32, "@23-40: one triangle draw");
+
+    assert!(blaze_rises(66.0, 65.0, 0.5), "the target's eye is over the offset it holds");
+    assert!(!blaze_rises(65.5, 65.0, 0.5), "exactly the offset is not over it");
+    assert!((blaze_rise(0.0) - 0.09).abs() < 1e-8, "(0.3 - 0) · 0.3");
+    assert!((blaze_rise(0.3) - 0.0).abs() < 1e-8, "already at the rise, nothing is added");
+}
+
+/// `Blaze$BlazeAttackGoal.tick@0-517`: the melee inside two blocks at a twenty-tick cooldown, the burst
+/// between two blocks and the follow range with its `60, 6, 6, 6, 100` clock, its charged bit, and one
+/// small fireball a step above the first, spread by `2.297·sqrt(sqrt(d))·0.5`.
+#[test]
+fn blaze_burst_three_steps_and_one_shot_a_step() {
+    let pos = Vec3::new(0.0, 64.0, 0.0);
+    let target = Vec3::new(10.0, 64.0, 0.0); // d = 100: outside the melee, inside the follow range
+    let mut burst = BlazeBurst::new();
+    let mut random = JavaRandom::new(21);
+
+    let first = burst.tick(true, pos, target, &mut random);
+    assert_eq!((first.melee, first.shot, first.charged), (false, None, true), "step one charges @231");
+    assert_eq!((burst.step, burst.cooldown), (1, 60));
+    for _ in 0..59 {
+        let tick = burst.tick(true, pos, target, &mut random);
+        assert_eq!((tick.melee, tick.shot, tick.charged), (false, None, true));
+    }
+    // The sixtieth tick after the first spends the step-1 cooldown and fires the first ball.
+    let shot = burst.tick(true, pos, target, &mut random);
+    assert_eq!((burst.step, burst.cooldown), (2, 6), "step two waits six");
+    let shot = shot.shot.expect("a step above the first shoots");
+    assert_eq!(shot.spawn, Vec3::new(0.0, 65.0, 0.0), "@416-442, half a block above the centre");
+    let spread = 2.297 * 100.0_f64.sqrt().sqrt() * 0.5;
+    assert!(shot.dir.y.abs() <= spread && shot.dir.z.abs() <= spread, "{:?}", shot.dir);
+    let mut restated = JavaRandom::new(21);
+    let expected = Vec3::new(10.0, restated.triangle(0.0, spread), restated.triangle(0.0, spread)).normalize();
+    assert_eq!(shot.dir, expected, "one triangle draw per axis, y then z, off the blaze's own random");
+
+    // The clock runs 6, 6, 6 and then resets: step five is step zero, dark and a hundred ticks out.
+    for step in 3..=4 {
+        for _ in 0..6 {
+            burst.tick(true, pos, target, &mut random);
+        }
+        assert_eq!(burst.step, step, "six ticks a step");
+    }
+    for _ in 0..6 {
+        burst.tick(true, pos, target, &mut random);
+    }
+    assert_eq!((burst.step, burst.cooldown), (0, 100), "@259-275: the burst resets");
+    assert!(!burst.charged(), "setCharged(false)");
+
+    // Inside two blocks the goal punches at a twenty-tick cooldown, and only in sight.
+    let mut melee = BlazeBurst::new();
+    assert!(melee.tick(true, pos, Vec3::new(1.0, 64.0, 0.0), &mut random).melee, "d = 1 < 4");
+    assert_eq!(melee.cooldown, 20);
+    assert!(!melee.tick(true, pos, Vec3::new(1.0, 64.0, 0.0), &mut random).melee, "spent");
+    assert!(!melee.tick(false, pos, Vec3::new(1.0, 64.0, 0.0), &mut random).melee, "@74-78: no sight, no blow");
+
+    // Past the follow range, or out of sight, nothing happens but the sight counter.
+    let mut far = BlazeBurst::new();
+    assert_eq!(far.tick(true, pos, Vec3::new(60.0, 64.0, 0.0), &mut random).shot, None, "d = 3600");
+    far.tick(false, pos, target, &mut random);
+    assert_eq!(far.unseen, 1, "lastSeen, which keeps the walk under BLAZE_CHASE_UNSEEN");
+    far.tick(true, pos, target, &mut random);
+    assert_eq!(far.unseen, 0, "a sighting clears it");
+}
+
+/// `isBeingStaredBy@0-34` over `LivingEntity.isLookingAtMe@89-135`: `dot > 1 - 0.025/len` against the
+/// player's view, which is a cone that opens with distance.
+#[test]
+fn enderman_stare_is_a_cone_that_opens_with_distance() {
+    let eye = Vec3::new(0.0, 65.62, 0.0);
+    let straight = Vec3::new(0.0, 0.0, 1.0);
+    assert!(enderman_stared(straight, eye, Vec3::new(0.0, 65.62, 10.0)), "dead on");
+    assert!(!enderman_stared(straight, eye, Vec3::new(0.0, 65.62, -10.0)), "behind him");
+
+    // One block off the line: too wide at ten blocks, inside the cone at a hundred.
+    assert!(!enderman_stared(straight, eye, Vec3::new(1.0, 65.62, 10.0)), "10/√101 < 1 - 0.0025");
+    assert!(enderman_stared(straight, eye, Vec3::new(1.0, 65.62, 100.0)), "100/√10001 > 1 - 0.00025");
+    assert_eq!(ENDERMAN_ANGRY_SPEED, 0.15000000596046448, "SPEED_MODIFIER_ATTACKING, <clinit>@0-25");
+}
+
+/// `teleport@19-85` and `teleportTowards@47-142`: three draws each, `±32` and `±32` across with
+/// `nextInt(64) - 32` up or down, and the second thrown sixteen blocks away from the stare.
+#[test]
+fn enderman_teleports_the_three_draws_each() {
+    let pos = Vec3::new(100.0, 64.0, -40.0);
+    let landed = enderman_teleport(pos, &mut JavaRandom::new(13));
+    let mut random = JavaRandom::new(13);
+    let expected = Vec3::new(
+        pos.x + (random.next_double() - 0.5) * 64.0,
+        pos.y + f64::from(random.next_int(64) - 32),
+        pos.z + (random.next_double() - 0.5) * 64.0,
+    );
+    assert_eq!(landed, expected, "@19-85's draw order");
+    for seed in 0..64 {
+        let there = enderman_teleport(pos, &mut JavaRandom::new(seed));
+        assert!((there.x - pos.x).abs() <= 32.0 && (there.z - pos.z).abs() <= 32.0);
+        assert!(there.y - pos.y >= -32.0 && there.y - pos.y <= 31.0, "nextInt(64) - 32");
+    }
+
+    // The flight: it lands *further* from the target, because sixteen blocks of the line beat ±4.
+    let target = Vec3::new(0.0, 64.0, 0.0);
+    let here = Vec3::new(10.0, 64.0, 0.0);
+    for seed in 0..32 {
+        let away = enderman_teleport_away(here, target, 65.62, &mut JavaRandom::new(seed));
+        assert!(away.x < here.x, "seed {seed} stayed put: {away:?}");
+    }
+    let mut random = JavaRandom::new(13);
+    let v = Vec3::new(10.0, here.y + 0.5 - 65.62, 0.0).normalize();
+    let expected = Vec3::new(
+        here.x + (random.next_double() - 0.5) * 8.0 - v.x * 16.0,
+        here.y + f64::from(random.next_int(16) - 8) - v.y * 16.0,
+        here.z + (random.next_double() - 0.5) * 8.0 - v.z * 16.0,
+    );
+    assert_eq!(enderman_teleport_away(here, target, 65.62, &mut JavaRandom::new(13)), expected);
+}
+
+/// `EndermanLookForPlayerGoal.tick@73-178`: a stare inside two blocks teleports at once, a stare from
+/// past sixteen blocks every thirty turns, and the clock restarts only on a landing the world took.
+#[test]
+fn enderman_chase_clock_and_the_refused_landing() {
+    let mut chase = EndermanChase::default();
+    assert_eq!(chase.tick(true, 4.0), EnderTeleport::Now, "distanceToSqr < 16.0");
+    assert_eq!(chase.tick(true, 64.0), EnderTeleport::None, "a stare at eight blocks is not a scare");
+    assert_eq!(chase.ticks, 0, "any stare resets the clock");
+
+    // Out past sixteen blocks: thirty turns, then a flight on every turn until one lands.
+    assert_eq!(chase.tick(false, 100.0), EnderTeleport::None, "under 256.0 nothing counts");
+    assert_eq!(chase.ticks, 0);
+    for turn in 1..30 {
+        assert_eq!(chase.tick(false, 300.0), EnderTeleport::None, "turn {turn}");
+    }
+    assert_eq!(chase.tick(false, 300.0), EnderTeleport::Away, "@142-159: adjustedTickDelay(30)");
+    assert_eq!(chase.tick(false, 300.0), EnderTeleport::Away, "the refusal keeps the clock spent");
+    chase.arrived();
+    assert_eq!(chase.ticks, 0, "if (teleportTowards(target)) teleportTime = 0");
+}
+
+/// `data/minecraft/timeline/villager_schedule.json`: the adult's `10 idle, 2000 work, 9000 meet,
+/// 11000 idle, 12000 rest` and the baby's `10 idle, 3000 play, 6000 idle, 10000 play, 12000 rest`, on
+/// a period of `24000`.
+#[test]
+fn villager_day_is_the_timelines_five_keyframes() {
+    use VillagerActivity::*;
+    let day = [
+        (0, Idle), (9, Idle), (1999, Idle), (2000, Work), (8999, Work), (9000, Meet), (10999, Meet),
+        (11000, Idle), (11999, Idle), (12000, Rest), (23999, Rest), (24000, Idle), (26000, Work),
+    ];
+    for (tick, expected) in day {
+        assert_eq!(villager_activity(tick, false), expected, "tick {tick}");
+    }
+    let baby = [(0, Idle), (3000, Play), (6000, Idle), (10000, Play), (12000, Rest), (24200, Idle)];
+    for (tick, expected) in baby {
+        assert_eq!(villager_activity(tick, true), expected, "baby at {tick}");
+    }
+    assert_eq!(VILLAGER_DAY.len(), 5, "and the arrays are the file's own rows");
+    assert_eq!(BABY_VILLAGER_DAY[4].1, Rest, "a baby sleeps in the same window");
+}
+
+/// `golemSpawnConditionsMet@0-24`, `gossip@0-79`, `maybeDecayGossip@0-49` and `rewardTradeXp@0-98`.
+#[test]
+fn villager_sleep_gossip_and_the_trade_xp() {
+    assert!(villager_slept_recently(Some(0), 23_999), "inside the day");
+    assert!(!villager_slept_recently(Some(0), 24_000), "TIME_SINCE_SLEEPING_FOR_GOLEM_SPAWNING");
+    assert!(!villager_slept_recently(None, 10), "no memory, no golem");
+
+    // Both villagers have to be off their twelve-hundred-tick cooldown.
+    assert!(!villager_gossips(5_199, 4_000, 0), "mine is live until 5,200");
+    assert!(villager_gossips(5_200, 4_000, 0), "the comparison is now >= last + 1200");
+    assert!(!villager_gossips(4_500, 0, 4_000), "theirs is live, so neither gossips");
+    assert_eq!(VILLAGER_GOSSIP_COOLDOWN, 1_200);
+
+    assert_eq!(villager_gossip_decay(0, 7_000), Some(7_000), "@8-22: the first date is set");
+    assert_eq!(villager_gossip_decay(5_000, 28_999), None);
+    assert_eq!(villager_gossip_decay(5_000, 29_000), Some(29_000), "24,000 later it decays");
+
+    // `3 + nextInt(4)`, five more on a level-up, and the draw is taken either way.
+    let mut random = JavaRandom::new(8);
+    let plain = villager_trade_xp(&mut random, false);
+    assert_eq!(plain, 3 + JavaRandom::new(8).next_int(4));
+    assert!((3..=6).contains(&plain));
+    assert_eq!(villager_trade_xp(&mut JavaRandom::new(8), true), plain + 5);
+    let mut spent = JavaRandom::new(8);
+    villager_trade_xp(&mut spent, true);
+    let mut fresh = JavaRandom::new(8);
+    fresh.next_int(4);
+    assert_eq!(spent.next_int(100), fresh.next_int(100), "one draw, always");
+}
+
+/// `SwellGoal.canUse@0-49` and `tick@0-87`, `Creeper.tick@0-102`, `getSwelling@0-22`,
+/// `explodeCreeper@17-56` and `spawnLingeringCloud@13-138`.
+#[test]
+fn creeper_swell_fuse_and_the_blast_it_leaves() {
+    assert!(creeper_wants_to_swell(-1, true, 8.99), "inside three blocks");
+    assert!(!creeper_wants_to_swell(-1, true, 9.0), "distanceToSqr < 9.0, not 9.0");
+    assert!(!creeper_wants_to_swell(-1, false, 0.0), "a dead target lights nothing");
+    assert!(creeper_wants_to_swell(1, false, 1_000.0), "a lit fuse keeps its goal");
+
+    assert_eq!(creeper_swell_dir(true, 49.0, true), 1);
+    assert_eq!(creeper_swell_dir(true, 49.1, true), -1, "@37: past seven blocks");
+    assert_eq!(creeper_swell_dir(true, 1.0, false), -1, "out of sight");
+    assert_eq!(creeper_swell_dir(false, 0.0, true), -1, "a dead target");
+
+    // Thirty ticks of `swellDir == 1` from zero: the prime on the first, the blast on the thirtieth.
+    let mut fuse = CreeperFuse { swell: 0, dir: 1 };
+    let first = creeper_fuse(fuse, CREEPER_MAX_SWELL);
+    assert_eq!((first.swell, first.primed, first.exploded), (1, true, false), "@33-57");
+    fuse.swell = first.swell;
+    for tick in 2..30 {
+        let out = creeper_fuse(fuse, CREEPER_MAX_SWELL);
+        assert_eq!((out.primed, out.exploded), (false, false), "tick {tick}");
+        fuse.swell = out.swell;
+    }
+    assert_eq!(fuse.swell, 29);
+    let blast = creeper_fuse(fuse, CREEPER_MAX_SWELL);
+    assert_eq!((blast.swell, blast.exploded), (30, true), "swell >= maxSwell clamps and explodes");
+
+    // A fuse that is not burning is floored at zero, and never primes.
+    assert_eq!(creeper_fuse(CreeperFuse { swell: 0, dir: -1 }, 30), CreeperTick { swell: 0, primed: false, exploded: false });
+    assert_eq!(creeper_fuse(CreeperFuse { swell: 3, dir: -1 }, 30).swell, 2, "it burns down");
+
+    assert_eq!(creeper_swelling(0, 28, 1.0, 30), 1.0, "28 / (30 - 2): the flash is full at 28");
+    assert_eq!(creeper_swelling(0, 14, 1.0, 30), 0.5);
+    assert!((creeper_swelling(0, 28, 0.5, 30) - 14.0 / 28.0).abs() < 1e-6, "the partial tick lerps");
+
+    assert_eq!(creeper_power(3, false), 3.0, "DEFAULT_EXPLOSION_RADIUS");
+    assert_eq!(creeper_power(3, true), 6.0, "a charged creeper doubles it");
+    let cloud = creeper_cloud();
+    assert_eq!((cloud.radius, cloud.duration, cloud.wait_time), (2.5, 300, 10));
+    assert_eq!(cloud.radius_on_use, -0.5);
+    assert!((cloud.radius_per_tick - (-2.5 / 300.0)).abs() < 1e-9, "-(radius / duration)");
+    assert_eq!(CREEPER_CLOUD_SCALE, 0.25, "setPotionDurationScale");
+    assert_eq!(CREEPER_IGNITERS, ["minecraft:fire_charge", "minecraft:flint_and_steel"]);
+    assert_eq!(CREEPER_PRIME_SOUND, (1.0, 0.5), "playSound(CREEPER_PRIMED, 1.0F, 0.5F)");
+
+    let mut random = JavaRandom::new(6);
+    assert_eq!(creeper_ignite_pitch(&mut random), JavaRandom::new(6).next_float() * 0.4 + 0.8);
+}
+
+/// `getBarterResponseItems@0-49` over `piglin_bartering.json`, `stopHoldingOffHandItem@0-149`,
+/// `wasHurtBy@0-150` with `setAngerTarget@0-104`, `BackUpIfTooClose@19-22` and
+/// `CrossbowItem.getChargeDuration@0-17`.
+#[test]
+fn piglin_barter_offhand_anger_and_the_crossbow() {
+    // The table: nineteen entries, 469 of weight, and the first and last rolls on its ends.
+    assert_eq!(PIGLIN_BARTER_TOTAL, PIGLIN_BARTER_TABLE.iter().map(|(_, w)| w).sum::<i32>());
+    assert_eq!(piglin_barter(0), "minecraft:book", "weight 5");
+    assert_eq!(piglin_barter(4), "minecraft:book");
+    assert_eq!(piglin_barter(5), "minecraft:iron_boots", "the first roll past the book");
+    assert_eq!(piglin_barter(468), "minecraft:blackstone", "the last of the 469");
+    assert_eq!(piglin_barter(500), "minecraft:blackstone", "past the end the table's last stands");
+    assert_eq!(PIGLIN_BARTER_ITEM, "minecraft:gold_ingot");
+
+    // The gold waits in the hand until the admire is over; then an adult throws its loot.
+    assert_eq!(piglin_off_hand(true, true, false), OffHand::Hold);
+    assert_eq!(piglin_off_hand(true, true, true), OffHand::Throw);
+    assert_eq!(piglin_off_hand(true, false, true), OffHand::Equip, "not a barter item: worn");
+    assert_eq!(piglin_off_hand(false, true, true), OffHand::Equip, "a baby admires nothing");
+
+    // A piglin's own blow is nothing; a player's disables admiring; a baby flees instead.
+    assert_eq!(piglin_hurt(PiglinFoe::Piglin, false), PiglinHurt { admiring_disabled: 0, flee: 0, anger: false });
+    let player = piglin_hurt(PiglinFoe::Player, false);
+    assert_eq!(player, PiglinHurt { admiring_disabled: 400, flee: 0, anger: true });
+    let baby = piglin_hurt(PiglinFoe::Player, true);
+    assert_eq!((baby.admiring_disabled, baby.flee, baby.anger), (400, 100, false));
+    let hoglin = piglin_hurt(PiglinFoe::Hoglin, false);
+    assert_eq!((hoglin.admiring_disabled, hoglin.anger), (0, true), "retaliation, no memory");
+    assert_eq!(PIGLIN_ANGER_DURATION, 600, "setAngerTarget's ANGRY_AT");
+    assert_eq!((PIGLIN_ADMIRE, PIGLIN_HIT_MEMORY, PIGLIN_BABY_FLEE), (119, 400, 100));
+
+    assert!(piglin_backs_off(24.99), "closerThan(target, 5.0)");
+    assert!(!piglin_backs_off(25.0));
+    assert_eq!(PIGLIN_STRAFE, 0.75, "SPEED_WHEN_STRAFING_BACK_FROM_TARGET");
+
+    // floor(max(0, 1.25 - 0.25·level) · 20): 25 plain, 20, 15, 10, and nothing above four levels.
+    let charges: Vec<i32> = (0..5).map(piglin_crossbow_charge).collect();
+    assert_eq!(charges, vec![25, 20, 15, 10, 5]);
+    assert_eq!(piglin_crossbow_charge(9), 0, "the max(0, ·) floor");
+    assert_eq!(PIGLIN_MELEE_COOLDOWN, 20, "MeleeAttack.create(20)");
+}
