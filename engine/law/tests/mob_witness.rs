@@ -15,6 +15,8 @@
 
 #[path = "support/record.rs"]
 mod record;
+#[path = "support/walk.rs"]
+mod walk;
 use record::{Draw, Record};
 use law::mob::{self, Mob, Row, Rule, COW, KINDS, MOB_ATTACK, ZOMBIE};
 use law::{Block, BoxWorld, Vec3};
@@ -200,6 +202,34 @@ fn every_row_of_the_mob_table() {
         }
     }
     assert!(seen > 20, "the table holds the rows: {seen}");
+}
+
+/// `data/mob_kinds.tsv` is the jar's kinds as `ModelTable --mob-kinds` read them off `EntityType`,
+/// `DefaultAttributes` and the two tags: `KINDS` is its rows one for one and in its order, a `Row`'s
+/// numbers are its row's bit for bit (read here by a second reader, not the crate's), and the
+/// schedules' `burns` is the `burn_in_daylight` tag `Mob.aiStep` asks.
+#[test]
+fn the_kinds_are_the_jars_rows() {
+    let text = include_str!("data/mob_kinds.tsv");
+    let head = text.lines().find_map(|l| l.strip_prefix("# kind\t")).expect("the column words");
+    let names: Vec<&str> = std::iter::once("kind").chain(head.trim_end().split('\t')).collect();
+    let table = walk::rows!("data/mob_kinds.tsv").names(&names);
+    assert_eq!(table.len(), KINDS.len(), "86 kinds outside MISC with a supplier");
+    let count = |column: &str| table.rows().iter().filter(|r| r.text(column) == "true").count();
+    assert_eq!((count("fire_immune"), count("far_spawn"), count("undead"), count("burns")), (12, 33, 17, 10));
+    for (row, (name, kind)) in table.rows().iter().zip(KINDS) {
+        assert_eq!(row.text("name"), name, "registry order");
+        let bits = |column: &str| u64::from_str_radix(row.text(column), 16).unwrap_or_else(|_| panic!("{name} {column}"));
+        assert_eq!(kind.speed.to_bits(), bits("movement_speed"), "{name} speed");
+        assert_eq!(kind.follow.to_bits(), bits("follow_range"), "{name} follow");
+        assert_eq!(kind.step, f64::from_bits(bits("step_height")) as f32, "{name} step");
+        assert_eq!(kind.jump.to_bits(), bits("jump_strength"), "{name} jump");
+        assert_eq!([kind.width, kind.height, kind.eye].map(f32::to_bits), ["width", "height", "eye"].map(|c| bits(c) as u32), "{name} box");
+        let melee = kind.goals.iter().any(|s| matches!(s.rule, Rule::Melee { .. }));
+        assert_eq!(kind.hit.map(|h| h.amount), melee.then(|| f64::from_bits(bits("attack_damage")) as f32), "{name} hit");
+    }
+    let burns = |kind: &str| table.rows().iter().find(|r| r.text("name") == format!("minecraft:{kind}")).unwrap().text("burns") == "true";
+    assert_eq!((mob::GRAZER.burns, mob::ZOMBIE_SCHEDULE.burns, mob::SKELETON_SCHEDULE.burns), (burns("cow"), burns("zombie"), burns("skeleton")));
 }
 
 /// The terrains the draw's refusals need: a solid cell, and a wet one.
