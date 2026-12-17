@@ -13,7 +13,7 @@
 //!
 //! | rule | generator | parameters |
 //! |---|---|---|
-//! | the attack charge | `clock` (a one-step-toward-a-bound read as a phase) | `attack_speed` -> delay `20 / speed`, `base_time = 0.5`, landing on 1 |
+//! | the attack charge | `clock` (a one-step-toward-a-bound read as a phase) | `attack_speed` -> delay `20 / speed`, `base_time = 0.5`, landing on 1, zeroed by the swing's own `onAttack` |
 //! | the damage ramp | `scale` (one written `Add`/`Mul` chain) | `0.2 + s*s*0.8`, then `+ item_bonus`, then `* 1.5` |
 //! | crit, sprint-KB, sweep | a gate: a conjunction of named facts, one spelling each | [`CritGate`] (8), [`is_sweep`] (6), [`is_swept`] (5), [`can_smash`] (2) |
 //! | the swept bodies | `scale` (`1.0 + ratio * base`) and `body` (the same impulse at `0.4`) | `sweeping_edge`'s `n / (n + 1)`, reach `9.0`, times the charge |
@@ -22,7 +22,7 @@
 //! | hurt time, the invulnerability window | `clock` (`COOLDOWN`, `Crossing`) -- **not here**; `core::hurt` | 20 ticks, 10 for the whole hit |
 //! | reach | `ray` / a distance -- **not here**; `interact` | `block_interaction_range` 4.5, entity 3.0 |
 //! | seconds -> ticks | `clock`'s own conversion, kept local until a second file asks | `* 20`, the `f32` `Math.round` |
-//! | the shield | one [`BlocksAttacks`] row: its warm-up, its angle gate, its written reduction, what a blocked hit costs the item | angle limit 90 deg, delay 0.25 s, cooldown scale 1.0, wear `3.0`/`1.0`/`1.0` |
+//! | the shield | one [`BlocksAttacks`] row: its warm-up, its angle gate, its written reduction, what a blocked hit costs the item | angle limit 90 deg, delay 0.25 s, cooldown scale 1.0, wear `3.0`/`1.0`/`1.0`, disabled only by a living body's blow that is no projectile |
 //! | mace, density, wind burst | data rows | `3.0`/`8.0` tiers, `0.5 + 0.5*(level-1)`, `[1.2, 1.75, 2.2]` |
 //!
 //! The hurt pipeline (window, armour, resistance, enchantment, absorption) and reach are rows of
@@ -309,6 +309,44 @@ pub fn resolve_player_attack(input: AttackInput, next_double: impl FnMut() -> f6
     }
 }
 
+/// `Player.attackStrengthTicker`, the cooldown the swing's damage is scaled by: `Player.tick`
+/// (`@228-235`) adds one every tick and never clamps — `getAttackStrengthScale` clamps — and
+/// `Player.onAttack` (`@75`) zeroes it. Two hits a few ticks apart are two reads of this one number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AttackCharge(pub i32);
+
+impl AttackCharge {
+    /// One `Player.tick`.
+    pub const fn ticked(self) -> Self { Self(self.0 + 1) }
+
+    /// `Player.getAttackStrengthScale(float)` (`@0-17`): [`attack_strength_scale`] over the charge.
+    pub fn scale(self, base_time: f32, attack_speed: f64) -> f32 {
+        attack_strength_scale(self.0, base_time, attack_speed)
+    }
+}
+
+/// One swing, as the two writes it makes on the attacker: [`resolve_player_attack`]'s damage chain
+/// and the charge it spends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swing {
+    pub attack: AttackResult,
+    pub charge: AttackCharge,
+}
+
+/// `Player.attack` for one swing: the damage chain, then the cooldown `Player.onAttack` (`@75`)
+/// starts. `cannotAttack` (`@0-8`) is the caller's gate — a swing it refuses never reaches the
+/// reset — and `onAttack` sits before the deflection and before the damage gates, so every swing
+/// that gets this far spends the charge, even one that takes nothing.
+///
+/// `input.hurt_succeeded` is `LivingEntity.hurtOrSimulate`'s answer, which is `LivingEntity.hurtServer
+/// @184-237`'s: `true` only for a hit on a fresh window (`invulnerableTime <= 10`). A second hit
+/// inside the twenty-tick window still lands its excess over `lastHurt` — that debit is
+/// `core::window`'s row, not this one — but it answers `false`, so it adds no knockback, no
+/// exhaustion and no sweep.
+pub fn swing(input: AttackInput, next_double: impl FnMut() -> f64) -> Swing {
+    Swing { attack: resolve_player_attack(input, next_double), charge: AttackCharge(0) }
+}
+
 // ---------------------------------------------------------------- shield ----
 // `LivingEntity.applyItemBlocking` and its `BlocksAttacks` component. The record is the row: the
 // six constants and six one-line wrappers this section used to hold were all readings of it.
@@ -355,10 +393,14 @@ pub const SHIELD: BlocksAttacks = BlocksAttacks {
 pub const AXE_DISABLE_SECONDS: f32 = 5.0;
 
 impl BlocksAttacks {
+    /// `BlocksAttacks.blockDelayTicks` (`@0-10`): `Math.round(blockDelaySeconds * 20.0f)`, the use
+    /// ticks the item must have been raised before it blocks anything.
+    pub fn block_delay_ticks(self) -> i32 { ticks(self.delay_seconds) }
+
     /// `LivingEntity.getItemBlockingWith` offsets 48-53: blocking is active once
     /// `getUseDuration(stack, self) - useItemRemaining >= blockDelayTicks()`. `ticks_used` is that
     /// elapsed use time; the codec pins the delay non-negative.
-    pub fn ready(self, ticks_used: i32) -> bool { ticks_used >= ticks(self.delay_seconds) }
+    pub fn ready(self, ticks_used: i32) -> bool { ticks_used >= self.block_delay_ticks() }
 
     /// `LivingEntity.applyItemBlocking @0-210`, the gates in the jar's order: a source that deals
     /// nothing (`@0-7`), the item's `bypassedBy` tag (`@34-70`, `minecraft:bypasses_shield` — an
@@ -413,6 +455,66 @@ pub fn incoming_angle(view: Vec3, source_pos: Option<Vec3>, blocker_pos: Vec3) -
     let rel = src.minus(blocker_pos);
     let flat = Vec3::new(rel.x, 0.0, rel.z).normalize();
     (flat.x * view.x + flat.y * view.y + flat.z * view.z).acos()
+}
+
+/// One hit against a body's raised item, `LivingEntity.applyItemBlocking` (`@0-257`): the facts the
+/// damage source carries, the two the blocker's body answers, and the attacker's own row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IncomingHit {
+    pub amount: f32,
+    /// [`incoming_angle`]'s row: `acos(flat source→blocker . the blocker's view)`.
+    pub angle_rad: f64,
+    /// The damage type is in the item's `bypassedBy` tag (`minecraft:bypasses_shield`).
+    pub bypassed: bool,
+    /// An arrow's `getPierceLevel`: a piercing arrow is not blocked (`@92-101`).
+    pub arrow_pierce_level: i32,
+    /// `DamageTypeTags.IS_PROJECTILE`: a blocked projectile never puts the item on its cooldown
+    /// (`@214-221`), which is what an arrow is.
+    pub is_projectile: bool,
+    /// `DamageSource.getDirectEntity() instanceof LivingEntity` (`@230-235`): only a body's own
+    /// blow reaches `blockUsingItem`.
+    pub direct_is_living: bool,
+    /// The attacker's `Weapon.disableBlockingForSeconds` (`getSecondsToDisableBlocking @0-36`):
+    /// [`AXE_DISABLE_SECONDS`] for every axe, `0.0` for a sword or a mace.
+    pub disable_seconds: f32,
+    /// `BlocksAttacks.hurtBlockingItem @0-16`: only a player's blocking item wears.
+    pub is_player: bool,
+}
+
+/// What one blocked hit writes: the damage the item takes out of the hit, the damage the hurt chain
+/// still receives, the wear the item takes, and the ticks it goes on cooldown for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemBlock {
+    pub blocked: f32,
+    /// `LivingEntity.hurtServer @84-88`: `amount - blocked`, the number `core::window` then reads.
+    pub through: f32,
+    /// `ItemStack.hurtAndBreak(itemDamage.apply(blocked))`, as the wear's count.
+    pub wear: i32,
+    /// `BlocksAttacks.disable`'s cooldown length; `0` when the blow cannot disable.
+    pub disable_ticks: i32,
+}
+
+/// `LivingEntity.applyItemBlocking` (`@0-257`) as one row over [`BlocksAttacks::blocked`],
+/// [`BlocksAttacks::blocking_item_damage`] and [`BlocksAttacks::disable_ticks`]. The caller's two
+/// facts are the raise itself (`BlocksAttacks::ready`) and the attacker's weapon: an item that is
+/// not raised to the warm-up blocks nothing, and a source the item's `bypassedBy` tag names is
+/// passed through before the angle is read.
+pub fn item_blocking(row: BlocksAttacks, hit: IncomingHit) -> ItemBlock {
+    let amount = if hit.amount < 0.0 { 0.0 } else { hit.amount };
+    let blocked = row.blocked(amount, hit.angle_rad, hit.bypassed, hit.arrow_pierce_level);
+    // @214-251: a blocked projectile, and a blow from anything that is not a living body, reach no
+    // cooldown; the axe's own row is the seconds, and `disableBlockingForTicks` floors the rest.
+    let disable_ticks = if blocked > 0.0 && !hit.is_projectile && hit.direct_is_living {
+        row.disable_ticks(hit.disable_seconds)
+    } else {
+        0
+    };
+    ItemBlock {
+        blocked,
+        through: amount - blocked,
+        wear: row.blocking_item_damage(blocked, hit.is_player),
+        disable_ticks,
+    }
 }
 
 // ------------------------------------------------------------ sweep gate ----
@@ -578,9 +680,136 @@ mod tests {
 
     #[test]
     fn shield_warm_up_is_five_ticks() {
+        // BlocksAttacks.blockDelayTicks @0-10: Math.round(0.25f * 20.0f), and the gate is `>=`.
+        assert_eq!(SHIELD.block_delay_ticks(), 5);
         assert_eq!(ticks(SHIELD.delay_seconds), 5);
         assert!(SHIELD.ready(5));
         assert!(!SHIELD.ready(4));
+    }
+
+    /// One hit against a raised shield, `LivingEntity.applyItemBlocking @0-257`: what it takes out of
+    /// the hit, the wear it costs, and the cooldown only a living body's own blow can reach.
+    #[test]
+    fn a_blocked_arrow_spends_the_shield_and_never_disables_it() {
+        let arrow = IncomingHit {
+            amount: 4.0,
+            angle_rad: 0.5,
+            bypassed: false,
+            arrow_pierce_level: 0,
+            is_projectile: true,
+            direct_is_living: true,
+            disable_seconds: 0.0,
+            is_player: true,
+        };
+        // Wear is `Mth.floor(1.0f + 1.0f * 4.0f)` and the projectile reaches no cooldown (@214-221).
+        assert_eq!(
+            item_blocking(SHIELD, arrow),
+            ItemBlock { blocked: 4.0, through: 0.0, wear: 5, disable_ticks: 0 }
+        );
+        // A piercing arrow is not blocked at all (@92-101), so the whole hit goes through and an
+        // item under the 3.0f threshold wears nothing.
+        assert_eq!(
+            item_blocking(SHIELD, IncomingHit { arrow_pierce_level: 1, ..arrow }),
+            ItemBlock { blocked: 0.0, through: 4.0, wear: 0, disable_ticks: 0 }
+        );
+        // A source the item's `bypassedBy` tag names passes before the angle is read (@34-70).
+        assert_eq!(item_blocking(SHIELD, IncomingHit { bypassed: true, ..arrow }).blocked, 0.0);
+        // The angle gate blocks at exactly 90 degrees and not a thousandth of a radian past it.
+        let limit = (0.017453292f32 * SHIELD.angle) as f64;
+        assert_eq!(item_blocking(SHIELD, IncomingHit { angle_rad: limit, ..arrow }).blocked, 4.0);
+        assert_eq!(item_blocking(SHIELD, IncomingHit { angle_rad: limit + 1.0e-3, ..arrow }).blocked, 0.0);
+        // Nothing to block is nothing written, and the amount is read at zero or above (@58-65).
+        assert_eq!(item_blocking(SHIELD, IncomingHit { amount: -2.0, ..arrow }).blocked, 0.0);
+        assert_eq!(item_blocking(SHIELD, IncomingHit { amount: 0.0, ..arrow }).through, 0.0);
+
+        // An axe: a living body's own blow, no projectile, so a blocked one disables the shield for
+        // `Math.round(5.0f * 20.0f)` = 100 ticks — and the same blow from a projectile does not.
+        let axe = IncomingHit {
+            amount: 9.0,
+            angle_rad: 0.0,
+            is_projectile: false,
+            disable_seconds: AXE_DISABLE_SECONDS,
+            ..arrow
+        };
+        assert_eq!(
+            item_blocking(SHIELD, axe),
+            ItemBlock { blocked: 9.0, through: 0.0, wear: 10, disable_ticks: 100 }
+        );
+        assert_eq!(item_blocking(SHIELD, IncomingHit { is_projectile: true, ..axe }).disable_ticks, 0);
+        assert_eq!(item_blocking(SHIELD, IncomingHit { direct_is_living: false, ..axe }).disable_ticks, 0);
+        // `hurtBlockingItem @0-16`: a body that is not a player wears nothing.
+        assert_eq!(item_blocking(SHIELD, IncomingHit { is_player: false, ..axe }).wear, 0);
+    }
+
+    /// The two-hit sequence of a fist against a zombie: one charge, read twice, five ticks apart.
+    #[test]
+    fn two_hits_five_ticks_apart_read_one_charge() {
+        let mut charge = AttackCharge::default();
+        for _ in 0..5 {
+            charge = charge.ticked();
+        }
+        assert_eq!(charge, AttackCharge(5));
+        // getAttackStrengthScale(0.5f) @0-17: (0 + 0.5) / 5.0f = 0.1f, then (5 + 0.5) / 5.0f = 1.1
+        // clamped to 1.0f.
+        assert_eq!(AttackCharge(0).scale(0.5, 4.0), 0.1f32);
+        assert_eq!(charge.scale(0.5, 4.0), 1.0f32);
+
+        let fist = AttackInput {
+            base_attack_damage: 1.0,
+            enchanted_full_damage: 1.0,
+            item_damage_bonus: 0.0,
+            attack_strength_ticker: 5,
+            attack_speed: 4.0,
+            attacker_velocity: Vec3::new(0.2, 0.0, 0.4),
+            attacker_known_movement: Vec3::default(),
+            attacker_speed: 0.13,
+            attacker_yaw: 0.0,
+            crit: CritGate {
+                fall_distance: 0.0,
+                on_ground: true,
+                on_climbable: false,
+                in_water: false,
+                blind: false,
+                passenger: false,
+                target_is_living: true,
+                sprinting: true,
+            },
+            holding_sword: false,
+            weapon_knockback: 0.0,
+            target_is_living: true,
+            target_is_server_player: false,
+            target_on_ground: true,
+            target_velocity: Vec3::default(),
+            target_kb_resistance: 0.0,
+            hurt_succeeded: true,
+        };
+
+        // The first swing reads charge 0: `baseDamageScaleFactor(0.1f)` is 0x3e54fdf4, and it spends
+        // the charge whatever the damage turns out to be (`onAttack @75`).
+        let first = swing(AttackInput { attack_strength_ticker: 0, ..fist }, || 0.5);
+        assert_eq!(first.charge, AttackCharge(0));
+        assert_eq!(first.attack.total_damage.to_bits(), 0x3e54_fdf4);
+        assert!(!first.attack.sprint_knockback);
+
+        // The second lands inside the twenty-tick window: `hurtServer @184-237` answers false, so the
+        // damage is full strength and nothing else follows it — no exhaustion, no knockback, no
+        // sweep, and the sprint the first swing would have cleared stays on.
+        let second = swing(AttackInput { hurt_succeeded: false, ..fist }, || 0.5);
+        assert_eq!(second.attack.total_damage, 1.0);
+        assert_eq!(second.attack.exhaustion_added, 0.0);
+        assert!(!second.attack.sweep);
+        assert_eq!(second.attack.knockback.attacker_velocity, fist.attacker_velocity);
+        assert_eq!(second.attack.knockback.target_server_velocity, fist.target_velocity);
+        assert!(second.attack.knockback.attacker_sprinting);
+
+        // The same swing on a fresh window does knock: the sprint bonus is the extra 0.5, the
+        // attacker is slowed by 0.6 on xz, and the swing adds its exhaustion.
+        let fresh = swing(fist, || 0.5);
+        assert!(fresh.attack.sprint_knockback);
+        assert_eq!(fresh.attack.exhaustion_added, ATTACK_EXHAUSTION);
+        assert_eq!(fresh.attack.knockback.attacker_velocity, Vec3::new(0.12, 0.0, 0.24));
+        assert!(!fresh.attack.knockback.attacker_sprinting);
+        assert_ne!(fresh.attack.knockback.target_server_velocity, fist.target_velocity);
     }
 
     #[test]

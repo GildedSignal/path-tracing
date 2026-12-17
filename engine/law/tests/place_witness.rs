@@ -10,7 +10,7 @@ mod walk;
 use law::basis::cell::StateId;
 use law::interact::{AttachFace, BedPart, BlockId, Direction};
 use law::place::*;
-use law::{Axis, Vec3};
+use law::{Axis, BlockPos, Vec3};
 
 fn dir(token: &str) -> Direction {
     match token {
@@ -50,6 +50,16 @@ fn flag(token: &str) -> bool {
 /// A count the row states, or `-1` where the jar owes nothing.
 fn absent(token: &str) -> i32 {
     if token == "-" { -1 } else { token.parse().unwrap() }
+}
+
+/// A cell as a row spells it: `9 1 9`.
+fn pos(text: &str) -> BlockPos {
+    let values: Vec<i32> = text.split(' ').map(|value| value.parse().expect("a coordinate")).collect();
+    [values[0], values[1], values[2]]
+}
+
+fn pos_token(pos: BlockPos) -> String {
+    format!("{} {} {}", pos[0], pos[1], pos[2])
 }
 
 fn support(token: &str) -> Support {
@@ -143,6 +153,11 @@ const ROWS: &str = r##"
 #                             the one torch item: `floor` is whether the cell below would hold a
 #                             standing torch, `wall` the wall state the scan found (`-` for none),
 #                             and `want` is `FLOOR`, `WALL:<facing>` or `-`.
+# TORCH_CLICK prov pitch yaw hit face replace sturdy_cell want_pos want
+#                             the same item from the click alone: `hit` and `face` are the ray's
+#                             strike, `sturdy_cell` the one cell any support read answers yes for
+#                             (`-` for none), `want_pos` the cell the torch lands in and `want` its
+#                             state, or `-` for both when the click places nothing.
 # BED_PLACE prov look replace head_replaceable head_in_border want
 #                             a bed's foot: `want` is the `FACING` it keeps, or `-` when the head's
 #                             cell refuses.
@@ -240,15 +255,26 @@ WALL_TORCH	jar:WallTorchBlock.getStateForPlacement@0-101	0	0	N	0	E	W
 WALL_TORCH	jar:WallTorchBlock.getStateForPlacement@0-101	0	0	N	0	-	-
 WALL_TORCH	jar:WallTorchBlock.getStateForPlacement@0-101	0	0	N	0	UP	-
 
-# One torch item, two blocks: the floor state is asked only on the look along the attachment axis
-# and the wall state is the scan's one answer, so a click with no wall behind it falls to the floor
-# and a look that offers the axis first takes the floor even with a wall found.
+# One torch item, two blocks: the floor state is asked only on the look along the item's own
+# attachment axis — `DOWN`, `Items`' `TORCH` row (`lambda$static$14`), because a torch stands while
+# the look goes down at a floor — and the wall state is the scan's one answer, so a click with no
+# wall behind it falls to the floor, a look that offers the axis first takes the floor even with a
+# wall found, and a look that offers `UP` — the axis turned around, the direction the item refuses —
+# hangs the wall torch instead.
 TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	-90	N	1	1	-	FLOOR
 TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	-90	N	1	0	-	-
-TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	-90	0	N	1	1	N	FLOOR
+TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	-90	0	N	1	1	N	WALL:N
 TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	180	N	0	1	N	WALL:N
 TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	180	N	0	1	-	FLOOR
 TORCH	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	180	N	0	0	-	-
+
+# The click a scenario plays: `use_on <x> <y> <z> <face> main` gives the cell the ray struck and the
+# side it struck, and the torch lands in `hit.relative(face)` — never in the cell the harness's
+# context happened to carry, so a row that names both proves the entry derives its own.
+TORCH_CLICK	jar:StandingAndWallBlockItem.getPlacementState@0-144	30	90	9 0 9	UP	0	9 0 9	9 1 9	FLOOR
+TORCH_CLICK	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	0	9 0 9	E	0	9 0 9	10 0 9	WALL:E
+TORCH_CLICK	jar:StandingAndWallBlockItem.getPlacementState@0-144	0	0	9 0 9	E	0	-	-	-
+TORCH_CLICK	jar:StandingAndWallBlockItem.getPlacementState@0-144	-90	0	0 0 0	N	1	0 0 0	0 0 -1	WALL:N
 
 # A bed's foot keeps the look and is refused when the head's own cell will not take it; the head is
 # then written one cell along the facing, with the same flags a door's upper half is.
@@ -325,7 +351,7 @@ LIGHT	jar:LightBlock.useWithoutItem@15-31	0	1
 fn place_shapes_are_what_a_neighbour_writes() {
     let mut count = 0usize;
     let table = walk::Table::kinds("place_witness.rs", ROWS)
-        .names(&["kind", "provenance", "a", "b", "c", "d", "e", "f", "g"]);
+        .names(&["kind", "provenance", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]);
     for row in table.rows() {
         let f = row.fields();
         let (kind, provenance) = (row.text("kind"), row.text("provenance"));
@@ -414,13 +440,34 @@ fn place_shapes_are_what_a_neighbour_writes() {
                 let (pitch, yaw) = (f[2].parse::<f32>().unwrap(), f[3].parse::<f32>().unwrap());
                 let ctx = click(dir(f[4]), flag(f[5]), Direction::North, pitch, yaw);
                 let wall = if f[7] == "-" { None } else { Some(dir(f[7])) };
-                let got = torch_get_state_for_placement(&ctx, Direction::Up, flag(f[6]), wall);
+                let got = torch_get_state_for_placement(&ctx, TORCH_ATTACHMENT, flag(f[6]), wall);
                 let shown = match got {
                     None => "-".to_string(),
                     Some(TorchPlacement::Floor) => "FLOOR".to_string(),
                     Some(TorchPlacement::Wall(facing)) => format!("WALL:{}", dir_token(facing)),
                 };
                 assert_eq!(shown, f[8], "{at}: the one state a torch item places");
+            }
+            "TORCH_CLICK" => {
+                let (pitch, yaw) = (f[2].parse::<f32>().unwrap(), f[3].parse::<f32>().unwrap());
+                let hit = pos(f[4]);
+                let sturdy = if f[7] == "-" { None } else { Some(pos(f[7])) };
+                // The harness's context carries a cell of its own; the entry must derive the torch's
+                // cell from the strike, so a row that names both is a row about the derivation.
+                let ctx = click(Direction::North, flag(f[6]), Direction::North, pitch, yaw);
+                let got = torch_place(&ctx, hit, dir(f[5]), |cell, _face| sturdy == Some(cell));
+                let (written, shown) = match got {
+                    None => ("-".to_string(), "-".to_string()),
+                    Some(TorchPlaceState { pos, placement }) => (
+                        pos_token(pos),
+                        match placement {
+                            TorchPlacement::Floor => "FLOOR".to_string(),
+                            TorchPlacement::Wall(facing) => format!("WALL:{}", dir_token(facing)),
+                        },
+                    ),
+                };
+                assert_eq!(written, f[8], "{at}: the cell the one torch item writes");
+                assert_eq!(shown, f[9], "{at}: the state it writes there");
             }
             "BED_PLACE" => {
                 let ctx = click(Direction::North, flag(f[3]), dir(f[2]), 0.0, 0.0);
@@ -520,5 +567,5 @@ fn place_shapes_are_what_a_neighbour_writes() {
             other => panic!("{at}: unknown row kind {other}"),
         }
     }
-    assert_eq!(count, 123, "every row of the table is an observation");
+    assert_eq!(count, 127, "every row of the table is an observation");
 }
