@@ -121,6 +121,10 @@ impl MountState {
     /// The row `kind` was built from.
     pub fn bases(&self) -> MountBases { BASES[self.kind as usize] }
 
+    /// `LivingEntity.getJumpPower(float)` with no effects: `(JUMP_STRENGTH * scale) * 1.0f32 + 0.0f32` —
+    /// the horse's riders jump reads it at the rider's scale, the camel's dash at `1.0f`.
+    fn jump_power(&self, scale: f32) -> f32 { (self.jump_strength_attribute as f32 * scale) * 1.0f32 + 0.0f32 }
+
     /// The one constructor: the attribute bases come from the row, everything else is state.
     pub fn of(kind: MountKind) -> Self {
         let b = BASES[kind as usize];
@@ -159,8 +163,7 @@ pub fn ridden_input_horse(m: &MountState, xxa: f32, zza: f32) -> Vec3 {
 /// `HappyGhast.getRiddenInput(Player, Vec3)` — pitch-driven flight input scaled
 /// by `3.9000000953674316d * FLYING_SPEED`.
 pub fn ridden_input_happy_ghast(xxa: f32, zza: f32, pitch: f32, jumping: bool, flying_speed: f64) -> Vec3 {
-    let mut y = 0.0f32;
-    let mut z = 0.0f32;
+    let (mut y, mut z) = (0.0f32, 0.0f32);
     if zza != 0.0f32 {
         let mut f6 = math::cos((pitch * 0.017_453_292f32) as f64);
         let mut f7 = -math::sin((pitch * 0.017_453_292f32) as f64);
@@ -196,16 +199,10 @@ pub fn ridden_speed(m: &MountState, player_sprinting: bool, suffocating: bool) -
 /// effects); then, moving forward only (`vec3.z > 0.0`), the boost
 /// `(-0.4f * sin) * scale`, `(0.4f * cos) * scale` along the mount yaw.
 pub fn execute_riders_jump_horse(m: &mut MountState, scale: f32, input_z: f64) {
-    let jump_power = (m.jump_strength_attribute as f32 * scale) * 1.0f32 + 0.0f32;
-    let v = m.velocity;
-    m.velocity = Vec3::new(v.x, jump_power as f64, v.z);
+    m.velocity.y = m.jump_power(scale) as f64;
     if input_z > 0.0 {
         let (s, c) = math::sin_cos_degrees(m.yaw);
-        m.velocity = m.velocity.plus(Vec3::new(
-            (-0.4f32 * s * scale) as f64,
-            0.0,
-            (0.4f32 * c * scale) as f64,
-        ));
+        m.velocity = m.velocity.plus(Vec3::new((-0.4f32 * s * scale) as f64, 0.0, (0.4f32 * c * scale) as f64));
     }
 }
 
@@ -213,7 +210,7 @@ pub fn execute_riders_jump_horse(m: &mut MountState, scale: f32, input_z: f64) {
 /// `22.2222f * scale * speed * blockSpeedFactor`, plus `1.4285f * scale * jumpPower`
 /// up, then `dashCooldown = 55`.
 pub fn execute_riders_jump_camel(m: &mut MountState, scale: f32) {
-    let jump_power = (m.jump_strength_attribute as f32 * 1.0f32) * 1.0f32 + 0.0f32;
+    let jump_power = m.jump_power(1.0f32);
     // getLookAngle().multiply(1,0,1).normalize() with pitch 0 (dash is horizontal)
     let (s, c) = math::sin_cos_degrees(m.yaw);
     let look = Vec3::new((-s) as f64, 0.0, c as f64).normalize();

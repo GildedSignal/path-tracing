@@ -8,10 +8,9 @@ pub fn block_floor_height(world: &impl World, pos: BlockPos) -> f64 {
     if !shape.is_empty() {
         return shape.view().max_y();
     }
-    let below_shape = world.collision_shape([pos[0], pos[1] - 1, pos[2]], ctx);
-    let below_max = below_shape.view().max_y();
-    if below_max >= 1.0 {
-        below_max - 1.0
+    let below = world.collision_shape([pos[0], pos[1] - 1, pos[2]], ctx).view().max_y();
+    if below >= 1.0 {
+        below - 1.0
     } else {
         f64::NEG_INFINITY
     }
@@ -35,10 +34,9 @@ pub(crate) fn clear_pose(
     let half = (width / 2.0f32) as f64;
     for pose in [Pose::Standing, Pose::Crouching, Pose::Swimming] {
         let local = Aabb::new(-half, 0.0, -half, half, pose.height() as f64, half);
-        for &pos in candidates.iter().flatten() {
-            if world.no_collision(local.moved(pos), CollisionContext::empty(pos.y)) {
-                return Some((pos, pose));
-            }
+        let clear = candidates.iter().flatten().find(|p| world.no_collision(local.moved(**p), CollisionContext::empty(p.y)));
+        if let Some(&pos) = clear {
+            return Some((pos, pose));
         }
     }
     None
