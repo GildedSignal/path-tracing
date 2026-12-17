@@ -257,9 +257,7 @@ pub enum Release {
 
 /// `Occupant.of@75-90`: a bee with nectar is owed 2,400 ticks inside, one without 600.
 #[inline(always)]
-pub const fn occupation_ticks(has_nectar: bool) -> i32 {
-    if has_nectar { MIN_OCCUPATION_TICKS_NECTAR } else { MIN_OCCUPATION_TICKS_NECTARLESS }
-}
+pub const fn occupation_ticks(has_nectar: bool) -> i32 { if has_nectar { MIN_OCCUPATION_TICKS_NECTAR } else { MIN_OCCUPATION_TICKS_NECTARLESS } }
 
 /// `BeeData.tick@0-26`: the count steps first and the comparison is strict, so a 600-tick bee is due
 /// on the tick its count becomes 601 — not 600.
@@ -273,12 +271,7 @@ pub fn occupant_due(ticks_in_hive: i32, min_ticks: i32) -> (i32, bool) {
 /// stays in) and the front face's collision shape (a blocked exit) — and `EMERGENCY` walks through
 /// both.
 #[inline(always)]
-pub const fn released(stay_in_hive: bool, blocked: bool, status: Release) -> bool {
-    match status {
-        Release::Emergency => true,
-        _ => !stay_in_hive && !blocked,
-    }
-}
+pub const fn released(stay_in_hive: bool, blocked: bool, status: Release) -> bool { matches!(status, Release::Emergency) || !stay_in_hive && !blocked }
 
 /// `releaseOccupant@268-355`: where the body appears. Along the hive's facing `d = blocked ? 0 :
 /// 0.55 + bbWidth / 2` — the halving in `f32`, then widened — and it stands `bbHeight / 2` below the
@@ -352,9 +345,7 @@ pub enum Heart {
 /// `updateCreakingState@0-73`: no logs and no protector uproots the heart; otherwise the attribute
 /// picks the state.
 #[inline(always)]
-pub const fn heart_state(logs: bool, protector: bool, active: bool) -> Heart {
-    if !logs && !protector { Heart::Uprooted } else if active { Heart::Awake } else { Heart::Dormant }
-}
+pub const fn heart_state(logs: bool, protector: bool, active: bool) -> Heart { if !logs && !protector { Heart::Uprooted } else if active { Heart::Awake } else { Heart::Dormant } }
 
 /// `serverTick@216-260`: the ticker is stepped first and fires below zero, so a re-arm of 20 fires on
 /// the 21st tick; the re-arm is `20 + nextInt(5)`, one draw, `None` while the ticker still counts.
@@ -506,8 +497,7 @@ pub enum Growth {
 }
 
 pub fn growth(draw: i32, world_generation: bool) -> Growth {
-    debug_assert!((0..SHRIEKER_PLACEMENT_RATE).contains(&draw), "a nextInt(11) draw is inside its bound");
-    if draw == 0 { Growth::Shrieker { can_summon: world_generation } } else { Growth::Sensor }
+    if drew(draw, SHRIEKER_PLACEMENT_RATE) == 0 { Growth::Shrieker { can_summon: world_generation } } else { Growth::Sensor }
 }
 
 /// `SculkVeinBlock.attemptUseCharge@0-61`: a scatter that placed a sculk costs one level and takes no
@@ -591,15 +581,10 @@ pub const INTERACTION_RESPONSE: bool = false;
 /// `readAdditionalSaveData@0-91`: the saved size, defaulted field by field, then `setBoundingBox` — the box
 /// follows the synced size and not the other way round.
 #[inline(always)]
-pub fn interaction_size(width: Option<f32>, height: Option<f32>) -> (f32, f32) {
-    (width.unwrap_or(INTERACTION_WIDTH), height.unwrap_or(INTERACTION_HEIGHT))
-}
+pub fn interaction_size(width: Option<f32>, height: Option<f32>) -> (f32, f32) { (width.unwrap_or(INTERACTION_WIDTH), height.unwrap_or(INTERACTION_HEIGHT)) }
 /// `getDimensions@0-11` with `makeBoundingBox(vec)@0-8`: `scalable(width, height)` about the feet, the
 /// halving done in `f32` before it is widened.
-pub fn interaction_box(pos: Vec3, width: f32, height: f32) -> Aabb {
-    let half = f64::from(width / 2.0);
-    Aabb::new(pos.x - half, pos.y, pos.z - half, pos.x + half, pos.y + f64::from(height), pos.z + half)
-}
+pub fn interaction_box(pos: Vec3, width: f32, height: f32) -> Aabb { Aabb::from_bottom(pos, width, height) }
 
 /// What a click on an interaction box answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -607,9 +592,7 @@ pub enum Click { Consume, Success }
 /// `interact@0-52`: the client mirrors the `response` flag, the server records the player and the game time
 /// and consumes the click either way.
 #[inline(always)]
-pub const fn interaction_click(response: bool, client: bool) -> Click {
-    if client && response { Click::Success } else { Click::Consume }
-}
+pub const fn interaction_click(response: bool, client: bool) -> Click { if client && response { Click::Success } else { Click::Consume } }
 /// `skipAttackInteraction@64-72`: the swing is recorded and `!response` is the answer, so a `response` box
 /// lets the swing through to whatever is behind it.
 #[inline(always)]
@@ -646,19 +629,14 @@ pub const TEXT_DISPLAY_OPACITY: i32 = -1;
 
 /// `readAdditionalSaveData@52-71`: a saved 60 is a 59-tick glide.
 #[inline(always)]
-pub const fn teleport_duration(saved: i32) -> i32 {
-    if saved < 0 { 0 } else if saved > DISPLAY_TELEPORT_MAX { DISPLAY_TELEPORT_MAX } else { saved }
-}
+pub const fn teleport_duration(saved: i32) -> i32 { if saved < 0 { 0 } else if saved > DISPLAY_TELEPORT_MAX { DISPLAY_TELEPORT_MAX } else { saved } }
 /// `updateCulling@11-28`: culling is off unless a width *and* a height are known — a zero on either axis
 /// turns it off, because both branches of the bytecode fall through to the same `true`.
 #[inline(always)]
 pub const fn culled(width: f32, height: f32) -> bool { width != 0.0 && height != 0.0 }
 /// `updateCulling@31-88`: `f = width / 2`, then `(x ± f, y .. y + height, z ± f)` about the feet — the box a
 /// display is culled by, not one it collides with.
-pub fn cull_box(pos: Vec3, width: f32, height: f32) -> Aabb {
-    let half = f64::from(width / 2.0);
-    Aabb::new(pos.x - half, pos.y, pos.z - half, pos.x + half, pos.y + f64::from(height), pos.z + half)
-}
+pub fn cull_box(pos: Vec3, width: f32, height: f32) -> Aabb { Aabb::from_bottom(pos, width, height) }
 /// `calculateInterpolationProgress@0-51` (the render's): a duration of zero or less is finished by
 /// definition; anything else is `(tickCount − start + partial) / duration` clamped to `0..=1`.
 pub fn interpolation_progress(duration: i32, start_tick: i64, tick_count: i64, partial: f32) -> f32 {
@@ -701,20 +679,14 @@ pub fn ominous_tick(tick_count: i64, spawn_after: i64) -> Ominous {
 pub enum Weather { Unaffected, Exposed, Weathered, Oxidized }
 
 impl Weather {
+    /// The four steps in the order the jar's `WeatherState` declares them: `next` and `previous` are
+    /// this one ladder read forward and back, so a fifth step would be one row here.
+    const LADDER: [Weather; 4] = [Weather::Unaffected, Weather::Exposed, Weather::Weathered, Weather::Oxidized];
+
     pub const fn next(self) -> Self {
-        match self {
-            Weather::Unaffected => Weather::Exposed,
-            Weather::Exposed => Weather::Weathered,
-            Weather::Weathered | Weather::Oxidized => Weather::Oxidized,
-        }
+        if self as usize >= 3 { Weather::Oxidized } else { Weather::LADDER[self as usize + 1] }
     }
-    pub const fn previous(self) -> Self {
-        match self {
-            Weather::Oxidized => Weather::Weathered,
-            Weather::Weathered => Weather::Exposed,
-            Weather::Exposed | Weather::Unaffected => Weather::Unaffected,
-        }
-    }
+    pub const fn previous(self) -> Self { Weather::LADDER[(self as usize).saturating_sub(1)] }
     #[inline(always)]
     pub const fn oxidized(self) -> bool { matches!(self, Weather::Oxidized) }
 }
@@ -822,15 +794,11 @@ pub const TRANSPORT_SEARCH: [i32; 3] = [32, 8, 32];
 #[inline(always)]
 pub const fn picking_up(hand_empty: bool) -> bool { hand_empty }
 #[inline(always)]
-pub const fn wanted(hand_empty: bool, source: bool, destination: bool) -> bool {
-    if hand_empty { source } else { destination }
-}
+pub const fn wanted(hand_empty: bool, source: bool, destination: bool) -> bool { if hand_empty { source } else { destination } }
 /// `getInteractionRange@0-14`: a golem whose path is done reaches a block further than one still walking, and
 /// only the first range starts the interaction.
 #[inline(always)]
-pub const fn interaction_range(finished_path: bool) -> f64 {
-    if finished_path { INTERACT_PATH_END_DISTANCE } else { INTERACT_DISTANCE }
-}
+pub const fn interaction_range(finished_path: bool) -> f64 { if finished_path { INTERACT_PATH_END_DISTANCE } else { INTERACT_DISTANCE } }
 /// `onReachedTarget@42-88`: the counter steps first and the comparison is `>=`, so the 60th tick after
 /// arrival acts.
 #[inline(always)]
@@ -839,9 +807,7 @@ pub const fn reached_target(ticks_since_reaching: i32) -> bool {
 }
 /// `pickupItemFromContainer@29-55`: `min(count, 16)` out of the first non-empty slot.
 #[inline(always)]
-pub const fn pickup_count(count: i32) -> i32 {
-    if count < TRANSPORTED_ITEM_MAX_STACK_SIZE { count } else { TRANSPORTED_ITEM_MAX_STACK_SIZE }
-}
+pub const fn pickup_count(count: i32) -> i32 { if count < TRANSPORTED_ITEM_MAX_STACK_SIZE { count } else { TRANSPORTED_ITEM_MAX_STACK_SIZE } }
 /// What one `putDownItem` moved: the slot's new count and what stayed in the hand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Portion { pub slot: i32, pub hand: i32 }
@@ -863,9 +829,7 @@ pub const fn unreachable_over(unreachable: usize) -> bool { unreachable > MAX_UN
 /// `getHorizontalSearchDistance@0-15` and `getVerticalSearchDistance@0-15`: a ridden golem searches one block
 /// around itself, whatever it was built with.
 #[inline(always)]
-pub const fn search_distance(passenger: bool, configured: i32) -> i32 {
-    if passenger { PASSENGER_MOB_TARGET_SEARCH_DISTANCE } else { configured }
-}
+pub const fn search_distance(passenger: bool, configured: i32) -> i32 { if passenger { PASSENGER_MOB_TARGET_SEARCH_DISTANCE } else { configured } }
 /// `matchesGettingItemsRequirement@0-14` and `matchesLeavingItemsRequirement@0-22`: anything in the container is
 /// worth the walk when fetching, and an empty one takes anything when carrying — a stocked one only the hand's
 /// own item.
@@ -907,16 +871,7 @@ pub const VALID_POSES: [Pose; 5] =
     [Pose::Standing, Pose::Crouching, Pose::Swimming, Pose::FallFlying, Pose::Sleeping];
 /// `readAdditionalSaveData@94-97`: a pose outside the five never loads, so `STANDING` is what the field holds.
 #[inline(always)]
-pub const fn saved_pose(pose: Option<Pose>) -> Pose {
-    match pose {
-        Some(Pose::Standing) => Pose::Standing,
-        Some(Pose::Crouching) => Pose::Crouching,
-        Some(Pose::Swimming) => Pose::Swimming,
-        Some(Pose::FallFlying) => Pose::FallFlying,
-        Some(Pose::Sleeping) => Pose::Sleeping,
-        _ => Pose::Standing,
-    }
-}
+pub fn saved_pose(pose: Option<Pose>) -> Pose { pose.filter(|p| VALID_POSES.contains(p)).unwrap_or(Pose::Standing) }
 
 /// `Mannequin.DEFAULT_DESCRIPTION@<clinit>133-139`, the right hand `Avatar.DEFAULT_MAIN_HAND@<clinit>0-3` names,
 /// and `ALL_LAYERS@<clinit>33-61` — the `or` of every `PlayerModelPart.getMask`, every bit of the byte.
@@ -939,9 +894,7 @@ pub const fn immobile(immovable: bool, base: bool) -> bool { immovable || base }
 pub const fn effective_ai(immovable: bool, base: bool) -> bool { !immovable && base }
 /// `addAdditionalSaveData@86-126`: `(hide_description, description)`. The flag is the default's own spelling, so
 /// a mannequin that was never named costs one boolean and no string.
-pub fn description_saved(description: &'static str) -> (bool, Option<&'static str>) {
-    if description == DEFAULT_DESCRIPTION { (true, None) } else { (false, Some(description)) }
-}
+pub fn description_saved(description: &'static str) -> (bool, Option<&'static str>) { if description == DEFAULT_DESCRIPTION { (true, None) } else { (false, Some(description)) } }
 
 // ------------------------------------------------------------------------------------ Leash
 //
@@ -998,9 +951,7 @@ pub fn pull(distance: f64, holder_width: f32, body_width: f32) -> Pull {
 }
 /// `angularFriction@0-43`: the ground's own friction times `0.91`, `0.8` in a liquid, `0.91` in air.
 #[inline(always)]
-pub fn angular_friction(on_ground: bool, block_friction: f32, in_liquid: bool) -> f32 {
-    if on_ground { block_friction * 0.91 } else if in_liquid { 0.8 } else { 0.91 }
-}
+pub fn angular_friction(on_ground: bool, block_friction: f32, in_liquid: bool) -> f32 { if on_ground { block_friction * 0.91 } else if in_liquid { 0.8 } else { 0.91 } }
 /// `tickLeash@257-283`: the yaw is written `yRot − momentum`, `10 · torque` is added to the momentum before it
 /// is read, and the momentum is scaled by the friction once a tick.
 #[inline(always)]
@@ -1036,9 +987,10 @@ impl Wrench {
 /// force is damped when the body's movement already runs along it (`dot(movement, force) >= 0` at `@44-76`): a body
 /// being pulled the way it is already going is not pulled again at full strength.
 pub fn spring(body_point: Vec3, holder_point: Vec3, elastic: f64, movement: Vec3, offset: Vec3) -> Option<Wrench> {
-    let distance = holder_point.minus(body_point).length_sqr().sqrt();
+    let apart = holder_point.minus(body_point);
+    let distance = apart.length_sqr().sqrt();
     if distance < elastic { return None; }
-    let force = holder_point.minus(body_point).normalize().scale(distance - elastic);
+    let force = apart.normalize().scale(distance - elastic);
     let torque = torque_from_force(force, offset);
     let force = if dot(movement, force) >= 0.0 { force.scale(SPRING_DAMPING) } else { force };
     Some(Wrench { force, torque })
@@ -1092,9 +1044,7 @@ pub fn repaired(health: f32, max_health: f32, draws: Option<[f32; 2]>) -> Option
     Some((healed, 1.0 + (first - second) * 0.2))
 }
 /// `None` is "every other target is `super.canAttack`'s answer", which the caller owns.
-pub const fn golem_targets(player_created: bool, player: bool, creeper: bool) -> Option<bool> {
-    if (player_created && player) || creeper { Some(false) } else { None }
-}
+pub const fn golem_targets(player_created: bool, player: bool, creeper: bool) -> Option<bool> { if (player_created && player) || creeper { Some(false) } else { None } }
 
 /// `SnowGolem.performRangedAttack@31-139`: the throw is aimed `sqrt(dx² + dz²) · 0.2` above the target's eye
 /// less 1.1, leaves at power 1.5 with 12.0 of uncertainty, and its pitch is `0.4 / (nextFloat · 0.4 + 0.8)`,
@@ -1135,12 +1085,7 @@ pub const GOSSIP_TRANSFER: i32 = 10;
 /// `spawnGolemIfNeeded@0-126` looks ten blocks around, caps the wanting neighbours at five, and spawns only when
 /// that list is at least `need` long — the call site's five — and a place was found.
 #[inline(always)]
-pub const fn golem_conditions(last_slept: Option<i64>, now: i64) -> bool {
-    match last_slept {
-        Some(slept) => now - slept < GOSSIP_DECAY_TICKS,
-        None => false,
-    }
-}
+pub const fn golem_conditions(last_slept: Option<i64>, now: i64) -> bool { matches!(last_slept, Some(slept) if now - slept < GOSSIP_DECAY_TICKS) }
 #[inline(always)]
 pub const fn wants_golem(last_slept: Option<i64>, now: i64, detected: bool) -> bool {
     golem_conditions(last_slept, now) && !detected

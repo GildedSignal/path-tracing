@@ -44,20 +44,21 @@ fn is_frame(state: StateId) -> bool {
 /// `PortalShape.isEmpty`: air, the fire tag, or a portal block — the inside, which a fire may see
 /// half-filled.
 fn is_empty(state: StateId) -> bool {
-    let block = state.model_block();
-    block.air || matches!(state.block().name(), "fire" | "soul_fire" | "nether_portal")
+    state.model_block().air || matches!(state.block().name(), "fire" | "soul_fire" | "nether_portal")
 }
 
 impl Shape {
-    pub fn is_valid(&self) -> bool {
-        (2..=FRAME_LIMIT).contains(&self.width) && (3..=FRAME_LIMIT).contains(&self.height)
-    }
+    pub fn is_valid(&self) -> bool { WIDTH_SPAN.contains(&self.width) && HEIGHT_SPAN.contains(&self.height) }
 
     /// `PortalShape.isComplete`: a valid frame whose every inside cell holds a portal block.
     pub fn is_complete(&self) -> bool {
         self.is_valid() && self.portal_blocks == self.width * self.height
     }
 }
+
+/// `PortalShape`'s two admissible spans, `isValid`'s and both distance walks': one pair of bounds.
+pub const WIDTH_SPAN: std::ops::RangeInclusive<i32> = 2..=FRAME_LIMIT;
+pub const HEIGHT_SPAN: std::ops::RangeInclusive<i32> = 3..=FRAME_LIMIT;
 
 /// Every "how far does this run" question in the jar is this one count: the leading `limit` cells
 /// that hold, and the first refusal is the answer — `BlockUtil.getLimit`'s `take_while` and both
@@ -94,7 +95,7 @@ fn calculate_bottom_left(world: &impl WorldMut, pos: BlockPos, axis: PortalAxis)
 /// `PortalShape.calculateWidth`: 0 outside 2..=21.
 fn calculate_width(world: &impl WorldMut, bottom_left: BlockPos, dir: Direction) -> i32 {
     let width = distance_until_edge_above_frame(world, bottom_left, dir);
-    if (2..=FRAME_LIMIT).contains(&width) { width } else { 0 }
+    if WIDTH_SPAN.contains(&width) { width } else { 0 }
 }
 
 /// `PortalShape.hasTopFrame`: the row above the inside is frame across its whole width.
@@ -103,8 +104,10 @@ fn has_top_frame(world: &impl WorldMut, bottom_left: BlockPos, dir: Direction, w
     (0..width).all(|i| is_frame(world.cell(dir.relative_by(row, i))))
 }
 
-/// `PortalShape.getDistanceUntilTop`: up the inside, counting the portal blocks already in it.
-fn distance_until_top(world: &impl WorldMut, bottom_left: BlockPos, dir: Direction, width: i32, portal_blocks: &mut i32) -> i32 {
+/// `PortalShape.getDistanceUntilTop`: up the inside, and the portal blocks already in it — the walk's
+/// two answers, both of which the shape keeps even when the height is refused.
+fn distance_until_top(world: &impl WorldMut, bottom_left: BlockPos, dir: Direction, width: i32) -> (i32, i32) {
+    let mut portal_blocks = 0;
     let row_holds = |i: i32| {
         let row = Direction::Up.relative_by(bottom_left, i);
         if !is_frame(world.cell(dir.relative_by(row, -1))) || !is_frame(world.cell(dir.relative_by(row, width))) {
@@ -116,18 +119,19 @@ fn distance_until_top(world: &impl WorldMut, bottom_left: BlockPos, dir: Directi
                 return false;
             }
             if state.block() == BlockId::of("nether_portal") {
-                *portal_blocks += 1;
+                portal_blocks += 1;
             }
             true
         })
     };
-    lead(FRAME_LIMIT, row_holds)
+    (lead(FRAME_LIMIT, row_holds), portal_blocks)
 }
 
 /// `PortalShape.calculateHeight`: 0 outside 3..=21 or when the top row is open.
-fn calculate_height(world: &impl WorldMut, bottom_left: BlockPos, dir: Direction, width: i32, portal_blocks: &mut i32) -> i32 {
-    let height = distance_until_top(world, bottom_left, dir, width, portal_blocks);
-    if (3..=FRAME_LIMIT).contains(&height) && has_top_frame(world, bottom_left, dir, width, height) { height } else { 0 }
+fn calculate_height(world: &impl WorldMut, bottom_left: BlockPos, dir: Direction, width: i32) -> (i32, i32) {
+    let (height, portal_blocks) = distance_until_top(world, bottom_left, dir, width);
+    let fits = HEIGHT_SPAN.contains(&height) && has_top_frame(world, bottom_left, dir, width, height);
+    (if fits { height } else { 0 }, portal_blocks)
 }
 
 /// `PortalShape.findAnyShape`: the frame around `pos` read along `axis`, refused as a zero shape.
@@ -138,8 +142,7 @@ pub fn find_any_shape(world: &impl WorldMut, pos: BlockPos, axis: PortalAxis) ->
     if width == 0 {
         return Shape { bottom_left, ..none };
     }
-    let mut portal_blocks = 0;
-    let height = calculate_height(world, bottom_left, axis.right(), width, &mut portal_blocks);
+    let (height, portal_blocks) = calculate_height(world, bottom_left, axis.right(), width);
     Shape { axis, bottom_left, width, height, portal_blocks }
 }
 
@@ -209,9 +212,7 @@ pub struct Wire<M: WorldMut> {
 }
 
 impl<M: WorldMut> Wire<M> {
-    pub fn new(world: M, dims: DimensionHeightBounds) -> Self {
-        Self { world, dims, writes: Vec::new() }
-    }
+    pub fn new(world: M, dims: DimensionHeightBounds) -> Self { Self { world, dims, writes: Vec::new() } }
 
     /// The writes the law made, in order — the log a witness reads (`Level.setBlock` arguments).
     pub fn writes(&self) -> &[PortalWrite] { &self.writes }
@@ -550,15 +551,13 @@ pub fn exit_portal(
 }
 
 /// `NetherPortalBlock.createDimensionTransition`: the body's place in the entry frame mapped into the
-/// exit frame, plus the axis rotation. `body` is `Entity.getDimensions()` as `(width, height)` — a
+/// exit frame, plus the axis rotation. The body is `Entity.getDimensions()` as `(width, height)` — a
 /// player is `0.6 x 1.8`. The three rules are `portal.rs`'s; the jar runs them in this order
 /// (`getRelativePortalPosition`, then `createDimensionTransition`, then `calculateAbsolute`).
 pub fn cross(entry: FoundRectangle, entry_axis: PortalAxis, exit: FoundRectangle, exit_axis: PortalAxis,
-    body: (f32, f32), from: PortalTransit) -> PortalTransit {
-    let (width, height) = body;
+    (width, height): (f32, f32), from: PortalTransit) -> PortalTransit {
     let rel = portal::relative_position(entry, entry_axis, from.position, width, height);
-    let to = portal::exit_position(exit, exit_axis, rel, width, height);
-    portal::transit(from, entry_axis, exit_axis, to)
+    portal::transit(from, entry_axis, exit_axis, portal::exit_position(exit, exit_axis, rel, width, height))
 }
 
 /// What one crossing did, so a witness reads every step rather than only the body's new position.
