@@ -1189,3 +1189,96 @@ pub fn piglin_crossbow_charge(quick_charge: i32) -> i32 {
     let base = 1.25 - 0.25 * quick_charge as f32;
     math::floor_f32(base.max(0.0) * 20.0)
 }
+
+// ------------------------------------------------------------------ OminousItemSpawner
+//
+// The trial spawner's throw: a marker that holds one piece of a stack, one clock, and the body it makes
+// when the clock runs out. The clock's three numbers and the tick that reads them are `population`'s
+// (`create@12-27`, `tickServer@0-54`); what is here is what the spawner *makes*, where, and how it goes.
+
+/// `SPAWN_ITEM_DELAY_MIN`, `SPAWN_ITEM_DELAY_MAX`, `TICKS_BEFORE_ABOUT_TO_SPAWN_SOUND`, `create` and
+/// `tickServer` are [`crate::population`]'s rows: this module reads them and states none of them twice.
+pub use crate::population::{
+    ominous_tick, spawn_item_after, Ominous, SPAWN_ITEM_DELAY_MAX, SPAWN_ITEM_DELAY_MIN,
+    SPAWN_ITEM_SOUND_LEAD,
+};
+
+/// `readAdditionalSaveData@0-37` and `addAdditionalSaveData@0-37`: the clock's tag is a `long` that
+/// `getLongOr(…, 0L)` defaults to `0`, so a spawner loaded without it spawns on its next tick; the
+/// stack's own key (`item`) is written only while the stack is not empty.
+pub const OMINOUS_TAG_SPAWN_AFTER: &str = "spawn_item_after_ticks";
+pub const OMINOUS_SAVED_SPAWN_AFTER: i64 = 0;
+
+/// What one server tick of the spawner owes, in the jar's order (`@0-54`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OminousTurn {
+    /// `@0-31`: neither test holds.
+    Wait,
+    /// `@0-31`: `tickCount == spawnItemAfterTicks - 36`, the `TRIAL_SPAWNER_ABOUT_TO_SPAWN_ITEM` sound at
+    /// the spawner's own cell, neutral source, no volume and no pitch.
+    Sound,
+    /// `@32-53`: `tickCount >= spawnItemAfterTicks` — the item first, then `kill(ServerLevel)`, so the
+    /// body removes *itself* on the tick it spawns and is never seen holding a spent stack.
+    Spawn,
+}
+
+/// The two tests are independent in the jar and cannot both hold — the sound is `36` ticks *before* the
+/// spawn, and from `spawn_after` on the spawn's `>=` holds every tick — so the turn is one ladder.
+#[inline]
+pub const fn ominous_turn(tick_count: i64, spawn_after: i64) -> OminousTurn {
+    if tick_count >= spawn_after {
+        OminousTurn::Spawn
+    } else if tick_count == spawn_after - SPAWN_ITEM_SOUND_LEAD {
+        OminousTurn::Sound
+    } else {
+        OminousTurn::Wait
+    }
+}
+
+/// `tickClient@0-20`: the client draws nothing but its own particles, and only on every fifth game tick.
+pub const OMINOUS_PARTICLE_PERIOD: i64 = 5;
+
+#[inline]
+pub const fn ominous_particles_due(game_time: i64) -> bool { game_time % OMINOUS_PARTICLE_PERIOD == 0 }
+
+/// `addParticles@9-60`: `nextIntBetweenInclusive(1, 3)` — `1 + nextInt(3)` — once per call, and each
+/// particle thrown to `getX() + 0.4 * (nextGaussian - nextGaussian)` on each axis in x, y, z order, two
+/// draws an axis with the second subtracted (`@122-164` hands that target as `vectorTo`, the velocity).
+pub const OMINOUS_PARTICLES: (i32, i32) = (1, 3);
+pub const OMINOUS_PARTICLE_SPREAD: f64 = 0.4;
+
+#[inline]
+pub fn ominous_particle_count(draw: i32) -> i32 {
+    OMINOUS_PARTICLES.0 + draw.rem_euclid(OMINOUS_PARTICLES.1 - OMINOUS_PARTICLES.0 + 1)
+}
+
+#[inline]
+pub fn ominous_particle_target(pos: Vec3, draws: [[f64; 2]; 3]) -> Vec3 {
+    let axis = |base: f64, d: [f64; 2]| base + OMINOUS_PARTICLE_SPREAD * (d[0] - d[1]);
+    Vec3::new(axis(pos.x, draws[0]), axis(pos.y, draws[1]), axis(pos.z, draws[2]))
+}
+
+/// What `spawnItem@26-94` makes of the stack it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OminousSpawn {
+    /// `@40-64`: the item implements `ProjectileItem`, so it is thrown by `spawnProjectile`.
+    Projectile,
+    /// `@67-94`: an `ItemEntity` at the spawner's own `(getX(), getY(), getZ())`, added fresh — it is not
+    /// thrown and it starts at rest.
+    Item,
+}
+
+/// `@26-33` refuses an empty stack before the level is read, so a spawner that lost its item ends without
+/// a sound and without a body.
+#[inline]
+pub const fn ominous_spawn_kind(item_empty: bool, is_projectile_item: bool) -> Option<OminousSpawn> {
+    if item_empty { None } else if is_projectile_item { Some(OminousSpawn::Projectile) } else { Some(OminousSpawn::Item) }
+}
+
+/// `spawnProjectile@23-26` and `@37-83`: the shot is `Direction.DOWN`'s step, `(0.0, -1.0, 0.0)`, handed to
+/// `Projectile.spawnProjectileUsingShoot` with the item's own `DispenseConfig.power()` and `uncertainty()`;
+/// the new projectile is then given the spawner as its owner, so a potion it throws is the spawner's.
+/// `spawnItem@95-118` raises the level event at the spawner's cell with datum `1` and the `ENTITY_PLACE`
+/// game event at its own position, thrown body or dropped item.
+pub const OMINOUS_SHOT: [f64; 3] = [0.0, -1.0, 0.0];
+pub const OMINOUS_SPAWN_EVENT: (i32, i32) = (3021, 1);

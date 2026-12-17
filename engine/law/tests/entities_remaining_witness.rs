@@ -11,7 +11,10 @@
 //! argument — the law takes what the jar drew, so every witness states `nextInt`'s answer and never a
 //! seed, and the rows that draw nothing pass `None` and say so.
 
+use law::interact::Direction;
 use law::population::*;
+use law::projectiles::*;
+use law::world_entities::*;
 use law::{Aabb, Vec3};
 
 /// A `f32` row, compared with the slack a widened `f32` allows.
@@ -605,3 +608,180 @@ fn a_trade_pays_the_player() {
     assert_eq!(trade_xp(0, true), 8);
     assert_eq!(trade_xp(3, true), 11);
 }
+
+// ------------------------------------------------------------- OminousItemSpawner, the spawn itself
+
+/// `OminousItemSpawner.tickServer @0-54`: one sound at `spawn - 36`, then the spawn that removes the body
+/// in the same call — and a saved clock of `0` (`readAdditionalSaveData @24-34`) spawns on the first tick.
+#[test]
+fn the_ominous_spawner_sounds_then_spends_itself() {
+    assert_eq!(ominous_turn(23, 60), OminousTurn::Wait);
+    assert_eq!(ominous_turn(24, 60), OminousTurn::Sound, "60 - 36 == 24");
+    assert_eq!(ominous_turn(59, 60), OminousTurn::Wait);
+    assert_eq!(ominous_turn(60, 60), OminousTurn::Spawn, "the spawn is >=, not ==");
+    assert_eq!(ominous_turn(61, 60), OminousTurn::Spawn);
+    assert_eq!(OMINOUS_SAVED_SPAWN_AFTER, 0);
+    assert_eq!(ominous_turn(0, OMINOUS_SAVED_SPAWN_AFTER), OminousTurn::Spawn, "a spawner that saved no clock");
+    assert_eq!(OMINOUS_TAG_SPAWN_AFTER, "spawn_item_after_ticks", "`readAdditionalSaveData @26-28`");
+}
+
+/// `tickClient @0-20` and `addParticles @9-60`: every fifth game tick, `1 + nextInt(3)` particles, each
+/// thrown to `0.4 * (gauss - gauss)` off the body and handed that offset as its velocity.
+#[test]
+fn the_spawner_draws_a_particle_on_every_fifth_tick() {
+    assert_eq!(OMINOUS_PARTICLE_PERIOD, 5);
+    assert!(ominous_particles_due(0) && ominous_particles_due(5) && ominous_particles_due(20));
+    assert!(!ominous_particles_due(4) && !ominous_particles_due(19));
+
+    assert_eq!(OMINOUS_PARTICLES, (1, 3));
+    assert_eq!(ominous_particle_count(0), 1);
+    assert_eq!(ominous_particle_count(2), 3);
+
+    // `@24-37`: `0.4d` is the double literal, and one axis reads gauss then gauss and subtracts.
+    let pos = point(1.0, 2.0, 3.0);
+    let target = ominous_particle_target(pos, [[2.0, 1.0], [0.0, 0.0], [-1.0, 1.0]]);
+    assert!(close(target.x, 1.4) && close(target.y, 2.0) && close(target.z, 2.2));
+    assert_eq!(OMINOUS_PARTICLE_SPREAD, 0.4);
+    // `@122-164` hands `vectorTo(target)` as the velocity, so a particle drifts out of the body — and the
+    // `0.4` is a double's, so the offset is compared with the slack that name implies.
+    let drift = target.minus(pos);
+    assert!(close(drift.x, 0.4) && close(drift.y, 0.0) && close(drift.z, -0.8));
+}
+
+/// `spawnItem @21-107`: an empty stack spawns nothing; the rest is a `ProjectileItem` thrown straight down
+/// with the item's own power, or an `ItemEntity` dropped at the spawner's own position — and both raise
+/// the `3021` level event with datum `1`.
+#[test]
+fn the_spawner_throws_down_or_drops_its_item() {
+    assert_eq!(ominous_spawn_kind(true, true), None, "`@26-33` returns before the level is read");
+    assert_eq!(ominous_spawn_kind(true, false), None);
+    assert_eq!(ominous_spawn_kind(false, true), Some(OminousSpawn::Projectile));
+    assert_eq!(ominous_spawn_kind(false, false), Some(OminousSpawn::Item));
+    assert_eq!(OMINOUS_SHOT, [0.0, -1.0, 0.0], "`Direction.DOWN.getStepY()` is -1");
+    assert_eq!(OMINOUS_SPAWN_EVENT, (3021, 1));
+}
+
+// ------------------------------------------------------------------ The throwables, one table of them
+
+/// `EntityTypes`' five throwable rows: every one flies `ThrowableProjectile`'s row — drag `0.99f` in air,
+/// `0.8f` in water, and a gravity that is `0.03d`, `0.07d` or `0.05d` and nothing else — and they differ
+/// in `lands` and the burst alone.
+#[test]
+fn five_throwables_share_one_flight_and_five_landings() {
+    assert_eq!(
+        THROWABLES.map(|row| row.item.body.gravity),
+        [0.03, 0.03, 0.07, 0.05, 0.05],
+        "ThrowableProjectile, ThrownExperienceBottle.getDefaultGravity, AbstractThrownPotion's"
+    );
+    for row in THROWABLES {
+        assert_eq!((row.item.body.air_drag, row.item.body.drag_y), (0.99, 0.99), "applyInertia @103-107");
+        assert_eq!(row.item.body.water_drag, 0.8, "applyInertia @97-100");
+        assert!(row.item.body.water_gravity.is_none(), "no throwable overrides the water gravity");
+    }
+    assert_eq!(THROWABLES.map(|row| row.lands), [Lands::Chicks, Lands::Nothing, Lands::Orbs, Lands::Splash, Lands::Cloud]);
+    assert_eq!(THROWABLES.map(|row| row.burst), [8, 8, 0, 0, 0]);
+    assert_eq!((EGG_ENTITY.burst_spread, SNOWBALL_ENTITY.burst_spread), (0.08, 0.0));
+    assert_eq!(BURST_PARTICLES, 8);
+
+    // The splash and the lingering potion are the same throw (`Items.<clinit>` differs in the cloud's
+    // duration scale only), so one row would do for both if `lands` did not tell them apart.
+    assert_eq!(SPLASH_POTION_ENTITY.item, LINGERING_POTION_ENTITY.item);
+    assert_eq!(SPLASH_POTION_ENTITY.burst, LINGERING_POTION_ENTITY.burst);
+    assert_ne!(SPLASH_POTION_ENTITY.lands, LINGERING_POTION_ENTITY.lands);
+    // The cloud the lingering potion leaves is the creeper's row, not a second one.
+    assert_eq!(LINGERING_CLOUD.radius, 3.0);
+    assert_eq!(LINGERING_CLOUD.duration, 600);
+}
+
+/// `ThrownEgg.handleEntityEvent @59-112` and `Snowball.handleEntityEvent @35-38`: `nextFloat` widened,
+/// `- 0.5`, `* 0.08` — eight of them, and the snowball's own row makes them still.
+#[test]
+fn a_burst_spreads_by_the_rows_own_number() {
+    assert_eq!(burst_velocity(0.0, [0.9, 0.1, 0.5]), Vec3::new(0.0, 0.0, 0.0));
+    let spread = burst_velocity(0.08, [1.0, 0.0, 0.5]);
+    assert!(close(spread.x, 0.04), "0.08 * (1.0 - 0.5)");
+    assert!(close(spread.y, -0.04));
+    assert!(close(spread.z, 0.0));
+}
+
+/// `ThrownEgg.onHit @15-181`: `nextInt(8)` then `nextInt(32)` inside it, `-24000` for a baby's age, and a
+/// chick with no room ends the hatch — the egg is spent either way.
+#[test]
+fn an_egg_hatches_babies_only_with_room() {
+    assert_eq!(EGG_CHICK_AGE, -24000);
+    assert_eq!(egg_hatch(0, 0, true), Hatch { chicks: 4, age: EGG_CHICK_AGE });
+    assert_eq!(egg_hatch(0, 7, true), Hatch { chicks: 1, age: EGG_CHICK_AGE });
+    assert_eq!(egg_hatch(3, 7, true), Hatch { chicks: 0, age: EGG_CHICK_AGE });
+    assert_eq!(egg_hatch(0, 0, false), Hatch { chicks: 0, age: EGG_CHICK_AGE }, "`@138-149` breaks the loop");
+}
+
+/// `ThrownExperienceBottle.onHit @22-113`: the orbs go up off the face that was hit and back along the
+/// delta otherwise, under the bottle's own `2002` and colour.
+#[test]
+fn a_bottle_throws_its_orbs_off_the_face() {
+    let delta = Vec3::new(0.2, -0.4, 0.6);
+    assert_eq!(orbs_direction(Some(Direction::Up), delta), Vec3::new(0.0, 1.0, 0.0));
+    assert_eq!(orbs_direction(Some(Direction::Down), delta), Vec3::new(0.0, -1.0, 0.0));
+    assert_eq!(orbs_direction(None, delta), Vec3::new(-0.2, 0.4, -0.6), "`@96-108` negates the delta");
+    assert_eq!(EXPERIENCE_BOTTLE_EVENT, (2002, -13_083_194));
+}
+
+/// `AbstractThrownPotion.SPLASH_RANGE @0-11` with `ThrownSplashPotion.onHitAsPotion @172-330`: the reach
+/// is 4.0 squared to 16.0, the falloff is `1 - sqrt/4`, the duration rounds where the cloud's floors, and
+/// an instance of twenty ticks or fewer is never applied.
+#[test]
+fn a_splash_reaches_four_blocks_and_thins_to_nothing() {
+    assert_eq!(POTION_SPLASH, (4.0, 16.0, 2.0));
+    assert_eq!(splash_falloff(0.0), 1.0, "at the hit");
+    assert_eq!(splash_falloff(16.0), 0.0, "at the rim");
+    assert!(close(splash_falloff(4.0), 0.5), "half way out is a half");
+
+    // `lambda$onHitAsPotion$0 @0-12`: `(int)(d * duration * scale + 0.5)`.
+    assert_eq!(splash_duration(200, 1.0, 1.0), 200);
+    assert_eq!(splash_duration(200, 0.5, 1.0), 100);
+    assert_eq!(splash_duration(200, 1.0, 0.25), 50, "a lingering scale is a quarter");
+    assert_eq!(splash_duration(101, 0.5, 1.0), 51, "0.5 * 101 + 0.5 == 51.0, and it rounds up");
+    assert_eq!(splash_duration(-1, 0.5, 1.0), -1, "`mapDuration @0-18` keeps the infinite");
+    assert_eq!(splash_duration(0, 0.5, 1.0), 0, "and the spent");
+
+    assert_eq!(SPLASH_MIN_TICKS, 20);
+    assert!(!splash_applies(20), "`endsWithin(20)` drops it at twenty");
+    assert!(splash_applies(21));
+    assert!(splash_applies(-1));
+    assert_eq!(POTION_EVENT, (2002, 2007), "`@116-125` picks the instantaneous one");
+    assert_eq!(WATER_POTION_DAMAGE, 1.0);
+}
+
+/// `LlamaSpit.tick @103-129`: M, D, G — the move reads the delta the drag has not touched, so the first
+/// tick leaves flat, and the gravity lands in the velocity the next move reads.
+#[test]
+fn a_llama_spit_leaves_flat_and_falls_after() {
+    assert_eq!((LLAMA_SPIT_BODY.gravity, LLAMA_SPIT_BODY.air_drag), (0.06, 0.99));
+    let (moved, v) = llama_spit_tick(LLAMA_SPIT_BODY, point(0.0, 64.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    assert_eq!(moved, Vec3::new(1.0, 64.0, 0.0), "the first move is flat");
+    // The drag is `getAirDrag`'s `0.99f` widened, so the velocity keeps that number's own slack.
+    let drag = f64::from(0.99f32);
+    assert!(close(v.x, drag) && close(v.y, -LLAMA_SPIT_BODY.gravity) && close(v.z, 0.0));
+    let (second, _) = llama_spit_tick(LLAMA_SPIT_BODY, moved, v);
+    assert!(close(second.y, 64.0 - LLAMA_SPIT_BODY.gravity), "the second move reads the gravity the first tick added");
+    assert_eq!(LLAMA_SPIT_DAMAGE, 1.0, "`onHitEntity @59-68`");
+}
+
+/// `LlamaSpit.<init> @13-80` and `tick @62-102`: the mouth is `(width + 1) / 2` out along `yBodyRot`, and
+/// the body dies where its box holds no air and in water.
+#[test]
+fn a_spit_leaves_the_llamas_mouth() {
+    let mouth = llama_spit_spawn(point(0.0, 64.0, 0.0), 0.9, 65.0, 0.0);
+    let reach = f64::from(0.9f32 + 1.0f32) * 0.5;
+    assert!(close(mouth.x, 0.0) && close(mouth.z, reach), "`(getBbWidth() + 1.0f) * 0.5` forward on z");
+    assert!(close(mouth.y, 65.0 - f64::from(0.1f32)), "`getEyeY() - 0.10000000149011612`");
+    // A quarter turn puts the mouth on the -x side, which is the sin's sign the jar subtracts.
+    let turned = llama_spit_spawn(point(0.0, 64.0, 0.0), 1.0, 65.0, 90.0);
+    assert!(near(turned.x as f32, -1.0), "{turned:?}");
+    assert!(near(turned.z as f32, 0.0), "{turned:?}");
+
+    assert!(llama_spit_survives(true, false));
+    assert!(!llama_spit_survives(false, false), "`@62-90`: no air in the box kills it");
+    assert!(!llama_spit_survives(true, true), "`@91-102`: so does water");
+}
+
