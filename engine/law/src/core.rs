@@ -18,6 +18,10 @@ use crate::{
 pub struct Refusal(pub String);
 macro_rules! refuse { ($($rule:tt)*) => { return Err(Refusal(format!($($rule)*))) } }
 
+/// What one move hands outward: the request and the result at `Entity.collide`, and the block the
+/// landing reads (`Block.fallOn`, the bounce row). Every travel branch answers it.
+type MovedBlocks<'w> = (Option<(Vec3, Vec3)>, Option<&'w Block>);
+
 /// What one tick hands outward: the move asked of `Entity.collide` and what it gave, and the
 /// contact damage requested on the server's resource timeline, and whether the body jumped.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -83,6 +87,12 @@ fn modeled_effects(s: &PlayerState) -> bool {
         || p.levitation.is_some() || p.slow_falling || p.dolphins_grace || p.weaving || p.resistance.is_some() || !s.effect_book.is_empty()
 }
 
+/// True iff the body carries an effect the law has no row for: the profile's own flag, or a book
+/// the movement tick cannot read. The movement tick refuses by it, the contact predictor asserts it.
+fn unmodeled_effects(s: &PlayerState) -> bool {
+    s.profile.unmodeled_effects || s.effects && !modeled_effects(s)
+}
+
 /// Who ticks the resource clocks. The client's coupled movement tick estimates them inside
 /// `step`; a server player's own `FoodData.tick` runs in `server_tick`, at `doTick`'s phase, so
 /// the estimate stands aside there and one clock keeps one caller.
@@ -101,7 +111,7 @@ fn step_with(s: &mut PlayerState, world: &impl World, input: &Input, resources: 
     // The previous input is read only where creative flight or the sprint window asks for it.
     let input_read = s.profile.mayfly || s.sprint_window > 0 || s.sprint_trigger_time > 0;
     world.state_footprint(StateReads(StateReads::ALL.minus(FIRST).0 | if input_read { StateReads::of(&[StateField::input]).0 } else { 0 }), FIRST);
-    if s.profile.unmodeled_effects || s.effects && !modeled_effects(s) { refuse!("LivingEntity: status effects other than none"); }
+    if unmodeled_effects(s) { refuse!("LivingEntity: status effects other than none"); }
     if s.profile.boat { refuse!("Boat movement"); }
     if s.profile.riding { refuse!("LivingEntity.travelRidden"); }
     let (start, start_box) = (s.position, s.bounding_box());
@@ -341,12 +351,8 @@ fn gravity(s: &PlayerState, vy: f64) -> f64 {
 }
 
 // Player.travel; LivingEntity.travel
-fn travel<'w>(
-    s: &mut PlayerState,
-    world: &'w impl World,
-    movement: Vec3,
-    climb_cache: &mut (BlockPos, bool),
-) -> Result<(Option<(Vec3, Vec3)>, Option<&'w Block>), Refusal> {
+fn travel<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, climb_cache: &mut (BlockPos, bool))
+    -> Result<MovedBlocks<'w>, Refusal> {
     if s.swimming {
         let look_y = -(math::sin_cos_degrees(s.input.pitch).0 as f64);
         let factor = if look_y < -0.2 { 0.085 } else { 0.06 };
@@ -367,7 +373,7 @@ fn travel<'w>(
 }
 
 // LivingEntity.travelFallFlying: the elytra kernel, then the wall's hit.
-fn glide<'w>(s: &mut PlayerState, world: &'w impl World) -> Result<(Option<(Vec3, Vec3)>, Option<&'w Block>), Refusal> {
+fn glide<'w>(s: &mut PlayerState, world: &'w impl World) -> Result<MovedBlocks<'w>, Refusal> {
     let pre_h = s.velocity.horizontal_sqr().sqrt();
     let look = math::calculate_view_vector(s.input.yaw, s.input.pitch);
     s.velocity = crate::elytra::update_fall_flying_movement(s.velocity, look, s.input.pitch, gravity(s, s.velocity.y));
@@ -384,12 +390,8 @@ pub fn air_speed(s: &PlayerState) -> f32 {
 }
 
 // LivingEntity.travelInAir; handleRelativeFrictionAndCalculateMovement; handleOnClimbable
-fn travel_air<'w>(
-    s: &mut PlayerState,
-    world: &'w impl World,
-    movement: Vec3,
-    climb_cache: &mut (BlockPos, bool),
-) -> Result<(Option<(Vec3, Vec3)>, Option<&'w Block>), Refusal> {
+fn travel_air<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, climb_cache: &mut (BlockPos, bool))
+    -> Result<MovedBlocks<'w>, Refusal> {
     let f = if s.on_ground {
         math::modified_friction(on_pos_block(s, world, 0.500001).1.friction, s.profile.friction_modifier)
     } else {
@@ -418,12 +420,8 @@ fn travel_air<'w>(
 }
 
 // LivingEntity.travelInFluid; travelInWater; travelInLava; getFluidFallingAdjustedMovement
-fn travel_fluid<'w>(
-    s: &mut PlayerState,
-    world: &'w impl World,
-    movement: Vec3,
-    climb_cache: &mut (BlockPos, bool),
-) -> Result<(Option<(Vec3, Vec3)>, Option<&'w Block>), Refusal> {
+fn travel_fluid<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, climb_cache: &mut (BlockPos, bool))
+    -> Result<MovedBlocks<'w>, Refusal> {
     let falling = s.velocity.y <= 0.0;
     let g = gravity(s, s.velocity.y);
     let old_y = s.position.y;
@@ -536,7 +534,7 @@ fn drag_after(stuck: f32, drag: f32) -> f32 {
 /// `Entity.move`; `Entity.collide`; `Entity.restituteMovementAfterCollisions` — and the row's
 /// horizontal `stuck`, read here once: one scalar, because every block that sticks is isotropic
 /// across x and z and the move scales both by it, `1` where no block sticks.
-fn move_body<'w>(s: &mut PlayerState, world: &'w impl World, mut wanted: Vec3) -> Result<((Option<(Vec3, Vec3)>, Option<&'w Block>), f32), Refusal> {
+fn move_body<'w>(s: &mut PlayerState, world: &'w impl World, mut wanted: Vec3) -> Result<(MovedBlocks<'w>, f32), Refusal> {
     if s.profile.no_physics { s.position = s.position.plus(wanted); return Ok(((None, None), 1.0)); }
     let mut stuck = 1.0f32;
     if let Some(m) = sticking(s) {
@@ -624,7 +622,8 @@ pub fn fall_on(block: &Block, fall: f64) -> (f64, f32) {
 
 // EntityFluidInteraction.update; Entity.updateFluidInteraction; Player.isPushedByFluid
 fn immerse(s: &mut PlayerState, world: &impl World) {
-    let b = s.bounding_box().deflate(0.001);
+    let body = s.bounding_box();
+    let b = body.deflate(0.001);
     let (lo, hi) = (block_pos(b.min), [b.max.x.ceil() as i32 - 1, b.max.y.ceil() as i32 - 1, b.max.z.ceil() as i32 - 1]);
     (s.water_height, s.lava_height, s.in_water, s.in_lava, s.eye_in_water, s.underwater) = (0.0, 0.0, false, false, false, false);
     world.observe_region(crate::footprint::Query::Fluid, lo, hi);
@@ -640,7 +639,7 @@ fn immerse(s: &mut PlayerState, world: &impl World) {
         let top = y as f64 + f.surface_height(world, [x, y, z]) as f64;
         if top < b.min.y { continue; }
         if x == center[0] && z == center[2] && eye_y >= y as f64 && eye_y <= top { eyes[a] = true; }
-        heights[a] = heights[a].max(top - s.bounding_box().min.y);
+        heights[a] = heights[a].max(top - body.min.y);
         if !s.flying {
             let flow = f.current(world, [x, y, z]);
             currents[a] = currents[a].plus(if heights[a] < 0.4 { flow.scale(heights[a]) } else { flow });
@@ -1002,7 +1001,7 @@ pub fn apply_server_resource_event(s: &mut PlayerState, world: &impl World, even
             }
         }
         ServerResourceEvent::UnmodifiedContactDamage(request) => {
-            assert!(world.difficulty() == 2 && !s.profile.unmodeled_effects && !(s.effects && !modeled_effects(s)),
+            assert!(world.difficulty() == 2 && !unmodeled_effects(s),
                 "contact damage prediction requires unmodified normal survival");
             hurt(s, Hit::contact(request));
         }

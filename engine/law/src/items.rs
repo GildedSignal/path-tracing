@@ -74,64 +74,31 @@ pub struct Consumable {
     pub use_on_release: bool,
 }
 
+/// One registered food: the countdown `Consumable.consumeTicks()` answers with, its `nutrition`,
+/// its `FoodProperties` saturation modifier (baked by `saturation_by_modifier` during registration),
+/// and `canAlwaysEat`. No food here completes on release.
+const fn food(consume_ticks: i32, nutrition: i32, saturation_modifier: f32, can_always_eat: bool) -> Consumable {
+    Consumable {
+        consume_ticks,
+        has_food: true,
+        nutrition,
+        saturation: saturation_by_modifier(nutrition, saturation_modifier),
+        can_always_eat,
+        use_on_release: false,
+    }
+}
+
 /// Registered item constants from 26.2 `Items` + `Consumables` (`FoodProperties.Builder.build()`
 /// computes `saturation_by_modifier` once at registration).
-pub const GOLDEN_CARROT: Consumable = Consumable {
-    consume_ticks: 32,
-    has_food: true,
-    nutrition: 6,
-    saturation: saturation_by_modifier(6, 1.2),
-    can_always_eat: false,
-    use_on_release: false,
-};
-pub const COOKED_BEEF: Consumable = Consumable {
-    consume_ticks: 32,
-    has_food: true,
-    nutrition: 8,
-    saturation: saturation_by_modifier(8, 0.8),
-    can_always_eat: false,
-    use_on_release: false,
-};
-pub const GOLDEN_APPLE: Consumable = Consumable {
-    consume_ticks: 32,
-    has_food: true,
-    nutrition: 4,
-    saturation: saturation_by_modifier(4, 1.2),
-    can_always_eat: true,
-    use_on_release: false,
-};
-pub const ENCHANTED_GOLDEN_APPLE: Consumable = Consumable {
-    consume_ticks: 32,
-    has_food: true,
-    nutrition: 4,
-    saturation: saturation_by_modifier(4, 1.2),
-    can_always_eat: true,
-    use_on_release: false,
-};
-pub const DRIED_KELP: Consumable = Consumable {
-    consume_ticks: 16,
-    has_food: true,
-    nutrition: 1,
-    saturation: saturation_by_modifier(1, 0.3),
-    can_always_eat: false,
-    use_on_release: false,
-};
-pub const HONEY_BOTTLE: Consumable = Consumable {
-    consume_ticks: 40,
-    has_food: true,
-    nutrition: 6,
-    saturation: saturation_by_modifier(6, 0.1),
-    can_always_eat: true,
-    use_on_release: false,
-};
+pub const GOLDEN_CARROT: Consumable = food(32, 6, 1.2, false);
+pub const COOKED_BEEF: Consumable = food(32, 8, 0.8, false);
+pub const GOLDEN_APPLE: Consumable = food(32, 4, 1.2, true);
+pub const ENCHANTED_GOLDEN_APPLE: Consumable = food(32, 4, 1.2, true);
+pub const DRIED_KELP: Consumable = food(16, 1, 0.3, false);
+pub const HONEY_BOTTLE: Consumable = food(40, 6, 0.1, true);
 /// Potions / milk / ominous bottle (`has_food = false`, never gated by `Player.canEat`).
 pub const POTION: Consumable = Consumable {
-    consume_ticks: 32,
-    has_food: false,
-    nutrition: 0,
-    saturation: 0.0,
-    can_always_eat: false,
-    use_on_release: false,
+    consume_ticks: 32, has_food: false, nutrition: 0, saturation: 0.0, can_always_eat: false, use_on_release: false,
 };
 
 /// `Consumable.consumeTicks()`: `(int)(consumeSeconds * 20.0f)` (`fmul; f2i` truncation).
@@ -277,14 +244,9 @@ pub fn push(velocity: Vec3, impulse: Vec3) -> Vec3 {
 }
 
 /// `AABB.minmax(AABB)` (`LivingEntity.checkAutoSpinAttack @0-5`): sweep hull from pre-travel
-/// `old_box` to post-travel `new_box`.
+/// `old_box` to post-travel `new_box` — which is the hull the fold already keeps.
 #[inline]
-pub fn spin_attack_hull(old_box: Aabb, new_box: Aabb) -> Aabb {
-    Aabb::new(
-        old_box.min.x.min(new_box.min.x), old_box.min.y.min(new_box.min.y), old_box.min.z.min(new_box.min.z),
-        old_box.max.x.max(new_box.max.x), old_box.max.y.max(new_box.max.y), old_box.max.z.max(new_box.max.z),
-    )
-}
+pub fn spin_attack_hull(old_box: Aabb, new_box: Aabb) -> Aabb { old_box.hull(new_box) }
 
 /// Entity list outcome passed to `LivingEntity.checkAutoSpinAttack`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -417,8 +379,7 @@ impl Rest {
     /// Schedule the four crossings for an item that comes to rest at `now`. A kind that cannot
     /// cross is `None`, and that emptiness is the certificate: nothing of that kind can happen.
     pub fn at_rest(now: i32, id: i32, pickup_delay: i32, age: i32) -> Self {
-        let pickup_at = (pickup_delay > 0 && pickup_delay != INFINITE_PICKUP_DELAY)
-            .then_some(now + pickup_delay);
+        let pickup_at = (pickup_delay > 0 && pickup_delay != INFINITE_PICKUP_DELAY).then_some(now + pickup_delay);
         let despawn_at = (age != INFINITE_LIFETIME_AGE).then(|| now + (LIFETIME - age).max(0));
         Self {
             pickup_at,
@@ -617,25 +578,16 @@ pub fn lava_hurt(body: &mut ItemBody, now: i32, rng: &mut math::JavaRandom) -> b
 /// jittered by three `Mth.nextDouble(level.getRandom(), -0.25, 0.25)` (six LCG steps from the
 /// LEVEL's random, in x, y, z order), its y lowered by `EntityType.ITEM.getHeight()/2`
 /// (`0.25f/2`). `getHeight()` is the body's height, so the lift is `0.125`.
-pub fn pop_resource_position(level: &mut math::JavaRandom, pos: crate::BlockPos) -> Vec3 {
+pub fn pop_resource_position(level: &mut math::JavaRandom, pos: BlockPos) -> Vec3 {
     let j = |r: &mut math::JavaRandom| -0.25 + r.next_double() * 0.5;
-    let dx = j(level);
-    let dy = j(level);
-    let dz = j(level);
-    let lift = (crate::items::HEIGHT as f64) / 2.0;
-    Vec3::new(
-        pos[0] as f64 + 0.5 + dx,
-        pos[1] as f64 + 0.5 + dy - lift,
-        pos[2] as f64 + 0.5 + dz,
-    )
+    let (dx, dy, dz) = (j(level), j(level), j(level));
+    pop_resource_origin(pos, dx, dy, dz)
 }
 
 /// `Entity.spawnAtLocation(ItemStack)` (26.2): the second producer of an item — a body that leaves
 /// its stack where *it* is, not in a cell's middle. It draws nothing from the level's random: only
 /// the new body's own constructor and its `setDefaultPickUpDelay` (10) run.
-pub fn carried_drop_position(at: Vec3) -> Vec3 {
-    Vec3::new(at.x, at.y + 0.0, at.z)
-}
+pub fn carried_drop_position(at: Vec3) -> Vec3 { Vec3::new(at.x, at.y + 0.0, at.z) }
 
 /// `ItemEntity`'s dimensions (`EntityType.ITEM`: 0.25 × 0.25).
 pub const WIDTH: f32 = 0.25;
@@ -644,16 +596,7 @@ pub const HEIGHT: f32 = 0.25;
 /// `Entity.makeBoundingBox` at the body's position: the box is `WIDTH` wide and `HEIGHT` tall and
 /// its position is the bottom centre, which is what the sweep moves.
 pub fn aabb(position: Vec3) -> crate::Aabb {
-    let half = (WIDTH / 2.0) as f64;
-    let height = HEIGHT as f64;
-    crate::Aabb::ordered(
-        position.x - half,
-        position.y,
-        position.z - half,
-        position.x + half,
-        position.y + height,
-        position.z + half,
-    )
+    crate::Aabb::from_bottom(position, WIDTH, HEIGHT)
 }
 
 /// The jar's block loot tables, as `engine/world/tools/loot.pl` writes them: one row per block,
@@ -881,73 +824,50 @@ pub fn durability_change(is_damageable: bool, amount: i32, unbreaking_level: i32
     remove_binomial(chance, amount, rng)
 }
 
-// ---- Item-drop pickup timing & AABB (`Block.popResource`, `ItemEntity`, `Player.aiStep`) ----
+// ---- Item-drop pickup timing (`Block.popResource`, `ItemEntity`, `Player.aiStep`) ----
 
 /// `ItemEntity.DEFAULT_PICK_UP_DELAY` (`setDefaultPickUpDelay`): 10 ticks on block drops.
 pub const DEFAULT_PICKUP_DELAY: i32 = 10;
 /// `Player.drop` throw delay: 40 ticks before anyone can pick up the tossed stack.
 pub const PLAYER_THROW_PICKUP_DELAY: i32 = 40;
-/// `EntityType.ITEM` dimensions (`0.25 x 0.25 x 0.25`).
-pub const ITEM_BOX_WIDTH: f32 = 0.25;
-pub const ITEM_BOX_HEIGHT: f32 = 0.25;
 /// `Player.aiStep @138-143`: standing/unmounted pickup box inflates `player.getBoundingBox()` by `(1.0, 0.5, 1.0)`.
 pub const PICKUP_INFLATE_XZ: f64 = 1.0;
 pub const PICKUP_INFLATE_Y: f64 = 0.5;
 
-/// Expected mean spawn position of a block's item drop (`Block.popResource`: center `pos + 0.5` with `y - 0.125`).
-#[inline]
-pub fn block_drop_center(pos: BlockPos) -> Vec3 {
-    Vec3::new(
-        f64::from(pos[0]) + 0.5,
-        f64::from(pos[1]) + 0.5 - ITEM_BOX_HEIGHT as f64 * 0.5,
-        f64::from(pos[2]) + 0.5,
-    )
-}
-
-/// `Block.popResource` exact spawn point given uniform draws `rx, ry, rz in [-0.25, 0.25)`.
+/// `Block.popResource` exact spawn point given uniform draws `rx, ry, rz in [-0.25, 0.25)`, its y
+/// lowered by `EntityType.ITEM.getHeight()/2`. The one spawn point: `pop_resource_position` draws
+/// into it, and the mean position of a block's drop is it with no jitter.
 #[inline]
 pub fn pop_resource_origin(pos: BlockPos, rx: f64, ry: f64, rz: f64) -> Vec3 {
+    let lift = (HEIGHT as f64) / 2.0;
     Vec3::new(
         f64::from(pos[0]) + 0.5 + rx,
-        f64::from(pos[1]) + 0.5 + ry - ITEM_BOX_HEIGHT as f64 * 0.5,
+        f64::from(pos[1]) + 0.5 + ry - lift,
         f64::from(pos[2]) + 0.5 + rz,
     )
 }
 
-/// `EntityType.ITEM` box: `EntityDimensions.makeBoundingBox` for `0.25 x 0.25`, bottom at `pos.y`.
+/// Expected mean spawn position of a block's item drop (`Block.popResource`: center `pos + 0.5` with `y - 0.125`).
 #[inline]
-pub fn item_aabb(pos: Vec3) -> Aabb {
-    Aabb::from_bottom(pos, ITEM_BOX_WIDTH, ITEM_BOX_HEIGHT)
-}
+pub fn block_drop_center(pos: BlockPos) -> Vec3 { pop_resource_origin(pos, 0.0, 0.0, 0.0) }
 
 /// `Player.aiStep @115-146`: pickup search box around `player_aabb` (or `minmax(vehicle_aabb)` when mounted).
 #[inline]
 pub fn pickup_box(player_aabb: Aabb, vehicle_aabb: Option<Aabb>) -> Aabb {
-    if let Some(v) = vehicle_aabb {
-        Aabb::new(
-            player_aabb.min.x.min(v.min.x) - PICKUP_INFLATE_XZ,
-            player_aabb.min.y.min(v.min.y),
-            player_aabb.min.z.min(v.min.z) - PICKUP_INFLATE_XZ,
-            player_aabb.max.x.max(v.max.x) + PICKUP_INFLATE_XZ,
-            player_aabb.max.y.max(v.max.y),
-            player_aabb.max.z.max(v.max.z) + PICKUP_INFLATE_XZ,
-        )
-    } else {
-        Aabb::new(
-            player_aabb.min.x - PICKUP_INFLATE_XZ,
-            player_aabb.min.y - PICKUP_INFLATE_Y,
-            player_aabb.min.z - PICKUP_INFLATE_XZ,
-            player_aabb.max.x + PICKUP_INFLATE_XZ,
-            player_aabb.max.y + PICKUP_INFLATE_Y,
-            player_aabb.max.z + PICKUP_INFLATE_XZ,
-        )
-    }
+    let (b, lift) = match vehicle_aabb {
+        Some(v) => (player_aabb.hull(v), 0.0),
+        None => (player_aabb, PICKUP_INFLATE_Y),
+    };
+    Aabb::new(
+        b.min.x - PICKUP_INFLATE_XZ, b.min.y - lift, b.min.z - PICKUP_INFLATE_XZ,
+        b.max.x + PICKUP_INFLATE_XZ, b.max.y + lift, b.max.z + PICKUP_INFLATE_XZ,
+    )
 }
 
-/// True iff `pickup_delay == 0` and `pickup_box(player_aabb, vehicle_aabb)` intersects `item_aabb(item_pos)`.
+/// True iff `pickup_delay == 0` and `pickup_box(player_aabb, vehicle_aabb)` intersects `aabb(item_pos)`.
 #[inline]
 pub fn can_pickup(player_aabb: Aabb, vehicle_aabb: Option<Aabb>, item_pos: Vec3, pickup_delay: i32) -> bool {
-    pickup_delay == 0 && pickup_box(player_aabb, vehicle_aabb).intersects(item_aabb(item_pos))
+    pickup_delay == 0 && pickup_box(player_aabb, vehicle_aabb).intersects(aabb(item_pos))
 }
 
 // ============================================================================

@@ -47,10 +47,7 @@ pub fn evaluate_tool_rules(rules: &[ToolRule], default_mining_speed: f32) -> (f3
 
 /// `Player.hasCorrectToolForDrops` (`@0-26`): blocks that do not require a
 /// correct tool always drop; otherwise the selected tool's rule scan decides.
-pub fn has_correct_tool_for_drops(
-    requires_correct_tool_for_drops: bool,
-    tool_correct_for_drops: bool,
-) -> bool {
+pub fn has_correct_tool_for_drops(requires_correct_tool_for_drops: bool, tool_correct_for_drops: bool) -> bool {
     !requires_correct_tool_for_drops || tool_correct_for_drops
 }
 
@@ -83,14 +80,8 @@ pub struct MiningModifiers {
 impl Default for MiningModifiers {
     fn default() -> Self {
         Self {
-            tool_base_speed: 1.0,
-            mining_efficiency: 0.0,
-            haste_or_conduit_amp: None,
-            fatigue_amp: None,
-            block_break_speed: 1.0,
-            eye_in_water: false,
-            submerged_mining_speed: 0.2,
-            on_ground: true,
+            tool_base_speed: 1.0, mining_efficiency: 0.0, haste_or_conduit_amp: None, fatigue_amp: None,
+            block_break_speed: 1.0, eye_in_water: false, submerged_mining_speed: 0.2, on_ground: true,
         }
     }
 }
@@ -118,12 +109,7 @@ pub fn player_destroy_speed(modifiers: MiningModifiers) -> f32 {
 
 impl MiningModifiers {
     pub fn into_sample(self, target: MiningTarget, hardness: f32, correct_tool: bool) -> MiningSample {
-        MiningSample {
-            target,
-            destroy_speed: player_destroy_speed(self),
-            hardness,
-            correct_tool,
-        }
+        MiningSample { target, destroy_speed: player_destroy_speed(self), hardness, correct_tool }
     }
 }
 
@@ -161,16 +147,8 @@ pub fn block_action_restricted(
     main_hand_empty: bool,
     can_break_in_adventure: bool,
 ) -> bool {
-    if !mode.is_block_placing_restricted() {
-        return false;
-    }
-    if mode == GameType::Spectator {
-        return true;
-    }
-    if may_build {
-        return false;
-    }
-    main_hand_empty || !can_break_in_adventure
+    mode.is_block_placing_restricted()
+        && (mode == GameType::Spectator || !may_build && (main_hand_empty || !can_break_in_adventure))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,10 +214,7 @@ pub enum BreakPacketOutcome {
 
 /// `ServerPlayerGameMode.handleBlockBreakAction` (`spgm-full.txt` @0-740):
 /// reach -> `pos[1] > max_y` -> START/STOP/ABORT dispatch.
-pub fn handle_block_break_action(
-    clock: &mut BreakPacketClock,
-    input: BreakGateInput,
-) -> BreakPacketOutcome {
+pub fn handle_block_break_action(clock: &mut BreakPacketClock, input: BreakGateInput) -> BreakPacketOutcome {
     let [x, y, z] = input.eye_pos;
     if !crate::interact::is_within_block_interaction_range(
         crate::Vec3::new(x, y, z), input.block_interaction_range, input.pos,
@@ -252,18 +227,14 @@ pub fn handle_block_break_action(
     }
     match input.action {
         BreakPacketAction::Start => {
-            if input.under_spawn_protection {
-                return BreakPacketOutcome::RefusedSpawnProtection(input.pos);
-            }
-            if !input.may_interact {
-                return BreakPacketOutcome::RefusedMayNotInteractSendBlockUpdate(input.pos);
-            }
-            if input.instabuild {
-                return BreakPacketOutcome::CreativeDestroyAndAck(input.pos);
-            }
-            if input.action_restricted {
-                return BreakPacketOutcome::RefusedActionRestrictedSendBlockUpdate(input.pos);
-            }
+            // The refusals in the order the packet meets them, each its own answer.
+            let refusals = [
+                (input.under_spawn_protection, BreakPacketOutcome::RefusedSpawnProtection(input.pos)),
+                (!input.may_interact, BreakPacketOutcome::RefusedMayNotInteractSendBlockUpdate(input.pos)),
+                (input.instabuild, BreakPacketOutcome::CreativeDestroyAndAck(input.pos)),
+                (input.action_restricted, BreakPacketOutcome::RefusedActionRestrictedSendBlockUpdate(input.pos)),
+            ];
+            if let Some((_, outcome)) = refusals.into_iter().find(|(refused, _)| *refused) { return outcome; }
             let f = if input.target_is_air {
                 1.0f32
             } else {
@@ -330,25 +301,13 @@ pub fn add_exhaustion(current: f32, delta: f32) -> f32 {
 }
 
 /// `Player.causeFoodExhaustion(float)` (`player-full` @3864-29).
-pub fn cause_food_exhaustion(
-    current: f32,
-    delta: f32,
-    invulnerable: bool,
-    is_client_side: bool,
-) -> f32 {
-    if invulnerable || is_client_side {
-        current
-    } else {
-        add_exhaustion(current, delta)
-    }
+pub fn cause_food_exhaustion(current: f32, delta: f32, invulnerable: bool, is_client_side: bool) -> f32 {
+    if invulnerable || is_client_side { current } else { add_exhaustion(current, delta) }
 }
 
 /// `Item.canDestroyBlock` (`@0-58`): TOOL with `canDestroyBlocksInCreative == false`
 /// refuses when `instabuild == true`.
-pub fn can_destroy_block(
-    tool_can_destroy_in_creative: Option<bool>,
-    instabuild: bool,
-) -> bool {
+pub fn can_destroy_block(tool_can_destroy_in_creative: Option<bool>, instabuild: bool) -> bool {
     !(instabuild && tool_can_destroy_in_creative == Some(false))
 }
 
@@ -379,8 +338,7 @@ pub fn item_mine_block_durability_cost(
     is_client_side: bool,
     is_server_level: bool,
 ) -> i32 {
-    let wears = has_tool_component && !is_client_side && block_destroy_speed != 0.0f32
-        && damage_per_block > 0 && is_server_level;
+    let wears = has_tool_component && !is_client_side && block_destroy_speed != 0.0f32 && damage_per_block > 0 && is_server_level;
     if wears { damage_per_block } else { 0 }
 }
 
@@ -392,23 +350,11 @@ pub enum PartnerRemovalRule {
     /// acts only when `is_upper` (UPPER) is broken and cell below matches;
     /// `check_incorrect_tool` is `true` for doors (`preventsBlockDrops || !hasCorrectToolForDrops`)
     /// and `false` for tall plants (`preventsBlockDrops` only).
-    BelowPartner {
-        is_upper: bool,
-        partner_matches: bool,
-        partner_has_water: bool,
-        check_incorrect_tool: bool,
-    },
+    BelowPartner { is_upper: bool, partner_matches: bool, partner_has_water: bool, check_incorrect_tool: bool },
     /// Foot-to-head partner (`BedBlock.playerWillDestroy`): creative (`preventsBlockDrops`) + `is_foot` only.
-    OffsetPartner {
-        is_foot: bool,
-        partner_offset: [i32; 3],
-        partner_matches: bool,
-    },
+    OffsetPartner { is_foot: bool, partner_offset: [i32; 3], partner_matches: bool },
     /// Base destruction (`PistonHeadBlock.playerWillDestroy`): creative + fitting base -> `destroyBlock(base, false)`.
-    DestroyPartnerNoDrops {
-        partner_offset: [i32; 3],
-        partner_matches: bool,
-    },
+    DestroyPartnerNoDrops { partner_offset: [i32; 3], partner_matches: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
