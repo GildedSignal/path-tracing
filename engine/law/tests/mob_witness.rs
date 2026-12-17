@@ -432,6 +432,9 @@ fn a_third_kind_is_a_row() {
         hit: None,
         attack_interval: 0,
         goals: &[mob::slot(6, mob::MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
+        fall_scale: 1.0,
+        water_sensitive: false,
+        hurt_teleport_roll: 0,
     };
     let world = ground();
     let mut sheep = Mob::new(&SHEEP, Vec3::new(0.5, 0.0, 0.5), 3);
@@ -768,7 +771,7 @@ fn a_standing_kinds_turn_is_its_own_rows_draws() {
 /// gates and never runs one.
 #[test]
 fn a_gate_draws_once_a_turn_and_never_starts() {
-    const GRAZER: mob::Schedule = mob::Schedule { ambient: 120, voice: mob::Voice::Plain, burns: false, height: 0,
+    const GRAZER: mob::Schedule = mob::Schedule { ambient: 120, voice: mob::Voice::Plain, burns: false, height: 0, ai_step_draws: 0,
         targets: &[],
         goals: &[mob::slot(5, mob::MOVE | mob::LOOK | mob::JUMP, Rule::Gate { bound: 1000 })] };
     let world = ground();
@@ -793,7 +796,7 @@ fn a_gate_draws_once_a_turn_and_never_starts() {
 /// the gate fires and the jar spends one step more than a two-float pitch.
 #[test]
 fn an_ambient_hit_spends_what_the_kinds_sound_costs() {
-    let schedule = |voice| mob::Schedule { ambient: 120, voice, burns: false, height: 0, targets: &[], goals: &[] };
+    let schedule = |voice| mob::Schedule { ambient: 120, voice, burns: false, height: 0, ai_step_draws: 0, targets: &[], goals: &[] };
     let world = ground();
     for (voice, values) in [
         (mob::Voice::Silent, vec![Draw::Int(0)]),

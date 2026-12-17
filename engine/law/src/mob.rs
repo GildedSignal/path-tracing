@@ -107,6 +107,19 @@ pub struct Row {
     pub attack_interval: i32,
     /// The goals that move the body, in `registerGoals`' order with the jar's priorities.
     pub goals: &'static [Slot],
+    /// `Chicken.aiStep`'s falling brake: after the move, a falling body's vertical speed is
+    /// multiplied by this. `1.0` is every other kind; the chicken's `0.6` is the jar's own number
+    /// (`Vec3.multiply(1.0, 0.6, 1.0)` on `!onGround() && deltaMovement.y < 0.0`).
+    pub fall_scale: f64,
+    /// `LivingEntity.aiStep`'s water sensitivity: `isSensitiveToWater() && isInWaterOrRain()` hurts
+    /// the body for `1.0` (drowning) every tick. `EnderMan` overrides the predicate to `true`;
+    /// every other kind inherits `LivingEntity`'s `false`.
+    pub water_sensitive: bool,
+    /// `EnderMan.hurtServer`'s tail: after a hurt from a non-living source, one `nextInt(bound)`
+    /// roll, and a `teleport()` on a zero. `0` is every other kind; the enderman's bound is `10`.
+    /// The teleport itself (five more draws and a move) is not landed — the roll is the draw the
+    /// trace reads.
+    pub hurt_teleport_roll: u8,
 }
 
 /// `LeapAtTargetGoal.canUse`'s distance band on the squared distance to the target: at least four
@@ -204,6 +217,9 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         hit: if melee { Some(Hit { amount: f64::from_bits(bits(row, column(b"attack_damage"))) as f32, ..MOB_ATTACK }) } else { None },
         attack_interval: if melee { 20 } else { 0 },
         goals,
+        fall_scale: 1.0,
+        water_sensitive: false,
+        hurt_teleport_roll: 0,
     }
 }
 
@@ -266,7 +282,9 @@ pub const CAVE_SPIDER: Row = kind("minecraft:cave_spider", &[slot(3, JUMP | MOVE
 
 /// `EntityTypes.CHICKEN`: `Chicken.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) PanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(7).
-pub const CHICKEN: Row = kind("minecraft:chicken", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
+/// `Chicken.aiStep` multiplies a falling body's vertical speed by `0.6` after the move
+/// (`Vec3.multiply(1.0, 0.6, 1.0)` on `!onGround() && deltaMovement.y < 0.0`).
+pub const CHICKEN: Row = Row { fall_scale: 0.6, ..kind("minecraft:chicken", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]) };
 
 /// `EntityTypes.COD`.
 /// No other goal its selectors hold has a row yet: FollowFlockLeaderGoal(5).
@@ -307,7 +325,9 @@ pub const ELDER_GUARDIAN: Row = kind("minecraft:elder_guardian", &[]);
 /// `EntityTypes.ENDERMAN`: `EnderMan.registerGoals`'s row: `Melee` at 2.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) EnderMan$EndermanFreezeWhenLookedAt(1) WaterAvoidingRandomStrollGoal(7) LookAtPlayerGoal(8) RandomLookAroundGoal(8) EnderMan$EndermanLeaveBlockGoal(10) EnderMan$EndermanTakeBlockGoal(11).
 /// Its target goals, which the caller's foe slice stands in for: EnderMan$EndermanLookForPlayerGoal(1) HurtByTargetGoal(2) NearestAttackableTargetGoal(3) ResetUniversalAngerTargetGoal(4).
-pub const ENDERMAN: Row = kind("minecraft:enderman", &[slot(2, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })]);
+/// `EnderMan.isSensitiveToWater()` is `true` — water hurts it for `1.0` a tick — and `hurtServer`'s
+/// tail rolls `nextInt(10)` for a teleport after a non-living hurt.
+pub const ENDERMAN: Row = Row { water_sensitive: true, hurt_teleport_roll: 10, ..kind("minecraft:enderman", &[slot(2, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })]) };
 
 /// `EntityTypes.ENDERMITE`: `Endermite.registerGoals`'s rows: `Melee` at 2 and `Stroll` at 3.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) ClimbOnTopOfPowderSnowGoal(1) LookAtPlayerGoal(7) RandomLookAroundGoal(8).
@@ -961,6 +981,14 @@ pub struct Schedule {
     /// the count at `1`, so the first tick draws it; `0` is a kind with no such step. The offset is a
     /// flyer's height, which no `Row` carries: the draws are read and the value dropped.
     pub height: i32,
+    /// The `nextFloat()` draws a kind's own `aiStep()` makes after `baseTick`'s ambient gate and
+    /// before `super.aiStep()` reaches `serverAiStep`'s goal selector — `Witch.aiStep`'s four potion
+    /// rolls (`< 0.15f` water breathing, `< 0.15f` fire resistance, `< 0.05f` healing, `< 0.5f`
+    /// swiftness) and its rare `nextFloat() < 7.5E-4f` particle broadcast. Each roll's condition is
+    /// evaluated after the draw, so on a body meeting none of them all five still spend; a body that
+    /// does meet one stops the chain early, which a count cannot express — the count is the lone
+    /// body's word.
+    pub ai_step_draws: u8,
     pub targets: &'static [Slot],
     pub goals: &'static [Slot],
 }
@@ -1033,7 +1061,7 @@ pub const LAVA_FIRE_TICKS: i32 = 300;
 /// the same four one priority on (0, 6, 7, 8), which replaces nobody differently. Panic, breed,
 /// tempt and follow-parent draw nothing until a hurt, a partner, a held food or a parent holds them,
 /// and the law's bodies have none of the four.
-pub const GRAZER: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, targets: &[], goals: &[
+pub const GRAZER: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0, targets: &[], goals: &[
     slot(0, JUMP, Rule::Float),
     slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
     slot(6, LOOK, Rule::Look { range: 6.0 }),
@@ -1043,7 +1071,7 @@ pub const GRAZER: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns
 /// `Zombie.registerGoals` then `addBehaviourGoals`: the turtle egg 4, look 8, look around 8, then the
 /// attack 2 and the village walk 6 (no draw before a target or a village) and the stroll 7. Its
 /// targets: hurt-by 1 (no draw), then players 2, villagers 3, golems 3 and baby turtles 5.
-pub const ZOMBIE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: true, height: 0,
+pub const ZOMBIE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: true, height: 0, ai_step_draws: 0,
     targets: &[
         slot(2, TARGET, Rule::Hunt { player: true }),
         slot(3, TARGET, Rule::Hunt { player: false }),
@@ -1061,7 +1089,7 @@ pub const ZOMBIE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plai
 /// `AbstractSkeleton.registerGoals`: restrict-sun 2, flee-sun 3 and avoid-wolf 3 (no draw before a
 /// fire or a wolf), the stroll 5, look 6, look around 6; the bow goal `reassessWeaponGoal` adds draws
 /// nothing without a target. Its targets: hurt-by 1, then players 2, golems 3 and baby turtles 3.
-pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: true, height: 0,
+pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: true, height: 0, ai_step_draws: 0,
     targets: &[
         slot(2, TARGET, Rule::Hunt { player: true }),
         slot(3, TARGET, Rule::Hunt { player: false }),
@@ -1094,7 +1122,7 @@ pub fn absorb(amount: f32, armor: f32) -> f32 {
 /// held wheat or a parent, none of which the law's bodies have), so the row is `&[]` and this list is
 /// the whole of its draws. The graze is the one goal a sheep holds that a cow does not, and it is the
 /// whole of the extra draw a sheep's idle turn spends: four, where a cow's spends three.
-pub const SHEEP_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, targets: &[], goals: &[
+pub const SHEEP_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0, targets: &[], goals: &[
     slot(0, JUMP, Rule::Float),
     slot(5, MOVE | LOOK | JUMP, Rule::Gate { bound: 1000 }),
     slot(6, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
@@ -1109,7 +1137,7 @@ pub const SHEEP_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plai
 /// skeletons 7 (one draw in `reduced(10)` each) and the anger reset 8 (no draw), which is four draws
 /// a turn — seven with the stroll's and the two looks'. The melee at 5 is no slot, for
 /// [`CREEPER_SCHEDULE`]'s reason.
-pub const WOLF_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Wolf, burns: false, height: 0,
+pub const WOLF_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Wolf, burns: false, height: 0, ai_step_draws: 0,
     targets: &[
         slot(4, TARGET, Rule::Hunt { player: true }),
         slot(5, TARGET, Rule::Hunt { player: false }),
@@ -1133,7 +1161,7 @@ pub const WOLF_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Wolf,
 /// and a goal that never starts never ticks), while `Rule::Melee` stands in for a *target* goal the
 /// law has no row of — which the target selector's `Hunt` is here. A schedule with both would draw
 /// twice for one goal. Named, not doubled.
-pub const CREEPER_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Silent, burns: false, height: 0,
+pub const CREEPER_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Silent, burns: false, height: 0, ai_step_draws: 0,
     targets: &[slot(1, TARGET, Rule::Hunt { player: true })],
     goals: &[
         slot(1, JUMP, Rule::Float),
@@ -1149,7 +1177,7 @@ pub const CREEPER_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Sil
 /// targets are the look-for-player 1 (no draw), hurt-by 2 (no draw), endermites 3 (one draw in
 /// `reduced(10)`) and the anger reset 4 (no draw). Five draws a turn. The melee at 2 is no slot, for
 /// [`CREEPER_SCHEDULE`]'s reason.
-pub const ENDERMAN_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 0,
+pub const ENDERMAN_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0,
     targets: &[slot(3, TARGET, Rule::Hunt { player: false })],
     goals: &[
         slot(0, JUMP, Rule::Float),
@@ -1166,7 +1194,7 @@ pub const ENDERMAN_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Pl
 /// look 8 (eight), look around 8; its targets: hurt-by 1 (no draw) and players 2 (one draw in
 /// `reduced(10)`). Four draws a turn, and `height`'s two doubles on the tick that count comes round —
 /// the first tick, and every hundredth after.
-pub const BLAZE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 100,
+pub const BLAZE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 100, ai_step_draws: 0,
     targets: &[slot(2, TARGET, Rule::Hunt { player: true })],
     goals: &[
         slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
@@ -1175,11 +1203,83 @@ pub const BLAZE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain
     ],
 };
 
+/// `Witch.registerGoals` over `Raider.registerGoals` over `PatrollingMonster.registerGoals`:
+/// float 1, the ranged attack 2 (no draw without a target), the stroll 2, look 3 (eight), look
+/// around 3; the raid goals (banner 1, pathfind 3, village walk 4, celebration 5) and the long
+/// patrol 4 draw nothing without a raid, a village or a patrol. Its targets: hurt-by 1 (no draw),
+/// the heal-raiders 2 (`nextBoolean()` against a cooldown, then no raid), the attack-players 3
+/// (one draw in `reduced(10)`).
+pub const WITCH_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 5,
+    targets: &[
+        slot(2, TARGET, Rule::Gate { bound: 2 }),
+        slot(3, TARGET, Rule::Hunt { player: true }),
+    ],
+    goals: &[
+        slot(1, JUMP, Rule::Float),
+        slot(2, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
+        slot(3, LOOK, Rule::Look { range: 8.0 }),
+        slot(3, MOVE | LOOK, Rule::LookAround),
+    ],
+};
+
+/// `IronGolem.registerGoals`: the melee 1 and walk-to-target 2 (no draw without a target), the
+/// walk-home 2 (`MoveBackToVillageGoal.canUse` falls through to `RandomStrollGoal.canUse`'s one
+/// draw in `reduced(120)` when not in a village), the village stroll 4 (the same `RandomStrollGoal`
+/// draw; `getPosition`'s village search is not reached on a failed roll), the offer-flower 5 (one
+/// raw `nextInt(8000)` in daylight — `Rule::Gate` halves its bound, so the row carries `16000`,
+/// which `reduced` halves back to the jar's `8000`), look 7 (eight), look around 8. Its targets:
+/// defend-village 1, hurt-by 2 (no draw), players 3 and monsters 3 (one draw in `reduced(10)`
+/// each), anger reset 4 (no draw).
+pub const IRON_GOLEM_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0,
+    targets: &[
+        slot(3, TARGET, Rule::Hunt { player: true }),
+        slot(3, TARGET, Rule::Hunt { player: false }),
+    ],
+    goals: &[
+        slot(2, MOVE, Rule::Gate { bound: 120 }),
+        slot(4, MOVE, Rule::Gate { bound: 120 }),
+        slot(5, LOOK, Rule::Gate { bound: 16000 }),
+        slot(7, LOOK, Rule::Look { range: 8.0 }),
+        slot(8, MOVE | LOOK, Rule::LookAround),
+    ],
+};
+
+/// `AbstractCubeMob.registerGoals`: the float 1, the random direction 4, the keep-jumping 5; `Slime`
+/// adds the attack 2 and the targets players 1 and golems 3. On a falling body (not on ground, not
+/// in a fluid) only the two target draws and the ambient gate spend — the direction goal's `canUse`
+/// asks for ground or a fluid first.
+pub const SLIME_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0,
+    targets: &[
+        slot(1, TARGET, Rule::Hunt { player: true }),
+        slot(3, TARGET, Rule::Hunt { player: false }),
+    ],
+    goals: &[
+        slot(1, JUMP, Rule::Float),
+    ],
+};
+
+/// `Ghast.registerGoals`: the random float 5, the look 7 (always true, no draw), the shoot 7 (no
+/// draw without a target); its target: players 1 (one draw in `reduced(10)`). The float's `start`
+/// draws the three `nextFloat`s of `chooseRandomPosition`.
+pub const GHAST_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0,
+    targets: &[slot(1, TARGET, Rule::Hunt { player: true })],
+    goals: &[],
+};
+
+/// `Phantom.registerGoals`: the attack strategy 1, the sweep 2, the circle 3; its target: the attack
+/// player 1. On a body with no target and no anchor, the circle goal's `canUse` draws the anchor
+/// search.
+pub const PHANTOM_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0,
+    targets: &[slot(1, TARGET, Rule::Hunt { player: true })],
+    goals: &[],
+};
+
 /// The kinds whose schedule is read from the jar and measured against nature, by `EntityTypes` name.
 pub fn schedule(kind: &str) -> Option<&'static Schedule> {
     let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
     match kind {
         "cow" | "pig" => Some(&GRAZER),
+        "chicken" => Some(&GRAZER),
         "zombie" => Some(&ZOMBIE_SCHEDULE),
         "skeleton" => Some(&SKELETON_SCHEDULE),
         "sheep" => Some(&SHEEP_SCHEDULE),
@@ -1187,6 +1287,11 @@ pub fn schedule(kind: &str) -> Option<&'static Schedule> {
         "creeper" => Some(&CREEPER_SCHEDULE),
         "enderman" => Some(&ENDERMAN_SCHEDULE),
         "blaze" => Some(&BLAZE_SCHEDULE),
+        "witch" => Some(&WITCH_SCHEDULE),
+        "iron_golem" => Some(&IRON_GOLEM_SCHEDULE),
+        "slime" | "magma_cube" => Some(&SLIME_SCHEDULE),
+        "ghast" => Some(&GHAST_SCHEDULE),
+        "phantom" => Some(&PHANTOM_SCHEDULE),
         _ => None,
     }
 }
@@ -1271,6 +1376,11 @@ impl Mob {
                 Voice::Plain => { r.next_float(); r.next_float(); }   // getVoicePitch's two
                 Voice::Wolf => { r.next_int(3); r.next_float(); r.next_float(); }
             }
+        }
+        // The kind's own `aiStep()` draws, between `baseTick`'s ambient gate and `super.aiStep()`'s
+        // reach of `serverAiStep` — `Witch.aiStep`'s potion rolls and rare particle broadcast.
+        for _ in 0..s.ai_step_draws {
+            r.next_float();
         }
         let float = self.ai(s.targets, s.goals, world, senses, r, &mut Step::default());
         // `Mob.serverAiStep`: `PathNavigation.tick`, then `customServerAiStep`, then the controls —

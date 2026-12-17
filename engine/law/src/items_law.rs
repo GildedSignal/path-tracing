@@ -371,6 +371,49 @@ pub const fn after_use(held: i32, taken: i32, remainder: Option<Remainder>, has_
     }
 }
 
+// ============================================================================== consumable emit
+
+/// `Consumable.shouldEmitParticlesAndSounds @0-45`: the use-tick emit's gate — the ticks the use has
+/// run (`consumeTicks - remaining`) past `(int)(consumeTicks * 0.21875f)`, and the remaining count a
+/// multiple of four. Both read the pre-decrement remaining: `LivingEntity.updateUsingItem @0-48`
+/// calls `ItemStack.onUseTick` before it spends the tick.
+pub fn should_emit_particles_and_sounds(consume_ticks: i32, remaining: i32) -> bool {
+    let elapsed = consume_ticks - remaining;
+    let threshold = (consume_ticks as f32 * 0.21875f32) as i32;
+    elapsed > threshold && remaining % 4 == 0
+}
+
+/// The draws one `Consumable.emitParticlesAndSounds @0-141` takes from the entity's random:
+/// `nextBoolean`, the float `triangle(1.0f, 0.2f)` (two `nextFloat`), `Mth.randomBetween(0.9f, 1.0f)`,
+/// then `LivingEntity.spawnItemParticles`' four `nextFloat` a particle. The particle loop is gated on
+/// `hasConsumeParticles`, which the law's `items::Consumable` does not carry; it is modelled as
+/// always on — bread is the only consumable the corpus exercises. The trailing `playSound` draws
+/// from the level's sound-seed source, which no trace line tracks.
+pub fn emit_particles_and_sounds_draws(rng: &mut crate::math::JavaRandom, particles: i32) {
+    rng.next_boolean();
+    rng.next_float();
+    rng.next_float();
+    rng.next_float();
+    for _ in 0..particles {
+        for _ in 0..4 {
+            rng.next_float();
+        }
+    }
+}
+
+/// `Consumable.onConsume @0-16` into the `ConsumableListener` stream: the completion emit (sixteen
+/// particles) and then `FoodProperties.onConsume @0-108`'s two sounds off the same random — the eat
+/// sound's `triangle(1.0f, 0.4f)` and the player burp's `Mth.randomBetween(0.9f, 1.0f)`, the burp
+/// gated on the stack carrying a food component.
+pub fn consume_completion_draws(rng: &mut crate::math::JavaRandom, has_food: bool) {
+    emit_particles_and_sounds_draws(rng, 16);
+    if has_food {
+        rng.next_float();
+        rng.next_float();
+        rng.next_float();
+    }
+}
+
 // ========================================================================================= bow
 
 /// The two stacks one release moves and the shot between them: the curve is
@@ -445,6 +488,22 @@ pub fn crossbow_volley(is_firework: bool, multishot: bool, has_infinite_material
         wear: weapons::weapon_durability_use(is_firework),
         fan: std::array::from_fn(|index| weapons::projectile_fan_angle(index, count as usize, spread)),
     }
+}
+
+/// `Entity.calculateViewVector @0-67` — the aim `CrossbowItem.shootProjectile @91-148` turns by the
+/// fan quaternion (the identity at one projectile's zero angle: joml's `transform` has no identity
+/// shortcut, but a zero vector part leaves every non-zero component exact) and fires through plain
+/// `Projectile.shoot`: the table cos/sin of `-yaw * 0.017453292f` and `pitch * 0.017453292f` — float
+/// ops, the negated yaw looked up at the mirrored index — multiplied in float. The components stay
+/// floats: `toVector3f` and `shoot`'s widening are exact round-trips.
+pub fn calculate_view_vector(pitch: f32, yaw: f32) -> (f32, f32, f32) {
+    let p = pitch * 0.017453292f32;
+    let y = -yaw * 0.017453292f32;
+    let cy = crate::math::cos(y as f64);
+    let sy = crate::math::sin(y as f64);
+    let cp = crate::math::cos(p as f64);
+    let sp = crate::math::sin(p as f64);
+    (sy * cp, -sp, cy * cp)
 }
 
 // =================================================================================== ender eye

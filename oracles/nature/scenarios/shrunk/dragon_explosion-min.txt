@@ -1,0 +1,7 @@
+# dragon_explosion-min: the smallest world that still parts where dragon_explosion.txt does (oracles/nature/shrink.sh)
+# signature: FAIL ender_dragon: its random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 10 lines, 9375 cells; here: 4 lines, 0 cells
+box -12 55 -12 12 70 12
+ticks 40
+summon minecraft:ender_dragon 0.5 60.0 0.5 0 0 0
+at 30 cmd damage @e[type=ender_dragon,limit=1] 100 minecraft:explosion
