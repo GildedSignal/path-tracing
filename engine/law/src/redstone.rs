@@ -1003,13 +1003,16 @@ pub mod target {
 }
 
 /// `DaylightDetectorBlock`: effective sky brightness, sun angle `0.2` blend + cosine,
-/// inverted `15 - i`, and `20`-tick cadence.
+/// inverted `15 - i`, and the block entity's `% 20` cadence in the world's phase.
 pub mod daylight {
     use crate::math;
 
     /// `DaylightDetectorBlock.updateSignalStrength @0-127`:
-    /// `sky_brightness` is `Level.getEffectiveSkyBrightness(pos)` (`skyLight - skyDarken`),
-    /// `sun_angle_deg` is `EnvironmentAttributes.SUN_ANGLE` in degrees.
+    /// `sky_brightness` is `LevelReader.getEffectiveSkyBrightness(pos)` (`skyLight - skyDarken`,
+    /// the darkening `Level.updateSkyBrightness` stores), and `sun_angle_deg` is
+    /// `EnvironmentAttributes.SUN_ANGLE` in degrees, which the day timeline answers
+    /// (`weather::day::sun_angle`). The block entity reads both every twentieth game tick
+    /// (`tickEntity @0-19`), and that is where the world calls this.
     pub fn update_signal_strength(sky_brightness: i32, sun_angle_deg: f32, inverted: bool) -> i32 {
         let mut i = sky_brightness;
         let mut angle = sun_angle_deg * 0.017453292f32;

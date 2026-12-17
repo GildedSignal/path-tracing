@@ -115,9 +115,11 @@ pub enum Feedback {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Until {
     /// The cell is the size of what it reads, so nothing inside it can move on its own: the plate,
-    /// the button, the wire, the hook, the observer, the daylight detector. The certificate ends at
-    /// an edit of the cell (or, for the hook, at the run changing under it), and there is no
-    /// deadline, because that emptiness is the proof.
+    /// the button, the wire, the hook, the observer. The certificate ends at an edit of the cell
+    /// (or, for the hook, at the run changing under it), and there is no deadline, because that
+    /// emptiness is the proof. The daylight detector is the column's one row whose field *does*
+    /// move on its own, and it moves on its block entity's cadence (`% 20` of the game clock)
+    /// rather than on a deadline this table could place.
     Edit,
     /// A box larger than its cause, with only a deadline to end it: the rail. `HOOK_DETECTOR_STEP`
     /// row `1 0 1 0 0 0` is a powered rail whose cart has gone and the jar answers `NoOp` — a
@@ -336,9 +338,14 @@ pub const OBSERVER: Sensor = Sensor {
 };
 
 /// The daylight detector (`DaylightDetectorBlock`): the sky's phase read as a level, on every face,
-/// announced nowhere. **The table's first hole**: `flags: None` — the port carries the level
-/// (`redstone::daylight`, `DAYLIGHT`'s 140 rows) and no write, no tick and no announcement.
-pub const DAYLIGHT_DETECTOR: Sensor = Sensor { sense: Sense::Sky, map: Map::Level, flags: None, ..BOX };
+/// announced nowhere, and written with flags `3` (`UPDATE_NEIGHBORS|UPDATE_CLIENTS`) when it moves.
+///
+/// Its tick is its **block entity's**, not a schedule: `getTicker` hands out `tickEntity` only in a
+/// dimension with sky light, and `tickEntity` asks `getGameTime() % 20 == 0`. So `press` and
+/// `release` stay empty — there is no `SCHED(…)` on this block — and the cadence is the world's
+/// (`sim::SimWorld`'s block-entity phase), where the clock's angle and the sky's darkening are read
+/// (`weather::day`, `redstone::daylight`).
+pub const DAYLIGHT_DETECTOR: Sensor = Sensor { sense: Sense::Sky, map: Map::Level, flags: Some(3), ..BOX };
 
 /// The target (`TargetBlock`): a hit's radial offset as the field, `1..=15`, ended by the tick the
 /// hit put in the queue. The end's delay is the **trigger's**, not the block's, so the block is two

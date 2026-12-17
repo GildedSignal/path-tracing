@@ -477,7 +477,8 @@ fn the_detector_rows_are_the_jar_tables() {
     }
     assert_eq!(daylight, 140);
     assert!(levels.len() > 2, "the table pins levels between 0 and 15, so `Level` is not `Binary`");
-    assert_eq!(sensors::DAYLIGHT_DETECTOR.flags, None, "the port carries the level and no write");
+    assert_eq!(sensors::DAYLIGHT_DETECTOR.flags, Some(3), "`setBlock(pos, state, 3)`: neighbours and clients");
+    assert_eq!(sensors::DAYLIGHT_DETECTOR.press, None, "no schedule: the tick is the block entity's `% 20`");
 
     // `TARGET_STR <axis> <hit> <hit> <hit> <strength>`, `TARGET_CONST <arrows> <other>`.
     let mut target = 0;

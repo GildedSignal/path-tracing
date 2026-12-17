@@ -89,6 +89,16 @@ fn redstone_block() -> BlockId {
     })
 }
 
+/// `Blocks.DAYLIGHT_DETECTOR`: the one cell kind the block-entity phase keeps an index of.
+fn daylight_detector() -> BlockId {
+    static ID: std::sync::OnceLock<BlockId> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        crate::basis::cell::lookup("minecraft:daylight_detector", |_| None)
+            .expect("the daylight detector is in the jar's table")
+            .block()
+    })
+}
+
 impl<'a, W: World> WorldDelta<'a, W> {
     pub fn new(base: &'a W) -> Self {
         Self { base, cells: BTreeMap::new(), journal: Vec::new(), bounds: None, hooks: [0; 3] }
@@ -927,6 +937,12 @@ impl MobTurnLog {
 pub struct SimWorld<'a, W: World> {
     world: WorldDelta<'a, W>,
     pub game_time: i64,
+    /// The `minecraft:overworld` clock's distance from `game_time`: `Level.getDayTime`, one tick a
+    /// tick, which `/time set` writes and the day timeline reads ([`crate::weather::day`]). Not
+    /// `game_time`: a command moves one and not the other, and the sky reads this one. A fresh
+    /// level starts the two on the same tick, so the offset starts at zero — the clock is right on
+    /// a scenario that never moves it at all.
+    day_offset: i64,
     pub min_y: i32,
     pub max_y: i32,
     pub fast_lava: bool,
@@ -988,6 +1004,10 @@ pub struct SimWorld<'a, W: World> {
     pub player: Option<SimPlayer>,
     pub pressure_plate_positions: BTreeSet<BlockPos>,
     pub tripwire_positions: BTreeSet<BlockPos>,
+    /// The cells that hold a daylight detector's block entity: the jar's ticker list, kept where a
+    /// write can claim or give up a cell (`update_hook_tracking`), so the block-entity phase walks
+    /// what the cells are instead of the whole world.
+    pub daylight_detector_positions: BTreeSet<BlockPos>,
     crowd_index: SpatialCrowdIndex,
     piston_push_scratch: Vec<Push>,
     /// The pushes one moving block hands the world's items: `Level.getEntities` walks one list of
@@ -1012,6 +1032,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             fast_lava: base.fast_lava(),
             world: WorldDelta::new(base),
             game_time: 0,
+            day_offset: 0,
             max_y: 319,
             lava_source_conversion: false,
             entity_drops: true,
@@ -1046,6 +1067,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             player: None,
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
+            daylight_detector_positions: BTreeSet::new(),
             crowd_index: SpatialCrowdIndex::new(),
             piston_push_scratch: Vec::new(),
             piston_item_push_scratch: Vec::new(),
@@ -1066,6 +1088,53 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn set_seed(&mut self, seed: i64) {
         self.seed = seed;
         self.random.set_seed(seed);
+    }
+
+    /// `Level.getDayTime`: the `minecraft:overworld` clock's tick, which the sky reads. It turns
+    /// with the game clock (`ServerLevel.tickTime` adds one a tick) and `/time set` writes it.
+    #[inline]
+    pub fn day_time(&self) -> i64 {
+        self.game_time + self.day_offset
+    }
+
+    /// `ServerClockManager.setTotalTicks`: `/time set <ticks>` writes the day's clock outright. The
+    /// clock still turns with the world afterwards, so the write is kept as the offset between the
+    /// two and `game_time` is left alone — the jar moves one and not the other.
+    pub fn set_day_time(&mut self, ticks: i64) {
+        self.day_offset = ticks - self.game_time;
+    }
+
+    /// `ServerClockManager.moveToTimeMarker @0-24` with `ClockTimeMarker.resolveTimeToMoveTo`: a
+    /// marker moves the clock **forward** to its next turn — a whole day on when the clock stands
+    /// on it (`durationToNext`: a distance of zero is a period) — and `false` names a marker the day
+    /// timeline does not have.
+    pub fn move_to_time_marker(&mut self, marker: &str) -> bool {
+        let Some(ticks) = crate::weather::day::marker(marker) else { return false; };
+        let period = i64::from(crate::weather::day::PERIOD);
+        let now = self.day_time();
+        let ahead = (i64::from(ticks) - now.rem_euclid(period)).rem_euclid(period);
+        self.set_day_time(now + if ahead == 0 { period } else { ahead });
+        true
+    }
+
+    /// `Level.getSkyDarken`: the sky's darkening the clock makes (`updateSkyBrightness`), `0` at
+    /// noon and `11` at night.
+    #[inline]
+    pub fn sky_darken(&self) -> i32 {
+        crate::weather::day::sky_darken(self.day_time())
+    }
+
+    /// `LevelReader.getBrightness(LightLayer.SKY, pos)`: `15` under the open sky and `0` under a
+    /// ceiling, which is what `getEffectiveSkyBrightness` subtracts the darkening from.
+    ///
+    /// The jar's column is the sky's own: `ChunkSkyLightSources.isEdgeOccluded` asks a cell's light
+    /// **dampening**, and a cell's table here has no column for it, so the column stops at the first
+    /// cell that is not air — glass and leaves read opaque where the game passes the sky through
+    /// them. [`crate::light`]'s plane is the row; this world does not derive it yet.
+    pub fn sky_light(&self, pos: BlockPos) -> u8 {
+        let open = ((pos[1] + 1)..=self.max_y)
+            .all(|y| self.cell([pos[0], y, pos[2]]).is_air());
+        if open { crate::light::MAX } else { 0 }
     }
 
     /// The level's random state, read only: what the judge compares tick by tick.
@@ -1103,15 +1172,19 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.world.set(pos, cell);
     }
 
-    /// The two classes the entity phase polls are indexed by position: a cell claims its index
-    /// when written and gives up every index when another class overwrites it.
+    /// The classes the tick phases poll are indexed by position: a cell claims its index when
+    /// written and gives up every index when another class overwrites it.
     fn update_hook_tracking(&mut self, pos: BlockPos, cell: &StateId) {
         self.pressure_plate_positions.remove(&pos);
         self.tripwire_positions.remove(&pos);
+        self.daylight_detector_positions.remove(&pos);
         match cell.kind() {
             CellState::PressurePlate(_) => { self.pressure_plate_positions.insert(pos); }
             CellState::TripwireWire(_) => { self.tripwire_positions.insert(pos); }
             _ => {}
+        }
+        if cell.block() == daylight_detector() {
+            self.daylight_detector_positions.insert(pos);
         }
     }
 
@@ -2965,9 +3038,21 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     fn tick_block_entities(&mut self) -> usize {
+        // `DaylightDetectorBlock.tickEntity @0-19`: a detector's own turn is the twentieth game
+        // tick, and `getTicker` hands the ticker out only where the dimension has sky light. The
+        // phase's index is the jar's ticker list, so nothing is polled: the cells that hold one are
+        // walked, in cell order, and nothing else is read.
+        let mut ticked = 0usize;
+        if self.game_time % 20 == 0 {
+            let detectors: Vec<BlockPos> = self.daylight_detector_positions.iter().copied().collect();
+            for pos in detectors {
+                if self.daylight_tick(pos) {
+                    ticked += 1;
+                }
+            }
+        }
         let order = std::mem::take(&mut self.moving_piston_order);
         let mut next_order = Vec::with_capacity(order.len());
-        let mut ticked = 0usize;
 
         for pos in order {
             let Some(mut entry) = self.moving_pistons.remove(&pos) else {
@@ -2999,6 +3084,32 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         self.moving_piston_order = next_order;
         ticked
+    }
+
+    /// `DaylightDetectorBlock.updateSignalStrength @0-127` as the block entity's one move: the
+    /// sky's effective brightness (`skyLight - skyDarken`), the clock's sun angle, and the cell's
+    /// own `inverted` make a level; a level the state does not hold is written with the row's own
+    /// `flags`, which is why a lamp beside it lights — the number is the sensor table's, not a
+    /// second copy of it here.
+    fn daylight_tick(&mut self, pos: BlockPos) -> bool {
+        let cell = self.cell(pos);
+        if cell.block() != daylight_detector() {
+            return false;
+        }
+        let sky_brightness = i32::from(self.sky_light(pos)) - self.sky_darken();
+        let inverted = cell.get("inverted") == Some("true");
+        let level = crate::redstone::daylight::update_signal_strength(
+            sky_brightness,
+            crate::weather::day::sun_angle(self.day_time()),
+            inverted,
+        );
+        let next = cell.with("power", &level.to_string());
+        if next == cell {
+            return false;
+        }
+        let flags = crate::sensors::DAYLIGHT_DETECTOR.flags.expect("the detector's row names its write flags");
+        self.set_cell_with_flags(pos, next, flags);
+        true
     }
 
     fn moving_piston_boxes(entry: &MovingPistonEntry) -> ([Aabb; 2], usize) {
