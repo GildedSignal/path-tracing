@@ -7,9 +7,10 @@
 //! One recurrence, one field generator, and four rules that are four.
 //!
 //! Every rule here is a `cell` row — the table's state, its shape and its survive rule — except
-//! `scaffolding_state`, which is the field generator: a bounded integer relaxing over the cell
-//! graph to a fixed point, the same recurrence as redstone wire's strength with the sign and the
-//! cap changed.
+//! `scaffolding_state`, the field generator: a bounded integer relaxing over the cell graph
+//! (`distance`, capped at [`SCAFFOLDING_MAX_DISTANCE`], plus `bottom`) to a fixed point, the same
+//! recurrence as redstone wire's strength with the sign and the cap changed. It takes no
+//! [`PlaceContext`]: it is not a click rule at all.
 //!
 //! The recurrence is `click -> state`: a click reads three facets off itself and the cell it
 //! lands in — the half it enters through ([`PlaceContext::click_half`]), the direction it looks
@@ -19,10 +20,6 @@
 //! same click, `stairs`/`trapdoor`/`door` differ in which direction they take (look, clicked
 //! face, look) and trapdoor's second branch takes a different half from the same click, so its
 //! half is not [`PlaceContext::click_half`] (the `one_click` test pins both statements).
-//!
-//! `scaffolding_state` is not a click rule at all: it is the field generator — a bounded integer
-//! relaxing over the cell graph (`distance`, capped at [`SCAFFOLDING_MAX_DISTANCE`], plus
-//! `bottom`), which the block tick re-runs to its fixed point. It takes no `PlaceContext`.
 //!
 //! A placement is two steps. The click rules above are the first: what the family reads off the
 //! click and the cell. `Block.updateFromNeighbourShapes` is the second: the six neighbours in
@@ -56,6 +53,18 @@ impl PlaceContext {
     /// `UseOnContext.getHorizontalDirection` (`@0-20`): null player -> `NORTH`.
     pub fn horizontal_direction(&self) -> Direction {
         self.player_look_direction.unwrap_or(Direction::North)
+    }
+
+    /// `BlockPlaceContext.getNearestLookingDirections` (`@0-69`) for this click: the two angles, the
+    /// clicked face and whether the click replaces its own cell, and nothing else.
+    fn nearest_looking(&self) -> [Direction; 6] {
+        nearest_looking_directions(self.player_pitch_yaw.0, self.player_pitch_yaw.1, self.clicked_face, self.replace_clicked)
+    }
+
+    /// The look's horizontal candidates in the jar's own order: every wall-mounted scan reads these
+    /// and nothing else, because a vertical direction names no wall.
+    fn horizontal_look(&self) -> impl Iterator<Item = Direction> {
+        self.nearest_looking().into_iter().filter(|direction| direction.is_horizontal())
     }
 
     /// The half the click enters through: the `DOWN` face enters the top half, `UP` the bottom,
@@ -100,18 +109,15 @@ pub fn slab_get_state_for_placement(
     existing_block_id: BlockId,
     cell_is_water: bool,
 ) -> SlabState {
-    if existing_block_id == ctx.held_block_id {
-        return SlabState {
-            block_id: ctx.held_block_id,
-            slab_type: SlabType::Double,
-            waterlogged: false,
-        };
-    }
-    SlabState {
-        block_id: ctx.held_block_id,
-        slab_type: if ctx.click_half() == Half::Top { SlabType::Top } else { SlabType::Bottom },
-        waterlogged: cell_is_water,
-    }
+    let double = existing_block_id == ctx.held_block_id;
+    let slab_type = if double {
+        SlabType::Double
+    } else if ctx.click_half() == Half::Top {
+        SlabType::Top
+    } else {
+        SlabType::Bottom
+    };
+    SlabState { block_id: ctx.held_block_id, slab_type, waterlogged: cell_is_water && !double }
 }
 
 /// `SlabBlock.canBeReplaced` (`@0-150`).
@@ -213,20 +219,12 @@ pub fn trapdoor_get_state_for_placement(
     has_neighbor_signal: bool,
 ) -> TrapDoorPlaceState {
     let (facing, half) = if !ctx.replace_clicked && ctx.clicked_face.is_horizontal() {
-        let half = if ctx.click_y_offset() > 0.5 {
-            Half::Top
-        } else {
-            Half::Bottom
-        };
+        let half = if ctx.click_y_offset() > 0.5 { Half::Top } else { Half::Bottom };
         (ctx.clicked_face, half)
     } else {
-        let facing = ctx.horizontal_direction().opposite();
-        let half = if ctx.clicked_face == Direction::Up {
-            Half::Bottom
-        } else {
-            Half::Top
-        };
-        (facing, half)
+        // The second branch reads the face and not the ray — `UP` enters the bottom half and every
+        // other face the top — which is why a trapdoor's half is not [`PlaceContext::click_half`]'s.
+        (ctx.horizontal_direction().opposite(), if ctx.clicked_face == Direction::Up { Half::Bottom } else { Half::Top })
     };
     TrapDoorPlaceState {
         facing,
@@ -259,29 +257,23 @@ pub struct DoorCellInfo {
     pub lower_door: bool,
 }
 
-/// `DoorBlock.getHinge` (`@0-393`).
+/// `DoorBlock.getHinge` (`@0-393`): the two columns beside the door, left then right, each read on
+/// its lower and upper cell.
 pub fn door_get_hinge(
     ctx: &PlaceContext,
     dir: Direction,
     get_cell: impl Fn(BlockPos) -> DoorCellInfo,
 ) -> DoorHinge {
     let pos = ctx.clicked_pos;
-    let ccw = dir.counter_clock_wise();
-    let left_lower = ccw.relative(pos);
-    let left_upper = Direction::Up.relative(left_lower);
-    let cw = dir.clock_wise();
-    let right_lower = cw.relative(pos);
-    let right_upper = Direction::Up.relative(right_lower);
+    let column = |turned: Direction| {
+        let lower = turned.relative(pos);
+        [get_cell(lower), get_cell(Direction::Up.relative(lower))]
+    };
+    let [ll, lu] = column(dir.counter_clock_wise());
+    let [rl, ru] = column(dir.clock_wise());
 
-    let ll = get_cell(left_lower);
-    let lu = get_cell(left_upper);
-    let rl = get_cell(right_lower);
-    let ru = get_cell(right_upper);
-
-    let score = -(ll.is_full_collision as i32)
-        - (lu.is_full_collision as i32)
-        + (rl.is_full_collision as i32)
-        + (ru.is_full_collision as i32);
+    let score = (rl.is_full_collision as i32) + (ru.is_full_collision as i32)
+        - (ll.is_full_collision as i32) - (lu.is_full_collision as i32);
 
     if (ll.lower_door && !rl.lower_door) || score > 0 {
         DoorHinge::Right
@@ -336,14 +328,10 @@ pub fn door_set_placed_by(lower: DoorPlaceState, pos: BlockPos) -> (BlockPos, Do
     )
 }
 
-/// A bed's two cells: the foot keeps the click's cell and the look, the head is the cell the facing
-/// names. `PART` and `OCCUPIED` are the two fields a bed carries besides its `FACING`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BedPlaceState {
-    pub facing: Direction,
-    pub part: BedPart,
-    pub occupied: bool,
-}
+/// A bed is one record and [`crate::interact::BedState`] is it: the foot keeps the click's cell and
+/// the look, the head is the cell the facing names. A placement writes the foot and a use reads
+/// whichever half it lands on, and `PART` and `OCCUPIED` are the two fields besides `FACING`.
+pub use crate::interact::BedState as BedPlaceState;
 
 /// `BedBlock.getStateForPlacement` (`@0-66`): a bed is two cells, so a click is refused unless the
 /// cell its head would enter can be replaced and sits inside the world border; what it returns is
@@ -382,16 +370,7 @@ pub fn wall_torch_facing(
     ctx: &PlaceContext,
     is_face_sturdy_at: impl Fn(BlockPos, Direction) -> bool,
 ) -> Option<Direction> {
-    nearest_looking_directions(
-        ctx.player_pitch_yaw.0,
-        ctx.player_pitch_yaw.1,
-        ctx.clicked_face,
-        ctx.replace_clicked,
-    )
-    .into_iter()
-    .filter(|direction| direction.is_horizontal())
-    .map(Direction::opposite)
-    .find(|facing| is_face_sturdy_at(facing.opposite().relative(ctx.clicked_pos), *facing))
+    against_wall_facing(ctx, |facing| is_face_sturdy_at(facing.opposite().relative(ctx.clicked_pos), facing))
 }
 
 /// `StandingAndWallBlockItem.getPlacementState` (`@0-144`): one item, two blocks, and the look's
@@ -409,25 +388,16 @@ pub fn torch_get_state_for_placement(
     floor_survives: bool,
     wall_facing: Option<Direction>,
 ) -> Option<TorchPlacement> {
-    for direction in nearest_looking_directions(
-        ctx.player_pitch_yaw.0,
-        ctx.player_pitch_yaw.1,
-        ctx.clicked_face,
-        ctx.replace_clicked,
-    ) {
-        if direction == attachment.opposite() {
-            continue;
-        }
-        let placement = if direction == attachment {
-            floor_survives.then_some(TorchPlacement::Floor)
-        } else {
-            wall_facing.map(TorchPlacement::Wall)
-        };
-        if placement.is_some() {
-            return placement;
-        }
-    }
-    None
+    ctx.nearest_looking()
+        .into_iter()
+        .filter(|direction| *direction != attachment.opposite())
+        .find_map(|direction| {
+            if direction == attachment {
+                floor_survives.then_some(TorchPlacement::Floor)
+            } else {
+                wall_facing.map(TorchPlacement::Wall)
+            }
+        })
 }
 
 /// A torch item's own `attachmentDirection` — `StandingAndWallBlockItem`'s third argument, read off
@@ -491,22 +461,9 @@ pub fn ladder_get_state_for_placement(
     if !ctx.replace_clicked && behind_ladder_facing == Some(ctx.clicked_face) {
         return None;
     }
-    let dirs = nearest_looking_directions(
-        ctx.player_pitch_yaw.0,
-        ctx.player_pitch_yaw.1,
-        ctx.clicked_face,
-        ctx.replace_clicked,
-    );
-    for d in dirs {
-        // A vertical candidate is refused by the survive test itself, so the scan does not filter.
-        if ladder_can_survive(ctx.clicked_pos, d.opposite(), &is_face_sturdy_at) {
-            return Some(LadderPlaceState {
-                facing: d.opposite(),
-                waterlogged: cell_is_water,
-            });
-        }
-    }
-    None
+    ctx.horizontal_look()
+        .find(|candidate| ladder_can_survive(ctx.clicked_pos, candidate.opposite(), &is_face_sturdy_at))
+        .map(|candidate| LadderPlaceState { facing: candidate.opposite(), waterlogged: cell_is_water })
 }
 
 pub const SCAFFOLDING_MAX_DISTANCE: u8 = 7;
@@ -555,16 +512,11 @@ pub fn scaffolding_update_placement_context(
         let placed = scaffolding_state(world, ctx.clicked_pos, ctx.held_block_id.default_state());
         return scaffolding_supported(placed).then_some((ctx.clicked_pos, ctx.clicked_face));
     }
-    let dir = if ctx.is_sneaking {
-        if ctx.is_inside {
-            ctx.clicked_face.opposite()
-        } else {
-            ctx.clicked_face
-        }
-    } else if ctx.clicked_face == Direction::Up {
-        ctx.horizontal_direction()
-    } else {
-        Direction::Up
+    let dir = match (ctx.is_sneaking, ctx.is_inside, ctx.clicked_face) {
+        (false, _, Direction::Up) => ctx.horizontal_direction(),
+        (false, ..) => Direction::Up,
+        (true, true, face) => face.opposite(),
+        (true, false, face) => face,
     };
 
     let mut counter = 0u8;
@@ -607,10 +559,7 @@ pub fn scaffolding_collision_shape(
     }
     if feet_y > (block_y as f64) + 1.0 - (1.0e-5f32 as f64) && !descending {
         ScaffoldingCollision::Stable
-    } else if state.distance != 0
-        && state.bottom
-        && feet_y > (block_y as f64) - (1.0e-5f32 as f64)
-    {
+    } else if state.distance != 0 && state.bottom && feet_y > (block_y as f64) - (1.0e-5f32 as f64) {
         ScaffoldingCollision::BelowLip
     } else {
         ScaffoldingCollision::Empty
@@ -631,11 +580,7 @@ pub fn update_from_neighbour_shapes(
     neighbour: impl Fn(Direction) -> StateId,
     mut update_shape: impl FnMut(StateId, Direction, StateId) -> StateId,
 ) -> StateId {
-    let mut state = state;
-    for direction in UPDATE_SHAPE_ORDER {
-        state = update_shape(state, direction, neighbour(direction));
-    }
-    state
+    UPDATE_SHAPE_ORDER.into_iter().fold(state, |state, direction| update_shape(state, direction, neighbour(direction)))
 }
 
 /// The predicate a support test asks of the cell it reads.
@@ -673,34 +618,31 @@ pub enum Support {
 }
 
 impl Support {
+    /// The read this row names: which cell, and the question asked of it. One match, because the
+    /// cell and the question are one fact — the five rows of the table, and `Always` the row that
+    /// asks nothing.
+    fn read(self) -> Option<(Direction, Ask)> {
+        match self {
+            Support::NotEmptyBelow => Some((Direction::Down, Ask::NotEmpty)),
+            Support::SolidBelow => Some((Direction::Down, Ask::Solid)),
+            Support::SolidBehind(facing) => Some((facing.opposite(), Ask::Solid)),
+            Support::SturdyOn(connected) => Some((connected, Ask::Sturdy)),
+            Support::Always => None,
+        }
+    }
+
     /// The cell the read happens on, relative to the shape's own cell; `None` for a row that asks
     /// nothing.
-    pub fn read_from(self) -> Option<Direction> {
-        match self {
-            Support::NotEmptyBelow | Support::SolidBelow => Some(Direction::Down),
-            Support::SolidBehind(facing) => Some(facing.opposite()),
-            Support::SturdyOn(connected) => Some(connected),
-            Support::Always => None,
-        }
-    }
+    pub fn read_from(self) -> Option<Direction> { self.read().map(|(cell, _)| cell) }
 
     /// The question the read asks.
-    pub fn ask(self) -> Option<Ask> {
-        match self {
-            Support::NotEmptyBelow => Some(Ask::NotEmpty),
-            Support::SolidBelow | Support::SolidBehind(_) => Some(Ask::Solid),
-            Support::SturdyOn(_) => Some(Ask::Sturdy),
-            Support::Always => None,
-        }
-    }
+    pub fn ask(self) -> Option<Ask> { self.read().map(|(_, ask)| ask) }
 }
 
-/// The answer: the cell and the question the support names, answered once.
+/// The answer: the cell and the question the support names, answered once. A row that asks nothing
+/// survives — a grindstone stands in mid-air.
 pub fn can_survive(support: Support, mut answer: impl FnMut(Direction, Ask) -> bool) -> bool {
-    match (support.read_from(), support.ask()) {
-        (Some(cell), Some(ask)) => answer(cell, ask),
-        _ => true,
-    }
+    support.read().map_or(true, |(cell, ask)| answer(cell, ask))
 }
 
 /// `SegmentedAnglePrecision`'s precision for `RotationSegment` (`<clinit>` `@4-8`): four bits, so a
@@ -746,16 +688,7 @@ pub fn against_wall_facing(
     ctx: &PlaceContext,
     survives: impl Fn(Direction) -> bool,
 ) -> Option<Direction> {
-    nearest_looking_directions(
-        ctx.player_pitch_yaw.0,
-        ctx.player_pitch_yaw.1,
-        ctx.clicked_face,
-        ctx.replace_clicked,
-    )
-    .into_iter()
-    .filter(|dir| dir.is_horizontal())
-    .map(Direction::opposite)
-    .find(|facing| survives(*facing))
+    ctx.horizontal_look().map(Direction::opposite).find(|facing| survives(*facing))
 }
 
 /// `WallSkullBlock.getStateForPlacement` (`@49-112`): the first horizontal direction whose cell is
@@ -764,16 +697,7 @@ pub fn wall_skull_facing(
     ctx: &PlaceContext,
     neighbour_replaceable: impl Fn(Direction) -> bool,
 ) -> Option<Direction> {
-    nearest_looking_directions(
-        ctx.player_pitch_yaw.0,
-        ctx.player_pitch_yaw.1,
-        ctx.clicked_face,
-        ctx.replace_clicked,
-    )
-    .into_iter()
-    .filter(|dir| dir.is_horizontal())
-    .find(|dir| !neighbour_replaceable(*dir))
-    .map(Direction::opposite)
+    ctx.horizontal_look().find(|dir| !neighbour_replaceable(*dir)).map(Direction::opposite)
 }
 
 /// `Block.isExceptionForConnection` (`@0-75`): the seven states a connector does not hold by being
@@ -829,27 +753,15 @@ pub fn face_attached_get_state(
     ctx: &PlaceContext,
     survives: impl Fn(AttachFace, Direction) -> bool,
 ) -> Option<(AttachFace, Direction)> {
-    for direction in nearest_looking_directions(
-        ctx.player_pitch_yaw.0,
-        ctx.player_pitch_yaw.1,
-        ctx.clicked_face,
-        ctx.replace_clicked,
-    ) {
+    let look = ctx.horizontal_direction();
+    ctx.nearest_looking().into_iter().find_map(|direction| {
         let state = if direction.axis() == Axis::Y {
-            let face = if direction == Direction::Up {
-                AttachFace::Ceiling
-            } else {
-                AttachFace::Floor
-            };
-            (face, ctx.horizontal_direction())
+            (if direction == Direction::Up { AttachFace::Ceiling } else { AttachFace::Floor }, look)
         } else {
             (AttachFace::Wall, direction.opposite())
         };
-        if survives(state.0, state.1) {
-            return Some(state);
-        }
-    }
-    None
+        survives(state.0, state.1).then_some(state)
+    })
 }
 
 /// `LoomBlock.getStateForPlacement` (`@7-14`), `StonecutterBlock.getStateForPlacement` (`@7-14`),
