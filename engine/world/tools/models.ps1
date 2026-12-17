@@ -35,6 +35,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'ModelTable states failed' }
     & "$Jdk/java.exe" -cp $classpath UseEffectsTable "$Output/use-effects.tsv"
     if ($LASTEXITCODE -ne 0) { throw 'UseEffectsTable generation failed' }
+    # The law's mob kinds (`mob::KINDS`): 26.2 and 26.3 give the same rows, so one table, cited 26.2.
+    if ($McVersion -eq '26.2') {
+        & "$Jdk/java.exe" -cp $classpath ModelTable --mob-kinds ([IO.Path]::GetFullPath("$PSScriptRoot/../../law/tests/data/mob_kinds.tsv"))
+        if ($LASTEXITCODE -ne 0) { throw 'ModelTable mob kinds failed' }
+    }
     # One state per family the 2.1b rule admitted, for the bit-exact shape test.
     $states = @('minecraft:oak_fence[east=true,north=false,south=false,waterlogged=false,west=true]',
         'minecraft:cobblestone_wall[east=low,north=none,south=tall,up=true,waterlogged=false,west=none]',

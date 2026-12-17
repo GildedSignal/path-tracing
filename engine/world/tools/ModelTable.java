@@ -14,7 +14,11 @@ import net.minecraft.core.*;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.EntityTypeTags;
 import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.entity.*;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.*;
 import net.minecraft.world.level.block.*;
@@ -99,21 +103,24 @@ public final class ModelTable {
     // explicitly instead of treating its initially empty tag sets as answers.
     static final Map<String,Set<String>> TAGS = new HashMap<>();
     static final Set<String> RESOLVING = new HashSet<>();
-    static Set<String> loadTag(String name) {
-        if(TAGS.containsKey(name)) return TAGS.get(name);
-        if(!RESOLVING.add(name)) throw new AssertionError("cyclic tag "+name);
+    static Set<String> loadTag(String name) { return loadTag("block",name); }
+    // `registry` is the tag directory: `block`, or `entity_type` for the mob table.
+    static Set<String> loadTag(String registry, String name) {
+        String key=registry+"/"+name;
+        if(TAGS.containsKey(key)) return TAGS.get(key);
+        if(!RESOLVING.add(key)) throw new AssertionError("cyclic tag "+key);
         var id=Identifier.parse(name);
         var values=new TreeSet<String>();
-        try(var input=ModelTable.class.getResourceAsStream("/data/"+id.getNamespace()+"/tags/block/"+id.getPath()+".json")) {
+        try(var input=ModelTable.class.getResourceAsStream("/data/"+id.getNamespace()+"/tags/"+registry+"/"+id.getPath()+".json")) {
             if(input==null) throw new AssertionError("missing tag "+name);
             var json=JsonParser.parseReader(new InputStreamReader(input,StandardCharsets.UTF_8)).getAsJsonObject();
             for(var entry:json.getAsJsonArray("values")) {
                 String value=entry.isJsonPrimitive()?entry.getAsString():entry.getAsJsonObject().get("id").getAsString();
-                if(value.startsWith("#")) values.addAll(loadTag(value.substring(1)));
+                if(value.startsWith("#")) values.addAll(loadTag(registry,value.substring(1)));
                 else values.add(Identifier.parse(value).toString());
             }
         } catch(IOException e) { throw new UncheckedIOException(e); }
-        RESOLVING.remove(name); TAGS.put(name,values); return values;
+        RESOLVING.remove(key); TAGS.put(key,values); return values;
     }
     static boolean tag(BlockState state, TagKey<Block> key) {
         return loadTag(key.location().toString()).contains(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
@@ -439,6 +446,64 @@ public final class ModelTable {
         System.out.println(rows.size()+" effects carry properties, "+modifiers+" attribute modifiers between them");
     }
 
+    // mob_kinds.tsv (the law's `mob::KINDS`): one row per kind outside MISC that `DefaultAttributes`
+    // holds a supplier for, in registry order. Every value is a getter's or a tag's answer.
+    // `getAmbientSoundInterval` is no column: it is an instance method, and `HappyGhast`'s override
+    // is not a constant. The cites are generated: each names its member's whole extent in this jar.
+    static java.lang.classfile.MethodModel method(Class<?> c, String name) throws IOException {
+        byte[] bytes;
+        try (var in=ClassLoader.getSystemResourceAsStream(c.getName().replace('.','/')+".class")) { bytes=in.readAllBytes(); }
+        var found=java.lang.classfile.ClassFile.of().parse(bytes).methods().stream().filter(m -> m.methodName().equalsString(name)).toList();
+        if (found.size()!=1) throw new Refused(c.getSimpleName()+"."+name+" has "+found.size()+" bodies");
+        return found.get(0);
+    }
+    static String cite(Class<?> c, String name) throws IOException {
+        int length=((java.lang.classfile.attribute.CodeAttribute)method(c,name).code().orElseThrow()).codeLength();
+        return "# source: jar "+SharedConstants.getCurrentVersion().name()+" "+c.getSimpleName()+"."+name+" 0-"+(length-1);
+    }
+    @SuppressWarnings("unchecked")
+    static void writeMobKinds(Path out) throws Exception {
+        var attributes=new ArrayList<Holder<net.minecraft.world.entity.ai.attributes.Attribute>>();
+        for (var a:BuiltInRegistries.ATTRIBUTE) attributes.add(BuiltInRegistries.ATTRIBUTE.wrapAsHolder(a));
+        Set<String> undead=loadTag("entity_type",EntityTypeTags.UNDEAD.location().toString());
+        Set<String> burns=loadTag("entity_type",EntityTypeTags.BURN_IN_DAYLIGHT.location().toString());
+        var rows=new ArrayList<String>();
+        int[] counts=new int[4];
+        for (EntityType<?> t:BuiltInRegistries.ENTITY_TYPE) {
+            if (t.getCategory()==MobCategory.MISC || !DefaultAttributes.hasSupplier(t)) continue;
+            String name=BuiltInRegistries.ENTITY_TYPE.getKey(t).toString();
+            var s=DefaultAttributes.getSupplier((EntityType<? extends LivingEntity>)t);
+            var d=t.getDimensions();
+            boolean[] flags={t.fireImmune(),t.canSpawnFarFromPlayer(),undead.contains(name),burns.contains(name)};
+            for (int i=0;i<4;i++) if (flags[i]) counts[i]++;
+            var row=new StringBuilder("kind\t"+name+"\t"+t.getCategory().name()+"\t"+fp(d.width())+"\t"+fp(d.height())+"\t"+fp(d.eyeHeight()));
+            for (boolean flag:flags) row.append('\t').append(flag);
+            for (var h:attributes) row.append('\t').append(s.hasAttribute(h)?String.format("%016x",Double.doubleToRawLongBits(s.getBaseValue(h))):"-");
+            rows.add(row.toString());
+        }
+        if (rows.size()!=86) throw new AssertionError(rows.size()+" kinds, not 86");
+        var lines=new ArrayList<String>(List.of(
+            cite(DefaultAttributes.class,"getSupplier"),cite(DefaultAttributes.class,"hasSupplier"),
+            cite(AttributeSupplier.class,"hasAttribute"),cite(AttributeSupplier.class,"getBaseValue"),
+            cite(EntityType.class,"getDimensions"),cite(EntityType.class,"fireImmune"),
+            cite(EntityType.class,"canSpawnFarFromPlayer"),cite(EntityType.class,"getCategory"),
+            cite(EntityDimensions.class,"eyeHeight"),cite(Mob.class,"aiStep")));
+        String version=SharedConstants.getCurrentVersion().name();
+        lines.add("# source: jar "+version+" data/minecraft/tags/entity_type/undead.json");
+        lines.add("# source: jar "+version+" data/minecraft/tags/entity_type/burn_in_daylight.json");
+        lines.addAll(List.of(
+            "# mob_kinds.tsv: one row per kind outside MISC with a `DefaultAttributes` supplier, in registry",
+            "# order. Floats are raw bits (f32 = 8 hex, f64 = 16); an attribute is the supplier's base value,",
+            "# or `-` where the supplier lacks it. `undead` and `burns` are the `undead` and `burn_in_daylight`",
+            "# tags; `Mob.aiStep` reads the second.",
+            "# Generated by engine/world/tools/ModelTable.java --mob-kinds.",
+            "# kind\tname\tcategory\twidth\theight\teye\tfire_immune\tfar_spawn\tundead\tburns\t"
+                +attributes.stream().map(h -> BuiltInRegistries.ATTRIBUTE.getKey(h.value()).getPath()).collect(Collectors.joining("\t"))));
+        lines.addAll(rows);
+        Files.write(out,lines);
+        System.err.println(rows.size()+" kinds; "+counts[0]+" fire immune, "+counts[1]+" far-spawn, "+counts[2]+" undead, "+counts[3]+" burn");
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion(); Bootstrap.bootStrap();
         if (args[0].equals("--shapes")) { shapes(Path.of(args[1]),Arrays.copyOfRange(args,2,args.length)); return; }
@@ -446,6 +511,7 @@ public final class ModelTable {
         if (args[0].equals("--cell-rules")) { writeCellRules(Path.of(args[1]),Path.of(args[2])); return; }
         if (args[0].equals("--block-props")) { writeBlockProps(Path.of(args[1])); return; }
         if (args[0].equals("--mob-effects")) { writeMobEffects(Path.of(args[1])); return; }
+        if (args[0].equals("--mob-kinds")) { writeMobKinds(Path.of(args[1])); return; }
         var rows=new TreeMap<String,String>();
         // Each registry state lands in one bucket of its block: "modeled", or the reason it is refused.
         var census=new TreeMap<String,Integer>();

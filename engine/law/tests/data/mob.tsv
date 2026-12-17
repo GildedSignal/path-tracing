@@ -133,10 +133,10 @@ offset 0 0 0 -10 -7 -10 jar:RandomPos.generateRandomDirection
 offset 10 7 10 0 0 0 jar:RandomPos.generateRandomDirection
 offset 20 14 20 10 7 10 jar:RandomPos.generateRandomDirection
 offset 3 2 5 -7 -5 -5 jar:RandomPos.generateRandomDirection
-point 10 7 10 3fe0000000000000 0000000000000000 3fe0000000000000 derived:engine/law/src/mob.rs:1192
-point 0 0 0 c023000000000000 c01c000000000000 c023000000000000 derived:engine/law/src/mob.rs:1192
-point 20 14 20 4025000000000000 401c000000000000 4025000000000000 derived:engine/law/src/mob.rs:1192
-point 3 2 5 c01a000000000000 c014000000000000 c012000000000000 derived:engine/law/src/mob.rs:1192
+point 10 7 10 3fe0000000000000 0000000000000000 3fe0000000000000 derived:engine/law/src/mob.rs:1029
+point 0 0 0 c023000000000000 c01c000000000000 c023000000000000 derived:engine/law/src/mob.rs:1029
+point 20 14 20 4025000000000000 401c000000000000 4025000000000000 derived:engine/law/src/mob.rs:1029
+point 3 2 5 c01a000000000000 c014000000000000 c012000000000000 derived:engine/law/src/mob.rs:1029
 row allay 3fb99999a0000000 4030000000000000 3f19999a 3fdae147a0000000 3eb33333 3f19999a 3eb851ec - 0 jar:Allay.createAttributes
 row armadillo 3fc1eb851eb851ec 4030000000000000 3f19999a 3fdae147a0000000 3f333333 3f266666 3e851eb8 - 0 jar:Armadillo.createAttributes
 row axolotl 3ff0000000000000 4030000000000000 3f800000 3fdae147a0000000 3f400000 3ed70a3d 3e8cd9e8 - 0 jar:Axolotl.createAttributes
@@ -174,7 +174,7 @@ row endermite 3fd0000000000000 4030000000000000 3f19999a 3fdae147a0000000 3ecccc
 goal endermite 0 melee 3ff0000000000000 - - - jar:Endermite.registerGoals
 goal endermite 1 wander 3ff0000000000000 120 10 7 jar:Endermite.registerGoals
 row ender_dragon 3fe6666666666666 4030000000000000 3f19999a 3fdae147a0000000 41800000 41000000 40d9999a - 0 jar:EnderDragon.createAttributes
-row evoker 3fe0000000000000 4028000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fd428f7 - 0 jar:Evoker.createAttributes
+row evoker 3fe0000000000000 4028000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fd428f6 - 0 jar:Evoker.createAttributes
 row fox 3fd3333340000000 4040000000000000 3f19999a 3fdae147a0000000 3f19999a 3f333333 3ecccccd - 0 jar:Fox.createAttributes
 goal fox 0 leap 3ecccccd - - - jar:Fox.registerGoals
 goal fox 1 wander 3ff0000000000000 120 10 7 jar:Fox.registerGoals
@@ -191,7 +191,7 @@ goal horse 0 wander 3fe6666666666666 120 10 7 jar:AbstractHorse.registerGoals
 row husk 3fcd70a3e0000000 4041800000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fdeb852 40400000 20 jar:Zombie.createAttributes
 goal husk 0 melee 3ff0000000000000 - - - jar:Zombie.addBehaviourGoals
 goal husk 1 wander 3ff0000000000000 120 10 7 jar:Zombie.addBehaviourGoals
-row illusioner 3fe0000000000000 4032000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fd428f7 - 0 jar:Illusioner.createAttributes
+row illusioner 3fe0000000000000 4032000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fd428f6 - 0 jar:Illusioner.createAttributes
 row llama 3fc6666660000000 4030000000000000 3f800000 3fe0000000000000 3f666666 3fef5c29 3fe3645a - 0 jar:Llama.createAttributes
 goal llama 0 ranged 3ff4000000000000 40 41a00000 - jar:Llama.registerGoals
 goal llama 1 wander 3fe6666666666666 120 10 7 jar:Llama.registerGoals
@@ -214,7 +214,7 @@ row pig 3fd0000000000000 4030000000000000 3f19999a 3fdae147a0000000 3f666666 3f6
 goal pig 0 wander 3ff0000000000000 120 10 7 jar:Pig.registerGoals
 row piglin 3fd6666660000000 4030000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fe51eb8 - 0 jar:Piglin.createAttributes
 row piglin_brute 3fd6666660000000 4028000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fe51eb8 - 0 jar:PiglinBrute.createAttributes
-row pillager 3fd6666660000000 4040000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fd428f7 - 0 jar:Pillager.createAttributes
+row pillager 3fd6666660000000 4040000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fd428f6 - 0 jar:Pillager.createAttributes
 row polar_bear 3fd0000000000000 4034000000000000 3f19999a 3fdae147a0000000 3fb33333 3fb33333 3f9851ec - 0 jar:PolarBear.createAttributes
 row pufferfish 3fe6666666666666 4030000000000000 3f19999a 3fdae147a0000000 3f333333 3f333333 3ee8f5c3 - 0 jar:AbstractFish.createAttributes
 row rabbit 3fd3333340000000 4030000000000000 3f19999a 3fdae147a0000000 3efae148 3f19999a 3f170a3d - 0 jar:Rabbit.createAttributes
@@ -247,7 +247,7 @@ row trader_llama 3fc6666660000000 4030000000000000 3f800000 3fe0000000000000 3f6
 row tropical_fish 3fe6666666666666 4030000000000000 3f19999a 3fdae147a0000000 3f000000 3ecccccd 3e851eb8 - 0 jar:AbstractFish.createAttributes
 row turtle 3fd0000000000000 4030000000000000 3f800000 3fdae147a0000000 3f99999a 3ecccccd 3eae147b - 0 jar:Turtle.createAttributes
 row vex 3fe6666666666666 4030000000000000 3f19999a 3fdae147a0000000 3ecccccd 3f4ccccd 3f04cccd - 0 jar:Vex.createAttributes
-row vindicator 3fd6666660000000 4028000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fd428f7 40a00000 20 jar:Vindicator.createAttributes
+row vindicator 3fd6666660000000 4028000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fd428f6 40a00000 20 jar:Vindicator.createAttributes
 goal vindicator 0 melee 3ff0000000000000 - - - jar:Vindicator.registerGoals
 row wandering_trader 3fe6666666666666 4030000000000000 3f19999a 3fdae147a0000000 3f19999a 3ff9999a 3fcf5c29 - 0 jar:Mob.createAttributes
 goal wandering_trader 0 wander 3fd6666666666666 120 10 7 jar:WanderingTrader.registerGoals

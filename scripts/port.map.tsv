@@ -18,92 +18,92 @@ random-tick	silo	module:engine/law/src/growth.rs::age_cycle	why-not-a-row: a ran
 spawn-cycle	absent	-	named-in: engine/law/src/population.rs — the relaxation (attempts, cap, lifetime) is carried, but no jar row, recording or witness fixes NaturalSpawner's numbers, so no spawn is claimed
 weather	silo	module:engine/law/src/weather.rs::temperature_at	why-not-a-row: rain is a world-wide clock with a biome temperature, not a property of a cell. folds when clock carries a global period and the biome temperature becomes a row
 lightning	row	module:engine/law/src/weather.rs::lightning_strikes	a strike is a row of the weather generator: a draw, a fire, a spread
-allay	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-armadillo	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-axolotl	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-bat	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-bee	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-blaze	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-bogged	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-breeze	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-camel	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-camel_husk	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-cat	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-cave_spider	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-chicken	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-cod	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-cow	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::GRAZER over its own JavaRandom (random/cow_idle_400, cow_drop_3-min)
-creaking	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-creeper	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-dolphin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-donkey	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-drowned	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-elder_guardian	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-ender_dragon	row	module:engine/law/src/dragon.rs::PHASES	a body with the sweep off and a phase table: the eleven phase rows, the 24-station ring, the transitions and the fight's cadences (dragon_witness); not carried, named in dragon.rs: findPath's A*, the flight integrator, the parts' boxes
-enderman	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-endermite	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-evoker	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-fox	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-frog	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-ghast	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-giant	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-glow_squid	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-goat	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-guardian	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-happy_ghast	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-hoglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-horse	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-husk	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-illusioner	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-llama	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-magma_cube	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-mooshroom	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-mule	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-nautilus	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-ocelot	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-panda	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-parched	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-parrot	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-phantom	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-pig	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::GRAZER over its own JavaRandom (pig_drop_3-min)
-piglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-piglin_brute	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-pillager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-polar_bear	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-pufferfish	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-rabbit	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-ravager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-salmon	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-sheep	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-shulker	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-silverfish	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-skeleton	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::SKELETON_SCHEDULE over its own JavaRandom (skeleton_in_daylight-min)
-skeleton_horse	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-slime	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-sniffer	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-spider	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-squid	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-stray	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-strider	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-sulfur_cube	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-tadpole	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-trader_llama	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-tropical_fish	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-turtle	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-vex	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-vindicator	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-wandering_trader	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-warden	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-witch	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-entity:wither	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-wither_skeleton	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-wolf	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-zoglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-zombie	row	table:mob.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::ZOMBIE_SCHEDULE over its own JavaRandom (zombie_drop_3-min)
-zombie_horse	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-zombie_nautilus	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-zombie_villager	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
-zombified_piglin	row	table:mob.tsv#mob_witness	a kind row of the mob generator; the rows are the jar's attributes and goals, and no host reaches it in sim yet
+allay	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+armadillo	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+axolotl	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+bat	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+bee	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+blaze	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+bogged	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+breeze	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+camel	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+camel_husk	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+cat	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+cave_spider	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+chicken	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+cod	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+cow	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::GRAZER over its own JavaRandom (random/cow_idle_400, cow_drop_3-min)
+creaking	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+creeper	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+dolphin	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+donkey	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+drowned	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+elder_guardian	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+ender_dragon	row	module:engine/law/src/dragon.rs::PHASES	a body with the sweep off and a phase table: the eleven phase rows, the 24-station ring, the transitions and the fight's cadences (dragon_witness), the sitting's flame count, the attacker gate of hurt and the ring's 5/15/5 lift; not carried, named in dragon.rs: findPath's A*, the flight integrator, the parts' boxes
+enderman	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+endermite	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+evoker	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+fox	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+frog	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+ghast	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+giant	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+glow_squid	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+goat	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+guardian	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+happy_ghast	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+hoglin	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+horse	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+husk	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+illusioner	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+llama	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+magma_cube	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+mooshroom	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+mule	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+nautilus	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+ocelot	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+panda	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+parched	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+parrot	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+phantom	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+pig	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::GRAZER over its own JavaRandom (pig_drop_3-min)
+piglin	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+piglin_brute	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+pillager	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+polar_bear	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+pufferfish	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+rabbit	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+ravager	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+salmon	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+sheep	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+shulker	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+silverfish	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+skeleton	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::SKELETON_SCHEDULE over its own JavaRandom (skeleton_in_daylight-min)
+skeleton_horse	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+slime	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+sniffer	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+spider	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+squid	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+stray	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+strider	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+sulfur_cube	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+tadpole	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+trader_llama	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+tropical_fish	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+turtle	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+vex	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+vindicator	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+wandering_trader	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+warden	row	module:engine/law/src/world_hooks.rs::warden_tick	a body row of the world hooks (row 11): the anger table and its decay, the darkness and anger cadences, canTargetEntity's nine gates, the digging gates, the sonic boom (world_hooks_witness); its kind numbers are its mob_kinds.tsv row; its Brain is not carried
+witch	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+entity:wither	row	module:engine/law/src/world_hooks.rs::wither_spawn_phase	a body row of the world hooks (row 10): the spawn phase and its bar, the last tick's blast, the half-health shield, hurtServer's five refusals, the flight, the three heads and their clocks, the block-breaking counter (world_hooks_witness); its kind numbers are its mob_kinds.tsv row
+wither_skeleton	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+wolf	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+zoglin	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+zombie	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator; its AI is the schedule row mob::ZOMBIE_SCHEDULE over its own JavaRandom (zombie_drop_3-min)
+zombie_horse	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+zombie_nautilus	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+zombie_villager	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
+zombified_piglin	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its mob_kinds.tsv row, read from the jar by ModelTable --mob-kinds; its goals are mob.rs's rows, and no host reaches it in sim yet
 item	silo	module:engine/law/src/items.rs::tick	why-not-a-row: an item's clock (pickup delay, despawn, merge, a stack's count) is its own module. folds when body takes a resting body with a lifetime and a count
 experience_orb	row	table:experience.tsv#experience_witness	a value row of the experience generator
 ender_pearl	row	module:engine/law/src/pearl.rs::pearl_tick	the body row `THROWABLE` (gravity 0.03, drag 0.99, 0.8 in water) advanced with `body::trace` as its move; what stays is the landing row (teleport to `old_pos`, reset fall, 5.0) and its 0.25 box
@@ -115,9 +115,17 @@ glow_item_frame	row	table:decoration.tsv#decoration_witness	a kind row of the de
 painting	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
 armor_stand	row	table:decoration.tsv#decoration_witness	a kind row of the decoration table: a box, a facing and a drop
 arrow	row	module:engine/law/src/projectiles.rs::arrow_free_tick	the body row `ARROW` (gravity 0.05, drag 0.99, 0.6 in water) advanced `G M D` across the medium (`Medium::Crossing`); its aim is `body::Launch::along` (the crossbow turns the view first), and the crit and punch are rows of `projectiles_redstone.tsv`
+spectral_arrow	row	module:engine/law/src/projectiles.rs::spectral_glow	the arrow row with one more hit: GLOWING 200/0 (projectiles_witness)
+trident	row	module:engine/law/src/projectiles.rs::trident_return_step	the arrow row over water inertia 0.99: the loyalty clamp, dealtDamage past four ground ticks, the return tick, the deflect, the pickup (projectiles_witness)
+shulker_bullet	row	module:engine/law/src/projectiles.rs::shulker_bullet_select	a body row with its own steering: the grow-and-chase, the 0.04 fall, selectNextMoveDirection's draw order, levitation 200/0 (projectiles_witness)
+wither_skull	row	module:engine/law/src/projectiles.rs::wither_skull_body	the hurting-projectile row at 0.73 inertia when dangerous: its damage, heal, wither by difficulty, resistance cap and power-1 burst (projectiles_witness)
+iron_golem	row	module:engine/law/src/world_hooks.rs::iron_golem_damage	a body row of the world hooks (row 12): the halved-plus-drawn damage, the 0.4 lift, the crackiness bands, the ingot's repair, the flower, the anger band (world_hooks_witness); its kind is MISC, so mob_kinds.tsv holds no row for it
+BedBlock	row	module:engine/law/src/interact.rs::bed_use	a row of the use-on table: the click folds to the head and reads the level's bed rule; its placement is place.rs's two-cell row (interact_witness, place_witness); sleeping is not carried
+RespawnAnchorBlock	row	module:engine/law/src/interact.rs::anchor_use_item_on	a row of the use-on table: it charges on glowstone or hands the click to the other hand (interact_witness); the charge band and the empty-hand answer are player::death's rows
+TorchBlock	row	module:engine/law/src/place.rs::torch_get_state_for_placement	a row of the placement table: the floor state on the attachment axis, or the wall state from the first sturdy wall the look offers (place_witness)
 small_fireball	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
 fireball	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
-dragon_fireball	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
+dragon_fireball	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table; its splash, its cloud's radius per tick and its reposition are projectiles.rs's rows (projectiles_witness)
 wind_charge	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table: a burst radius and a push
 breeze_wind_charge	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
 acacia_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface a body rides that ignores falls, with seats and a paddle. folds when body takes a carried surface and the paddle becomes a row
@@ -140,13 +148,13 @@ spruce_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: a boat is a surface 
 spruce_chest_boat	silo	table:boat.tsv#boat_witness	why-not-a-row: as the boat, with one more seat slot. folds when body takes a carried surface and the paddles become rows
 bamboo_raft	silo	table:boat.tsv#boat_witness	why-not-a-row: a raft is the boat generator under another material row. folds when body takes a carried surface and the material becomes a row
 bamboo_chest_raft	silo	table:boat.tsv#boat_witness	why-not-a-row: as the raft, with a chest seat. folds when body takes a carried surface and the seat becomes a row
-minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: a cart on a rail is a body on a curve with a velocity handoff. folds when rail_wire becomes a row of body and the curve is a row of its own
-chest_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
-furnace_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
-hopper_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
-tnt_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
-spawner_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
-command_block_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row
+minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: a cart on a rail is a body on a curve with a velocity handoff. folds when rail_wire becomes a row of body and the curve is a row of its own; the cart's facing (OldMinecartBehavior.tick) and the furnace's draw are judged against nature (minecart_nature_witness)
+chest_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row; the cart's facing (OldMinecartBehavior.tick) and the furnace's draw are judged against nature (minecart_nature_witness)
+furnace_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row; the cart's facing (OldMinecartBehavior.tick) and the furnace's draw are judged against nature (minecart_nature_witness)
+hopper_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row; the cart's facing (OldMinecartBehavior.tick) and the furnace's draw are judged against nature (minecart_nature_witness)
+tnt_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row; the cart's facing (OldMinecartBehavior.tick) and the furnace's draw are judged against nature (minecart_nature_witness)
+spawner_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row; the cart's facing (OldMinecartBehavior.tick) and the furnace's draw are judged against nature (minecart_nature_witness)
+command_block_minecart	silo	table:rail_wire.tsv#rail_wire_witness	why-not-a-row: the minecart row with one more hand. folds when the minecart row folds and the hand becomes a row; the cart's facing (OldMinecartBehavior.tick) and the furnace's draw are judged against nature (minecart_nature_witness)
 FireBlock	row	table:fire.tsv#fire_witness	a cell row: 512 age states, and what it takes to catch and to burn is the block's own odds column (burn.tsv)
 SoulFireBlock	row	table:fire.tsv#fire_witness	the same row as fire, one block name apart
 LiquidBlock	reduced	table:fluid_flow.tsv#fluid_flow_witness	absorbed-by: fluid; its rows (settle, down, outward, contact) are the fluid row of the closure, and fluid_flow.rs was deleted because fluid.rs carries them
@@ -372,7 +380,7 @@ end_crystal	row	module:engine/law/src/crystal.rs::HEAL_TICKS	a crystal is a body
 # unplaced: engine/law/src/codec_planes.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/codec_proof.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/codec_state.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
-# unplaced: engine/law/src/combat.rs — its mechanism is placed by table:combat_explosion.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/combat.rs — its mechanism is placed by table:combat_explosion.tsv; the sweep's fan-out and the shield's wear are its rows with no census row (the census holds no sword or shield); the module is the code path, not a census row
 # unplaced: engine/law/src/core.rs — the player's tick: the chain every resource row is called from, a generator the law is built from, not a mechanism of nature
 # unplaced: engine/law/src/containers.rs — its mechanism is placed by table:containers.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/cooking.rs — its mechanism is placed by table:cooking.tsv; the module is the code path, not a census row
@@ -395,7 +403,8 @@ end_crystal	row	module:engine/law/src/crystal.rs::HEAL_TICKS	a crystal is a body
 # unplaced: engine/law/src/lib.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/light.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/math.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
-# unplaced: engine/law/src/mob.rs — the mob generator: its kinds are placed by table:mob.tsv; the module is the code path, not a census row
+# unplaced: engine/law/src/mob.rs — the mob generator: its kinds are placed by table:mob_kinds.tsv; the module is the code path, not a census row
+# unplaced: engine/law/tests/data/mob.tsv — the mob generator's goal rules and cadences over its two judged kinds, cow and zombie (mob_witness, mob_calendar); the kinds themselves are mob_kinds.tsv's rows
 # unplaced: engine/law/src/minecart.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/mining.rs — its mechanism is placed by table:mining_tool_rules.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/mounts.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one

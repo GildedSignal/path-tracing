@@ -39,8 +39,8 @@
 //! ## The kinds
 //!
 //! `KINDS` holds the 86 kinds `EntityTypes` registers outside `MISC`, in registry-id order, each a
-//! `const Row` read from the jar: `createAttributes`' numbers, `EntityTypes.<kind>`'s box and eye,
-//! and the goals its selectors hold. A row names a goal only where a [`Rule`] implements it —
+//! `const Row` read from the jar: its numbers are its `tests/data/mob_kinds.tsv` row ([`kind`]), and
+//! its goals are the ones its selectors hold. A row names a goal only where a [`Rule`] implements it —
 //! `Rule::Stroll` for `WaterAvoidingRandomStrollGoal(mob, speed)`, `Rule::Melee` for
 //! `MeleeAttackGoal` and its one named subclass `ZombieAttackGoal`, `Rule::Leap` for
 //! `LeapAtTargetGoal` and `Rule::Ranged` for `RangedAttackGoal` over a kind whose
@@ -129,846 +129,480 @@ pub const RANGED_SEEN: i32 = 5;
 /// 0.1, scaled when a living non-player caused it. The amount is the attacker's.
 pub const MOB_ATTACK: Hit = Hit { amount: 0.0, fire: false, armor: true, effects: true, fall: false, exhaustion: 0.1 };
 
-/// `AbstractCow.createAttributes` over `Animal.createAnimalAttributes` and `Mob.createMobAttributes`
-/// (MAX_HEALTH 10, MOVEMENT_SPEED 0.2f, FOLLOW_RANGE 16, TEMPT_RANGE 10), `EntityTypes.COW`'s box
-/// and eye, and `AbstractCow.registerGoals`' one moving goal: the wander at priority 5. Its other
+/// The jar's kinds, one `kind` row each, written by `engine/world/tools/ModelTable.java --mob-kinds`:
+/// read at compile time, so a row the table lacks or a column it renames fails the build.
+const KIND_TABLE: &[u8] = include_bytes!("../tests/data/mob_kinds.tsv");
+
+/// Whether the field at `at` is `word`, ending at a tab or the line's end.
+const fn is(at: usize, word: &[u8]) -> bool {
+    let mut k = 0;
+    while k < word.len() {
+        if at + k >= KIND_TABLE.len() || KIND_TABLE[at + k] != word[k] { return false; }
+        k += 1;
+    }
+    at + k == KIND_TABLE.len() || matches!(KIND_TABLE[at + k], b'\t' | b'\r' | b'\n')
+}
+
+/// The start of field `n` of the line at `at`.
+const fn field(mut at: usize, mut n: usize) -> usize {
+    while n > 0 {
+        assert!(KIND_TABLE[at] != b'\n', "mob_kinds.tsv: a row is shorter than its column words");
+        if KIND_TABLE[at] == b'\t' { n -= 1; }
+        at += 1;
+    }
+    at
+}
+
+/// The start of the first line whose field `n` is `word` and whose first field is `first`.
+const fn line(first: &[u8], n: usize, word: &[u8]) -> usize {
+    let mut at = 0;
+    while at < KIND_TABLE.len() {
+        if is(at, first) && is(field(at, n), word) { return at; }
+        while at < KIND_TABLE.len() && KIND_TABLE[at] != b'\n' { at += 1; }
+        at += 1;
+    }
+    panic!("mob_kinds.tsv has no such row")
+}
+
+/// The column a word names in the table's `# kind` comment.
+const fn column(word: &[u8]) -> usize {
+    let head = line(b"# kind", 0, b"# kind");
+    let mut n = 1;
+    while !is(field(head, n), word) { n += 1; }
+    n
+}
+
+/// The raw bits a row holds in `column`, in hex.
+const fn bits(row: usize, column: usize) -> u64 {
+    let (mut at, mut out) = (field(row, column), 0u64);
+    while at < KIND_TABLE.len() && KIND_TABLE[at].is_ascii_hexdigit() {
+        let d = KIND_TABLE[at];
+        out = out * 16 + (if d <= b'9' { d - b'0' } else { (d | 32) - b'a' + 10 }) as u64;
+        at += 1;
+    }
+    assert!(at < KIND_TABLE.len() && matches!(KIND_TABLE[at], b'\t' | b'\r' | b'\n'), "mob_kinds.tsv: not raw bits");
+    out
+}
+
+/// A kind's [`Row`]: its numbers from its `mob_kinds.tsv` row, and the goals a [`Rule`] holds. A
+/// kind that holds `Rule::Melee` hits with its `attack_damage`, every `MeleeAttackGoal.attackInterval`
+/// (20) ticks.
+const fn kind(name: &str, goals: &'static [Slot]) -> Row {
+    let row = line(b"kind", 1, name.as_bytes());
+    let mut melee = false;
+    let mut i = 0;
+    while i < goals.len() {
+        melee |= matches!(goals[i].rule, Rule::Melee { .. });
+        i += 1;
+    }
+    Row {
+        speed: f64::from_bits(bits(row, column(b"movement_speed"))),
+        follow: f64::from_bits(bits(row, column(b"follow_range"))),
+        step: f64::from_bits(bits(row, column(b"step_height"))) as f32,
+        jump: f64::from_bits(bits(row, column(b"jump_strength"))),
+        width: f32::from_bits(bits(row, column(b"width")) as u32),
+        height: f32::from_bits(bits(row, column(b"height")) as u32),
+        eye: f32::from_bits(bits(row, column(b"eye")) as u32),
+        hit: if melee { Some(Hit { amount: f64::from_bits(bits(row, column(b"attack_damage"))) as f32, ..MOB_ATTACK }) } else { None },
+        attack_interval: if melee { 20 } else { 0 },
+        goals,
+    }
+}
+
+/// `EntityTypes.COW`: `AbstractCow.registerGoals`' one moving goal: the wander at priority 5. Its other
 /// seven goals need a player holding wheat, a calf, a partner or a hurt of its own, which a lone cow
 /// on a plain does not have.
-pub const COW: Row = Row {
-    speed: 0.2f32 as f64,
-    follow: 16.0,
-    step: 0.6,
-    jump: 0.42f32 as f64,
-    width: 0.9,
-    height: 1.4,
-    eye: 1.3,
-    hit: None,
-    attack_interval: 0,
-    goals: &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const COW: Row = kind("minecraft:cow", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Zombie.createAttributes` over `Monster.createMonsterAttributes` and `Mob.createMobAttributes`
-/// (FOLLOW_RANGE 35, MOVEMENT_SPEED 0.23f, ATTACK_DAMAGE 3, ARMOR 2), `EntityTypes.ZOMBIE`'s box and
-/// eye, and `Zombie.addBehaviourGoals`' two moving goals: the attack at priority 3 and the same
+/// `EntityTypes.ZOMBIE`: `Zombie.addBehaviourGoals`' two moving goals: the attack at priority 3 and the same
 /// wander row a cow holds at priority 7. The target goal that feeds the attack is
 /// `NearestAttackableTargetGoal(Player, mustSee = true)` at priority 2, one draw in five.
-pub const ZOMBIE: Row = Row {
-    speed: 0.23f32 as f64,
-    follow: 35.0,
-    step: 0.6,
-    jump: 0.42f32 as f64,
-    width: 0.6,
-    height: 1.95,
-    eye: 1.74,
-    hit: Some(Hit { amount: 3.0, ..MOB_ATTACK }),
-    attack_interval: 20,
-    goals: &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const ZOMBIE: Row = kind("minecraft:zombie", &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Allay` (MOVEMENT_SPEED 0.10000000149011612, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.ALLAY`'s 0.35 x 0.6 box and 0.36 eye.
+/// `EntityTypes.ALLAY`.
 /// Its own selectors hold no goal at all.
-pub const ALLAY: Row = Row {
-    speed: 0.10000000149011612, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.35, height: 0.6, eye: 0.36,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const ALLAY: Row = kind("minecraft:allay", &[]);
 
-/// `Armadillo` (MOVEMENT_SPEED 0.14, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.ARMADILLO`'s 0.7 x 0.65 box and 0.26 eye.
+/// `EntityTypes.ARMADILLO`.
 /// Its own selectors hold no goal at all.
-pub const ARMADILLO: Row = Row {
-    speed: 0.14, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.7, height: 0.65, eye: 0.26,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const ARMADILLO: Row = kind("minecraft:armadillo", &[]);
 
-/// `Axolotl` (MOVEMENT_SPEED 1.0, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.AXOLOTL`'s 0.75 x 0.42 box and 0.2751 eye.
+/// `EntityTypes.AXOLOTL`.
 /// Its own selectors hold no goal at all.
-pub const AXOLOTL: Row = Row {
-    speed: 1.0, follow: 16.0, step: 1.0, jump: 0.41999998688697815,
-    width: 0.75, height: 0.42, eye: 0.2751,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const AXOLOTL: Row = kind("minecraft:axolotl", &[]);
 
-/// `Bat` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.BAT`'s 0.5 x 0.9 box and 0.45 eye.
+/// `EntityTypes.BAT`.
 /// Its own selectors hold no goal at all.
-pub const BAT: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.5, height: 0.9, eye: 0.45,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const BAT: Row = kind("minecraft:bat", &[]);
 
-/// `Bee` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.BEE`'s 0.55 x 0.5 box and 0.3 eye.
+/// `EntityTypes.BEE`.
 /// No other goal its selectors hold has a row yet: Bee$BeeAttackGoal(0) Bee$BeeEnterHiveGoal(1) BreedGoal(2) TemptGoal(3) Bee$ValidateHiveGoal(3) Bee$ValidateFlowerGoal(3) FollowParentGoal(5) Bee$BeeLocateHiveGoal(5) Bee$BeeGrowCropGoal(7) Bee$BeeWanderGoal(8) FloatGoal(9).
 /// Its target goals, which the caller's foe slice stands in for: Bee$BeeHurtByOtherGoal(1) Bee$BeeBecomeAngryTargetGoal(2) ResetUniversalAngerTargetGoal(3).
-pub const BEE: Row = Row {
-    speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.55, height: 0.5, eye: 0.3,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const BEE: Row = kind("minecraft:bee", &[]);
 
-/// `Blaze` (MOVEMENT_SPEED 0.23000000417232513, FOLLOW_RANGE 48.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 6.0), `EntityTypes.BLAZE`'s 0.6 x 1.8 box and 1.53 eye.
+/// `EntityTypes.BLAZE`.
 /// No other goal its selectors hold has a row yet: Blaze$BlazeAttackGoal(4) MoveTowardsRestrictionGoal(5) WaterAvoidingRandomStrollGoal(7) LookAtPlayerGoal(8) RandomLookAroundGoal(8).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2).
-pub const BLAZE: Row = Row {
-    speed: 0.23000000417232513, follow: 48.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.8, eye: 1.53,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const BLAZE: Row = kind("minecraft:blaze", &[]);
 
-/// `Bogged` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.BOGGED`'s 0.6 x 1.99 box and 1.74 eye, and `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
+/// `EntityTypes.BOGGED`: `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: RestrictSunGoal(2) FleeSunGoal(3) AvoidEntityGoal(3) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3).
-pub const BOGGED: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.99, eye: 1.74,
-    hit: None, attack_interval: 0,
-    goals: &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const BOGGED: Row = kind("minecraft:bogged", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Breeze` (MOVEMENT_SPEED 0.6299999952316284, FOLLOW_RANGE 24.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.BREEZE`'s 0.6 x 1.77 box and 1.3452 eye.
+/// `EntityTypes.BREEZE`.
 /// Its own selectors hold no goal at all.
-pub const BREEZE: Row = Row {
-    speed: 0.6299999952316284, follow: 24.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.77, eye: 1.3452,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const BREEZE: Row = kind("minecraft:breeze", &[]);
 
-/// `Camel` (MOVEMENT_SPEED 0.09000000357627869, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.5, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.CAMEL`'s 1.7 x 2.375 box and 2.275 eye.
+/// `EntityTypes.CAMEL`.
 /// Its own selectors hold no goal at all.
-pub const CAMEL: Row = Row {
-    speed: 0.09000000357627869, follow: 16.0, step: 1.5, jump: 0.41999998688697815,
-    width: 1.7, height: 2.375, eye: 2.275,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const CAMEL: Row = kind("minecraft:camel", &[]);
 
-/// `Camel` (MOVEMENT_SPEED 0.09000000357627869, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.5, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.CAMEL_HUSK`'s 1.7 x 2.375 box and 2.275 eye.
+/// `EntityTypes.CAMEL_HUSK`.
 /// Its own selectors hold no goal at all.
-pub const CAMEL_HUSK: Row = Row {
-    speed: 0.09000000357627869, follow: 16.0, step: 1.5, jump: 0.41999998688697815,
-    width: 1.7, height: 2.375, eye: 2.275,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const CAMEL_HUSK: Row = kind("minecraft:camel_husk", &[]);
 
-/// `Cat` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.CAT`'s 0.6 x 0.7 box and 0.35 eye, and `Cat.registerGoals`'s first goal a `Rule` holds: the leap at 8, with `yd` `0.3f`.
+/// `EntityTypes.CAT`: `Cat.registerGoals`'s first goal a `Rule` holds: the leap at 8, with `yd` `0.3f`.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) TamableAnimal$TamableAnimalPanicGoal(1) SitWhenOrderedToGoal(2) Cat$CatRelaxOnOwnerGoal(3) CatLieOnBedGoal(5) FollowOwnerGoal(6) CatSitOnBlockGoal(7) OcelotAttackGoal(9) BreedGoal(10) WaterAvoidingRandomStrollGoal(11) LookAtPlayerGoal(12).
 /// Its stroll is `WaterAvoidingRandomStrollGoal(this, 0.8, 1.0000001E-5f)`: the third argument is the water test's probability, which `stroll_point` holds at `0.001f`, so a `Stroll` row here would take the wrong branch once in a hundred thousand draws. Named, not faked.
 /// Its target goals, which the caller's foe slice stands in for: NonTameRandomTargetGoal(1) NonTameRandomTargetGoal(1).
-pub const CAT: Row = Row {
-    speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 0.7, eye: 0.35,
-    hit: None, attack_interval: 0,
-    goals: &[slot(8, JUMP | MOVE, Rule::Leap { yd: 0.3f32 })],
-};
+pub const CAT: Row = kind("minecraft:cat", &[slot(8, JUMP | MOVE, Rule::Leap { yd: 0.3f32 })]);
 
-/// `CaveSpider` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.CAVE_SPIDER`'s 0.7 x 0.5 box and 0.45 eye, and `Spider.registerGoals`'s rows: the leap at 3 (`yd` 0.4f) and the wander at 5.
+/// `EntityTypes.CAVE_SPIDER`: `Spider.registerGoals`'s rows: the leap at 3 (`yd` 0.4f) and the wander at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) AvoidEntityGoal(2) Spider$SpiderAttackGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) Spider$SpiderTargetGoal(2) Spider$SpiderTargetGoal(3).
-pub const CAVE_SPIDER: Row = Row {
-    speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.7, height: 0.5, eye: 0.45,
-    hit: None, attack_interval: 0,
-    goals: &[slot(3, JUMP | MOVE, Rule::Leap { yd: 0.4f32 }), slot(5, MOVE, Rule::Stroll { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 })],
-};
+pub const CAVE_SPIDER: Row = kind("minecraft:cave_spider", &[slot(3, JUMP | MOVE, Rule::Leap { yd: 0.4f32 }), slot(5, MOVE, Rule::Stroll { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 })]);
 
-/// `Chicken` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.CHICKEN`'s 0.4 x 0.7 box and 0.644 eye, and `Chicken.registerGoals`'s row: `Stroll` at 5.
+/// `EntityTypes.CHICKEN`: `Chicken.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) PanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(7).
-pub const CHICKEN: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.4, height: 0.7, eye: 0.644,
-    hit: None, attack_interval: 0,
-    goals: &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const CHICKEN: Row = kind("minecraft:chicken", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `AbstractFish` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.COD`'s 0.5 x 0.3 box and 0.195 eye.
+/// `EntityTypes.COD`.
 /// No other goal its selectors hold has a row yet: FollowFlockLeaderGoal(5).
-pub const COD: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.5, height: 0.3, eye: 0.195,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const COD: Row = kind("minecraft:cod", &[]);
 
-/// `Creaking` (MOVEMENT_SPEED 0.4000000059604645, FOLLOW_RANGE 32.0, STEP_HEIGHT 1.0625, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.CREAKING`'s 0.9 x 2.7 box and 2.3 eye.
+/// `EntityTypes.CREAKING`.
 /// Its own selectors hold no goal at all.
-pub const CREAKING: Row = Row {
-    speed: 0.4000000059604645, follow: 32.0, step: 1.0625, jump: 0.41999998688697815,
-    width: 0.9, height: 2.7, eye: 2.3,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const CREAKING: Row = kind("minecraft:creaking", &[]);
 
-/// `Creeper` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.CREEPER`'s 0.6 x 1.7 box and 1.44500008 eye, and `Creeper.registerGoals`'s rows: `Melee` at 4 and `Stroll` at 5.
+/// `EntityTypes.CREEPER`: `Creeper.registerGoals`'s rows: `Melee` at 4 and `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) SwellGoal(2) AvoidEntityGoal(3) AvoidEntityGoal(3) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: NearestAttackableTargetGoal(1) HurtByTargetGoal(2).
-pub const CREEPER: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.7, eye: 1.44500008,
-    hit: Some(Hit { amount: 2.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(4, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(5, MOVE, Rule::Stroll { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 })],
-};
+pub const CREEPER: Row = kind("minecraft:creeper", &[slot(4, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(5, MOVE, Rule::Stroll { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 })]);
 
-/// `Dolphin` (MOVEMENT_SPEED 1.2000000476837158, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.DOLPHIN`'s 0.9 x 0.6 box and 0.3 eye, and `Dolphin.registerGoals`'s row: `Melee` at 6.
+/// `EntityTypes.DOLPHIN`: `Dolphin.registerGoals`'s row: `Melee` at 6.
 /// No other goal its selectors hold has a row yet: BreathAirGoal(0) TryFindWaterGoal(0) Dolphin$DolphinSwimToTreasureGoal(1) Dolphin$DolphinSwimWithPlayerGoal(2) RandomSwimmingGoal(4) RandomLookAroundGoal(4) LookAtPlayerGoal(5) DolphinJumpGoal(5) Dolphin$PlayWithItemsGoal(8) FollowPlayerRiddenEntityGoal(8) FollowPlayerRiddenEntityGoal(8) AvoidEntityGoal(9).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1).
-pub const DOLPHIN: Row = Row {
-    speed: 1.2000000476837158, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.9, height: 0.6, eye: 0.3,
-    hit: Some(Hit { amount: 3.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(6, MOVE | LOOK, Rule::Melee { speed_modifier: 1.2000000476837158 })],
-};
+pub const DOLPHIN: Row = kind("minecraft:dolphin", &[slot(6, MOVE | LOOK, Rule::Melee { speed_modifier: 1.2000000476837158 })]);
 
-/// `AbstractChestedHorse` (MOVEMENT_SPEED 0.17499999701976776, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.5), `EntityTypes.DONKEY`'s 1.3964844 x 1.5 box and 1.425 eye, and `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
+/// `EntityTypes.DONKEY`: `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) RunAroundLikeCrazyGoal(1) AbstractHorse$MountPanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(7) RandomLookAroundGoal(8) RandomStandGoal(9).
-pub const DONKEY: Row = Row {
-    speed: 0.17499999701976776, follow: 16.0, step: 1.0, jump: 0.5,
-    width: 1.3964844, height: 1.5, eye: 1.425,
-    hit: None, attack_interval: 0,
-    goals: &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })],
-};
+pub const DONKEY: Row = kind("minecraft:donkey", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })]);
 
-/// `Drowned` (MOVEMENT_SPEED 0.23000000417232513, FOLLOW_RANGE 35.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.DROWNED`'s 0.6 x 1.95 box and 1.74 eye, and `Zombie.addBehaviourGoals`'s rows: `Melee` at 3 and `Stroll` at 7.
+/// `EntityTypes.DROWNED`: `Zombie.addBehaviourGoals`'s rows: `Melee` at 3 and `Stroll` at 7.
 /// No other goal its selectors hold has a row yet: SpearUseGoal(2) Zombie$ZombieAttackTurtleEggGoal(4) MoveThroughVillageGoal(6) LookAtPlayerGoal(8) RandomLookAroundGoal(8).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(5).
-pub const DROWNED: Row = Row {
-    speed: 0.23000000417232513, follow: 35.0, step: 1.0, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.74,
-    hit: Some(Hit { amount: 3.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const DROWNED: Row = kind("minecraft:drowned", &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `ElderGuardian` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 8.0), `EntityTypes.ELDER_GUARDIAN`'s 1.9975 x 1.9975 box and 0.99875 eye.
+/// `EntityTypes.ELDER_GUARDIAN`.
 /// No other goal its selectors hold has a row yet: Guardian$GuardianAttackGoal(4) LookAtPlayerGoal(8) LookAtPlayerGoal(8) RandomLookAroundGoal(9).
 /// Its target goals, which the caller's foe slice stands in for: NearestAttackableTargetGoal(1).
-pub const ELDER_GUARDIAN: Row = Row {
-    speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 1.9975, height: 1.9975, eye: 0.99875,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const ELDER_GUARDIAN: Row = kind("minecraft:elder_guardian", &[]);
 
-/// `EnderMan` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 64.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 7.0), `EntityTypes.ENDERMAN`'s 0.6 x 2.9 box and 2.55 eye, and `EnderMan.registerGoals`'s row: `Melee` at 2.
+/// `EntityTypes.ENDERMAN`: `EnderMan.registerGoals`'s row: `Melee` at 2.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) EnderMan$EndermanFreezeWhenLookedAt(1) WaterAvoidingRandomStrollGoal(7) LookAtPlayerGoal(8) RandomLookAroundGoal(8) EnderMan$EndermanLeaveBlockGoal(10) EnderMan$EndermanTakeBlockGoal(11).
 /// Its target goals, which the caller's foe slice stands in for: EnderMan$EndermanLookForPlayerGoal(1) HurtByTargetGoal(2) NearestAttackableTargetGoal(3) ResetUniversalAngerTargetGoal(4).
-pub const ENDERMAN: Row = Row {
-    speed: 0.30000001192092896, follow: 64.0, step: 1.0, jump: 0.41999998688697815,
-    width: 0.6, height: 2.9, eye: 2.55,
-    hit: Some(Hit { amount: 7.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(2, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })],
-};
+pub const ENDERMAN: Row = kind("minecraft:enderman", &[slot(2, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })]);
 
-/// `Endermite` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.ENDERMITE`'s 0.4 x 0.3 box and 0.13 eye, and `Endermite.registerGoals`'s rows: `Melee` at 2 and `Stroll` at 3.
+/// `EntityTypes.ENDERMITE`: `Endermite.registerGoals`'s rows: `Melee` at 2 and `Stroll` at 3.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) ClimbOnTopOfPowderSnowGoal(1) LookAtPlayerGoal(7) RandomLookAroundGoal(8).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2).
-pub const ENDERMITE: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.4, height: 0.3, eye: 0.13,
-    hit: Some(Hit { amount: 2.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(2, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(3, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const ENDERMITE: Row = kind("minecraft:endermite", &[slot(2, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(3, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `EnderDragon` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.ENDER_DRAGON`'s 16.0 x 8.0 box and 6.80000019 eye.
+/// `EntityTypes.ENDER_DRAGON`.
 /// Its own selectors hold no goal at all.
-pub const ENDER_DRAGON: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 16.0, height: 8.0, eye: 6.80000019,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const ENDER_DRAGON: Row = kind("minecraft:ender_dragon", &[]);
 
-/// `Evoker` (MOVEMENT_SPEED 0.5, FOLLOW_RANGE 12.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.EVOKER`'s 0.6 x 1.95 box and 1.65750009 eye.
+/// `EntityTypes.EVOKER`.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) Evoker$EvokerCastingSpellGoal(1) AvoidEntityGoal(2) AvoidEntityGoal(3) Evoker$EvokerSummonSpellGoal(4) Evoker$EvokerAttackSpellGoal(5) Evoker$EvokerWololoSpellGoal(6) RandomStrollGoal(8) LookAtPlayerGoal(9) LookAtPlayerGoal(10).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3).
-pub const EVOKER: Row = Row {
-    speed: 0.5, follow: 12.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.65750009,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const EVOKER: Row = kind("minecraft:evoker", &[]);
 
-/// `Fox` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 32.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.FOX`'s 0.6 x 0.7 box and 0.4 eye, and `Fox.registerGoals`'s rows a `Rule` holds: the leap at 10 (`yd` 0.4f) and the wander at 11.
+/// `EntityTypes.FOX`: `Fox.registerGoals`'s rows a `Rule` holds: the leap at 10 (`yd` 0.4f) and the wander at 11.
 /// No other goal its selectors hold has a row yet: Fox$FoxFloatGoal(0) ClimbOnTopOfPowderSnowGoal(0) Fox$FaceplantGoal(1) Fox$FoxPanicGoal(2) Fox$FoxBreedGoal(3) AvoidEntityGoal(4) AvoidEntityGoal(4) AvoidEntityGoal(4) Fox$StalkPreyGoal(5) Fox$FoxPounceGoal(6) Fox$SeekShelterGoal(6) Fox$FoxMeleeAttackGoal(7) Fox$SleepGoal(7) Fox$FoxFollowParentGoal(8) Fox$FoxStrollThroughVillageGoal(9) Fox$FoxEatBerriesGoal(10) Fox$FoxSearchForItemsGoal(11) Fox$FoxLookAtPlayerGoal(12) Fox$PerchAndSearchGoal(13).
 /// Its target goals, which the caller's foe slice stands in for: Fox$DefendTrustedTargetGoal(3).
-pub const FOX: Row = Row {
-    speed: 0.30000001192092896, follow: 32.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 0.7, eye: 0.4,
-    hit: None, attack_interval: 0,
-    goals: &[slot(10, JUMP | MOVE, Rule::Leap { yd: 0.4f32 }), slot(11, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const FOX: Row = kind("minecraft:fox", &[slot(10, JUMP | MOVE, Rule::Leap { yd: 0.4f32 }), slot(11, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Frog` (MOVEMENT_SPEED 1.0, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 10.0), `EntityTypes.FROG`'s 0.5 x 0.5 box and 0.425000012 eye.
+/// `EntityTypes.FROG`.
 /// Its own selectors hold no goal at all.
-pub const FROG: Row = Row {
-    speed: 1.0, follow: 16.0, step: 1.0, jump: 0.41999998688697815,
-    width: 0.5, height: 0.5, eye: 0.425000012,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const FROG: Row = kind("minecraft:frog", &[]);
 
-/// `Ghast` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 100.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.GHAST`'s 4.0 x 4.0 box and 2.6 eye.
+/// `EntityTypes.GHAST`.
 /// No other goal its selectors hold has a row yet: Ghast$RandomFloatAroundGoal(5) Ghast$GhastLookGoal(7) Ghast$GhastShootFireballGoal(7).
 /// Its target goals, which the caller's foe slice stands in for: NearestAttackableTargetGoal(1).
-pub const GHAST: Row = Row {
-    speed: 0.7, follow: 100.0, step: 0.6, jump: 0.41999998688697815,
-    width: 4.0, height: 4.0, eye: 2.6,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const GHAST: Row = kind("minecraft:ghast", &[]);
 
-/// `HappyGhast` (MOVEMENT_SPEED 0.05, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.HAPPY_GHAST`'s 4.0 x 4.0 box and 2.6 eye.
+/// `EntityTypes.HAPPY_GHAST`.
 /// No other goal its selectors hold has a row yet: HappyGhast$HappyGhastFloatGoal(3) TemptGoal$ForNonPathfinders(4) Ghast$RandomFloatAroundGoal(5).
-pub const HAPPY_GHAST: Row = Row {
-    speed: 0.05, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 4.0, height: 4.0, eye: 2.6,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const HAPPY_GHAST: Row = kind("minecraft:happy_ghast", &[]);
 
-/// `Giant` (MOVEMENT_SPEED 0.5, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 50.0), `EntityTypes.GIANT`'s 3.6 x 12.0 box and 10.44 eye.
+/// `EntityTypes.GIANT`.
 /// Its own selectors hold no goal at all.
-pub const GIANT: Row = Row {
-    speed: 0.5, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 3.6, height: 12.0, eye: 10.44,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const GIANT: Row = kind("minecraft:giant", &[]);
 
-/// `GlowSquid` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.GLOW_SQUID`'s 0.8 x 0.8 box and 0.4 eye.
+/// `EntityTypes.GLOW_SQUID`.
 /// No other goal its selectors hold has a row yet: Squid$SquidRandomMovementGoal(0) Squid$SquidFleeGoal(1).
-pub const GLOW_SQUID: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.8, height: 0.8, eye: 0.4,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const GLOW_SQUID: Row = kind("minecraft:glow_squid", &[]);
 
-/// `Goat` (MOVEMENT_SPEED 0.20000000298023224, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.GOAT`'s 0.9 x 1.3 box and 1.10499999 eye.
+/// `EntityTypes.GOAT`.
 /// Its own selectors hold no goal at all.
-pub const GOAT: Row = Row {
-    speed: 0.20000000298023224, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.9, height: 1.3, eye: 1.10499999,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const GOAT: Row = kind("minecraft:goat", &[]);
 
-/// `Guardian` (MOVEMENT_SPEED 0.5, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 6.0), `EntityTypes.GUARDIAN`'s 0.85 x 0.85 box and 0.425 eye.
+/// `EntityTypes.GUARDIAN`.
 /// No other goal its selectors hold has a row yet: Guardian$GuardianAttackGoal(4) LookAtPlayerGoal(8) LookAtPlayerGoal(8) RandomLookAroundGoal(9).
 /// Its target goals, which the caller's foe slice stands in for: NearestAttackableTargetGoal(1).
-pub const GUARDIAN: Row = Row {
-    speed: 0.5, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.85, height: 0.85, eye: 0.425,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const GUARDIAN: Row = kind("minecraft:guardian", &[]);
 
-/// `Hoglin` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 6.0), `EntityTypes.HOGLIN`'s 1.3964844 x 1.4 box and 1.19000001 eye.
+/// `EntityTypes.HOGLIN`.
 /// Its own selectors hold no goal at all.
-pub const HOGLIN: Row = Row {
-    speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 1.3964844, height: 1.4, eye: 1.19000001,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const HOGLIN: Row = kind("minecraft:hoglin", &[]);
 
-/// `AbstractHorse` (MOVEMENT_SPEED 0.22499999403953552, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.7), `EntityTypes.HORSE`'s 1.3964844 x 1.6 box and 1.52 eye, and `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
+/// `EntityTypes.HORSE`: `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) RunAroundLikeCrazyGoal(1) AbstractHorse$MountPanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(7) RandomLookAroundGoal(8) RandomStandGoal(9).
-pub const HORSE: Row = Row {
-    speed: 0.22499999403953552, follow: 16.0, step: 1.0, jump: 0.7,
-    width: 1.3964844, height: 1.6, eye: 1.52,
-    hit: None, attack_interval: 0,
-    goals: &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })],
-};
+pub const HORSE: Row = kind("minecraft:horse", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })]);
 
-/// `Zombie` (MOVEMENT_SPEED 0.23000000417232513, FOLLOW_RANGE 35.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.HUSK`'s 0.6 x 1.95 box and 1.74 eye, and `Zombie.addBehaviourGoals`'s rows: `Melee` at 3 and `Stroll` at 7.
+/// `EntityTypes.HUSK`: `Zombie.addBehaviourGoals`'s rows: `Melee` at 3 and `Stroll` at 7.
 /// No other goal its selectors hold has a row yet: SpearUseGoal(2) Zombie$ZombieAttackTurtleEggGoal(4) MoveThroughVillageGoal(6) LookAtPlayerGoal(8) RandomLookAroundGoal(8).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(5).
-pub const HUSK: Row = Row {
-    speed: 0.23000000417232513, follow: 35.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.74,
-    hit: Some(Hit { amount: 3.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const HUSK: Row = kind("minecraft:husk", &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Illusioner` (MOVEMENT_SPEED 0.5, FOLLOW_RANGE 18.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.ILLUSIONER`'s 0.6 x 1.95 box and 1.65750009 eye.
+/// `EntityTypes.ILLUSIONER`.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) SpellcasterIllager$SpellcasterCastingSpellGoal(1) AvoidEntityGoal(3) Illusioner$IllusionerMirrorSpellGoal(4) Illusioner$IllusionerBlindnessSpellGoal(5) RangedBowAttackGoal(6) RandomStrollGoal(8) LookAtPlayerGoal(9) LookAtPlayerGoal(10).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3).
-pub const ILLUSIONER: Row = Row {
-    speed: 0.5, follow: 18.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.65750009,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const ILLUSIONER: Row = kind("minecraft:illusioner", &[]);
 
-/// `Llama` (MOVEMENT_SPEED 0.17499999701976776, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.5), `EntityTypes.LLAMA`'s 0.9 x 1.87 box and 1.7765 eye, and `Llama.registerGoals`'s rows a `Rule` holds: the shot at 3 — `RangedAttackGoal(this, 1.25, 40, 20.0f)`, whose `performRangedAttack` is `spit` — and the wander at 7 (0.7).
+/// `EntityTypes.LLAMA`: `Llama.registerGoals`'s rows a `Rule` holds: the shot at 3 — `RangedAttackGoal(this, 1.25, 40, 20.0f)`, whose `performRangedAttack` is `spit` — and the wander at 7 (0.7).
 /// `spit` is `Projectile.spawnProjectileUsingShoot(..., dx, dy + horiz, dz, 1.5f, 10.0f)`: a direction, not a pitch and yaw, so the row's shot is `body::spread` + `body::shoot` + `body::facing` — the three functions `body::launch` is made of — with the power and inaccuracy `shot llama 0` carries. `RangedAttackGoal`'s clamped distance factor is passed to `performRangedAttack` and dropped there, which is the jar's own code.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) RunAroundLikeCrazyGoal(1) LlamaFollowCaravanGoal(2) PanicGoal(3) BreedGoal(4) TemptGoal(5) FollowParentGoal(6) LookAtPlayerGoal(8) RandomLookAroundGoal(9).
 /// Its target goals, which the caller's foe slice stands in for: Llama$LlamaHurtByTargetGoal(1) Llama$LlamaAttackWolfGoal(2).
-pub const LLAMA: Row = Row {
-    speed: 0.17499999701976776, follow: 16.0, step: 1.0, jump: 0.5,
-    width: 0.9, height: 1.87, eye: 1.7765,
-    hit: None, attack_interval: 0,
-    goals: &[
+pub const LLAMA: Row = kind("minecraft:llama", &[
         slot(3, MOVE | LOOK, Rule::Ranged { speed_modifier: 1.25, interval: 40, radius: 20.0, power: 1.5, inaccuracy: 10.0 }),
         slot(7, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 }),
-    ],
-};
+    ]);
 
-/// `MagmaCube` (MOVEMENT_SPEED 0.20000000298023224, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.MAGMA_CUBE`'s 0.52 x 0.52 box and 0.325 eye.
+/// `EntityTypes.MAGMA_CUBE`.
 /// No other goal its selectors hold has a row yet: AbstractCubeMob$CubeMobFloatGoal(1) AbstractCubeMob$CubeMobRandomDirectionGoal(4) AbstractCubeMob$CubeMobKeepOnJumpingGoal(5).
-pub const MAGMA_CUBE: Row = Row {
-    speed: 0.20000000298023224, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.52, height: 0.52, eye: 0.325,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const MAGMA_CUBE: Row = kind("minecraft:magma_cube", &[]);
 
-/// `Cow` (MOVEMENT_SPEED 0.20000000298023224, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.MOOSHROOM`'s 0.9 x 1.4 box and 1.3 eye, and `AbstractCow.registerGoals`'s row: `Stroll` at 5.
+/// `EntityTypes.MOOSHROOM`: `AbstractCow.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) PanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(7).
-pub const MOOSHROOM: Row = Row {
-    speed: 0.20000000298023224, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.9, height: 1.4, eye: 1.3,
-    hit: None, attack_interval: 0,
-    goals: &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const MOOSHROOM: Row = kind("minecraft:mooshroom", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `AbstractChestedHorse` (MOVEMENT_SPEED 0.17499999701976776, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.5), `EntityTypes.MULE`'s 1.3964844 x 1.6 box and 1.52 eye, and `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
+/// `EntityTypes.MULE`: `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) RunAroundLikeCrazyGoal(1) AbstractHorse$MountPanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(7) RandomLookAroundGoal(8) RandomStandGoal(9).
-pub const MULE: Row = Row {
-    speed: 0.17499999701976776, follow: 16.0, step: 1.0, jump: 0.5,
-    width: 1.3964844, height: 1.6, eye: 1.52,
-    hit: None, attack_interval: 0,
-    goals: &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })],
-};
+pub const MULE: Row = kind("minecraft:mule", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })]);
 
-/// `Nautilus` (MOVEMENT_SPEED 1.0, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.NAUTILUS`'s 0.875 x 0.95 box and 0.2751 eye.
+/// `EntityTypes.NAUTILUS`.
 /// Its own selectors hold no goal at all.
-pub const NAUTILUS: Row = Row {
-    speed: 1.0, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.875, height: 0.95, eye: 0.2751,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const NAUTILUS: Row = kind("minecraft:nautilus", &[]);
 
-/// `Ocelot` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.OCELOT`'s 0.6 x 0.7 box and 0.595000007 eye, and `Ocelot.registerGoals`'s first goal a `Rule` holds: the leap at 7, with `yd` `0.3f`.
+/// `EntityTypes.OCELOT`: `Ocelot.registerGoals`'s first goal a `Rule` holds: the leap at 7, with `yd` `0.3f`.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) OcelotAttackGoal(8) BreedGoal(9) WaterAvoidingRandomStrollGoal(10) LookAtPlayerGoal(11).
 /// Its stroll is `WaterAvoidingRandomStrollGoal(this, 0.8, 1.0000001E-5f)`, and the water test's probability is the one number `stroll_point` holds at `0.001f`: a `Stroll` row here would take the wrong branch once in a hundred thousand draws. Named, not faked.
 /// Its target goals, which the caller's foe slice stands in for: NearestAttackableTargetGoal(1) NearestAttackableTargetGoal(1).
-pub const OCELOT: Row = Row {
-    speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 0.7, eye: 0.595000007,
-    hit: None, attack_interval: 0,
-    goals: &[slot(7, JUMP | MOVE, Rule::Leap { yd: 0.3f32 })],
-};
+pub const OCELOT: Row = kind("minecraft:ocelot", &[slot(7, JUMP | MOVE, Rule::Leap { yd: 0.3f32 })]);
 
-/// `Panda` (MOVEMENT_SPEED 0.15000000596046448, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 6.0), `EntityTypes.PANDA`'s 1.3 x 1.25 box and 1.06250003 eye, and `Panda.registerGoals`'s row: `Stroll` at 14.
+/// `EntityTypes.PANDA`: `Panda.registerGoals`'s row: `Stroll` at 14.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) Panda$PandaPanicGoal(2) Panda$PandaBreedGoal(2) Panda$PandaAttackGoal(3) TemptGoal(4) Panda$PandaAvoidGoal(6) Panda$PandaAvoidGoal(6) Panda$PandaSitGoal(7) Panda$PandaLieOnBackGoal(8) Panda$PandaSneezeGoal(8) RandomLookAroundGoal(10) Panda$PandaRollGoal(12) FollowParentGoal(13).
 /// Its target goals, which the caller's foe slice stands in for: Panda$PandaHurtByTargetGoal(1).
-pub const PANDA: Row = Row {
-    speed: 0.15000000596046448, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 1.3, height: 1.25, eye: 1.06250003,
-    hit: None, attack_interval: 0,
-    goals: &[slot(14, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const PANDA: Row = kind("minecraft:panda", &[slot(14, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Parched` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.PARCHED`'s 0.6 x 1.99 box and 1.74 eye, and `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
+/// `EntityTypes.PARCHED`: `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: RestrictSunGoal(2) FleeSunGoal(3) AvoidEntityGoal(3) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3).
-pub const PARCHED: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.99, eye: 1.74,
-    hit: None, attack_interval: 0,
-    goals: &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const PARCHED: Row = kind("minecraft:parched", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Parrot` (MOVEMENT_SPEED 0.20000000298023224, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.PARROT`'s 0.5 x 0.9 box and 0.54 eye.
+/// `EntityTypes.PARROT`.
 /// No other goal its selectors hold has a row yet: TamableAnimal$TamableAnimalPanicGoal(0) FloatGoal(0) LookAtPlayerGoal(1) SitWhenOrderedToGoal(2) FollowOwnerGoal(2) Parrot$ParrotWanderGoal(2) LandOnOwnersShoulderGoal(3) FollowMobGoal(3).
-pub const PARROT: Row = Row {
-    speed: 0.20000000298023224, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.5, height: 0.9, eye: 0.54,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const PARROT: Row = kind("minecraft:parrot", &[]);
 
-/// `Monster` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.PHANTOM`'s 0.9 x 0.5 box and 0.175 eye.
+/// `EntityTypes.PHANTOM`.
 /// No other goal its selectors hold has a row yet: Phantom$PhantomAttackStrategyGoal(1) Phantom$PhantomSweepAttackGoal(2) Phantom$PhantomCircleAroundAnchorGoal(3).
 /// Its target goals, which the caller's foe slice stands in for: Phantom$PhantomAttackPlayerTargetGoal(1).
-pub const PHANTOM: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.9, height: 0.5, eye: 0.175,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const PHANTOM: Row = kind("minecraft:phantom", &[]);
 
-/// `Pig` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.PIG`'s 0.9 x 0.9 box and 0.765000001 eye, and `Pig.registerGoals`'s row: `Stroll` at 6.
+/// `EntityTypes.PIG`: `Pig.registerGoals`'s row: `Stroll` at 6.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) PanicGoal(1) BreedGoal(3) TemptGoal(4) TemptGoal(4) FollowParentGoal(5) LookAtPlayerGoal(7) RandomLookAroundGoal(8).
-pub const PIG: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.9, height: 0.9, eye: 0.765000001,
-    hit: None, attack_interval: 0,
-    goals: &[slot(6, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const PIG: Row = kind("minecraft:pig", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Piglin` (MOVEMENT_SPEED 0.3499999940395355, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 5.0), `EntityTypes.PIGLIN`'s 0.6 x 1.95 box and 1.79 eye.
+/// `EntityTypes.PIGLIN`.
 /// Its own selectors hold no goal at all.
-pub const PIGLIN: Row = Row {
-    speed: 0.3499999940395355, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.79,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const PIGLIN: Row = kind("minecraft:piglin", &[]);
 
-/// `PiglinBrute` (MOVEMENT_SPEED 0.3499999940395355, FOLLOW_RANGE 12.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 7.0), `EntityTypes.PIGLIN_BRUTE`'s 0.6 x 1.95 box and 1.79 eye.
+/// `EntityTypes.PIGLIN_BRUTE`.
 /// Its own selectors hold no goal at all.
-pub const PIGLIN_BRUTE: Row = Row {
-    speed: 0.3499999940395355, follow: 12.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.79,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const PIGLIN_BRUTE: Row = kind("minecraft:piglin_brute", &[]);
 
-/// `Pillager` (MOVEMENT_SPEED 0.3499999940395355, FOLLOW_RANGE 32.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 5.0), `EntityTypes.PILLAGER`'s 0.6 x 1.95 box and 1.65750009 eye.
+/// `EntityTypes.PILLAGER`.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) AvoidEntityGoal(1) Raider$HoldGroundAttackGoal(2) RangedCrossbowAttackGoal(3) RandomStrollGoal(8) LookAtPlayerGoal(9) LookAtPlayerGoal(10).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3).
-pub const PILLAGER: Row = Row {
-    speed: 0.3499999940395355, follow: 32.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.65750009,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const PILLAGER: Row = kind("minecraft:pillager", &[]);
 
-/// `PolarBear` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 20.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 6.0), `EntityTypes.POLAR_BEAR`'s 1.4 x 1.4 box and 1.19000001 eye.
+/// `EntityTypes.POLAR_BEAR`.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) PolarBear$PolarBearMeleeAttackGoal(1) PanicGoal(1) FollowParentGoal(4) RandomStrollGoal(5) LookAtPlayerGoal(6) RandomLookAroundGoal(7).
 /// Its target goals, which the caller's foe slice stands in for: PolarBear$PolarBearHurtByTargetGoal(1) PolarBear$PolarBearAttackPlayersGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(4) ResetUniversalAngerTargetGoal(5).
-pub const POLAR_BEAR: Row = Row {
-    speed: 0.25, follow: 20.0, step: 0.6, jump: 0.41999998688697815,
-    width: 1.4, height: 1.4, eye: 1.19000001,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const POLAR_BEAR: Row = kind("minecraft:polar_bear", &[]);
 
-/// `AbstractFish` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.PUFFERFISH`'s 0.7 x 0.7 box and 0.455 eye.
+/// `EntityTypes.PUFFERFISH`.
 /// No other goal its selectors hold has a row yet: Pufferfish$PufferfishPuffGoal(1).
-pub const PUFFERFISH: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.7, height: 0.7, eye: 0.455,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const PUFFERFISH: Row = kind("minecraft:pufferfish", &[]);
 
-/// `Rabbit` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.RABBIT`'s 0.49 x 0.6 box and 0.59 eye, and `Rabbit.registerGoals`'s row: `Stroll` at 6.
+/// `EntityTypes.RABBIT`: `Rabbit.registerGoals`'s row: `Stroll` at 6.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) ClimbOnTopOfPowderSnowGoal(1) Rabbit$RabbitPanicGoal(1) BreedGoal(2) TemptGoal(3) Rabbit$RabbitAvoidEntityGoal(4) Rabbit$RabbitAvoidEntityGoal(4) Rabbit$RabbitAvoidEntityGoal(4) Rabbit$RaidGardenGoal(5) LookAtPlayerGoal(11).
-pub const RABBIT: Row = Row {
-    speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.49, height: 0.6, eye: 0.59,
-    hit: None, attack_interval: 0,
-    goals: &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.6, interval: 120, xz: 10, y: 7 })],
-};
+pub const RABBIT: Row = kind("minecraft:rabbit", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.6, interval: 120, xz: 10, y: 7 })]);
 
-/// `Ravager` (MOVEMENT_SPEED 0.3, FOLLOW_RANGE 32.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 12.0), `EntityTypes.RAVAGER`'s 1.95 x 2.2 box and 1.87000009 eye, and `Ravager.registerGoals`'s rows: `Melee` at 4 and `Stroll` at 5.
+/// `EntityTypes.RAVAGER`: `Ravager.registerGoals`'s rows: `Melee` at 4 and `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) LookAtPlayerGoal(6) LookAtPlayerGoal(10).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(4) NearestAttackableTargetGoal(4).
-pub const RAVAGER: Row = Row {
-    speed: 0.3, follow: 32.0, step: 1.0, jump: 0.41999998688697815,
-    width: 1.95, height: 2.2, eye: 1.87000009,
-    hit: Some(Hit { amount: 12.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(4, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(5, MOVE, Rule::Stroll { speed_modifier: 0.4, interval: 120, xz: 10, y: 7 })],
-};
+pub const RAVAGER: Row = kind("minecraft:ravager", &[slot(4, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(5, MOVE, Rule::Stroll { speed_modifier: 0.4, interval: 120, xz: 10, y: 7 })]);
 
-/// `AbstractFish` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.SALMON`'s 0.7 x 0.4 box and 0.26 eye.
+/// `EntityTypes.SALMON`.
 /// No other goal its selectors hold has a row yet: FollowFlockLeaderGoal(5).
-pub const SALMON: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.7, height: 0.4, eye: 0.26,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const SALMON: Row = kind("minecraft:salmon", &[]);
 
-/// `Sheep` (MOVEMENT_SPEED 0.23000000417232513, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.SHEEP`'s 0.9 x 1.3 box and 1.235 eye, and `Sheep.registerGoals`'s row: `Stroll` at 6.
+/// `EntityTypes.SHEEP`: `Sheep.registerGoals`'s row: `Stroll` at 6.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) PanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(7) RandomLookAroundGoal(8).
-pub const SHEEP: Row = Row {
-    speed: 0.23000000417232513, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.9, height: 1.3, eye: 1.235,
-    hit: None, attack_interval: 0,
-    goals: &[slot(6, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const SHEEP: Row = kind("minecraft:sheep", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Shulker` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.SHULKER`'s 1.0 x 1.0 box and 0.5 eye.
+/// `EntityTypes.SHULKER`.
 /// No other goal its selectors hold has a row yet: LookAtPlayerGoal(1) Shulker$ShulkerAttackGoal(4) Shulker$ShulkerPeekGoal(7) RandomLookAroundGoal(8).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) Shulker$ShulkerNearestAttackGoal(2) Shulker$ShulkerDefenseAttackGoal(3).
-pub const SHULKER: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 1.0, height: 1.0, eye: 0.5,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const SHULKER: Row = kind("minecraft:shulker", &[]);
 
-/// `Silverfish` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 1.0), `EntityTypes.SILVERFISH`'s 0.4 x 0.3 box and 0.13 eye, and `Silverfish.registerGoals`'s row: `Melee` at 4.
+/// `EntityTypes.SILVERFISH`: `Silverfish.registerGoals`'s row: `Melee` at 4.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) ClimbOnTopOfPowderSnowGoal(1) Silverfish$SilverfishMergeWithStoneGoal(5).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2).
-pub const SILVERFISH: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.4, height: 0.3, eye: 0.13,
-    hit: Some(Hit { amount: 1.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(4, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })],
-};
+pub const SILVERFISH: Row = kind("minecraft:silverfish", &[slot(4, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })]);
 
-/// `AbstractSkeleton` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.SKELETON`'s 0.6 x 1.99 box and 1.74 eye, and `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
+/// `EntityTypes.SKELETON`: `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: RestrictSunGoal(2) FleeSunGoal(3) AvoidEntityGoal(3) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3).
-pub const SKELETON: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.99, eye: 1.74,
-    hit: None, attack_interval: 0,
-    goals: &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const SKELETON: Row = kind("minecraft:skeleton", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `SkeletonHorse` (MOVEMENT_SPEED 0.20000000298023224, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.7), `EntityTypes.SKELETON_HORSE`'s 1.3964844 x 1.6 box and 1.52 eye, and `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
+/// `EntityTypes.SKELETON_HORSE`: `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) RunAroundLikeCrazyGoal(1) AbstractHorse$MountPanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(7) RandomLookAroundGoal(8) RandomStandGoal(9).
-pub const SKELETON_HORSE: Row = Row {
-    speed: 0.20000000298023224, follow: 16.0, step: 1.0, jump: 0.7,
-    width: 1.3964844, height: 1.6, eye: 1.52,
-    hit: None, attack_interval: 0,
-    goals: &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })],
-};
+pub const SKELETON_HORSE: Row = kind("minecraft:skeleton_horse", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })]);
 
-/// `Monster` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.SLIME`'s 0.52 x 0.52 box and 0.325 eye.
+/// `EntityTypes.SLIME`.
 /// No other goal its selectors hold has a row yet: AbstractCubeMob$CubeMobFloatGoal(1) AbstractCubeMob$CubeMobRandomDirectionGoal(4) AbstractCubeMob$CubeMobKeepOnJumpingGoal(5).
-pub const SLIME: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.52, height: 0.52, eye: 0.325,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const SLIME: Row = kind("minecraft:slime", &[]);
 
-/// `Sniffer` (MOVEMENT_SPEED 0.10000000149011612, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.SNIFFER`'s 1.9 x 1.75 box and 1.05 eye.
+/// `EntityTypes.SNIFFER`.
 /// Its own selectors hold no goal at all.
-pub const SNIFFER: Row = Row {
-    speed: 0.10000000149011612, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 1.9, height: 1.75, eye: 1.05,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const SNIFFER: Row = kind("minecraft:sniffer", &[]);
 
-/// `Spider` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.SPIDER`'s 1.4 x 0.9 box and 0.65 eye, and `Spider.registerGoals`'s rows: the leap at 3 (`yd` 0.4f) and the wander at 5.
+/// `EntityTypes.SPIDER`: `Spider.registerGoals`'s rows: the leap at 3 (`yd` 0.4f) and the wander at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) AvoidEntityGoal(2) Spider$SpiderAttackGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) Spider$SpiderTargetGoal(2) Spider$SpiderTargetGoal(3).
-pub const SPIDER: Row = Row {
-    speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 1.4, height: 0.9, eye: 0.65,
-    hit: None, attack_interval: 0,
-    goals: &[slot(3, JUMP | MOVE, Rule::Leap { yd: 0.4f32 }), slot(5, MOVE, Rule::Stroll { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 })],
-};
+pub const SPIDER: Row = kind("minecraft:spider", &[slot(3, JUMP | MOVE, Rule::Leap { yd: 0.4f32 }), slot(5, MOVE, Rule::Stroll { speed_modifier: 0.8, interval: 120, xz: 10, y: 7 })]);
 
-/// `Squid` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.SQUID`'s 0.8 x 0.8 box and 0.4 eye.
+/// `EntityTypes.SQUID`.
 /// No other goal its selectors hold has a row yet: Squid$SquidRandomMovementGoal(0) Squid$SquidFleeGoal(1).
-pub const SQUID: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.8, height: 0.8, eye: 0.4,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const SQUID: Row = kind("minecraft:squid", &[]);
 
-/// `AbstractSkeleton` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.STRAY`'s 0.6 x 1.99 box and 1.74 eye, and `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
+/// `EntityTypes.STRAY`: `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: RestrictSunGoal(2) FleeSunGoal(3) AvoidEntityGoal(3) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3).
-pub const STRAY: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.99, eye: 1.74,
-    hit: None, attack_interval: 0,
-    goals: &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const STRAY: Row = kind("minecraft:stray", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Strider` (MOVEMENT_SPEED 0.17499999701976776, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.STRIDER`'s 0.9 x 1.7 box and 1.44500008 eye.
+/// `EntityTypes.STRIDER`.
 /// No other goal its selectors hold has a row yet: PanicGoal(1) BreedGoal(2) Strider$StriderGoToLavaGoal(4) FollowParentGoal(5) RandomStrollGoal(7) LookAtPlayerGoal(8) RandomLookAroundGoal(8) LookAtPlayerGoal(9).
-pub const STRIDER: Row = Row {
-    speed: 0.17499999701976776, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.9, height: 1.7, eye: 1.44500008,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const STRIDER: Row = kind("minecraft:strider", &[]);
 
-/// `SulfurCube` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.SULFUR_CUBE`'s 0.49 x 0.49 box and 0.175 eye.
+/// `EntityTypes.SULFUR_CUBE`.
 /// No other goal its selectors hold has a row yet: AbstractCubeMob$CubeMobFloatGoal(1) AbstractCubeMob$CubeMobRandomDirectionGoal(4) AbstractCubeMob$CubeMobKeepOnJumpingGoal(5).
-pub const SULFUR_CUBE: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.49, height: 0.49, eye: 0.175,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const SULFUR_CUBE: Row = kind("minecraft:sulfur_cube", &[]);
 
-/// `Tadpole` (MOVEMENT_SPEED 1.0, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.TADPOLE`'s 0.4 x 0.3 box and 0.19500001 eye.
+/// `EntityTypes.TADPOLE`.
 /// No other goal its selectors hold has a row yet: PanicGoal(0) AvoidEntityGoal(2) AbstractFish$FishSwimGoal(4).
-pub const TADPOLE: Row = Row {
-    speed: 1.0, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.4, height: 0.3, eye: 0.19500001,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const TADPOLE: Row = kind("minecraft:tadpole", &[]);
 
-/// `Llama` (MOVEMENT_SPEED 0.17499999701976776, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.5), `EntityTypes.TRADER_LLAMA`'s 0.9 x 1.87 box and 1.7765 eye.
+/// `EntityTypes.TRADER_LLAMA`.
 /// No other goal its selectors hold has a row yet: PanicGoal(1).
 /// Its target goals, which the caller's foe slice stands in for: TraderLlama$TraderLlamaDefendWanderingTraderGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(2).
-pub const TRADER_LLAMA: Row = Row {
-    speed: 0.17499999701976776, follow: 16.0, step: 1.0, jump: 0.5,
-    width: 0.9, height: 1.87, eye: 1.7765,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const TRADER_LLAMA: Row = kind("minecraft:trader_llama", &[]);
 
-/// `AbstractFish` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.TROPICAL_FISH`'s 0.5 x 0.4 box and 0.26 eye.
+/// `EntityTypes.TROPICAL_FISH`.
 /// No other goal its selectors hold has a row yet: FollowFlockLeaderGoal(5).
-pub const TROPICAL_FISH: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.5, height: 0.4, eye: 0.26,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const TROPICAL_FISH: Row = kind("minecraft:tropical_fish", &[]);
 
-/// `Turtle` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.TURTLE`'s 1.2 x 0.4 box and 0.340000015 eye.
+/// `EntityTypes.TURTLE`.
 /// No other goal its selectors hold has a row yet: Turtle$TurtlePanicGoal(0) Turtle$TurtleBreedGoal(1) Turtle$TurtleLayEggGoal(1) TemptGoal(2) Turtle$TurtleGoToWaterGoal(3) Turtle$TurtleGoHomeGoal(4) Turtle$TurtleTravelGoal(7) LookAtPlayerGoal(8) Turtle$TurtleRandomStrollGoal(9).
-pub const TURTLE: Row = Row {
-    speed: 0.25, follow: 16.0, step: 1.0, jump: 0.41999998688697815,
-    width: 1.2, height: 0.4, eye: 0.340000015,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const TURTLE: Row = kind("minecraft:turtle", &[]);
 
-/// `Vex` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 4.0), `EntityTypes.VEX`'s 0.4 x 0.8 box and 0.51875 eye.
+/// `EntityTypes.VEX`.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) Vex$VexChargeAttackGoal(4) Vex$VexRandomMoveGoal(8) LookAtPlayerGoal(9) LookAtPlayerGoal(10).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) Vex$VexCopyOwnerTargetGoal(2) NearestAttackableTargetGoal(3).
-pub const VEX: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.4, height: 0.8, eye: 0.51875,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const VEX: Row = kind("minecraft:vex", &[]);
 
-/// `Vindicator` (MOVEMENT_SPEED 0.3499999940395355, FOLLOW_RANGE 12.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 5.0), `EntityTypes.VINDICATOR`'s 0.6 x 1.95 box and 1.65750009 eye, and `Vindicator.registerGoals`'s row: `Melee` at 5.
+/// `EntityTypes.VINDICATOR`: `Vindicator.registerGoals`'s row: `Melee` at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) AvoidEntityGoal(1) Vindicator$VindicatorBreakDoorGoal(2) AbstractIllager$RaiderOpenDoorGoal(3) Raider$HoldGroundAttackGoal(4) RandomStrollGoal(8) LookAtPlayerGoal(9) LookAtPlayerGoal(10).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3) Vindicator$VindicatorJohnnyAttackGoal(4).
-pub const VINDICATOR: Row = Row {
-    speed: 0.3499999940395355, follow: 12.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.65750009,
-    hit: Some(Hit { amount: 5.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(5, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })],
-};
+pub const VINDICATOR: Row = kind("minecraft:vindicator", &[slot(5, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })]);
 
-/// `Mob` (MOVEMENT_SPEED 0.7, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815), `EntityTypes.WANDERING_TRADER`'s 0.6 x 1.95 box and 1.62 eye, and `WanderingTrader.registerGoals`'s row: `Stroll` at 8.
+/// `EntityTypes.WANDERING_TRADER`: `WanderingTrader.registerGoals`'s row: `Stroll` at 8.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) UseItemGoal(0) UseItemGoal(0) TradeWithPlayerGoal(1) AvoidEntityGoal(1) AvoidEntityGoal(1) AvoidEntityGoal(1) AvoidEntityGoal(1) AvoidEntityGoal(1) AvoidEntityGoal(1) AvoidEntityGoal(1) PanicGoal(1) LookAtTradingPlayerGoal(1) WanderingTrader$WanderToPositionGoal(2) MoveTowardsRestrictionGoal(4) InteractGoal(9) LookAtPlayerGoal(10).
-pub const WANDERING_TRADER: Row = Row {
-    speed: 0.7, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.62,
-    hit: None, attack_interval: 0,
-    goals: &[slot(8, MOVE, Rule::Stroll { speed_modifier: 0.35, interval: 120, xz: 10, y: 7 })],
-};
+pub const WANDERING_TRADER: Row = kind("minecraft:wandering_trader", &[slot(8, MOVE, Rule::Stroll { speed_modifier: 0.35, interval: 120, xz: 10, y: 7 })]);
 
-/// `Warden` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 24.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 30.0), `EntityTypes.WARDEN`'s 0.9 x 2.9 box and 2.46500015 eye.
+/// `EntityTypes.WARDEN`.
 /// Its own selectors hold no goal at all.
-pub const WARDEN: Row = Row {
-    speed: 0.30000001192092896, follow: 24.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.9, height: 2.9, eye: 2.46500015,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const WARDEN: Row = kind("minecraft:warden", &[]);
 
-/// `Witch` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.WITCH`'s 0.6 x 1.95 box and 1.62 eye, and `Witch.registerGoals`'s row: `Stroll` at 2.
+/// `EntityTypes.WITCH`: `Witch.registerGoals`'s row: `Stroll` at 2.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) RangedAttackGoal(2) LookAtPlayerGoal(3) RandomLookAroundGoal(3).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1).
-pub const WITCH: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.62,
-    hit: None, attack_interval: 0,
-    goals: &[slot(2, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const WITCH: Row = kind("minecraft:witch", &[slot(2, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `WitherBoss` (MOVEMENT_SPEED 0.6000000238418579, FOLLOW_RANGE 40.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.WITHER`'s 0.9 x 3.5 box and 2.97500008 eye.
+/// `EntityTypes.WITHER`.
 /// No other goal its selectors hold has a row yet: WitherBoss$WitherDoNothingGoal(0) RangedAttackGoal(2) WaterAvoidingRandomFlyingGoal(5) LookAtPlayerGoal(6) RandomLookAroundGoal(7).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2).
-pub const WITHER: Row = Row {
-    speed: 0.6000000238418579, follow: 40.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.9, height: 3.5, eye: 2.97500008,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const WITHER: Row = kind("minecraft:wither", &[]);
 
-/// `AbstractSkeleton` (MOVEMENT_SPEED 0.25, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 2.0), `EntityTypes.WITHER_SKELETON`'s 0.7 x 2.4 box and 2.1 eye, and `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
+/// `EntityTypes.WITHER_SKELETON`: `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: RestrictSunGoal(2) FleeSunGoal(3) AvoidEntityGoal(3) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3).
-pub const WITHER_SKELETON: Row = Row {
-    speed: 0.25, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.7, height: 2.4, eye: 2.1,
-    hit: None, attack_interval: 0,
-    goals: &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const WITHER_SKELETON: Row = kind("minecraft:wither_skeleton", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `Wolf` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 4.0), `EntityTypes.WOLF`'s 0.6 x 0.85 box and 0.68 eye, and `Wolf.registerGoals`'s rows: the leap at 4 (`yd` 0.4f), `Melee` at 5 and `Stroll` at 8.
+/// `EntityTypes.WOLF`: `Wolf.registerGoals`'s rows: the leap at 4 (`yd` 0.4f), `Melee` at 5 and `Stroll` at 8.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) TamableAnimal$TamableAnimalPanicGoal(1) SitWhenOrderedToGoal(2) Wolf$WolfAvoidEntityGoal(3) FollowOwnerGoal(6) BreedGoal(7) BegGoal(9) LookAtPlayerGoal(10) RandomLookAroundGoal(10).
 /// Its target goals, which the caller's foe slice stands in for: OwnerHurtByTargetGoal(1) OwnerHurtTargetGoal(2) HurtByTargetGoal(3) NearestAttackableTargetGoal(4) NonTameRandomTargetGoal(5) NonTameRandomTargetGoal(6) NearestAttackableTargetGoal(7) ResetUniversalAngerTargetGoal(8).
-pub const WOLF: Row = Row {
-    speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 0.85, eye: 0.68,
-    hit: Some(Hit { amount: 4.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[
+pub const WOLF: Row = kind("minecraft:wolf", &[
         slot(4, JUMP | MOVE, Rule::Leap { yd: 0.4f32 }),
         slot(5, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }),
         slot(8, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
-    ],
-};
+    ]);
 
-/// `Zoglin` (MOVEMENT_SPEED 0.30000001192092896, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 6.0), `EntityTypes.ZOGLIN`'s 1.3964844 x 1.4 box and 1.19000001 eye.
+/// `EntityTypes.ZOGLIN`.
 /// Its own selectors hold no goal at all.
-pub const ZOGLIN: Row = Row {
-    speed: 0.30000001192092896, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 1.3964844, height: 1.4, eye: 1.19000001,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const ZOGLIN: Row = kind("minecraft:zoglin", &[]);
 
-/// `ZombieHorse` (MOVEMENT_SPEED 0.22499999403953552, FOLLOW_RANGE 16.0, STEP_HEIGHT 1.0, JUMP_STRENGTH 0.7), `EntityTypes.ZOMBIE_HORSE`'s 1.3964844 x 1.6 box and 1.52 eye, and `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
+/// `EntityTypes.ZOMBIE_HORSE`: `AbstractHorse.registerGoals`'s row: `Stroll` at 6.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) RunAroundLikeCrazyGoal(1) AbstractHorse$MountPanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(7) RandomLookAroundGoal(8) RandomStandGoal(9).
-pub const ZOMBIE_HORSE: Row = Row {
-    speed: 0.22499999403953552, follow: 16.0, step: 1.0, jump: 0.7,
-    width: 1.3964844, height: 1.6, eye: 1.52,
-    hit: None, attack_interval: 0,
-    goals: &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })],
-};
+pub const ZOMBIE_HORSE: Row = kind("minecraft:zombie_horse", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })]);
 
-/// `ZombieNautilus` (MOVEMENT_SPEED 1.100000023841858, FOLLOW_RANGE 16.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.ZOMBIE_NAUTILUS`'s 0.875 x 0.95 box and 0.2751 eye.
+/// `EntityTypes.ZOMBIE_NAUTILUS`.
 /// Its own selectors hold no goal at all.
-pub const ZOMBIE_NAUTILUS: Row = Row {
-    speed: 1.100000023841858, follow: 16.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.875, height: 0.95, eye: 0.2751,
-    hit: None, attack_interval: 0,
-    goals: &[],
-};
+pub const ZOMBIE_NAUTILUS: Row = kind("minecraft:zombie_nautilus", &[]);
 
-/// `Zombie` (MOVEMENT_SPEED 0.23000000417232513, FOLLOW_RANGE 35.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 3.0), `EntityTypes.ZOMBIE_VILLAGER`'s 0.6 x 1.95 box and 1.74 eye, and `Zombie.addBehaviourGoals`'s rows: `Melee` at 3 and `Stroll` at 7.
+/// `EntityTypes.ZOMBIE_VILLAGER`: `Zombie.addBehaviourGoals`'s rows: `Melee` at 3 and `Stroll` at 7.
 /// No other goal its selectors hold has a row yet: SpearUseGoal(2) Zombie$ZombieAttackTurtleEggGoal(4) MoveThroughVillageGoal(6) LookAtPlayerGoal(8) RandomLookAroundGoal(8).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(5).
-pub const ZOMBIE_VILLAGER: Row = Row {
-    speed: 0.23000000417232513, follow: 35.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.74,
-    hit: Some(Hit { amount: 3.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const ZOMBIE_VILLAGER: Row = kind("minecraft:zombie_villager", &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
-/// `ZombifiedPiglin` (MOVEMENT_SPEED 0.23000000417232513, FOLLOW_RANGE 35.0, STEP_HEIGHT 0.6, JUMP_STRENGTH 0.41999998688697815, ATTACK_DAMAGE 5.0), `EntityTypes.ZOMBIFIED_PIGLIN`'s 0.6 x 1.95 box and 1.79 eye, and `Zombie.addBehaviourGoals`'s rows: `Melee` at 3 and `Stroll` at 7.
+/// `EntityTypes.ZOMBIFIED_PIGLIN`: `Zombie.addBehaviourGoals`'s rows: `Melee` at 3 and `Stroll` at 7.
 /// No other goal its selectors hold has a row yet: SpearUseGoal(2) Zombie$ZombieAttackTurtleEggGoal(4) MoveThroughVillageGoal(6) LookAtPlayerGoal(8) RandomLookAroundGoal(8).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(3) NearestAttackableTargetGoal(5).
-pub const ZOMBIFIED_PIGLIN: Row = Row {
-    speed: 0.23000000417232513, follow: 35.0, step: 0.6, jump: 0.41999998688697815,
-    width: 0.6, height: 1.95, eye: 1.79,
-    hit: Some(Hit { amount: 5.0, ..MOB_ATTACK }), attack_interval: 20,
-    goals: &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })],
-};
+pub const ZOMBIFIED_PIGLIN: Row = kind("minecraft:zombified_piglin", &[slot(3, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 }), slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
 pub const KINDS: [(&str, &Row); 86] = [
     ("minecraft:allay", &ALLAY),
