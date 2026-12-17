@@ -679,3 +679,37 @@ fn a_body_that_slides_past_its_waypoint_gives_it_up() {
     m.steer(&world);
     assert_eq!(m.route, vec![[4.5, 0.0, 2.5]], "the last node is never given up by the corner test");
 }
+
+/// A look's countdown is `LookAtPlayerGoal`'s own, spent by `GoalSelector.tick` once an AI turn:
+/// the selector's off-parity branch is `tickRunningGoals(false)`, and that call keeps only the goals
+/// whose `requiresUpdateEveryTick` answers true (`Mob.serverAiStep @36-153`). A look answers false,
+/// so forty look ticks outlive forty AI turns and its gate is not asked again until the turn after
+/// the fortieth — where a look-around's countdown, answering true, is spent every tick.
+#[test]
+fn a_look_spends_its_countdown_once_a_turn() {
+    let world = ground();
+    let mut m = Mob::new(&COW, Vec3::new(0.5, 0.0, 0.5), 1);        // id 1: the AI runs on tick 1
+    m.on_ground = true;                                            // and every odd tick after it
+    // A player four blocks off, inside `LookAtPlayerGoal`'s six.
+    let senses = mob::Senses { player: Some(16.0), ..mob::Senses::default() };
+    // Tick 1: the ambient clock, the wander's gate, the look's gate (a zero) and the forty ticks it
+    // buys; the look-around is locked by the look and draws nothing. Then every tick's ambient, every
+    // odd tick's wander; the look's own gate stays silent until it is spent.
+    let mut values: Vec<Draw> = vec![Draw::Int(999), Draw::Int(1), Draw::Float(0.0), Draw::Int(0)];
+    for tick in 2..=80 {
+        values.push(Draw::Int(999));
+        if tick % 2 == 1 { values.push(Draw::Int(1)); }
+    }
+    values.extend([Draw::Int(999), Draw::Int(1), Draw::Float(0.5), Draw::Float(0.5)]);
+    let mut draws = Record::new(&values);
+    let mut spent = vec![0usize; 82];
+    for tick in 1..=81 {
+        let before = draws.taken();
+        m.think(mob::schedule("cow").expect("a schedule"), &world, senses, &mut draws);
+        spent[tick] = draws.taken() - before;
+    }
+    assert_eq!(spent[1], 4, "the gate, the start and the wander's draw");
+    assert_eq!(spent[79], 2, "the fortieth turn: the look is not spent yet, its gate is not asked");
+    assert_eq!(spent[80], 1, "an even tick: the ambient clock alone");
+    assert_eq!(spent[81], 4, "the look is spent: its gate and the look-around's are asked again");
+}

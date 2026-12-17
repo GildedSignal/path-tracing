@@ -894,7 +894,8 @@ pub enum Rule {
     /// dropped by a kind whose shot takes its power from itself, which is why the rule carries them.
     Ranged { speed_modifier: f64, interval: i32, radius: f32, power: f32, inaccuracy: f32 },
     /// `LookAtPlayerGoal`: `nextFloat() < 0.02f`, then a player within `range`; `start` draws
-    /// `40 + nextInt(40)` look ticks.
+    /// `40 + nextInt(40)` look ticks, spent one an AI turn (`requiresUpdateEveryTick` is false, so
+    /// off the parity `Mob.serverAiStep` does not ask its `tick`).
     Look { range: f64 },
     /// `RandomLookAroundGoal`: `nextFloat() < 0.02f`; `start` draws the angle (`nextDouble`) and
     /// `20 + nextInt(20)` look ticks, held while they last.
@@ -1115,6 +1116,13 @@ impl Mob {
     /// `Mob.serverAiStep` up to the navigation: the clocks, both selectors whole on the AI's parity,
     /// then `GoalSelector.tickRunningGoals` — off the parity only the goals that ask every tick do
     /// anything, and a goal with no `tick` is the same either way. Returns the float's jump.
+    ///
+    /// Which goals count down off the parity is `Goal.requiresUpdateEveryTick`, not a guess: the
+    /// selector's whole `tick` ends in `tickRunningGoals(true)`, and the off-parity branch calls
+    /// `tickRunningGoals(false)`, which keeps only the goals whose own answer is true
+    /// (`Mob.serverAiStep @36-153`). `LookAtPlayerGoal` answers false, so a look's countdown is
+    /// spent once an AI turn — the look-around's, the float's and the melee's answer true and are
+    /// spent every tick, which is why a look lasts twice as many ticks as its own number.
     fn ai<R: RandomSource + ?Sized>(&mut self, targets: &[Slot], goals: &[Slot], world: &impl World, s: Senses, r: &mut R, out: &mut Step) -> bool {
         self.tick_count += 1;                                        // ServerLevel.tickNonPassenger
         self.game_time += 1;                                         // Level.tick
@@ -1127,7 +1135,8 @@ impl Mob {
             for (i, slot) in slots.iter().enumerate().filter(|(i, _)| running[base + i]) {
                 match slot.rule {
                     Rule::Float => jump |= r.next_float() < 0.8f32,
-                    Rule::Look { .. } | Rule::LookAround => self.count[base + i] -= 1,
+                    Rule::Look { .. } => if whole { self.count[base + i] -= 1 },   // requiresUpdateEveryTick=false
+                    Rule::LookAround => self.count[base + i] -= 1,                  // requiresUpdateEveryTick=true
                     Rule::Melee { .. } => melee(world, self, s.foes, out),
                     Rule::Ranged { speed_modifier, interval, radius, power, inaccuracy } =>
                         ranged(world, self, s.foes, r, out, speed_modifier, interval, radius, power, inaccuracy),
