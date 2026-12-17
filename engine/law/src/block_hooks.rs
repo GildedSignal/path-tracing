@@ -2616,3 +2616,492 @@ pub const fn mushroom_can_survive(
 ) -> bool {
     floor_overrides_light || (raw_brightness < 13 && floor_solid_render)
 }
+
+// ============================================================================
+// 8. The last block gaps: two squishy floors, two hanging signs, the ore, the multiface
+// ============================================================================
+//
+// The census rows the port carried nowhere, at the offsets `javap -p -c -constants` prints for 26.2.
+// A row whose content is another module's is named, never copied: the slime's and the honey's fall
+// price is `core::fall_on`'s (`Block.slime`, `Block.fall_on_multiplier`), the ore's `stepOn` is the
+// hook engine's (`Hook::RedStoneOre`), the signs' `ROTATION` arithmetic is `place::rotation_segment`
+// and `place::rotation_degrees`, and a multiface's six faces are its state's properties.
+
+// ---- 8.1 SlimeBlock ------------------------------------------------------------------------------
+
+/// The three literals `SlimeBlock.stepOn@0-69` carries with no constant of its own: the speed gate
+/// `0.1` (`@15`), and the multiplier's two numbers, `0.4 + 0.2 * dy` (`@30-39`).
+pub const SLIME_STEP_ON_BELOW: f64 = 0.1;
+pub const SLIME_STEP_ON_BASE: f64 = 0.4;
+pub const SLIME_STEP_ON_PER_SPEED: f64 = 0.2;
+
+/// `SlimeBlock.stepOn@0-69`: `dy = |deltaMovement.y|` (`@0-11`); a body that is not stepping
+/// carefully and moves slower than `0.1` has its **horizontal** speed multiplied by
+/// `0.4 + 0.2 * dy` and its vertical speed left alone (`Vec3.multiply(f, 1.0, f)`, `@42-57`).
+/// `super.stepOn@60-66` is the sound. The bounce a landing gets is `core`'s restitution row, not
+/// this one: this is what a body standing on the slime keeps.
+pub const fn slime_step_on(dy: f64, stepping_carefully: bool) -> Option<f64> {
+    if dy < SLIME_STEP_ON_BELOW && !stepping_carefully {
+        Some(SLIME_STEP_ON_BASE + SLIME_STEP_ON_PER_SPEED * dy)
+    } else {
+        None
+    }
+}
+
+// ---- 8.2 HoneyBlock ------------------------------------------------------------------------------
+
+/// `HoneyBlock`'s four constant fields — `SLIDE_STARTS_WHEN_VERTICAL_SPEED_IS_AT_LEAST = 0.13`,
+/// `MIN_FALL_SPEED_TO_BE_CONSIDERED_SLIDING = 0.08`, `THROTTLE_SLIDE_SPEED_TO = 0.05`,
+/// `SLIDE_ADVANCEMENT_CHECK_INTERVAL = 20` — and the multiplier `fallOn@25-41` pays a landing with
+/// (`ldc 0.2f` before `causeFallDamage`). The fall itself is `core::fall_on`'s row; the sound and the
+/// entity event are [`honey_slide_effects`]'s.
+pub const HONEY_SLIDE_STARTS: f64 = 0.13;
+pub const HONEY_MIN_FALL_SPEED: f64 = 0.08;
+pub const HONEY_THROTTLE: f64 = 0.05;
+pub const HONEY_SLIDE_ADVANCEMENT_INTERVAL: i64 = 20;
+pub const HONEY_FALL_DAMAGE_MULTIPLIER: f32 = 0.2;
+/// The drag both delta helpers divide and multiply by (`ldc2_w 0.9800000190734863`): the body's own
+/// per-tick `0.98`, which is why it is a `f32` widened and not a `f64` `0.98`.
+pub const HONEY_DRAG: f64 = 0.98f32 as f64;
+/// `1.0E-7`, the grace the drop test and the two offsets each carry.
+pub const HONEY_EPSILON: f64 = 1.0e-7;
+/// `0.4375`, the half the reach adds the body's own half-width to (`@88-99`).
+pub const HONEY_SLIDE_REACH: f64 = 0.4375;
+
+/// `HoneyBlock.getOldDeltaY@0-9`: `y / 0.98 + 0.08` — the vertical speed the tick began with.
+pub fn honey_old_delta_y(y: f64) -> f64 {
+    y / HONEY_DRAG + HONEY_MIN_FALL_SPEED
+}
+/// `HoneyBlock.getNewDeltaY@0-9`: `(y - 0.08) * 0.98` — the speed a throttled slide leaves.
+pub fn honey_new_delta_y(y: f64) -> f64 {
+    (y - HONEY_MIN_FALL_SPEED) * HONEY_DRAG
+}
+
+/// `HoneyBlock.isSlidingDown@0-129`: never on the ground (`@0-8`); the body below
+/// `cellY + 0.9375 - 1.0E-7` (`@9-31`); the tick's vertical speed, read back through
+/// [`honey_old_delta_y`], under `-0.08` (`@32-50`); and the body's centre more than
+/// `0.4375 + width / 2` from the cell's centre along **either** horizontal axis, each with the grace
+/// (`@101-129`). The two offsets are `|cell + 0.5 - entity|`; `half_width` is the body's own
+/// `bbWidth / 2`.
+pub const fn honey_is_sliding_down(
+    on_ground: bool,
+    feet_y: f64,
+    cell_y: i32,
+    delta_y: f64,
+    abs_dx: f64,
+    abs_dz: f64,
+    half_width: f64,
+) -> bool {
+    if on_ground || feet_y > cell_y as f64 + 0.9375 - HONEY_EPSILON {
+        return false;
+    }
+    if delta_y / HONEY_DRAG + HONEY_MIN_FALL_SPEED >= -HONEY_MIN_FALL_SPEED {
+        return false;
+    }
+    let reach = HONEY_SLIDE_REACH + half_width;
+    abs_dx + HONEY_EPSILON > reach || abs_dz + HONEY_EPSILON > reach
+}
+
+/// One slide's write: the velocity the tick leaves, and whether the fall distance is reset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoneySlide {
+    pub velocity: Vec3,
+    pub reset_fall_distance: bool,
+}
+
+/// `HoneyBlock.doSlideMovement@0-98`: a slide that began faster than `-0.13` (through
+/// `getOldDeltaY`) keeps its horizontal speed scaled by `-0.05 / old` and takes
+/// `getNewDeltaY(-0.05)` vertically, resetting nothing (`@19-66`); a slower one takes the same
+/// vertical speed with its horizontal speed untouched and resets the fall distance (`@69-97`).
+pub fn honey_slide(v: Vec3) -> HoneySlide {
+    let old = honey_old_delta_y(v.y);
+    let y = honey_new_delta_y(-HONEY_THROTTLE);
+    if old < -HONEY_SLIDE_STARTS {
+        let f = -HONEY_THROTTLE / old;
+        HoneySlide { velocity: Vec3::new(v.x * f, y, v.z * f), reset_fall_distance: false }
+    } else {
+        HoneySlide { velocity: Vec3::new(v.x, y, v.z), reset_fall_distance: true }
+    }
+}
+
+/// `HoneyBlock.doesEntityDoHoneyBlockSlideEffects@0-33`: a living body, a minecart, a primed TNT or
+/// a boat — the four kinds that throw the honey's particles at all.
+pub const fn honey_slide_effects_for(living: bool, minecart: bool, primed_tnt: bool, boat: bool) -> bool {
+    living || minecart || primed_tnt || boat
+}
+
+/// The gate `maybeDoSlideEffects@0-55` rolls twice: `nextInt(5) == 0` for the sound (`@12-30`), and
+/// again for the entity event, which only the server broadcasts (`@38-55`).
+pub const HONEY_SLIDE_EFFECT_GATE: i32 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoneySlideEffects {
+    pub sound: bool,
+    pub event: bool,
+}
+
+/// `HoneyBlock.maybeDoSlideEffects@0-55`: two draws of the level's random, in that order, spent only
+/// for a body [`honey_slide_effects_for`] names — the sound at the first zero, the event at the
+/// second and never on the client.
+pub const fn honey_slide_effects(draws: [i32; 2], is_client_side: bool) -> HoneySlideEffects {
+    HoneySlideEffects {
+        sound: draws[0] == 0,
+        event: !is_client_side && draws[1] == 0,
+    }
+}
+
+/// `HoneyBlock.maybeDoSlideAchievement@0-43`: a server player whose slide lands on a game time that
+/// is a multiple of `20` is the advancement's. No counter is kept: the clock is the level's.
+pub const fn honey_slide_advancement(game_time: i64, is_server_player: bool) -> bool {
+    is_server_player && game_time % HONEY_SLIDE_ADVANCEMENT_INTERVAL == 0
+}
+
+// ---- 8.3 The hanging signs: CeilingHangingSignBlock and WallHangingSignBlock ----------------------
+
+/// `HangingSignBlock$Attachment`: what the sign's block entity reads its shape from — a wall sign is
+/// always [`HangingSignAttachment::Wall`], a ceiling sign the other two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HangingSignAttachment {
+    Wall,
+    Ceiling,
+    CeilingMiddle,
+}
+
+/// `Direction.fromYRot@0-17`: `from2DDataValue(Mth.floor(yRot / 90 + 0.5) & 3)`, whose 2D values are
+/// `SOUTH 0, WEST 1, NORTH 2, EAST 3` — so a yaw of zero looks south and the quarter turns follow
+/// `Direction.HORIZONTAL`. A click with no player reads `0.0f` (`UseOnContext.getRotation`).
+pub const fn look_direction(y_rot: f32) -> Direction {
+    const BY_2D: [Direction; 4] =
+        [Direction::South, Direction::West, Direction::North, Direction::East];
+    BY_2D[((y_rot as f64 / 90.0 + 0.5).floor() as i32 & 3) as usize]
+}
+
+/// `RotationSegment.convertToSegment(Direction)` through `SegmentedAnglePrecision.fromDirection@0-25`:
+/// a vertical direction is segment `0`; a horizontal one is its 2D value shifted by
+/// `precision - 2 = 2`, so `SOUTH 0`, `WEST 4`, `NORTH 8`, `EAST 12`.
+pub const fn direction_segment(dir: Direction) -> u8 {
+    if !dir.is_horizontal() {
+        return 0;
+    }
+    let by_2d = match dir {
+        Direction::South => 0,
+        Direction::West => 1,
+        Direction::North => 2,
+        _ => 3,
+    };
+    by_2d << 2
+}
+
+/// `RotationSegment.convertToDirection@0-74`: `NORTH 0`, `EAST 4`, `SOUTH 8`, `WEST 12`, and nothing
+/// for the twelve segments between. The jar's own table, and deliberately **not**
+/// [`direction_segment`]'s: the two disagree at `NORTH`, which `convertToSegment` writes `8`.
+pub const fn segment_direction(segment: u8) -> Option<Direction> {
+    match segment & 15 {
+        0 => Some(Direction::North),
+        4 => Some(Direction::East),
+        8 => Some(Direction::South),
+        12 => Some(Direction::West),
+        _ => None,
+    }
+}
+
+/// The cell above a ceiling hanging sign, as `getStateForPlacement@82-195` reads it: the
+/// `#all_hanging_signs` tag first, then whichever of the two signs' properties names its axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AboveSign {
+    /// Not a hanging sign: the tag test fails and nothing above is read.
+    Other,
+    /// A `WallHangingSignBlock`, whose own `FACING` names the direction (`@94-134`).
+    Wall(Direction),
+    /// A `CeilingHangingSignBlock`, whose `ROTATION` names it (`@137-195`).
+    Ceiling(u8),
+}
+
+/// One ceiling hanging sign's placement: the three properties the state is written with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CeilingSignPlacement {
+    pub attached: bool,
+    pub rotation: u8,
+    pub waterlogged: bool,
+}
+
+/// `CeilingHangingSignBlock.getStateForPlacement@0-276`, in the jar's order. `attached` starts as
+/// `!isFaceFull(above.getCollisionShape, DOWN) || isSecondaryUseActive` (`@51-80`): a ceiling that is
+/// not a full face down, or a sneaking placer, hangs the sign by its chains. A hanging sign above
+/// that is not being placed into (`@82-91`) then clears `attached` when that sign's axis is the
+/// look's (`@94-195`). `ROTATION` is the opposite look's segment when the sign hangs (`@197-210`)
+/// and the yaw turned half around when it stands (`@213-220`) — two reads that agree on the axis and
+/// nowhere else. `WATERLOGGED` is the fluid's (`@257-273`).
+pub fn ceiling_hanging_sign_placement(
+    above_is_full_down: bool,
+    secondary_use: bool,
+    above: AboveSign,
+    look: Direction,
+    look_yaw: f32,
+    fluid_is_water: bool,
+) -> CeilingSignPlacement {
+    let mut attached = !above_is_full_down || secondary_use;
+    if above != AboveSign::Other && !secondary_use {
+        let above_axis = match above {
+            AboveSign::Wall(facing) => Some(facing.axis()),
+            AboveSign::Ceiling(rotation) => segment_direction(rotation).map(Direction::axis),
+            AboveSign::Other => None,
+        };
+        if above_axis == Some(look.axis()) {
+            attached = false;
+        }
+    }
+    let rotation = if attached {
+        crate::place::rotation_segment(look_yaw + 180.0)
+    } else {
+        direction_segment(look.opposite())
+    };
+    CeilingSignPlacement { attached, rotation, waterlogged: fluid_is_water }
+}
+
+/// `CeilingHangingSignBlock.getYRotationDegrees@0-16` through `RotationSegment.convertToDegrees`:
+/// the segment's own angle, which is `place::rotation_degrees`' one table.
+pub fn ceiling_hanging_sign_y_rotation(rotation: u8) -> f32 {
+    crate::place::rotation_degrees(rotation)
+}
+
+/// `CeilingHangingSignBlock.getAttachmentPoint@0-13` and `attachmentPoint@0-16`: the chains when
+/// `ATTACHED` holds, the ceiling otherwise.
+pub const fn ceiling_hanging_sign_attachment(attached: bool) -> HangingSignAttachment {
+    if attached { HangingSignAttachment::CeilingMiddle } else { HangingSignAttachment::Ceiling }
+}
+
+/// `WallHangingSignBlock.canAttachTo@0-60`: a neighbour that is itself a wall hanging sign holds when
+/// the two `FACING`s share an axis (`@9-47`); any other neighbour holds when its face is sturdy
+/// `FULL` in the given direction (`@48-60`).
+pub const fn wall_hanging_sign_can_attach(
+    neighbour_is_wall_hanging_sign: bool,
+    same_axis: bool,
+    face_sturdy_full: bool,
+) -> bool {
+    if neighbour_is_wall_hanging_sign { same_axis } else { face_sturdy_full }
+}
+
+/// `WallHangingSignBlock.canPlace@0-69`: the sign hangs when **either** cell beside it holds it —
+/// the quarter turn and the counter turn of its `FACING`, each read in the direction of the other
+/// (`pos.relative(cw)` asked along `ccw`, and the pair the other way).
+pub fn wall_hanging_sign_can_place(
+    facing: Direction,
+    pos: BlockPos,
+    mut attaches: impl FnMut(BlockPos, Direction) -> bool,
+) -> bool {
+    let clockwise = facing.clockwise();
+    let counter = clockwise.opposite();
+    attaches(clockwise.relative_by(pos, 1), counter) || attaches(counter.relative_by(pos, 1), clockwise)
+}
+
+/// `WallHangingSignBlock.getStateForPlacement@0-157`: the click's looking directions in order; one
+/// that is horizontal and **not** on the clicked face's axis (`@57-80`) gives
+/// `FACING = dir.getOpposite()` (`@86-105`), kept when the state survives and `canPlace` holds
+/// (`@106-126`); the first kept one answers, and no other does (`@156-157`).
+pub fn wall_hanging_sign_placement(
+    looks: impl IntoIterator<Item = Direction>,
+    clicked_axis: Axis,
+    mut survives: impl FnMut(Direction) -> bool,
+    mut can_place: impl FnMut(Direction) -> bool,
+) -> Option<Direction> {
+    let facing = looks.into_iter().find(|dir| {
+        dir.is_horizontal()
+            && dir.axis() != clicked_axis
+            && survives(dir.opposite())
+            && can_place(dir.opposite())
+    })?;
+    Some(facing.opposite())
+}
+
+/// `WallHangingSignBlock.updateShape@0-58`: the neighbour on the sign's own quarter-turn axis
+/// (`dir.getAxis() == FACING.getClockWise().getAxis()`, `@0-21`) that no longer lets it stand turns
+/// it to air (`@24-40`); every other face owes the waterlogged shell's tick and nothing else.
+pub fn wall_hanging_sign_update(
+    dir: Direction,
+    facing: Direction,
+    can_survive: bool,
+    waterlogged: bool,
+) -> ShellShape {
+    if dir.axis() == facing.clockwise().axis() && !can_survive {
+        return ShellShape::Air;
+    }
+    ShellShape::Owed { water: if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None } }
+}
+
+/// `CeilingHangingSignBlock.updateShape@0-43` and `canSurvive@0-24`: only `UP` asks, the ceiling
+/// above must be face-sturdy `DOWN` for `SupportType.CENTER`, and a broken `UP` turns the sign to
+/// air — the shell `HangingRootsBlock` writes (`7.1`), with the same face.
+pub fn ceiling_hanging_sign_update(dir: Direction, can_survive: bool, waterlogged: bool) -> ShellShape {
+    waterlogged_shell_update(Some(Direction::Up), dir, can_survive, waterlogged)
+}
+
+/// `WallHangingSignBlock.attachmentPoint@0-3`: a wall sign always answers `WALL`.
+pub const fn wall_hanging_sign_attachment() -> HangingSignAttachment {
+    HangingSignAttachment::Wall
+}
+
+// ---- 8.4 RedStoneOreBlock ------------------------------------------------------------------------
+
+/// `RedStoneOreBlock.<init>@5-26`: `LIT` is `RedstoneTorchBlock.LIT` — the same property, defaulting
+/// `false` — and every write is `setBlock(pos, state, 3)`, `update_flags::ALL`.
+pub const REDSTONE_ORE_WRITE_FLAGS: i32 = update_flags::ALL;
+
+/// `RedStoneOreBlock.interact@0-42`: the particles go out either way (`@0-4`); a lit cell writes
+/// nothing, an unlit one writes `LIT = true`.
+pub const fn redstone_ore_interact(lit: bool) -> Option<bool> {
+    if lit { None } else { Some(true) }
+}
+
+/// `RedStoneOreBlock.attack@0-15` and `stepOn@0-23` are that one body: a left click always
+/// (`@3-6`), a step unless the stepper is careful (`@0-11`). `useItemOn@0-20` is the same on the
+/// server and the particles alone on the client — the client never writes a block.
+pub const fn redstone_ore_touched(
+    lit: bool,
+    stepping_carefully: bool,
+    is_client_side: bool,
+) -> Option<bool> {
+    if is_client_side || stepping_carefully { None } else { redstone_ore_interact(lit) }
+}
+
+/// `RedStoneOreBlock.isRandomlyTicking@0-13`: only a lit ore ticks, and `randomTick@0-37` is the
+/// unlit write — the clock that ends the glow `interact` started.
+pub const fn redstone_ore_randomly_ticks(lit: bool) -> bool {
+    lit
+}
+
+pub const fn redstone_ore_random_tick(lit: bool) -> Option<bool> {
+    if lit { Some(false) } else { None }
+}
+
+/// `RedStoneOreBlock.useItemOn@23-60`: the click passes to the item only when the held thing is a
+/// `BlockItem` and its `BlockPlaceContext.canPlace` holds (`@53-56`); everything else — a pickaxe
+/// included — answers `SUCCESS` (`@57-60`).
+pub const fn redstone_ore_use_passes(holds_block_item: bool, can_place: bool) -> bool {
+    holds_block_item && can_place
+}
+
+/// `RedStoneOreBlock.spawnAfterBreak@16-26`: with drops on, one `tryDropExperience` of
+/// `UniformInt.of(1, 5)` — five values, so `1 + nextInt(5)`.
+pub const REDSTONE_ORE_EXPERIENCE: (i32, i32) = (1, 5);
+pub const REDSTONE_ORE_EXPERIENCE_SPREAD: i32 = 5;
+
+pub const fn redstone_ore_experience(draw: i32) -> i32 {
+    REDSTONE_ORE_EXPERIENCE.0 + draw.rem_euclid(REDSTONE_ORE_EXPERIENCE_SPREAD)
+}
+
+// ---- 8.5 MultifaceBlock: the sculk vein, the glow lichen, the resin clump -------------------------
+
+/// `MultifaceBlock.pack@0-42` and `unpack@0-57`: the six faces are one bit each, `1 << ordinal`, and
+/// `Direction.values()` is `Direction::ALL`'s order — so the mask and the enum are one table.
+pub const MULTIFACE_ALL: u8 = 0x3f;
+
+pub const fn multiface_bit(dir: Direction) -> u8 {
+    1 << (dir as u8)
+}
+
+pub const fn multiface_has_face(faces: u8, dir: Direction) -> bool {
+    faces & multiface_bit(dir) != 0
+}
+
+/// `MultifaceBlock.hasAnyFace@0-37` and `hasAnyVacantFace@0-37`, as the mask rather than the scan.
+pub const fn multiface_has_any_face(faces: u8) -> bool {
+    faces & MULTIFACE_ALL != 0
+}
+
+pub const fn multiface_has_any_vacant_face(faces: u8) -> bool {
+    faces & MULTIFACE_ALL != MULTIFACE_ALL
+}
+
+/// `MultifaceBlock.removeFace@0-28`: the one face's property set `false`.
+pub const fn multiface_remove_face(faces: u8, dir: Direction) -> u8 {
+    faces & !multiface_bit(dir)
+}
+
+/// `MultifaceBlock.canAttachTo@0-37`: the neighbour's **block support** face read full, or else its
+/// **collision** face — both on the neighbour, facing back at the lichen (`dir.getOpposite()`,
+/// `@6-29`).
+pub const fn multiface_attaches(support_face_full: bool, collision_face_full: bool) -> bool {
+    support_face_full || collision_face_full
+}
+
+/// `MultifaceBlock.canSurvive@0-65`: every face the state holds must attach and at least one must
+/// hold — a multiface with no face left is air, and a single failed face ends the read (`@42-53`)
+/// before the later ones are asked.
+pub fn multiface_can_survive(faces: u8, mut attaches: impl FnMut(Direction) -> bool) -> bool {
+    let mut any = false;
+    for dir in Direction::ALL {
+        if !multiface_has_face(faces, dir) {
+            continue;
+        }
+        if !attaches(dir) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// `MultifaceBlock.isValidStateForPlacement@0-52`: the face is one the block carries
+/// (`isFaceSupported@0-1`, a constant `true` here and narrowed by a subclass), the cell is not
+/// already this block holding that face (`@9-23`), and the neighbour holds it (`@36-52`).
+pub const fn multiface_face_is_placeable(
+    face_supported: bool,
+    same_block: bool,
+    already_that_face: bool,
+    neighbour_attaches: bool,
+) -> bool {
+    face_supported && !(same_block && already_that_face) && neighbour_attaches
+}
+
+/// `MultifaceBlock.canBeReplaced@0-26`: a click holding the same item may fill a vacant face; any
+/// other click replaces the cell whether or not a face is free.
+pub const fn multiface_can_be_replaced(same_item: bool, any_vacant_face: bool) -> bool {
+    !same_item || any_vacant_face
+}
+
+/// What `getStateForPlacement(state, level, pos, dir)@14-67` starts from: the state itself when the
+/// cell already holds this block, a water source's waterlogged default, or a dry default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MultifaceBase {
+    SelfState,
+    Dry,
+    Waterlogged,
+}
+
+pub const fn multiface_base(same_block: bool, cell_is_water_source: bool) -> MultifaceBase {
+    if same_block {
+        MultifaceBase::SelfState
+    } else if cell_is_water_source {
+        MultifaceBase::Waterlogged
+    } else {
+        MultifaceBase::Dry
+    }
+}
+
+/// `MultifaceBlock.updateShape@0-81`: the waterlogged shell's tick first and on every path
+/// (`@0-29`), then air when no face is left (`@34-47`), then the one face whose neighbour stopped
+/// holding is removed (`@48-81`). This is the write `growth`'s vine tick hands in as
+/// `MultifaceBlock.canAttachTo`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MultifaceUpdate {
+    pub faces: u8,
+    pub air: bool,
+    pub water: Option<u32>,
+}
+
+pub const fn multiface_update(
+    faces: u8,
+    waterlogged: bool,
+    dir: Direction,
+    neighbour_attaches: bool,
+) -> MultifaceUpdate {
+    let water = if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None };
+    if !multiface_has_any_face(faces) {
+        return MultifaceUpdate { faces, air: true, water };
+    }
+    if multiface_has_face(faces, dir) && !neighbour_attaches {
+        return MultifaceUpdate { faces: multiface_remove_face(faces, dir), air: false, water };
+    }
+    MultifaceUpdate { faces, air: false, water }
+}

@@ -10,7 +10,8 @@
 
 use law::block_hooks::*;
 use law::interact::Direction;
-use law::BlockPos;
+use law::world_hooks::WATER_TICK_DELAY;
+use law::{Axis, BlockPos, Vec3};
 
 // --- BedBlock (`useWithoutItem @0-241`, `getStateForPlacement @0-67`) ----------------------------
 
@@ -1353,4 +1354,359 @@ fn a_mushroom_takes_one_tick_in_twenty_five_and_stops_at_five() {
     assert!(mushroom_can_survive(false, 12, true));
     assert!(!mushroom_can_survive(false, 13, true));
     assert!(!mushroom_can_survive(false, 0, false));
+}
+
+// --- 8. The last block gaps: the two squishy floors, the two hanging signs, the ore, the multiface -
+
+#[test]
+fn a_slime_gives_its_sideways_speed_back_under_the_gate() {
+    // `SlimeBlock.stepOn@13-19`: the gate is `|dy| < 0.1`, exclusive, and `@22-27` refuses a careful
+    // stepper whatever the speed.
+    assert_eq!(SLIME_STEP_ON_BELOW, 0.1);
+    assert_eq!(slime_step_on(0.0, false), Some(0.4));
+    assert_eq!(slime_step_on(0.05, false), Some(SLIME_STEP_ON_BASE + SLIME_STEP_ON_PER_SPEED * 0.05));
+    assert_eq!(slime_step_on(0.0999, false), Some(0.4 + 0.2 * 0.0999));
+    assert_eq!(slime_step_on(0.1, false), None);
+    assert_eq!(slime_step_on(0.5, false), None);
+    assert_eq!(slime_step_on(0.0, true), None);
+}
+
+#[test]
+fn a_honeys_two_delta_helpers_meet_at_the_gate() {
+    // `getOldDeltaY@0-9` is `y / 0.98 + 0.08`, `getNewDeltaY@0-9` is `(y - 0.08) * 0.98`, and the
+    // `0.98` is the body's own drag widened from `f32` (`ldc2_w 0.9800000190734863`).
+    assert_eq!(HONEY_DRAG, 0.98f32 as f64);
+    assert_eq!(honey_old_delta_y(0.0), HONEY_MIN_FALL_SPEED);
+    assert_eq!(honey_new_delta_y(HONEY_MIN_FALL_SPEED), 0.0);
+    assert_eq!(honey_new_delta_y(-HONEY_THROTTLE), (-0.05 - 0.08) * (0.98f32 as f64));
+    // The widened `f32` is not `0.98`: the throttle lands at `-0.1274000024795532`, a shade past the
+    // decimal the source reads like.
+    assert!((honey_new_delta_y(-HONEY_THROTTLE) + 0.1274).abs() < 1.0e-8);
+    assert!(honey_new_delta_y(-HONEY_THROTTLE) < -0.1274);
+}
+
+#[test]
+fn a_honey_slide_needs_the_feet_inside_and_the_speed_under_the_gate() {
+    let cell_y = 64;
+    let falling = -0.4;
+    // `isSlidingDown@0-8`: a body on the ground never slides.
+    assert!(!honey_is_sliding_down(true, 64.5, cell_y, falling, 1.0, 1.0, 0.3));
+    // `@9-31`: the feet above `y + 0.9375 - 1.0E-7` are out of the block, and the grace is exact.
+    assert!(honey_is_sliding_down(false, 64.9375 - 1.0e-7, cell_y, falling, 1.0, 1.0, 0.3));
+    assert!(!honey_is_sliding_down(false, 64.9375, cell_y, falling, 1.0, 1.0, 0.3));
+    // `@32-50`: `getOldDeltaY(dy) < -0.08` — a fall of `-0.1` reads `-0.0220` and is refused.
+    assert!(!honey_is_sliding_down(false, 64.5, cell_y, -0.1, 1.0, 1.0, 0.3));
+    // `@101-129`: the reach is `0.4375 + width / 2`, and **either** axis wider than it slides.
+    let reach = 0.4375 + 0.3;
+    assert!(honey_is_sliding_down(false, 64.5, cell_y, falling, reach, 0.0, 0.3));
+    assert!(honey_is_sliding_down(false, 64.5, cell_y, falling, 0.0, reach, 0.3));
+    assert!(honey_is_sliding_down(false, 64.5, cell_y, falling, 0.2, 0.9, 0.3));
+    assert!(!honey_is_sliding_down(false, 64.5, cell_y, falling, 0.2, 0.2, 0.3));
+}
+
+#[test]
+fn a_honey_slide_throttles_the_fast_fall_and_resets_the_slow_one() {
+    // `doSlideMovement@19-66`: `getOldDeltaY(v.y) < -0.13` splits the write. A fall of `-0.4` reads
+    // `-0.3282` and takes the throttle.
+    let fast = honey_slide(Vec3::new(0.4, -0.4, -0.4));
+    let scale = -HONEY_THROTTLE / honey_old_delta_y(-0.4);
+    assert_eq!(fast.velocity.x, 0.4 * scale);
+    assert_eq!(fast.velocity.z, -0.4 * scale);
+    assert_eq!(fast.velocity.y, honey_new_delta_y(-HONEY_THROTTLE));
+    assert!(!fast.reset_fall_distance);
+    // `@69-94`: a fall of `-0.15` reads `-0.0730`, keeps the horizontal speed and resets the fall.
+    let slow = honey_slide(Vec3::new(0.4, -0.15, -0.4));
+    assert_eq!(slow.velocity, Vec3::new(0.4, honey_new_delta_y(-HONEY_THROTTLE), -0.4));
+    assert!(slow.reset_fall_distance);
+}
+
+#[test]
+fn a_honey_slide_pays_a_sound_and_an_event_on_one_draw_in_five() {
+    // `maybeDoSlideEffects@12-30`: the sound on the first draw being zero; `@35-55`: the event on
+    // the second, and never on the client.
+    assert_eq!(HONEY_SLIDE_EFFECT_GATE, 5);
+    assert_eq!(honey_slide_effects([0, 1], false), HoneySlideEffects { sound: true, event: false });
+    assert_eq!(honey_slide_effects([1, 0], false), HoneySlideEffects { sound: false, event: true });
+    assert_eq!(honey_slide_effects([0, 0], true), HoneySlideEffects { sound: true, event: false });
+    // `doesEntityDoHoneyBlockSlideEffects@0-33`: four kinds, and nothing else throws them.
+    assert!(honey_slide_effects_for(true, false, false, false));
+    assert!(honey_slide_effects_for(false, true, false, false));
+    assert!(honey_slide_effects_for(false, false, true, false));
+    assert!(honey_slide_effects_for(false, false, false, true));
+    assert!(!honey_slide_effects_for(false, false, false, false));
+    // `maybeDoSlideAchievement@19-25`: the twentieth game tick, and only a server player's.
+    assert!(honey_slide_advancement(20, true));
+    assert!(!honey_slide_advancement(21, true));
+    assert!(!honey_slide_advancement(20, false));
+}
+
+#[test]
+fn a_look_names_a_direction_through_the_yaw_table() {
+    // `Direction.fromYRot@0-17`: `floor(yaw / 90 + 0.5) & 3` over the 2D values `SOUTH, WEST,
+    // NORTH, EAST`, so the quarter turn rounds at 45 degrees.
+    assert_eq!(look_direction(0.0), Direction::South);
+    assert_eq!(look_direction(90.0), Direction::West);
+    assert_eq!(look_direction(180.0), Direction::North);
+    assert_eq!(look_direction(-90.0), Direction::East);
+    assert_eq!(look_direction(270.0), Direction::East);
+    assert_eq!(look_direction(44.9), Direction::South);
+    assert_eq!(look_direction(45.1), Direction::West);
+}
+
+#[test]
+fn the_two_rotation_tables_disagree_on_north_as_the_jar_does() {
+    // `RotationSegment.convertToSegment(Direction)`: the 2D value shifted by two, so `SOUTH 0`,
+    // `WEST 4`, `NORTH 8`, `EAST 12`, and a vertical direction is `0`.
+    assert_eq!(direction_segment(Direction::South), 0);
+    assert_eq!(direction_segment(Direction::West), 4);
+    assert_eq!(direction_segment(Direction::North), 8);
+    assert_eq!(direction_segment(Direction::East), 12);
+    assert_eq!(direction_segment(Direction::Up), 0);
+    assert_eq!(direction_segment(Direction::Down), 0);
+    // `RotationSegment.convertToDirection@0-74`: the jar's other table, `NORTH 0`, `EAST 4`,
+    // `SOUTH 8`, `WEST 12` — north is `8` read one way and `0` the other — and the twelve between
+    // are empty. The read normalizes its argument first (`& 15`).
+    assert_eq!(segment_direction(0), Some(Direction::North));
+    assert_eq!(segment_direction(4), Some(Direction::East));
+    assert_eq!(segment_direction(8), Some(Direction::South));
+    assert_eq!(segment_direction(12), Some(Direction::West));
+    assert_eq!(segment_direction(2), None);
+    assert_eq!(segment_direction(16), Some(Direction::North));
+}
+
+#[test]
+fn a_ceiling_sign_hangs_where_the_ceiling_is_not_full_or_the_player_sneaks() {
+    // `@51-80`: `attached = !isFaceFull(...) || isSecondaryUseActive`.
+    let hanging = ceiling_hanging_sign_placement(false, false, AboveSign::Other, Direction::South, 20.0, false);
+    assert!(hanging.attached);
+    // `@213-220`: hanging takes the yaw turned half around — `round((20 + 180) * 16 / 360)` is `9`.
+    assert_eq!(hanging.rotation, 9);
+    assert!(!hanging.waterlogged);
+    // A full ceiling leaves the sign standing, and `@202-207` takes the **opposite look**'s segment:
+    // south's opposite is `NORTH`, which the segment table writes `8` — not the `9` above.
+    let standing = ceiling_hanging_sign_placement(true, false, AboveSign::Other, Direction::South, 20.0, true);
+    assert!(!standing.attached);
+    assert_eq!(standing.rotation, direction_segment(Direction::North));
+    assert_eq!(standing.rotation, 8);
+    assert!(standing.waterlogged);
+    // `@68-79`: a sneaking placer with a full ceiling still hangs it.
+    assert!(ceiling_hanging_sign_placement(true, true, AboveSign::Other, Direction::South, 20.0, false).attached);
+}
+
+#[test]
+fn a_sign_above_on_the_looks_own_axis_clears_the_chain() {
+    // `@82-91`: a hanging sign above, not being placed into, is read, and the read can only **clear**
+    // `attached` — so the ceiling here is not full (`@65-80`) and the sign hangs until it is read.
+    let hanging = ceiling_hanging_sign_placement(false, false, AboveSign::Other, Direction::South, 0.0, false);
+    assert!(hanging.attached);
+    // `@118-132`: a wall sign above whose `FACING` shares the look's axis clears it.
+    let same = AboveSign::Wall(Direction::North);
+    assert!(!ceiling_hanging_sign_placement(false, false, same, Direction::South, 0.0, false).attached);
+    // Across the axis the sign above leaves it hanging.
+    let across = AboveSign::Wall(Direction::East);
+    assert!(ceiling_hanging_sign_placement(false, false, across, Direction::South, 0.0, false).attached);
+    // `@137-195`: a ceiling sign above reads its `ROTATION` through `convertToDirection`, so `4` is
+    // `EAST` (across) and `0` is `NORTH` (the look's own axis).
+    assert!(ceiling_hanging_sign_placement(false, false, AboveSign::Ceiling(4), Direction::South, 0.0, false).attached);
+    assert!(!ceiling_hanging_sign_placement(false, false, AboveSign::Ceiling(0), Direction::South, 0.0, false).attached);
+    // `@87-91`: a sneaking placer never reads the sign above at all.
+    assert!(ceiling_hanging_sign_placement(false, true, AboveSign::Ceiling(0), Direction::South, 0.0, false).attached);
+}
+
+#[test]
+fn a_ceiling_sign_names_its_chains_and_its_degrees() {
+    assert_eq!(ceiling_hanging_sign_attachment(true), HangingSignAttachment::CeilingMiddle);
+    assert_eq!(ceiling_hanging_sign_attachment(false), HangingSignAttachment::Ceiling);
+    assert_eq!(wall_hanging_sign_attachment(), HangingSignAttachment::Wall);
+    // `getYRotationDegrees@0-16`: `place::rotation_degrees`, whose fold is `[-180, 180)` — so the
+    // segment of `180` reads back `-180` and `270` reads `-90`.
+    assert_eq!(ceiling_hanging_sign_y_rotation(8), -180.0);
+    assert_eq!(ceiling_hanging_sign_y_rotation(12), -90.0);
+    assert_eq!(ceiling_hanging_sign_y_rotation(0), 0.0);
+}
+
+#[test]
+fn a_wall_sign_hangs_on_either_of_its_two_walls() {
+    // `canAttachTo@0-60`: another wall hanging sign holds on the shared axis only (`@9-47`); any
+    // other neighbour must be face-sturdy `FULL` in that direction (`@48-60`).
+    assert!(wall_hanging_sign_can_attach(true, true, false));
+    assert!(!wall_hanging_sign_can_attach(true, false, true));
+    assert!(wall_hanging_sign_can_attach(false, false, true));
+    assert!(!wall_hanging_sign_can_attach(false, true, false));
+    // `canPlace@0-69`: the quarter turn first, then the counter turn, each asked the other's way —
+    // a south-facing sign asks `pos.relative(WEST)` along `EAST`, then `pos.relative(EAST)` along
+    // `WEST`.
+    let pos: BlockPos = [0, 64, 0];
+    let mut asked = Vec::new();
+    let placed = wall_hanging_sign_can_place(Direction::South, pos, |cell, dir| {
+        asked.push((cell, dir));
+        cell == [1, 64, 0]
+    });
+    assert!(placed);
+    assert_eq!(asked, vec![([-1, 64, 0], Direction::East), ([1, 64, 0], Direction::West)]);
+}
+
+#[test]
+fn a_wall_sign_takes_the_first_side_that_holds() {
+    // `getStateForPlacement@57-149`: the looking directions in order, horizontal ones only, never the
+    // clicked face's axis, `FACING = dir.getOpposite()`.
+    let looks = [Direction::Up, Direction::South, Direction::East, Direction::West];
+    assert_eq!(wall_hanging_sign_placement(looks, Axis::Z, |_| true, |_| true), Some(Direction::West));
+    // `@114-126`: a side that cannot hold passes the loop on; `@156-157` answers nothing at all.
+    assert_eq!(
+        wall_hanging_sign_placement([Direction::East, Direction::West], Axis::Y, |_| true, |f| f == Direction::East),
+        Some(Direction::East)
+    );
+    assert_eq!(wall_hanging_sign_placement([Direction::Up], Axis::Y, |_| true, |_| true), None);
+    assert_eq!(wall_hanging_sign_placement([Direction::East], Axis::X, |_| true, |_| true), None);
+}
+
+#[test]
+fn a_wall_sign_dies_on_its_quarter_turn_and_owes_the_water() {
+    // `updateShape@0-21` reads the neighbour's axis against `FACING.getClockWise()`'s — for a south
+    // sign that is `WEST`'s, the X axis — and `@24-40` turns the sign to air; every other face owes
+    // the shell's five ticks.
+    assert_eq!(Direction::South.clockwise(), Direction::West);
+    assert_eq!(wall_hanging_sign_update(Direction::East, Direction::South, false, false), ShellShape::Air);
+    assert_eq!(
+        wall_hanging_sign_update(Direction::North, Direction::South, false, false),
+        ShellShape::Owed { water: None }
+    );
+    assert_eq!(
+        wall_hanging_sign_update(Direction::North, Direction::South, false, true),
+        ShellShape::Owed { water: Some(WATER_TICK_DELAY) }
+    );
+    assert_eq!(
+        wall_hanging_sign_update(Direction::East, Direction::South, true, true),
+        ShellShape::Owed { water: Some(WATER_TICK_DELAY) }
+    );
+    assert_eq!(WATER_TICK_DELAY, 5);
+    // `CeilingHangingSignBlock.updateShape@0-43`: only `UP` asks, and the same shell answers.
+    assert_eq!(ceiling_hanging_sign_update(Direction::Up, false, false), ShellShape::Air);
+    assert_eq!(
+        ceiling_hanging_sign_update(Direction::Up, true, false),
+        ShellShape::Owed { water: None }
+    );
+    assert_eq!(
+        ceiling_hanging_sign_update(Direction::North, false, true),
+        ShellShape::Owed { water: Some(WATER_TICK_DELAY) }
+    );
+}
+
+#[test]
+fn an_ore_lights_on_a_click_and_goes_out_on_a_random_tick() {
+    // `interact@0-42`: only an unlit cell writes, at flags `3`; `attack@0-15`, `stepOn@0-23` and
+    // `useItemOn@0-20` are that body, with the careful stepper and the whole client refused.
+    assert_eq!(REDSTONE_ORE_WRITE_FLAGS, 3);
+    assert_eq!(redstone_ore_interact(false), Some(true));
+    assert_eq!(redstone_ore_interact(true), None);
+    assert_eq!(redstone_ore_touched(false, false, false), Some(true));
+    assert_eq!(redstone_ore_touched(true, false, false), None);
+    assert_eq!(redstone_ore_touched(false, true, false), None);
+    assert_eq!(redstone_ore_touched(false, false, true), None);
+    // `isRandomlyTicking@0-13` and `randomTick@0-37`: only the lit one ticks, and the tick unlights.
+    assert!(redstone_ore_randomly_ticks(true));
+    assert!(!redstone_ore_randomly_ticks(false));
+    assert_eq!(redstone_ore_random_tick(true), Some(false));
+    assert_eq!(redstone_ore_random_tick(false), None);
+    // `useItemOn@53-60`: a placeable block item passes, and a pickaxe answers success.
+    assert!(redstone_ore_use_passes(true, true));
+    assert!(!redstone_ore_use_passes(true, false));
+    assert!(!redstone_ore_use_passes(false, true));
+    // `spawnAfterBreak@16-26`: `UniformInt.of(1, 5)`, five values from the level's own random.
+    assert_eq!(REDSTONE_ORE_EXPERIENCE, (1, 5));
+    assert_eq!(redstone_ore_experience(0), 1);
+    assert_eq!(redstone_ore_experience(4), 5);
+    assert_eq!(redstone_ore_experience(5), 1);
+}
+
+#[test]
+fn a_multifaces_six_faces_are_one_bit_each() {
+    // `pack@0-42` / `unpack@0-57`: `1 << ordinal`, and `Direction::ALL` is that order.
+    for dir in Direction::ALL {
+        let one = multiface_bit(dir);
+        assert!(multiface_has_face(one, dir));
+        assert_eq!(multiface_remove_face(one, dir), 0);
+        for other in Direction::ALL {
+            if other != dir {
+                assert!(!multiface_has_face(one, other));
+            }
+        }
+    }
+    assert_eq!(MULTIFACE_ALL, 0b11_1111);
+    // `hasAnyFace@0-37` and `hasAnyVacantFace@0-37` as the mask: a vacant face is one the state's
+    // six bits do not hold.
+    assert!(!multiface_has_any_face(0));
+    assert!(multiface_has_any_face(multiface_bit(Direction::Up)));
+    assert!(multiface_has_any_vacant_face(0));
+    assert!(!multiface_has_any_vacant_face(MULTIFACE_ALL));
+    assert!(multiface_has_any_vacant_face(MULTIFACE_ALL & !multiface_bit(Direction::Down)));
+}
+
+#[test]
+fn a_multiface_dies_on_its_first_broken_face() {
+    // `canAttachTo@0-37`: the support face is read first and the collision face after it.
+    assert!(multiface_attaches(true, false));
+    assert!(multiface_attaches(false, true));
+    assert!(!multiface_attaches(false, false));
+    // `canSurvive@0-65`: the scan is `Direction.values()`, and one failed face ends it before the
+    // faces after it are asked — `DOWN` holds here, so only `UP` is refused.
+    let two = multiface_bit(Direction::Up) | multiface_bit(Direction::Down);
+    let mut asked = Vec::new();
+    assert!(!multiface_can_survive(two, |dir| {
+        asked.push(dir);
+        dir != Direction::Up
+    }));
+    assert_eq!(asked, vec![Direction::Down, Direction::Up]);
+    assert!(multiface_can_survive(two, |_| true));
+    // A state with no face is already gone, so it cannot survive.
+    assert!(!multiface_can_survive(0, |_| true));
+}
+
+#[test]
+fn a_multiface_placement_needs_a_free_face_and_a_holding_neighbour() {
+    // `isValidStateForPlacement@0-52`: a supported face, a cell that is not already this block with
+    // that face, and a neighbour that holds it.
+    assert!(multiface_face_is_placeable(true, false, false, true));
+    assert!(!multiface_face_is_placeable(false, false, false, true));
+    assert!(!multiface_face_is_placeable(true, true, true, true));
+    assert!(multiface_face_is_placeable(true, true, false, true));
+    assert!(!multiface_face_is_placeable(true, true, false, false));
+    // `canBeReplaced@0-26`: the same item needs a vacant face; any other click replaces the cell.
+    assert!(!multiface_can_be_replaced(true, false));
+    assert!(multiface_can_be_replaced(true, true));
+    assert!(multiface_can_be_replaced(false, false));
+    // `getStateForPlacement@14-67`: the cell's own state, a water source's waterlogged default, dry.
+    assert_eq!(multiface_base(true, true), MultifaceBase::SelfState);
+    assert_eq!(multiface_base(false, true), MultifaceBase::Waterlogged);
+    assert_eq!(multiface_base(false, false), MultifaceBase::Dry);
+}
+
+#[test]
+fn a_multiface_update_drops_one_face_or_the_whole_cell() {
+    // `updateShape@0-29`: the water tick is scheduled before anything is read.
+    assert_eq!(
+        multiface_update(0, true, Direction::Up, true),
+        MultifaceUpdate { faces: 0, air: true, water: Some(WATER_TICK_DELAY) }
+    );
+    // `@34-47`: no face left is air, whatever the fluid.
+    assert_eq!(
+        multiface_update(0, false, Direction::Up, true),
+        MultifaceUpdate { faces: 0, air: true, water: None }
+    );
+    // `@48-81`: the one face whose neighbour stopped holding is removed and the cell stays.
+    let two = multiface_bit(Direction::Up) | multiface_bit(Direction::North);
+    assert_eq!(
+        multiface_update(two, false, Direction::Up, false),
+        MultifaceUpdate { faces: multiface_bit(Direction::North), air: false, water: None }
+    );
+    // A face that still holds, and a direction the state does not carry, both write nothing.
+    assert_eq!(
+        multiface_update(two, false, Direction::Up, true),
+        MultifaceUpdate { faces: two, air: false, water: None }
+    );
+    assert_eq!(
+        multiface_update(two, false, Direction::East, false),
+        MultifaceUpdate { faces: two, air: false, water: None }
+    );
 }
