@@ -15,38 +15,27 @@
 //! | something at `t` (a list, ascending) | [`Form::Crossings`] | one event per crossing |
 //! | **the state returns every `p`** | [`Form::Gait`] | its first cause once, then **zero** wake-ups |
 //!
-//! The third case is a redstone clock: two repeaters in a loop never settle, and the neighbour cascade
-//! drains until its cap stops it, the only thing it can do. A gait carries the **phase**
-//! `(t + k*period)` instead: the period is a fact of the cycle — the sum of its delays — not of any
-//! cell, and the law reads the phase at the tick it needs the value. The crossing computation is
-//! bounded by the *value's* range, not the horizon: the daylight sensor has at most 16 steps per
-//! monotone branch, so a horizon of 100,000 ticks costs what one of 1,440 does.
-//!
-//! # Determinism: a draw is an input, and only a player is unknown
+//! The third case is a redstone clock: two repeaters in a loop never settle, so a gait carries the
+//! **phase** `(t + k*period)` instead — the period is a fact of the cycle, the sum of its delays, not of
+//! any cell. The crossing computation is bounded by the *value's* range, not the horizon: the daylight
+//! sensor has at most 16 steps per monotone branch, so a horizon of 100,000 ticks costs what one of
+//! 1,440 does.
 //!
 //! Every generator in the law is deterministic, so a certificate names ticks — not likely ticks — and
 //! silence is a proof: no hazard, and no "assume it changed" re-derivation anywhere here. A **draw is
 //! an input, not a hazard** (map principles 7, S230): `growth`'s `Wait`, `fluid`'s `next_int_4` and
-//! `breath`'s `JavaRandom` take the drawn value from the caller and carry it as a fact, so an entry
-//! computed from it is exact given it, and a different draw is a re-derivation with different facts.
-//! The law's own writes are deterministic *and declared* — an entry that stands on another's names it
-//! ([`Dep::Prediction`], ordered by the canonical key) — so the only unknown footprint left is a
-//! **human player's**: [`Edit`] is a player's write in a cell an entry named, the phase, or the
-//! weather word, and that is the whole invalidation surface.
-//!
-//! # What an edit and a tick cost
+//! `breath`'s `JavaRandom` take the drawn value from the caller and carry it as a fact, so a different
+//! draw is a re-derivation with different facts. The law's own writes are declared — an entry that
+//! stands on another's names it ([`Dep::Prediction`], ordered by the canonical key) — so the only
+//! unknown footprint left is a **human player's**: [`Edit`].
 //!
 //! An edit costs one hash of the cell's `16^3` section and one multiply + one AND per candidate handle
 //! in it ([`SpaceTimeIndex`], [`Wheel::wake`]); a tick costs one `is_empty` per column and the drain of
 //! the prefix that is due ([`Wheel::due_class`]). The two numbers an undisturbed world keeps are a pair
-//! and neither alone is a proof: [`Wheel::wakes`] and [`Wheel::looked`].
-//!
-//! [`Wheel::renew`] is the second verb: an entry re-derived in place, under the same handle, so a
-//! machine that re-schedules itself keeps **one** slot instead of a slot per turn; it is
-//! [`Wheel::replace`] applied to a re-derivation. [`Wheel::release`] returns a gone machine's slot to
-//! the free list, so the slot table is the live set, not the history of every machine that ever was.
-//!
-//! # Evidence, owner, and what an entry weighs
+//! and neither alone is a proof: [`Wheel::wakes`] and [`Wheel::looked`]. [`Wheel::renew`] re-derives an
+//! entry in place, under its own handle, so a machine that re-schedules itself keeps **one** slot
+//! instead of a slot per turn; [`Wheel::release`] returns a gone machine's slot to the free list, so
+//! the slot table is the live set, not the history of every machine that ever was.
 //!
 //! ES's definition (`docs/method.md` §2) is a claim *plus its conditions, evidence, origin and owner*,
 //! valid until a condition breaks, and sight's finding was that 64 of 70 witness tables state no
@@ -55,11 +44,9 @@
 //! ticks are named in a [`Local`] clock that is never folded into the key.
 //!
 //! `size_of::<Certificate<i32, daylight::Facts>>()` is **88 bytes** — seat 24, form 24, deps 24,
-//! horizon 8, derive 8 — and each dependency is 16 more, so the daylight sensor (four deps) is 152 all
-//! in: eleven words of entry, not three. The honest comparison with ES's 172 → 4.4 bytes per body at
-//! 10^6 is per *body in a column*, and the gap is the owned dependency list plus the derive pointer;
-//! sharing dep lists in an arena keyed by handle is the change that would close it, not a smaller
-//! constant. This is the measurement, not the licence to skip it.
+//! horizon 8, derive 8 — plus 16 per dependency, so the daylight sensor's four make 152. The gap to ES's
+//! 172 → 4.4 bytes per body at 10^6 is the owned dependency list and the derive pointer; sharing dep lists
+//! in an arena keyed by handle is what would close it, not a smaller constant.
 
 use crate::ticks::{ScheduledTick, SubTickCounter, TickPriority};
 use crate::BlockPos;
@@ -72,13 +59,11 @@ pub struct Crossing<C> {
     pub cause: C,
 }
 
-/// The calendar's columns, in drain order. A class is a column, never a code path: the lanes the
-/// audit found (a sensor's crossings, a cell's own turn, a gait's periods, a fluid's turn, the
-/// cascade's writes) differ only in which column they sit in.
-///
-/// The order is a *phase* order, and it is why the block machinery and the fluid machinery are two
-/// columns and not one: `ServerLevel.tick` drains every block tick before it drains a fluid tick,
-/// and a single column would interleave them by `sub_tick_order` instead.
+/// The calendar's columns, in drain order. A class is a column, never a code path: the lanes the audit
+/// found (a sensor's crossings, a cell's own turn, a gait's periods, a fluid's turn, a cascade's
+/// writes) differ only in which column they sit in. The order is a *phase* order, and it is why the
+/// block machinery and the fluid machinery are two columns and not one: `ServerLevel.tick` drains
+/// every block tick before a fluid tick, and one column would interleave them by `sub_tick_order`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
     Sensor,
@@ -87,10 +72,9 @@ pub enum Class {
     Gait,
     /// A fluid's turn (`sim::Machine::Fluid`).
     Fluid,
-    /// A mob's turn (`crate::mob`): the tick at which its body has somewhere to be, or its AI is asked.
-    /// The class **is** the phase: `ServerLevel.tick` ticks entities after it drained the fluid column, so
-    /// a mob's turn sorted into the gait column or the cell column would drain on the wrong side of the
-    /// fluids — a different order, and therefore a different law.
+    /// A mob's turn (`crate::mob`): the tick its body has somewhere to be, or its AI is asked. The class
+    /// **is** the phase: entities tick after the fluid column, so a mob's turn sorted into the gait or
+    /// the cell column would drain on the wrong side of the fluids — a different law.
     Mob,
     Cascade,
 }
@@ -106,7 +90,6 @@ impl Class {
     pub const fn column(self) -> usize { self as usize }
 }
 
-/// Where an entry sits: its column, its priority, and its id (the tie slot of the key).
 /// What judged this entry, and where the row is: the evidence half of a claim. `Table::Unwitnessed`
 /// exists so an entry with no row is *findable*, not so it can hide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,9 +108,8 @@ pub enum Table {
     Sensors,
     ItemsRest,
     EnvDamage,
-    /// `tests/data/mob.tsv`: a kind's rows — its attributes, its box, its goals, and the wander
-    /// draw's own numbers. A mob's seat names the row that judges its cadence, and the witness that
-    /// walks the table asserts the tag at that line, so the evidence cannot drift onto a stranger.
+    /// `tests/data/mob.tsv`: a kind's rows — attributes, box, goals, and the wander draw's numbers. The
+    /// witness that walks the table asserts the tag at that line, so evidence cannot drift onto a stranger.
     Mob,
     /// No row: a defect, named so that it can be found and closed.
     Unwitnessed,
@@ -148,31 +130,27 @@ impl Table {
     }
 }
 
-/// The generator that owns the entry — the answer to "who re-derives this". The deriver is the
-/// entry's own function pointer; this is its name, so a registry or a log can say whose it was.
+/// The generator that owns the entry — the answer to "who re-derives this". The deriver is the entry's own
+/// function pointer; this is its name, so a registry or a log can say whose it was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Generator {
     Daylight,
     RedstoneClock,
     Gait,
-    /// A row of the sensor table (`crate::sensors::SENSORS`): the press's own deadline, re-derived
-    /// by `crate::sensors::deadline::derive`. The daylight detector has its own row above because
-    /// it was the wheel's first user, before the table existed.
+    /// A row of the sensor table (`crate::sensors::SENSORS`): the press's own deadline. The daylight
+    /// detector has its own row above because it was the wheel's first user, before the table existed.
     Sensor,
-    /// A cell's own scheduled turn (`crate::sim`): the jar's `LevelChunkTicks` entry, re-derived by
-    /// `sim::cell_calendar`. Its period, when a machine has one, is the machine's, not a cell's.
+    /// A cell's own scheduled turn (`crate::sim`): the jar's `LevelChunkTicks` entry. Its period, when a
+    /// machine has one, is the machine's, not a cell's.
     Cell,
-    /// A mob's turn (`crate::mob::turn`): the parity the AI is asked on, or the tick its body has
-    /// somewhere to be. Added because the registry's job is to answer "who re-derives this", and a
-    /// mob's cadence is re-derived from the mob's own `Row` and clock — no cell's and no item's
-    /// numbers compute it. (`items::rest_seat` borrows `Gait` for the same reason and names it.)
+    /// A mob's turn (`crate::mob::turn`): the parity the AI is asked on, or the tick its body has somewhere
+    /// to be — re-derived from the mob's own `Row` and clock. (`items::rest_seat` borrows `Gait` and says so.)
     Mob,
 }
 
-/// A local clock, **carried** and never folded into the key: root = `origin + local`. ES's handoff
-/// is explicit that one tick is not the same time in every doll (15-1,400 ticks at a sphere's edge)
-/// and that fast dolls need root-clock keys; so the key is `[root, priority, id]` and a dimension's
-/// time or a slowed cell is this field, read only when a caller wants a local time.
+/// A local clock, **carried** and never folded into the key: root = `origin + local`. ES's handoff is
+/// explicit that one tick is not the same time in every doll (15-1,400 ticks at a sphere's edge) and
+/// that fast dolls need root-clock keys, so a dimension's time or a slowed cell is this field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Local {
     /// The root tick at which this entry's local time reads zero.
@@ -190,8 +168,8 @@ impl Local {
     pub const fn from_root(self, root: i64) -> i64 { root - self.origin as i64 }
 }
 
-/// Where an entry sits: its column, its priority, its id (the tie slot of the key), the generator
-/// that owns it, the row that judged it, and the local clock its ticks are named in.
+/// Where an entry sits: its column, its priority, its id (the tie slot of the key), the generator that
+/// owns it, the row that judged it, and the local clock its ticks are named in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seat {
     pub class: Class,
@@ -213,17 +191,16 @@ pub enum Dep {
     Time,
     /// The weather: rain and thunder move sky brightness.
     Weather,
-    /// Another entry's crossing: a chain. Its id must come earlier in the key order.
+    /// Another entry's crossing: a chain, whose id must come earlier in the key order.
     Prediction(u32),
 }
 
-/// A player's edit: the only footprint outside the law, and the only thing that re-derives a
-/// certificate. The law's own writes are not edits — they are deterministic and declared, so an
-/// entry that stands on another's write names it (`Dep::Prediction`) and the key orders them.
+/// A player's edit: the only footprint outside the law, and the only thing that re-derives a certificate.
+/// The law's own writes are not edits — they are declared, so an entry that stands on another's write names
+/// it (`Dep::Prediction`) and the key orders them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edit {
-    /// A **human player** wrote this cell. No other actor can: every generator is deterministic,
-    /// and its draws are inputs the caller supplies.
+    /// A **human player** wrote this cell. No other actor can: every generator is deterministic.
     Player(BlockPos),
     /// The dimension's time jumped (a command, a different world).
     Time,
@@ -275,8 +252,8 @@ impl Deps {
         Self { mask, list: list.into_boxed_slice() }
     }
 
-    /// Does this edit touch what the certificate read? `false` costs one AND for a cell edit;
-    /// `true` costs the AND plus a walk of the (small) exact list.
+    /// Does this edit touch what the certificate read? `false` costs one AND for a cell edit; `true` costs
+    /// the AND plus a walk of the (small) exact list.
     pub fn hit(&self, edit: Edit) -> bool {
         match edit {
             Edit::Player(pos) => {
@@ -348,9 +325,8 @@ pub struct Certificate<C, F> {
 ///
 /// A tick, a priority and an id are not an identity for an *event*: one cell can owe two different things
 /// on one tick (the detector rail's re-check and a timer's end, a rest's pickup delay running out and its
-/// merge attempt), so without this slot their order is the placer's, and a schedule, a budget or a thread
-/// count would each pop a different sequence. With it, `(tick, priority, id, kind)` is one array compare
-/// and every drain agrees.
+/// merge attempt), so without this slot their order is the placer's and a schedule, a budget or a thread
+/// count would each pop a different sequence. With it, `(tick, priority, id, kind)` is one array compare.
 pub trait Kind {
     /// The kind as the key's integer, so the whole order stays one array of `i64`.
     fn kind(&self) -> i64;
@@ -365,24 +341,22 @@ impl Kind for i32 {
     }
 }
 
-/// The certificate's key: `[root tick, priority, id, kind]`.
-///
-/// The first two slots are `ticks::SchedKey`'s. The third is the entry's own identity — where
-/// Mojang's queue spends `sub_tick_order` on its own insertion counter, a certificate spends it on
-/// the id its placer gave it — and the fourth is the [`Kind`] of the event it next carries. Two
-/// entries claiming one tick, one priority, one id and one kind are one event placed twice, which is
-/// the placer's defect, not the key's.
+/// The certificate's key: `[root tick, priority, id, kind]`. The first two slots are
+/// `ticks::SchedKey`'s; the third is the entry's own identity — where Mojang's queue spends
+/// `sub_tick_order` on an insertion counter, a certificate spends it on the id its placer gave it — and
+/// the fourth is the [`Kind`] of the event it next carries. Two entries claiming one tick, one
+/// priority, one id and one kind are one event placed twice: the placer's defect, not the key's.
 pub type CertKey = [i64; 4];
 
 impl<C, F> Certificate<C, F> {
-    /// Nothing happens inside the horizon. This is the proof that an undisturbed world needs no
-    /// wake-up, and it is stored so that the *emptiness* has an owner and a dependency set.
+    /// Nothing happens inside the horizon: the proof that an undisturbed world needs no wake-up, stored
+    /// so the *emptiness* has an owner and a dependency set. An empty crossing list is the same form.
     pub fn nothing(seat: Seat, deps: Deps, horizon: u64, derive: fn(&F) -> Self) -> Self {
-        Self { seat, form: Form::Settled, deps, horizon, derive }
+        Self::new(seat, Box::new([]), deps, horizon, derive)
     }
 
-    /// Discrete crossings, ascending. `debug_assert`s the order: a generator that hands them over
-    /// unsorted has a bug, not a variant.
+    /// Discrete crossings, ascending and inside the horizon: a generator that hands them over otherwise
+    /// has a bug, not a variant.
     pub fn new(
         seat: Seat,
         crossings: Box<[Crossing<C>]>,
@@ -391,10 +365,10 @@ impl<C, F> Certificate<C, F> {
         derive: fn(&F) -> Self,
     ) -> Self {
         debug_assert!(
-            crossings.windows(2).all(|w| w[0].at <= w[1].at),
-            "a certificate's crossings are ascending"
+            crossings.windows(2).all(|w| w[0].at <= w[1].at)
+                && crossings.iter().all(|c| c.at <= horizon),
+            "a certificate's crossings ascend and lie inside the horizon"
         );
-        debug_assert!(crossings.iter().all(|c| c.at <= horizon), "a crossing lies inside the horizon");
         let form = if crossings.is_empty() { Form::Settled } else { Form::Crossings(crossings) };
         Self { seat, form, deps, horizon, derive }
     }
@@ -402,11 +376,10 @@ impl<C, F> Certificate<C, F> {
     /// A cycle: the state returns every `period` ticks. The wheel fires `first` once and then owes zero
     /// wake-ups; the period is a fact of the cycle, and the deps are what an edit must break to end it.
     ///
-    /// A period of zero is **refused in every profile**, not only under `cfg(debug_assertions)`: `phase_of`
-    /// takes `(t - first) % period`, so a zero period is a division by zero, and a guard a release build
-    /// does not contain leaves the shipped law holding the one form it cannot answer. A period is a
-    /// *positive* number of ticks — an amplifier that zeroes `base >> amplifier` fires every tick, which is
-    /// no period at all, and such a site is `Certificate::nothing` (see `effects::period_certificate`).
+    /// A period of zero is **refused in every profile**, not only under `cfg(debug_assertions)`:
+    /// `phase_of` takes `(t - first) % period`, so a zero period is a division by zero, and a guard a
+    /// release build does not contain leaves the shipped law holding the one form it cannot answer. Such
+    /// a site is `Certificate::nothing` (see `effects::period_certificate`).
     pub fn gait(
         seat: Seat,
         deps: Deps,
@@ -440,52 +413,48 @@ impl<C, F> Certificate<C, F> {
         self.form.gait().map(|(first, period, _)| if t <= first { 0 } else { (t - first) % period })
     }
 
-    /// The first tick this entry asks the wheel for: its first crossing, its gait's first cause, or
-    /// [`u64::MAX`] for a settled entry (which therefore never comes due).
-    pub fn first_tick(&self) -> u64 {
+    /// The next cause the entry owes and the cause it carries — one match, so `first_tick` and the
+    /// key's kind slot cannot disagree about which form the entry is in.
+    fn owed(&self) -> Option<(u64, &C)> {
         match &self.form {
-            Form::Settled => u64::MAX,
-            Form::Crossings(list) => list.first().map_or(u64::MAX, |c| c.at),
-            Form::Gait { first, .. } => *first,
+            Form::Settled => None,
+            Form::Crossings(list) => list.first().map(|c| (c.at, &c.cause)),
+            Form::Gait { first, cause, .. } => Some((*first, cause)),
         }
     }
 
+    /// The first tick this entry asks the wheel for, or [`u64::MAX`] for a settled entry (which
+    /// therefore never comes due).
+    pub fn first_tick(&self) -> u64 { self.owed().map_or(u64::MAX, |(at, _)| at) }
+
     /// The canonical key, [`CertKey`]: `[root tick, priority, id, kind]`.
     ///
-    /// The tick is a **root-clock** tick: the claim is computed in the entry's own `local` clock
-    /// and converted here, so two entries that are simultaneous in root time sort together even
-    /// when their doll clocks differ (15-1,400 ticks at a sphere's edge). A local transform is
-    /// never folded into the key. The kind is the next event's ([`Kind`]), so an entry that spends
-    /// one crossing and is re-placed sorts by the event it now owes.
+    /// The tick is a **root-clock** tick: the claim is computed in the entry's own `local` clock and
+    /// converted here, so two entries simultaneous in root time sort together even when their doll clocks
+    /// differ (15-1,400 ticks at a sphere's edge). A local transform is never folded into the key. The
+    /// kind is the next event's ([`Kind`]), so an entry that spends one crossing and is re-placed sorts
+    /// by the event it now owes.
     pub fn key(&self) -> CertKey
     where
         C: Kind,
     {
-        let first = self.first_tick();
-        // A settled entry never comes due, and `u64::MAX` must not wrap into a small tick.
-        let root = if first == u64::MAX {
-            i64::MAX
-        } else {
-            self.seat.local.to_root(first as i64)
+        // A settled entry never comes due, and `u64::MAX` must not wrap into a small tick; it has no
+        // cause either, so no kind — the root slot has already said it never sorts due.
+        let root = match self.owed() {
+            Some((first, _)) => self.seat.local.to_root(first as i64),
+            None => i64::MAX,
         };
-        // A settled entry has no cause, so no kind: the root slot has already said it never sorts
-        // due, and nothing can tie behind `i64::MAX`.
-        let kind = match &self.form {
-            Form::Settled => 0,
-            Form::Crossings(list) => list.first().map_or(0, |c| c.cause.kind()),
-            Form::Gait { cause, .. } => cause.kind(),
-        };
+        let kind = self.owed().map_or(0, |(_, cause)| cause.kind());
         [root, self.seat.priority as i64, self.seat.id, kind]
     }
 
     pub fn horizon(&self) -> u64 { self.horizon }
 
-    /// The discrete crossings. Empty for a settled entry, and empty for a gait: a cycle is not a
-    /// list, so ask [`Certificate::next_at_or_after`] or [`Certificate::causes_until`].
+    /// The discrete crossings: empty for a settled entry and empty for a gait, because a cycle is not a
+    /// list — ask [`Certificate::next_at_or_after`] or [`Certificate::causes_until`].
     pub fn crossings(&self) -> &[Crossing<C>] { self.form.listed() }
 
-    /// The causes inside `[0, until)`, whatever the form: a settled certificate yields none, a gait
-    /// yields its phases up to `until`. The expansion a caller uses when it needs the events.
+    /// The causes inside `[0, until)`, whatever the form: a gait yields its phases up to `until`.
     pub fn causes_until(&self, until: u64) -> Vec<Crossing<C>>
     where
         C: Copy,
@@ -503,8 +472,8 @@ impl<C, F> Certificate<C, F> {
 
     pub fn deps(&self) -> &Deps { &self.deps }
 
-    /// The first cause at or after `t`. For a gait this is `first + k*period` for the smallest `k`
-    /// that reaches `t`: the phase, not a list.
+    /// The first cause at or after `t`. For a gait this is `first + k*period` for the smallest `k` that
+    /// reaches `t`: the phase, not a list.
     pub fn next_at_or_after(&self, t: u64) -> Option<Crossing<C>>
     where
         C: Copy,
@@ -517,8 +486,7 @@ impl<C, F> Certificate<C, F> {
                     return None;
                 }
                 // The phase's forward form is the clock's, asked in root ticks: the count at `t` is
-                // `t - first`, and the next cause is that count's next wake. One arithmetic, not a
-                // second division written here in the wheel's own words.
+                // `t - first`, and the next cause is that count's next wake.
                 let since = t.saturating_sub(first);
                 debug_assert!(since <= i64::MAX as u64 && period <= i64::MAX as u64, "a law tick fits i64");
                 let next = crate::basis::clock::next_wake(since as i64, period as i64)?;
@@ -527,9 +495,8 @@ impl<C, F> Certificate<C, F> {
         }
     }
 
-    /// Nothing fires before `t`. A settled entry settles; a listed one settles until its first
-    /// crossing; a **gait never does** — a clock keeps firing, which is why it answers with a
-    /// phase rather than with silence.
+    /// Nothing fires before `t`. A settled entry settles; a listed one settles until its first crossing;
+    /// a **gait never does** — a clock keeps firing, which is why it answers with a phase.
     pub fn settles_by(&self, t: u64) -> bool {
         if t > self.horizon {
             return false;
@@ -560,18 +527,16 @@ impl<C, F> Certificate<C, F> {
             && self.form == other.form
     }
 
-    /// The same claim in a **wider alphabet**: one calendar can then hold two generators' turns
-    /// without either generator knowing the other exists. A wheel is `Wheel<C, F>`, so a column per
-    /// [`Class`] is not enough to put a cell's machine and a mob's cadence in one calendar — the cause
-    /// type itself has to be the world's. The seat, the dependencies and the horizon move across
-    /// unchanged: they are facts about *when* and *what it reads*, not about which generator wrote them.
+    /// The same claim in a **wider alphabet**: one calendar then holds two generators' turns without
+    /// either knowing the other exists. A wheel is `Wheel<C, F>`, so a column per [`Class`] is not enough to
+    /// put a cell's machine and a mob's cadence in one calendar — the cause type itself has to be the
+    /// world's. The seat, the dependencies and the horizon move across unchanged: they are facts about
+    /// *when* and *what it reads*, not about which generator wrote them.
     ///
-    /// `F` is dropped, and that is the point rather than a loss: an entry stores only its deriver, so
-    /// the wider entry stores the wider deriver. `wrap` injects the narrow cause into the wider alphabet
-    /// and `derive` must unwrap the wide facts and call the generator again, or an edit's wake would
-    /// re-derive a claim into the narrow alphabet and lose it. The key is unchanged, so a widened entry
-    /// sorts where it sorted, and two generators whose kinds collide in the last slot cannot collide on
-    /// the wheel either: a kind is only ever compared inside one column.
+    /// `F` is dropped, and that is the point: an entry stores only its deriver, so the wider entry stores
+    /// the wider deriver. `wrap` injects the narrow cause into the wider alphabet and `derive` must unwrap
+    /// the wide facts and call the generator again, or an edit's wake would re-derive a claim into the
+    /// narrow alphabet and lose it. The key is unchanged, so a widened entry sorts where it sorted.
     pub fn widen<D, G>(
         self,
         wrap: fn(C) -> D,
@@ -592,9 +557,9 @@ impl<C, F> Certificate<C, F> {
 }
 
 impl<C: Copy, F> Certificate<C, F> {
-    /// Hand this entry's causes to the engine's own schedule, so it enters the cascade through the
-    /// queue that already exists. A gait hands over **one** tick — its next phase — because
-    /// draining a cycle's future is the poll the phase replaces.
+    /// Hand this entry's causes to the engine's own schedule, so it enters the cascade through the queue
+    /// that already exists. A gait hands over **one** tick — its next phase — because draining a cycle's
+    /// future is the poll the phase replaces.
     pub fn as_scheduled<'a>(
         &'a self,
         pos: BlockPos,
@@ -624,16 +589,12 @@ pub struct SpaceTimeIndex {
     scalars: [Vec<u32>; 2],
 }
 
+/// The index's two coordinates for a cell: the `16^3` section it sits in, and its `4x4x4` subcell as
+/// one bit of a `u64`. One call, so `insert` and `hit` cannot disagree about which bit names a cell.
 #[inline]
-fn section([x, y, z]: BlockPos) -> (i32, i32, i32) {
-    (x >> 4, y >> 4, z >> 4)
-}
-
-/// The `4x4x4` subcell of a cell inside its section, as one bit of a `u64`.
-#[inline]
-fn subcell([x, y, z]: BlockPos) -> u64 {
+fn place([x, y, z]: BlockPos) -> ((i32, i32, i32), u64) {
     let (i, j, k) = (((x & 15) >> 2) as u32, ((y & 15) >> 2) as u32, ((z & 15) >> 2) as u32);
-    1u64 << (i | (j << 2) | (k << 4))
+    ((x >> 4, y >> 4, z >> 4), 1u64 << (i | (j << 2) | (k << 4)))
 }
 
 impl SpaceTimeIndex {
@@ -642,10 +603,11 @@ impl SpaceTimeIndex {
         for dep in deps.cells() {
             match dep {
                 Dep::Cell(pos) => {
-                    let entry = self.cells.entry(section(pos)).or_default();
+                    let (section, bit) = place(pos);
+                    let entry = self.cells.entry(section).or_default();
                     match entry.iter_mut().find(|(h, _)| *h == handle) {
-                        Some((_, mask)) => *mask |= subcell(pos),
-                        None => entry.push((handle, subcell(pos))),
+                        Some((_, mask)) => *mask |= bit,
+                        None => entry.push((handle, bit)),
                     }
                 }
                 Dep::Column(x, z) => {
@@ -661,14 +623,14 @@ impl SpaceTimeIndex {
         }
     }
 
-    /// The handles an edit wakes: the section's masks ANDed with the cell's subcell bit, the
-    /// column's list, and the scalar lists. O(1) per handle, no allocation of its own.
+    /// The handles an edit wakes: the section's masks ANDed with the cell's subcell bit, the column's
+    /// list, and the scalar lists. O(1) per handle, no allocation of its own.
     pub fn hit(&self, edit: Edit, out: &mut Vec<u32>) {
         out.clear();
         match edit {
             Edit::Player(pos) => {
-                let bit = subcell(pos);
-                if let Some(handles) = self.cells.get(&section(pos)) {
+                let (section, bit) = place(pos);
+                if let Some(handles) = self.cells.get(&section) {
                     for (handle, mask) in handles {
                         if mask & bit != 0 {
                             out.push(*handle);
@@ -690,18 +652,17 @@ impl SpaceTimeIndex {
     }
 }
 
-/// The class-major calendar: one sorted column of handles per [`Class`], drained in class order
-/// and then in canonical key order, plus the [`SpaceTimeIndex`] that wakes a handle on an edit.
+/// The class-major calendar: one sorted column of handles per [`Class`], drained in class order and
+/// then in canonical key order, plus the [`SpaceTimeIndex`] that wakes a handle on an edit.
 ///
-/// The index only narrows (to a `4x4x4` subcell); [`Wheel::wake`] then asks each candidate
-/// its own [`Deps`], so the returned list is exact and nothing is assumed changed.
+/// The index only narrows (to a `4x4x4` subcell); [`Wheel::wake`] then asks each candidate its own
+/// [`Deps`], so the returned list is exact and nothing is assumed changed.
 #[derive(Clone, Debug)]
 pub struct Wheel<C, F> {
     /// One slot per placed entry, never removed: the handle is the slot.
     slots: Vec<Option<Certificate<C, F>>>,
-    /// The slots no entry holds. A released handle lands here and the next [`Wheel::place`] fills
-    /// it, so a spent slot comes back instead of the table growing with every machine that ever
-    /// was: the slot table is the *live* set, not the set of everything that has ever been placed.
+    /// The slots no entry holds, so a spent slot comes back instead of the table growing with every
+    /// machine that ever was: the slot table is the *live* set, not the history of placements.
     free: Vec<u32>,
     /// Handles in class order, each column sorted by the entry's canonical key.
     columns: [Vec<u32>; Class::COLUMNS],
@@ -735,12 +696,11 @@ impl<C, F> Wheel<C, F> {
         }
     }
 
-    /// Place an entry: a slot, a place in its class's column, and its deps in the index. The
-    /// returned handle is the way an edit names it.
+    /// Place an entry: a slot, a place in its class's column, and its deps in the index. The returned
+    /// handle is the way an edit names it.
     ///
-    /// A released slot is filled before a fresh one is appended ([`Wheel::release`]), so the handle
-    /// table holds the live entries and not the history of them; a wheel that has only ever placed
-    /// still hands out `0, 1, 2 …`, which is why a handle is a position and never an identity.
+    /// A released slot is filled before a fresh one is appended ([`Wheel::release`]); a wheel that has
+    /// only ever placed still hands out `0, 1, 2 …`, which is why a handle is a position, not an identity.
     pub fn place(&mut self, entry: Certificate<C, F>) -> u32
     where
         C: Kind,
@@ -748,13 +708,12 @@ impl<C, F> Wheel<C, F> {
         self.install(None, entry).expect("a free or fresh handle")
     }
 
-    /// Put a claim in a slot that already exists, under its own handle: the key, the column, the
-    /// kind and the dependencies all move to the new claim, and the handle does not.
+    /// Put a claim in a slot that already exists, under its own handle: the key, the column, the kind
+    /// and the dependencies all move to the new claim, and the handle does not.
     ///
-    /// This is the wheel's install verb, and [`Wheel::renew`] is it applied to a re-derivation. It
-    /// exists because a *timer* is one entry whose end moves: a second trigger replaces the pending
-    /// end rather than being refused a slot (`schedule_turn`'s first-wins rule is the jar's block
-    /// tick queue, not a row's `until`), and a cancelled end must leave nothing behind to fire.
+    /// A *timer* is one entry whose end moves: a second trigger replaces the pending end rather than
+    /// being refused a slot (`schedule_turn`'s first-wins rule is the jar's block tick queue, not a
+    /// row's `until`), and a cancelled end must leave nothing behind to fire.
     pub fn replace(&mut self, handle: u32, entry: Certificate<C, F>) -> bool
     where
         C: Kind,
@@ -762,9 +721,9 @@ impl<C, F> Wheel<C, F> {
         self.install(Some(handle), entry).is_some()
     }
 
-    /// The install both verbs above are: a handle lands in its column at its key, its deps in the
-    /// index and its entry in its slot. `slot` is the handle the claim keeps, or `None` for a free or
-    /// fresh one; a handle nobody placed is refused rather than silently inserted.
+    /// The install both verbs above are: a handle lands in its column at its key, its deps in the index
+    /// and its entry in its slot. `slot` is the handle the claim keeps, or `None` for a free or fresh
+    /// one; a handle nobody placed is refused rather than silently inserted.
     fn install(&mut self, slot: Option<u32>, entry: Certificate<C, F>) -> Option<u32>
     where
         C: Kind,
@@ -774,12 +733,12 @@ impl<C, F> Wheel<C, F> {
             Some(_) => return None,
             None => self.free.pop().unwrap_or_else(|| { self.slots.push(None); self.slots.len() as u32 - 1 }),
         };
-        let (key, class) = (entry.key(), entry.class());
+        let (key, column) = (entry.key(), entry.class().column());
         self.index.insert(handle, entry.deps());
         self.slots[handle as usize] = Some(entry);
         self.unlink(handle);
-        let at = self.insert_at(class.column(), key);
-        self.columns[class.column()].insert(at, handle);
+        let at = self.insert_at(column, key);
+        self.columns[column].insert(at, handle);
         Some(handle)
     }
 
@@ -791,7 +750,7 @@ impl<C, F> Wheel<C, F> {
         self.resting.retain(|h| *h != handle);
     }
 
-    /// Take an entry off the wheel: its column, its resting list, and its slot. The handle returns to
+    /// Take an entry off the wheel: its column, its resting list, and its slot, whose handle returns to
     /// the free list, so the slot of a machine whose block is gone is the next machine's.
     ///
     /// The index is not walked: a stale subcell bit names a handle the entry's own [`Deps`] then reject
@@ -809,9 +768,8 @@ impl<C, F> Wheel<C, F> {
         true
     }
 
-    /// Where a key goes in a class's column. A linear scan rather than a binary search because the
-    /// key of a handle lives in the slot table, not in the column: the column holds handles, so a
-    /// comparison needs the table and the borrow checker wants the two apart.
+    /// Where a key goes in a class's column: a linear scan, not a binary search, because a key lives in
+    /// the slot table and the column holds handles — the borrow checker wants the two apart.
     fn insert_at(&self, column: usize, key: CertKey) -> usize
     where
         C: Kind,
@@ -831,36 +789,31 @@ impl<C, F> Wheel<C, F> {
 
     pub fn column(&self, class: Class) -> impl Iterator<Item = u32> + '_ { self.columns[class.column()].iter().copied() }
 
-    /// Does this column hold a turn? One `is_empty`, whatever the world has in it.
-    ///
-    /// The world asks this before it reads a column, and the answer is why a world that spawns no mob
-    /// reads two columns a tick and not three: iterating an empty collection is not work, so a world
-    /// with no mob does not drain the mob column and its [`Wheel::consulted`] says so.
+    /// Does this column hold a turn? One `is_empty`, whatever the world has in it: iterating an empty
+    /// collection is not work, so a world that spawns no mob reads two columns a tick and not three.
     pub fn holds(&self, class: Class) -> bool { !self.columns[class.column()].is_empty() }
 
     pub fn resting(&self) -> &[u32] { &self.resting }
 
     /// The edit-triggered wake-ups this wheel has done. The number that decides 10^9 bots: an
-    /// undisturbed world must keep this at zero.
+    /// undisturbed world must keep it at zero.
     pub fn wakes(&self) -> u64 { self.wakes }
 
     /// The causes that fired. An undisturbed world of gaits keeps this at one per gait.
     pub fn fired(&self) -> u64 { self.fired }
 
     /// The entries the wheel had to **materialise** to answer a due question: one per entry that came
-    /// due, and nothing for the entries that did not. It is the number [`Wheel::wakes`] cannot be —
-    /// `wakes` counts edit-driven re-derivations, so a driver that tested every entry every tick would
-    /// still report zero — and `entries × ticks` for a scan against `causes` for the wheel is the
-    /// difference between silence and silence bought by scanning.
+    /// due, and nothing for the entries that did not. It is the number [`Wheel::wakes`] cannot be, since
+    /// a driver that tested every entry every tick would still report zero wakes: `entries × ticks` for
+    /// a scan against `causes` for the wheel is silence against silence bought by scanning.
     pub fn looked(&self) -> u64 { self.looked }
 
-    /// The columns read: one per [`Wheel::due_class`] call, so a world that asks once per phase per tick
-    /// reads exactly that many and no more — work that grows with the number of phases, never with the
-    /// number of entries.
+    /// The columns read: one per [`Wheel::due_class`] call — work that grows with the number of phases,
+    /// never with the number of entries.
     pub fn consulted(&self) -> u64 { self.consulted }
 
-    /// The wake-up an edit buys: the index's candidates, filtered by each entry's own deps, so the
-    /// list is exact. One hash, one multiply and one AND per candidate handle; nothing else moves.
+    /// The wake-up an edit buys: the index's candidates, filtered by each entry's own deps, so the list
+    /// is exact. One hash, one multiply and one AND per candidate handle; nothing else moves.
     pub fn wake(&mut self, edit: Edit) -> Vec<u32> {
         let mut hit = Vec::new();
         self.index.hit(edit, &mut hit);
@@ -869,10 +822,9 @@ impl<C, F> Wheel<C, F> {
         hit
     }
 
-    /// The entries due at `now`, class-major then canonical key: the only work an undisturbed
-    /// world does. A gait fires its **first** cause once and then rests — no further due events,
-    /// ever, until an edit wakes it. A settled entry never comes due. A list entry fires every
-    /// crossing up to `now` and keeps the rest in its slot.
+    /// The entries due at `now`, class-major then canonical key: the only work an undisturbed world does.
+    /// A gait fires its **first** cause once and then rests; a settled entry never comes due; a list
+    /// entry fires every crossing up to `now` and keeps the rest in its slot.
     pub fn due(&mut self, now: u64) -> Vec<(Class, Crossing<C>)>
     where
         C: Copy + Kind,
@@ -886,17 +838,14 @@ impl<C, F> Wheel<C, F> {
         out
     }
 
-    /// One column, drained to `now`, for at most `cap` causes. This is the world's own question —
-    /// `ServerLevel.tick` asks it once per phase, and the jar's cap (`MAX_TICKS_PER_TICK`) is a
-    /// property of the *queue*, so it is `cap` here and not a world-wide budget.
+    /// One column, drained to `now`, for at most `cap` causes: `ServerLevel.tick`'s own question, where
+    /// the jar's cap (`MAX_TICKS_PER_TICK`) belongs to the *queue*, so it is `cap` here and not a
+    /// world-wide budget.
     ///
-    /// A cause the cap could not reach stays owed in its slot and in its column, exactly as
-    /// `LevelChunkTicks` leaves `triggerTick > gameTime` queued for the next tick; its key is still
-    /// `<= now`, so the next drain reaches it first.
-    ///
-    /// An entry whose crossings are spent becomes [`Form::Settled`] and leaves its column: it owes
-    /// nothing, and its slot is free for [`Wheel::renew`] to fill again. That is what keeps a
-    /// machine that re-schedules itself from costing a slot per turn.
+    /// A cause the cap could not reach stays owed in its slot and its column, exactly as
+    /// `LevelChunkTicks` leaves `triggerTick > gameTime` queued: its key is still `<= now`, so the next
+    /// drain reaches it first. An entry whose crossings are spent becomes [`Form::Settled`] and leaves
+    /// its column, which keeps a machine that re-schedules itself from costing a slot per turn.
     pub fn due_class(&mut self, class: Class, now: u64, cap: usize) -> Vec<Crossing<C>>
     where
         C: Copy + Kind,
@@ -961,9 +910,8 @@ impl<C, F> Wheel<C, F> {
                     }
                     // A kept entry's next crossing is past `now`, so its key sorts after every
                     // entry the cap left unvisited: the two re-insertions cannot collide.
-                    let owed = slot.first_tick() != u64::MAX;
-                    let key = slot.key();
-                    if owed {
+                    let (owed, key) = (slot.first_tick(), slot.key());
+                    if owed != u64::MAX {
                         let at = self.insert_at(column, key);
                         self.columns[column].insert(at, handle);
                     }
@@ -975,17 +923,14 @@ impl<C, F> Wheel<C, F> {
         }
     }
 
-    /// Re-derive an entry from its facts and put it back where its new key belongs. The handle
-    /// never changes, so a machine that re-schedules itself every period costs **one slot**, not one
-    /// per period, and an edit's wake reaches the same handle the claim was placed under.
+    /// Re-derive an entry from its facts and put it back where its new key belongs: the handle never
+    /// changes, so a machine that re-schedules itself every period costs **one slot**, not one per
+    /// period, and an edit's wake reaches the same handle the claim was placed under. `false` for a
+    /// handle that was never placed.
     ///
-    /// This is the wheel's other verb, and the one an edit uses: `wake` says what the edit reached,
-    /// `renew` says what that entry now claims. It reads `false` for a handle that was never placed.
-    ///
-    /// The dependency set may have moved, and the index is only ever *widened* — a stale subcell bit
-    /// is a candidate the entry's own deps then reject, which is why the index can narrow with one
-    /// AND and still be exact. Rebuilding it would cost a walk of every section it sits in, to buy
-    /// back an AND.
+    /// The dependency set may have moved, and the index is only ever *widened* — a stale subcell bit is
+    /// a candidate the entry's own deps then reject, which is why the index can narrow with one AND and
+    /// still be exact. Rebuilding it would cost a walk of every section it sits in, to buy back an AND.
     pub fn renew(&mut self, handle: u32, facts: &F) -> bool
     where
         C: Kind,
@@ -1014,10 +959,9 @@ impl Phase {
     pub fn t_of_deg(&self, deg: f32) -> f64 { ((deg - self.start_deg) / self.step_deg) as f64 }
 }
 
-/// `DaylightDetectorBlock` as an entry on the wheel: the ticks at which the sensor's signal
-/// changes. The value is not stored and nothing polls it — `crate::redstone::daylight` already
-/// answers the signal for a tick, and this module answers *when* the answer changes by bisecting
-/// that exact function, so the certificate and the cell law cannot disagree.
+/// `DaylightDetectorBlock` as an entry on the wheel: the ticks at which the sensor's signal changes. The
+/// value is not stored and nothing polls it — `crate::redstone::daylight` answers the signal for a tick,
+/// and this module answers *when* that answer changes, by bisecting the same function.
 pub mod daylight {
     use super::*;
     use crate::redstone::daylight::update_signal_strength;
@@ -1044,8 +988,8 @@ pub mod daylight {
         update_signal_strength(facts.sky_brightness, facts.phase.deg_at(t), facts.inverted)
     }
 
-    /// What the prediction read: the cell (its own `inverted`), the sky above its column, the
-    /// dimension's time, the weather.
+    /// What the prediction read: the cell (its own `inverted`), the sky above its column, the time, the
+    /// weather.
     pub fn deps(facts: &Facts) -> Deps {
         Deps::of(&[
             Dep::Cell(facts.pos),
@@ -1055,8 +999,8 @@ pub mod daylight {
         ])
     }
 
-    /// The first tick in `(lo, hi]` whose value differs from `lo`'s, or `None` when the value
-    /// cannot change inside the interval. Exact because the value is monotone there.
+    /// The first tick in `(lo, hi]` whose value differs from `lo`'s, or `None` when the value cannot change
+    /// inside the interval. Exact because the value is monotone there.
     fn next_change(facts: &Facts, lo: u64, hi: u64) -> Option<u64> {
         if lo >= hi {
             return None;
@@ -1086,12 +1030,10 @@ pub mod daylight {
         }
     }
 
-    /// Compute the entry: the changes after `from`, up to `horizon`.
-    ///
-    /// The law's signal is monotone on each side of `sun_angle = 180°`, so the horizon is cut there
-    /// and each half is bisected: the cost is `changes × log2(horizon)`, never `horizon`. A
-    /// prediction covers **at most one turn** of the phase; past it the horizon stops, because the
-    /// blend pulls toward `2π` and the cosine starts falling again.
+    /// Compute the entry: the changes after `from`, up to `horizon`. The law's signal is monotone on each
+    /// side of `sun_angle = 180°`, so the horizon is cut there and each half is bisected: the cost is
+    /// `changes × log2(horizon)`, never `horizon`. A prediction covers **at most one turn** of the phase;
+    /// past it the horizon stops, because the blend pulls toward `2π` and the cosine falls again.
     pub fn derive(facts: &Facts) -> Certificate<Signal, Facts> {
         let deps = deps(facts);
         let turn = if facts.phase.step_deg > 0.0 {
@@ -1237,9 +1179,8 @@ mod tests {
         assert_eq!(wheel.wake(Edit::Time).len(), 2);
     }
 
-    /// The wheel's second verb: an entry re-derived **in place**, under the same handle. A machine
-    /// that re-schedules itself costs one slot, and an edit's wake reaches the handle the claim was
-    /// placed under rather than a fresh one nobody is holding.
+    /// The wheel's second verb: an entry re-derived **in place**, under the same handle, so a machine
+    /// that re-schedules itself costs one slot and an edit's wake reaches the handle it was placed under.
     #[test]
     fn a_renewed_entry_keeps_its_handle_and_moves_its_claim() {
         let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
@@ -1267,10 +1208,9 @@ mod tests {
         assert_eq!(wheel.len(), 1);
     }
 
-    /// An entry that has said everything it owes leaves its column and its slot says so: `first_tick`
-    /// is [`u64::MAX`], so the next question about it is answered without touching it. Renewing it
-    /// puts it back — the same slot, a new claim. (A **gait** is not this: it fires its first cause
-    /// and keeps its phase, which is why it costs nothing yet is never "spent".)
+    /// An entry that has said everything it owes leaves its column and its slot says so: `first_tick` is
+    /// [`u64::MAX`], so the next question about it is answered without touching it. Renewing it puts it
+    /// back in the same slot with a new claim. (A **gait** is not spent: it keeps its phase.)
     #[test]
     fn a_spent_entry_owes_nothing_and_its_slot_can_be_filled_again() {
         let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
@@ -1292,9 +1232,8 @@ mod tests {
         assert_eq!(wheel.len(), 1, "still one slot");
     }
 
-    /// The jar's cap belongs to the queue, so it is one column's cap: what the cap could not reach
-    /// stays owed, and the next drain reaches it first. `looked` is the entries actually
-    /// materialised — the number a driver that tested every entry every tick could not keep down.
+    /// The jar's cap belongs to the queue, so it is one column's cap: what the cap could not reach stays
+    /// owed and the next drain reaches it first. `looked` is the entries actually materialised.
     #[test]
     fn the_cap_defers_the_excess_and_looked_counts_only_what_was_materialised() {
         let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
@@ -1317,26 +1256,20 @@ mod tests {
 
     #[test]
     fn a_pattern_of_cycles_is_a_least_common_multiple() {
-        let a = clock(1, 2, 4);
-        let b = clock(2, 1, 6);
-        let gcd = |mut x: u64, mut y: u64| {
-            while y != 0 {
-                let t = y;
-                y = x % y;
-                x = t;
-            }
-            x
+        let carried = |a: u64, b: u64| {
+            let (mut x, mut y) = (a, b);
+            while y != 0 { (x, y) = (y, x % y); }
+            a / x * b
         };
-        let carried = |a: u64, b: u64| a / gcd(a, b) * b;
+        let (a, b) = (clock(1, 2, 4), clock(2, 1, 6));
         assert_eq!(carried(a.period().unwrap(), b.period().unwrap()), 12);
-        assert_eq!(carried(4, 4), 4);
-        assert_eq!(carried(3, 5), 15);
+        assert_eq!((carried(4, 4), carried(3, 5)), (4, 15));
     }
 }
 
-/// The grid the rows cannot cover: the certificate against the scan over every shape of phase,
-/// sky and window. The table pins eleven cases; this pins eight hundred and ten, and the horizon
-/// rule with them (a prediction reaches the requested tick or the turn's end, never less).
+/// The grid the rows cannot cover: the certificate against the scan over every shape of phase, sky and
+/// window — eight hundred and ten cases, and the horizon rule with them (a prediction reaches the
+/// requested tick or the turn's end, never less).
 #[cfg(test)]
 mod grid {
     use super::daylight::*;
