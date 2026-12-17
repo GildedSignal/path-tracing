@@ -1,0 +1,8 @@
+# player_pearl_throw-min-min: the smallest world that still parts where player_pearl_throw-min.txt does (oracles/nature/shrink.sh)
+# signature: FAIL ender_pearl: the law made it, nature never did
+# source: 5 lines, 0 cells; here: 5 lines, 0 cells
+box -25 -2 -8 25 12 24
+ticks 2
+at 0 player 4.5 1 8.5 0 0
+at 0 hold 0 minecraft:ender_pearl 1
+at 2 use main

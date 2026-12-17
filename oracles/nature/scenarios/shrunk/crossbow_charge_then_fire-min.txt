@@ -1,0 +1,13 @@
+# crossbow_charge_then_fire-min: the smallest world that still parts where crossbow_charge_then_fire.txt does (oracles/nature/shrink.sh)
+# signature: FAIL arrow: the law made it, nature never did
+# source: 10 lines, 400 cells; here: 10 lines, 400 cells
+box -3 -2 -3 26 10 18
+ticks 40
+seed 9007199254740916
+fill 0 0 0 24 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 270 8
+at 0 hold 0 minecraft:crossbow 1
+at 0 hold 1 minecraft:arrow 3
+at 1 use main
+at 26 release
+at 27 use main
