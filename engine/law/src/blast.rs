@@ -87,13 +87,26 @@ pub fn misses<'a>(from: Vec3, to: Vec3, mut collider: impl FnMut(BlockPos) -> &'
     !clip(from, to, ClipFluidMode::None, |p| (collider(p), None, 0.0, false)).is_hit()
 }
 
+/// `Explosion.radius() * 2.0f` widened: the diameter every distance row divides by.
+#[inline]
+pub fn diameter(power: f32) -> f64 {
+    (power * 2.0f32) as f64
+}
+
+/// `Math.sqrt(dist_sqr) / diameter`: the one distance ratio. `ServerExplosion.hurtEntities @197-218`
+/// drops a body on it (greater than `1.0` is out of reach) and
+/// `ExplosionDamageCalculator.getEntityDamageAmount @18-31` scales by it, so `explosion.rs` reads
+/// this row rather than writing the two lines again.
+#[inline]
+pub fn dist_ratio(power: f32, dist_sqr: f64) -> f64 {
+    dist_sqr.sqrt() / diameter(power)
+}
+
 /// `ExplosionDamageCalculator.getEntityDamageAmount @0-65`: the falloff, from `dist_sqr` to the
 /// centre and the body's share. `power` is the profile's radius — the whole of what the cause
 /// contributes, which is why no `Source` reaches this arithmetic.
 #[inline]
 pub fn damage(power: f32, dist_sqr: f64, exposure: f32) -> f32 {
-    let diameter = power * 2.0f32;
-    let dist_ratio = dist_sqr.sqrt() / diameter as f64;
-    let impact = (1.0 - dist_ratio) * exposure as f64;
-    ((impact * impact + impact) / 2.0 * 7.0 * diameter as f64 + 1.0) as f32
+    let impact = (1.0 - dist_ratio(power, dist_sqr)) * exposure as f64;
+    ((impact * impact + impact) / 2.0 * 7.0 * diameter(power) + 1.0) as f32
 }

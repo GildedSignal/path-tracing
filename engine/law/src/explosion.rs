@@ -87,9 +87,8 @@ pub fn explosion_entity_effect(
     if profile.radius < MIN_EXPLOSION_RADIUS || target.ignore_explosion {
         return None;
     }
-    let diameter = (profile.radius * 2.0f32) as f64;
     let dist_sqr = target.feet_pos.minus(center).length_sqr();
-    let dist_ratio = dist_sqr.sqrt() / diameter;
+    let dist_ratio = crate::blast::dist_ratio(profile.radius, dist_sqr);
     if dist_ratio > 1.0 {
         return None;
     }
