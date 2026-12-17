@@ -72,14 +72,8 @@ pub enum TickPriority {
 pub struct SubTickCounter(i64);
 
 impl SubTickCounter {
-
     #[inline]
-    pub fn next(&mut self) -> i64 {
-        let v = self.0;
-        self.0 += 1;
-        v
-    }
-
+    pub fn next(&mut self) -> i64 { let v = self.0; self.0 += 1; v }
 }
 
 /// `ScheduledTick<T>`: immutable value entry stored in `LevelChunkTicks`.
@@ -109,22 +103,16 @@ impl<T: Copy> ScheduledTick<T> {
 // same key are one value (a `subTickOrder` is unique per schedule, so that never happens).
 impl<T: Copy> PartialEq for ScheduledTick<T> {
     #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.key() == other.key()
-    }
+    fn eq(&self, other: &Self) -> bool { self.key() == other.key() }
 }
 impl<T: Copy> Eq for ScheduledTick<T> {}
 impl<T: Copy> PartialOrd for ScheduledTick<T> {
     #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.key().cmp(&other.key()))
-    }
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.key().cmp(&other.key())) }
 }
 impl<T: Copy> Ord for ScheduledTick<T> {
     #[inline]
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.key().cmp(&other.key())
-    }
+    fn cmp(&self, other: &Self) -> Ordering { self.key().cmp(&other.key()) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -146,24 +134,18 @@ pub struct LevelChunkTicks<T: Copy + Eq + Hash> {
 }
 
 impl<T: Copy + Eq + Hash> Default for LevelChunkTicks<T> {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl<T: Copy + Eq + Hash> LevelChunkTicks<T> {
     pub fn new() -> Self {
-        Self {
-            queue: BinaryHeap::new(),
-            ticks_per_pos: HashSet::with_hasher(FastBuildHasher),
-        }
+        Self { queue: BinaryHeap::new(), ticks_per_pos: HashSet::with_hasher(FastBuildHasher) }
     }
 
     #[inline]
     pub fn len(&self) -> usize {
         self.queue.len()
     }
-
 
     #[inline]
     pub fn has_scheduled_tick(&self, kind: T, pos: BlockPos) -> bool {
@@ -224,12 +206,7 @@ impl<T: Copy + Eq + Hash> Default for LevelTicks<T> {
 
 impl<T: Copy + Eq + Hash> LevelTicks<T> {
     pub fn new() -> Self {
-        Self {
-            chunks: HashMap::default(),
-            wakes: BTreeSet::new(),
-            ready: BinaryHeap::new(),
-            seed_scratch: Vec::new(),
-        }
+        Self { chunks: HashMap::default(), wakes: BTreeSet::new(), ready: BinaryHeap::new(), seed_scratch: Vec::new() }
     }
 
     pub fn container(&self, chunk: ChunkPos) -> Option<&LevelChunkTicks<T>> {
