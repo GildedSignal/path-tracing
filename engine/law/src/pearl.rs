@@ -164,6 +164,20 @@ pub fn pearl_tick(
     entities: &[Target],
     owner_teleportable: bool,
 ) -> Option<PearlLanding> {
+    pearl_tick_at(crate::basis::cell::DATA_VERSION, world, pearl, entities, owner_teleportable)
+}
+
+/// [`pearl_tick`] at an explicit `DataVersion`: `ThrownEnderpearl.onHit`'s transition depends on the
+/// release alone. 26.2 hands it the owner's own velocity — `Relative.union(ROTATION, DELTA)` for a
+/// server player, `owner.getDeltaMovement()` for any other owner — and the owner keeps it; 26.3 hands
+/// `Relative.ROTATION` alone, or `Vec3.ZERO`, so both branches zero it ([`PearlLanding::reset_momentum`]).
+pub fn pearl_tick_at(
+    data_version: i32,
+    world: &impl World,
+    pearl: &mut PearlState,
+    entities: &[Target],
+    owner_teleportable: bool,
+) -> Option<PearlLanding> {
     pearl.old_pos = pearl.pos;
     pearl.yaw_old = pearl.yaw;
     pearl.tick_count += 1;
@@ -178,7 +192,7 @@ pub fn pearl_tick(
     (hit != Hit::Miss && owner_teleportable).then(|| PearlLanding {
         teleport_pos: pearl.old_pos,
         reset_fall_distance: true,
-        reset_momentum: crate::basis::cell::DATA_VERSION == 5023,
+        reset_momentum: crate::basis::sweep::Delta::at(data_version).momentum_reset,
         reset_impulse_context: true,
         damage: PEARL_DAMAGE,
     })

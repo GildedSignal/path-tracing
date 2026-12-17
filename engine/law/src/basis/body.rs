@@ -245,12 +245,18 @@ pub fn fluid(water: f64, lava: f64, eye: f32) -> Fluid {
 /// medium's drag — water's ([`water_drag`]), lava's ([`lava_drag`]) or the air's ([`LIVING`]'s drag
 /// with the ground's `friction` and gravity).
 pub fn travel(p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32, ground: impl FnOnce(Vec3) -> (f64, bool)) -> Moved {
+    travel_at(crate::basis::sweep::BUILD_DELTA, p, v, medium, friction, swept, factor, ground)
+}
+
+/// [`travel`] at an explicit release: the bounce floor is the release's (26.3 refuses the vertical
+/// bounce at one gravity too, see [`crate::basis::sweep::Delta::refuses_bounce`]).
+pub fn travel_at(delta: crate::basis::sweep::Delta, p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32, ground: impl FnOnce(Vec3) -> (f64, bool)) -> Moved {
     let falling = v.y <= 0.0;
     let moved = Moved::new(*v, swept(*v));
     if moved.applies() { *p = p.plus(moved.moved); }
     let vertical = if !moved.below() { 0.0 } else {
         let (bounce, suppresses) = ground(*p);
-        if -v.y < LIVING.gravity || suppresses { 0.0 } else { bounce }
+        if delta.refuses_bounce(-v.y, LIVING.gravity) || suppresses { 0.0 } else { bounce }
     };
     moved.restitute(v, 0.0, vertical, || (LIVING.gravity, LIVING.drag_y));
     let f = factor(*p) as f64;
@@ -304,6 +310,17 @@ pub fn pass<T>(bodies: &mut [T], removed: impl Fn(&T) -> bool, mut tick: impl Fn
 #[inline(always)]
 pub fn speed_factor(here: &crate::Block, below: &crate::Block) -> f32 {
     if !here.water_block && here.speed_factor as f64 == 1.0 { below.speed_factor } else { here.speed_factor }
+}
+
+/// `LivingEntity.isPushable`: alive, not spectator, not on a climbable, and from 26.3 also ticking —
+/// `isAlwaysTicking()` (a player, a body the server owns) or the server's chunk at `blockPosition()`
+/// being entity-ticking (`ServerLevel.isPositionEntityTicking`). 26.2 asks the first three only, so a
+/// live body the server stopped ticking still pushes there. This is the gate `entity_contact`'s
+/// `pushable` column answers with a stored boolean.
+#[inline]
+pub fn pushable(delta: crate::basis::sweep::Delta, alive: bool, spectator: bool, on_climbable: bool, always_ticking: bool, chunk_entity_ticking: bool) -> bool {
+    alive && !spectator && !on_climbable
+        && (!delta.pushable_ticks_chunk || always_ticking || chunk_entity_ticking)
 }
 
 /// `getBlockPosBelowThatAffectsMyMovement` = `Entity.getOnPos(0.500001f)` with no supporting block

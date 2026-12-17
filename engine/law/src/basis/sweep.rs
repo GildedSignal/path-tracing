@@ -7,6 +7,49 @@
 use crate::shapes::{ShapeView, SharedCollider};
 use crate::{Aabb, Axis, CollisionContext, Vec3, VoxelShape, World};
 
+/// The behavioural deltas 26.3 made to the pearl's landing and a body's move, one flag each, all off
+/// on 26.2. `oracles/nature` plays 26.2 today, so [`BUILD_DELTA`] — the jar table's release — keeps
+/// every 26.2 verdict; the witness tests drive [`Delta::MC_26_3`] by hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Delta {
+    /// `ThrownEnderpearl.onHit`: the landing transition carries `Relative.ROTATION` alone for a
+    /// server player and `Vec3.ZERO` for any other owner, so both branches zero the owner's velocity.
+    pub momentum_reset: bool,
+    /// `Entity.restituteMovementAfterCollisions`: the vertical bounce is refused at one gravity as
+    /// well as under it (`-movement.y <= gravity`, was `<`).
+    pub bounce_at_gravity: bool,
+    /// `Entity.collide`: `getEntityCollisions` also grows the entity box by `maxUpStep` straight up.
+    pub entity_sweep_up_step: bool,
+    /// `LivingEntity.isPushable`: false outside an entity-ticking chunk unless always ticking.
+    pub pushable_ticks_chunk: bool,
+}
+
+/// Minecraft 26.3's `DataVersion` (`engine/world/data/26.3/version.txt`), the release that made these
+/// four gates; 26.2 is 4903, the table [`crate::basis::cell::DATA_VERSION`] reads.
+pub const DATA_VERSION_26_3: i32 = 5023;
+
+impl Delta {
+    pub const MC_26_2: Self = Self { momentum_reset: false, bounce_at_gravity: false, entity_sweep_up_step: false, pushable_ticks_chunk: false };
+    pub const MC_26_3: Self = Self { momentum_reset: true, bounce_at_gravity: true, entity_sweep_up_step: true, pushable_ticks_chunk: true };
+
+    /// The deltas a jar's `DataVersion` plays.
+    pub const fn at(data_version: i32) -> Self {
+        if data_version >= DATA_VERSION_26_3 { Self::MC_26_3 } else { Self::MC_26_2 }
+    }
+
+    /// `Entity.restituteMovementAfterCollisions`'s floor, the gate [`crate::basis::body::travel`] reads
+    /// before handing `restitute` a vertical bounce: the fall is under one gravity on 26.2, at most one
+    /// on 26.3. The player's arm spells the same compare inline and is inert either way — `travelInAir`
+    /// drags 0.98 after gravity, so a resting player falls `0.0784` and never meets the boundary.
+    #[inline]
+    pub fn refuses_bounce(self, fall: f64, gravity: f64) -> bool {
+        if self.bounce_at_gravity { fall <= gravity } else { fall < gravity }
+    }
+}
+
+/// The deltas this build's jar table plays: all off while the table is 26.2.
+pub const BUILD_DELTA: Delta = Delta::at(crate::basis::cell::DATA_VERSION);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome { Free, Clamp { plane: f64 }, Hold { plane: Option<f64>, remainder: f64 } }
 impl Outcome {
@@ -155,4 +198,14 @@ pub fn collide(world: &impl World, b: Aabb, context: CollisionContext, v: Vec3, 
 #[inline]
 pub fn moved(world: &impl World, b: Aabb, context: CollisionContext, v: Vec3) -> Vec3 {
     if v.length_sqr() == 0.0 { v } else { self::world(world, b.expand(v), context, v, b).moved }
+}
+
+/// `Entity.collide`'s two box sets: the blocks the world reports under `bounds.expand(movement)`, and
+/// the entities `getEntityCollisions` gathers under that same box — which from 26.3 also grows by
+/// `maxUpStep` straight up (`AABB.expandTowards(0, (double) maxUpStep(), 0)`), so a step-up sweep
+/// meets an entity standing on the step the 26.2 gather never saw. The block sweep is untouched.
+#[inline]
+pub fn entity_query(bounds: Aabb, movement: Vec3, max_up_step: f32, delta: Delta) -> Aabb {
+    let box_ = bounds.expand(movement);
+    if delta.entity_sweep_up_step { box_.expand(Vec3::new(0.0, max_up_step as f64, 0.0)) } else { box_ }
 }
