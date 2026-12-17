@@ -102,6 +102,10 @@ anvil_roll_h9_s6.txt PASS
 anvil_roll_h9_s7.txt PASS
 anvil_roll_h9_s8.txt PASS
 anvil_roll_h9_s9.txt PASS
+arena_death.txt FAIL
+arena_kill.txt FAIL
+arena_perch.txt FAIL
+arena_respawn.txt FAIL
 bars_beside_bars.txt PASS
 bars_beside_gate.txt PASS
 bars_beside_stone.txt PASS
@@ -223,6 +227,9 @@ cow_under_anvil.txt FAIL
 cows_crammed.txt PASS
 crossbow_charge_then_fire.txt FAIL
 crystal_alone.txt PASS
+crystal_destroy.txt FAIL
+crystal_fire.txt FAIL
+crystal_fire_wide.txt FAIL
 crystal_motion.txt PASS
 crystal_pair.txt PASS
 damage_drown.txt PASS
@@ -238,6 +245,11 @@ door_signal_moved_by_piston.txt PASS
 door_stops_water.txt PASS
 door_through_wire.txt PASS
 dot_stays.txt PASS
+dragon_damage.txt FAIL
+dragon_explosion.txt FAIL
+dragon_heal.txt FAIL
+dragon_heal_wide.txt FAIL
+dragon_kill.txt FAIL
 drop_lava_burn-min.txt PASS
 drop_lava_burn.txt PASS
 drop_mid_move.txt PASS
