@@ -11,13 +11,10 @@
 //! which filled slot gives, how a place chooses it, and the counter that releases a place.
 //!
 //! What a place does while nobody is looking is the second face of the same sentence, and the block
-//! entities of the `blocks_entity` census are that face: **a place is its seats, the side that
-//! ticks it, the stream it draws from, and the clock it runs.** [`Body`] is the row; the brewing
-//! stand's four hundred ticks on twenty charges of fuel, the shulker box's open count and the two
-//! sounds it costs, the jukebox's song that stops twenty ticks past its own length, a sign's editor
-//! dropped at reach plus four, and an enchanting table's book that draws only from a stream of its
-//! own are rows of it. The lid's animation and its box are `block_hooks`' (`ShulkerBoxEntityState`,
-//! `shulker_shape`, `shulker_sweep`); this file carries the count that starts them.
+//! entities of the `blocks_entity` census are that face: **a place is its seats, the side that ticks
+//! it, the stream it draws from, and the clock it runs.** [`Body`] is the row, and the six below are
+//! its rows; the lid's animation and its box are `block_hooks`' (`ShulkerBoxEntityState`,
+//! `shulker_shape`, `shulker_sweep`), and this file carries the count that starts them.
 //!
 //! Sources, `javap -p -c` of `D:/path-tracing-lab/server/versions/26.2/server-26.2.jar`:
 //! `HopperBlockEntity` (`pushItemsTick` @0-46, `tryMoveItems` @0-90, `ejectItems` @0-132,
@@ -70,15 +67,15 @@ pub struct Place {
 
 /// `ChestBlockEntity.getContainerSize` @0-2: `27`.
 pub const CHEST: Place = Place { slots: 27, pivot: Pivot::First, rate: None, to_world: false };
-/// `BarrelBlockEntity.<init>` @9-18: `27`.
-pub const BARREL: Place = Place { slots: 27, pivot: Pivot::First, rate: None, to_world: false };
+/// `BarrelBlockEntity.<init>` @9-18: `27`, the chest's row a block name apart.
+pub const BARREL: Place = CHEST;
 /// `HopperBlockEntity.HOPPER_CONTAINER_SIZE`: `5`, and `pushItemsTick` drives it every `8`.
 pub const HOPPER: Place = Place { slots: 5, pivot: Pivot::First, rate: Some(MOVE_ITEM_SPEED), to_world: false };
 /// `DispenserBlockEntity.CONTAINER_SIZE`: `9`; a dropper is released by its redstone edge
 /// (`redstone::dispenser_neighbor_changed`) and hands to the world when no container faces it.
 pub const DROPPER: Place = Place { slots: 9, pivot: Pivot::Uniform, rate: None, to_world: true };
-/// The same nine seats; its world fallback is the item's own `DispenseItemBehavior`.
-pub const DISPENSER: Place = Place { slots: 9, pivot: Pivot::Uniform, rate: None, to_world: true };
+/// The same nine seats; a dispenser's world fallback is the item's own `DispenseItemBehavior`.
+pub const DISPENSER: Place = DROPPER;
 
 /// One fire's move: one item leaves the first slot among `donors` that can place it and lands in the
 /// first seat of `to` that admits it. `donors` is the face the giver is read through, in its order;
@@ -207,7 +204,7 @@ pub const JUKEBOX: Body = Body { seats: 1, side: Side::Both, stream: Stream::Lev
 pub const SIGN: Body = Body { seats: 0, side: Side::Both, stream: Stream::None };
 /// `CeilingHangingSignBlock.getTicker` and `WallHangingSignBlock.getTicker`: the same tick, the same
 /// nothing to draw; `HangingSignBlockEntity` narrows the text and nothing else.
-pub const HANGING_SIGN: Body = Body { seats: 0, side: Side::Both, stream: Stream::None };
+pub const HANGING_SIGN: Body = SIGN;
 /// `EnchantingTableBlock.getTicker@0-23`: the client alone, and its book draws from `RANDOM`, the
 /// `RandomSource.create()` of `EnchantingTableBlockEntity.<clinit>@8-11`.
 pub const ENCHANTING_TABLE: Body = Body { seats: 0, side: Side::Client, stream: Stream::Own };
@@ -233,9 +230,7 @@ pub const FUEL_SLOT: usize = 4;
 /// `{0,1,2,4}` from a side — an ingredient only from above, a bottle out below, fuel only from a side.
 pub const fn through(face: Face) -> &'static [usize] {
     match face {
-        Face::Up => &[INGREDIENT_SLOT],
-        Face::Down => &[0, 1, 2, INGREDIENT_SLOT],
-        Face::Side => &[0, 1, 2, FUEL_SLOT],
+        Face::Up => &[INGREDIENT_SLOT], Face::Down => &[0, 1, 2, INGREDIENT_SLOT], Face::Side => &[0, 1, 2, FUEL_SLOT],
     }
 }
 
