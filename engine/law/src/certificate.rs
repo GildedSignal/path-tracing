@@ -156,9 +156,7 @@ impl Class {
     pub const COLUMNS: usize = Class::ALL.len();
 
     #[inline]
-    pub const fn column(self) -> usize {
-        self as usize
-    }
+    pub const fn column(self) -> usize { self as usize }
 }
 
 /// Where an entry sits: its column, its priority, and its id (the tie slot of the key).
@@ -239,14 +237,10 @@ impl Local {
     pub const ROOT: Local = Local { origin: 0 };
 
     #[inline]
-    pub const fn to_root(self, local: i64) -> i64 {
-        local + self.origin as i64
-    }
+    pub const fn to_root(self, local: i64) -> i64 { local + self.origin as i64 }
 
     #[inline]
-    pub const fn from_root(self, root: i64) -> i64 {
-        root - self.origin as i64
-    }
+    pub const fn from_root(self, root: i64) -> i64 { root - self.origin as i64 }
 }
 
 /// Where an entry sits: its column, its priority, its id (the tie slot of the key), the generator
@@ -355,17 +349,11 @@ impl Deps {
         }
     }
 
-    pub fn cells(&self) -> impl Iterator<Item = Dep> + '_ {
-        self.list.iter().copied()
-    }
+    pub fn cells(&self) -> impl Iterator<Item = Dep> + '_ { self.list.iter().copied() }
 
-    pub fn len(&self) -> usize {
-        self.list.len()
-    }
+    pub fn len(&self) -> usize { self.list.len() }
 
-    pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.list.is_empty() }
 }
 
 /// The three answers a schedule can give.
@@ -379,6 +367,24 @@ pub enum Form<C> {
     /// The state returns after `period` ticks and the k-th cause is `first + k*period`. The wheel
     /// materialises the first cause and then owes nothing: the law carries the phase.
     Gait { first: u64, period: u64, cause: C },
+}
+
+impl<C> Form<C> {
+    /// A cycle's `first`, its `period` and the cause it carries: the one form that repeats.
+    fn gait(&self) -> Option<(u64, u64, &C)> {
+        match self {
+            Form::Gait { first, period, cause } => Some((*first, *period, cause)),
+            Form::Settled | Form::Crossings(_) => None,
+        }
+    }
+
+    /// The listed crossings: a settled entry and a cycle have none.
+    fn listed(&self) -> &[Crossing<C>] {
+        match self {
+            Form::Crossings(list) => list,
+            Form::Settled | Form::Gait { .. } => &[],
+        }
+    }
 }
 
 /// A certificate: one entry on the wheel.
@@ -471,41 +477,23 @@ impl<C, F> Certificate<C, F> {
         Self { seat, form: Form::Gait { first, period, cause }, deps, horizon, derive }
     }
 
-    pub fn seat(&self) -> Seat {
-        self.seat
-    }
+    pub fn seat(&self) -> Seat { self.seat }
 
-    pub fn class(&self) -> Class {
-        self.seat.class
-    }
+    pub fn class(&self) -> Class { self.seat.class }
 
-    pub fn form(&self) -> &Form<C> {
-        &self.form
-    }
+    pub fn form(&self) -> &Form<C> { &self.form }
 
-    pub fn is_settled(&self) -> bool {
-        matches!(self.form, Form::Settled)
-    }
+    pub fn is_settled(&self) -> bool { matches!(self.form, Form::Settled) }
 
     /// A cycle that never settles: the state returns every [`Certificate::period`] ticks.
-    pub fn is_gait(&self) -> bool {
-        matches!(self.form, Form::Gait { .. })
-    }
+    pub fn is_gait(&self) -> bool { self.form.gait().is_some() }
 
-    pub fn period(&self) -> Option<u64> {
-        match self.form {
-            Form::Gait { period, .. } => Some(period),
-            _ => None,
-        }
-    }
+    pub fn period(&self) -> Option<u64> { self.form.gait().map(|(_, period, _)| period) }
 
     /// Where in the cycle a tick sits: `0` at the first cause. A skip of `k*period` lands on the
     /// same phase; any other skip lands on a phase the law can still name.
     pub fn phase_of(&self, t: u64) -> Option<u64> {
-        match self.form {
-            Form::Gait { first, period, .. } => Some(if t <= first { 0 } else { (t - first) % period }),
-            _ => None,
-        }
+        self.form.gait().map(|(first, period, _)| if t <= first { 0 } else { (t - first) % period })
     }
 
     /// The first tick this entry asks the wheel for: its first crossing, its gait's first cause, or
@@ -546,18 +534,11 @@ impl<C, F> Certificate<C, F> {
         [root, self.seat.priority as i64, self.seat.id, kind]
     }
 
-    pub fn horizon(&self) -> u64 {
-        self.horizon
-    }
+    pub fn horizon(&self) -> u64 { self.horizon }
 
     /// The discrete crossings. Empty for a settled entry, and empty for a gait: a cycle is not a
     /// list, so ask [`Certificate::next_at_or_after`] or [`Certificate::causes_until`].
-    pub fn crossings(&self) -> &[Crossing<C>] {
-        match &self.form {
-            Form::Crossings(list) => list,
-            Form::Settled | Form::Gait { .. } => &[],
-        }
-    }
+    pub fn crossings(&self) -> &[Crossing<C>] { self.form.listed() }
 
     /// The causes inside `[0, until)`, whatever the form: a settled certificate yields none, a gait
     /// yields its phases up to `until`. The expansion a caller uses when it needs the events.
@@ -576,9 +557,7 @@ impl<C, F> Certificate<C, F> {
         out
     }
 
-    pub fn deps(&self) -> &Deps {
-        &self.deps
-    }
+    pub fn deps(&self) -> &Deps { &self.deps }
 
     /// The first cause at or after `t`. For a gait this is `first + k*period` for the smallest `k`
     /// that reaches `t`: the phase, not a list.
@@ -619,19 +598,13 @@ impl<C, F> Certificate<C, F> {
     }
 
     /// The state at `t` is named by the entry, whether that is silence, a list, or a phase.
-    pub fn predicts_through(&self, t: u64) -> bool {
-        t <= self.horizon
-    }
+    pub fn predicts_through(&self, t: u64) -> bool { t <= self.horizon }
 
     /// Does this entry survive an edit? Only the dependency set is consulted.
-    pub fn survives(&self, edit: Edit) -> bool {
-        !self.deps.hit(edit)
-    }
+    pub fn survives(&self, edit: Edit) -> bool { !self.deps.hit(edit) }
 
     /// Re-derivation is the same computation, not a copy of it: the entry holds the call.
-    pub fn re_derive(&self, facts: &F) -> Self {
-        (self.derive)(facts)
-    }
+    pub fn re_derive(&self, facts: &F) -> Self { (self.derive)(facts) }
 
     pub fn same_prediction(&self, other: &Self) -> bool
     where
@@ -898,13 +871,6 @@ impl<C, F> Wheel<C, F> {
         true
     }
 
-    fn key_of(&self, handle: u32) -> CertKey
-    where
-        C: Kind,
-    {
-        self.slots[handle as usize].as_ref().map_or([i64::MAX; 4], |e| e.key())
-    }
-
     /// Where a key goes in a class's column. A linear scan rather than a binary search because the
     /// key of a handle lives in the slot table, not in the column: the column holds handles, so a
     /// comparison needs the table and the borrow checker wants the two apart.
@@ -913,28 +879,19 @@ impl<C, F> Wheel<C, F> {
         C: Kind,
     {
         let handles = &self.columns[column];
-        let mut at = 0;
-        while at < handles.len() && self.key_of(handles[at]) <= key {
-            at += 1;
-        }
-        at
+        let key_of = |h: u32| self.slots[h as usize].as_ref().map_or([i64::MAX; 4], |e| e.key());
+        handles.iter().position(|h| key_of(*h) > key).unwrap_or(handles.len())
     }
 
-    pub fn len(&self) -> usize {
-        self.slots.len()
-    }
+    pub fn len(&self) -> usize { self.slots.len() }
 
-    pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.slots.is_empty() }
 
     pub fn entry(&self, handle: u32) -> Option<&Certificate<C, F>> {
         self.slots.get(handle as usize)?.as_ref()
     }
 
-    pub fn column(&self, class: Class) -> impl Iterator<Item = u32> + '_ {
-        self.columns[class.column()].iter().copied()
-    }
+    pub fn column(&self, class: Class) -> impl Iterator<Item = u32> + '_ { self.columns[class.column()].iter().copied() }
 
     /// Does this column hold a turn? One `is_empty`, whatever the world has in it.
     ///
@@ -943,24 +900,16 @@ impl<C, F> Wheel<C, F> {
     /// world with no mob does not drain the mob column and its [`Wheel::consulted`] says so. The
     /// count of columns read stays a statement about the world's shape, not about the number of
     /// entries — this test is O(1) and never materialises an entry, so it cannot be a scan.
-    pub fn holds(&self, class: Class) -> bool {
-        !self.columns[class.column()].is_empty()
-    }
+    pub fn holds(&self, class: Class) -> bool { !self.columns[class.column()].is_empty() }
 
-    pub fn resting(&self) -> &[u32] {
-        &self.resting
-    }
+    pub fn resting(&self) -> &[u32] { &self.resting }
 
     /// The edit-triggered wake-ups this wheel has done. The number that decides 10^9 bots: an
     /// undisturbed world must keep this at zero.
-    pub fn wakes(&self) -> u64 {
-        self.wakes
-    }
+    pub fn wakes(&self) -> u64 { self.wakes }
 
     /// The causes that fired. An undisturbed world of gaits keeps this at one per gait.
-    pub fn fired(&self) -> u64 {
-        self.fired
-    }
+    pub fn fired(&self) -> u64 { self.fired }
 
     /// The entries the wheel had to **materialise** to answer a due question: one per entry that
     /// came due, and nothing for the entries that did not.
@@ -971,16 +920,12 @@ impl<C, F> Wheel<C, F> {
     /// it is `entries × ticks` for a scan and `causes` for the wheel, so a zero-wake-up claim that
     /// also pins `looked` is a claim about the *shape* of the work, not about the absence of an
     /// edit.
-    pub fn looked(&self) -> u64 {
-        self.looked
-    }
+    pub fn looked(&self) -> u64 { self.looked }
 
     /// The columns read: one per [`Wheel::due_class`] call, so a world that asks once per phase per
     /// tick reads exactly that many and no more. Work that grows with the number of phases, never
     /// with the number of entries.
-    pub fn consulted(&self) -> u64 {
-        self.consulted
-    }
+    pub fn consulted(&self) -> u64 { self.consulted }
 
     /// The wake-up an edit buys: the index's candidates, filtered by each entry's own deps, so the
     /// list is exact. One hash, one multiply and one AND per candidate handle; nothing else moves.
@@ -1130,15 +1075,11 @@ pub struct Phase {
 
 impl Phase {
     #[inline]
-    pub fn deg_at(&self, t: u64) -> f32 {
-        self.start_deg + self.step_deg * t as f32
-    }
+    pub fn deg_at(&self, t: u64) -> f32 { self.start_deg + self.step_deg * t as f32 }
 
     /// The fractional tick at which the phase passes `deg`. A monotone phase has one.
     #[inline]
-    pub fn t_of_deg(&self, deg: f32) -> f64 {
-        ((deg - self.start_deg) / self.step_deg) as f64
-    }
+    pub fn t_of_deg(&self, deg: f32) -> f64 { ((deg - self.start_deg) / self.step_deg) as f64 }
 }
 
 /// `DaylightDetectorBlock` as an entry on the wheel: the ticks at which the sensor's signal

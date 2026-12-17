@@ -165,10 +165,9 @@ impl Aabb {
         }
     }
 
-    // EntityDimensions.makeBoundingBox
+    // EntityDimensions.makeBoundingBox: the player is the body `0.6` wide.
     pub fn player(p: Vec3, height: f32) -> Self {
-        let r = (0.6f32 / 2.0f32) as f64;
-        Self::new(p.x - r, p.y, p.z - r, p.x + r, p.y + height as f64, p.z + r)
+        Self::from_bottom(p, 0.6, height)
     }
 
     pub(crate) fn from_bottom(p: Vec3, width: f32, height: f32) -> Self {
@@ -184,12 +183,9 @@ impl Aabb {
         }
     }
 
-    // AABB.expandTowards
+    // AABB.expandTowards: the same axis taken twice, once each way.
     pub fn expand(self, v: Vec3) -> Self {
-        Self {
-            min: self.min.plus(Vec3::new(v.x.min(0.0), v.y.min(0.0), v.z.min(0.0))),
-            max: self.max.plus(Vec3::new(v.x.max(0.0), v.y.max(0.0), v.z.max(0.0)))
-        }
+        self.expand_axis(Axis::X, v.x).expand_axis(Axis::Y, v.y).expand_axis(Axis::Z, v.z)
     }
 
     // AABB.deflate
@@ -259,7 +255,6 @@ impl std::ops::Deref for VoxelShape {
     type Target=ShapeData;
     fn deref(&self)->&ShapeData { &self.0 }
 }
-impl VoxelShape {pub(crate) fn same_owner(&self,other:&Self)->bool {std::sync::Arc::ptr_eq(&self.0,&other.0)}}
 impl Default for VoxelShape {
     fn default()->Self {
         static EMPTY: std::sync::OnceLock<VoxelShape> = std::sync::OnceLock::new();
@@ -427,7 +422,7 @@ impl<'a> ShapeView<'a> {
     pub fn collide(self, axis: Axis, b: Aabb, distance: f64) -> f64 {
         self.collide_report(axis,b,distance,&mut crate::basis::sweep::Outcome::Free)
     }
-    pub(crate) fn collide_report(self, axis:Axis,b:Aabb,mut distance:f64,outcome:&mut crate::basis::sweep::Outcome)->f64 {
+    pub(crate) fn collide_report(self, axis:Axis,b:Aabb,distance:f64,outcome:&mut crate::basis::sweep::Outcome)->f64 {
         if self.is_empty() {
             return distance;
         }
@@ -446,17 +441,14 @@ impl<'a> ShapeView<'a> {
                     return distance;
                 }
             }
-            let delta=if distance>0.0 {
+            let (plane, delta) = if distance>0.0 {
                 if b.max.get(axis)-1.0e-7 >= self.coord(a,0) {return distance;}
-                self.coord(a,0)-b.max.get(axis)
+                (self.coord(a,0), self.coord(a,0)-b.max.get(axis))
             } else {
                 if !(b.min.get(axis)+1.0e-7 >= self.coord(a,1)) {return distance;}
-                self.coord(a,1)-b.min.get(axis)
+                (self.coord(a,1), self.coord(a,1)-b.min.get(axis))
             };
-            if distance>0.0 {
-                if delta>=-1.0e-7 {if delta<distance {*outcome=crate::basis::sweep::Outcome::Clamp {plane:self.coord(a,0)};}distance=distance.min(delta);}
-            } else if delta<=1.0e-7 {if delta>distance {*outcome=crate::basis::sweep::Outcome::Clamp {plane:self.coord(a,1)};}distance=distance.max(delta);}
-            return distance;
+            return clamp(distance, delta, plane, outcome);
         }
         let sizes = self.sizes();
         let lo_u = self.find_index(u, b.min.get(axes[u])+1.0e-7).max(0) as usize;
@@ -477,21 +469,12 @@ impl<'a> ShapeView<'a> {
                     p[u] = j;
                     p[v] = k;
                     if self.is_full(p) {
-                        let delta = if distance > 0.0 {
-                            self.coord(a, i as usize) - b.max.get(axis)
+                        let (plane, delta) = if distance > 0.0 {
+                            (self.coord(a, i as usize), self.coord(a, i as usize) - b.max.get(axis))
                         } else {
-                            self.coord(a, i as usize+1) - b.min.get(axis)
+                            (self.coord(a, i as usize+1), self.coord(a, i as usize+1) - b.min.get(axis))
                         };
-                        if distance > 0.0 {
-                            if delta >= -1.0e-7 {
-                                if delta<distance {*outcome=crate::basis::sweep::Outcome::Clamp {plane:self.coord(a,i as usize)};}
-                                distance = distance.min(delta);
-                            }
-                        } else if delta <= 1.0e-7 {
-                            if delta>distance {*outcome=crate::basis::sweep::Outcome::Clamp {plane:self.coord(a,i as usize+1)};}
-                                distance = distance.max(delta);
-                        }
-                        return distance;
+                        return clamp(distance, delta, plane, outcome);
                     }
                 }
             }
@@ -506,21 +489,26 @@ impl<'a> ShapeView<'a> {
 
     // Shapes.joinIsNotEmpty; BooleanOp.AND
     pub fn intersects(self, bounds: Aabb) -> bool {
-        if self.is_empty() {
-            return false;
-        }
         let axes=[Axis::X, Axis::Y, Axis::Z];
-        let indices: [std::ops::Range<usize>; 3]=std::array::from_fn(|a| overlap_range(self, a, bounds.min.get(axes[a]), bounds.max.get(axes[a])));
-        for x in indices[0].clone() {
-            for y in indices[1].clone() {
-                for z in indices[2].clone() {
-                    if self.is_full([x, y, z]) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        !self.is_empty() && self.any_full(std::array::from_fn(|a| overlap_range(self, a, bounds.min.get(axes[a]), bounds.max.get(axes[a]))))
+    }
+
+    /// Does one of the cells these index ranges walk hold a full cell? `intersects` derives its
+    /// ranges from `overlap_range` and `collide_report` from `find_index`; the walk is one.
+    fn any_full(self, [xs, ys, zs]: [std::ops::Range<usize>; 3]) -> bool {
+        xs.into_iter().any(|x| ys.clone().into_iter().any(|y| zs.clone().into_iter().any(|z| self.is_full([x, y, z]))))
+    }
+}
+
+/// The clamp both walks of `collide_report` end in: a `delta` nearer than `distance` on the side
+/// being swept moves it there and names the plane; a `delta` past the `1e-7` wall moves nothing.
+fn clamp(distance: f64, delta: f64, plane: f64, outcome: &mut crate::basis::sweep::Outcome) -> f64 {
+    let side = if distance > 0.0 { 1.0 } else { -1.0 };
+    if delta * side >= -1.0e-7 && delta * side < distance * side {
+        *outcome = crate::basis::sweep::Outcome::Clamp { plane };
+        delta
+    } else {
+        distance
     }
 }
 
@@ -580,8 +568,7 @@ mod fast_path_tests {
     fn single_box_collide_equals_general_path() {
         let shape = VoxelShape::boxes(&[Aabb::new(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)]);
         let general = VoxelShape(std::sync::Arc::new(ShapeData {
-            coords: shape.coords.clone(), full: shape.full.clone(), empty: shape.empty,
-            block: shape.block, within_cell: shape.within_cell, single: false,
+            single: false, ..ShapeData::of(shape.coords.clone(), shape.full.clone())
         }));
         let mut random = 0x12345678u64;
         for trial in 0..96 {
@@ -672,16 +659,7 @@ mod known_disagreements {
                 .clamp(0, sizes[a] as i32) as usize;
             lo..hi
         });
-        for x in ranges[0].clone() {
-            for y in ranges[1].clone() {
-                for z in ranges[2].clone() {
-                    if shape.is_full([x, y, z]) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        shape.any_full(ranges)
     }
 
     #[test]
