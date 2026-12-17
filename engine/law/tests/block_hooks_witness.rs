@@ -585,3 +585,437 @@ fn a_bud_grows_one_step_only_into_the_face_it_already_looks_out_of() {
     assert_eq!(budding_growth(cluster, Direction::Up), None);
     assert_eq!(budding_growth(AmethystCell::Other, Direction::Up), None);
 }
+
+// --- section 6: the block gaps (`canSupportCenter`, candles, coral, the shelf, the pot) ----------
+//
+// One case per branch that could be taken the other way: the `DOWN` carve-out a candle never meets,
+// the candle that wraps at four and keeps its water, the candle cake that refuses a flame, the coral
+// draw spent only when it is dry, the shelf's row counted down from the top, the pot that answers the
+// client before it reads anything, the plant head that dies on a same-half neighbour, and the
+// beetroot whose gate is a zero draw — not a non-zero one.
+
+#[test]
+fn the_support_centre_carve_out_is_the_down_face_only() {
+    // `Block.canSupportCenter@8-26`: a `DOWN` read of `#unstable_bottom_center` answers false before
+    // the face is asked, so a sturdy cell under a candle (an `UP` read, `@27-37`) still holds it.
+    assert!(!can_support_center(Direction::Down, true, true));
+    assert!(can_support_center(Direction::Down, false, true));
+    assert!(!can_support_center(Direction::Up, true, false));
+    assert!(can_support_center(Direction::Up, true, true));
+    // The tag only ever subtracts: no face is held by a cell that is not sturdy.
+    for dir in Direction::ALL {
+        assert!(!can_support_center(dir, false, false), "{dir:?}");
+    }
+}
+
+#[test]
+fn a_lit_candle_counts_three_per_candle() {
+    // `CandleBlock.lambda$static$0@0-35`: `LIT ? 3 * CANDLES : 0`, and `CANDLES` runs 1..=4.
+    assert_eq!((CANDLE_MIN_CANDLES, CANDLE_MAX_CANDLES), (1, 4));
+    for candles in CANDLE_MIN_CANDLES..=CANDLE_MAX_CANDLES {
+        assert_eq!(candle_light_emission(true, candles), 3 * candles as i32);
+        assert_eq!(candle_light_emission(false, candles), 0);
+    }
+    assert_eq!(candle_light_emission(true, 4), 12);
+    assert_eq!(CANDLE_LIGHT_PER_CANDLE, 3);
+}
+
+#[test]
+fn the_fourth_candle_wraps_and_the_fresh_one_reads_the_water() {
+    use CandlePlacement::*;
+    // `CandleBlock.getStateForPlacement@12-30`: `state.cycle(CANDLES)` on the same cell, so 1→2→3→4→1.
+    assert_eq!(candle_placement(true, 1, false), Stacked(2));
+    assert_eq!(candle_placement(true, 3, false), Stacked(4));
+    assert_eq!(candle_placement(true, 4, false), Stacked(1));
+    // The water the stacked cell already had is not re-read from the fluid (`@12-30` returns first).
+    assert_eq!(candle_placement(true, 2, true), Stacked(3));
+    // `@31-71`: a fresh candle takes the cell's fluid.
+    assert_eq!(candle_placement(false, 1, true), Fresh { waterlogged: true });
+    assert_eq!(candle_placement(false, 4, false), Fresh { waterlogged: false });
+    // `canBeReplaced@0-46`: one candle more only while below four.
+    assert!(candle_can_be_replaced(false, true, 3));
+    assert!(!candle_can_be_replaced(false, true, 4));
+    assert!(!candle_can_be_replaced(true, true, 1));
+    assert!(!candle_can_be_replaced(false, false, 1));
+}
+
+#[test]
+fn blowing_out_a_candle_needs_the_hand_the_rights_and_the_flame() {
+    // `CandleBlock.useItemOn@0-46`: all three, and the write is `setLit(false)` at flags `11`.
+    assert!(candle_extinguishes(true, true, true));
+    assert!(!candle_extinguishes(true, true, false));
+    assert!(!candle_extinguishes(true, false, true));
+    assert!(!candle_extinguishes(false, true, true));
+    assert_eq!(CANDLE_SET_LIT_FLAGS, 11);
+    assert_eq!(CANDLE_SET_LIT_FLAGS, law::neighbor::update_flags::ALL_IMMEDIATE);
+}
+
+#[test]
+fn water_dowses_a_lit_candle_and_a_dry_one_is_dowsed_by_nothing() {
+    // `CandleBlock.placeLiquid@0-105`: `WATERLOGGED` or a non-water fluid returns false at `@13-28`.
+    assert_eq!(candle_place_liquid(false, true, true), Some(true));
+    assert_eq!(candle_place_liquid(false, true, false), Some(false));
+    assert_eq!(candle_place_liquid(true, true, true), None);
+    assert_eq!(candle_place_liquid(false, false, true), None);
+    // `canBeLit@0-29` and a burning projectile: `!WATERLOGGED && !LIT` and the server (`@0-33`).
+    assert!(candle_lit_by_projectile(false, true, false, false));
+    assert!(!candle_lit_by_projectile(true, true, false, false));
+    assert!(!candle_lit_by_projectile(false, false, false, false));
+    assert!(!candle_lit_by_projectile(false, true, true, false));
+    assert!(!candle_lit_by_projectile(false, true, false, true));
+    // `onExplosionHit@0-44` reads the same field backwards.
+    assert!(candle_blown_out(true, true));
+    assert!(!candle_blown_out(true, false));
+    assert!(!candle_blown_out(false, true));
+}
+
+#[test]
+fn a_candle_cake_refuses_a_flame_and_reads_the_candle_only_above_half() {
+    use CandleCakeUse::*;
+    // `candleHit@0-19`: strictly above the cake's own half.
+    assert!(candle_cake_candle_hit(64.51, 64));
+    assert!(!candle_cake_candle_hit(64.5, 64));
+    assert!(!candle_cake_candle_hit(64.2, 64));
+    // `useItemOn@0-23`: flint and steel or a fire charge answers `PASS` before the hit is read.
+    assert_eq!(candle_cake_use(true, true, true, true), Pass);
+    assert_eq!(candle_cake_use(false, true, true, true), Extinguish);
+    // An occupied hand, a cake hit, or a dark candle all fall to the parent (`@68-83`).
+    assert_eq!(candle_cake_use(false, true, false, true), Parent);
+    assert_eq!(candle_cake_use(false, false, true, true), Parent);
+    assert_eq!(candle_cake_use(false, true, true, false), Parent);
+    // `getAnalogOutputSignal@0-3` is the uncut cake's own signal, not a constant of its own.
+    assert_eq!(CANDLE_CAKE_SIGNAL, cake_output_signal(0));
+    assert_eq!(CANDLE_CAKE_SIGNAL, 14);
+}
+
+#[test]
+fn a_candle_cake_is_always_eaten_whole() {
+    use CakeEat::*;
+    // `useWithoutItem@8-13` eats `Blocks.CAKE.defaultBlockState()`, so the bites read is always `0`.
+    assert_eq!(candle_cake_eat(true), Some(Slice(1)));
+    assert_eq!(candle_cake_eat(false), None);
+    // The cake's own law keeps counting, which is what makes the constant read a fact and not a
+    // guess: the same `cake_eat` at the last bite removes the cake.
+    assert_eq!(cake_eat(true, CAKE_MAX_BITES), Some(Finished));
+}
+
+#[test]
+fn a_drained_coral_dies_into_its_forms_ending() {
+    use CoralForm::*;
+    // `CoralBlock.tick@0-23` / `CoralPlantBlock.tick@0-36`: a wet coral writes nothing.
+    assert_eq!(coral_tick(true, Full), None);
+    assert_eq!(coral_tick(true, Plant), None);
+    // A drained one dies, and the plant and fan forms clear `WATERLOGGED` (`@18-28`) where the block
+    // does not.
+    assert_eq!(coral_tick(false, Full), Some(Full));
+    assert_eq!(coral_tick(false, Plant), Some(Plant));
+    assert_ne!(coral_tick(false, Full), coral_tick(false, Plant));
+}
+
+#[test]
+fn the_coral_death_draw_is_spent_only_when_it_is_dry() {
+    // `updateShape@14-23`: `60 + random.nextInt(40)`.
+    assert_eq!(coral_die_tick(true, 0), None);
+    assert_eq!(coral_die_tick(true, 39), None);
+    assert_eq!(coral_die_tick(false, 0), Some(CORAL_DIE_DELAY));
+    assert_eq!(coral_die_tick(false, 39), Some(99));
+    assert_eq!(CORAL_DIE_DELAY as i32, 60);
+    assert_eq!(CORAL_DIE_SPREAD, 40);
+}
+
+#[test]
+fn a_waterlogged_coral_plant_is_wet_without_a_neighbour() {
+    // `BaseCoralPlantTypeBlock.scanForWater@1-17` answers true on its own `WATERLOGGED`, before the
+    // six neighbours are read (`@18-54`).
+    assert!(coral_scan_for_water(true, |_| false));
+    assert!(!coral_scan_for_water(false, |_| false));
+    assert!(coral_scan_for_water(false, |dir| dir == Direction::East));
+    // The full block has no such property, so it reads the neighbours only (`@0-58`).
+    assert!(coral_scan_for_water(false, |dir| dir == Direction::Up));
+    assert!(!coral_scan_for_water(false, |_| false));
+}
+
+#[test]
+fn a_coral_plant_dies_on_its_floor_and_schedules_its_fluid() {
+    use CoralPlantShape::*;
+    // `updateShape@2-24`: only the `DOWN` face turns the plant to air.
+    assert_eq!(coral_plant_update_shape(Direction::Down, false, true, 0, false), Air);
+    assert_ne!(
+        coral_plant_update_shape(Direction::Up, false, true, 0, false),
+        Air,
+        "an UP change never kills the plant"
+    );
+    // `@33` and `@37-65`: the death tick when dry, the fluid tick when waterlogged.
+    assert_eq!(
+        coral_plant_update_shape(Direction::Up, true, false, 7, false),
+        Owed { die: Some(67), water: None }
+    );
+    assert_eq!(
+        coral_plant_update_shape(Direction::Up, true, true, 0, true),
+        Owed { die: None, water: Some(law::world_hooks::WATER_TICK_DELAY) }
+    );
+    assert_eq!(
+        coral_plant_update_shape(Direction::Up, true, false, 0, true),
+        Owed { die: Some(60), water: Some(law::world_hooks::WATER_TICK_DELAY) }
+    );
+}
+
+#[test]
+fn a_bud_dies_only_on_the_face_it_hangs_from() {
+    use AmethystClusterShape::*;
+    // `updateShape@34-68`: `dir == FACING.getOpposite() && !canSurvive`.
+    assert_eq!(amethyst_cluster_update_shape(Direction::Down, Direction::Up, false, false), Air);
+    assert_ne!(amethyst_cluster_update_shape(Direction::North, Direction::Up, false, false), Air);
+    assert_ne!(amethyst_cluster_update_shape(Direction::Down, Direction::Up, true, false), Air);
+    // `@0-33`: a waterlogged bud schedules its fluid whatever the face.
+    assert_eq!(
+        amethyst_cluster_update_shape(Direction::North, Direction::Up, true, true),
+        Owed { water: Some(law::world_hooks::WATER_TICK_DELAY) }
+    );
+    assert_eq!(amethyst_cluster_update_shape(Direction::North, Direction::Up, true, false), Owed { water: None });
+}
+
+#[test]
+fn a_barrel_serves_the_server_that_has_its_block_entity() {
+    // `useWithoutItem@0-62` and `tick@0-27`: `!clientSide` and a `BarrelBlockEntity` in the cell.
+    assert!(barrel_serves(false, true));
+    assert!(!barrel_serves(true, true));
+    assert!(!barrel_serves(false, false));
+    assert!(!barrel_serves(true, false));
+}
+
+#[test]
+fn a_full_hive_yields_shears_or_a_bottle_and_a_client_only_a_bottle() {
+    use HiveHarvest::*;
+    // `useItemOn@15-21`: a hive below five yields nothing, whatever the hand holds.
+    assert_eq!(hive_harvest(4, true, true, true), None);
+    assert_eq!(hive_harvest(5, true, true, false), Some(Shears));
+    // `@31-50`: the shears need the server, so a client holding them falls to the bottle (`@127-134`).
+    assert_eq!(hive_harvest(5, false, true, true), Some(Bottle));
+    assert_eq!(hive_harvest(5, false, true, false), None);
+    assert_eq!(hive_harvest(5, true, false, true), Some(Bottle));
+    assert_eq!(hive_harvest(5, true, false, false), None);
+    assert_eq!(BEEHIVE_MAX_HONEY_LEVELS, 5);
+}
+
+#[test]
+fn smoke_resets_a_hive_and_a_real_harvest_angers_it() {
+    use HiveClick::*;
+    // `useItemOn@275-349`: nothing harvested is the parent's click, smoke or not.
+    assert_eq!(hive_click(false, false), Parent);
+    assert_eq!(hive_click(false, true), Parent);
+    assert_eq!(hive_click(true, true), SmokeReset);
+    assert_eq!(hive_click(true, false), AngerAndRelease);
+    // `updateShape@35-49`: only a hive with a block entity can be emptied by the fire beside it.
+    assert!(hive_emptied_by(true, true));
+    assert!(!hive_emptied_by(true, false));
+    assert!(!hive_emptied_by(false, true));
+    // `playerWillDestroy@80-100`: the stack is offered only when the hive holds a bee or honey.
+    assert!(hive_drops_itself(true, true, true, true, 0));
+    assert!(hive_drops_itself(true, true, true, false, 1));
+    assert!(!hive_drops_itself(true, true, true, false, 0));
+    assert!(!hive_drops_itself(false, true, true, true, 5), "a client drops nothing");
+    assert!(!hive_drops_itself(true, false, true, true, 5));
+    assert!(!hive_drops_itself(true, true, false, true, 5));
+}
+
+#[test]
+fn a_brushable_block_rereads_itself_two_ticks_later() {
+    // `onPlace@0-7` and `updateShape@0-10` both schedule `bipush 2`.
+    assert_eq!(BRUSHABLE_TICK_DELAY, 2);
+    // `onBrokenAfterFall@9-25`: the event lands on the cell the body's centre falls in, and the id is
+    // the `2001` break with the state the body carried.
+    let (pos, event) = brushable_broken_after_fall(law::Vec3::new(1.99, 2.5, -0.01));
+    assert_eq!(pos, [1, 2, -1]);
+    assert_eq!(event, 2001);
+}
+
+#[test]
+fn a_carpet_hears_every_face_where_a_cake_hears_only_the_floor() {
+    // `CarpetBlock.updateShape@0-34` tests `canSurvive` alone — no face is named.
+    assert!(carpet_becomes_air(false));
+    assert!(!carpet_becomes_air(true));
+    // The cake's body names its face, which is the difference between the two rows.
+    assert!(!cake_shape_becomes_air(Direction::Up, false));
+    assert!(cake_shape_becomes_air(Direction::Down, false));
+}
+
+#[test]
+fn a_chain_owes_only_its_fluid_tick() {
+    // `ChainBlock.updateShape@0-33`: waterlogged schedules water; there is no death to schedule.
+    assert_eq!(chain_update_shape(true), Some(law::world_hooks::WATER_TICK_DELAY));
+    assert_eq!(chain_update_shape(false), None);
+}
+
+#[test]
+fn a_shelf_slot_counts_rows_down_from_the_top() {
+    // `getHitSlot@0-25` with `getRows = 2`, `getColumns = 3`: the top row is slots 0..2, and the row
+    // index grows downwards, so a high hit is row 0.
+    let top_left = law::Vec3::new(0.1, 0.9, 0.5);
+    let bottom_right = law::Vec3::new(0.9, 0.1, 0.5);
+    assert_eq!(shelf_slot(Direction::South, top_left), Some(0));
+    assert_eq!(shelf_slot(Direction::South, bottom_right), Some(5));
+    assert_eq!(shelf_slot(Direction::South, law::Vec3::new(0.5, 0.5, 0.5)), Some(4));
+    // The column is the low half of the row: `(0.1, 0.1)` is column 0 of row 1.
+    assert_eq!(shelf_slot(Direction::South, law::Vec3::new(0.1, 0.1, 0.5)), Some(3));
+    // A hit from above or below names no slot at all (`@206`).
+    assert_eq!(shelf_slot(Direction::Up, top_left), None);
+    assert_eq!(shelf_slot(Direction::Down, top_left), None);
+    // The four faces read different axes: the north face mirrors x, the east mirrors z.
+    assert_eq!(shelf_slot(Direction::North, law::Vec3::new(0.9, 0.9, 0.5)), Some(0));
+    assert_eq!(shelf_slot(Direction::South, law::Vec3::new(0.9, 0.9, 0.5)), Some(2));
+    assert_eq!(shelf_slot(Direction::West, law::Vec3::new(0.5, 0.9, 0.1)), Some(0));
+    assert_eq!(shelf_slot(Direction::East, law::Vec3::new(0.5, 0.9, 0.1)), Some(2));
+    assert_eq!(shelf_slot(Direction::West, law::Vec3::new(0.5, 0.9, 0.9)), Some(2));
+    // `(1 - x)` is computed in `double` before the cast (`@130-134`), so a hit at x = 1.0 is column 0
+    // of the first row, not a slot off the end.
+    assert_eq!(shelf_hit_uv(Direction::North, law::Vec3::new(1.0, 0.9, 0.5)), Some([0.0, (0.9f64) as f32]));
+}
+
+#[test]
+fn a_shelf_asks_the_book_before_the_slot() {
+    use ShelfClick::*;
+    // `useItemOn@8-13`, `@30-43`, `@62-106`: the ladder's order is the law — a hand that holds no book
+    // is `TRY_WITH_EMPTY_HAND` even when the ray names no slot.
+    assert_eq!(shelf_use_item_on(false, true, Some(0), false), Pass);
+    assert_eq!(shelf_use_item_on(true, false, None, false), EmptyHand);
+    assert_eq!(shelf_use_item_on(true, true, None, false), Pass);
+    assert_eq!(shelf_use_item_on(true, true, Some(3), true), EmptyHand);
+    assert_eq!(shelf_use_item_on(true, true, Some(3), false), Insert(3));
+    // `useWithoutItem@0-109`: an empty slot consumes the click and writes nothing.
+    assert_eq!(shelf_use_without_item(false, Some(0), true), Pass);
+    assert_eq!(shelf_use_without_item(true, None, true), Pass);
+    assert_eq!(shelf_use_without_item(true, Some(2), false), Consume);
+    assert_eq!(shelf_use_without_item(true, Some(2), true), Remove(2));
+    // `getAnalogOutputSignal@1-38`: a client answers 0, the server the last slot `+ 1`.
+    assert_eq!(shelf_output_signal(true, 5), 0);
+    assert_eq!(shelf_output_signal(false, 0), 1);
+    assert_eq!(shelf_output_signal(false, 5), 6);
+    assert_eq!((SHELF_ROWS * SHELF_COLUMNS), SHELF_MAX_BOOKS);
+}
+
+#[test]
+fn a_crafting_table_opens_on_the_server_and_swings_on_the_client() {
+    // `useWithoutItem@0-4`: the client opens nothing and awards nothing, and both answer `SUCCESS`.
+    assert!(crafting_table_serves(false));
+    assert!(!crafting_table_serves(true));
+}
+
+#[test]
+fn a_tear_falls_on_one_draw_in_five_and_never_upwards() {
+    // `animateTick@0-3`: only a zero draw reaches the rest of the body.
+    assert!(crying_tear_place(0, Direction::North, false, false));
+    assert!(!crying_tear_place(1, Direction::North, false, false));
+    assert!(!crying_tear_place(4, Direction::North, false, false));
+    // `@19-27`: `UP` is refused; `@44-67`: a neighbour that occludes *and* is sturdy stops the drop.
+    assert!(!crying_tear_place(0, Direction::Up, false, false));
+    assert!(!crying_tear_place(0, Direction::North, true, true));
+    assert!(crying_tear_place(0, Direction::North, true, false));
+    assert!(crying_tear_place(0, Direction::North, false, true));
+    // `@68-168`: `0.5 + 0.6 * step` moves along the face, the still axis takes its draw.
+    assert_eq!(CRYING_TEAR_GATE, 5);
+    let offset = crying_tear_offset(Direction::North, [0.25, 0.5, 0.75]);
+    assert_eq!(offset.x, 0.25);
+    assert_eq!(offset.y, 0.5);
+    assert_eq!(offset.z, CRYING_TEAR_HALF - CRYING_TEAR_STEP);
+    let offset = crying_tear_offset(Direction::East, [0.0, 0.0, 0.0]);
+    assert_eq!(offset.x, CRYING_TEAR_HALF + CRYING_TEAR_STEP);
+    assert_eq!(offset.y, 0.0);
+    assert_eq!(offset.z, 0.0);
+}
+
+#[test]
+fn a_pot_answers_the_client_before_it_reads_and_takes_one_of_a_kind() {
+    use PotUse::*;
+    // `useItemOn@8-29`, `@30-40`: no block entity is `PASS`; the client's `SUCCESS` comes before
+    // anything about the pot is read.
+    assert_eq!(pot_use(false, false, false, true, true, true, 0.0), Pass);
+    assert_eq!(pot_use(true, true, false, true, true, true, 0.0), Client);
+    // `@48-82`: the pot takes a thing when it is empty, or holds the same one with room.
+    assert!(pot_accepts(false, true, false, false));
+    assert!(pot_accepts(false, false, true, true));
+    assert!(!pot_accepts(false, false, true, false));
+    assert!(!pot_accepts(false, false, false, true));
+    assert!(!pot_accepts(true, true, false, false));
+    // The pitch is the pot's fill (`@181-189`): `0.7F + 0.5F * fill` in f32, an empty pot 0.7.
+    assert_eq!(pot_use(true, false, false, true, false, false, 0.0), Insert { pitch: 0.7 });
+    for (fill, want) in [(1.0f32, 1.2f32), (0.5, 0.95), (0.25, 0.825)] {
+        match pot_use(true, false, false, true, false, false, fill) {
+            Insert { pitch } => assert!((pitch - want).abs() < 1e-6, "fill {fill} reads {want}"),
+            other => panic!("a pot with room takes the thing, and this is {other:?}"),
+        }
+    }
+    assert_eq!(pot_use(true, false, false, false, true, false, 0.5), EmptyHand);
+    // `playerWillDestroy@12-56` and `onProjectileHit@0-75`.
+    assert!(pot_shatters(true, false));
+    assert!(!pot_shatters(true, true));
+    assert!(!pot_shatters(false, false));
+    assert!(pot_shattered_by_projectile(true, true, true));
+    assert!(!pot_shattered_by_projectile(false, true, true));
+    assert!(!pot_shattered_by_projectile(true, false, true));
+    assert!(!pot_shattered_by_projectile(true, true, false));
+    // `sipush 260` is the flag vocabulary's own sum.
+    assert_eq!(POT_SHATTER_FLAGS, 260);
+    assert_eq!(
+        POT_SHATTER_FLAGS,
+        law::neighbor::update_flags::INVISIBLE | law::neighbor::update_flags::SKIP_BLOCK_ENTITY_SIDEEFFECTS
+    );
+}
+
+#[test]
+fn a_double_plant_needs_its_other_half_and_not_its_own() {
+    // `updateShape@12-49`: the face that points at the other half is `dir.axis == Y` on the matching
+    // half — `UP` for a foot, `DOWN` for a head.
+    let foot_to_head = double_plant_becomes_air(Direction::Up, true, true, false, true);
+    assert!(!foot_to_head);
+    // `@52-80`: a neighbour of the same half is air, and so is a foreign block.
+    assert!(double_plant_becomes_air(Direction::Up, true, true, true, true));
+    assert!(double_plant_becomes_air(Direction::Up, true, false, false, true));
+    // The head's own reading of the same face: `DOWN` pointing at its foot.
+    assert!(!double_plant_becomes_air(Direction::Down, false, true, true, true));
+    assert!(double_plant_becomes_air(Direction::Down, false, true, false, true));
+    // A sideways change never kills the plant, and the foot dies only when its floor fails.
+    assert!(!double_plant_becomes_air(Direction::North, true, true, true, false));
+    assert!(!double_plant_becomes_air(Direction::North, false, true, true, false));
+    assert!(double_plant_becomes_air(Direction::Down, true, true, true, false));
+    assert!(!double_plant_becomes_air(Direction::Down, false, true, true, false));
+    // `setPlacedBy@31` writes with flags `3`.
+    assert_eq!(DOUBLE_PLANT_UPPER_FLAGS, 3);
+}
+
+#[test]
+fn a_cut_head_leaves_its_foot_as_the_water_or_the_air_it_stood_in() {
+    use DoublePlantDrop::*;
+    // `preventDropFromBottomPart@0-58`: only the head acts, and only over its own foot.
+    assert_eq!(double_plant_drop(true, true, true, false), Replace { water: false, flags: 35, event: 2001 });
+    assert_eq!(double_plant_drop(true, true, true, true), Replace { water: true, flags: 35, event: 2001 });
+    assert_eq!(double_plant_drop(false, true, true, false), Nothing);
+    assert_eq!(double_plant_drop(true, false, true, false), Nothing);
+    assert_eq!(double_plant_drop(true, true, false, false), Nothing);
+    // `bipush 35` is neighbours, clients and no drops.
+    assert_eq!(
+        law::neighbor::update_flags::NEIGHBORS
+            | law::neighbor::update_flags::CLIENTS
+            | law::neighbor::update_flags::SUPPRESS_DROPS,
+        35
+    );
+    // `getSeed@0-36`: a foot seeds its own cell, a head the cell below.
+    assert_eq!(double_plant_seed_y_offset(true), 0);
+    assert_eq!(double_plant_seed_y_offset(false), -1);
+}
+
+#[test]
+fn a_beetroot_grows_on_a_zero_draw_and_pays_a_third_of_the_meal() {
+    // `randomTick@0-20`: `nextInt(3) != 0` hands the tick to `CropBlock.randomTick`, so only a zero
+    // draw can grow — the opposite reading of the gate would grow two ticks in three.
+    assert!(!beetroot_ticks_parent(0));
+    assert!(beetroot_ticks_parent(1));
+    assert!(beetroot_ticks_parent(2));
+    // `getMaxAge@0-1` is 3, the age `growth::CROP_AGE_3` already carries.
+    assert_eq!(BEETROOT_MAX_AGE, 3);
+    // `getBonemealAgeIncrease@0-7`: the parent's answer over three, rounded down.
+    assert_eq!(beetroot_bonemeal_increase(7), 2);
+    assert_eq!(beetroot_bonemeal_increase(9), 3);
+    assert_eq!(beetroot_bonemeal_increase(2), 0);
+    assert_eq!(beetroot_bonemeal_increase(0), 0);
+}

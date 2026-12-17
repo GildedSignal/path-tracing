@@ -6,7 +6,7 @@
 use crate::basis::cell::{Hook, StateId};
 use crate::interact::Direction;
 use crate::neighbor::update_flags;
-use crate::{Aabb, BlockPos, CollisionContext, Vec3, World};
+use crate::{Aabb, Axis, BlockPos, CollisionContext, Vec3, World};
 
 /// A state's boolean property, `false` where the block does not carry it: the one spelling of the
 /// read every guard, every scheduled turn and every rail makes of a row.
@@ -1440,4 +1440,596 @@ pub fn budding_growth(cell: AmethystCell, dir: Direction) -> Option<BuddingGrowt
         _ => return None,
     };
     Some(BuddingGrowth { bud, waterlogged })
+}
+
+// ============================================================================
+// 6. The block gaps: candle, coral, shelf, pot, container and support shells (Mojang 26.2)
+// ============================================================================
+//
+// One law per hook the census row overrides, at the offsets `javap -p -c -constants` prints for 26.2.
+// A row whose content is another module's is named, never copied: the brushable block's fall is
+// `falling`'s, a beetroot's growth is `growth`'s (`CROP_AGE_3`), a hive's occupants are
+// `population`'s, a container's redstone output is `containers`', and a shape belongs to the shape
+// generator — which is why none of these classes' `getShape` bodies is here.
+
+/// `Block.canSupportCenter@0-37`: a `DOWN` read of a cell in `#unstable_bottom_center` answers `false`
+/// before any face is asked (`@8-26`); every other read is that cell's sturdy face for
+/// `SupportType.CENTER` (`@27-37`). `CandleBlock.canSurvive@0-11` is this at `UP`.
+#[inline]
+pub const fn can_support_center(dir: Direction, unstable_bottom_center: bool, face_sturdy: bool) -> bool {
+    !(matches!(dir, Direction::Down) && unstable_bottom_center) && face_sturdy
+}
+
+// ---- 6.1 CandleBlock, CandleCakeBlock, AbstractCandleBlock --------------------------------------
+
+/// `AbstractCandleBlock.LIGHT_PER_CANDLE = 3`; `CandleBlock.MIN_CANDLES = 1`, `MAX_CANDLES = 4`.
+/// `AbstractCandleBlock.setLit@16` writes with `bipush 11`.
+pub const CANDLE_LIGHT_PER_CANDLE: i32 = 3;
+pub const CANDLE_MIN_CANDLES: u8 = 1;
+pub const CANDLE_MAX_CANDLES: u8 = 4;
+pub const CANDLE_SET_LIT_FLAGS: i32 = update_flags::ALL_IMMEDIATE;
+
+/// `CandleBlock.lambda$static$0` (the `LIGHT_EMISSION` function, `@0-35`): `LIT ? 3 * CANDLES : 0`.
+pub const fn candle_light_emission(lit: bool, candles: u8) -> i32 {
+    if lit { CANDLE_LIGHT_PER_CANDLE * candles as i32 } else { 0 }
+}
+
+/// `CandleBlock.getStateForPlacement@0-71`: the cell already holds this candle, so
+/// `state.cycle(CANDLES)` (`@12-30`, the fourth wrapping to the first and the water kept), or a fresh
+/// candle whose `WATERLOGGED` is the cell's own fluid (`@31-71`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandlePlacement {
+    Stacked(u8),
+    Fresh { waterlogged: bool },
+}
+
+pub const fn candle_placement(same_block: bool, candles: u8, fluid_is_water: bool) -> CandlePlacement {
+    if same_block {
+        let next = if candles >= CANDLE_MAX_CANDLES { CANDLE_MIN_CANDLES } else { candles + 1 };
+        CandlePlacement::Stacked(next)
+    } else {
+        CandlePlacement::Fresh { waterlogged: fluid_is_water }
+    }
+}
+
+/// `CandleBlock.canBeReplaced@0-46`: not a secondary use, the held item is this candle, the cell is
+/// below `MAX_CANDLES` (`@34` is `iconst_4`).
+pub const fn candle_can_be_replaced(secondary_use: bool, same_item: bool, candles: u8) -> bool {
+    !secondary_use && same_item && candles < CANDLE_MAX_CANDLES
+}
+
+/// `CandleBlock.useItemOn@0-62`: an empty hand with build rights on a lit candle blows it out
+/// (`extinguish @34-40`, `SUCCESS @43-46`); anything else is the parent's click (`@47-62`).
+pub const fn candle_extinguishes(empty_hand: bool, may_build: bool, lit: bool) -> bool {
+    empty_hand && may_build && lit
+}
+
+/// `CandleBlock.placeLiquid@0-105`: a water source floods a dry candle — a lit one is dowsed first
+/// (`@45-69`, the `Some(true)`), the write then flags `3` (`@76`) and the fluid tick is scheduled
+/// (`@83-99`). `None` is no flood (`@13-28`).
+pub const fn candle_place_liquid(waterlogged: bool, is_water: bool, lit: bool) -> Option<bool> {
+    if waterlogged || !is_water { None } else { Some(lit) }
+}
+
+/// `AbstractCandleBlock.onProjectileHit@0-33`: a burning projectile on the server lights a candle that
+/// is `canBeLit` — `!WATERLOGGED && !LIT` (`CandleBlock.canBeLit@0-29`), written with `setLit(true)` at
+/// flags `11`. `onExplosionHit@0-44` reads the same field the other way.
+pub const fn candle_lit_by_projectile(is_client_side: bool, projectile_on_fire: bool, waterlogged: bool, lit: bool) -> bool {
+    !is_client_side && projectile_on_fire && !waterlogged && !lit
+}
+
+/// `AbstractCandleBlock.onExplosionHit@0-44`: an explosion that may trigger blocks blows out a lit
+/// candle (`@7-32`) before the parent runs; `LIT` is the state's, so a cake answers here too.
+pub const fn candle_blown_out(can_trigger_blocks: bool, lit: bool) -> bool {
+    can_trigger_blocks && lit
+}
+
+/// `CandleCakeBlock.candleHit@0-28`: `hit.getLocation().y - hit.getBlockPos().getY() > 0.5`.
+pub const fn candle_cake_candle_hit(hit_y: f64, block_y: i32) -> bool {
+    hit_y - block_y as f64 > 0.5
+}
+
+/// `CandleCakeBlock.useItemOn@0-83`, in the jar's order: flint and steel or a fire charge never lights
+/// a cake (`@0-23`); the candle, an empty hand and a flame extinguish it (`@24-67`); anything else is
+/// the parent's click (`@68-83`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandleCakeUse {
+    Pass,
+    Extinguish,
+    Parent,
+}
+
+pub const fn candle_cake_use(fire_item: bool, candle_hit: bool, empty_hand: bool, lit: bool) -> CandleCakeUse {
+    if fire_item {
+        CandleCakeUse::Pass
+    } else if candle_hit && empty_hand && lit {
+        CandleCakeUse::Extinguish
+    } else {
+        CandleCakeUse::Parent
+    }
+}
+
+/// `CandleCakeBlock.getAnalogOutputSignal@0-3`: `CakeBlock.FULL_CAKE_SIGNAL`, built in
+/// `CakeBlock.<clinit>@17-21` as `getOutputSignal(0)` — an uncut cake's `14`.
+pub const CANDLE_CAKE_SIGNAL: i32 = 14;
+
+/// `CandleCakeBlock.useWithoutItem@0-33`: the cake under the candle is eaten through `CakeBlock.eat`
+/// at `Blocks.CAKE.defaultBlockState()` (`@8-13`), so the bites read is always `0` — a whole cake,
+/// always one slice — and a click that consumed anything spills the candle in this cell (`@15-28`).
+pub fn candle_cake_eat(can_eat: bool) -> Option<CakeEat> {
+    cake_eat(can_eat, 0)
+}
+
+// ---- 6.2 CoralBlock, CoralFanBlock, CoralPlantBlock ---------------------------------------------
+
+/// `CoralBlock.updateShape@14-26` and `BaseCoralPlantTypeBlock.tryScheduleDieTick@14-26`: a drained
+/// coral owes its death at `60 + random.nextInt(40)` (`bipush 60`, `bipush 40`).
+pub const CORAL_DIE_DELAY: u32 = 60;
+pub const CORAL_DIE_SPREAD: i32 = 40;
+
+/// The one thing the family disagrees about: how a drained coral's dead block is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoralForm {
+    /// `CoralBlock`: the dead block's default state (`tick@12-19`).
+    Full,
+    /// `CoralPlantBlock` / `CoralFanBlock`: the dead block with `WATERLOGGED = false` (`@18-28`).
+    Plant,
+}
+
+/// `CoralBlock.scanForWater@0-58` over `BaseCoralPlantTypeBlock.scanForWater@0-72`: any of the six
+/// neighbours' fluid is in `#water` (`Direction.values()` order, `@18-54`), after the plant form's own
+/// `WATERLOGGED` (`@1-17`). The full block has no such property, so it passes `false`.
+pub fn coral_scan_for_water(waterlogged: bool, neighbour_is_water: impl Fn(Direction) -> bool) -> bool {
+    waterlogged || Direction::ALL.into_iter().any(neighbour_is_water)
+}
+
+/// `CoralBlock.tick@0-23`, `CoralPlantBlock.tick@0-36` and `CoralFanBlock.tick@0-36`: a coral that
+/// still touches water writes nothing; a drained one dies into its form, flags `2` (`iconst_2` —
+/// `CoralBlock@18`, `CoralPlantBlock@31`). Three bodies, one rule, two endings.
+#[inline]
+pub const fn coral_tick(scan_for_water: bool, form: CoralForm) -> Option<CoralForm> {
+    if scan_for_water { None } else { Some(form) }
+}
+
+/// `CoralBlock.updateShape@4-26` and `BaseCoralPlantTypeBlock.tryScheduleDieTick@4-26`: a drained
+/// coral owes the death tick, and a wet one keeps the random it did not use.
+pub const fn coral_die_tick(scan_for_water: bool, draw: i32) -> Option<u32> {
+    if scan_for_water { None } else { Some(CORAL_DIE_DELAY + draw as u32) }
+}
+
+/// `CoralPlantBlock.updateShape@0-87`, in the jar's order: the `DOWN` face that breaks the plant's
+/// floor turns it to air outright (`@2-24`); otherwise the death tick is owed (`@33`), a `WATERLOGGED`
+/// cell schedules its fluid (`@37-65`), and the shape is the parent's. The floor read is
+/// `canSurvive@0-23`, `getBlockState(pos.below()).isFaceSturdy(level, below, UP)` —
+/// `place::Support::SturdyOn(Down)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoralPlantShape {
+    Air,
+    Owed { die: Option<u32>, water: Option<u32> },
+}
+
+pub fn coral_plant_update_shape(
+    dir: Direction,
+    can_survive: bool,
+    scan_for_water: bool,
+    draw: i32,
+    waterlogged: bool,
+) -> CoralPlantShape {
+    if dir == Direction::Down && !can_survive {
+        return CoralPlantShape::Air;
+    }
+    CoralPlantShape::Owed {
+        die: coral_die_tick(scan_for_water, draw),
+        water: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY),
+    }
+}
+
+// ---- 6.3 AmethystClusterBlock -------------------------------------------------------------------
+
+/// `AmethystClusterBlock.updateShape@0-86`, in the jar's order: `WATERLOGGED` schedules its fluid
+/// (`@0-33`); the face the bud hangs from is the only one that can kill it (`@34-68`, the `if_acmpne`
+/// at `@49`); anything else is `AmethystBlock.updateShape`'s. `canSurvive@0-39` is
+/// `isFaceSturdy(level, pos.relative(FACING.getOpposite()), FACING)` — a bud grows out of the face it
+/// looks at, not off a floor — and `getStateForPlacement@0-52` sets `FACING = clickedFace`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AmethystClusterShape {
+    Air,
+    Owed { water: Option<u32> },
+}
+
+pub fn amethyst_cluster_update_shape(
+    dir: Direction,
+    facing: Direction,
+    can_survive: bool,
+    waterlogged: bool,
+) -> AmethystClusterShape {
+    if dir == facing.opposite() && !can_survive {
+        return AmethystClusterShape::Air;
+    }
+    AmethystClusterShape::Owed { water: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY) }
+}
+
+// ---- 6.4 BarrelBlock ----------------------------------------------------------------------------
+
+/// The four hooks a barrel answers, one condition: `useWithoutItem@0-62` on the server with a barrel
+/// block entity opens its own menu (`@39`), awards `Stats.OPEN_BARREL` (`@45`) and angers nearby
+/// piglins (`@55-56`); `tick@0-27` runs `BarrelBlockEntity.recheckOpen` (`@24`); the click answers
+/// `SUCCESS` on every path (`@59`); a client serves none of it. `getAnalogOutputSignal@0-8` is
+/// `AbstractContainerMenu.getRedstoneSignalFromBlockEntity` — `containers`' row — and
+/// `getStateForPlacement@0-20` is `FACING = ctx.getNearestLookingDirection().getOpposite()`.
+pub const fn barrel_serves(is_client: bool, has_block_entity: bool) -> bool {
+    !is_client && has_block_entity
+}
+
+// ---- 6.5 BeehiveBlock ---------------------------------------------------------------------------
+
+/// `BeehiveBlock.MAX_HONEY_LEVELS = 5`: the property's last value, and the level below which a shear or
+/// a bottle is worth nothing (`useItemOn@15-21`). `angerNearbyBees@0-17` looks for the bees in
+/// `new AABB(pos).inflate(8, 6, 8)`.
+pub const BEEHIVE_MAX_HONEY_LEVELS: u8 = 5;
+pub const BEEHIVE_ANGER_BOX: [f64; 3] = [8.0, 6.0, 8.0];
+
+/// `BeehiveBlock.useItemOn@15-247`: the harvest a full hive offers — shears on the **server**
+/// (`@31-124`, the comb, `BEEHIVE_SHEAR`, one point of the tool, `GameEvent.SHEAR`), or a glass bottle
+/// into a honey bottle (`@128-247`, `BOTTLE_FILL`, `GameEvent.FLUID_PICKUP`). A shears held on the
+/// client falls through to the bottle test (`@127-134`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HiveHarvest {
+    Shears,
+    Bottle,
+}
+
+pub const fn hive_harvest(honey_level: u8, is_server: bool, has_shears: bool, has_bottle: bool) -> Option<HiveHarvest> {
+    if honey_level < BEEHIVE_MAX_HONEY_LEVELS {
+        None
+    } else if is_server && has_shears {
+        Some(HiveHarvest::Shears)
+    } else if has_bottle {
+        Some(HiveHarvest::Bottle)
+    } else {
+        None
+    }
+}
+
+/// `BeehiveBlock.useItemOn@275-349`: nothing harvested is the parent's click (`@334-349`); smoke only
+/// resets `HONEY_LEVEL = 0` (`@280-327`, `resetHoneyLevel@0-21`, flags `3`) and the bees stay in;
+/// otherwise the bees are angered first (`angerNearbyBees`, only when `hiveContainsBees`) and released
+/// with `BeeReleaseStatus.EMERGENCY` — `population::Release::Emergency` (`@289-319`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HiveClick {
+    Parent,
+    SmokeReset,
+    AngerAndRelease,
+}
+
+pub const fn hive_click(harvested: bool, smokey: bool) -> HiveClick {
+    if !harvested {
+        HiveClick::Parent
+    } else if smokey {
+        HiveClick::SmokeReset
+    } else {
+        HiveClick::AngerAndRelease
+    }
+}
+
+/// `BeehiveBlock.updateShape@0-69`: the cell that changed is read, and a `FireBlock` beside the hive
+/// empties it at once (`emptyAllLivingFromHive(null, state, EMERGENCY)`, `@35-49`) before the parent
+/// answers.
+pub const fn hive_emptied_by(neighbour_is_fire: bool, has_block_entity: bool) -> bool {
+    neighbour_is_fire && has_block_entity
+}
+
+/// `BeehiveBlock.playerWillDestroy@0-194`: a hive whose drops are withheld spills its bees with the
+/// block — the cell's state goes into the stack's `BLOCK_STATE` component (`@125-142`) — and only when
+/// it holds a bee or honey (`@80-100`).
+pub const fn hive_drops_itself(
+    is_server: bool,
+    prevents_block_drops: bool,
+    block_drops_rule: bool,
+    has_bees: bool,
+    honey_level: u8,
+) -> bool {
+    is_server && prevents_block_drops && block_drops_rule && (has_bees || honey_level > 0)
+}
+
+// ---- 6.6 BrushableBlock -------------------------------------------------------------------------
+
+/// `BrushableBlock.TICK_DELAY = 2`, spent by `onPlace@0-7` and by `updateShape@0-5`: a suspicious block
+/// re-reads itself two ticks after anything touches it. Its fall is `falling`'s (`FallingBlock.isFree`,
+/// `disableDrop`, `breaks_on_landing`).
+pub const BRUSHABLE_TICK_DELAY: u32 = 2;
+
+/// `BrushableBlock.onBrokenAfterFall@0-38`: the block is gone where the **body** came to rest — its
+/// box's centre names the cell that takes the `2001` break event with the block id of the state it
+/// carried (`@1-25`) — and `GameEvent.BLOCK_DESTROY` fires at that same centre (`@28-35`).
+pub fn brushable_broken_after_fall(centre: Vec3) -> (BlockPos, i32) {
+    (crate::world::block_pos(centre), 2001)
+}
+
+// ---- 6.7 CarpetBlock, ChainBlock ----------------------------------------------------------------
+
+/// `CarpetBlock.updateShape@0-34`: the sheet asks `canSurvive` on **every** face and turns to air on any
+/// that fails — unlike the cake, whose `DOWN` is the only face it hears. `canSurvive@0-18` is
+/// `!level.isEmptyBlock(pos.below())`: `place::Support::NotEmptyBelow`.
+pub const fn carpet_becomes_air(can_survive: bool) -> bool {
+    !can_survive
+}
+
+/// `ChainBlock.updateShape@0-51`: a waterlogged chain schedules its fluid (`@0-33`, its `getTickDelay`)
+/// and everything else is `RotatedPillarBlock`'s parent (`@34-51`) — a chain hangs on nothing, dies on
+/// no face, and `isPathfindable@0-1` is `false`. Its placement is `place::pillar_axis` (`@20-38`).
+#[inline]
+pub const fn chain_update_shape(waterlogged: bool) -> Option<u32> {
+    if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None }
+}
+
+// ---- 6.8 ChiseledBookShelfBlock -----------------------------------------------------------------
+
+/// `ChiseledBookShelfBlock.MAX_BOOKS_IN_STORAGE = 6`, `BOOKS_PER_ROW = 3`, and
+/// `SelectableSlotContainer`'s two counts: `getRows@0-1` is `2`, `getColumns@0-1` is `3`.
+pub const SHELF_ROWS: i32 = 2;
+pub const SHELF_COLUMNS: i32 = 3;
+pub const SHELF_MAX_BOOKS: i32 = 6;
+
+/// `SelectableSlotContainer.getSection@0-24`: `Mth.clamp(Mth.floor(f * 16.0F / (16.0F / count)), 0,
+/// count - 1)` — the jar's two locals are `f * 16` and `16 / count`, in that order.
+fn shelf_section(f: f32, count: i32) -> i32 {
+    let scaled = f * 16.0;
+    let step = 16.0 / count as f32;
+    (scaled / step).floor().clamp(0.0, (count - 1) as f32) as i32
+}
+
+/// `SelectableSlotContainer.getRelativeHitCoordinatesForBlockFace@0-209`: the ray's face must be the
+/// state's own `FACING` (`@5-13`), the offsets are taken from the corner of the cell **in front of**
+/// that face (`@14-45`), and `tableswitch@76` reads its synthetic map's order — `NORTH, SOUTH, WEST,
+/// EAST, DOWN, UP` as cases `1..6` — as `(1 - x, y)`, `(x, y)`, `(z, y)`, `(1 - z, y)` and *no slot*
+/// from above or below (`@206`). The `1 - x` is computed in `double` and narrowed (`@130-134`).
+#[inline]
+pub fn shelf_hit_uv(facing: Direction, local: Vec3) -> Option<[f32; 2]> {
+    let y = local.y as f32;
+    match facing {
+        Direction::North => Some([(1.0 - local.x) as f32, y]),
+        Direction::South => Some([local.x as f32, y]),
+        Direction::West => Some([local.z as f32, y]),
+        Direction::East => Some([(1.0 - local.z) as f32, y]),
+        Direction::Down | Direction::Up => None,
+    }
+}
+
+/// `SelectableSlotContainer.lambda$getHitSlot$0@0-43` over `getHitSlot@0-25`: the row counts down from
+/// the top (`getSection(1 - v, rows)`), the column across (`getSection(u, columns)`), and the slot is
+/// `column + row * columns`.
+#[inline]
+pub fn shelf_slot(facing: Direction, local: Vec3) -> Option<u8> {
+    let [u, v] = shelf_hit_uv(facing, local)?;
+    let row = shelf_section(1.0 - v, SHELF_ROWS);
+    let column = shelf_section(u, SHELF_COLUMNS);
+    Some((column + row * SHELF_COLUMNS) as u8)
+}
+
+/// `ChiseledBookShelfBlock.useItemOn@0-126` and `useWithoutItem@0-109`, which share one ladder: the
+/// shelf's own block entity (`@8-13`, `@7-12`), a slot under the ray (`@57-73`, `@42-58`), that slot's
+/// `SLOT_n_OCCUPIED` (`@74-106`, `@60-91`) — then `addBook`/`removeBook` and `SUCCESS`, or the `PASS`
+/// / `TRY_WITH_EMPTY_HAND` / `CONSUME` the client swings differently on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShelfClick {
+    Pass,
+    EmptyHand,
+    Insert(u8),
+    Consume,
+    Remove(u8),
+}
+
+/// `ChiseledBookShelfBlock.useItemOn@0-126`, in the jar's order: a held thing must be in
+/// `#bookshelf_books` (`@30-43`) before the slot is even asked for, and an occupied slot is handed to
+/// the empty hand (`@94-106`).
+pub const fn shelf_use_item_on(has_block_entity: bool, is_book: bool, slot: Option<u8>, occupied: bool) -> ShelfClick {
+    if !has_block_entity {
+        return ShelfClick::Pass;
+    }
+    if !is_book {
+        return ShelfClick::EmptyHand;
+    }
+    if slot.is_none() {
+        return ShelfClick::Pass;
+    }
+    if occupied {
+        return ShelfClick::EmptyHand;
+    }
+    match slot {
+        Some(slot) => ShelfClick::Insert(slot),
+        None => ShelfClick::Pass,
+    }
+}
+
+/// `ChiseledBookShelfBlock.useWithoutItem@0-109`: an empty slot is `CONSUME` (`@85-91`) and nothing is
+/// written; an occupied one is taken (`@92-106`).
+pub const fn shelf_use_without_item(has_block_entity: bool, slot: Option<u8>, occupied: bool) -> ShelfClick {
+    if !has_block_entity || slot.is_none() {
+        return ShelfClick::Pass;
+    }
+    if !occupied {
+        return ShelfClick::Consume;
+    }
+    match slot {
+        Some(slot) => ShelfClick::Remove(slot),
+        None => ShelfClick::Pass,
+    }
+}
+
+/// `ChiseledBookShelfBlock.getAnalogOutputSignal@0-40`: a client answers `0` (`@1-8`) and the server the
+/// block entity's `lastInteractedSlot + 1` (`@31-38`) — slot `0` is a signal of `1`. `addBook@23-43` and
+/// `removeBook@17-37` are the server's alone and sound on the book being enchanted.
+pub const fn shelf_output_signal(is_client: bool, last_interacted_slot: u8) -> i32 {
+    if is_client { 0 } else { last_interacted_slot as i32 + 1 }
+}
+
+// ---- 6.9 CraftingTableBlock ---------------------------------------------------------------------
+
+/// `CraftingTableBlock.useWithoutItem@0-30`: the server opens the menu and awards
+/// `Stats.INTERACT_WITH_CRAFTING_TABLE` (`@6-24`), the client does neither (`@0-4`), and both answer
+/// `SUCCESS` (`@27-30`) — the client's optimism is what lets it swing. Its title is
+/// `"container.crafting"` (`<clinit>@11-16`), and `SmithingTableBlock` is this with another.
+pub const fn crafting_table_serves(is_client: bool) -> bool {
+    !is_client
+}
+
+// ---- 6.10 CryingObsidianBlock -------------------------------------------------------------------
+
+/// `CryingObsidianBlock.animateTick@0-3`: one draw in five. `@86-95` and its two twins: `0.5` along a
+/// step, plus `0.6 * step`.
+pub const CRYING_TEAR_GATE: i32 = 5;
+pub const CRYING_TEAR_STEP: f64 = 0.6;
+pub const CRYING_TEAR_HALF: f64 = 0.5;
+
+/// `CryingObsidianBlock.animateTick@0-68`: the draw, the `UP` refusal (`@21-27`), and the neighbour
+/// that both occludes and is sturdy behind (`@45-67`) — the three gates a tear passes.
+pub const fn crying_tear_place(draw: i32, dir: Direction, neighbour_occludes: bool, neighbour_sturdy_back: bool) -> bool {
+    draw == 0 && !matches!(dir, Direction::Up) && !(neighbour_occludes && neighbour_sturdy_back)
+}
+
+/// `CryingObsidianBlock.animateTick@68-168`: `step == 0 ? nextDouble() : 0.5 + 0.6 * step`, per axis, in
+/// `double` — the three draws are spent on the axes the face does not move along.
+pub fn crying_tear_offset(dir: Direction, draws: [f64; 3]) -> Vec3 {
+    let [sx, sy, sz] = dir.step();
+    let axis = |step: i32, draw: f64| if step == 0 { draw } else { CRYING_TEAR_HALF + step as f64 * CRYING_TEAR_STEP };
+    Vec3::new(axis(sx, draws[0]), axis(sy, draws[1]), axis(sz, draws[2]))
+}
+
+// ---- 6.11 DecoratedPotBlock ---------------------------------------------------------------------
+
+/// `DecoratedPotBlock.playerWillDestroy@52` and `onProjectileHit@58`: the pot is **cracked in place** with
+/// `sipush 260` — no neighbour update (`1`), no client update (`2`), no shape update (`4`), no block-entity
+/// side effects (`256`) — and `CRACKED = true` is the state the shatter sound and the loot's predicate read.
+pub const POT_SHATTER_FLAGS: i32 = update_flags::INVISIBLE | update_flags::SKIP_BLOCK_ENTITY_SIDEEFFECTS;
+
+/// `DecoratedPotBlock.useItemOn@0-274`: no block entity is `PASS` (`@8-29`), the client answers `SUCCESS`
+/// before the pot is read (`@30-40`), an accepted thing goes in (`@42-270`), and anything else is
+/// `TRY_WITH_EMPTY_HAND` (`@271-274`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PotUse {
+    Pass,
+    Client,
+    Insert { pitch: f32 },
+    EmptyHand,
+}
+
+/// `DecoratedPotBlock.useItemOn@48-82`: the pot takes a thing when the hand holds one and the pot is
+/// either empty or holds the same item with room (`theItem.getCount() < theItem.getMaxStackSize()`).
+/// Its `useWithoutItem@0-64` is the empty hand's rattle — the fail sound, the negative wobble,
+/// `GameEvent.BLOCK_CHANGE`, `SUCCESS`: the pot's item comes out by breaking it, not by a click.
+pub const fn pot_accepts(hand_empty: bool, pot_empty: bool, same_item: bool, room: bool) -> bool {
+    !hand_empty && (pot_empty || (same_item && room))
+}
+
+/// `DecoratedPotBlock.useItemOn@181-189`: `1.0F` volume and `0.7F + 0.5F * fill` pitch, `fill` being the
+/// pot's stack over its own maximum — `i2f`, `fdiv`, `fmul`, `fadd`, in that order.
+pub const fn pot_use(
+    has_block_entity: bool,
+    is_client: bool,
+    hand_empty: bool,
+    pot_empty: bool,
+    same_item: bool,
+    room: bool,
+    fill: f32,
+) -> PotUse {
+    if !has_block_entity {
+        PotUse::Pass
+    } else if is_client {
+        PotUse::Client
+    } else if pot_accepts(hand_empty, pot_empty, same_item, room) {
+        PotUse::Insert { pitch: 0.7 + 0.5 * fill }
+    } else {
+        PotUse::EmptyHand
+    }
+}
+
+/// `DecoratedPotBlock.playerWillDestroy@12-56`: a tool in `#breaks_decorated_pots` that carries no
+/// `#prevents_decorated_pot_shattering` enchantment cracks the pot instead of dropping it whole.
+pub const fn pot_shatters(player_stack_breaks_pots: bool, has_shatter_protection: bool) -> bool {
+    player_stack_breaks_pots && !has_shatter_protection
+}
+
+/// `DecoratedPotBlock.onProjectileHit@0-75`: a server projectile that may interact and may break cracks the
+/// pot (flags `260`) and then destroys it **with** its drops (`@71`).
+pub const fn pot_shattered_by_projectile(is_server: bool, may_interact: bool, may_break: bool) -> bool {
+    is_server && may_interact && may_break
+}
+
+// ---- 6.12 DoublePlantBlock ----------------------------------------------------------------------
+
+/// `DoublePlantBlock.updateShape@0-131`, in the jar's order: the face that points at the other half
+/// (`dir.getAxis() == Y && (HALF == LOWER) == (dir == UP)`, `@12-49`) must hold **this** plant's *other*
+/// half — a foreign neighbour and one of the same half both turn the cell to air (`@52-80`) — and a
+/// `LOWER` half whose floor fails `canSurvive` dies on the `DOWN` face (`@81-113`). `canSurvive@0-61` is
+/// that half check for the head and `VegetationBlock.mayPlaceOn` for the foot.
+pub fn double_plant_becomes_air(
+    dir: Direction,
+    is_lower: bool,
+    neighbour_is_this: bool,
+    neighbour_is_lower: bool,
+    can_survive: bool,
+) -> bool {
+    let points_at_the_other_half = matches!(dir.axis(), Axis::Y) && is_lower == matches!(dir, Direction::Up);
+    if points_at_the_other_half {
+        return !neighbour_is_this || neighbour_is_lower == is_lower;
+    }
+    is_lower && matches!(dir, Direction::Down) && !can_survive
+}
+
+/// `DoublePlantBlock.setPlacedBy@0-35`: the foot writes its own head —
+/// `defaultBlockState().setValue(HALF, UPPER)` with `copyWaterloggedFrom(level, pos, state)` (`@13-28`)
+/// — through `setBlockAndUpdate` (`@31`), i.e. flags `3`. `getStateForPlacement@0-43` needs a cell
+/// inside the world (`@11-18`) and air above the click can replace (`@23-33`).
+pub const DOUBLE_PLANT_UPPER_FLAGS: i32 = update_flags::ALL;
+
+/// `DoublePlantBlock.preventDropFromBottomPart@0-117`: only the **upper** half acts (`@0-17`), and only
+/// when the cell below is the same plant's `LOWER` half (`@20-58`): that cell becomes water if it held
+/// water, else air (`@60-88`), written with `bipush 35` — neighbours, clients, no drops — and the break
+/// particles are `levelEvent(2001, below, Block.getId(belowState))` (`@102-114`). `playerWillDestroy@0-49`
+/// is its only caller, and only when the player prevents block drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoublePlantDrop {
+    Nothing,
+    Replace { water: bool, flags: i32, event: i32 },
+}
+
+pub const fn double_plant_drop(
+    is_upper: bool,
+    below_is_this: bool,
+    below_is_lower: bool,
+    below_fluid_is_water: bool,
+) -> DoublePlantDrop {
+    if is_upper && below_is_this && below_is_lower {
+        DoublePlantDrop::Replace {
+            water: below_fluid_is_water,
+            flags: update_flags::NEIGHBORS | update_flags::CLIENTS | update_flags::SUPPRESS_DROPS,
+            event: 2001,
+        }
+    } else {
+        DoublePlantDrop::Nothing
+    }
+}
+
+/// `DoublePlantBlock.getSeed@0-36`: `Mth.getSeed(x, pos.below(HALF == LOWER ? 0 : 1).getY(), z)` — the
+/// head seeds from the cell below, so a head broken alone scatters where its foot stands.
+pub const fn double_plant_seed_y_offset(is_lower: bool) -> i32 {
+    if is_lower { 0 } else { -1 }
+}
+
+// ---- 6.13 BeetrootBlock -------------------------------------------------------------------------
+
+/// `BeetrootBlock.randomTick@0-20`: three ticks in four hand the tick to `CropBlock.randomTick`
+/// (`nextInt(3) != 0`, so only a zero draw can grow), and `getMaxAge@0-1` is `3` — the row `growth`
+/// already carries as `CROP_AGE_3`, so only the gate is here.
+pub const BEETROOT_MAX_AGE: i32 = 3;
+
+pub const fn beetroot_ticks_parent(draw: i32) -> bool {
+    draw != 0
+}
+
+/// `BeetrootBlock.getBonemealAgeIncrease@0-7`: `super.getBonemealAgeIncrease(level) / 3` — meal on a
+/// beetroot pays a third of what it pays on wheat, rounded down.
+pub const fn beetroot_bonemeal_increase(parent: i32) -> i32 {
+    parent / 3
 }
