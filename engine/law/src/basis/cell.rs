@@ -189,8 +189,15 @@ pub enum WaterContainer { None, Accepts, Rejects, Other }
 pub enum SurviveRule {
     #[default]
     Always,
-    /// Requires a sturdy UP face below.
+    /// Requires a sturdy UP face below (`SupportType.FULL`).
     FloorSturdy,
+    /// Requires the block below to cover the center of its UP face (`SupportType.CENTER`):
+    /// `BaseTorchBlock.canSurvive` asks `Block.canSupportCenter(level, below, UP)`, which tests
+    /// `isFaceSturdy(UP, SupportType.CENTER)` — the support shape's top silhouette covers
+    /// `Block.column(2.0, 0.0, 10.0)`, the center 2x2 column `box(7/16, 0, 7/16, 9/16, 10/16, 9/16)`.
+    /// A fence post covers the center though its top face is not full, so a torch stands on a
+    /// fence where a redstone wire (which asks `SupportType.FULL`) does not.
+    FloorCenter,
     /// Requires the block below to be one `#supports_vegetation` names: `VegetationBlock.mayPlaceOn`
     /// asks the floor's **identity**, not its sturdiness — a flower stands on dirt and pops off
     /// stone, though both hold a face. The tag is `neighbor::supports_vegetation`, stated once.
@@ -588,6 +595,31 @@ use crate::neighbor::Direction;
 use crate::piston::PistonBlock;
 use crate::BlockPos;
 
+/// `SupportType.CENTER.isSupporting` on the UP face (`SupportType$2@18-29`): the support shape's
+/// top-face silhouette covers `Block.column(2.0, 0.0, 10.0)` — the center 2x2 column
+/// `box(7/16, 0, 7/16, 9/16, 10/16, 9/16)`. The silhouette reads as the XZ projection: a cell
+/// column is in the face when any of its Y cells is full, and the face spans the column's whole
+/// Y range, so the 3D `joinIsNotEmpty(face, center, ONLY_SECOND)` reduces to XZ coverage.
+/// `Block.canSupportCenter` also refuses `BlockTags.UNSTABLE_BOTTOM_CENTER` on DOWN, which the
+/// UP ask never reaches.
+fn supports_center_up(shape: &VoxelShape) -> bool {
+    const LO: f64 = 7.0 / 16.0;
+    const HI: f64 = 9.0 / 16.0;
+    if shape.is_empty() {
+        return false;
+    }
+    let ny = shape.coords[1].len().saturating_sub(1);
+    let cover = |axis: usize| {
+        (0..shape.coords[axis].len().saturating_sub(1))
+            .filter(|&i| shape.coords[axis][i] < HI && shape.coords[axis][i + 1] > LO)
+            .collect::<Vec<_>>()
+    };
+    let (xs, zs) = (cover(0), cover(2));
+    !xs.is_empty() && !zs.is_empty() && xs.iter().all(|&x| {
+        zs.iter().all(|&z| (0..ny).any(|y| shape.is_full([x, y, z])))
+    })
+}
+
 /// The edit side of the world: one cell representation, read and written by every rule. Every
 /// question a rule asks is either the state of one cell or one of the level's bounds, so a rule is
 /// parameterised by this trait and nothing else: the port's class-shaped world adapters are these
@@ -617,6 +649,13 @@ pub trait WorldMut {
         // A floor set is not sturdiness: `VegetationBlock.mayPlaceOn` asks the block's identity.
         if let SurviveRule::FloorIn = state.survive_rule() {
             return crate::neighbor::supports_vegetation(self.cell(under).block().name());
+        }
+        // `BaseTorchBlock.canSurvive` asks `Block.canSupportCenter(level, below, UP)` —
+        // `SupportType.CENTER`, not the `SupportType.FULL` a wire or a plate asks. A fence post
+        // covers the center of its top face though the face is not full, so the torch stands.
+        if let SurviveRule::FloorCenter = state.survive_rule() {
+            let below = self.cell(under);
+            return supports_center_up(&below.block_at(under).shape);
         }
         let sturdy = self.sturdy(under, support.opposite());
         // `RedStoneWireBlock.canSurviveOn` names the hopper on its own: its funnel top is not a
@@ -695,7 +734,13 @@ impl StateId {
 
     pub fn survive_rule(self) -> SurviveRule {
         let name = self.block().name();
-        if matches!(name, "torch" | "redstone_torch" | "redstone_wire" | "stone_pressure_plate") {
+        // `BaseTorchBlock.canSurvive` asks `SupportType.CENTER` on the cell below's UP face;
+        // `RedStoneWireBlock.canSurviveOn` and `BasePressurePlateBlock.canSurvive` ask
+        // `SupportType.FULL` (the wire names the hopper on its own, handled in `can_survive`).
+        if matches!(name, "torch" | "redstone_torch" | "soul_torch" | "copper_torch") {
+            return SurviveRule::FloorCenter;
+        }
+        if matches!(name, "redstone_wire" | "stone_pressure_plate") {
             return SurviveRule::FloorSturdy;
         }
         // `FlowerBlock` declares neither `mayPlaceOn` nor `canSurvive`: the whole family is
@@ -718,7 +763,7 @@ impl StateId {
     pub fn survive_support(self) -> Option<Direction> {
         match self.survive_rule() {
             SurviveRule::Always => None,
-            SurviveRule::FloorSturdy | SurviveRule::FloorIn => Some(Direction::Down),
+            SurviveRule::FloorSturdy | SurviveRule::FloorCenter | SurviveRule::FloorIn => Some(Direction::Down),
             // `FaceAttachedHorizontalDirectionalBlock.getConnectedDirection`: a ceiling cell hangs
             // from above, a floor cell stands on below, a wall cell holds its facing.
             SurviveRule::Attached => Some(match self.get("face") {
