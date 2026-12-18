@@ -81,6 +81,44 @@ pub fn ai_turn(tick_count: i32, id: i32) -> bool {
 /// body's.
 pub fn default_attack_reach() -> f64 { 2.0399999618530273f64.sqrt() - 0.6000000238418579f64 }
 
+/// `MoveControl.Operation`: what the control does this tick. The law's ground mobs steer by the
+/// route instead, so only a kind whose own control writes the body directly reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Operation {
+    #[default]
+    Wait,
+    MoveTo,
+}
+
+/// The kind's `MoveControl`. `Ground` is the base class: it steers at the route's waypoints. A
+/// kind's own control carries state of its own and writes the body directly, so the row names
+/// which one the kind builds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control {
+    /// `MoveControl` over the route `PathNavigation` fills.
+    Ground,
+    /// `CubeMobMoveControl` (`AbstractCubeMob`): turns toward its own `yRot` — set by
+    /// `setDirection`, not by a wanted position — and on the ground hops when `jumpDelay` runs
+    /// out. `jump_bonus` is added to the jump power (`MagmaCube.jumpFromGround` adds
+    /// `size * 0.1f`, and a summon's size is the default 1); `jump_delay_mul` scales
+    /// `getJumpDelay()` (`MagmaCube` multiplies it by 4).
+    Cube { jump_bonus: f32, jump_delay_mul: i32 },
+}
+
+/// A kind's move control state beyond the route: `MoveControl.operation` and the fields the
+/// kind's own control carries. `Ground` rows leave it at default.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ControlState {
+    /// `MoveControl.operation`.
+    pub operation: Operation,
+    /// `CubeMobMoveControl.yRot` — the direction `setDirection` wrote, `tick` turns toward.
+    pub yrot: f32,
+    /// `CubeMobMoveControl.jumpDelay`.
+    pub jump_delay: i32,
+    /// `CubeMobMoveControl.isAggressive`.
+    pub aggressive: bool,
+}
+
 /// A kind of mob, as numbers: `createAttributes`' rows, the entity's box, and the moving goals its
 /// `registerGoals` holds. Nothing else about a kind exists.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,6 +158,9 @@ pub struct Row {
     /// The teleport itself (five more draws and a move) is not landed — the roll is the draw the
     /// trace reads.
     pub hurt_teleport_roll: u8,
+    /// The kind's `MoveControl` ([`Control`]): `Ground` steers by the route; a kind's own control
+    /// carries state and writes the body directly.
+    pub control: Control,
 }
 
 /// `LeapAtTargetGoal.canUse`'s distance band on the squared distance to the target: at least four
@@ -220,6 +261,7 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         fall_scale: 1.0,
         water_sensitive: false,
         hurt_teleport_roll: 0,
+        control: Control::Ground,
     }
 }
 
@@ -405,9 +447,10 @@ pub const LLAMA: Row = kind("minecraft:llama", &[
         slot(7, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 }),
     ]);
 
-/// `EntityTypes.MAGMA_CUBE`.
-/// No other goal its selectors hold has a row yet: AbstractCubeMob$CubeMobFloatGoal(1) AbstractCubeMob$CubeMobRandomDirectionGoal(4) AbstractCubeMob$CubeMobKeepOnJumpingGoal(5).
-pub const MAGMA_CUBE: Row = kind("minecraft:magma_cube", &[]);
+/// `EntityTypes.MAGMA_CUBE`: `AbstractCubeMob`'s row — the cube move control, whose `jumpFromGround`
+/// adds `size * 0.1f` (a summon's size is the default 1) and whose `getJumpDelay` multiplies by 4.
+/// The goals are the schedule's; the attack `addBehaviourGoals` adds is named there.
+pub const MAGMA_CUBE: Row = Row { control: Control::Cube { jump_bonus: 0.1, jump_delay_mul: 4 }, ..kind("minecraft:magma_cube", &[]) };
 
 /// `EntityTypes.MOOSHROOM`: `AbstractCow.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: FloatGoal(0) PanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(6) RandomLookAroundGoal(7).
@@ -505,9 +548,10 @@ pub const SKELETON: Row = kind("minecraft:skeleton", &[slot(5, MOVE, Rule::Strol
 /// No other goal its selectors hold has a row yet: FloatGoal(0) RunAroundLikeCrazyGoal(1) AbstractHorse$MountPanicGoal(1) BreedGoal(2) TemptGoal(3) FollowParentGoal(4) LookAtPlayerGoal(7) RandomLookAroundGoal(8) RandomStandGoal(9).
 pub const SKELETON_HORSE: Row = kind("minecraft:skeleton_horse", &[slot(6, MOVE, Rule::Stroll { speed_modifier: 0.7, interval: 120, xz: 10, y: 7 })]);
 
-/// `EntityTypes.SLIME`.
-/// No other goal its selectors hold has a row yet: AbstractCubeMob$CubeMobFloatGoal(1) AbstractCubeMob$CubeMobRandomDirectionGoal(4) AbstractCubeMob$CubeMobKeepOnJumpingGoal(5).
-pub const SLIME: Row = kind("minecraft:slime", &[]);
+/// `EntityTypes.SLIME`: `AbstractCubeMob`'s row — the cube move control with the base jump power
+/// and jump delay. The goals are the schedule's; the attack `Slime.addBehaviourGoals` adds is
+/// named there.
+pub const SLIME: Row = Row { control: Control::Cube { jump_bonus: 0.0, jump_delay_mul: 1 }, ..kind("minecraft:slime", &[]) };
 
 /// `EntityTypes.SNIFFER`.
 pub const SNIFFER: Row = kind("minecraft:sniffer", &[]);
@@ -797,6 +841,10 @@ pub struct Mob {
     pub wanted: Option<Vec3>,
     /// The body the melee chases, as an index into the tick's slice.
     pub target: Option<usize>,
+    /// The target a `Hunt` goal's `canUse` found, held until `start` copies it to [`Mob::target`] —
+    /// `NearestAttackableTargetGoal` sets its own `targetMob` in `canUse` and `mob.setTarget` in
+    /// `start`, after the selector has stopped the goals it replaces.
+    pending_target: Option<usize>,
     /// `MeleeAttackGoal.ticksUntilNextAttack`.
     pub ticks_until_next_attack: i32,
     /// `MeleeAttackGoal.lastCanUseCheck`: the goal may only look for a path once in twenty ticks.
@@ -807,6 +855,14 @@ pub struct Mob {
     pub see_time: i32,
     /// `PathNavigation.speedModifier`, set by whichever goal started the walk.
     pub speed_modifier: f64,
+    /// The move control's own state ([`ControlState`]); `Ground` rows leave it at default.
+    pub control: ControlState,
+    /// `CubeMobRandomDirectionGoal.chosenDegrees` — the direction its tick last drew, which
+    /// `setDirection` copies into the control every tick it runs.
+    chosen_degrees: f32,
+    /// `AbstractCubeMob.wasOnGround` — the ground the last tick ended on, which the landing burst
+    /// reads (`onGround() && !wasOnGround`). Written after the move, in the world's tick.
+    pub was_on_ground: bool,
 }
 
 impl Mob {
@@ -814,8 +870,9 @@ impl Mob {
         Self {
             row, position, velocity: Vec3::default(), y_rot: 0.0, on_ground: false, horizontal_collision: false,
             speed: 0.0, forward: 0.0, sideways: 0.0, jumping: false, no_jump_delay: 0, tick_count: 0, game_time: 0, id,
-            no_action_time: 0, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, breathe: 1, wanted: None, target: None,
+            no_action_time: 0, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, breathe: 1, wanted: None, target: None, pending_target: None,
             ticks_until_next_attack: 0, last_can_use_check: 0, attack_time: -1, see_time: 0, speed_modifier: 0.0,
+            control: ControlState::default(), chosen_degrees: 0.0, was_on_ground: false,
         }
     }
 
@@ -863,8 +920,9 @@ impl Mob {
         let mut out = Step::default();
         body::drop_small_motion(&mut self.velocity);                  // LivingEntity.aiStep
         let in_water = fluid_height(world, self.box_of(), crate::FluidKind::Water) > 0.0;
-        self.ai(&[], self.row.goals, world, Senses { in_water, foes, ..Senses::default() }, draws, &mut out);
-        out.jumped = self.steer(world);                              // the navigation, MoveControl, the jump
+        let in_lava = fluid_height(world, self.box_of(), crate::FluidKind::Lava) > 0.0;
+        self.ai(&[], self.row.goals, world, Senses { in_water, in_lava, foes, ..Senses::default() }, draws, &mut out);
+        out.jumped = self.steer(world, draws);                       // the navigation, MoveControl, the jump
         travel(world, self, false);                                  // LivingEntity.aiStep: travelInAir
         out
     }
@@ -883,15 +941,54 @@ impl Mob {
     /// `PathNavigation.followThePath` drops the waypoints the body stands on, `MoveControl` turns
     /// at most 90° toward the next and takes the goal's speed, and the gate lifts. A world whose
     /// own sweep moves the body ([`SimWorld`](crate::sim::SimWorld)) stops here and reads the
-    /// velocity the gate left; [`Mob::tick`] goes on to the move.
-    pub fn steer(&mut self, world: &impl World) -> bool {
-        advance(self);
-        let steer = match self.route.first().copied() {
-            Some([x, y, z]) => Steer::To { at: Vec3::new(x, y, z), speed_modifier: self.speed_modifier },
-            None => Steer::Wait,
-        };
-        move_control(world, self, steer);                            // MoveControl.tick, JumpControl.tick
+    /// velocity the gate left; [`Mob::tick`] goes on to the move. A [`Control::Cube`] row skips the
+    /// navigation entirely — its control hops on its own clock ([`Mob::steer_cube`]).
+    pub fn steer(&mut self, world: &impl World, draws: &mut (impl RandomSource + ?Sized)) -> bool {
+        match self.row.control {
+            Control::Ground => {
+                advance(self);
+                let steer = match self.route.first().copied() {
+                    Some([x, y, z]) => Steer::To { at: Vec3::new(x, y, z), speed_modifier: self.speed_modifier },
+                    None => Steer::Wait,
+                };
+                move_control(world, self, steer);                    // MoveControl.tick, JumpControl.tick
+            }
+            Control::Cube { jump_delay_mul, .. } => self.steer_cube(draws, jump_delay_mul),
+        }
         jump_gate(world, self)                                       // LivingEntity.aiStep: the jump
+    }
+
+    /// `CubeMobMoveControl.tick`: turn at most 90° toward the direction the goals chose, and hop on
+    /// the control's own clock — on the ground `jumpDelay` counts down and, at zero, draws the next
+    /// delay (`getJumpDelay`, MagmaCube's four times), requests the jump and plays the jump sound.
+    /// A wanted position means nothing here: the cube's goals write the control's direction and
+    /// speed modifier instead, so no route is advanced.
+    fn steer_cube(&mut self, draws: &mut (impl RandomSource + ?Sized), jump_delay_mul: i32) {
+        self.jumping = false;                                        // JumpControl.tick cleared last tick's request
+        self.y_rot = rotlerp(self.y_rot, self.control.yrot, 90.0);
+        if self.control.operation != Operation::MoveTo { self.forward = 0.0; return; }   // setZza(0)
+        self.control.operation = Operation::Wait;
+        let speed = (self.speed_modifier * self.row.speed) as f32;
+        if self.on_ground {
+            self.speed = speed;
+            self.forward = speed;                                    // Mob.setSpeed writes zza with the speed
+            let old = self.control.jump_delay;
+            self.control.jump_delay = old - 1;
+            if old > 0 {
+                self.sideways = 0.0;
+                self.forward = 0.0;
+                self.speed = 0.0;
+            } else {
+                self.control.jump_delay = (draws.next_int(20) + 10) * jump_delay_mul;
+                if self.control.aggressive { self.control.jump_delay /= 3; }
+                self.jumping = true;
+                draws.next_float();                                  // the jump sound's getSoundPitch
+                draws.next_float();
+            }
+        } else {
+            self.speed = speed;
+            self.forward = speed;
+        }
     }
 }
 
@@ -917,6 +1014,24 @@ pub const TARGET: u8 = 8;
 /// One goal as `GoalSelector` holds it: its priority, the flags it locks, and the rule of its draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slot { pub priority: u8, pub flags: u8, pub rule: Rule }
+
+/// LivingEntity's construction draws: the entity random's two `nextLong`s (the insecure UUID)
+/// and then the initial `yRot = random.nextFloat() * (2π)`. Everything else about the spawn is
+/// overwritten by `snapTo`, but `yHeadRot` keeps this value and a [`Control::Cube`] move control
+/// derives its direction from it, so the judge path must replay the draws.
+pub fn construction_yaw(r: &mut math::JavaRandom) -> f32 {
+    r.next_long();
+    r.next_long();
+    r.next_float() * 6.2831855f32
+}
+
+/// `CubeMobMoveControl`'s construction: `yRot = 180.0f * mob.getYRot() / π` — the mob's
+/// construction yaw converted to degrees, which becomes the direction the cube first faces.
+/// Written as two statements: fusing the multiply and divide changes the f32 rounding.
+pub fn cube_control_yrot(yaw: f32) -> f32 {
+    let degrees = 180.0f32 * yaw;
+    degrees / 3.1415927f32
+}
 
 /// What a goal draws: the gate in its `canUse`, what its `start` takes, and what holds it running.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -962,6 +1077,28 @@ pub enum Rule {
     /// `RemoveBlockGoal` over `MoveToBlockGoal` (a zombie's turtle egg): its wait counts down on its
     /// turns, and spent it finds no block and redraws `reduced(200 + nextInt(200))`.
     Seek,
+    /// `FleeSunGoal`: no target, bright outside, on fire, sky over the head and no helmet — then
+    /// `getHidePos` walks ten candidate cells, each three draws (`nextInt(20)`, `nextInt(6)`,
+    /// `nextInt(20)` offset from the body's cell), keeping the first that hides from the sky and
+    /// scores under `0.0` on `getWalkTargetValue`. `PathfinderMob.getWalkTargetValue` is `0.0` for
+    /// every kind here, so no candidate scores under it and the search always spends all thirty
+    /// draws and finds nothing; a kind that overrides the value is a field away.
+    FleeSun { speed_modifier: f64 },
+    /// `CubeMobFloatGoal`: in water or lava (the move control is the row's own, always a cube's).
+    /// Its tick asks the jump on `nextFloat() < 0.8f` and sets the wanted movement to 1.2.
+    /// `requiresUpdateEveryTick`, so it ticks every tick, and `canContinueToUse` defaults to
+    /// `canUse`.
+    CubeFloat,
+    /// `CubeMobRandomDirectionGoal`: no target and ground or a fluid (levitation needs an effect,
+    /// which the law's bodies do not carry). Its tick counts `nextRandomizeTime` down and on zero
+    /// redraws `adjustedTickDelay(40 + nextInt(60))` and `chosenDegrees = nextInt(360)`, then sets
+    /// the control's direction every tick it runs. Not `requiresUpdateEveryTick`, so it ticks on
+    /// the AI's parity only; `canContinueToUse` defaults to `canUse`.
+    CubeDirection,
+    /// `CubeMobKeepOnJumpingGoal`: `canUse` is `!isPassenger` — always true for a body the law
+    /// carries, which holds no vehicle state. Its tick sets the wanted movement to 1.0. Not
+    /// `requiresUpdateEveryTick`; `canContinueToUse` defaults to `canUse`.
+    KeepJumping,
 }
 
 /// A kind's schedule: `getAmbientSoundInterval` (`Mob` 80, `Animal` 120), what its ambient sound
@@ -998,8 +1135,9 @@ pub struct Schedule {
 /// `playAmbientSound` → `makeSound(getAmbientSound())` → `playSound(..., getVoicePitch())`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Voice {
-    /// `getAmbientSound` is `Mob`'s own: null. `Creeper` never overrides it, so its hit plays nothing
-    /// and draws nothing — `makeSound(null)` returns before the pitch.
+    /// `getAmbientSound` is `Mob`'s own: null. `Creeper` never overrides it, and neither does a
+    /// cube mob (`Slime`, `MagmaCube`), so its hit plays nothing and draws nothing —
+    /// `makeSound(null)` returns before the pitch.
     Silent,
     /// One event whatever the body's state (`Sheep`'s bleat, `Blaze`'s, `EnderMan`'s scream or
     /// ambient, `Zombie`'s, `Skeleton`'s): the hit is `LivingEntity.getVoicePitch`'s two
@@ -1093,8 +1231,9 @@ pub const ZOMBIE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plai
     ],
 };
 
-/// `AbstractSkeleton.registerGoals`: restrict-sun 2, flee-sun 3 and avoid-wolf 3 (no draw before a
-/// fire or a wolf), the stroll 5, look 6, look around 6; the bow goal `reassessWeaponGoal` adds draws
+/// `AbstractSkeleton.registerGoals`: restrict-sun 2 (no draw — it sets the navigation's avoid-sun
+/// flag, which the law does not carry), flee-sun 3 and avoid-wolf 3 (no draw before a fire or a
+/// wolf), the stroll 5, look 6, look around 6; the bow goal `reassessWeaponGoal` adds draws
 /// nothing without a target. Its targets: hurt-by 1, then players 2, golems 3 and baby turtles 3.
 pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: true, height: 0, ai_step_draws: 0,
     targets: &[
@@ -1103,6 +1242,7 @@ pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Pl
         slot(3, TARGET, Rule::Hunt { player: false }),
     ],
     goals: &[
+        slot(3, MOVE, Rule::FleeSun { speed_modifier: 1.0 }),
         slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
         slot(6, LOOK, Rule::Look { range: 8.0 }),
         slot(6, MOVE | LOOK, Rule::LookAround),
@@ -1251,17 +1391,22 @@ pub const IRON_GOLEM_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::
     ],
 };
 
-/// `AbstractCubeMob.registerGoals`: the float 1, the random direction 4, the keep-jumping 5; `Slime`
-/// adds the attack 2 and the targets players 1 and golems 3. On a falling body (not on ground, not
-/// in a fluid) only the two target draws and the ambient gate spend — the direction goal's `canUse`
-/// asks for ground or a fluid first.
-pub const SLIME_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0,
+/// `AbstractCubeMob.registerGoals`: the float 1, the random direction 4, the keep-jumping 5, in
+/// that insertion order. `Slime.addBehaviourGoals` and `MagmaCube.addBehaviourGoals` each add the
+/// attack 2 — named, not landed: it needs a target, and what it does to one is
+/// `AbstractCubeMob.dealDamage` on contact, which the law's bodies do not carry. The targets (both
+/// kinds): players 1 and golems 3, one draw in `reduced(10)` each. On a falling body (not on
+/// ground, not in a fluid) only the two target draws and the ambient gate spend — the direction
+/// goal's `canUse` asks for ground or a fluid first.
+pub const SLIME_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Silent, burns: false, height: 0, ai_step_draws: 0,
     targets: &[
         slot(1, TARGET, Rule::Hunt { player: true }),
         slot(3, TARGET, Rule::Hunt { player: false }),
     ],
     goals: &[
-        slot(1, JUMP, Rule::Float),
+        slot(1, JUMP | MOVE, Rule::CubeFloat),
+        slot(4, LOOK, Rule::CubeDirection),
+        slot(5, JUMP | MOVE, Rule::KeepJumping),
     ],
 };
 
@@ -1308,10 +1453,23 @@ pub fn schedule(kind: &str) -> Option<&'static Schedule> {
 pub struct Senses<'a> {
     /// `Entity.isInWater`.
     pub in_water: bool,
+    /// `Entity.isInLava`.
+    pub in_lava: bool,
     /// `FloatGoal.canUse`: in water past `getFluidJumpThreshold`.
     pub floats: bool,
     /// The squared distance to the world's player, if it has one.
     pub player: Option<f64>,
+    /// The index of the player in [`Senses::foes`], when the player is among them.
+    pub player_at: Option<usize>,
+    /// Whether the schedule has a target selector. When false ([`Mob::tick`]'s path), a goal that
+    /// reads the target falls back to the nearest body — the caller's foe slice stands in for the
+    /// target selector the path does not run.
+    pub has_target_selector: bool,
+    /// `LivingEntity.isOnFire` — `Entity.remainingFireTicks > 0`, read before the move.
+    pub on_fire: bool,
+    /// `Level.isBrightOutside()` and `Level.canSeeSky(blockPosition())` at the body's eye:
+    /// the day the sky leaves and the column the sky reaches.
+    pub sky: (bool, bool),
     /// The bodies `Sensing` holds, which a melee, a leap or a shot spends its target on.
     pub foes: &'a [Body],
 }
@@ -1389,6 +1547,7 @@ impl Mob {
         for _ in 0..s.ai_step_draws {
             r.next_float();
         }
+        let senses = Senses { has_target_selector: !s.targets.is_empty(), ..senses };
         let float = self.ai(s.targets, s.goals, world, senses, r, &mut Step::default());
         // `Mob.serverAiStep`: `PathNavigation.tick`, then `customServerAiStep`, then the controls —
         // the one step a kind owns past its goals.
@@ -1400,7 +1559,7 @@ impl Mob {
                 r.next_double();
             }
         }
-        self.steer(world);
+        self.steer(world, r);
         float
     }
 
@@ -1431,6 +1590,32 @@ impl Mob {
                     Rule::Melee { .. } => melee(world, self, s.foes, out),
                     Rule::Ranged { speed_modifier, interval, radius, power, inaccuracy } =>
                         ranged(world, self, s.foes, r, out, speed_modifier, interval, radius, power, inaccuracy),
+                    // CubeMobFloatGoal.tick, every tick: the jump roll — the same `jumpControl.jump()`
+                    // FloatGoal makes, which law routes to the liquid arm as Float's does — then
+                    // `setWantedMovement(1.2)`, which in `CubeMobMoveControl` writes the speed
+                    // modifier and MOVE_TO together.
+                    Rule::CubeFloat => {
+                        jump |= r.next_float() < 0.8f32;
+                        self.control.operation = Operation::MoveTo;
+                        self.speed_modifier = 1.2;
+                    }
+                    // CubeMobRandomDirectionGoal.tick, on the AI's whole turns only: the redraw
+                    // clock (`adjustedTickDelay` halves it, the goal not asking every tick), then
+                    // `setDirection(chosenDegrees, false)` every turn it ticks.
+                    Rule::CubeDirection => if whole {
+                        self.count[base + i] -= 1;
+                        if self.count[base + i] <= 0 {
+                            self.count[base + i] = clock::reduced(40 + r.next_int(60));
+                            self.chosen_degrees = r.next_int(360) as f32;
+                        }
+                        self.control.yrot = self.chosen_degrees;
+                        self.control.aggressive = false;
+                    },
+                    // CubeMobKeepOnJumpingGoal.tick: `setWantedMovement(1.0)` — MOVE_TO and the speed.
+                    Rule::KeepJumping => if whole {
+                        self.control.operation = Operation::MoveTo;
+                        self.speed_modifier = 1.0;
+                    }
                     _ => {}
                 }
             }
@@ -1461,12 +1646,52 @@ impl Mob {
         let near = |range: f64| s.player.is_some_and(|d| d <= range * range);
         match rule {
             Rule::Float => s.floats,
+            // CubeMobFloatGoal.canUse: in water or lava, and the move control is the cube's (always,
+            // for a row that carries the slot).
+            Rule::CubeFloat => s.in_water || s.in_lava,
+            // CubeMobRandomDirectionGoal.canUse: no target, and on the ground or in a liquid — the
+            // jar also accepts levitation, which no landed sense carries.
+            Rule::CubeDirection => self.target.is_none() && (self.on_ground || s.in_water || s.in_lava),
+            // CubeMobKeepOnJumpingGoal.canUse: not a passenger — the law carries no passengers.
+            Rule::KeepJumping => true,
             Rule::Gate { bound } => { r.next_int(clock::reduced(bound)); false }
             Rule::Look { range } => r.next_float() < 0.02f32 && near(range),
             Rule::LookAround => r.next_float() < 0.02f32,
-            Rule::Hunt { player } => r.next_int(clock::reduced(10)) == 0 && player && near(self.row.follow),
+            // NearestAttackableTargetGoal.canUse: one draw in `randomInterval` (the constructor's
+            // raw 10 — no `reducedTickDelay` here, unlike RandomStrollGoal and LeapAtTargetGoal),
+            // then findTarget — the player when `player`, else the nearest body within FOLLOW_RANGE
+            // in sight. The found body is held in `pending_target` until `start` copies it.
+            Rule::Hunt { player } => {
+                if r.next_int(TARGET_INTERVAL) != 0 { return false; }
+                if player {
+                    let Some(at) = s.player_at else { return false };
+                    if !near(self.row.follow) { return false; }
+                    self.pending_target = Some(at);
+                    true
+                } else {
+                    let Some(t) = nearest(world, self, s.foes) else { return false };
+                    self.pending_target = Some(t);
+                    true
+                }
+            }
             Rule::Seek => {
                 if self.count[i] > 0 { self.count[i] -= 1 } else { self.count[i] = clock::reduced(200 + r.next_int(200)) }
+                false
+            }
+            // FleeSunGoal.canUse: no target, bright outside, on fire, sky over the head, no helmet
+            // (the law carries no equipment, so the slot is always empty) — then getHidePos.
+            Rule::FleeSun { .. } => {
+                if self.target.is_some() || !s.sky.0 || !s.on_fire || !s.sky.1 { return false; }
+                // getHidePos: ten candidates, each three draws (nextInt(20), nextInt(6), nextInt(20)
+                // as the offset from the body's cell), kept when it hides from the sky and scores
+                // under 0.0 on getWalkTargetValue. `PathfinderMob.getWalkTargetValue` is 0.0 for
+                // every kind here and no skeleton kind overrides it, so no candidate is ever kept:
+                // the search spends all thirty draws and finds nothing.
+                for _ in 0..10 {
+                    r.next_int(20);
+                    r.next_int(6);
+                    r.next_int(20);
+                }
                 false
             }
             Rule::Stroll { interval, xz, y, .. } => {
@@ -1488,20 +1713,21 @@ impl Mob {
             }
             // LeapAtTargetGoal.canUse, in the jar's order: a body nobody rides, a target, a squared
             // distance between four and sixteen, ground under the feet, and one draw in `reduced(5)`.
+            // The target is read (`mob.getTarget()`); where no target selector runs, the nearest body
+            // stands in — held in `pending_target` until `start` copies it for `leap` to read.
             Rule::Leap { .. } => {
                 if !self.on_ground { return false; }
-                let Some(t) = target_of(world, self, s.foes) else { return false };
+                let Some(t) = target_of(world, self, s) else { return false };
                 let distance = s.foes[t].position.minus(self.position).length_sqr();
                 if !(LEAP_NEAR..=LEAP_FAR).contains(&distance) { return false; }
                 if r.next_int(clock::reduced(LEAP_INTERVAL)) != 0 { return false; }
-                self.target = Some(t);
+                self.pending_target = Some(t);
                 true
             }
             // RangedAttackGoal.canUse: `target != null && target.isAlive()`, and nothing else — no draw,
-            // no hold, no distance. The target is the one a target goal found; the law has no target
-            // goals, so the caller's foe slice is that goal (`target_of`).
+            // no hold, no distance. The target is the one a target goal found (`target_of`).
             Rule::Ranged { .. } => {
-                self.target = target_of(world, self, s.foes);
+                self.target = target_of(world, self, s);
                 self.target.is_some()
             }
         }
@@ -1535,7 +1761,18 @@ impl Mob {
                 self.wanted = self.target.and_then(|t| foes.get(t)).map(|f| f.position);
             }
             // LeapAtTargetGoal.start: the goal writes the body's velocity and touches no navigation.
-            Rule::Leap { yd } => leap(self, foes, yd),
+            // The target `canUse` read is copied from `pending_target` first — where a target
+            // selector set `target`, the copy is the same body; where none ran, it is the nearest.
+            Rule::Leap { yd } => {
+                if self.pending_target.is_some() {
+                    self.target = self.pending_target;
+                    self.pending_target = None;
+                }
+                leap(self, foes, yd);
+            }
+            // NearestAttackableTargetGoal.start: `mob.setTarget(targetMob)` — the target `canUse`
+            // found, copied now that the selector has stopped the goals this one replaces.
+            Rule::Hunt { .. } => { self.target = self.pending_target; self.pending_target = None; }
             // RangedAttackGoal has no `start`: its clock begins at -1 in the constructor.
             _ => {}
         }
@@ -1547,11 +1784,22 @@ impl Mob {
         let target = self.target.is_some_and(|t| t < s.foes.len());
         match rule {
             Rule::Float => s.floats,
+            // The cube goals keep `Goal.canContinueToUse`'s default, which is `canUse`.
+            Rule::CubeFloat => s.in_water || s.in_lava,
+            Rule::CubeDirection => self.target.is_none() && (self.on_ground || s.in_water || s.in_lava),
+            Rule::KeepJumping => true,
             Rule::Gate { .. } => false,                  // never starts, so never continues
             Rule::Look { range } => near(range) && self.count[i] > 0,
             Rule::LookAround => self.count[i] >= 0,
-            Rule::Hunt { player } => player && near(self.row.follow),
+            Rule::Hunt { player } => {
+                if player {
+                    s.player_at.is_some() && near(self.row.follow)
+                } else {
+                    self.target.is_some_and(|t| t < s.foes.len())
+                }
+            }
             Rule::Seek => false,
+            Rule::FleeSun { .. } => false,               // never starts (no hide pos), so never continues
             Rule::Stroll { .. } => !self.route.is_empty(),
             // MeleeAttackGoal with `followingTargetEvenIfNotSeen` false: a live target and a path.
             Rule::Melee { .. } => target && !self.route.is_empty(),
@@ -1573,6 +1821,8 @@ impl Mob {
                 self.speed = 0.0;
             }
             Rule::Ranged { .. } => { self.target = None; self.see_time = 0; self.attack_time = -1; }
+            // TargetGoal.stop: `mob.setTarget(null)` — the target a target goal held is cleared.
+            Rule::Hunt { .. } => { self.target = None; self.pending_target = None; }
             _ => {}
         }
     }
@@ -1646,14 +1896,15 @@ fn spit(m: &Mob, target: Body, draws: &mut (impl RandomSource + ?Sized), power: 
     ])
 }
 
-/// Who a goal that spends a target spends it on. The jar's **target goals** pick this body
-/// (`NearestAttackableTargetGoal`, a hurt, an owner's enemy); the law has no target goals, so the
-/// caller's foe slice is the filter and a target the body already holds is kept — which is the field
-/// `LeapAtTargetGoal.canUse` and `RangedAttackGoal.canUse` read (`mob.getTarget()`) — with the
-/// nearest body within `FOLLOW_RANGE` and in sight standing in for the one a target goal would have
-/// found.
-fn target_of(world: &impl World, m: &Mob, foes: &[Body]) -> Option<usize> {
-    m.target.filter(|i| *i < foes.len()).or_else(|| nearest(world, m, foes))
+/// Who a goal that spends a target spends it on: `mob.getTarget()`, the body a **target goal**
+/// set (`NearestAttackableTargetGoal.findTarget` → `Mob.setTarget`). A goal that reads the target
+/// — `LeapAtTargetGoal.canUse`, `RangedAttackGoal.canUse` — takes only what a target goal left.
+/// Where no target selector runs ([`Mob::tick`]'s path), the nearest body within `FOLLOW_RANGE`
+/// and in sight stands in for the one a target goal would have found.
+fn target_of(world: &impl World, m: &Mob, s: Senses) -> Option<usize> {
+    m.target.filter(|i| *i < s.foes.len()).or_else(|| {
+        if s.has_target_selector { None } else { nearest(world, m, s.foes) }
+    })
 }
 
 /// `NearestAttackableTargetGoal.findTarget` under `TargetGoal.getFollowDistance`: the nearest body
@@ -1799,7 +2050,9 @@ fn rotlerp(from: f32, to: f32, limit: f32) -> f32 {
 
 /// `LivingEntity.aiStep`'s jump gate: with a request in hand and the body on the ground,
 /// `jumpFromGround` fires unless `noJumpDelay` holds it; no request clears the delay. The water
-/// branch above it (`jumpInLiquid`) is not landed: no goal in a row asks for it yet.
+/// branch above it (`jumpInLiquid`) is not landed: no goal in a row asks for it yet. What
+/// `jumpFromGround` writes depends on the row's [`Control`]: a `Ground` body keeps its own
+/// vertical under the power's, a cube's is replaced outright.
 fn jump_gate(world: &impl World, m: &mut Mob) -> bool {
     if !m.jumping { m.no_jump_delay = 0; return false; }
     if !m.on_ground || m.no_jump_delay != 0 { return false; }
@@ -1807,9 +2060,21 @@ fn jump_gate(world: &impl World, m: &mut Mob) -> bool {
     // getBlockJumpFactor: the cell at the feet, or the one under it when that one is neutral.
     let here = world.block(block_pos(m.position)).jump_factor;
     let factor = if here == 1.0 { world.block(below).jump_factor } else { here };
-    let power = m.row.jump as f32 * factor;                          // getJumpPower x getBlockJumpFactor
-    if power <= 1.0e-5 { return false; }
-    m.velocity.y = (power as f64).max(m.velocity.y);                  // jumpFromGround
+    match m.row.control {
+        Control::Ground => {
+            let power = m.row.jump as f32 * factor;                  // getJumpPower x getBlockJumpFactor
+            if power <= 1.0e-5 { return false; }
+            m.velocity.y = (power as f64).max(m.velocity.y);         // jumpFromGround
+        }
+        Control::Cube { jump_bonus, .. } => {
+            // AbstractCubeMob.jumpFromGround replaces the vertical with getJumpPower() plus the
+            // kind's own bonus (MagmaCube's size times 0.1) — no max with what the body had, no
+            // 1e-5 gate, no sprint term.
+            let power = m.row.jump as f32 * factor;
+            let power = power + jump_bonus;
+            m.velocity.y = power as f64;
+        }
+    }
     m.no_jump_delay = 10;
     true
 }
