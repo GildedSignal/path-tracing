@@ -550,7 +550,7 @@ NameTagItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb tab
 # unplaced: engine/law/src/cooking.rs — its mechanism is placed by table:cooking.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/decoration.rs — its mechanism is placed by table:decoration.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/dismount.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
-# unplaced: engine/law/src/effects.rs â the effect book the tick reads; its periodic fires are rows of clock (poison, effect:wither), so the module carries the book, not a mechanism
+# unplaced: engine/law/src/effects.rs — the effect book the tick reads; its periodic fires are rows of clock (poison, effect:wither), so the module carries the book, not a mechanism
 # unplaced: engine/law/src/breath.rs — the air section of baseTick: its loss and refill are rows of clock (AIR, REFILL) under the water-breathing gates (water_breathing), so the module carries the gates, not a mechanism
 # unplaced: engine/law/src/elytra.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/entity_contact.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
