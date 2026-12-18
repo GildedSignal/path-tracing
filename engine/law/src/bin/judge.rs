@@ -447,7 +447,7 @@ impl<'a> Law<'a> {
         }
         if kind == "end_crystal" {
             let i = self.world.summon_end_crystal(at, motion);
-            self.world.living_entities[i].yaw = yaw;
+            self.world.set_living_yaw(i, yaw);
             return Ok(self.push(kind, Held::Living(i)));
         }
         // A thrown item body (a pearl, a snowball, an egg) is the one `ThrowableProjectile` body.
@@ -722,9 +722,8 @@ impl<'a> Law<'a> {
         match self.entities[i].1 {
             Held::Falling(i) => self.world.falling_blocks[i].removed = true,
             Held::Living(i) => {
-                let e = &mut self.world.living_entities[i];
-                e.health = 0.0;
-                e.alive = false;
+                self.world.set_living_health(i, 0.0);
+                self.world.set_living_alive(i, false);
             }
             Held::Boat(i) => self.world.boats[i].removed = true,
             Held::Pearl(i) => self.world.pearls[i].removed = true,
@@ -778,12 +777,12 @@ impl<'a> Law<'a> {
                 if let Some(p) = pos { e.pos = p; }
             }
             Held::Living(b) => {
-                let e = &mut self.world.living_entities[b];
-                if let Some(m) = motion { e.velocity = m; }
-                if let Some(p) = pos { e.position = p; }
+                if let Some(m) = motion { self.world.set_living_vel(b, m); }
+                if let Some(p) = pos { self.world.set_living_pos(b, p); }
                 if let Some(h) = health {
-                    e.health = h as f32;
-                    e.alive = e.health > 0.0;
+                    let h = h as f32;
+                    self.world.set_living_health(b, h);
+                    self.world.set_living_alive(b, h > 0.0);
                 }
             }
             Held::Boat(b) => {
@@ -877,9 +876,8 @@ impl<'a> Law<'a> {
         });
         walk(&mut s[3], w.pearls.len(), &|i| (!w.pearls[i].removed).then_some((None, w.pearls[i].kind.name(), Held::Pearl(i))));
         walk(&mut s[4], w.arrows.len(), &|i| (!w.arrows[i].removed).then_some((None, "arrow", Held::Arrow(i))));
-        walk(&mut s[5], w.living_entities.len(), &|i| {
-            let e = &w.living_entities[i];
-            (!e.removed).then(|| (None, leak(e.kind.trim_start_matches("minecraft:")), Held::Living(i)))
+        walk(&mut s[5], w.living_len(), &|i| {
+            (!w.living_removed(i)).then(|| (None, leak(w.living_kind(i).trim_start_matches("minecraft:")), Held::Living(i)))
         });
         walk(&mut s[6], w.bullets.len(), &|i| (!w.bullets[i].removed).then_some((None, "shulker_bullet", Held::Bullet(i))));
         born.sort_by_key(|b| b.0);
@@ -896,8 +894,14 @@ impl<'a> Law<'a> {
                 (e.pos, e.vel, e.yaw, e.on_ground, e.removed, format!("{:x}", e.random.state()))
             }
             Held::Living(i) => {
-                let e = &self.world.living_entities[i];
-                (e.position, e.velocity, e.yaw, e.on_ground, e.removed, format!("{:x}", e.random.state()))
+                (
+                    self.world.living_pos(i),
+                    self.world.living_vel(i),
+                    self.world.living_yaw(i),
+                    self.world.living_on_ground(i),
+                    self.world.living_removed(i),
+                    format!("{:x}", self.world.living_random_state(i)),
+                )
             }
             // A boat's `Entity.random` is not a field of the law's body yet, and the game's boat does
             // draw from it (292 LCG steps by the third tick in water, the boat's own water physics):
@@ -968,7 +972,7 @@ impl<'a> Law<'a> {
         // printed while it stood there.
         let listed = match held {
             Held::Falling(i) => !self.world.falling_blocks[i].removed,
-            Held::Living(i) => !self.world.living_entities[i].removed,
+            Held::Living(i) => !self.world.living_removed(i),
             Held::Item(i) => !self.world.items[i].removed,
             Held::Boat(i) => !self.world.boats[i].removed,
             Held::Pearl(i) => !self.world.pearls[i].removed,
@@ -983,7 +987,7 @@ impl<'a> Law<'a> {
             return vec![];
         }
         match (std::env::var("JUDGE_MODEL").ok().as_deref(), held) {
-            (Some("health"), Held::Living(i)) => vec![("Health", float_text(self.world.living_entities[i].health))],
+            (Some("health"), Held::Living(i)) => vec![("Health", float_text(self.world.living_health(i)))],
             (_, Held::Falling(i)) => {
                 let fb = &self.world.falling_blocks[i];
                 let mut paths = vec![
@@ -1165,7 +1169,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Re
             if let Some(seed) = seed.filter(|_| std::env::var_os("JUDGE_NO_SEEDS").is_none()) {
                 match held {
                     Held::Falling(i) => law.world.falling_blocks[i].random.set_seed(seed),
-                    Held::Living(i) => law.world.living_entities[i].random.set_seed(seed),
+                    Held::Living(i) => law.world.set_living_random_seed(i, seed),
                     Held::Item(i) => law.world.items[i].random.set_seed(seed),
                     Held::Boat(_) => {}
                     Held::Pearl(i) => law.world.pearls[i].random.set_seed(seed),

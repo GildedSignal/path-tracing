@@ -448,6 +448,18 @@ impl EntityTable {
     }
 
     #[inline]
+    pub fn set_yaw(&mut self, idx: EntityIdx, yaw: f32) {
+        self.record_slot(idx);
+        self.yaw[idx.as_usize()] = yaw;
+    }
+
+    #[inline]
+    pub fn set_pitch(&mut self, idx: EntityIdx, pitch: f32) {
+        self.record_slot(idx);
+        self.pitch[idx.as_usize()] = pitch;
+    }
+
+    #[inline]
     pub fn set_flags(&mut self, idx: EntityIdx, flags: EntityFlags) {
         self.record_slot(idx);
         self.flags[idx.as_usize()] = flags;
@@ -470,6 +482,12 @@ impl EntityTable {
     pub fn set_health(&mut self, idx: EntityIdx, health: f32) {
         self.record_slot(idx);
         self.health[idx.as_usize()] = health;
+    }
+
+    #[inline]
+    pub fn set_last_hurt(&mut self, idx: EntityIdx, last_hurt: f32) {
+        self.record_slot(idx);
+        self.last_hurt[idx.as_usize()] = last_hurt;
     }
 
     #[inline]

@@ -4342,20 +4342,20 @@ fn jar_world_sim() {
             assert_eq!(sim_block_tag(&sim, [130, 65, 0]), row[6], "C t={t} (130,65,0)");
             assert_eq!(sim_block_tag(&sim, [131, 65, 0]), row[7], "C t={t} (131,65,0)");
             assert_eq!(sim_block_tag(&sim, [129, 65, 1]), row[8], "C t={t} (129,65,1)");
-            let e1 = &sim.living_entities[pig_c1];
-            assert_eq!(e1.position.x.to_bits(), parse_h64(row[9]), "C t={t} pig1 x");
-            assert_eq!(e1.position.y.to_bits(), parse_h64(row[10]), "C t={t} pig1 y");
-            assert_eq!(e1.position.z.to_bits(), parse_h64(row[11]), "C t={t} pig1 z");
-            assert_eq!(e1.velocity.x.to_bits(), parse_h64(row[12]), "C t={t} pig1 vx");
-            assert_eq!(e1.velocity.y.to_bits(), parse_h64(row[13]), "C t={t} pig1 vy");
-            assert_eq!(e1.velocity.z.to_bits(), parse_h64(row[14]), "C t={t} pig1 vz");
-            let e2 = &sim.living_entities[pig_c2];
-            assert_eq!(e2.position.x.to_bits(), parse_h64(row[15]), "C t={t} pig2 x");
-            assert_eq!(e2.position.y.to_bits(), parse_h64(row[16]), "C t={t} pig2 y");
-            assert_eq!(e2.position.z.to_bits(), parse_h64(row[17]), "C t={t} pig2 z");
-            assert_eq!(e2.velocity.x.to_bits(), parse_h64(row[18]), "C t={t} pig2 vx");
-            assert_eq!(e2.velocity.y.to_bits(), parse_h64(row[19]), "C t={t} pig2 vy");
-            assert_eq!(e2.velocity.z.to_bits(), parse_h64(row[20]), "C t={t} pig2 vz");
+            let (p1, v1) = (sim.living_pos(pig_c1), sim.living_vel(pig_c1));
+            assert_eq!(p1.x.to_bits(), parse_h64(row[9]), "C t={t} pig1 x");
+            assert_eq!(p1.y.to_bits(), parse_h64(row[10]), "C t={t} pig1 y");
+            assert_eq!(p1.z.to_bits(), parse_h64(row[11]), "C t={t} pig1 z");
+            assert_eq!(v1.x.to_bits(), parse_h64(row[12]), "C t={t} pig1 vx");
+            assert_eq!(v1.y.to_bits(), parse_h64(row[13]), "C t={t} pig1 vy");
+            assert_eq!(v1.z.to_bits(), parse_h64(row[14]), "C t={t} pig1 vz");
+            let (p2, v2) = (sim.living_pos(pig_c2), sim.living_vel(pig_c2));
+            assert_eq!(p2.x.to_bits(), parse_h64(row[15]), "C t={t} pig2 x");
+            assert_eq!(p2.y.to_bits(), parse_h64(row[16]), "C t={t} pig2 y");
+            assert_eq!(p2.z.to_bits(), parse_h64(row[17]), "C t={t} pig2 z");
+            assert_eq!(v2.x.to_bits(), parse_h64(row[18]), "C t={t} pig2 vx");
+            assert_eq!(v2.y.to_bits(), parse_h64(row[19]), "C t={t} pig2 vy");
+            assert_eq!(v2.z.to_bits(), parse_h64(row[20]), "C t={t} pig2 vz");
         }
     }
 
@@ -4433,7 +4433,7 @@ fn jar_world_sim() {
                 assert_eq!(fb.vel.y.to_bits(), parse_h64(row[7]), "D t={t} anvil vy");
             }
             assert_eq!(
-                sim.living_entities[pig_d2].health.to_bits(),
+                sim.living_health(pig_d2).to_bits(),
                 parse_h32(row[8]),
                 "D t={t} pigD2 hp"
             );
@@ -4492,14 +4492,14 @@ fn jar_world_sim() {
             let mut b_status_probe = b.clone();
             let cur_status = Some(boat::get_status(&mut b_status_probe, sim.world()));
             assert_eq!(boat_status_name(cur_status), row[9], "E1 t={t} status");
-            assert_eq!(sim.living_entities[p0].position.x.to_bits(), parse_h64(row[10]), "E1 t={t} p0x");
-            assert_eq!(sim.living_entities[p0].position.z.to_bits(), parse_h64(row[11]), "E1 t={t} p0z");
-            assert_eq!(sim.living_entities[p1].position.x.to_bits(), parse_h64(row[12]), "E1 t={t} p1x");
-            assert_eq!(sim.living_entities[p1].position.z.to_bits(), parse_h64(row[13]), "E1 t={t} p1z");
-            assert_eq!(sim.living_entities[p2].position.x.to_bits(), parse_h64(row[14]), "E1 t={t} p2x");
-            assert_eq!(sim.living_entities[p2].position.z.to_bits(), parse_h64(row[15]), "E1 t={t} p2z");
-            assert_eq!(sim.living_entities[p3].position.x.to_bits(), parse_h64(row[16]), "E1 t={t} p3x");
-            assert_eq!(sim.living_entities[p3].position.z.to_bits(), parse_h64(row[17]), "E1 t={t} p3z");
+            assert_eq!(sim.living_pos(p0).x.to_bits(), parse_h64(row[10]), "E1 t={t} p0x");
+            assert_eq!(sim.living_pos(p0).z.to_bits(), parse_h64(row[11]), "E1 t={t} p0z");
+            assert_eq!(sim.living_pos(p1).x.to_bits(), parse_h64(row[12]), "E1 t={t} p1x");
+            assert_eq!(sim.living_pos(p1).z.to_bits(), parse_h64(row[13]), "E1 t={t} p1z");
+            assert_eq!(sim.living_pos(p2).x.to_bits(), parse_h64(row[14]), "E1 t={t} p2x");
+            assert_eq!(sim.living_pos(p2).z.to_bits(), parse_h64(row[15]), "E1 t={t} p2z");
+            assert_eq!(sim.living_pos(p3).x.to_bits(), parse_h64(row[16]), "E1 t={t} p3x");
+            assert_eq!(sim.living_pos(p3).z.to_bits(), parse_h64(row[17]), "E1 t={t} p3z");
         }
 
         sim.boats[b_idx].removed = true;

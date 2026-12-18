@@ -176,7 +176,7 @@ fn a_current_carries_a_living_body_before_its_own_tick() {
     world.set_cell_raw([2, 1, 1], flowing);
     let cow = world.spawn_living(body("minecraft:cow", Vec3::new(2.5, 1.0, 1.5)));
     world.step_tick();
-    let pushed = world.living_entities[cow].velocity.x;
+    let pushed = world.living_vel(cow).x;
     assert!(pushed > 0.0, "the flow runs away from the source at x=1, so the body is pushed +x: {pushed}");
 }
 
@@ -460,10 +460,10 @@ fn a_swing_reaches_three_blocks_and_the_window_absorbs_the_second() {
     let far = world.spawn_living(body("zombie", Vec3::new(8.5, 1.0, 0.5)));
     assert!(!world.attack(far), "eight blocks is past `getAttackRange`");
     assert!(world.attack(zombie), "two blocks is inside it");
-    let hurt = world.living_entities[zombie].health;
+    let hurt = world.living_health(zombie);
     assert!(hurt < 20.0, "a landed hand hit takes health: {hurt}");
     assert_eq!(
-        world.living_entities[zombie].velocity,
+        world.living_vel(zombie),
         Vec3::default(),
         "an empty hand carries no `ATTACK_KNOCKBACK`, so `causeExtraKnockback` is skipped whole"
     );
@@ -472,7 +472,7 @@ fn a_swing_reaches_three_blocks_and_the_window_absorbs_the_second() {
     let player = world.player.as_ref().expect("a placed player");
     assert_eq!(player.attack_charge, law::combat::AttackCharge(0), "`onAttack` spent the charge");
     assert!(!world.attack(zombie), "the same hit inside the hold lands nothing");
-    assert_eq!(world.living_entities[zombie].health, hurt, "and takes no health");
+    assert_eq!(world.living_health(zombie), hurt, "and takes no health");
 }
 
 /// A cart's `onGround` is the `false` `EntityType.create` left: no tick on a rail runs
@@ -611,34 +611,34 @@ fn a_fall_that_kills_drops_the_kinds_loot_and_stops_the_body() {
     let cow = world.spawn_living(body("cow", Vec3::new(0.5, 40.0, 0.5)));
     for _ in 0..120 {
         world.step_tick();
-        if !world.living_entities[cow].alive {
+        if !world.living_alive(cow) {
             break;
         }
     }
-    let died = world.living_entities[cow].position;
+    let died = world.living_pos(cow);
     assert!(
-        !world.living_entities[cow].alive,
+        !world.living_alive(cow),
         "a twenty-block fall takes a cow's ten: y={} fall={} health={} ground={}",
         died.y,
-        world.living_entities[cow].fall_distance,
-        world.living_entities[cow].health,
-        world.living_entities[cow].on_ground,
+        world.living_fall_distance(cow),
+        world.living_health(cow),
+        world.living_on_ground(cow),
     );
-    assert_eq!(world.living_entities[cow].health, 0.0);
+    assert_eq!(world.living_health(cow), 0.0);
     let stacks: Vec<&str> = world.items.iter().map(|i| i.stack).collect();
     assert_eq!(stacks, vec!["minecraft:leather", "minecraft:beef"], "`entities/cow`, in the table's order");
     for item in &world.items {
         assert_eq!(item.body.position, died, "`Entity.spawnAtLocation` puts each stack where the body stood");
     }
     // A dead body is still in the level's list, and ticks nothing but its death clock.
-    let still = world.living_entities[cow].random.state();
+    let still = world.living_random_state(cow);
     world.step_tick();
-    assert_eq!(world.living_entities[cow].random.state(), still, "no AI, no move, no draw");
-    assert_eq!(world.living_entities[cow].death_time, 1);
+    assert_eq!(world.living_random_state(cow), still, "no AI, no move, no draw");
+    assert_eq!(world.living_death_time(cow), 1);
     for _ in 0..19 {
         world.step_tick();
     }
-    assert!(world.living_entities[cow].removed, "`tickDeath`'s twentieth turn takes the body out");
+    assert!(world.living_removed(cow), "`tickDeath`'s twentieth turn takes the body out");
 }
 
 /// The death arm against the hurt arm on the same body: the difference is the ambient clock, and

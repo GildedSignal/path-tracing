@@ -371,7 +371,7 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
         ..SimLivingEntity::default()
     };
     bot.health = 20.0;
-    sim.living_entities.push(bot);
+    sim.push_living_raw(bot);
 
     // The cow: on the same floor, and on the mobs' column. Its goals take no foe — a cow's row is
     // the wander, and `Sensing` is never asked — so this world's mob reads no body. A zombie's hunt
@@ -395,7 +395,7 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
     // the *clip*, and a body with no downward move to clip has not been carried by the floor yet.
     // The second tick grounds it, which is why the claim starts once the warm-up has run.
     let first = sim.step_tick();
-    let after_one = bot_fields(&sim.living_entities[0]);
+    let after_one = bot_fields(&sim.living_snapshot(0));
     assert_eq!(
         field(&after_one, "velocity.y"),
         f64_bits(rest),
@@ -433,7 +433,7 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
     );
     sim.player_edit(LEVER, lever(true));
 
-    let start_bot = bot_fields(&sim.living_entities[0]);
+    let start_bot = bot_fields(&sim.living_snapshot(0));
     let start_cow = cow_fields(sim.mob(cow));
     let start_draws = sim.mob_draws_taken(cow);
     let start_count: i32 = field(&start_cow, "tick_count").parse().expect("a count");
@@ -483,7 +483,7 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
         );
 
         // The bot: every field a constant of the claim.
-        same_fields(&start_bot, &bot_fields(&sim.living_entities[0]), &[], "bot", t);
+        same_fields(&start_bot, &bot_fields(&sim.living_snapshot(0)), &[], "bot", t);
 
         // The cow: every field a constant but the three counters a body advances at its turns. One
         // world keeps the mob's own contract — the body is carried between turns, and the counters
@@ -539,5 +539,5 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
     assert_eq!(woken, 1, "the cow's entry named the cell the edit landed on");
     assert_eq!(sim.calendar().consulted(), 3 * TICKS, "three columns a tick: the cells', the fluid's, the mobs'");
     assert_eq!(sim.calendar().looked(), 4 + turn_ticks.len() as u64, "four line turns and one look per cow turn");
-    assert_eq!(sim.living_entities.len(), 1, "the bot is in the world the whole time");
+    assert_eq!(sim.living_len(), 1, "the bot is in the world the whole time");
 }

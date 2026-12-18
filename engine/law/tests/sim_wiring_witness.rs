@@ -105,8 +105,8 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
     let base = BoxWorld::default();
     let mut world = SimWorld::new(&base);
     let crystal = world.summon_end_crystal(Vec3::new(0.5, 59.0, 0.5), Vec3::default());
-    assert_eq!(world.living_entities[crystal].width, law::crystal::END_CRYSTAL.width);
-    assert!(!world.living_entities[crystal].apply_gravity, "a crystal's tick never runs move");
+    assert_eq!(world.living_width(crystal), law::crystal::END_CRYSTAL.width);
+    assert!(!world.living_apply_gravity(crystal), "a crystal's tick never runs move");
 
     let from = Vec3::new(4.5, 60.5, 0.5);
     let motion = Vec3::new(-1.0, 0.0, 0.0);
@@ -140,8 +140,8 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
         assert_eq!(world.arrows[arrow].yaw.to_bits(), bare_yaw.to_bits(), "the yaw at tick {tick}");
     }
     let hit = hit.expect("the arrow reached the crystal within six ticks");
-    assert!(world.living_entities[crystal].removed, "the crystal's own hurt row removed it at tick {hit}");
-    assert!(!world.living_entities[crystal].alive, "and the body is dead at tick {hit}");
+    assert!(world.living_removed(crystal), "the crystal's own hurt row removed it at tick {hit}");
+    assert!(!world.living_alive(crystal), "and the body is dead at tick {hit}");
     let flown = world.arrows[arrow].state.pos.x;
     assert!(flown <= 4.5, "the arrow travelled west, toward the crystal");
 }
@@ -176,16 +176,16 @@ fn the_end_arena_ticks_the_fight_the_dragon_and_its_crystals() {
             // `createNewDragon`, run by the fight before the entity list: the dragon is born and takes
             // its first tick in the same world tick.
             dragon_body = world.arena.as_ref().unwrap().dragon.expect("the fight's first tick makes the dragon");
-            let body = &world.living_entities[dragon_body];
+            let body = world.living_snapshot(dragon_body);
             assert_eq!(body.health, dragon::MAX_HEALTH);
             assert!(body.no_physics && !body.apply_gravity, "EnderDragon.<init>@274 turns the sweep off");
             assert!(body.dragon.is_some(), "the dragon carries its own tick state; the scan below is its own");
             // The body is short of its maximum, so the heal has something to do.
-            world.living_entities[dragon_body].health = 100.0;
+            world.set_living_health(dragon_body, 100.0);
         }
         let (tick_count, players, crystals, nearest) = {
             let arena = world.arena.as_ref().expect("still there");
-            let d = world.living_entities[dragon_body].dragon.as_ref().expect("the dragon carries its tick");
+            let d = world.living_dragon(dragon_body).expect("the dragon carries its tick");
             (d.tick_count, arena.players, arena.fight.crystals, d.nearest_crystal)
         };
         assert_eq!(tick_count, tick as i32, "the dragon's own tickCount");
@@ -215,15 +215,15 @@ fn the_end_arena_ticks_the_fight_the_dragon_and_its_crystals() {
     assert_eq!(crystal_scans, 2, "one crystal scan every {} ticks", dragon::TIME_BETWEEN_CRYSTAL_SCANS);
     assert_eq!(found, Some(near), "the scan takes the nearest crystal inside the dragon's reach");
     assert_ne!(found, Some(far), "and not the farther one, though both stand in reach");
-    let health = world.living_entities[dragon_body].health;
+    let health = world.living_health(dragon_body);
     assert!(health > 100.0, "checkCrystals healed the dragon it stands beside: {health}");
     assert!(health <= dragon::MAX_HEALTH, "and never past its maximum: {health}");
 
     // The crystal the heal reads going away: the jar's `isRemoved()` branch clears it, and the next
     // scan is what finds another.
-    world.living_entities[near].removed = true;
-    world.living_entities[near].alive = false;
+    world.set_living_removed(near, true);
+    world.set_living_alive(near, false);
     world.step_tick();
-    let nearest = world.living_entities[dragon_body].dragon.as_ref().unwrap().nearest_crystal;
+    let nearest = world.living_dragon(dragon_body).unwrap().nearest_crystal;
     assert_ne!(nearest, Some(near), "a removed crystal is dropped");
 }
