@@ -826,7 +826,8 @@ pub struct SimLivingEntity {
     /// in water or rain, the body is hurt for `1.0` (drowning) every tick.
     pub water_sensitive: bool,
     /// `EnderMan.hurtServer`'s tail, from the kind's [`crate::mob::Row::hurt_teleport_roll`]: after a
-    /// hurt from a non-living source, one `nextInt(bound)` roll for a teleport. `0` is every other kind.
+    /// hurt from a non-living source, one `nextInt(bound)` roll; `teleport()` fires when the roll is
+    /// NOT zero. `0` is every other kind.
     pub hurt_teleport_roll: u8,
     /// The body's own random (`Entity.random`); its seed is an input, as a falling block's is.
     pub random: crate::math::JavaRandom,
@@ -6359,8 +6360,9 @@ impl<'a, W: World> SimWorld<'a, W> {
 
             // `LivingEntity.aiStep`'s water sensitivity, after the move: `isSensitiveToWater()` and
             // `isInWaterOrRain()` hurts the body for `1.0` (drowning) — the enderman's `true`, every
-            // other kind's `false`. `EnderMan.hurtServer`'s tail then rolls `nextInt(bound)` for a
-            // teleport on a non-living hurt; the teleport itself is not landed, the roll is the draw.
+            // other kind's `false`. `EnderMan.hurtServer`'s tail then rolls `nextInt(bound)` after a
+            // non-living hurt — landed or absorbed — and `teleport()` fires when the roll is NOT zero
+            // (the jar's `ifeq` skips the call on a zero).
             {
                 let e = &self.living_entities[i];
                 if e.water_sensitive && e.alive {
@@ -6369,9 +6371,44 @@ impl<'a, W: World> SimWorld<'a, W> {
                         let roll = e.hurt_teleport_roll;
                         let e = &mut self.living_entities[i];
                         e.hurt(1.0);
-                        if roll > 0 && e.random.next_int(roll as i32) == 0 {
-                            // `EnderMan.teleport()`: five more draws and a move — not landed; the
-                            // roll above is the draw the trace reads, and a zero is one face in `bound`.
+                        if roll > 0 && e.random.next_int(roll as i32) != 0 {
+                            // `EnderMan.teleport()`: the target from five draws — `nextDouble` for x
+                            // and z (`(d - 0.5) * 64.0`), `nextInt(64) - 32` for y — then
+                            // `teleport(x, y, z)`, which scans down from the target block while the
+                            // block AT it is air, and on a solid non-water block calls
+                            // `randomTeleport(x, y, z, true)`, which scans down again while the block
+                            // BELOW is air and teleports to `(x, adjusted_y, z)`.
+                            let (tx, ty, tz) = (
+                                e.position.x + (e.random.next_double() - 0.5) * 64.0,
+                                e.position.y + (e.random.next_int(64) - 32) as f64,
+                                e.position.z + (e.random.next_double() - 0.5) * 64.0,
+                            );
+                            let (bx, bz) = (tx.floor() as i32, tz.floor() as i32);
+                            let mut py = ty.floor() as i32;
+                            while py > self.min_y && !self.cell([bx, py, bz]).rules().blocks_motion {
+                                py -= 1;
+                            }
+                            let state = self.cell([bx, py, bz]);
+                            if state.rules().blocks_motion && state.model_block().fluid.kind != FluidKind::Water {
+                                let mut ry = ty;
+                                let mut rpy = ty.floor() as i32;
+                                let mut found = false;
+                                while rpy > self.min_y {
+                                    if self.cell([bx, rpy - 1, bz]).rules().blocks_motion {
+                                        found = true;
+                                        break;
+                                    }
+                                    ry -= 1.0;
+                                    rpy -= 1;
+                                }
+                                if found {
+                                    let e = &mut self.living_entities[i];
+                                    e.position = Vec3::new(tx, ry, tz);
+                                    if let Some(mind) = e.mind.as_mut() {
+                                        mind.position = e.position;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
