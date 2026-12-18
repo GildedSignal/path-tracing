@@ -216,6 +216,76 @@ pub const FOOD_FED: Crossing<i32> = Crossing { step: 1, at: 80, land: 0 };
 /// hit and the air back to 0 (`baseTick @306`).
 pub const AIR: Crossing<i32> = Crossing { step: -1, at: -20, land: 0 };
 
+/// A lightning bolt flash cadence row (`LightningBolt`): initial life, re-light life, flash draw
+/// bound, and per-tick decrement crossing below 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoltClock {
+    pub initial_life: i32,
+    pub relight_life: i32,
+    pub flash_span: i32,
+    pub step: Crossing<i32>,
+}
+
+impl BoltClock {
+    #[inline]
+    pub const fn decay(self, life: i32) -> (i32, bool) {
+        let next = life + self.step.step;
+        (next, next < 0)
+    }
+}
+
+pub const LIGHTNING_BOLT: BoltClock = BoltClock {
+    initial_life: 2,
+    relight_life: 1,
+    flash_span: 10,
+    step: Crossing { step: -1, at: -1, land: -1 },
+};
+
+/// A per-cell scheduled deadline row (`LevelTicks` / `ScheduledTick`): delay and priority mapped
+/// cleanly onto a canonical `(trigger_tick, priority, sub_tick_order)` drain key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellDeadline {
+    pub delay: i64,
+    pub priority: crate::ticks::TickPriority,
+}
+
+impl CellDeadline {
+    #[inline]
+    pub const fn new(delay: i64, priority: crate::ticks::TickPriority) -> Self {
+        Self { delay, priority }
+    }
+
+    #[inline]
+    pub const fn trigger_tick(self, now: i64) -> i64 {
+        now + self.delay
+    }
+
+    #[inline]
+    pub const fn sched_key(self, now: i64, sub_tick_order: i64) -> crate::ticks::SchedKey {
+        [now + self.delay, self.priority as i64, sub_tick_order]
+    }
+}
+
+/// World-level section random-tick cadence (`randomTickSpeed` default = 3 draws per 4096-cell section)
+/// and cyclic age recurrence (`Property.cycle`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectionCadence {
+    pub draws_per_tick: u32,
+    pub cells_per_section: u32,
+}
+
+impl SectionCadence {
+    #[inline]
+    pub const fn next_age(age: i32, values: i32) -> i32 {
+        (age + 1) % values
+    }
+}
+
+pub const RANDOM_TICK_CADENCE: SectionCadence = SectionCadence {
+    draws_per_tick: 3,
+    cells_per_section: 4096,
+};
+
 /// The step's rows, from the jar: the charge that rides on an item
 /// (`AnvilMenu.calculateIncreasedRepairCost` @0-15 is `2n + 1`), the grindstone applying it once per
 /// surviving enchantment (`GrindstoneMenu.removeNonCursesFrom` @35-57), the mending conversion of

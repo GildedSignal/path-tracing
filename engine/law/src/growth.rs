@@ -281,7 +281,9 @@ pub fn step(cell: StateId, property: &str) -> StateId { value(cell, property).ma
 /// The cell whose property cycles at `values` (`Property.cycle`): kelp's head at 25 goes back to 0,
 /// a sapling's stage at 1 back to 0.
 pub fn cycle(cell: StateId, property: &str, values: i32) -> StateId {
-    value(cell, property).filter(|_| values > 0).map_or(cell, |n| set(cell, property, (n + 1) % values))
+    value(cell, property)
+        .filter(|_| values > 0)
+        .map_or(cell, |n| set(cell, property, crate::basis::clock::SectionCadence::next_age(n, values)))
 }
 
 /// The cell whose `age` cycles at `values` (`Property.cycle`): kelp's head at 25 goes back to 0. A row

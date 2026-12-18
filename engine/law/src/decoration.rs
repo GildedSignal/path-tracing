@@ -571,3 +571,34 @@ pub const fn light_emission(level: u8) -> i32 { level as i32 }
 /// `place::workstation_facing`, which names the loom, the stonecutter and the grindstone but not this
 /// class. Carried here so the row is not left unplaced; the witness pins the two agree.
 pub const fn glazed_terracotta_facing(horizontal: Direction) -> Direction { horizontal.opposite() }
+
+/// A hanging fence-bound body row (`LeashFenceKnotEntity`): bounding box dimensions, Y anchor
+/// offset above the fence corner, and dropped item.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HangingBody {
+    pub width: f64,
+    pub height: f64,
+    pub offset_y: f64,
+    pub drop: &'static str,
+}
+
+impl HangingBody {
+    #[inline]
+    pub fn anchor(self, pos: crate::BlockPos) -> Vec3 {
+        Vec3::new(pos[0] as f64 + 0.5, pos[1] as f64 + self.offset_y, pos[2] as f64 + 0.5)
+    }
+
+    #[inline]
+    pub fn aabb(self, pos: crate::BlockPos) -> Aabb {
+        let a = self.anchor(pos);
+        let hw = self.width / 2.0;
+        Aabb::new(a.x - hw, a.y, a.z - hw, a.x + hw, a.y + self.height, a.z + hw)
+    }
+}
+
+pub const LEASH_KNOT: HangingBody = HangingBody {
+    width: 0.375,
+    height: 0.5,
+    offset_y: 0.375,
+    drop: "minecraft:lead",
+};

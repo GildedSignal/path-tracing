@@ -1085,3 +1085,27 @@ fn piglin_barter_offhand_anger_and_the_crossbow() {
     assert_eq!(piglin_crossbow_charge(9), 0, "the max(0, ·) floor");
     assert_eq!(PIGLIN_MELEE_COOLDOWN, 20, "MeleeAttack.create(20)");
 }
+
+#[test]
+fn folded_body_clock_and_hanging_rows_match_world_entities() {
+    let delta = Vec3::new(0.2, 0.3, -0.1);
+    assert_eq!(
+        law::basis::body::FIREWORK_ROCKET.step(delta, false, false),
+        rocket_body(delta, false, false)
+    );
+    assert_eq!(
+        law::basis::body::FIREWORK_ROCKET.step(delta, true, false),
+        rocket_body(delta, true, false)
+    );
+
+    let (next_life, expired) = law::basis::clock::LIGHTNING_BOLT.decay(0);
+    assert_eq!((next_life, expired), (-1, true));
+    let mut rng = JavaRandom::new(7);
+    let mut bolt = Bolt::new(&mut rng);
+    assert_eq!(bolt.life, law::basis::clock::LIGHTNING_BOLT.initial_life);
+    let _ = bolt.tick(Difficulty::Normal, &mut rng);
+
+    let pos: law::BlockPos = [3, 64, -5];
+    assert_eq!(law::decoration::LEASH_KNOT.anchor(pos), knot_anchor(pos));
+    assert_eq!(law::decoration::LEASH_KNOT.aabb(pos), knot_box(pos));
+}

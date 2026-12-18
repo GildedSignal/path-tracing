@@ -416,3 +416,20 @@ fn the_portal_step_runs_on_the_engine_world() {
     assert_eq!(crossing.landed.yaw, 35.0 + portal::yaw_offset(PortalAxis::X, PortalAxis::Z));
     assert_eq!(crossing.landed.pitch, 12.0);
 }
+
+#[test]
+fn portal_wormhole_edge_matches_state_capabilities() {
+    use law::basis::cell::{
+        StateCapabilities, WormholeEdge, END_GATEWAY_EDGE, END_PORTAL_EDGE, NETHER_PORTAL_EDGE,
+    };
+    let check = |name: &str, expected: WormholeEdge| {
+        let s = BlockId::of(name).default_state();
+        assert!(s.capabilities().contains(StateCapabilities::PORTAL_WORMHOLE));
+        assert_eq!(s.wormhole_edge(), Some(expected));
+    };
+    check("nether_portal", NETHER_PORTAL_EDGE);
+    check("end_portal", END_PORTAL_EDGE);
+    check("end_gateway", END_GATEWAY_EDGE);
+    assert_eq!(NETHER_PORTAL_EDGE.default_warmup_ticks, portal::NETHER_PORTAL_DEFAULT_DELAY_TICKS);
+    assert_eq!(BlockId::of("stone").default_state().wormhole_edge(), None);
+}

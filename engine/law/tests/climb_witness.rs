@@ -143,3 +143,35 @@ fn the_factors_are_the_cells() {
     let water = Block { water_block: true, speed_factor: 0.4, ..Block::default() };
     assert_eq!(Surface::of(&water, stone, stone, false).speed, 0.4, "water stops the read at the feet");
 }
+
+#[test]
+fn player_trident_scheduled_and_random_tick_rows_match_generators() {
+    use law::basis::body::{PLAYER_PARAMS, TRIDENT_RIPTIDE};
+    use law::basis::clock::{CellDeadline, SectionCadence, RANDOM_TICK_CADENCE};
+    use law::ticks::TickPriority;
+
+    // 1. PLAYER_PARAMS steered step matches LIVING gravity & vertical drag on air move.
+    let mut p = Vec3::new(0.0, 10.0, 0.0);
+    let mut v = Vec3::new(0.0, 0.0, 0.0);
+    PLAYER_PARAMS.step_steered(&mut p, &mut v, Vec3::new(0.0, 0.0, 1.0), 0.0, 0.1, 1.0);
+    assert_eq!(p.z.to_bits(), (0.1f32 as f64).to_bits());
+    assert!((v.y - (-PLAYER_PARAMS.g * f64::from(PLAYER_PARAMS.drag_y))).abs() < 1e-12);
+
+    // 2. TRIDENT_RIPTIDE matches items riptide strength & impulse bit-for-bit.
+    for lvl in 0..=3 {
+        assert_eq!(TRIDENT_RIPTIDE.strength(lvl), law::items::trident_spin_attack_strength(lvl));
+    }
+    let imp_a = TRIDENT_RIPTIDE.impulse(45.0, -30.0, 2.25);
+    let imp_b = law::items::riptide_push(45.0, -30.0, 2.25);
+    assert_eq!((imp_a.x.to_bits(), imp_a.y.to_bits(), imp_a.z.to_bits()), (imp_b.x.to_bits(), imp_b.y.to_bits(), imp_b.z.to_bits()));
+
+    // 3. CellDeadline maps directly to scheduled TickPriority and SchedKey.
+    let dl = law::block_hooks::scheduled::deadline(4, TickPriority::High);
+    assert_eq!(dl, CellDeadline::new(4, TickPriority::High));
+    assert_eq!(dl.trigger_tick(100), 104);
+    assert_eq!(dl.sched_key(100, 9), [104, TickPriority::High as i64, 9]);
+
+    // 4. RANDOM_TICK_CADENCE matches 3 draws / 4096 cells & cyclic age step.
+    assert_eq!((RANDOM_TICK_CADENCE.draws_per_tick, RANDOM_TICK_CADENCE.cells_per_section), (3, 4096));
+    assert_eq!(SectionCadence::next_age(25, 26), 0);
+}

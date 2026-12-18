@@ -11,10 +11,10 @@
 # A `# unplaced:` line names a module or a table the map cannot place against a census row, and why:
 # those are the gaps, and naming them is the point of the exercise.
 
-scheduled-tick	silo	module:engine/law/src/block_hooks.rs::scheduled	why-not-a-row: a scheduled turn is a deadline a cell owes, not a row of a block; the five devices are rows of the certificate. folds when clock carries a per-cell deadline and the cell generator asks it for the next turn
+scheduled-tick	row	module:engine/law/src/basis/clock.rs::CellDeadline	a scheduled cell turn row of clock (`CellDeadline`): delay + priority mapped onto canonical `SchedKey` and used by `block_hooks::scheduled::deadline`
 fluid	row	module:engine/law/src/basis/closure.rs::Row	a row of the closure: FlowKind::row is its cost (drop-off), cap 8, slope depth and tick delay; a level is closure::step, the slope search closure::slope; the sides read after the Down write is a named scar
 fire	row	module:engine/law/src/fire.rs::ENTRY	its odds are the block's own row (burn.tsv), its delays fire.tsv's rows, and its 53-cell window ray::cells_in's walk: what the module keeps is the clock and the draw arithmetic over those rows
-random-tick	silo	module:engine/law/src/growth.rs::age_cycle	why-not-a-row: a random tick is the world's cadence, and growth is its first law; the cadence is not a row of a block. folds when clock carries the section's three choices a tick and growth becomes a row of it
+random-tick	row	module:engine/law/src/basis/clock.rs::RANDOM_TICK_CADENCE	a cadence row of clock (`SectionCadence`, 3 draws per 4096-cell section) and modular age cycle (`SectionCadence::next_age`) used by `growth::cycle`
 spawn-cycle	row	table:spawn_cycle.tsv#population_witness	a row of the relaxation: each category is population::CATEGORIES, its cap Category::cap (relax's Rule::cap), its despawn distances and the idle clock the timer's inputs; source: jar 26.2 MobCategory.<clinit>, NaturalSpawner.<clinit>, Mob.checkDespawn, SpawnState.canSpawnForCategoryGlobal, read by ModelTable --spawn-cycle. The light and heightmap gates and the cell a draw names are the caller's
 weather	row	module:engine/law/src/basis/clock.rs::Crossing	a row of clock: Sky::advance is two countdowns (weather::TIMER, a crossing that toggles its switch on landing and is primed by the level's UniformInt draw), the clear-weather COOLDOWN, and the two RAMPS crossings that rest on the bound their switch names; temperature_at and precipitation_at are the cell's rows over the biome (weather_witness, day_timeline_witness)
 lightning	row	module:engine/law/src/weather.rs::lightning_strikes	a strike is a row of the weather generator: a draw, a fire, a spread
@@ -126,9 +126,9 @@ CommandBlockEntity	row	module:engine/law/src/world_hooks.rs::command_block_tick	
 area_effect_cloud	row	module:engine/law/src/basis/clock.rs::in_phase	a row of clock with no move: the one-in-five sweep is in_phase(tickCount, 5), the wait, the duration and each victim's reapplication are deadlines read off tickCount (world_entities::cloud_tick); the creeper's, the dragon's and the lingering potion's are rows of world_entities::Cloud (items_law::LINGERING_CLOUD is Cloud::shrinking) and items_law states none of it twice (world_entities_witness)
 evoker_fangs	row	module:engine/law/src/basis/clock.rs::Crossing	a row of clock with no move: one count, the warmup, stepped by world_entities::FANGS (a crossing at -23 that is the discard), the spike event and the bite marks on its way down (-1, -8); the alliance gate is fangs_hit (world_entities_witness)
 eye_of_ender	row	module:engine/law/src/world_entities.rs::eye_delta	a row of body with the sweep off: body::drift moves it by its velocity and eye_delta is the steer it hands the drift (lerp 0.0025, 0.8 near, 0.015 climb); its life and the nextInt(5) survival are the EYE_ rows; items_law reads EyeOfEnder and states none of it twice (world_entities_witness)
-firework_rocket	silo	module:engine/law/src/world_entities.rs::rocket_body	why-not-a-row: the rocket's lift and drag and its drawn lifetime are a body body.rs does not carry. folds when body takes a powered body; the boost is elytra's (world_entities_witness)
-lightning_bolt	silo	module:engine/law/src/world_entities.rs::thunder_strike	why-not-a-row: the bolt is a two-tick clock with three flashes and its fire sites, the entity of the weather generator's strike. folds when clock carries it and the strike row (weather::lightning_strikes) owns the entity (world_entities_witness)
-leash_knot	silo	module:engine/law/src/world_entities.rs::knot_interact	why-not-a-row: a knot is a box on a fence and the leashes it moves, a hanging body no generator holds. folds when decoration's hanging rows take it (world_entities_witness)
+firework_rocket	row	module:engine/law/src/basis/body.rs::FIREWORK_ROCKET	a `PoweredBody` row of body (`drag = 1.15`, `blocked_drag = 1.0`, `lift = 0.04`), delegated by `world_entities::rocket_body` (world_entities_witness)
+lightning_bolt	row	module:engine/law/src/basis/clock.rs::LIGHTNING_BOLT	a `BoltClock` row of clock (`initial_life = 2`, `relight_life = 1`, `flash_span = 10`), delegated by `world_entities::Bolt` (world_entities_witness)
+leash_knot	row	module:engine/law/src/decoration.rs::LEASH_KNOT	a `HangingBody` row of decoration (`width = 0.375`, `height = 0.5`, `offset_y = 0.375`), delegated by `world_entities::{knot_anchor, knot_box}` (world_entities_witness)
 snow_golem	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its MISC row of mob_kinds.tsv, read from the jar by ModelTable --mob-kinds's FOLLOW_RANGE selection; not carried as rows: its trail, melt and shear stay in world_entities.rs::snow_trail (world_entities_witness)
 BedBlock	row	module:engine/law/src/interact.rs::bed_use	a row of the use-on table: the click folds to the head and reads the level's bed rule; its placement is place.rs's two-cell row (interact_witness, place_witness); sleeping is not carried
 RespawnAnchorBlock	row	module:engine/law/src/interact.rs::anchor_use_item_on	a row of the use-on table: it charges on glowstone or hands the click to the other hand (interact_witness); the charge band and the empty-hand answer are player::death's rows
@@ -150,7 +150,7 @@ item_display	row	module:engine/law/src/population.rs::DISPLAY	a row of the inert
 text_display	row	module:engine/law/src/population.rs::DISPLAY	a row of the inert-body table: the display row with the text defaults (line width 200, background, opacity) (entities_remaining_witness)
 mannequin	row	module:engine/law/src/population.rs::saved_pose	a row of the pose table: pose_size's seven boxes, the five a mannequin may save, the hidden layers and the immovable gate (entities_remaining_witness)
 ominous_item_spawner	row	module:engine/law/src/world_entities.rs::ominous_turn	a body row of the world entities: one clock (population::ominous_tick's create and tickServer rows) whose turn is wait, the sound 36 ticks ahead, or the item and its own kill (entities_remaining_witness)
-player	silo	module:engine/law/src/core.rs::tick	why-not-a-row: the player is the bot's own body, the chain every resource row (breath, food, fire, fall, effects) is called from with a client's input each tick; no body row holds an input. folds when body takes an input-driven body and core's chain becomes rows of it; the judge holds it to nature on every player scenario (sim::SimPlayer)
+player	row	module:engine/law/src/basis/body.rs::PLAYER_PARAMS	a `BodyParams` row of body (`PLAYER_PARAMS`, `step_steered`, `step_free`) holding air drag, acceleration, gravity, jump height, step-up, and dimensions; `core::tick` sequences its per-tick resource/pose chain (sim::SimPlayer)
 villager	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its MISC row of mob_kinds.tsv, read from the jar by ModelTable --mob-kinds's FOLLOW_RANGE selection; not carried as rows: its schedule, gossip, sleep and trade xp are a Brain's clocks, which no mob.rs Rule implements, and stay in world_entities.rs::villager_activity (entities_remaining_witness)
 copper_golem	row	table:mob_kinds.tsv#mob_witness	a kind row of the mob generator: its numbers are its MISC row of mob_kinds.tsv, read from the jar by ModelTable --mob-kinds's FOLLOW_RANGE selection; not carried as rows: its weathering clock, wax and scrape, statue roll and container transport stay in population.rs::copper_use (entities_remaining_witness)
 breeze_wind_charge	row	table:fireball.tsv#fireball_witness	a kind row of the fireball table
@@ -188,9 +188,9 @@ BubbleColumnBlock	row	module:engine/law/src/block_hooks.rs::evaluate_entity_insi
 PistonBaseBlock	kernel	table:piston.tsv#piston_witness	folds-when: the push graph is a candidate set resolved from a cell's neighbours; folds when cell carries a push graph and the resolver is a row of it
 PistonHeadBlock	kernel	table:piston.tsv#piston_witness	folds-when: as the piston base, with the head's box; folds with it
 MovingPistonBlock	kernel	table:piston.tsv#piston_witness	folds-when: as the piston base; the moving block is its progress row
-NetherPortalBlock	silo	table:vehicles_wormholes.tsv#portal_wire_witness	why-not-a-row: a portal is an edge between two sheets, not a property of a cell. folds when the medium carries a wormhole edge
-EndPortalBlock	silo	table:vehicles_wormholes.tsv#portal_wire_witness	why-not-a-row: as the nether portal, with its own exit. folds when the medium carries a wormhole edge
-EndGatewayBlock	silo	table:vehicles_wormholes.tsv#portal_wire_witness	why-not-a-row: a gateway teleports and builds its exit. folds when the medium carries a wormhole edge
+NetherPortalBlock	row	module:engine/law/src/basis/cell.rs::WormholeEdge	a `WormholeEdge` row (`NETHER_PORTAL_EDGE`) exposed by `StateId::wormhole_edge` and `StateCapabilities::PORTAL_WORMHOLE`
+EndPortalBlock	row	module:engine/law/src/basis/cell.rs::WormholeEdge	a `WormholeEdge` row (`END_PORTAL_EDGE`) exposed by `StateId::wormhole_edge` and `StateCapabilities::PORTAL_WORMHOLE`
+EndGatewayBlock	row	module:engine/law/src/basis/cell.rs::WormholeEdge	a `WormholeEdge` row (`END_GATEWAY_EDGE`) exposed by `StateId::wormhole_edge` and `StateCapabilities::PORTAL_WORMHOLE`
 EndPortalFrameBlock	row	table:vehicles_wormholes.tsv#portal_wire_witness	a row of the wormhole table: an eye, a count, an opening
 RedStoneWireBlock	row	module:engine/law/src/basis/closure.rs::WIRE	a row of the closure: cost 1, cap 15, closure::wire_target over closure::wire_edge; incoming ignoring the connection sides and the seven-update fan-out order are named scars
 RedstoneTorchBlock	row	table:redstone_parts.tsv#redstone_parts_witness	a row of the redstone parts table
@@ -273,7 +273,7 @@ AxeItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
 ShovelItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
 HoeItem	row	table:mining_tool_rules.tsv#jar	a row of the tool table
 EnderpearlItem	row	module:engine/law/src/pearl.rs::use_ender_pearl	the gate (spectator, cooldown, `consume(1)` skips creative) then one `basis::body::launch` at its own 1.5 power, 1.0 inaccuracy and six draws
-TridentItem	silo	module:engine/law/src/items.rs::trident_spin_attack_strength	why-not-a-row: a trident's throw and its riptide push are one rule with two verbs. folds when body takes a thrown body and the push is a row
+TridentItem	row	module:engine/law/src/basis/body.rs::TRIDENT_RIPTIDE	a `RiptidePush` row of body (`base = 1.5`, `per_level = 0.75`), delegated by `items::{trident_spin_attack_strength, riptide_push}`
 MaceItem	row	table:combat_explosion.tsv#jar	a row of the combat table: a smash and a density bonus
 speed	row	table:attributes.tsv#row_walk	a row of the attribute table
 slowness	row	table:attributes.tsv#row_walk	a row of the attribute table
@@ -565,6 +565,8 @@ NameTagItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb tab
 # unplaced: engine/law/src/fluid.rs — its mechanism is placed by table:fluid_flow.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/footprint.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/interact.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/core.rs — player causal tick chain over basis::body::PLAYER_PARAMS; player is placed by module:engine/law/src/basis/body.rs::PLAYER_PARAMS
+# unplaced: engine/law/src/items.rs — item entity rest/burn scars and riptide wrapper over basis::body::ITEM and basis::body::TRIDENT_RIPTIDE
 # unplaced: engine/law/src/items_law.rs — its mechanism is placed by table:items_law.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/lib.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/light.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one

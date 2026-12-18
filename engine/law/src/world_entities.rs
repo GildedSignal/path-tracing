@@ -362,9 +362,9 @@ pub const fn eye_ends(life: i32) -> bool { life > EYE_LIFE }
 /// `<init>@111-141`'s `lifetime = 10 * (1 + flight)` plus `nextInt(6)` and `nextInt(7)`, and
 /// `dealExplosionDamage`'s `5.0f + 2.0f * explosions` (`@16-29`) over `inflate(5.0)` with the
 /// `distanceToSqr > 25.0` gate (`@77-104`).
-pub const ROCKET_LIFT: f64 = 0.04;
-pub const ROCKET_DRAG: f64 = 1.15;
-pub const ROCKET_BLOCKED_DRAG: f64 = 1.0;
+pub const ROCKET_LIFT: f64 = crate::basis::body::FIREWORK_ROCKET.lift;
+pub const ROCKET_DRAG: f64 = crate::basis::body::FIREWORK_ROCKET.drag;
+pub const ROCKET_BLOCKED_DRAG: f64 = crate::basis::body::FIREWORK_ROCKET.blocked_drag;
 pub const ROCKET_LIFETIME_STEP: i32 = 10;
 pub const ROCKET_FLIGHT_DRAWS: [i32; 2] = [6, 7];
 pub const ROCKET_DAMAGE: f32 = 5.0;
@@ -382,9 +382,7 @@ pub fn rocket_lifetime(random: &mut JavaRandom, flight_duration: i32) -> i32 {
 /// `tick@260-301`: an unattached rocket's velocity for the tick it moves. `isShotAtAngle` (a crossbow's
 /// rocket) skips the whole rewrite, and the drag is `1.0` while `horizontalCollision`.
 pub fn rocket_body(delta: Vec3, horizontal_collision: bool, shot_at_angle: bool) -> Vec3 {
-    if shot_at_angle { return delta; }
-    let drag = if horizontal_collision { ROCKET_BLOCKED_DRAG } else { ROCKET_DRAG };
-    Vec3::new(delta.x * drag, delta.y * drag, delta.z * drag).plus(Vec3::new(0.0, ROCKET_LIFT, 0.0))
+    crate::basis::body::FIREWORK_ROCKET.step(delta, horizontal_collision, shot_at_angle)
 }
 
 /// `dealExplosionDamage@0-29`: `5.0f + 2.0f * explosions`, or `0.0f` — which is the blast not happening at
@@ -411,11 +409,11 @@ pub fn rocket_hurt(explosions: usize, offset: Vec3, clear: bool) -> Option<f32> 
 /// `START_LIFE`, `DAMAGE_RADIUS` with the `6.0` its box reaches up (`tick@414-486`), `flashes =
 /// nextInt(3) + 1` (`<init>@31-44`), the `nextInt(10)` a re-light is tested against (`tick@327-343`), and
 /// `Entity.thunderHit`'s `5.0f` and eight seconds (`@17-37`).
-pub const BOLT_LIFE: i32 = 2;
+pub const BOLT_LIFE: i32 = crate::basis::clock::LIGHTNING_BOLT.initial_life;
 pub const BOLT_DAMAGE_RADIUS: f64 = 3.0;
 pub const BOLT_HEIGHT: f64 = 6.0;
 pub const BOLT_FLASHES: i32 = 3;
-pub const BOLT_FLASH_SPAN: i32 = 10;
+pub const BOLT_FLASH_SPAN: i32 = crate::basis::clock::LIGHTNING_BOLT.flash_span;
 pub const BOLT_DAMAGE: f32 = 5.0;
 pub const BOLT_IGNITE: f32 = 8.0;
 
@@ -462,13 +460,14 @@ impl Bolt {
         let struck = self.life == BOLT_LIFE;
         let spread = (struck && !self.visual_only).then(|| crate::weather::strike_fire_spread(difficulty));
         let mut tick = BoltTick { struck, fire: spread.filter(|s| *s > 0), alight: false, relit: false, gone: false };
-        self.life -= 1;
-        if self.life < 0 {
+        let (next_life, expired) = crate::basis::clock::LIGHTNING_BOLT.decay(self.life);
+        self.life = next_life;
+        if expired {
             if self.flashes == 0 {
                 tick.gone = true;
             } else if self.life < -random.next_int(BOLT_FLASH_SPAN) {
                 self.flashes -= 1;
-                self.life = 1;
+                self.life = crate::basis::clock::LIGHTNING_BOLT.relight_life;
                 self.seed = random.next_long();
                 tick.relit = true;
                 tick.fire = (!self.visual_only).then_some(0);
@@ -527,16 +526,16 @@ pub fn fire_sites(pos: BlockPos, spread: u32, random: &mut JavaRandom) -> Vec<Bl
 /// `OFFSET_Y` and `recalculateBoundingBox@21-24`: the knot sits a 0.5, 0.375, 0.5 above the fence's corner, in
 /// `EntityTypes.LEASH_KNOT@3503`'s `sized(0.375f, 0.5f)` box, whose box is `(x ± w/2, y .. y + h, z ± w/2)`
 /// around that anchor (`@40-107`); `getPickResult@379-385` hands back a lead.
-pub const KNOT_OFFSET_Y: f64 = 0.375;
-pub const KNOT_WIDTH: f64 = 0.375;
-pub const KNOT_HEIGHT: f64 = 0.5;
-pub const KNOT_DROP: &str = "minecraft:lead";
+pub const KNOT_OFFSET_Y: f64 = crate::decoration::LEASH_KNOT.offset_y;
+pub const KNOT_WIDTH: f64 = crate::decoration::LEASH_KNOT.width;
+pub const KNOT_HEIGHT: f64 = crate::decoration::LEASH_KNOT.height;
+pub const KNOT_DROP: &str = crate::decoration::LEASH_KNOT.drop;
 
 /// `recalculateBoundingBox@0-107`: the anchor the knot's box is built from.
-pub fn knot_anchor(pos: BlockPos) -> Vec3 { Vec3::new(pos[0] as f64 + 0.5, pos[1] as f64 + KNOT_OFFSET_Y, pos[2] as f64 + 0.5) }
+pub fn knot_anchor(pos: BlockPos) -> Vec3 { crate::decoration::LEASH_KNOT.anchor(pos) }
 
 /// `recalculateBoundingBox@40-107`: the `sized(0.375f, 0.5f)` box on that anchor.
-pub fn knot_box(pos: BlockPos) -> Aabb { box_at(knot_anchor(pos), KNOT_WIDTH / 2.0, 0.0, KNOT_HEIGHT) }
+pub fn knot_box(pos: BlockPos) -> Aabb { crate::decoration::LEASH_KNOT.aabb(pos) }
 
 /// `survives@246-257`: a knot lives while its own cell is still in `BlockTags.FENCES`.
 pub fn knot_survives(fence: bool) -> bool { fence }

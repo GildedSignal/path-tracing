@@ -638,7 +638,79 @@ impl BodyParams {
         let affine = self.as_affine();
         *p = affine.advance(order, v, Medium::Steady(in_water), friction, |delta| p.plus(delta));
     }
+
+    /// Pure `k = 1` steered kinematic step (`input -> move -> gravity -> air drag`) for
+    /// player/steered bodies with no world side effects or ambient RNG.
+    #[inline]
+    pub fn step_steered(&self, p: &mut Vec3, v: &mut Vec3, movement: Vec3, yaw: f32, accel: f32, friction: f32) {
+        *v = v.plus(input_vector(movement, accel, yaw));
+        *p = p.plus(*v);
+        *v = self.as_affine().after_move(*v, friction, |vel| vel.y -= self.g);
+    }
 }
+
+/// A powered flight body row (`FireworkRocketEntity`): multiplicative drag (or blocked drag on
+/// horizontal collision) plus vertical lift, skipped when shot at an angle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PoweredBody {
+    pub drag: f64,
+    pub blocked_drag: f64,
+    pub lift: f64,
+}
+
+impl PoweredBody {
+    #[inline]
+    pub fn step(self, delta: Vec3, horizontal_collision: bool, shot_at_angle: bool) -> Vec3 {
+        if shot_at_angle {
+            return delta;
+        }
+        let drag = if horizontal_collision { self.blocked_drag } else { self.drag };
+        Vec3::new(delta.x * drag, delta.y * drag, delta.z * drag).plus(Vec3::new(0.0, self.lift, 0.0))
+    }
+}
+
+pub const FIREWORK_ROCKET: PoweredBody = PoweredBody {
+    drag: 1.15,
+    blocked_drag: 1.0,
+    lift: 0.04,
+};
+
+/// A riptide thrown-boost row (`TridentItem.releaseUsing` + `EnchantmentHelper.getTridentSpinAttackStrength`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RiptidePush {
+    pub base_strength: f32,
+    pub per_level_above_first: f32,
+}
+
+impl RiptidePush {
+    #[inline]
+    pub fn strength(self, level: i32) -> f32 {
+        if level <= 0 {
+            0.0
+        } else {
+            self.base_strength + self.per_level_above_first * (level - 1) as f32
+        }
+    }
+
+    pub fn impulse(self, yaw: f32, pitch: f32, strength: f32) -> Vec3 {
+        let yaw_rad = (yaw * 0.017453292f32) as f64;
+        let pitch_rad = (pitch * 0.017453292f32) as f64;
+        let mut f1 = -crate::math::sin(yaw_rad) * crate::math::cos(pitch_rad);
+        let mut f2 = -crate::math::sin(pitch_rad);
+        let mut f3 = crate::math::cos(yaw_rad) * crate::math::cos(pitch_rad);
+        let f4 = crate::math::sqrt(f1 * f1 + f2 * f2 + f3 * f3);
+        let q = strength / f4;
+        f1 *= q;
+        f2 *= q;
+        f3 *= q;
+        Vec3::new(f1 as f64, f2 as f64, f3 as f64)
+    }
+}
+
+pub const TRIDENT_RIPTIDE: RiptidePush = RiptidePush {
+    base_strength: 1.5,
+    per_level_above_first: 0.75,
+};
 
 pub const PLAYER_PARAMS: BodyParams = BodyParams {
     d: LIVING.air_drag, a: 0.1, g: LIVING.gravity, drag_y: LIVING.drag_y,

@@ -805,6 +805,12 @@ pub mod scheduled {
         }
     }
 
+    /// Canonical `basis::clock::CellDeadline` for a scheduled turn's `(delay, priority)`.
+    #[inline]
+    pub const fn deadline(delay: i64, priority: TickPriority) -> crate::basis::clock::CellDeadline {
+        crate::basis::clock::CellDeadline::new(delay, priority)
+    }
+
     /// `DiodeBlock`: a repeater or a comparator — `powered` is the field, `FACING` is the **input**
     /// side, so the output leaves at `FACING.getOpposite()`. The repeater's delay is its `DELAY`
     /// setting doubled (`repeater_game_delay`); a comparator has no setting, so it reads the same

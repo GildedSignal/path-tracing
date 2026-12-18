@@ -192,8 +192,8 @@ pub fn eat_with_modifier(food_level: &mut i32, saturation: &mut f32, nutrition: 
 // ============================================================================
 
 /// `data/minecraft/enchantment/riptide.json`: `linear { base: 1.5, per_level_above_first: 0.75 }`.
-pub const RIPTIDE_BASE: f32 = 1.5;
-pub const RIPTIDE_PER_LEVEL_ABOVE_FIRST: f32 = 0.75;
+pub const RIPTIDE_BASE: f32 = crate::basis::body::TRIDENT_RIPTIDE.base_strength;
+pub const RIPTIDE_PER_LEVEL_ABOVE_FIRST: f32 = crate::basis::body::TRIDENT_RIPTIDE.per_level_above_first;
 /// `TridentItem.releaseUsing @351-358`: `startAutoSpinAttack(20, 8.0f, stack)`.
 pub const AUTO_SPIN_ATTACK_TICKS: i32 = 20;
 pub const AUTO_SPIN_ATTACK_DAMAGE: f32 = 8.0;
@@ -209,24 +209,14 @@ pub const SPIN_ATTACK_POSE_EYE_HEIGHT: f32 = 0.4;
 /// (`0.0` when `level <= 0`).
 #[inline]
 pub fn trident_spin_attack_strength(level: i32) -> f32 {
-    if level <= 0 { 0.0 } else { linear(RIPTIDE_BASE, RIPTIDE_PER_LEVEL_ABOVE_FIRST, level) }
+    crate::basis::body::TRIDENT_RIPTIDE.strength(level)
 }
 
 /// `TridentItem.releaseUsing` (`@216-347`): bit-exact Riptide impulse vector.
 /// Angles in degrees are multiplied by `0.017453292f` in `f32`, widened to `f64` for `Mth.sin`/`cos`,
 /// combined in `f32`, normalized by `Mth.sqrt` (`f32`), and scaled per-axis by `strength / f4`.
 pub fn riptide_push(yaw: f32, pitch: f32, strength: f32) -> Vec3 {
-    let yaw_rad = (yaw * 0.017453292f32) as f64;
-    let pitch_rad = (pitch * 0.017453292f32) as f64;
-    let mut f1 = -math::sin(yaw_rad) * math::cos(pitch_rad);
-    let mut f2 = -math::sin(pitch_rad);
-    let mut f3 = math::cos(yaw_rad) * math::cos(pitch_rad);
-    let f4 = math::sqrt(f1 * f1 + f2 * f2 + f3 * f3);
-    let q = strength / f4;
-    f1 *= q;
-    f2 *= q;
-    f3 *= q;
-    Vec3::new(f1 as f64, f2 as f64, f3 as f64)
+    crate::basis::body::TRIDENT_RIPTIDE.impulse(yaw, pitch, strength)
 }
 
 /// `Entity.push(DDD)` (`@0-42`): adds `impulse` to `velocity` iff all three components are finite.

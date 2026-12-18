@@ -677,7 +677,48 @@ impl StateId {
         let caps = &models().state_caps;
         (0..caps.len()).filter(move |&i| caps[i].contains(cap)).map(|i| StateId(i as u16))
     }
+    /// Cross-dimension / wormhole edge carried by portal cells, or `None` for non-portal cells.
+    #[inline]
+    pub fn wormhole_edge(self) -> Option<WormholeEdge> {
+        match self.block().name() {
+            "nether_portal" => Some(NETHER_PORTAL_EDGE),
+            "end_portal" => Some(END_PORTAL_EDGE),
+            "end_gateway" => Some(END_GATEWAY_EDGE),
+            _ => None,
+        }
+    }
 }
+
+/// Declarative cross-dimension / wormhole edge carried by portal blocks (`NetherPortalBlock`,
+/// `EndPortalBlock`, `EndGatewayBlock`), avoiding per-block silo glue.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WormholeEdge {
+    pub coord_scale_to_overworld: f64,
+    pub coord_scale_from_overworld: f64,
+    pub default_warmup_ticks: i32,
+    pub builds_exit: bool,
+}
+
+pub const NETHER_PORTAL_EDGE: WormholeEdge = WormholeEdge {
+    coord_scale_to_overworld: 8.0,
+    coord_scale_from_overworld: 0.125,
+    default_warmup_ticks: crate::portal::NETHER_PORTAL_DEFAULT_DELAY_TICKS,
+    builds_exit: true,
+};
+
+pub const END_PORTAL_EDGE: WormholeEdge = WormholeEdge {
+    coord_scale_to_overworld: 1.0,
+    coord_scale_from_overworld: 1.0,
+    default_warmup_ticks: 0,
+    builds_exit: true,
+};
+
+pub const END_GATEWAY_EDGE: WormholeEdge = WormholeEdge {
+    coord_scale_to_overworld: 1.0,
+    coord_scale_from_overworld: 1.0,
+    default_warmup_ticks: 0,
+    builds_exit: true,
+};
 
 impl ModelId {
     /// The row the law reads at `p`: shifted there for an offset model (bamboo, dripstone).
