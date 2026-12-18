@@ -1721,13 +1721,19 @@ impl<'a, W: World> SimWorld<'a, W> {
         let amount = b.fluid.raw_amount.unwrap_or(8);
         let falling = b.fluid.raw_falling.unwrap_or(false);
         let fluid = FluidCell { amount, falling, source: amount == 8 && !falling };
+        static BASE_STATES: std::sync::OnceLock<(StateId, StateId, StateId)> = std::sync::OnceLock::new();
+        let (stone, slime, honey) = *BASE_STATES.get_or_init(|| (
+            BlockId::of("stone").default_state(),
+            BlockId::of("slime_block").default_state(),
+            BlockId::of("honey_block").default_state(),
+        ));
         match b.fluid.kind {
             _ if b.air => StateId::AIR,
             FluidKind::Water => StateId::liquid("water", fluid),
             FluidKind::Lava => StateId::liquid("lava", fluid),
-            _ if b.slime => BlockId::of("slime_block").default_state(),
-            _ if b.inside == Inside::Honey => BlockId::of("honey_block").default_state(),
-            _ => BlockId::of("stone").default_state(),
+            _ if b.slime => slime,
+            _ if b.inside == Inside::Honey => honey,
+            _ => stone,
         }
     }
 

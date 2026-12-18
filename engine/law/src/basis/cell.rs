@@ -143,7 +143,7 @@ pub struct HookRow {
 
 pub struct Models {
     names: Vec<&'static str>,
-    rows: BTreeMap<&'static str, BlockId>,
+    rows: crate::math::FxMap<&'static str, BlockId>,
     states: Vec<States>,
     /// `STATE_TO_BLOCK` and `STATE_TO_MODEL`, by state id; a refused state has no model.
     state_block: Box<[BlockId]>,
@@ -288,7 +288,7 @@ pub fn models() -> &'static Models {
             names.push(name);
         }
         assert!(state_block.len() < u16::MAX as usize, "registry ids must fit in a StateId");
-        let rows: BTreeMap<_, _> = names.iter().enumerate().map(|(i, &n)| (n, BlockId(i as u16))).collect();
+        let rows: crate::math::FxMap<_, _> = names.iter().enumerate().map(|(i, &n)| (n, BlockId(i as u16))).collect();
         let (mut rules, mut rule_rows, mut rule_ids) = (Vec::new(), Vec::new(), BTreeMap::new());
         for line in jar_table!("rules.tsv").lines().filter(|line| !line.starts_with('#')) {
             let (_, row) = line.split_once('\t').expect("generated rule name");
@@ -342,8 +342,26 @@ fn digit(properties: &[(&'static str, Vec<&'static str>)], mut local: usize, nam
 impl BlockId {
     /// The block named `name` (`minecraft:` may be left out).
     pub fn of(name: &str) -> Self {
-        let full = if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") };
-        *models().rows.get(full.as_str()).unwrap_or_else(|| panic!("{full} is not a {MINECRAFT_VERSION} block"))
+        let m = models();
+        let hit = if name.contains(':') {
+            m.rows.get(name).copied()
+        } else if name.len() <= 86 {
+            let mut buf = [0u8; 96];
+            buf[..10].copy_from_slice(b"minecraft:");
+            buf[10..10 + name.len()].copy_from_slice(name.as_bytes());
+            let full = std::str::from_utf8(&buf[..10 + name.len()]).expect("valid utf8");
+            m.rows.get(full).copied()
+        } else {
+            let full = format!("minecraft:{name}");
+            m.rows.get(full.as_str()).copied()
+        };
+        hit.unwrap_or_else(|| {
+            if name.contains(':') {
+                panic!("{name} is not a {MINECRAFT_VERSION} block")
+            } else {
+                panic!("minecraft:{name} is not a {MINECRAFT_VERSION} block")
+            }
+        })
     }
     /// The name without `minecraft:`.
     pub fn name(self) -> &'static str {
@@ -393,8 +411,15 @@ impl StateId {
     }
     /// The state of `block` with `properties`, the rest at the default's values.
     pub fn of(block: BlockId, properties: &[(&str, &str)]) -> Self {
-        let name = models().names[block.0 as usize];
-        Self::parse(name, |p| properties.iter().find(|(k, _)| *k == p).map(|(_, v)| *v)).unwrap_or_else(|e| panic!("{name} {properties:?}: {e}"))
+        let m = models();
+        let s = &m.states[block.0 as usize];
+        let (mut local, mut place) = (0, 1);
+        for (p, values) in s.properties.iter().rev() {
+            let v = properties.iter().find(|(k, _)| *k == *p).map(|(_, v)| *v).or_else(|| digit(&s.properties, s.default as usize, p));
+            local += values.iter().position(|x| Some(*x) == v).unwrap_or_else(|| panic!("{} {properties:?}: state unknown to the {MINECRAFT_VERSION} table", m.names[block.0 as usize])) * place;
+            place *= values.len();
+        }
+        Self(s.first + local as u16)
     }
     pub fn block(self) -> BlockId { models().state_block[self.0 as usize] }
     /// The cell's three per-tick hook answers, read off its block's row.
@@ -701,7 +726,23 @@ impl StateId {
     pub const AIR: Self = Self(0);
 
     pub fn liquid(name: &str, cell: FluidCell) -> Self {
-        Self::of(BlockId::of(name), &[("level", &cell.legacy_level().to_string())])
+        const LEVEL_STR: [&str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"];
+        let lvl = cell.legacy_level() as usize;
+        if name == "water" {
+            static WATER_LEVELS: OnceLock<[StateId; 16]> = OnceLock::new();
+            return WATER_LEVELS.get_or_init(|| {
+                let block = BlockId::of("water");
+                std::array::from_fn(|i| StateId::of(block, &[("level", LEVEL_STR[i])]))
+            })[lvl];
+        }
+        if name == "lava" {
+            static LAVA_LEVELS: OnceLock<[StateId; 16]> = OnceLock::new();
+            return LAVA_LEVELS.get_or_init(|| {
+                let block = BlockId::of("lava");
+                std::array::from_fn(|i| StateId::of(block, &[("level", LEVEL_STR[i])]))
+            })[lvl];
+        }
+        Self::of(BlockId::of(name), &[("level", LEVEL_STR[lvl])])
     }
 
     pub fn direction(self, name: &str) -> Direction {

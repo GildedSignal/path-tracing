@@ -458,9 +458,8 @@ impl Default for SpatialCrowdIndex {
 
 impl SpatialCrowdIndex {
     pub fn new() -> Self {
-        let cap = 2048usize;
         Self {
-            table_keys: vec![0; cap], table_vals: vec![NO_SLOT; cap], table_gen: vec![0; cap],
+            table_keys: Vec::new(), table_vals: Vec::new(), table_gen: Vec::new(),
             generation: 1,
             heads: Vec::new(),
             next: Vec::new(),
@@ -469,7 +468,7 @@ impl SpatialCrowdIndex {
             sections: Vec::new(),
             spans: Vec::new(),
             large_entities: Vec::new(),
-            neighbor_scratch: Vec::with_capacity(64),
+            neighbor_scratch: Vec::new(),
         }
     }
 
@@ -479,10 +478,10 @@ impl SpatialCrowdIndex {
     }
 
     fn ensure_table_capacity(&mut self, needed_buckets: usize) {
-        if needed_buckets * 2 <= self.table_keys.len() {
+        if needed_buckets == 0 || needed_buckets * 2 <= self.table_keys.len() {
             return;
         }
-        let new_cap = (self.table_keys.len() * 2).max(needed_buckets * 4).next_power_of_two();
+        let new_cap = (self.table_keys.len() * 2).max(needed_buckets * 4).max(64).next_power_of_two();
         self.table_keys.resize(new_cap, 0); self.table_vals.resize(new_cap, NO_SLOT); self.table_gen.resize(new_cap, 0);
     }
 
@@ -490,7 +489,7 @@ impl SpatialCrowdIndex {
     /// must be copied — unlike `ensure_table_capacity`, which may drop the old table only because `rebuild`
     /// bumps the generation first and every old slot is already dead.
     fn grow_table(&mut self) {
-        let new_cap = (self.table_keys.len() * 2).next_power_of_two();
+        let new_cap = (self.table_keys.len() * 2).max(64).next_power_of_two();
         let (mut new_keys, mut new_vals, mut new_gen) = (vec![0u64; new_cap], vec![NO_SLOT; new_cap], vec![0u32; new_cap]);
         let mask = new_cap - 1;
         let epoch = self.generation;
@@ -540,6 +539,7 @@ impl SpatialCrowdIndex {
 
     #[inline]
     fn lookup_bucket(&self, cx: i32, cz: i32) -> Option<u32> {
+        if self.table_keys.is_empty() { return None; }
         let at = self.probe(Self::pack_cell(cx, cz));
         (self.table_gen[at] == self.generation).then(|| self.table_vals[at])
     }
