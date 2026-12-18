@@ -1545,13 +1545,15 @@ impl Mob {
             }
             // LeapAtTargetGoal.canUse, in the jar's order: a body nobody rides, a target, a squared
             // distance between four and sixteen, ground under the feet, and one draw in `reduced(5)`.
-            // The target is read (`mob.getTarget()`), never set — a target goal set it.
+            // The target is read (`mob.getTarget()`); where no target selector runs, the nearest body
+            // stands in — held in `pending_target` until `start` copies it for `leap` to read.
             Rule::Leap { .. } => {
                 if !self.on_ground { return false; }
                 let Some(t) = target_of(world, self, s) else { return false };
                 let distance = s.foes[t].position.minus(self.position).length_sqr();
                 if !(LEAP_NEAR..=LEAP_FAR).contains(&distance) { return false; }
                 if r.next_int(clock::reduced(LEAP_INTERVAL)) != 0 { return false; }
+                self.pending_target = Some(t);
                 true
             }
             // RangedAttackGoal.canUse: `target != null && target.isAlive()`, and nothing else — no draw,
@@ -1591,7 +1593,15 @@ impl Mob {
                 self.wanted = self.target.and_then(|t| foes.get(t)).map(|f| f.position);
             }
             // LeapAtTargetGoal.start: the goal writes the body's velocity and touches no navigation.
-            Rule::Leap { yd } => leap(self, foes, yd),
+            // The target `canUse` read is copied from `pending_target` first — where a target
+            // selector set `target`, the copy is the same body; where none ran, it is the nearest.
+            Rule::Leap { yd } => {
+                if self.pending_target.is_some() {
+                    self.target = self.pending_target;
+                    self.pending_target = None;
+                }
+                leap(self, foes, yd);
+            }
             // NearestAttackableTargetGoal.start: `mob.setTarget(targetMob)` — the target `canUse`
             // found, copied now that the selector has stopped the goals this one replaces.
             Rule::Hunt { .. } => { self.target = self.pending_target; self.pending_target = None; }
