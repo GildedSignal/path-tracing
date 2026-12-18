@@ -260,7 +260,9 @@ fn the_draw_refuses_the_water_and_lifts_out_of_the_solid() {
 /// table, `getFrictionInfluencedSpeed`'s acceleration, the sweep, the drag.
 #[test]
 fn both_kinds_obey_the_travel_recurrence() {
-    for (name, row) in KINDS {
+    // Ground rows only: a cube row's tick runs `CubeMobMoveControl` instead of the route, and its
+    // hop is what the nature scenarios judge.
+    for &(name, row) in KINDS.iter().filter(|(_, row)| row.control == mob::Control::Ground) {
         let world = ground();
         let mut m = Mob::new(row, Vec3::new(0.5, 0.0, 0.5), 0);
         m.on_ground = true;
@@ -435,6 +437,7 @@ fn a_third_kind_is_a_row() {
         fall_scale: 1.0,
         water_sensitive: false,
         hurt_teleport_roll: 0,
+        control: mob::Control::Ground,
     };
     let world = ground();
     let mut sheep = Mob::new(&SHEEP, Vec3::new(0.5, 0.0, 0.5), 3);
@@ -654,32 +657,33 @@ fn the_wander_stands_only_on_a_cell_that_renders_solid() {
 #[test]
 fn a_body_that_slides_past_its_waypoint_gives_it_up() {
     let world = ground();
+    let mut draws = Record::new(&[]);   // a ground steer takes no draw; an empty record names one
     // A cow is `0.9` wide, so its waypoint radius is `0.45` and a node half a block off in x is not
     // "reached" — the corner test is the only thing that can give it up.
     let mut m = Mob::new(&COW, Vec3::new(2.0, 0.0, 2.5), 0);
     m.on_ground = true;
     // Half a block east (`0.25` squared, inside `0.7`) with the node after it west, past the body.
     m.route = vec![[2.5, 0.0, 2.5], [1.5, 0.0, 2.5]];
-    m.steer(&world);
+    m.steer(&world, &mut draws);
     assert_eq!(m.route, vec![[1.5, 0.0, 2.5]], "the waypoint behind the body is given up");
     // The node after it is nearer than the waypoint but ahead of the body: `normalize(b)·normalize(a)`
     // is positive, so the body keeps walking at the waypoint it has not reached.
     m = Mob::new(&COW, Vec3::new(2.0, 0.0, 2.0), 0);
     m.on_ground = true;
     m.route = vec![[3.5, 0.0, 2.5], [2.5, 0.0, 2.5]];
-    m.steer(&world);
+    m.steer(&world, &mut draws);
     assert_eq!(m.route, vec![[3.5, 0.0, 2.5], [2.5, 0.0, 2.5]], "a node ahead of the body is not cut to");
     // Behind the body, and nearer than the waypoint: `|b|² < |a|²` carries it alone.
     m.route = vec![[3.5, 0.0, 2.5], [1.5, 0.0, 2.5]];
-    m.steer(&world);
+    m.steer(&world, &mut draws);
     assert_eq!(m.route, vec![[1.5, 0.0, 2.5]], "the way the body came is given up");
     // Two and a half blocks out: `Vec3.closerThan(next, 2.0)` is strict, and nothing is asked.
     m.route = vec![[4.5, 0.0, 2.5], [4.5, 0.0, 1.5]];
-    m.steer(&world);
+    m.steer(&world, &mut draws);
     assert_eq!(m.route.len(), 2, "past two blocks the corner is not the body's to cut");
     // A route of one node has no node after it to turn on.
     m.route = vec![[4.5, 0.0, 2.5]];
-    m.steer(&world);
+    m.steer(&world, &mut draws);
     assert_eq!(m.route, vec![[4.5, 0.0, 2.5]], "the last node is never given up by the corner test");
 }
 
