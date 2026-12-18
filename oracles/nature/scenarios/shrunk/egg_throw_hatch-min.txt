@@ -1,0 +1,10 @@
+# egg_throw_hatch-min: the smallest world that still parts where egg_throw_hatch.txt does (oracles/nature/shrink.sh)
+# signature: FAIL chicken: its random parts at tick #: the law took # LCG steps more than nature 
+# source: 7 lines, 496 cells; here: 7 lines, 1 cells
+box -3 -2 -3 32 10 18
+ticks 12
+seed 577215664901532861
+fill 22 0 8 22 0 8 minecraft:stone
+at 0 player 8.5 1 8.5 270 0
+at 0 hold 0 minecraft:egg 16
+at 1 use main
