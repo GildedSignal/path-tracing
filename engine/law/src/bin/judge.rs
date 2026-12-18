@@ -1115,12 +1115,11 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Re
     law.world.set_seed(s.seed);
     let mut seeded = 0usize;
     // `freshFight`: the End's fight at `BlockPos.ZERO`, made where nature makes it (after the level's
-    // seed, before the build), and the dragon its first `trySpawnNewDragon` makes. The island, its
-    // spikes' crystals and the arena's player are worldgen and nature's setup, which the law does not
-    // make: the game names that parting.
+    // seed, before the build); the dragon is the fight's first tick's, and `adopt` lists it. The
+    // island, its spikes' crystals and the arena's player are worldgen and nature's setup, which the
+    // law does not make: the game names that parting.
     if s.arena {
-        let dragon = law.world.setup_end_arena([0, 0, 0]);
-        law.push("ender_dragon", Held::Living(dragon));
+        law.world.setup_end_arena([0, 0, 0]);
     }
     // The flat preset is the overworld's: the nether and the end hold what the scenario builds.
     if dim == Dim::Overworld {

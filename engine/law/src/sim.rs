@@ -5360,30 +5360,19 @@ impl<'a, W: World> SimWorld<'a, W> {
             state.with(name, if burns(self.cell(dir.relative_by(pos, 1))) { "true" } else { "false" })
         })
     }
-
-    /// `EnderDragonFight.<init>` and its first `trySpawnNewDragon`: the fight's counters and the
-    /// dragon it makes at `origin + (0, 128, 0)` facing one `nextFloat * 360` of the level's random.
-    /// Returns the dragon's index in [`SimWorld::living_entities`].
-    ///
-    /// The dragon it makes is [`crate::mob`]'s box with the sweep off (`EnderDragon.<init>@274`) and
-    /// the tick state [`crate::dragon::Dragon`] carries: the flight ([`crate::dragon::fly_step`])
-    /// moves it, and the crystal scan and heal are its own tick's.
-    pub fn setup_end_arena(&mut self, origin: BlockPos) -> usize {
+    /// `EnderDragonFight.init(level, seed, origin)`: the fight's counters, and its boss bar's
+    /// `Mth.createInsecureUUID(level.getRandom())` — two `nextLong` (four LCG steps) of the level's
+    /// random, before any tick. The fight makes no dragon here: its first tick does
+    /// ([`SimWorld::tick_arena`], `createNewDragon`), before the entities, so the dragon takes its
+    /// first tick in the tick it is born.
+    pub fn setup_end_arena(&mut self, origin: BlockPos) {
         self.arena = Some(SimArena {
             origin,
             fight: crate::dragon::Fight::new(),
             dragon: None,
             players: 0,
         });
-        let mut e = SimLivingEntity::of_kind("minecraft:ender_dragon")
-            .expect("mob::KINDS holds ender_dragon, so of_kind answers it");
-        e.position = crate::dragon::spawn_point(origin);
-        e.yaw = crate::dragon::spawn_yaw(&mut self.random);
-        let dragon = self.spawn_living(e);
-        if let Some(arena) = self.arena.as_mut() {
-            arena.dragon = Some(dragon);
-        }
-        dragon
+        crate::items::body_identity_draws(&mut self.random);
     }
 
     /// The next id nature's counter would hand out (`ServerLevel.getNextEntityId`): one counter for
@@ -7747,6 +7736,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         self.turn_scratch = scratch;
 
+        // `ServerLevel.tick`: the End's fight ticks before the entity list — its counters, the player
+        // scan and the dragon it makes, which is listed before the pass and so takes its first tick
+        // now. The dragon's own tick, `checkCrystals` included, is the living pass
+        // ([`SimWorld::tick_dragon`]).
+        let arena_ticks = self.tick_arena();
         // The entity passes are one list in the jar, walked from a snapshot: what is born in the
         // phase but after its own pass waits for the next tick (see `entity_phase`). A body born
         // in the cells' or the fluids' phase does not wait: the pass has not begun.
@@ -7760,9 +7754,6 @@ impl<'a, W: World> SimWorld<'a, W> {
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
         self.land_struck();
         self.tick_bullets();
-        // The fight's own column — the respawn counter and the player scan. The dragon's tick,
-        // `checkCrystals` included, is the living pass above ([`SimWorld::tick_dragon`]).
-        let arena_ticks = self.tick_arena();
         self.check_world_hooks();
         self.entity_phase = false;
 
