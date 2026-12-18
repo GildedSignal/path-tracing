@@ -143,7 +143,7 @@ fn nbt_vec(nbt: &str, name: &str) -> Option<Vec3> {
 }
 
 /// The stack a `summon minecraft:item … {Item:{id:"minecraft:stone",count:1}}` carries: the law names
-/// a body by its stack, and the count is no field it has.
+/// a body by its item; the count is read beside it (`summon_body`).
 fn nbt_stack(nbt: &str) -> Option<&'static str> {
     let id = nbt_field(nbt_field(nbt, "Item")?, "id")?.trim_matches('"');
     id.starts_with("minecraft:").then(|| leak(id))
@@ -450,12 +450,13 @@ impl<'a> Law<'a> {
             self.world.living_entities[i].yaw = yaw;
             return Ok(self.push(kind, Held::Living(i)));
         }
-        if kind == "ender_pearl" {
+        // A thrown item body (a pearl, a snowball, an egg) is the one `ThrowableProjectile` body.
+        if let Some(thrown) = law::sim::Thrown::of_item(&format!("minecraft:{kind}")) {
             let state = law::pearl::PearlState::new(at, motion).snapped_to(yaw);
             // `Entity`'s constructor creates the body's own random: one unseeded source, whose seed the
             // trace names at first sight and `adopt` sets.
             let random = law::math::JavaRandom::new(self.world.unseeded_seed());
-            self.world.pearls.push(law::sim::SimPearl { state, owner_idx: None, removed: false, random });
+            self.world.pearls.push(law::sim::SimPearl { state, owner_idx: None, removed: false, random, kind: thrown });
             return Ok(self.push(kind, Held::Pearl(self.world.pearls.len() - 1)));
         }
         if kind == "item" {
@@ -465,6 +466,9 @@ impl<'a> Law<'a> {
                 format!("summon {kind}: no Item tag to name the law's body by")
             })?;
             let i = self.world.spawn_item_loaded(at, stack, Some(motion), Some(yaw));
+            // `ItemStack.CODEC`'s `count`, one when the tag names none.
+            let count = nbt.and_then(|n| nbt_field(nbt_field(n, "Item")?, "count")).and_then(nbt_number);
+            self.world.items[i].count = count.map_or(1, |c| c as i32);
             return Ok(self.push(kind, Held::Item(i)));
         }
         let mut e = law::sim::SimLivingEntity::of_kind(kind)
@@ -540,10 +544,21 @@ impl<'a> Law<'a> {
                     self.discard(i)?;
                 }
             }
+            // `DamageCommand`: `damage <targets> <amount> [type]`, `generic` when no type is named, and
+            // the body's own `hurtServer`. The types played are the ones with no source position and in
+            // `#no_knockback`, so no knockback is owed; any other is refused by name.
             "damage" => {
                 let amount = d(2)? as f32;
+                let attacker = match arg(3).trim_start_matches("minecraft:") {
+                    "" | "generic" => law::dragon::Attacker::Other,
+                    "explosion" | "player_explosion" => law::dragon::Attacker::Explosion,
+                    other => return Err(format!("cmd damage: type {other} the judge cannot play (knockback or a source)")),
+                };
+                if w.len() > 4 {
+                    return Err(format!("cmd damage: {} (a source entity) the judge cannot play", arg(4)));
+                }
                 for i in self.targets(verb, w.get(1).copied())? {
-                    self.hurt(i, amount, verb)?;
+                    self.hurt(i, amount, attacker, verb)?;
                 }
             }
             // `data merge block x y z {…}` writes a block entity's tags (a furnace's slots): the law
@@ -625,14 +640,19 @@ impl<'a> Law<'a> {
                 }
             }
             // `ServerLevel.setWeatherParameters` writes the level's four sky numbers; `SimWorld` holds
-            // no sky, so the law's weather stays where it is and the game judges what the rain reaches.
+            // no sky, so the law plays the duration's draw and the game judges what the rain reaches.
             "weather" => {
-                if !matches!(arg(1), "clear" | "rain" | "thunder") {
-                    return Err(format!("cmd weather: {} the judge cannot read as weather", arg(1)));
-                }
-                if !arg(2).is_empty() && arg(2).parse::<i32>().is_err() {
-                    return Err(format!("cmd weather: duration {} the judge cannot read", arg(2)));
-                }
+                let row = match arg(1) {
+                    "clear" => law::weather::RAIN_DELAY,
+                    "rain" => law::weather::RAIN_DURATION,
+                    "thunder" => law::weather::THUNDER_DURATION,
+                    other => return Err(format!("cmd weather: {other} the judge cannot read as weather")),
+                };
+                let duration = match arg(2) {
+                    "" => None,
+                    d => Some(d.parse::<i32>().map_err(|_| format!("cmd weather: duration {d} the judge cannot read"))?),
+                };
+                self.world.weather_command(row, duration);
             }
             other => return Err(format!("cmd {other}: the judge cannot play it")),
         }
@@ -722,17 +742,18 @@ impl<'a> Law<'a> {
         Ok(())
     }
 
-    /// `DamageCommand`: `LivingEntity.hurtServer(level, source, amount)`. The chain that turns an
-    /// amount into a health delta — armour, effects, `invulnerableTime`, the higher-hit override — is
-    /// another module's row, and the law's body does not carry its inputs yet, so the judge writes the
-    /// amount the command names. The game holds the law to it wherever the law reports `Health`, which
-    /// is the negative control today: what this parts on is the frontier's.
-    fn hurt(&mut self, i: usize, amount: f32, verb: &str) -> Result<(), String> {
+    /// `DamageCommand`: the body's own `hurtServer(level, source, amount)`. A living body takes
+    /// [`law::sim::SimWorld::hurt_living`] — the hold, the health, the hurt sound's two draws, and the
+    /// dragon's own gate in front of them; a crystal its own rule. The player's chain (armour,
+    /// effects, the totem) is another module's row, so on the player the judge writes the amount.
+    fn hurt(&mut self, i: usize, amount: f32, attacker: law::dragon::Attacker, verb: &str) -> Result<(), String> {
         match self.entities[i].1 {
+            // `EndCrystal.hurtServer`: the crystal's own rule, the blow and the burst.
+            Held::Living(body) if self.entities[i].0 == "end_crystal" => {
+                self.world.hurt_end_crystal(body, false);
+            }
             Held::Living(body) => {
-                let e = &mut self.world.living_entities[body];
-                e.health = (e.health - amount).max(0.0);
-                e.alive = e.health > 0.0;
+                self.world.hurt_living(body, amount, attacker);
             }
             Held::Player => {
                 let p = self.world.player.as_mut().expect("a placed player");
@@ -854,7 +875,7 @@ impl<'a> Law<'a> {
             let e = &w.tnt[i];
             (!e.removed).then_some((Some(e.id), "tnt", Held::Tnt(i)))
         });
-        walk(&mut s[3], w.pearls.len(), &|i| (!w.pearls[i].removed).then_some((None, "ender_pearl", Held::Pearl(i))));
+        walk(&mut s[3], w.pearls.len(), &|i| (!w.pearls[i].removed).then_some((None, w.pearls[i].kind.name(), Held::Pearl(i))));
         walk(&mut s[4], w.arrows.len(), &|i| (!w.arrows[i].removed).then_some((None, "arrow", Held::Arrow(i))));
         walk(&mut s[5], w.living_entities.len(), &|i| {
             let e = &w.living_entities[i];
@@ -897,9 +918,11 @@ impl<'a> Law<'a> {
                 let c = &self.world.carts[i];
                 (c.cart.position, c.cart.velocity, c.facing.yaw, c.on_ground, c.removed, format!("{:x}", c.random.state()))
             }
+            // `Entity.onGround` is written by `Entity.move` alone, and an arrow's `stepMoveAndHit`
+            // places it with `setPos`: stuck in a wall or a floor, it is never on the ground.
             Held::Arrow(i) => {
                 let a = &self.world.arrows[i];
-                (a.state.pos, a.state.vel, a.yaw, a.state.in_ground, a.removed, format!("{:x}", a.random.state()))
+                (a.state.pos, a.state.vel, a.yaw, false, a.removed, format!("{:x}", a.random.state()))
             }
             Held::Bullet(i) => {
                 let b = &self.world.bullets[i];
@@ -1086,16 +1109,17 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Re
     let base = BoxWorld::default();
     let mut law = Law { world: SimWorld::new(&base), entities: vec![], seen: [0; 7], ox, oz };
     law.world.game_time = start_time;
+    // The level every op plays in: its surface row, and the End's fight a crystal's tick reads.
+    law.world.enter_level(&s.dim).ok_or_else(|| format!("dim {}: no level the law knows", s.dim))?;
     // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
     law.world.set_seed(s.seed);
     let mut seeded = 0usize;
     // `freshFight`: the End's fight at `BlockPos.ZERO`, made where nature makes it (after the level's
-    // seed, before the build), and the dragon its first `trySpawnNewDragon` makes. The island, its
-    // spikes' crystals and the arena's player are worldgen and nature's setup, which the law does not
-    // make: the game names that parting.
+    // seed, before the build); the dragon is the fight's first tick's, and `adopt` lists it. The
+    // island, its spikes' crystals and the arena's player are worldgen and nature's setup, which the
+    // law does not make: the game names that parting.
     if s.arena {
-        let dragon = law.world.setup_end_arena([0, 0, 0]);
-        law.push("ender_dragon", Held::Living(dragon));
+        law.world.setup_end_arena([0, 0, 0]);
     }
     // The flat preset is the overworld's: the nether and the end hold what the scenario builds.
     if dim == Dim::Overworld {

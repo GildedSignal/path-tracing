@@ -167,6 +167,23 @@ pub fn pearl_tick(
     pearl_tick_at(crate::basis::cell::DATA_VERSION, world, pearl, entities, owner_teleportable)
 }
 
+/// One `ThrowableProjectile.tick` (`@0-93`) of any thrown item body — the pearl, the snowball and the
+/// egg share it: `old_pos` and the age, the row's `G D M` with the ray inside the move, `setPos` onto
+/// the hit point or the moved one, then `updateRotation`, which reads the gravity and drag this tick
+/// left (the pitch has no field). Answers the hit; what a hit does is the kind's own `onHit`.
+pub fn throwable_flight(world: &impl World, body: &mut PearlState, entities: &[Target]) -> Hit {
+    body.old_pos = body.pos;
+    body.yaw_old = body.yaw;
+    body.tick_count += 1;
+    let (hit, endpoint) = THROWABLE.advance(Order::GravityDragMove, &mut body.vel, Medium::Steady(body.in_water), 1.0, |delta| {
+        trace(world, body.pos, delta, body.tick_count, (PEARL_WIDTH, PEARL_HEIGHT), entities)
+    });
+    body.pos = endpoint;
+    let (yaw, _pitch) = facing(body.vel);
+    body.yaw = lerp_rotation(body.yaw_old, yaw);
+    hit
+}
+
 /// [`pearl_tick`] at an explicit `DataVersion`: `ThrownEnderpearl.onHit`'s transition depends on the
 /// release alone. 26.2 hands it the owner's own velocity — `Relative.union(ROTATION, DELTA)` for a
 /// server player, `owner.getDeltaMovement()` for any other owner — and the owner keeps it; 26.3 hands
@@ -178,17 +195,7 @@ pub fn pearl_tick_at(
     entities: &[Target],
     owner_teleportable: bool,
 ) -> Option<PearlLanding> {
-    pearl.old_pos = pearl.pos;
-    pearl.yaw_old = pearl.yaw;
-    pearl.tick_count += 1;
-    // `ThrowableProjectile.tick @53-58`: the row's `G D M` with the ray inside the move, `setPos`
-    // onto the hit point or the moved one, then `updateRotation`, which reads the gravity and drag
-    // this tick left. The pitch has no field.
-    let (hit, endpoint) = THROWABLE.advance(Order::GravityDragMove, &mut pearl.vel, Medium::Steady(pearl.in_water), 1.0, |delta| trace(world, pearl.pos, delta, pearl.tick_count, (PEARL_WIDTH, PEARL_HEIGHT), entities));
-    pearl.pos = endpoint;
-    let (yaw, _pitch) = facing(pearl.vel);
-    pearl.yaw = lerp_rotation(pearl.yaw_old, yaw);
-
+    let hit = throwable_flight(world, pearl, entities);
     (hit != Hit::Miss && owner_teleportable).then(|| PearlLanding {
         teleport_pos: pearl.old_pos,
         reset_fall_distance: true,

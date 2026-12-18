@@ -126,14 +126,15 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
             hit.get_or_insert(tick);
             continue;
         }
+        // `AbstractArrow.tick @398-484`: a flying arrow turns toward the velocity it starts the move
+        // with, before the move and its drag — the bare arrow's own, read before its tick.
+        let facing = bare.vel;
         assert!(arrow_free_tick(&mut bare, false, false));
         let got = world.arrows[arrow].state;
         assert_eq!(bits(got.pos), bits(bare.pos), "the world's arrow parts from the law at tick {tick}");
         assert_eq!(bits(got.vel), bits(bare.vel), "its velocity parts at tick {tick}");
         assert_eq!(got.in_ground, bare.in_ground);
-        // `AbstractArrow.tick @398-484`: the facing turns toward the move the tick made, and a bare
-        // arrow's own move is the one it turns toward here.
-        let (x_rot, y_rot) = arrow_face(bare_pitch, bare_yaw, got.vel, false);
+        let (x_rot, y_rot) = arrow_face(bare_pitch, bare_yaw, facing, false);
         (bare_pitch, bare_yaw) = (x_rot, y_rot);
         assert_eq!(world.arrows[arrow].pitch.to_bits(), bare_pitch.to_bits(), "the pitch at tick {tick}");
         assert_eq!(world.arrows[arrow].yaw.to_bits(), bare_yaw.to_bits(), "the yaw at tick {tick}");
@@ -157,30 +158,31 @@ fn the_end_arena_ticks_the_fight_the_dragon_and_its_crystals() {
     let mut world = SimWorld::new(&base);
     let near = world.summon_end_crystal(Vec3::new(0.5, 128.0, 0.5), Vec3::default());
     let far = world.summon_end_crystal(Vec3::new(20.5, 128.0, 0.5), Vec3::default());
-    let dragon_body = world.setup_end_arena(dragon::ORIGIN);
+    world.setup_end_arena(dragon::ORIGIN);
+    // `EnderDragonFight.init` makes the fight and no dragon: the fight's first tick does.
+    assert_eq!(world.arena.as_ref().expect("setup_end_arena makes the fight").dragon, None);
 
-    // `createNewDragon @84-@130`: `origin + (0, 128, 0)` and one `nextFloat * 360` of the level's.
-    let arena = world.arena.as_ref().expect("setup_end_arena makes the fight");
-    assert_eq!(arena.dragon, Some(dragon_body));
-    let body = &world.living_entities[dragon_body];
-    assert_eq!(bits(body.position), bits(dragon::spawn_point(dragon::ORIGIN)));
-    let mut level = law::math::JavaRandom::new(0);
-    assert_eq!(body.yaw.to_bits(), dragon::spawn_yaw(&mut level).to_bits(), "the spawn's own draw");
-    assert_eq!(body.health, dragon::MAX_HEALTH);
-    assert!(body.no_physics && !body.apply_gravity, "EnderDragon.<init>@274 turns the sweep off");
-    assert!(body.dragon.is_some(), "the dragon carries its own tick state; the scan below is its own");
-
-    // The body the world was given is short of its maximum, so the heal has something to do.
-    world.living_entities[dragon_body].health = 100.0;
     // The player the fight's own scan counts: `findAlivePlayers` reads the server players the level
     // holds, and the law's is the scenario's one body, well inside the 192 blocks it reaches.
     world.player = Some(SimPlayer::at(Vec3::new(0.5, 40.0, 0.5), 0.0, 0.0));
 
     let (mut player_scans, mut crystal_scans) = (0usize, 0usize);
     let mut found = None;
+    let mut dragon_body = usize::MAX;
     for tick in 1..=200 {
         let summary = world.step_tick();
         assert_eq!(summary.arena_ticks, 1, "the fight ticks once per world tick, at tick {tick}");
+        if tick == 1 {
+            // `createNewDragon`, run by the fight before the entity list: the dragon is born and takes
+            // its first tick in the same world tick.
+            dragon_body = world.arena.as_ref().unwrap().dragon.expect("the fight's first tick makes the dragon");
+            let body = &world.living_entities[dragon_body];
+            assert_eq!(body.health, dragon::MAX_HEALTH);
+            assert!(body.no_physics && !body.apply_gravity, "EnderDragon.<init>@274 turns the sweep off");
+            assert!(body.dragon.is_some(), "the dragon carries its own tick state; the scan below is its own");
+            // The body is short of its maximum, so the heal has something to do.
+            world.living_entities[dragon_body].health = 100.0;
+        }
         let (tick_count, players, crystals, nearest) = {
             let arena = world.arena.as_ref().expect("still there");
             let d = world.living_entities[dragon_body].dragon.as_ref().expect("the dragon carries its tick");

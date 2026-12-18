@@ -27,6 +27,8 @@ impl Blast {
     pub const TNT: Self = Self { power: ExplosionProfile::tnt().radius, fire: false, source: Source::Tnt };
     /// `BedBlock.useWithoutItem` (`BedRule`): power `5.0f` with fire, at the block's centre.
     pub const BED: Self = Self { power: crate::player::death::BAD_RESPAWN_EXPLOSION_RADIUS, fire: true, source: Source::Block };
+    /// `EndCrystal.hurtServer`: `explode(this, …, 6.0f, false, BLOCK)` at the crystal's feet.
+    pub const END_CRYSTAL: Self = Self { power: crate::crystal::RADIUS, fire: crate::crystal::FIRE, source: Source::Block };
     /// `RespawnAnchorBlock.useWithoutItem`: the bed's row exactly — one blast, two causes.
     pub const RESPAWN_ANCHOR: Self = Self::BED;
 
@@ -119,11 +121,13 @@ pub fn damage(power: f32, dist_sqr: f64, exposure: f32) -> f32 {
 // destruction, below) when the block interaction is not `KEEP`, and `createFire` when the burst
 // carries fire. `SimWorld::execute_blast` wires the phases; this file holds the pure rows.
 //
-// The block interaction every cause the law plays maps to is `DESTROY` (`ServerLevel.explode`'s
-// switch over `Level.ExplosionInteraction`: `TNT` reads the `tntExplosionDropDecay` gamerule and
-// `BLOCK` the `blockExplosionDropDecay` one, both false by default, and `getDestroyType` answers
-// `DESTROY` for false), so no `EXPLOSION_RADIUS` loot parameter is ever written and
-// `survives_explosion` passes without a draw (`ExplosionCondition.test`: absent parameter, true).
+// The block interaction is `ServerLevel.explode`'s switch over `Level.ExplosionInteraction`: `TNT`
+// reads `tnt_explosion_drop_decay` (default false: `DESTROY`, no `EXPLOSION_RADIUS` loot parameter,
+// `survives_explosion` passes without a draw), while `BLOCK` and `MOB` read
+// `block_explosion_drop_decay` and `mob_explosion_drop_decay` (both default true: `DESTROY_WITH_DECAY`,
+// so each stack survives `nextFloat() <= 1/radius`). That draw is on the loot table's own
+// `RandomSequence`, which the law does not hold and nature never resets between scenarios: a crystal's,
+// a bed's or an anchor's drops are paid here as if every stack survived, and the game names it.
 
 /// `Block.getExplosionResistance`, dumped from the 26.2 jar for every block in registry order —
 /// the order `states.tsv` lists them, which is `BlockId`'s order — as raw f32 bits.

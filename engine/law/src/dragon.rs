@@ -333,6 +333,9 @@ impl Fight {
 // The body's own rows: the move and the two hit rules; the head is the one box that takes a blow whole.
 
 pub const HEAD: usize = 0;
+/// `EnderDragon.body`, the third of the parts (`head`, `neck`, `body`, …): the one
+/// `hurtServer` hands every blow that names the dragon itself, a command's among them.
+pub const BODY: usize = 2;
 
 /// `Entity.move`'s `noPhysics` branch (`@0-@58`): the body takes the whole delta, no clip is asked and
 /// all four collision flags stay false.
