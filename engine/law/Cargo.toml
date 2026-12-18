@@ -33,3 +33,7 @@ path = "../../oracles/1.9e-fluid-flow-oracle/compare.rs"
 
 [dev-dependencies]
 world = { path = "../world" }
+
+[[bench]]
+name = "speedometer"
+harness = false

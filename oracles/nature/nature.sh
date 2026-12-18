@@ -33,7 +33,10 @@ if [ ${#misses[@]} -gt 0 ]; then
   work=$(mktemp -d "$root/w.XXXXXX")   # unique per run: two batches never share a directory
   echo "nature: ${#misses[@]} of $# scenarios not cached; running them on $version" >&2
   # run.sh is told the jar this key was built from, so a wrong trace can never wear this key
-  NATURE_VERSION="$version" NATURE_JAR="$jar" NATURE_WORK="$work" bash "$here/run.sh" "${misses[@]}" > "$work/all.trace" 2>/dev/null
+  : > "$work/all.trace"
+  for ((i=0; i<${#misses[@]}; i+=150)); do
+    NATURE_VERSION="$version" NATURE_JAR="$jar" NATURE_WORK="$work" bash "$here/run.sh" "${misses[@]:i:150}" >> "$work/all.trace" 2>/dev/null
+  done
   # One trace per scenario: S <name> ... Z <name>, or its X line.
   for s in "${misses[@]}"; do
     name=$(basename "$s"); k=${key_of["$s"]}

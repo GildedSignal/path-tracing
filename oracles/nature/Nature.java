@@ -505,6 +505,9 @@ public class Nature {
       resetEntityIds(); // a body's id is a counter of the whole JVM, and a resting item's move is phased by it
       net.minecraft.world.level.levelgen.RandomSupport.judgeReset(seed); // every unseeded source the scenario creates repeats
       level.getRandom().setSeed(seed);
+      // Saved random sequences (loot tables, explosion drop decay) persist on MinecraftServer across pooled
+      // scenarios; clear them beside level.random so each scenario starts from a clean sequence map.
+      server.getRandomSequences().clear();
       if (arena) freshFight(seed);
       for (String[] w : build) op(w, 2 | 16 | 32); // no neighbour or shape updates, no drops
       if (arena) arenaPlayer(16, 16);
