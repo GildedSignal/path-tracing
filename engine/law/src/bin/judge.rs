@@ -629,14 +629,19 @@ impl<'a> Law<'a> {
                 }
             }
             // `ServerLevel.setWeatherParameters` writes the level's four sky numbers; `SimWorld` holds
-            // no sky, so the law's weather stays where it is and the game judges what the rain reaches.
+            // no sky, so the law plays the duration's draw and the game judges what the rain reaches.
             "weather" => {
-                if !matches!(arg(1), "clear" | "rain" | "thunder") {
-                    return Err(format!("cmd weather: {} the judge cannot read as weather", arg(1)));
-                }
-                if !arg(2).is_empty() && arg(2).parse::<i32>().is_err() {
-                    return Err(format!("cmd weather: duration {} the judge cannot read", arg(2)));
-                }
+                let row = match arg(1) {
+                    "clear" => law::weather::RAIN_DELAY,
+                    "rain" => law::weather::RAIN_DURATION,
+                    "thunder" => law::weather::THUNDER_DURATION,
+                    other => return Err(format!("cmd weather: {other} the judge cannot read as weather")),
+                };
+                let duration = match arg(2) {
+                    "" => None,
+                    d => Some(d.parse::<i32>().map_err(|_| format!("cmd weather: duration {d} the judge cannot read"))?),
+                };
+                self.world.weather_command(row, duration);
             }
             other => return Err(format!("cmd {other}: the judge cannot play it")),
         }

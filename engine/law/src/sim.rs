@@ -7585,6 +7585,15 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.day_time = ticks;
         ticks
     }
+
+    /// `/weather clear|rain|thunder [duration]`: `WeatherCommand.getDuration` samples the row's
+    /// `UniformInt` on the **level's** random when no duration is given (`-1`) — `RAIN_DELAY` for
+    /// clear, `RAIN_DURATION` for rain, `THUNDER_DURATION` for thunder — and hands the result to
+    /// `setWeatherParameters`. The world holds no sky yet, so the draw is the command's whole effect
+    /// here; the duration it lands on is returned.
+    pub fn weather_command(&mut self, row: (i32, i32), duration: Option<i32>) -> i32 {
+        duration.unwrap_or_else(|| self.random.next_int_between_inclusive(row.0, row.1))
+    }
     /// The daylight detectors' beat: `DaylightDetectorBlock.tickEntity` (`@0-19`) asks
     /// `getGameTime() % 20 == 0` before it reads the sky and the clock, so the cadence is the world's
     /// ([`crate::sensors::daylight::beats`]) and the row is that module's.
