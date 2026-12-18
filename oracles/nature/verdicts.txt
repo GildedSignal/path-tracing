@@ -121,7 +121,7 @@ boat_drop.txt PASS
 boat_on_water.txt PASS
 bow_full_draw.txt FAIL
 bow_threshold_shot-min.txt FAIL
-bow_threshold_shot.txt FAIL
+bow_threshold_shot.txt PASS
 box_01-min.txt PASS
 box_01.txt PASS
 box_02.txt PASS
@@ -174,7 +174,7 @@ breaks_on_contact_frogspawn.txt PASS
 brewing_bottles_rewritten-min.txt PASS
 brewing_bottles_rewritten.txt PASS
 brewing_hopper_feed-min.txt PASS
-brewing_hopper_feed.txt FAIL
+brewing_hopper_feed.txt PASS
 brush_high.txt PASS
 brush_into_water.txt PASS
 brush_onto_slab.txt PASS
@@ -194,7 +194,7 @@ chipped_anvil_h2.txt PASS
 chipped_anvil_h40.txt PASS
 chipped_anvil_h5.txt PASS
 cmd_damage-min.txt PASS
-cmd_damage.txt FAIL
+cmd_damage.txt PASS
 cmd_datamerge.txt PASS
 cmd_effect-min.txt PASS
 cmd_effect.txt FAIL
@@ -208,7 +208,7 @@ cmd_summon.txt PASS
 cmd_summon_mob.txt FAIL
 cmd_time-min.txt PASS
 cmd_time.txt PASS
-cmd_weather.txt FAIL
+cmd_weather.txt INERT
 cobweb_beside.txt PASS
 cobweb_broken.txt PASS
 cobweb_in_the_path.txt PASS
@@ -221,7 +221,7 @@ concrete_powder_into_still_pool.txt PASS
 concrete_powder_into_water-min.txt PASS
 concrete_powder_into_water.txt PASS
 concrete_powder_onto_slab_in_water.txt PASS
-conduit_power_in_rain.txt FAIL
+conduit_power_in_rain.txt PASS
 copper_bulb_cycles_on_signal.txt PASS
 copper_oxidation_lone_blocks.txt INERT
 corner.txt PASS
@@ -248,9 +248,9 @@ creeper_still.txt PASS
 crossbow_charge_then_fire-min.txt FAIL
 crossbow_charge_then_fire.txt FAIL
 crystal_alone.txt PASS
-crystal_destroy.txt FAIL
-crystal_fire.txt FAIL
-crystal_fire_wide.txt FAIL
+crystal_destroy.txt PASS
+crystal_fire.txt PASS
+crystal_fire_wide.txt PASS
 crystal_motion.txt PASS
 crystal_pair.txt PASS
 damage_drown.txt PASS
@@ -267,8 +267,8 @@ door_stops_water.txt PASS
 door_through_wire.txt PASS
 dot_stays.txt PASS
 dragon_damage.txt PASS
-dragon_explosion-min.txt FAIL
-dragon_explosion.txt FAIL
+dragon_explosion-min.txt PASS
+dragon_explosion.txt PASS
 dragon_heal.txt PASS
 dragon_heal_wide.txt PASS
 dragon_kill.txt PASS
@@ -419,7 +419,7 @@ player_pearl_throw.txt FAIL
 player_shield_arrow-min.txt PASS
 player_shield_arrow.txt FAIL
 player_stand.txt PASS
-player_takes_bread.txt FAIL
+player_takes_bread.txt PASS
 player_teleport.txt PASS
 player_totem_lethal-min.txt PASS
 player_totem_lethal.txt PASS
@@ -488,9 +488,9 @@ slime_hop-min.txt PASS
 slime_hop.txt PASS
 slime_structure.txt PASS
 smoke.txt PASS
-snowball_hurts_blaze-min.txt FAIL
+snowball_hurts_blaze-min.txt PASS
 snowball_hurts_blaze.txt FAIL
-snowball_throw_arc.txt FAIL
+snowball_throw_arc.txt PASS
 soul_campfire_burns_double.txt PASS
 source_beside_wire.txt PASS
 spectral_arrow_glow-min-min.txt PASS
@@ -519,7 +519,7 @@ torch_side_change.txt PASS
 trapdoor_by_placed_signal.txt PASS
 trapdoor_gate_lever.txt PASS
 trident_flight-min.txt PASS
-trident_flight.txt FAIL
+trident_flight.txt PASS
 two_bodies.txt PASS
 up_under_sand-min.txt PASS
 up_under_sand.txt PASS
