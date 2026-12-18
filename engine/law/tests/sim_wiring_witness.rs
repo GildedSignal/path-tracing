@@ -126,14 +126,15 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
             hit.get_or_insert(tick);
             continue;
         }
+        // `AbstractArrow.tick @398-484`: a flying arrow turns toward the velocity it starts the move
+        // with, before the move and its drag — the bare arrow's own, read before its tick.
+        let facing = bare.vel;
         assert!(arrow_free_tick(&mut bare, false, false));
         let got = world.arrows[arrow].state;
         assert_eq!(bits(got.pos), bits(bare.pos), "the world's arrow parts from the law at tick {tick}");
         assert_eq!(bits(got.vel), bits(bare.vel), "its velocity parts at tick {tick}");
         assert_eq!(got.in_ground, bare.in_ground);
-        // `AbstractArrow.tick @398-484`: the facing turns toward the move the tick made, and a bare
-        // arrow's own move is the one it turns toward here.
-        let (x_rot, y_rot) = arrow_face(bare_pitch, bare_yaw, got.vel, false);
+        let (x_rot, y_rot) = arrow_face(bare_pitch, bare_yaw, facing, false);
         (bare_pitch, bare_yaw) = (x_rot, y_rot);
         assert_eq!(world.arrows[arrow].pitch.to_bits(), bare_pitch.to_bits(), "the pitch at tick {tick}");
         assert_eq!(world.arrows[arrow].yaw.to_bits(), bare_yaw.to_bits(), "the yaw at tick {tick}");
