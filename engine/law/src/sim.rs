@@ -70,6 +70,38 @@ pub struct WorldDelta<'a, W: World> {
     journal: Vec<(BlockPos, Option<StateId>, Option<(BlockPos, BlockPos)>)>,
     bounds: Option<(BlockPos, BlockPos)>,
     hooks: [u32; 3],
+    /// The shulker boxes' block-entity bodies. `ShulkerBoxBlock.getShape` asks the block entity
+    /// for its box, so a shulker cell's collision shape is its body's, not the table's — the one
+    /// cell whose shape a write alone does not fix. A `BTreeMap` because the block-entity pass
+    /// walks it and the walk's order must not depend on a hasher's seed.
+    shulker: BTreeMap<BlockPos, ShulkerBoxBody>,
+}
+
+/// A shulker box's block-entity body: the lid's animation state, the viewer count its block event
+/// carries, and the collision shape the state currently answers ([`ShulkerBoxBody::refresh_shape`]
+/// rebuilds it whenever the progress moves).
+pub struct ShulkerBoxBody {
+    pub facing: Direction,
+    pub state: crate::block_hooks::ShulkerBoxEntityState,
+    pub viewer: crate::containers::Viewer,
+    shape: VoxelShape,
+}
+
+impl ShulkerBoxBody {
+    fn new(facing: Direction) -> Self {
+        let state = crate::block_hooks::ShulkerBoxEntityState::default();
+        let shape = Self::shape_of(facing, &state);
+        Self { facing, state, viewer: crate::containers::Viewer::default(), shape }
+    }
+
+    /// `ShulkerBoxBlock.getShape` → `Shapes.create(be.getBoundingBox(state))`, cell-local.
+    fn shape_of(facing: Direction, state: &crate::block_hooks::ShulkerBoxEntityState) -> VoxelShape {
+        VoxelShape::boxes(&[crate::block_hooks::shulker_collision_aabb(facing, Some(*state))])
+    }
+
+    fn refresh_shape(&mut self) {
+        self.shape = Self::shape_of(self.facing, &self.state);
+    }
 }
 
 #[inline]
@@ -91,7 +123,7 @@ fn redstone_block() -> BlockId {
 
 impl<'a, W: World> WorldDelta<'a, W> {
     pub fn new(base: &'a W) -> Self {
-        Self { base, cells: BTreeMap::new(), journal: Vec::new(), bounds: None, hooks: [0; 3] }
+        Self { base, cells: BTreeMap::new(), journal: Vec::new(), bounds: None, hooks: [0; 3], shulker: BTreeMap::new() }
     }
 
     #[inline]
@@ -108,8 +140,21 @@ impl<'a, W: World> WorldDelta<'a, W> {
             hi[a] = hi[a].max(pos[a]);
         }
         let before = self.cells.insert(zyx(pos), state);
+        // A cell that stops being a shulker box loses its block-entity body with the block.
+        if before.is_some_and(|s| s.block() != state.block()) {
+            self.shulker.remove(&pos);
+        }
         self.count(before, Some(state));
         self.journal.push((pos, before, prev_bounds));
+    }
+
+    /// The shulker box body at `pos`, registering a fresh closed one when the cell is a box.
+    pub fn shulker_body(&mut self, pos: BlockPos, facing: Direction) -> &mut ShulkerBoxBody {
+        self.shulker.entry(pos).or_insert_with(|| ShulkerBoxBody::new(facing))
+    }
+
+    pub fn shulker_body_ref(&self, pos: BlockPos) -> Option<&ShulkerBoxBody> {
+        self.shulker.get(&pos)
     }
 
     fn count(&mut self, gone: Option<StateId>, come: Option<StateId>) {
@@ -155,7 +200,9 @@ impl<'a, W: World> WorldDelta<'a, W> {
         let (mut min, mut max) = self.bounds?;
         let (tight_lo, tight_hi) = (block_pos(bounds.min), block_pos(bounds.max));
         for a in 0..3 {
-            if self.hooks[0] == 0 {
+            // A shulker body's shape overhangs its cell (the open lid), so the query's own block
+            // range cannot bound the walk while one exists; the haloed `lo..=hi` still does.
+            if self.hooks[0] == 0 && self.shulker.is_empty() {
                 min[a] = min[a].max(tight_lo[a]);
                 max[a] = max[a].min(tight_hi[a]);
             }
@@ -184,6 +231,17 @@ impl<W: World> World for WorldDelta<'_, W> {
             Some(s) => self.base.loaded(p).then(|| s.block_at(p)),
             None => self.base.raw_fluid_block(p),
         }
+    }
+    /// `BlockState.getCollisionShape` for an edited cell: a shulker box answers its block entity's
+    /// box ([`ShulkerBoxBody::shape`]), every other cell the table's shape, as the base does.
+    /// The body is this delta's own state, so no recorder below sees the read — the same place
+    /// the edited cells themselves already live.
+    #[inline]
+    fn collision_shape(&self, position: BlockPos, context: CollisionContext) -> &VoxelShape {
+        if let Some(body) = self.shulker.get(&position) {
+            return &body.shape;
+        }
+        crate::world::block_collision_shape(self.block(position), position[1], context)
     }
     fn has_fluid(&self) -> bool { self.hooks[1] > 0 || self.base.has_fluid() }
     fn has_inside_effects(&self) -> bool { self.hooks[2] > 0 || self.base.has_inside_effects() }
@@ -3288,6 +3346,19 @@ impl<'a, W: World> SimWorld<'a, W> {
                         ran += 1;
                     }
                 }
+            } else if ev.event_id == crate::containers::EVENT_SET_OPEN_COUNT
+                && self.world.shulker_body_ref(ev.pos).is_some()
+            {
+                // `ShulkerBoxBlockEntity.triggerEvent@0-41`: the event carries the viewer count —
+                // `openCount` is written whatever the count, `0` closes the lid, `1` opens it, and
+                // any other count leaves the animation where it stands.
+                let facing = cell.direction("facing");
+                let body = self.world.shulker_body(ev.pos, facing);
+                body.viewer.count = ev.param;
+                if let Some(status) = crate::containers::lid_status(ev.event_id, ev.param) {
+                    body.state.status = status;
+                }
+                ran += 1;
             }
         }
         ran
@@ -3459,6 +3530,14 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         } else if let Some(at) = self.brushables.iter().position(|(at, _)| *at == pos) {
             self.brushables.remove(at);
+        }
+        // `ShulkerBoxBlockEntity`'s body: the seventeen boxes are one family, named by the undyed
+        // box and the sixteen dyed ones; the facing is the cell's own `FACING` property.
+        if name == "shulker_box" || name.ends_with("_shulker_box") {
+            let facing = new_cell.direction("facing");
+            self.world.shulker_body(pos, facing);
+        } else if self.world.shulker_body_ref(pos).is_some() {
+            self.world.shulker.remove(&pos);
         }
     }
 
@@ -3788,6 +3867,82 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         }
         self.moving_piston_order = next_order;
+        ticked
+    }
+
+    /// `Level.tickBlockEntities` for the shulker boxes, in the jar's block-entity order: 
+    /// `ShulkerBoxBlockEntity.tick` → `updateAnimation` steps the lid a tenth of a cell and, on
+    /// every opening tick, sweeps the band it crossed with `moveCollidedEntities` — each body in
+    /// the band whose push reaction is not `IGNORE` takes a `MoverType.SHULKER_BOX` move of
+    /// `(band size + 0.01)` along the facing. The move is the jar's own `Entity.move`: clipped by
+    /// the sweep, and `onGround` is `setOnGroundWithMovement`'s answer — clipped downward and
+    /// wanted below zero — so an upward push leaves the body off the ground.
+    ///
+    /// Two halves of `doNeighborUpdates` are not both wired: the block-update half is
+    /// [`SimWorld::enqueue_update_neighbors`]; the `updateNeighbourShapes` half (a shape-reading
+    /// neighbour of a moving lid) has no caller here — no scenario attaches one to a box.
+    fn tick_shulker_boxes(&mut self) -> usize {
+        let order: Vec<BlockPos> = self.world.shulker.keys().copied().collect();
+        let mut ticked = 0usize;
+        for pos in order {
+            let cell = self.cell(pos);
+            let name = cell.block().name();
+            if name != "shulker_box" && !name.ends_with("_shulker_box") {
+                continue;
+            }
+            ticked += 1;
+            let facing = cell.direction("facing");
+            let block_id = cell.block();
+            let (res, band) = {
+                let body = self.world.shulker_body(pos, facing);
+                body.facing = facing;
+                let res = body.state.tick_animation(pos, facing);
+                body.refresh_shape();
+                (res, res.move_collided_sweep)
+            };
+            if res.do_neighbor_updates {
+                self.enqueue_update_neighbors(None, pos, block_id, None);
+            }
+            let Some(band) = band else { continue };
+            let push = crate::block_hooks::shulker_entity_push_vector(facing, band);
+            // `Level.getEntities(null, band)`: every body the band meets, whatever its list — the
+            // living bodies and the items are the lists this world walks for a stroke (the piston
+            // push's own census); a body whose push reaction is `IGNORE` is passed over.
+            let mut pushes: Vec<(bool, usize, Aabb, Vec3, f64)> = Vec::new();
+            for (i, e) in self.living_entities.iter().enumerate() {
+                if !e.alive || e.removed || e.spectator || e.push_reaction == PushReaction::Ignore {
+                    continue;
+                }
+                let aabb = e.aabb();
+                if aabb.intersects(band) {
+                    pushes.push((false, i, aabb, push, e.fall_distance));
+                }
+            }
+            for (i, item) in self.items.iter().enumerate() {
+                if item.removed {
+                    continue;
+                }
+                let aabb = crate::items::aabb(item.body.position);
+                if aabb.intersects(band) {
+                    pushes.push((true, i, aabb, push, 0.0));
+                }
+            }
+            for (is_item, i, aabb, wanted, fall) in pushes {
+                let clipped = self.swept_move(aabb, wanted, fall);
+                if is_item {
+                    let body = &mut self.items[i].body;
+                    body.position = body.position.plus(clipped);
+                    body.on_ground = clipped.y != wanted.y && wanted.y < 0.0;
+                } else {
+                    let e = &mut self.living_entities[i];
+                    e.position = e.position.plus(clipped);
+                    e.on_ground = clipped.y != wanted.y && wanted.y < 0.0;
+                    if let Some(mind) = e.mind.as_mut() {
+                        (mind.position, mind.on_ground) = (e.position, e.on_ground);
+                    }
+                }
+            }
+        }
         ticked
     }
 
@@ -6627,6 +6782,46 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             return Some(crate::interact::HandUse::Wrote { state, flags: 11, water_tick: None, draws: false });
         }
+        // `ShulkerBoxBlock.useWithoutItem` (`@57-93`): the server asks `canOpen` — the band the lid
+        // sweeps from closed to half open must hold no collision and no body — and, when it is
+        // clear, opens the menu. `startOpen` counts the viewer, queues the block event that starts
+        // the lid, and plays the open sound at `level.random.nextFloat() * 0.1F + 0.9F`: one draw
+        // from the level's random, spent whether or not anything hears it. A refused `canOpen`
+        // still answers SUCCESS — the click is consumed and nothing opens.
+        let cell = self.cell(pos);
+        let name = cell.block().name();
+        if name == "shulker_box" || name.ends_with("_shulker_box") {
+            let facing = cell.direction("facing");
+            let block_id = cell.block();
+            let status = self
+                .world
+                .shulker_body_ref(pos)
+                .map_or(crate::block_hooks::ShulkerAnimationStatus::Closed, |b| b.state.status);
+            let mut bodies: Vec<Aabb> = Vec::new();
+            for e in self.living_entities.iter() {
+                if e.alive && !e.removed && !e.spectator {
+                    bodies.push(e.aabb());
+                }
+            }
+            for item in self.items.iter() {
+                if !item.removed {
+                    bodies.push(crate::items::aabb(item.body.position));
+                }
+            }
+            if let Some(p) = &self.player {
+                if !p.removed {
+                    bodies.push(Aabb::from_bottom(p.state.position, 0.6, 1.8));
+                }
+            }
+            if crate::block_hooks::shulker_can_open(&self.world, pos, facing, status, &bodies) {
+                let view = self.world.shulker_body(pos, facing).viewer.start();
+                if view.sound {
+                    let _ = crate::containers::lid_pitch(self.random.next_float());
+                }
+                self.queue_block_event(pos, block_id, crate::containers::EVENT_SET_OPEN_COUNT, view.count);
+            }
+            return Some(crate::interact::HandUse::Answered);
+        }
         let look = Direction::from_y_rot(yaw as f64);
         let ctx = crate::interact::UseOnContext { pos, hand, is_client_side: false, look };
         let answer = crate::interact::use_without_item(self.cell(pos), &ctx);
@@ -7145,8 +7340,12 @@ impl<'a, W: World> SimWorld<'a, W> {
         // Phase 5: BlockEntities (moving pistons), then the one class whose field moves on the sky's
         // clock rather than on an edit: the daylight detector's block entity, on its own beat. The
         // places with seats tick in the same pass — one `tickBlockEntities` list in the jar — and
-        // so do the conduits, whose clock is the game time's own fortieth.
-        let block_entities_ticked = self.tick_block_entities() + self.tick_places() + self.tick_conduits();
+        // so do the conduits, whose clock is the game time's own fortieth, and the shulker boxes,
+        // whose lid a block event starts and whose sweep moves the bodies in its band.
+        let block_entities_ticked = self.tick_block_entities()
+            + self.tick_places()
+            + self.tick_conduits()
+            + self.tick_shulker_boxes();
         let daylight_ticked = self.tick_daylight();
         self.ticking = false;
 
