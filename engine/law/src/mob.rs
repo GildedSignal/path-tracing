@@ -168,9 +168,10 @@ pub struct Row {
     /// every other kind inherits `LivingEntity`'s `false`.
     pub water_sensitive: bool,
     /// `EnderMan.hurtServer`'s tail: after a hurt from a non-living source, one `nextInt(bound)`
-    /// roll, and a `teleport()` on a zero. `0` is every other kind; the enderman's bound is `10`.
-    /// The teleport itself (five more draws and a move) is not landed — the roll is the draw the
-    /// trace reads.
+    /// roll, and a `teleport()` when the roll is NOT zero (the jar's `ifeq` skips the call on a
+    /// zero). `0` is every other kind; the enderman's bound is `10`.
+    /// The teleport itself (five more draws and a move) is landed in `sim.rs`'s water-sensitivity
+    /// arm; the roll is the draw the trace reads first.
     pub hurt_teleport_roll: u8,
     /// The kind's `MoveControl` ([`Control`]): `Ground` steers by the route; a kind's own control
     /// carries state and writes the body directly.
@@ -386,7 +387,7 @@ pub const ELDER_GUARDIAN: Row = kind("minecraft:elder_guardian", &[]);
 /// No other goal its selectors hold has a row yet: FloatGoal(0) EnderMan$EndermanFreezeWhenLookedAt(1) WaterAvoidingRandomStrollGoal(7) LookAtPlayerGoal(8) RandomLookAroundGoal(8) EnderMan$EndermanLeaveBlockGoal(10) EnderMan$EndermanTakeBlockGoal(11).
 /// Its target goals, which the caller's foe slice stands in for: EnderMan$EndermanLookForPlayerGoal(1) HurtByTargetGoal(2) NearestAttackableTargetGoal(3) ResetUniversalAngerTargetGoal(4).
 /// `EnderMan.isSensitiveToWater()` is `true` — water hurts it for `1.0` a tick — and `hurtServer`'s
-/// tail rolls `nextInt(10)` for a teleport after a non-living hurt.
+/// tail rolls `nextInt(10)` after a non-living hurt, teleporting when the roll is not zero.
 pub const ENDERMAN: Row = Row { water_sensitive: true, hurt_teleport_roll: 10, ..kind("minecraft:enderman", &[slot(2, MOVE | LOOK, Rule::Melee { speed_modifier: 1.0 })]) };
 
 /// `EntityTypes.ENDERMITE`: `Endermite.registerGoals`'s rows: `Melee` at 2 and `Stroll` at 3.
