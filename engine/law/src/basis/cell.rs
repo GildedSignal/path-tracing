@@ -27,6 +27,78 @@ pub const BEYOND: u8 = 2;
 const NO_MODEL: u16 = u16::MAX;
 pub const MINECRAFT_VERSION: &str = env!("PATHTRACING_LAW_VERSION");
 
+/// Bitflags summarizing per-`StateId` physical, kinematic, contact, redstone, and world capabilities.
+/// Aggregatable over `4^3` section masks via bitwise OR without duplicating model tables.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StateCapabilities(pub u64);
+
+impl StateCapabilities {
+    pub const EMPTY: Self = Self(0);
+    pub const COLLIDABLE: Self = Self(1 << 0);
+    pub const FULL_CUBE: Self = Self(1 << 1);
+    pub const COLLIDES_BEYOND_CELL: Self = Self(1 << 2);
+    pub const CLIMBABLE: Self = Self(1 << 3);
+    pub const FLUID_WATER: Self = Self(1 << 4);
+    pub const FLUID_LAVA: Self = Self(1 << 5);
+    pub const BUBBLE_UP: Self = Self(1 << 6);
+    pub const BUBBLE_DOWN: Self = Self(1 << 7);
+    pub const BOUNCY: Self = Self(1 << 8);
+    pub const CANCELS_FALL_DAMAGE: Self = Self(1 << 9);
+    pub const ALTERS_FALL_DAMAGE: Self = Self(1 << 10);
+    pub const SLIPPERY_OR_FRICTION: Self = Self(1 << 11);
+    pub const SPEED_MODIFIER: Self = Self(1 << 12);
+    pub const JUMP_MODIFIER: Self = Self(1 << 13);
+    pub const STUCK_SLOWDOWN: Self = Self(1 << 14);
+    pub const HONEY_SLIDE: Self = Self(1 << 15);
+    pub const HURTS_ON_CONTACT: Self = Self(1 << 16);
+    pub const EXTINGUISHES_FIRE: Self = Self(1 << 17);
+    pub const PORTAL_WORMHOLE: Self = Self(1 << 18);
+    pub const SIGNAL_SOURCE: Self = Self(1 << 19);
+    pub const REDSTONE_CONDUCTOR: Self = Self(1 << 20);
+    pub const PUSHABLE_NORMAL: Self = Self(1 << 21);
+    pub const PUSH_DESTROYS: Self = Self(1 << 22);
+    pub const PUSH_IMMOVABLE: Self = Self(1 << 23);
+    pub const HAS_BLOCK_ENTITY: Self = Self(1 << 24);
+    pub const WORLD_HOOK: Self = Self(1 << 25);
+    pub const REPLACEABLE: Self = Self(1 << 26);
+    pub const MINABLE: Self = Self(1 << 27);
+    pub const SUFFOCATING: Self = Self(1 << 28);
+    pub const FLAMMABLE: Self = Self(1 << 29);
+    pub const SCAFFOLDING: Self = Self(1 << 30);
+    pub const OFFSET_MODEL: Self = Self(1 << 31);
+
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[inline]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    #[inline]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Aggregates capabilities across a slice of cell states (e.g. a `4^3` section) via bitwise OR.
+    #[inline]
+    pub fn combine_slice(states: &[StateId]) -> Self {
+        let caps = &models().state_caps;
+        let mut bits = 0u64;
+        for &state in states {
+            bits |= caps[state.0 as usize].0;
+        }
+        Self(bits)
+    }
+}
+
 macro_rules! jar_table {
     ($name:literal) => { include_str!(concat!(env!("PATHTRACING_DATA_DIR"), "/", $name)) };
 }
@@ -158,6 +230,7 @@ pub struct Models {
     refusals: Vec<Option<&'static str>>,
     rules: Vec<Rules>,
     state_rules: Box<[u16]>,
+    state_caps: Box<[StateCapabilities]>,
 }
 
 /// State-local facts from the jar. `None` on a context-sensitive getter means it needs a world.
@@ -326,7 +399,108 @@ pub fn models() -> &'static Models {
             (block, (ignite.parse().expect("generated ignite odds"), burn.parse().expect("generated burn odds")))
         }).collect();
         let burn = names.iter().map(|name| burn_rows.get(name).copied().unwrap_or((0, 0))).collect::<Vec<_>>();
-        Models { names, rows, states, state_block: state_block.into(), state_model: state_model.into(), hooks: hooks.into(), burn: burn.into(), blocks, offset_variants, reach, refusals, rules, state_rules: state_rules.into() }
+        let mut state_caps = Vec::with_capacity(state_block.len());
+        for s_idx in 0..state_block.len() {
+            let blk_idx = state_block[s_idx].0 as usize;
+            let rule = &rules[state_rules[s_idx] as usize];
+            let hook = hooks[blk_idx];
+            let burn_entry = burn[blk_idx];
+            let mut bits = 0u64;
+            if rule.is_signal_source { bits |= StateCapabilities::SIGNAL_SOURCE.0; }
+            if rule.redstone_conductor == Some(true) { bits |= StateCapabilities::REDSTONE_CONDUCTOR.0; }
+            let short_name = names[blk_idx].strip_prefix("minecraft:").unwrap_or(names[blk_idx]);
+            let piston_wall = matches!(
+                short_name,
+                "obsidian" | "crying_obsidian" | "respawn_anchor" | "reinforced_deepslate" | "piston_head" | "moving_piston"
+            ) || rule.destroy_speed < 0.0;
+            if piston_wall {
+                bits |= StateCapabilities::PUSH_IMMOVABLE.0;
+            } else {
+                match rule.push_reaction {
+                    PushReaction::Normal => {
+                        if rule.has_block_entity {
+                            bits |= StateCapabilities::PUSH_IMMOVABLE.0;
+                        } else {
+                            bits |= StateCapabilities::PUSHABLE_NORMAL.0;
+                        }
+                    }
+                    PushReaction::Destroy => bits |= StateCapabilities::PUSH_DESTROYS.0,
+                    PushReaction::Block | PushReaction::Ignore => bits |= StateCapabilities::PUSH_IMMOVABLE.0,
+                    PushReaction::PushOnly => {}
+                }
+            }
+            if rule.has_block_entity { bits |= StateCapabilities::HAS_BLOCK_ENTITY.0; }
+            if rule.can_be_replaced || rule.is_air { bits |= StateCapabilities::REPLACEABLE.0; }
+            if rule.destroy_speed >= 0.0 && !rule.is_air { bits |= StateCapabilities::MINABLE.0; }
+            if burn_entry.0 > 0 || burn_entry.1 > 0 { bits |= StateCapabilities::FLAMMABLE.0; }
+            if hook.inside != Hook::None || hook.step != Hook::None || hook.fall != Hook::None {
+                bits |= StateCapabilities::WORLD_HOOK.0;
+            }
+            let mid = state_model[s_idx];
+            if mid != NO_MODEL {
+                let m = mid as usize;
+                let b = &blocks[m];
+                if !b.never_collides() { bits |= StateCapabilities::COLLIDABLE.0; }
+                if b.shape.is_block() { bits |= StateCapabilities::FULL_CUBE.0; }
+                if reach[m] == BEYOND { bits |= StateCapabilities::COLLIDES_BEYOND_CELL.0; }
+                if b.climbable { bits |= StateCapabilities::CLIMBABLE.0; }
+                if b.fluid.kind == FluidKind::Water { bits |= StateCapabilities::FLUID_WATER.0; }
+                if b.fluid.kind == FluidKind::Lava { bits |= StateCapabilities::FLUID_LAVA.0; }
+                match b.inside {
+                    Inside::BubbleColumn { drag: false } => bits |= StateCapabilities::BUBBLE_UP.0,
+                    Inside::BubbleColumn { drag: true } => bits |= StateCapabilities::BUBBLE_DOWN.0,
+                    Inside::Honey => bits |= StateCapabilities::HONEY_SLIDE.0,
+                    _ => {}
+                }
+                if b.slime || b.bounce > 0.0 { bits |= StateCapabilities::BOUNCY.0; }
+                let cancels_fall = b.resets_fall_distance
+                    || b.slime
+                    || b.climbable
+                    || b.fluid.kind == FluidKind::Water
+                    || matches!(
+                        b.inside,
+                        Inside::PowderSnow | Inside::Cobweb | Inside::Honey | Inside::BubbleColumn { .. } | Inside::BerryBush { .. }
+                    )
+                    || b.fall_on_multiplier == 0.0;
+                if cancels_fall { bits |= StateCapabilities::CANCELS_FALL_DAMAGE.0; }
+                if cancels_fall || b.bed || b.fall_on_multiplier != 1.0 {
+                    bits |= StateCapabilities::ALTERS_FALL_DAMAGE.0;
+                }
+                if b.friction != 0.6 { bits |= StateCapabilities::SLIPPERY_OR_FRICTION.0; }
+                if b.speed_factor != 1.0 { bits |= StateCapabilities::SPEED_MODIFIER.0; }
+                if b.jump_factor != 1.0 { bits |= StateCapabilities::JUMP_MODIFIER.0; }
+                if b.stuck_multiplier.is_some()
+                    || matches!(b.inside, Inside::Cobweb | Inside::PowderSnow | Inside::BerryBush { .. })
+                {
+                    bits |= StateCapabilities::STUCK_SLOWDOWN.0;
+                }
+                if b.fluid.kind == FluidKind::Lava
+                    || matches!(b.grounded_contact, GroundedContact::DamageUnlessCareful(_))
+                    || matches!(
+                        b.inside,
+                        Inside::Cactus | Inside::Campfire { .. } | Inside::Fire { .. } | Inside::BerryBush { hurt: true } | Inside::Lava | Inside::WitherRose
+                    )
+                {
+                    bits |= StateCapabilities::HURTS_ON_CONTACT.0;
+                }
+                if b.fluid.kind == FluidKind::Water
+                    || matches!(b.inside, Inside::Extinguish | Inside::PowderSnow | Inside::BubbleColumn { .. })
+                {
+                    bits |= StateCapabilities::EXTINGUISHES_FIRE.0;
+                }
+                if b.end_portal_or_gateway || matches!(b.inside, Inside::EndPortal | Inside::NetherPortal) {
+                    bits |= StateCapabilities::PORTAL_WORMHOLE.0;
+                }
+                if b.world_hook { bits |= StateCapabilities::WORLD_HOOK.0; }
+                if b.suffocating { bits |= StateCapabilities::SUFFOCATING.0; }
+                if b.scaffolding { bits |= StateCapabilities::SCAFFOLDING.0; }
+                if offset_variants[m].is_some() { bits |= StateCapabilities::OFFSET_MODEL.0; }
+            } else if short_name == "moving_piston" {
+                bits |= StateCapabilities::COLLIDABLE.0;
+            }
+            state_caps.push(StateCapabilities(bits));
+        }
+        Models { names, rows, states, state_block: state_block.into(), state_model: state_model.into(), hooks: hooks.into(), burn: burn.into(), blocks, offset_variants, reach, refusals, rules, state_rules: state_rules.into(), state_caps: state_caps.into() }
     })
 }
 
@@ -487,6 +661,21 @@ impl StateId {
     /// What the law reads of the cell at `p` holding this state.
     pub fn block_at(self, p: crate::BlockPos) -> &'static Block {
         self.model().map_or_else(|| self.model_block(), |m| m.block_at(p))
+    }
+    /// Precomputed causal capability bitflags for this canonical state.
+    #[inline]
+    pub fn capabilities(self) -> StateCapabilities {
+        models().state_caps[self.0 as usize]
+    }
+    /// Total number of canonical block states in the selected jar's registry.
+    #[inline]
+    pub fn count() -> usize {
+        models().state_block.len()
+    }
+    /// Yields every canonical `StateId` satisfying all bits in `cap`.
+    pub fn all_with_capability(cap: StateCapabilities) -> impl Iterator<Item = StateId> {
+        let caps = &models().state_caps;
+        (0..caps.len()).filter(move |&i| caps[i].contains(cap)).map(|i| StateId(i as u16))
     }
 }
 
@@ -987,4 +1176,97 @@ fn wall_post_override(name: &str) -> bool {
         || name.ends_with("_sign")
         || name.ends_with("_banner")
         || name.ends_with("_pressure_plate")
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn jar_states_expose_expected_capabilities() {
+        let cap = |name: &str| BlockId::of(name).default_state().capabilities();
+
+        let air = cap("air");
+        assert!(!air.contains(StateCapabilities::COLLIDABLE));
+        assert!(air.contains(StateCapabilities::REPLACEABLE));
+
+        let stone = cap("stone");
+        assert!(stone.contains(
+            StateCapabilities::COLLIDABLE
+                .union(StateCapabilities::FULL_CUBE)
+                .union(StateCapabilities::REDSTONE_CONDUCTOR)
+                .union(StateCapabilities::PUSHABLE_NORMAL)
+                .union(StateCapabilities::MINABLE)
+                .union(StateCapabilities::SUFFOCATING)
+        ));
+
+        let slime = cap("slime_block");
+        assert!(slime.contains(
+            StateCapabilities::COLLIDABLE
+                .union(StateCapabilities::FULL_CUBE)
+                .union(StateCapabilities::BOUNCY)
+                .union(StateCapabilities::CANCELS_FALL_DAMAGE)
+                .union(StateCapabilities::SLIPPERY_OR_FRICTION)
+        ));
+
+        let honey = cap("honey_block");
+        assert!(honey.contains(
+            StateCapabilities::HONEY_SLIDE
+                .union(StateCapabilities::CANCELS_FALL_DAMAGE)
+                .union(StateCapabilities::SPEED_MODIFIER)
+                .union(StateCapabilities::JUMP_MODIFIER)
+        ));
+
+        let water = cap("water");
+        assert!(water.contains(
+            StateCapabilities::FLUID_WATER
+                .union(StateCapabilities::CANCELS_FALL_DAMAGE)
+                .union(StateCapabilities::EXTINGUISHES_FIRE)
+        ));
+
+        let lava = cap("lava");
+        assert!(lava.contains(StateCapabilities::FLUID_LAVA.union(StateCapabilities::HURTS_ON_CONTACT)));
+
+        assert!(cap("cobweb").contains(StateCapabilities::STUCK_SLOWDOWN.union(StateCapabilities::CANCELS_FALL_DAMAGE)));
+        assert!(cap("powder_snow").contains(StateCapabilities::STUCK_SLOWDOWN.union(StateCapabilities::CANCELS_FALL_DAMAGE)));
+        assert!(cap("oak_fence").contains(
+            StateCapabilities::COLLIDABLE
+                .union(StateCapabilities::COLLIDES_BEYOND_CELL)
+                .union(StateCapabilities::FLAMMABLE)
+        ));
+        assert!(cap("ladder").contains(StateCapabilities::CLIMBABLE.union(StateCapabilities::CANCELS_FALL_DAMAGE)));
+        assert!(cap("magma_block").contains(StateCapabilities::HURTS_ON_CONTACT));
+        assert!(cap("nether_portal").contains(StateCapabilities::PORTAL_WORMHOLE));
+        assert!(cap("redstone_block").contains(StateCapabilities::SIGNAL_SOURCE));
+        assert!(cap("obsidian").contains(StateCapabilities::PUSH_IMMOVABLE));
+        assert!(cap("moving_piston").contains(
+            StateCapabilities::COLLIDABLE
+                .union(StateCapabilities::PUSH_IMMOVABLE)
+                .union(StateCapabilities::HAS_BLOCK_ENTITY)
+        ));
+        assert!(cap("bamboo").contains(StateCapabilities::OFFSET_MODEL));
+        assert!(cap("scaffolding").contains(StateCapabilities::SCAFFOLDING.union(StateCapabilities::CLIMBABLE)));
+    }
+
+    #[test]
+    fn combine_slice_and_all_with_capability_match_jar() {
+        let slice = [
+            BlockId::of("air").default_state(),
+            BlockId::of("slime_block").default_state(),
+            BlockId::of("magma_block").default_state(),
+        ];
+        let expected = slice[0]
+            .capabilities()
+            .union(slice[1].capabilities())
+            .union(slice[2].capabilities());
+        assert_eq!(StateCapabilities::combine_slice(&slice), expected);
+
+        let cancel_blocks: Vec<&'static str> = StateId::all_with_capability(StateCapabilities::CANCELS_FALL_DAMAGE)
+            .map(|s| s.block().name())
+            .collect();
+        for expected_name in ["water", "slime_block", "powder_snow", "cobweb", "honey_block", "ladder"] {
+            assert!(cancel_blocks.contains(&expected_name), "missing {expected_name}");
+        }
+        assert!(StateId::count() > 20_000);
+    }
 }

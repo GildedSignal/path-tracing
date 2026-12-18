@@ -578,6 +578,7 @@ NameTagItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb tab
 # unplaced: engine/law/src/pattern.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/piston.rs — its mechanism is placed by table:piston.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/place.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/basis/meta.rs — declarative invertible rule metadata, single-source-of-truth kinematic branch thresholds, and backward-query API for planner-agnostic inspection
 # unplaced: engine/law/src/player.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/population.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/portal.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one

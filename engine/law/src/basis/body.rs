@@ -200,9 +200,9 @@ pub fn drift(p: &mut Vec3, v: &mut Vec3, steer: impl FnOnce(Vec3, Vec3) -> Vec3)
 /// horizontal distance under `0.003`) and is `core`'s line, not this one.
 #[inline]
 pub fn drop_small_motion(v: &mut Vec3) {
-    if v.x.abs() < 0.003 { v.x = 0.0; }
-    if v.y.abs() < 0.003 { v.y = 0.0; }
-    if v.z.abs() < 0.003 { v.z = 0.0; }
+    if v.x.abs() < crate::basis::meta::VERTICAL_VELOCITY_SNAP { v.x = 0.0; }
+    if v.y.abs() < crate::basis::meta::VERTICAL_VELOCITY_SNAP { v.y = 0.0; }
+    if v.z.abs() < crate::basis::meta::VERTICAL_VELOCITY_SNAP { v.z = 0.0; }
 }
 
 /// `getFluidFallingAdjustedMovement`'s vertical: `y - gravity / 16`, or `-0.003` flat when the fall
@@ -211,7 +211,7 @@ pub fn drop_small_motion(v: &mut Vec3) {
 #[inline]
 fn fluid_falling(y: f64, gravity: f64, falling: bool) -> f64 {
     if gravity == 0.0 { return y; }
-    if falling && (y - 0.005).abs() >= 0.003 && (y - gravity / 16.0).abs() < 0.003 { -0.003 } else { y - gravity / 16.0 }
+    if falling && (y - crate::basis::meta::FLUID_FALLING_REF_VY).abs() >= crate::basis::meta::FLUID_FALLING_FIXED_POINT_THRESHOLD && (y - gravity / 16.0).abs() < crate::basis::meta::FLUID_FALLING_FIXED_POINT_THRESHOLD { -crate::basis::meta::FLUID_FALLING_FIXED_POINT_THRESHOLD } else { y - gravity / 16.0 }
 }
 
 /// `LivingEntity.travelInLava 30-105`: the medium's own drag and sink, after the move. Deep lava

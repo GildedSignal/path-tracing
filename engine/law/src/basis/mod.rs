@@ -15,6 +15,7 @@ pub mod body;
 pub mod cell;
 pub mod closure;
 pub mod clock;
+pub mod meta;
 pub mod ray;
 pub mod scale;
 pub mod sweep;

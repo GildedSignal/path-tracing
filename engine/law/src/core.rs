@@ -6,7 +6,18 @@
 //! generators of the basis carry the state (`body` for travel, `sweep` for the move, `clock`
 //! for counters, `ray` for the cells crossed). Every damage goes through one `hurt`.
 use crate::{
-    basis::{body::{input_vector, AffineBody, Moved, LIVING}, clock::{self, COOLDOWN}, ray::{cells_along, BlockSet, SeenBlocks}, sweep::axis_order},
+    basis::{
+        body::{input_vector, AffineBody, Moved, LIVING},
+        clock::{self, COOLDOWN},
+        meta::{
+            BERRY_BUSH_HURT_DELTA, CLIMBABLE_CLAMP_SPEED, FLUID_FALLING_FIXED_POINT_THRESHOLD,
+            FLUID_FALLING_REF_VY, FLUID_MIN_PUSH_NORM, HORIZONTAL_VELOCITY_SNAP_SQR,
+            MINOR_HORIZONTAL_COLLISION_ANGLE_RAD, MINOR_HORIZONTAL_COLLISION_MIN_SQR,
+            SLIME_LOW_VY_DAMP_THRESHOLD, SWIM_LOOK_PITCH_BRANCH, VERTICAL_VELOCITY_SNAP,
+        },
+        ray::{cells_along, BlockSet, SeenBlocks},
+        sweep::axis_order,
+    },
     breath, env_damage::{self, Exposure, Source},
     math::{self, JavaRandom}, player::GameType, world::block_pos, Aabb, Axis, Block, BlockPos, CollisionContext, ContactDamage, FluidKind,
     GroundedContact, HurtCooldown, Input, Inside, PlayerState, Pose, Vec3, VoxelShape, World,
@@ -180,8 +191,8 @@ fn step_with(s: &mut PlayerState, world: &impl World, input: &Input, resources: 
     s.speed = s.movement_speed_value() as f32;
     if !s.flying && s.in_water && input.sneak { s.velocity.y -= 0.04f32 as f64; }
     COOLDOWN.cool(&mut s.no_jump_delay);
-    if s.velocity.horizontal_sqr() < 9.0e-6 { (s.velocity.x, s.velocity.z) = (0.0, 0.0); }
-    if s.velocity.y.abs() < 0.003 { s.velocity.y = 0.0; }
+    if s.velocity.horizontal_sqr() < HORIZONTAL_VELOCITY_SNAP_SQR { (s.velocity.x, s.velocity.z) = (0.0, 0.0); }
+    if s.velocity.y.abs() < VERTICAL_VELOCITY_SNAP { s.velocity.y = 0.0; }
     let mut movement = steer(input, slowly, s);
     let here = block_pos(s.position);
     let mut climb_cache = (here, climbable_at(here, world));
@@ -376,7 +387,7 @@ fn travel<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, climb_
     -> Result<MovedBlocks<'w>, Refusal> {
     if s.swimming {
         let look_y = -(math::sin_cos_degrees(s.input.pitch).0 as f64);
-        let factor = if look_y < -0.2 { 0.085 } else { 0.06 };
+        let factor = if look_y < SWIM_LOOK_PITCH_BRANCH { 0.085 } else { 0.06 };
         if look_y <= 0.0 || s.input.jump || world.fluid_block(block_pos(Vec3::new(s.position.x, s.position.y + 1.0 - 0.1, s.position.z))).fluid.kind != FluidKind::Empty {
             s.velocity.y += (look_y - s.velocity.y) * factor;
         }
@@ -422,7 +433,7 @@ fn travel_air<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, cl
     s.velocity = s.velocity.plus(input_vector(movement, acceleration, s.input.yaw));
     if climbable_cached(s, world, climb_cache) {
         s.fall_distance = 0.0;
-        let c = 0.15f32 as f64;
+        let c = CLIMBABLE_CLAMP_SPEED;
         let v = &mut s.velocity;
         (v.x, v.z, v.y) = (v.x.clamp(-c, c), v.z.clamp(-c, c), v.y.max(-c));
         if v.y < 0.0 && !world.hook_block(block_pos(s.position)).scaffolding && s.shift_key_down { s.velocity.y = 0.0; }
@@ -448,7 +459,7 @@ fn travel_fluid<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, 
     let old_y = s.position.y;
     let fall_adjust = |s: &mut PlayerState| if g != 0.0 && !s.sprinting {
         let y = s.velocity.y - g / 16.0;
-        s.velocity.y = if falling && (s.velocity.y - 0.005).abs() >= 0.003 && y.abs() < 0.003 { -0.003 } else { y };
+        s.velocity.y = if falling && (s.velocity.y - FLUID_FALLING_REF_VY).abs() >= FLUID_FALLING_FIXED_POINT_THRESHOLD && y.abs() < FLUID_FALLING_FIXED_POINT_THRESHOLD { -FLUID_FALLING_FIXED_POINT_THRESHOLD } else { y };
     };
     let result = if s.in_water {
         let (mut drag, mut acceleration) = (if s.sprinting { 0.9f32 } else { 0.8f32 }, 0.02f32);
@@ -599,8 +610,8 @@ fn minor_collision(s: &PlayerState, moved: Vec3) -> bool {
     let (sin, cos) = (sin as f64, cos as f64);
     let intended = Vec3::new(input.x * cos - input.z * sin, 0.0, input.z * cos + input.x * sin);
     let (a, b) = (intended.horizontal_sqr(), moved.horizontal_sqr());
-    if a < 1.0e-5f32 as f64 || b < 1.0e-5f32 as f64 { return false; }
-    ((intended.x * moved.x + intended.z * moved.z) / (a * b).sqrt()).acos() < 0.13962633907794952
+    if a < MINOR_HORIZONTAL_COLLISION_MIN_SQR || b < MINOR_HORIZONTAL_COLLISION_MIN_SQR { return false; }
+    ((intended.x * moved.x + intended.z * moved.z) / (a * b).sqrt()).acos() < MINOR_HORIZONTAL_COLLISION_ANGLE_RAD
 }
 
 /// LivingEntity.calculateFallPower.
@@ -668,7 +679,7 @@ fn immerse(s: &mut PlayerState, world: &impl World) {
         if counts[a] == 0 || currents[a].length_sqr() < 1.0e-5f32 as f64 { continue; }
         let scale = if a == 0 { 0.014 } else if world.fast_lava() { 0.007 } else { 0.0023333333333333335 };
         let mut flow = currents[a].scale(1.0 / counts[a] as f64).scale(scale);
-        if s.velocity.x.abs() < 0.003 && s.velocity.z.abs() < 0.003 && flow.length_sqr().sqrt() < 0.0045000000000000005 { flow = flow.normalize().scale(0.0045000000000000005); }
+        if s.velocity.x.abs() < VERTICAL_VELOCITY_SNAP && s.velocity.z.abs() < VERTICAL_VELOCITY_SNAP && flow.length_sqr().sqrt() < FLUID_MIN_PUSH_NORM { flow = flow.normalize().scale(FLUID_MIN_PUSH_NORM); }
         s.velocity = s.velocity.plus(flow);
     }
 }
@@ -687,7 +698,7 @@ pub fn apply_grounded_step(s: &mut PlayerState, world: &impl World) -> Option<Co
 }
 #[inline]
 fn step_on_block(s: &mut PlayerState, block: &Block) -> Option<ContactDamage> {
-    if block.slime && s.velocity.y.abs() < 0.1 && !s.shift_key_down {
+    if block.slime && s.velocity.y.abs() < SLIME_LOW_VY_DAMP_THRESHOLD && !s.shift_key_down {
         let f = 0.4 + s.velocity.y.abs() * 0.2;
         s.velocity = s.velocity.multiply(Vec3::new(f, 1.0, f));
     }
@@ -860,7 +871,7 @@ fn inside_block(s: &mut PlayerState, world: &impl World, p: BlockPos, intersects
         Inside::Campfire { soul } => Some(ContactDamage::Campfire { soul: *soul }),
         Inside::BerryBush { hurt } => {
             stuck(s, Vec3::new(0.8f32 as f64, 0.75, 0.8f32 as f64));
-            (*hurt && (delta.x.abs() >= 0.003f32 as f64 || delta.z.abs() >= 0.003f32 as f64)).then_some(ContactDamage::SweetBerryBush)
+            (*hurt && (delta.x.abs() >= BERRY_BUSH_HURT_DELTA || delta.z.abs() >= BERRY_BUSH_HURT_DELTA)).then_some(ContactDamage::SweetBerryBush)
         }
         Inside::Cactus => Some(ContactDamage::Cactus),
         Inside::Extinguish => { collector.add(EXTINGUISH); None }
