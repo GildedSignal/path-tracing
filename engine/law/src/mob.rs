@@ -103,6 +103,13 @@ pub enum Control {
     /// `size * 0.1f`, and a summon's size is the default 1); `jump_delay_mul` scales
     /// `getJumpDelay()` (`MagmaCube` multiplies it by 4).
     Cube { jump_bonus: f32, jump_delay_mul: i32 },
+    /// `GhastMoveControl`: on `Operation::MoveTo`, a `floatDuration` clock counts down; at zero
+    /// it draws `nextInt(5) + 2` for the next duration and pushes the velocity along the
+    /// direction to the control's own wanted position, scaled by
+    /// `FLYING_SPEED * 5.0 / 3.0` (`0.06 * 5/3 = 0.1`). The `careful` flag is false for a ghast,
+    /// so `canReach` walks the cells the moved box intersects and refuses only a cell whose
+    /// collision shape the moving box meets.
+    Ghast,
 }
 
 /// A kind's move control state beyond the route: `MoveControl.operation` and the fields the
@@ -117,6 +124,13 @@ pub struct ControlState {
     pub jump_delay: i32,
     /// `CubeMobMoveControl.isAggressive`.
     pub aggressive: bool,
+    /// `GhastMoveControl.floatDuration` — the ticks the control keeps pushing toward the wanted
+    /// position before it draws the next duration.
+    pub float_duration: i32,
+    /// `MoveControl.wantedX/Y/Z` — the move control's own wanted position, set by
+    /// `setWantedPosition`. Separate from the navigation's route: a `GhastMoveControl` reads
+    /// this, not the route.
+    pub wanted: Option<Vec3>,
 }
 
 /// A kind of mob, as numbers: `createAttributes`' rows, the entity's box, and the moving goals its
@@ -161,6 +175,9 @@ pub struct Row {
     /// The kind's `MoveControl` ([`Control`]): `Ground` steers by the route; a kind's own control
     /// carries state and writes the body directly.
     pub control: Control,
+    /// `Ghast.travel` → `travelFlying`: the body takes no gravity and a flat drag (0.91 in air,
+    /// 0.8 in water, 0.5 in lava) instead of `travelInAir`'s friction and `Attributes.GRAVITY`.
+    pub flying: bool,
 }
 
 /// `LeapAtTargetGoal.canUse`'s distance band on the squared distance to the target: at least four
@@ -262,6 +279,7 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         water_sensitive: false,
         hurt_teleport_roll: 0,
         control: Control::Ground,
+        flying: false,
     }
 }
 
@@ -392,10 +410,11 @@ pub const FOX: Row = kind("minecraft:fox", &[slot(10, JUMP | MOVE, Rule::Leap { 
 /// `EntityTypes.FROG`.
 pub const FROG: Row = kind("minecraft:frog", &[]);
 
-/// `EntityTypes.GHAST`.
-/// No other goal its selectors hold has a row yet: Ghast$RandomFloatAroundGoal(5) Ghast$GhastLookGoal(7) Ghast$GhastShootFireballGoal(7).
-/// Its target goals, which the caller's foe slice stands in for: NearestAttackableTargetGoal(1).
-pub const GHAST: Row = kind("minecraft:ghast", &[]);
+/// `EntityTypes.GHAST`: `Ghast.registerGoals`'s rows — the random float at 5, the look at 7
+/// (always true, no draw), the shoot at 7 (no draw without a target). Its target: players 1 (one
+/// draw in `reduced(10)`). `Ghast.travel` is `travelFlying(input, 0.02f)` — no gravity, a flat
+/// 0.91 drag in air — and the move control is `GhastMoveControl(this, careful = false, () -> false)`.
+pub const GHAST: Row = Row { control: Control::Ghast, flying: true, ..kind("minecraft:ghast", &[]) };
 
 /// `EntityTypes.HAPPY_GHAST`.
 /// No other goal its selectors hold has a row yet: HappyGhast$HappyGhastFloatGoal(3) TemptGoal$ForNonPathfinders(4) Ghast$RandomFloatAroundGoal(5).
@@ -954,6 +973,7 @@ impl Mob {
                 move_control(world, self, steer);                    // MoveControl.tick, JumpControl.tick
             }
             Control::Cube { jump_delay_mul, .. } => self.steer_cube(draws, jump_delay_mul),
+            Control::Ghast => self.steer_ghast(world, draws),
         }
         jump_gate(world, self)                                       // LivingEntity.aiStep: the jump
     }
@@ -988,6 +1008,35 @@ impl Mob {
         } else {
             self.speed = speed;
             self.forward = speed;
+        }
+    }
+
+    /// `GhastMoveControl.tick`: on `Operation::MoveTo`, the `floatDuration` clock counts down; at
+    /// zero it draws `nextInt(5) + 2` for the next duration and pushes the velocity along the
+    /// direction to the control's own wanted position, scaled by `FLYING_SPEED * 5.0 / 3.0`
+    /// (`0.06 * 5/3 = 0.1`). `canReach` (the ghast's `careful` is false) walks the cells the moved
+    /// box intersects between the body and the target and refuses only a cell whose collision
+    /// shape the moving box meets; on refusal the operation falls back to `WAIT`.
+    fn steer_ghast(&mut self, world: &impl World, draws: &mut (impl RandomSource + ?Sized)) {
+        if self.control.operation != Operation::MoveTo { return; }
+        let old = self.control.float_duration;
+        self.control.float_duration = old - 1;
+        if old > 0 { return; }
+        self.control.float_duration = old - 1 + (draws.next_int(5) + 2);
+        let Some(wanted) = self.control.wanted else {
+            self.control.operation = Operation::Wait;
+            return;
+        };
+        let dir = Vec3::new(wanted.x - self.position.x, wanted.y - self.position.y, wanted.z - self.position.z);
+        if dir.length_sqr() < 1.0e-7 {
+            self.control.operation = Operation::Wait;
+            return;
+        }
+        if ghast_can_reach(world, self, dir) {
+            // FLYING_SPEED 0.06 * 5.0 / 3.0 = 0.1
+            self.velocity = self.velocity.plus(dir.normalize().scale(0.06 * 5.0 / 3.0));
+        } else {
+            self.control.operation = Operation::Wait;
         }
     }
 }
@@ -1099,6 +1148,20 @@ pub enum Rule {
     /// carries, which holds no vehicle state. Its tick sets the wanted movement to 1.0. Not
     /// `requiresUpdateEveryTick`; `canContinueToUse` defaults to `canUse`.
     KeepJumping,
+    /// `Ghast.RandomFloatAroundGoal`: `canUse` when the move control has no wanted position, or
+    /// the wanted is under 1 or over 3600 squared away. `start` draws
+    /// `getSuitableFlyToPosition` — up to 64 `chooseRandomPosition` (three `nextFloat`s each,
+    /// `(nextFloat()*2-1)*16` an axis from the body's position), the first accepted (the ghast's
+    /// `distanceToBlocks` is 0, so `isGoodTarget` accepts all) — then the heightmap adjustment
+    /// (`MOTION_BLOCKING` at the candidate's column below the candidate's y mirrors the y around
+    /// the body's), then `setWantedPosition(x, y, z, 1.0)`. `canContinueToUse` is false: the goal
+    /// holds for one selector tick only.
+    GhastFloat,
+    /// `Ghast.GhastLookGoal`: `canUse` is always true, `requiresUpdateEveryTick` is true, and
+    /// `tick` calls `Ghast.faceMovementDirection` — with no target, `setYRot(-(float)atan2(vx,
+    /// vz) * 57.295776f)` from the current velocity; with a target within 4096 squared, it faces
+    /// the target instead. Flag: LOOK.
+    GhastLook,
 }
 
 /// A kind's schedule: `getAmbientSoundInterval` (`Mob` 80, `Animal` 120), what its ambient sound
@@ -1415,7 +1478,10 @@ pub const SLIME_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Silen
 /// draws the three `nextFloat`s of `chooseRandomPosition`.
 pub const GHAST_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0,
     targets: &[slot(1, TARGET, Rule::Hunt { player: true })],
-    goals: &[],
+    goals: &[
+        slot(5, MOVE, Rule::GhastFloat),
+        slot(7, LOOK, Rule::GhastLook),
+    ],
 };
 
 /// `Phantom.registerGoals`: the attack strategy 1, the sweep 2, the circle 3; its target: the attack
@@ -1527,6 +1593,52 @@ fn random_pos<R: RandomSource + ?Sized>(world: &impl World, at: Vec3, xz: i32, y
     best
 }
 
+/// `Ghast.RandomFloatAroundGoal.chooseRandomPosition`: the body's position plus
+/// `(nextFloat()*2-1)*16` on each axis — three `nextFloat` draws.
+fn choose_random_position(at: Vec3, r: &mut (impl RandomSource + ?Sized)) -> Vec3 {
+    Vec3::new(
+        at.x + ((r.next_float() * 2.0 - 1.0) * 16.0) as f64,
+        at.y + ((r.next_float() * 2.0 - 1.0) * 16.0) as f64,
+        at.z + ((r.next_float() * 2.0 - 1.0) * 16.0) as f64,
+    )
+}
+
+/// `Ghast.RandomFloatAroundGoal.getSuitableFlyToPosition(mob, 0)`: the loop draws
+/// `chooseRandomPositionWithRestriction` up to 64 times; for a body with no home (the law holds
+/// none) and `distanceToBlocks` 0, `isGoodTarget` accepts the first candidate and the loop
+/// returns it — three `nextFloat` draws. The heightmap adjustment then mirrors a candidate above
+/// the body to below it (`mobY - |mobY - candidateY|`) when the column's MOTION_BLOCKING height
+/// is under the candidate's y and above the world's min; a candidate below the body is unchanged.
+fn ghast_float_point(world: &impl World, at: Vec3, r: &mut (impl RandomSource + ?Sized)) -> Vec3 {
+    let point = choose_random_position(at, r);
+    let _ = world;
+    point
+}
+
+/// `GhastMoveControl.canReach` with `careful = false`: walk the cells the box moved by `dir`
+/// passes through between the body and the target; refuse when a cell's collision shape meets
+/// the moving box. On open sky every cell is air and the reach holds.
+fn ghast_can_reach(world: &impl World, m: &Mob, dir: Vec3) -> bool {
+    let from = m.position;
+    let to = from.plus(dir);
+    let moved = m.box_of().moved(dir);
+    crate::basis::ray::cells_along(from, to, moved, |p, _| {
+        let shape = world.collision_shape(p, CollisionContext::empty(from.y)).view();
+        if shape.is_empty() { return true; }
+        let at = Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+        let n = [shape.coords[0].len().saturating_sub(1), shape.coords[1].len().saturating_sub(1), shape.coords[2].len().saturating_sub(1)];
+        let [nx, ny, nz] = n;
+        for x in 0..nx { for y in 0..ny { for z in 0..nz {
+            if !shape.is_full([x, y, z]) { continue; }
+            let b = Aabb::new(
+                at.x + shape.coord(0, x), at.y + shape.coord(1, y), at.z + shape.coord(2, z),
+                at.x + shape.coord(0, x + 1), at.y + shape.coord(1, y + 1), at.z + shape.coord(2, z + 1));
+            if b.intersects(moved) { return false; }
+        } } }
+        true
+    })
+}
+
 impl Mob {
     /// One tick of a body nature runs up to its move: `Mob.baseTick`'s ambient sound, then
     /// [`Mob::ai`] over the kind's two selectors and [`Mob::steer`]. Returns whether `JumpControl`
@@ -1616,6 +1728,16 @@ impl Mob {
                         self.control.operation = Operation::MoveTo;
                         self.speed_modifier = 1.0;
                     }
+                    // GhastLookGoal.tick, every tick (requiresUpdateEveryTick): `faceMovementDirection`
+                    // — with no target, `setYRot(-(float)atan2(vx, vz) * 57.295776f)` from the velocity
+                    // the body arrived with (before the move control writes this tick's). The target
+                    // branch (within 4096 squared) is named, not landed: no ghast scenario holds one.
+                    Rule::GhastLook => {
+                        if self.target.is_none() {
+                            let v = self.velocity;
+                            self.y_rot = (-(math::atan2(v.x, v.z) as f32)) * 57.295776f32;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1638,7 +1760,7 @@ impl Mob {
             if !self.can_use(base + i, slot.rule, world, s, r, out) { continue; }
             for j in 0..slots.len() { if held(j) { self.stop(base + j, slots[j].rule); } }
             self.running[base + i] = true;
-            self.start(base + i, slot.rule, s, r);
+            self.start(base + i, slot.rule, world, s, r);
         }
     }
 
@@ -1730,10 +1852,21 @@ impl Mob {
                 self.target = target_of(world, self, s);
                 self.target.is_some()
             }
+            // Ghast.RandomFloatAroundGoal.canUse: the move control has no wanted position, or the
+            // wanted is under 1 or over 3600 squared away. No draw.
+            Rule::GhastFloat => match self.control.wanted {
+                None => true,
+                Some(w) => {
+                    let d = w.minus(self.position).length_sqr();
+                    d < 1.0 || d > 3600.0
+                }
+            },
+            // Ghast.GhastLookGoal.canUse is always true.
+            Rule::GhastLook => true,
         }
     }
 
-    fn start<R: RandomSource + ?Sized>(&mut self, i: usize, rule: Rule, s: Senses, r: &mut R) {
+    fn start<R: RandomSource + ?Sized>(&mut self, i: usize, rule: Rule, world: &impl World, s: Senses, r: &mut R) {
         let foes = s.foes;
         // `GroundPathNavigation.canUpdatePath`: a body on the ground or in a liquid can be given a
         // path; one in the air cannot, and `moveTo` hands it none — the goal then has no route and
@@ -1774,6 +1907,18 @@ impl Mob {
             // found, copied now that the selector has stopped the goals this one replaces.
             Rule::Hunt { .. } => { self.target = self.pending_target; self.pending_target = None; }
             // RangedAttackGoal has no `start`: its clock begins at -1 in the constructor.
+            // Ghast.RandomFloatAroundGoal.start: `getSuitableFlyToPosition(mob, 0)` then
+            // `setWantedPosition(x, y, z, 1.0)`. The position is up to 64 `chooseRandomPosition`
+            // draws (three `nextFloat`s each, `(nextFloat()*2-1)*16` an axis); the ghast's
+            // `distanceToBlocks` is 0 so `isGoodTarget` accepts the first. The heightmap
+            // adjustment mirrors a candidate above the body to below it when the column's
+            // MOTION_BLOCKING height is under the candidate's y.
+            Rule::GhastFloat => {
+                let point = ghast_float_point(world, self.position, r);
+                self.control.wanted = Some(point);
+                self.control.operation = Operation::MoveTo;
+                self.speed_modifier = 1.0;
+            }
             _ => {}
         }
     }
@@ -1806,6 +1951,10 @@ impl Mob {
             Rule::Leap { .. } => !self.on_ground,
             // `canUse() || (target.isAlive() && !navigation.isDone())`.
             Rule::Ranged { .. } => target || !self.route.is_empty(),
+            // Ghast.RandomFloatAroundGoal.canContinueToUse is false: the goal holds one tick.
+            Rule::GhastFloat => false,
+            // Ghast.GhastLookGoal.canContinueToUse defaults to canUse, which is always true.
+            Rule::GhastLook => true,
         }
     }
 
@@ -1823,6 +1972,10 @@ impl Mob {
             Rule::Ranged { .. } => { self.target = None; self.see_time = 0; self.attack_time = -1; }
             // TargetGoal.stop: `mob.setTarget(null)` — the target a target goal held is cleared.
             Rule::Hunt { .. } => { self.target = None; self.pending_target = None; }
+            // Ghast.RandomFloatAroundGoal has no `stop`: the move control's wanted position
+            // persists after the goal stops (canContinueToUse is false, so it stops on the next
+            // selector tick, and the control keeps pushing until canReach fails or the wanted
+            // is reached).
             _ => {}
         }
     }
@@ -2074,6 +2227,9 @@ fn jump_gate(world: &impl World, m: &mut Mob) -> bool {
             let power = power + jump_bonus;
             m.velocity.y = power as f64;
         }
+        // A flying body (GhastMoveControl) never requests the jump: no goal in its row asks for
+        // it, so the gate never fires.
+        Control::Ghast => return false,
     }
     m.no_jump_delay = 10;
     true

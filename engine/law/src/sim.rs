@@ -6224,6 +6224,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let grip = crate::climb::Surface::of(&self.cell(here).model_block(), &ground, &self.cell([here[0], here[1] - 1, here[2]]).model_block(), false).grip;
                     let (mut position, mut velocity, fall) = (e.position, e.velocity, e.fall_distance);
                     let (mut input, mut yaw) = (Vec3::default(), e.yaw);
+                    let flying = e.mind.as_ref().is_some_and(|m| m.row.flying);
                     if let Some(mind) = &e.mind {
                         velocity = mind.velocity;
                         input = crate::mob::stroke(mind, medium, e.on_ground, friction);
@@ -6237,14 +6238,30 @@ impl<'a, W: World> SimWorld<'a, W> {
                     velocity = Self::apply_current(lava_current, velocity, if self.fast_lava { 0.007 } else { 0.0023333333333333335 });
                     if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
                     velocity = velocity.plus(input);
-                    let moved = crate::basis::body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut position, &mut velocity, medium, friction, grip,
-                        |w| self.swept_move(bounds, w, fall),
-                        |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
-                        // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy`, after the move.
-                        |p| { let b = self.cell(block_pos(Vec3::new(p.x, p.y - 0.2, p.z))).model_block(); (b.bounce as f64, b.suppresses_bounce) },
-                        // `Entity.isFree`, which `jumpOutOfFluid` asks of the box the hop would land in.
-                        |offset| crate::basis::body::is_free(&self.world, bounds, offset),
-                    );
+                    // `Ghast.travel` → `travelFlying`: no gravity, a flat drag (0.8f in water, 0.5
+                    // in lava, 0.91f in air — the f32 values the jar's `scale` takes, widened to
+                    // f64) after the move, where `travelInAir` takes `Attributes.GRAVITY` and the
+                    // ground's friction. The `moveRelative` stroke is `input` above.
+                    let moved = if flying {
+                        let drag = match medium {
+                            crate::basis::body::Fluid::Water => 0.8f32 as f64,
+                            crate::basis::body::Fluid::Lava { .. } => 0.5f32 as f64,
+                            crate::basis::body::Fluid::Air => 0.91f32 as f64,
+                        };
+                        let swept = self.swept_move(bounds, velocity, fall);
+                        let m = crate::basis::body::settle(&mut position, &mut velocity, swept);
+                        velocity = velocity.scale(drag);
+                        m
+                    } else {
+                        crate::basis::body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut position, &mut velocity, medium, friction, grip,
+                            |w| self.swept_move(bounds, w, fall),
+                            |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
+                            // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy`, after the move.
+                            |p| { let b = self.cell(block_pos(Vec3::new(p.x, p.y - 0.2, p.z))).model_block(); (b.bounce as f64, b.suppresses_bounce) },
+                            // `Entity.isFree`, which `jumpOutOfFluid` asks of the box the hop would land in.
+                            |offset| crate::basis::body::is_free(&self.world, bounds, offset),
+                        )
+                    };
                     let on_ground = moved.below();
                     // `Entity.move`'s tail, `checkFallDamage`: the fall this move added (`dy < 0` and dry,
                     // as a `float`), then on the ground `Block.fallOn`'s price for the cell under the body
