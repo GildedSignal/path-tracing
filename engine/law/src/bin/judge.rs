@@ -544,10 +544,21 @@ impl<'a> Law<'a> {
                     self.discard(i)?;
                 }
             }
+            // `DamageCommand`: `damage <targets> <amount> [type]`, `generic` when no type is named, and
+            // the body's own `hurtServer`. The types played are the ones with no source position and in
+            // `#no_knockback`, so no knockback is owed; any other is refused by name.
             "damage" => {
                 let amount = d(2)? as f32;
+                let attacker = match arg(3).trim_start_matches("minecraft:") {
+                    "" | "generic" => law::dragon::Attacker::Other,
+                    "explosion" | "player_explosion" => law::dragon::Attacker::Explosion,
+                    other => return Err(format!("cmd damage: type {other} the judge cannot play (knockback or a source)")),
+                };
+                if w.len() > 4 {
+                    return Err(format!("cmd damage: {} (a source entity) the judge cannot play", arg(4)));
+                }
                 for i in self.targets(verb, w.get(1).copied())? {
-                    self.hurt(i, amount, verb)?;
+                    self.hurt(i, amount, attacker, verb)?;
                 }
             }
             // `data merge block x y z {…}` writes a block entity's tags (a furnace's slots): the law
@@ -731,21 +742,18 @@ impl<'a> Law<'a> {
         Ok(())
     }
 
-    /// `DamageCommand`: `LivingEntity.hurtServer(level, source, amount)`. The chain that turns an
-    /// amount into a health delta — armour, effects, `invulnerableTime`, the higher-hit override — is
-    /// another module's row, and the law's body does not carry its inputs yet, so the judge writes the
-    /// amount the command names. The game holds the law to it wherever the law reports `Health`, which
-    /// is the negative control today: what this parts on is the frontier's.
-    fn hurt(&mut self, i: usize, amount: f32, verb: &str) -> Result<(), String> {
+    /// `DamageCommand`: the body's own `hurtServer(level, source, amount)`. A living body takes
+    /// [`law::sim::SimWorld::hurt_living`] — the hold, the health, the hurt sound's two draws, and the
+    /// dragon's own gate in front of them; a crystal its own rule. The player's chain (armour,
+    /// effects, the totem) is another module's row, so on the player the judge writes the amount.
+    fn hurt(&mut self, i: usize, amount: f32, attacker: law::dragon::Attacker, verb: &str) -> Result<(), String> {
         match self.entities[i].1 {
             // `EndCrystal.hurtServer`: the crystal's own rule, the blow and the burst.
             Held::Living(body) if self.entities[i].0 == "end_crystal" => {
                 self.world.hurt_end_crystal(body, false);
             }
             Held::Living(body) => {
-                let e = &mut self.world.living_entities[body];
-                e.health = (e.health - amount).max(0.0);
-                e.alive = e.health > 0.0;
+                self.world.hurt_living(body, amount, attacker);
             }
             Held::Player => {
                 let p = self.world.player.as_mut().expect("a placed player");

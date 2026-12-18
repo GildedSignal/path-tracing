@@ -983,6 +983,10 @@ impl SimLivingEntity {
                 if let (Some(mind), Some(schedule)) = (self.mind.as_mut(), crate::mob::schedule(self.kind)) {
                     mind.ambient = -schedule.ambient;       // resetAmbientSoundTime
                 }
+                // The dragon's ambient clock is its own body's (`dragon::Dragon::ambient`).
+                if let Some(dragon) = self.dragon.as_mut() {
+                    dragon.ambient = -crate::dragon::AMBIENT_INTERVAL;
+                }
             }
             self.random.next_float();
             self.random.next_float();
@@ -5886,6 +5890,23 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
+    }
+
+    /// `entity.hurtServer(level, source, amount)` for a source with no position and no knockback
+    /// (`/damage` with `generic` or an explosion type, both in `#no_knockback`): the living hurt, and
+    /// for the dragon first `EnderDragon.hurt` on its body part — quartered, refused under `0.01`,
+    /// and nothing at all unless the blow is a player's or an explosion's — whose `reallyHurt` is the
+    /// living hurt with what is left.
+    pub fn hurt_living(&mut self, i: usize, amount: f32, attacker: crate::dragon::Attacker) -> bool {
+        let e = &mut self.living_entities[i];
+        let amount = match &e.dragon {
+            Some(d) => match crate::dragon::hurt(d.phase, crate::dragon::BODY, crate::dragon::Blow::Other, attacker, amount) {
+                Some(a) => a,
+                None => return false,
+            },
+            None => amount,
+        };
+        e.hurt(amount)
     }
 
     /// `LivingEntity.hurtServer` from a projectile's direct hit: [`SimLivingEntity::hurt`], and when
