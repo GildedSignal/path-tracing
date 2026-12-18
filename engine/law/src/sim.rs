@@ -657,6 +657,41 @@ pub struct SimPearl {
     /// The body's own random (`Entity.random`): one unseeded source, as a falling block's. A pearl
     /// draws nothing from it, so its state is the seed the trace prints at first sight.
     pub random: crate::math::JavaRandom,
+    /// Which `ThrowableItemProjectile` the body is: the flight is the one they share
+    /// ([`crate::pearl::throwable_flight`]), the hit is the kind's own `onHit`.
+    pub kind: Thrown,
+}
+
+/// The thrown item bodies the law carries: one flight, three landings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Thrown {
+    /// `ThrownEnderpearl.onHit`: the owner goes to the pearl.
+    Pearl,
+    /// `Snowball.onHit`: three to a blaze, nothing to anything else, and it is gone.
+    Snowball,
+    /// `ThrownEgg.onHit`: a hurt of zero, and one egg in eight hatches.
+    Egg,
+}
+
+impl Thrown {
+    /// The item whose `use` throws this body.
+    pub fn of_item(item: &str) -> Option<Self> {
+        match item {
+            ENDER_PEARL => Some(Self::Pearl),
+            "minecraft:snowball" => Some(Self::Snowball),
+            "minecraft:egg" => Some(Self::Egg),
+            _ => None,
+        }
+    }
+
+    /// The entity type's registry path, as the trace names the body.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pearl => "ender_pearl",
+            Self::Snowball => "snowball",
+            Self::Egg => "egg",
+        }
+    }
 }
 
 /// The item `EnderpearlItem` answers for: `Items.ENDER_PEARL`'s registry name.
@@ -1529,6 +1564,9 @@ pub struct SimWorld<'a, W: World> {
     /// one born during them (a falling block's landing drop) is added to a list already walking,
     /// so its first tick is the next one.
     entity_phase: bool,
+    /// What the snowballs and eggs struck this tick: the kind, the hit, where it broke, its motion,
+    /// its yaw and the chicks it hatched. [`SimWorld::land_thrown`] plays them after the living pass.
+    thrown_hits: Vec<(Thrown, crate::basis::body::Hit, Vec3, Vec3, f32, i32)>,
     /// The level's own random (`Level.random`), the jar's 48-bit generator. A body has its own.
     random: crate::math::JavaRandom,
 }
@@ -1593,6 +1631,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             piston_item_push_scratch: Vec::new(),
             torch_toggles: HashMap::new(),
             entity_phase: false,
+            thrown_hits: Vec::new(),
             random: crate::math::JavaRandom::new(0),
         }
     }
@@ -5721,7 +5760,26 @@ impl<'a, W: World> SimWorld<'a, W> {
             .filter(|(_, e)| e.alive && !e.spectator)
             .map(|(i, e)| crate::basis::body::Target { id: i as u64, aabb: e.aabb(), can_hit: true })
             .collect();
+        let struck = &mut self.thrown_hits;
         crate::basis::body::pass(&mut self.pearls, |p| p.removed, |p| {
+            if p.kind != Thrown::Pearl {
+                let hit = crate::pearl::throwable_flight(&self.world, &mut p.state, &targets);
+                if hit == crate::basis::body::Hit::Miss {
+                    return;
+                }
+                // `ThrownEgg.onHit @15-46`, on the egg's own random: `nextInt(8) == 0` lays one chick
+                // and only then `nextInt(32) == 0` four.
+                let chicks = if p.kind == Thrown::Egg {
+                    let roll8 = p.random.next_int(8);
+                    crate::projectiles::egg_chicks(roll8, || p.random.next_int(32))
+                } else {
+                    0
+                };
+                struck.push((p.kind, hit, p.state.pos, p.state.vel, p.state.yaw, chicks));
+                // `Snowball.onHit` / `ThrownEgg.onHit`: the burst is broadcast and the body discarded.
+                p.removed = true;
+                return;
+            }
             let owner = p.owner_idx;
             let owner_ok = match owner {
                 Some(PLAYER_OWNER) => self.player.as_ref().is_some_and(|pl| !pl.removed && pl.state.health > 0.0),
@@ -5763,6 +5821,53 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             p.removed = true;
         })
+    }
+
+    /// The snowballs' and eggs' `onHit`, played after the living pass: a thrown body is younger
+    /// than what it hits, and the level ticks in id order, so the body it struck has already moved
+    /// this tick (`snowball_hurts_blaze`: the blaze holds its place and carries the knockback).
+    fn land_thrown(&mut self) {
+        for (kind, hit, at, motion, yaw, chicks) in std::mem::take(&mut self.thrown_hits) {
+            // `Snowball.onHitEntity @0-41` and `ThrownEgg.onHitEntity`: one hurt from the thrown
+            // source — three to a blaze from a snowball, zero to anything else, which still lands.
+            if let crate::basis::body::Hit::Entity { id, .. } = hit {
+                let t = id as usize;
+                let blaze = kind == Thrown::Snowball && self.living_entities[t].kind == "minecraft:blaze";
+                self.hurt_by_projectile(t, crate::projectiles::snowball_damage(blaze), motion);
+            }
+            // `ThrownEgg.onHit @72-161`: each chick is `CHICKEN.create(level, TRIGGERED)` with
+            // `setAge(-24000)` — a baby, whose box `AgeableMob.getScale` halves — `snapTo` the egg's
+            // place at its `yRot` and a zero pitch, and `addFreshEntity`.
+            for _ in 0..chicks {
+                let Some(mut chick) = SimLivingEntity::of_kind("minecraft:chicken") else { break };
+                chick.position = at;
+                chick.yaw = yaw;
+                chick.width *= 0.5;
+                chick.height *= 0.5;
+                chick.eye_height *= 0.5;
+                self.spawn_living(chick);
+            }
+        }
+    }
+
+    /// `LivingEntity.hurtServer` from a projectile's direct hit: [`SimLivingEntity::hurt`], and when
+    /// the hit lands `dealDefaultKnockback`'s `knockback(0.4f, -dx, -dz)` along the projectile's own
+    /// motion (`Projectile.calculateHorizontalHurtKnockbackDirection` is its `deltaMovement`'s x and
+    /// z), whose degenerate retry draws on the body's random.
+    fn hurt_by_projectile(&mut self, t: usize, amount: f32, motion: Vec3) -> bool {
+        let e = &mut self.living_entities[t];
+        let landed = e.hurt(amount);
+        if landed {
+            let mut random = e.random.clone();
+            let strength = 0.4f32 as f64;
+            if let Some(v) = crate::combat::living_knockback(
+                e.velocity, e.on_ground, strength, -motion.x, -motion.z, e.knockback_resistance, || random.next_double(),
+            ) {
+                e.velocity = v;
+            }
+            e.random = random;
+        }
+        landed
     }
 
     /// One `AbstractMinecart.tick` per cart: [`crate::minecart`]'s step, which is the law's motion
@@ -6681,10 +6786,10 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// a running cooldown group are the caller's facts.
     pub fn use_item(&mut self, hand: crate::interact::Hand) -> crate::interact::UseStart {
         let Some(item) = self.player.as_ref().and_then(|p| p.held_item(hand)) else { return crate::interact::UseStart::Pass };
-        // `EnderpearlItem.use` is a row of its own: it throws a body, and `interact::item_use`'s
-        // component table has no column for that.
-        if item == ENDER_PEARL {
-            return self.throw_pearl(hand);
+        // A thrown item (`EnderpearlItem`, `SnowballItem`, `EggItem`) is a row of its own: it throws
+        // a body, and `interact::item_use`'s component table has no column for that.
+        if let Some(kind) = Thrown::of_item(item) {
+            return self.throw(hand, kind);
         }
         // The two kinetic weapons are rows of their own too: `player::held` marks no item
         // `kinetic_weapon`, so `interact::item_use` would pass the click on.
@@ -6710,54 +6815,74 @@ impl<'a, W: World> SimWorld<'a, W> {
         start
     }
 
-    /// `EnderpearlItem.use` (`@0-`): `level.playSound(null, x, y, z, ENDER_PEARL_THROW, NEUTRAL,
-    /// 0.5F, 0.4F / (level.getRandom().nextFloat() * 0.4F + 0.8F))` — one **level** draw for the
-    /// sound's pitch, before anything of the throw — then
-    /// `Projectile.spawnProjectileFromRotation(…, 0.0F, 1.5F, 1.0F)`, whose `Entity.shoot` takes
-    /// three `triangle`s (six draws) off the **pearl's** own random, an `Entity` constructor source of
-    /// its own; then `ItemStack.consume(1)` and `UseCooldown`'s twenty ticks.
+    /// `EnderpearlItem.use`, `SnowballItem.use` and `EggItem.use` (`@0-126`), one row:
+    /// `level.playSound(null, x, y, z, <throw sound>, NEUTRAL, 0.5F, 0.4F /
+    /// (level.getRandom().nextFloat() * 0.4F + 0.8F))` — one **level** draw for the sound's pitch,
+    /// before anything of the throw — then `Projectile.spawnProjectileFromRotation(…, 0.0F, 1.5F,
+    /// 1.0F)`, whose `Entity.shoot` takes three `triangle`s (six draws) off the **body's** own random,
+    /// an `Entity` constructor source of its own; then `ItemStack.consume(1)`, and for the pearl
+    /// `UseCooldown`'s twenty ticks.
     ///
     /// The player's cooldown book is not a field the law holds yet, so the gate `item_use` shares is
     /// asked of the profile alone and the book is read clear: a second throw inside a second reads as
     /// a first.
-    fn throw_pearl(&mut self, hand: crate::interact::Hand) -> crate::interact::UseStart {
+    fn throw(&mut self, hand: crate::interact::Hand, kind: Thrown) -> crate::interact::UseStart {
         let Some(player) = self.player.as_ref() else { return crate::interact::UseStart::Pass };
-        let Some(item) = player.held_item(hand) else { return crate::interact::UseStart::Pass };
-        if item != ENDER_PEARL { return crate::interact::UseStart::Pass; }
         let slot = player.hand_slot(hand);
         let (count, position, eye) = (player.slots.get(&slot).map_or(0, |s| s.count), player.state.position, player.state.pose.eye_height());
         let (pitch, yaw) = (player.state.pitch, player.state.yaw);
         let (known, on_ground) = (player.state.movement_this_tick.unwrap_or_default(), player.state.on_ground);
         let invulnerable = player.state.profile.invulnerable;
-        let gate = crate::pearl::PearlUseInput {
-            is_spectator: invulnerable, cooldown_end_tick: None, tick_count: self.game_time as i32,
+        let tick_count = self.game_time as i32;
+        let pearl = |draws| crate::pearl::PearlUseInput {
+            is_spectator: invulnerable, cooldown_end_tick: None, tick_count,
             stack_count: count, has_infinite_materials: invulnerable,
             owner_pos: position, owner_eye_height: eye, x_rot: pitch, y_rot: yaw,
-            known_movement: known, on_ground, draws: [0.0; 6],
+            known_movement: known, on_ground, draws,
         };
-        if crate::pearl::use_ender_pearl(&gate) == crate::pearl::PearlUseResult::Pass {
+        // The snowball's and the egg's row is one (`projectiles::SNOWBALL` is `EGG`).
+        let item = |draws| crate::projectiles::ThrowUse {
+            item: crate::projectiles::SNOWBALL, is_spectator: invulnerable, stack_count: count,
+            has_infinite_materials: invulnerable, cooldown_end_tick: None, tick_count,
+            owner_pos: position, eye_height: eye, x_rot: pitch, y_rot: yaw,
+            known_movement: known, on_ground, sound_draw: 0.0, draws,
+        };
+        let open = match kind {
+            Thrown::Pearl => crate::pearl::use_ender_pearl(&pearl([0.0; 6])) != crate::pearl::PearlUseResult::Pass,
+            Thrown::Snowball | Thrown::Egg => crate::projectiles::throw_item(&item([0.0; 6])).is_some(),
+        };
+        if !open {
             return crate::interact::UseStart::Pass;
         }
         self.random.next_float();
-        // `Entity(EntityType, Level)@43-100`: the pearl's own random is created, and
-        // `Mth.createInsecureUUID(this.random)` spends its first two `nextLong` (four LCG steps) on
-        // the body's uuid before `Entity.shoot`'s six `nextDouble` — the same construction draws
+        // `Entity(EntityType, Level)@43-100`: the body takes its id and its own random is created,
+        // and `Mth.createInsecureUUID(this.random)` spends its first two `nextLong` (four LCG steps)
+        // on the body's uuid before `Entity.shoot`'s six `nextDouble` — the same construction draws
         // [`Self::spawn_item`] makes, and without them the six land one uuid off the jar's stream.
+        self.take_entity_id();
         let mut source = crate::math::JavaRandom::new(self.unseeded_seed());
         crate::items::body_identity_draws(&mut source);
         let mut draws = [0.0f64; 6];
         for draw in &mut draws {
             *draw = source.next_double();
         }
-        let crate::pearl::PearlUseResult::Thrown { state, y_rot, remaining_stack, .. } =
-            crate::pearl::use_ender_pearl(&crate::pearl::PearlUseInput { draws, ..gate })
-        else {
-            return crate::interact::UseStart::Pass;
-        };
         // `Projectile.shoot@32-86`: the shot writes the motion's facing into `yRot` and `yRotO`
-        // before the thrower's known movement is added, so the pearl is born holding the launch's
+        // before the thrower's known movement is added, so the body is born holding the launch's
         // facing in both — not the player's yaw, which only aimed the shot.
-        let state = state.snapped_to(y_rot);
+        let (state, remaining_stack) = match kind {
+            Thrown::Pearl => {
+                let crate::pearl::PearlUseResult::Thrown { state, y_rot, remaining_stack, .. } =
+                    crate::pearl::use_ender_pearl(&pearl(draws))
+                else {
+                    return crate::interact::UseStart::Pass;
+                };
+                (state.snapped_to(y_rot), remaining_stack)
+            }
+            Thrown::Snowball | Thrown::Egg => {
+                let Some(t) = crate::projectiles::throw_item(&item(draws)) else { return crate::interact::UseStart::Pass };
+                (crate::pearl::PearlState::new(t.spawn, t.launch.velocity).snapped_to(t.launch.y_rot), t.remaining_stack)
+            }
+        };
         if let Some(player) = self.player.as_mut() {
             if remaining_stack <= 0 {
                 player.slots.remove(&slot);
@@ -6765,7 +6890,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 stack.count = remaining_stack;
             }
         }
-        self.pearls.push(SimPearl { state, owner_idx: Some(PLAYER_OWNER), removed: false, random: source });
+        self.pearls.push(SimPearl { state, owner_idx: Some(PLAYER_OWNER), removed: false, random: source, kind });
         crate::interact::UseStart::Pass
     }
 
@@ -7561,6 +7686,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let arrows_ticked = self.tick_arrows();
         self.tick_crystals();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
+        self.land_thrown();
         self.tick_bullets();
         // The fight's own column — the respawn counter and the player scan. The dragon's tick,
         // `checkCrystals` included, is the living pass above ([`SimWorld::tick_dragon`]).

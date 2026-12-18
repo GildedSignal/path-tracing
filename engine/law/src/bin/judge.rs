@@ -450,12 +450,13 @@ impl<'a> Law<'a> {
             self.world.living_entities[i].yaw = yaw;
             return Ok(self.push(kind, Held::Living(i)));
         }
-        if kind == "ender_pearl" {
+        // A thrown item body (a pearl, a snowball, an egg) is the one `ThrowableProjectile` body.
+        if let Some(thrown) = law::sim::Thrown::of_item(&format!("minecraft:{kind}")) {
             let state = law::pearl::PearlState::new(at, motion).snapped_to(yaw);
             // `Entity`'s constructor creates the body's own random: one unseeded source, whose seed the
             // trace names at first sight and `adopt` sets.
             let random = law::math::JavaRandom::new(self.world.unseeded_seed());
-            self.world.pearls.push(law::sim::SimPearl { state, owner_idx: None, removed: false, random });
+            self.world.pearls.push(law::sim::SimPearl { state, owner_idx: None, removed: false, random, kind: thrown });
             return Ok(self.push(kind, Held::Pearl(self.world.pearls.len() - 1)));
         }
         if kind == "item" {
@@ -861,7 +862,7 @@ impl<'a> Law<'a> {
             let e = &w.tnt[i];
             (!e.removed).then_some((Some(e.id), "tnt", Held::Tnt(i)))
         });
-        walk(&mut s[3], w.pearls.len(), &|i| (!w.pearls[i].removed).then_some((None, "ender_pearl", Held::Pearl(i))));
+        walk(&mut s[3], w.pearls.len(), &|i| (!w.pearls[i].removed).then_some((None, w.pearls[i].kind.name(), Held::Pearl(i))));
         walk(&mut s[4], w.arrows.len(), &|i| (!w.arrows[i].removed).then_some((None, "arrow", Held::Arrow(i))));
         walk(&mut s[5], w.living_entities.len(), &|i| {
             let e = &w.living_entities[i];
