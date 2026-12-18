@@ -602,3 +602,129 @@ pub fn launch(pitch: f32, yaw: f32, roll: f32, power: f32, inaccuracy: f32, draw
     let (y_rot, x_rot) = facing(shoot_from_rotation(pitch, yaw, roll, power, s, Vec3::default(), true));
     Launch { velocity: shoot_from_rotation(pitch, yaw, roll, power, s, known, on_ground), y_rot, x_rot }
 }
+
+/// Pure `k = 1` body parameters: directly callable without constructing a `SimWorld` or touching
+/// hunger, sounds, particles, or ambient RNG.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyParams {
+    pub d: f32,
+    pub a: f32,
+    pub g: f64,
+    pub drag_y: f32,
+    pub jump_vy: f64,
+    pub restitution: f64,
+    pub step_up: f32,
+    pub half_w: f32,
+    pub height: f32,
+    pub water_drag: f32,
+    pub water_gravity: Option<f64>,
+}
+
+impl BodyParams {
+    pub const fn as_affine(&self) -> AffineBody {
+        AffineBody {
+            gravity: self.g,
+            water_gravity: self.water_gravity,
+            air_drag: self.d,
+            drag_y: self.drag_y,
+            water_drag: self.water_drag,
+        }
+    }
+
+    /// Pure `k = 1` free-body kinematic step (`gravity -> move -> drag` or `gravity -> drag -> move`)
+    /// with no world, hunger, sounds, particles, or ambient draws.
+    #[inline]
+    pub fn step_free(&self, order: Order, p: &mut Vec3, v: &mut Vec3, in_water: bool, friction: f32) {
+        let affine = self.as_affine();
+        *p = affine.advance(order, v, Medium::Steady(in_water), friction, |delta| p.plus(delta));
+    }
+}
+
+pub const PLAYER_PARAMS: BodyParams = BodyParams {
+    d: LIVING.air_drag, a: 0.1, g: LIVING.gravity, drag_y: LIVING.drag_y,
+    jump_vy: 0.42f32 as f64, restitution: 0.0, step_up: 0.6, half_w: 0.3, height: 1.8,
+    water_drag: LIVING.water_drag, water_gravity: None,
+};
+pub const ITEM_PARAMS: BodyParams = BodyParams {
+    d: ITEM.air_drag, a: 0.0, g: ITEM.gravity, drag_y: ITEM.drag_y,
+    jump_vy: 0.0, restitution: 0.0, step_up: 0.0, half_w: 0.125, height: 0.25,
+    water_drag: ITEM.water_drag, water_gravity: None,
+};
+pub const THROWABLE_PARAMS: BodyParams = BodyParams {
+    d: THROWABLE.air_drag, a: 0.0, g: THROWABLE.gravity, drag_y: THROWABLE.drag_y,
+    jump_vy: 0.0, restitution: 0.0, step_up: 0.0, half_w: 0.125, height: 0.25,
+    water_drag: THROWABLE.water_drag, water_gravity: None,
+};
+pub const ARROW_PARAMS: BodyParams = BodyParams {
+    d: ARROW.air_drag, a: 0.0, g: ARROW.gravity, drag_y: ARROW.drag_y,
+    jump_vy: 0.0, restitution: 0.0, step_up: 0.0, half_w: 0.25, height: 0.5,
+    water_drag: ARROW.water_drag, water_gravity: None,
+};
+pub const LIVING_DEFAULT_PARAMS: BodyParams = BodyParams {
+    d: LIVING.air_drag, a: 0.0, g: LIVING.gravity, drag_y: LIVING.drag_y,
+    jump_vy: 0.42f32 as f64, restitution: 0.0, step_up: 0.6, half_w: 0.3, height: 1.8,
+    water_drag: LIVING.water_drag, water_gravity: None,
+};
+
+/// Exact binary64 future-relevant output key for equivalence merging with zero heap allocations
+/// and zero lossy bucketing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BodyOutputKey {
+    pub pos_x: u64,
+    pub pos_y: u64,
+    pub pos_z: u64,
+    pub vel_x: u64,
+    pub vel_y: u64,
+    pub vel_z: u64,
+    pub fall_distance: u64,
+    pub yaw: u32,
+    pub pitch: u32,
+    pub flags: u32,
+    pub timers: [i32; 4],
+}
+
+impl BodyOutputKey {
+    #[inline]
+    pub fn of_kinematics(p: Vec3, v: Vec3, yaw: f32, pitch: f32, fall_distance: f64, flags: u32, timers: [i32; 4]) -> Self {
+        Self {
+            pos_x: p.x.to_bits(),
+            pos_y: p.y.to_bits(),
+            pos_z: p.z.to_bits(),
+            vel_x: v.x.to_bits(),
+            vel_y: v.y.to_bits(),
+            vel_z: v.z.to_bits(),
+            fall_distance: fall_distance.to_bits(),
+            yaw: yaw.to_bits(),
+            pitch: pitch.to_bits(),
+            flags,
+            timers,
+        }
+    }
+
+    #[inline]
+    pub fn of_player(s: &crate::PlayerState) -> Self {
+        let flags = (s.on_ground as u32)
+            | ((s.horizontal_collision as u32) << 1)
+            | ((s.vertical_collision as u32) << 2)
+            | ((s.vertical_collision_below as u32) << 3)
+            | ((s.minor_horizontal_collision as u32) << 4)
+            | ((s.sprinting as u32) << 5)
+            | ((s.crouching as u32) << 6)
+            | ((s.swimming as u32) << 7)
+            | ((s.flying as u32) << 8)
+            | ((s.fall_flying as u32) << 9)
+            | ((s.in_water as u32) << 10)
+            | ((s.in_lava as u32) << 11)
+            | ((s.on_climbable as u32) << 12)
+            | ((s.pose as u32) << 13);
+        Self::of_kinematics(
+            s.position,
+            s.velocity,
+            s.yaw,
+            s.pitch,
+            s.fall_distance,
+            flags,
+            [s.no_jump_delay, s.sprint_trigger_time, s.jump_trigger_time, s.remaining_fire_ticks],
+        )
+    }
+}

@@ -118,12 +118,20 @@ impl RandomSource for JavaRandom {
 /// `RandomSource.create(long)` = `LegacyRandomSource` / `SingleThreadedRandomSource`: the 48-bit
 /// java.util.Random LCG, `seed = (s ^ 0x5DEECE66D) & (2^48 - 1)`, `next(bits) = seed' >>> (48 - bits)`,
 /// with `MarsagliaPolarGaussian` for gaussians.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct JavaRandom {
     seed: u64,
     next_gaussian: f64,
     has_gaussian: bool,
 }
+impl PartialEq for JavaRandom {
+    fn eq(&self, other: &Self) -> bool {
+        self.seed == other.seed
+            && self.has_gaussian == other.has_gaussian
+            && (!self.has_gaussian || self.next_gaussian.to_bits() == other.next_gaussian.to_bits())
+    }
+}
+impl Eq for JavaRandom {}
 
 impl JavaRandom {
     pub fn new(seed: i64) -> Self { Self::from_state(seed as u64 ^ 0x5DEECE66D) }
@@ -344,5 +352,357 @@ pub fn atan2(mut y: f64, mut x: f64) -> f64 {
         angle = -angle;
     }
     angle
+}
+
+pub const GOLDEN_RATIO_64: u64 = 0x9E37_79B9_7F4A_7C15;
+pub const SILVER_RATIO_64: u64 = 0x6A09_E667_F3BC_C909;
+
+/// RFC-1321 MD5 over concatenated slices (zero heap allocation).
+pub fn md5_128_parts(parts: &[&[u8]]) -> [u8; 16] {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+    fn compress(state: &mut [u32; 4], block: &[u8; 64]) {
+        let mut m = [0u32; 16];
+        for i in 0..16 {
+            m[i] = u32::from_le_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
+        }
+        let [mut a, mut b, mut c, mut d] = *state;
+        for i in 0..64 {
+            let (f, g) = match i {
+                0..=15 => ((b & c) | ((!b) & d), i),
+                16..=31 => ((d & b) | ((!d) & c), (5 * i + 1) % 16),
+                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | (!d)), (7 * i) % 16),
+            };
+            let temp = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g]).rotate_left(S[i]));
+            a = temp;
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+    }
+    let mut state = [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+    let mut block = [0u8; 64];
+    let mut len = 0usize;
+    let mut total_bits = 0u64;
+    for part in parts {
+        total_bits = total_bits.wrapping_add((part.len() as u64).wrapping_mul(8));
+        for &byte in *part {
+            block[len] = byte;
+            len += 1;
+            if len == 64 {
+                compress(&mut state, &block);
+                len = 0;
+            }
+        }
+    }
+    block[len] = 0x80;
+    len += 1;
+    if len > 56 {
+        block[len..64].fill(0);
+        compress(&mut state, &block);
+        len = 0;
+    }
+    block[len..56].fill(0);
+    block[56..64].copy_from_slice(&total_bits.to_le_bytes());
+    compress(&mut state, &block);
+    let mut out = [0u8; 16];
+    for i in 0..4 {
+        out[i * 4..i * 4 + 4].copy_from_slice(&state[i].to_le_bytes());
+    }
+    out
+}
+
+pub fn md5_128(data: &[u8]) -> [u8; 16] { md5_128_parts(&[data]) }
+
+/// `RandomSupport.mixStafford13`.
+#[inline]
+pub const fn mix_stafford13(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// `RandomSupport.upgradeSeedTo128bitUnmixed`.
+#[inline]
+pub const fn upgrade_seed_128_unmixed(seed: i64) -> (u64, u64) {
+    let lo = (seed as u64) ^ SILVER_RATIO_64;
+    let hi = lo.wrapping_add(GOLDEN_RATIO_64);
+    (lo, hi)
+}
+
+/// `RandomSupport.seedFromHashOf`: Guava MD5 bytes read big-endian as `(seedLo, seedHi)`.
+#[inline]
+pub fn seed_from_hash_of_parts(parts: &[&[u8]]) -> (u64, u64) {
+    let b = md5_128_parts(parts);
+    (u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+     u64::from_be_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]))
+}
+
+/// Mojang `Xoroshiro128PlusPlus` / `XoroshiroRandomSource`: `RandomSequence` generator for loot
+/// tables, block drops, and explosion drop decay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Xoroshiro128pp {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+impl Xoroshiro128pp {
+    #[inline]
+    pub const fn new(lo: u64, hi: u64) -> Self {
+        if (lo | hi) == 0 {
+            Self { lo: GOLDEN_RATIO_64, hi: SILVER_RATIO_64 }
+        } else {
+            Self { lo, hi }
+        }
+    }
+
+    /// `RandomSequence.createSequence(worldSeed, key)`: unmixed world seed XOR hash of key, then Stafford-13.
+    pub fn from_sequence_parts(world_seed: i64, parts: &[&[u8]]) -> Self {
+        let (u_lo, u_hi) = upgrade_seed_128_unmixed(world_seed);
+        let (k_lo, k_hi) = seed_from_hash_of_parts(parts);
+        Self::new(mix_stafford13(u_lo ^ k_lo), mix_stafford13(u_hi ^ k_hi))
+    }
+
+    #[inline]
+    pub fn next_long(&mut self) -> i64 {
+        let s0 = self.lo;
+        let mut s1 = self.hi;
+        let out = s0.wrapping_add(s1).rotate_left(17).wrapping_add(s0);
+        s1 ^= s0;
+        self.lo = s0.rotate_left(49) ^ s1 ^ (s1 << 21);
+        self.hi = s1.rotate_left(28);
+        out as i64
+    }
+
+    #[inline]
+    fn next_bits(&mut self, bits: u32) -> u64 {
+        (self.next_long() as u64) >> (64 - bits)
+    }
+
+    #[inline]
+    pub fn next_float(&mut self) -> f32 {
+        (self.next_bits(24) as f32) * 5.960_464_5e-8f32
+    }
+
+    #[inline]
+    pub fn next_double(&mut self) -> f64 {
+        (self.next_bits(53) as f64) * 1.110_223_024_625_156_5e-16f64
+    }
+
+    #[inline]
+    pub fn next_boolean(&mut self) -> bool {
+        (self.next_long() & 1) != 0
+    }
+
+    #[inline]
+    pub fn next_int(&mut self, bound: i32) -> i32 {
+        assert!(bound > 0, "Bound must be positive");
+        let b = bound as u64;
+        let mut r = (self.next_long() as u32) as u64;
+        let mut m = r.wrapping_mul(b);
+        let mut lo = m & 0xFFFF_FFFF;
+        if lo < b {
+            let thresh = ((0u32.wrapping_sub(bound as u32) % (bound as u32)) as i32) as i64;
+            while (lo as i64) < thresh {
+                r = (self.next_long() as u32) as u64;
+                m = r.wrapping_mul(b);
+                lo = m & 0xFFFF_FFFF;
+            }
+        }
+        (m >> 32) as i32
+    }
+}
+
+impl RandomSource for Xoroshiro128pp {
+    #[inline] fn next_int(&mut self, bound: i32) -> i32 { Xoroshiro128pp::next_int(self, bound) }
+    #[inline] fn next_float(&mut self) -> f32 { Xoroshiro128pp::next_float(self) }
+    #[inline] fn next_double(&mut self) -> f64 { Xoroshiro128pp::next_double(self) }
+}
+
+/// Tags every RNG draw by whether it affects physics or is purely cosmetic/ambient
+/// (100% bit-exact today; zero refactor when later testing `consume_count` idle-skipping).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawKind { Physics, Cosmetic }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReplayDraw { Int(i32), Float(f32), Double(f64) }
+
+/// Inline `Copy` RNG column element (replaces `Box<dyn RandomSource>` in `SimWorld`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityRng {
+    Lcg(JavaRandom),
+    Xoroshiro(Xoroshiro128pp),
+    Replay { start: u32, len: u32, at: u32 },
+}
+
+impl EntityRng {
+    #[inline]
+    pub fn next_float_tagged(&mut self, _kind: DrawKind) -> f32 {
+        match self {
+            Self::Lcg(r) => r.next_float(),
+            Self::Xoroshiro(r) => r.next_float(),
+            Self::Replay { .. } => panic!("Replay EntityRng requires tape"),
+        }
+    }
+
+    #[inline]
+    pub fn next_double_tagged(&mut self, _kind: DrawKind) -> f64 {
+        match self {
+            Self::Lcg(r) => r.next_double(),
+            Self::Xoroshiro(r) => r.next_double(),
+            Self::Replay { .. } => panic!("Replay EntityRng requires tape"),
+        }
+    }
+
+    #[inline]
+    pub fn next_int_tagged(&mut self, bound: i32, _kind: DrawKind) -> i32 {
+        match self {
+            Self::Lcg(r) => r.next_int(bound),
+            Self::Xoroshiro(r) => r.next_int(bound),
+            Self::Replay { .. } => panic!("Replay EntityRng requires tape"),
+        }
+    }
+
+    #[inline]
+    pub fn next_long_tagged(&mut self, _kind: DrawKind) -> i64 {
+        match self {
+            Self::Lcg(r) => r.next_long(),
+            Self::Xoroshiro(r) => r.next_long(),
+            Self::Replay { .. } => panic!("Replay EntityRng requires tape"),
+        }
+    }
+
+    #[inline]
+    pub fn next_boolean_tagged(&mut self, _kind: DrawKind) -> bool {
+        match self {
+            Self::Lcg(r) => r.next_boolean(),
+            Self::Xoroshiro(r) => r.next_boolean(),
+            Self::Replay { .. } => panic!("Replay EntityRng requires tape"),
+        }
+    }
+
+    #[inline]
+    pub fn next_gaussian_tagged(&mut self, _kind: DrawKind) -> f64 {
+        match self {
+            Self::Lcg(r) => r.next_gaussian(),
+            Self::Xoroshiro(_) => panic!("Xoroshiro Gaussian not implemented without state"),
+            Self::Replay { .. } => panic!("Replay EntityRng requires tape"),
+        }
+    }
+
+    #[inline]
+    pub fn draws_taken(&self) -> usize {
+        match self {
+            Self::Replay { at, .. } => *at as usize,
+            _ => 0,
+        }
+    }
+}
+
+/// Zero-allocation mutable adapter over [`EntityRng`] + world replay tape for [`RandomSource`].
+pub struct EntityRngRef<'t> {
+    pub rng: &'t mut EntityRng,
+    pub tape: &'t [ReplayDraw],
+}
+
+impl RandomSource for EntityRngRef<'_> {
+    #[inline]
+    fn next_int(&mut self, bound: i32) -> i32 {
+        match self.rng {
+            EntityRng::Lcg(r) => r.next_int(bound),
+            EntityRng::Xoroshiro(r) => r.next_int(bound),
+            EntityRng::Replay { start, len, at } => {
+                let idx = *at;
+                assert!(idx < *len, "mob: the AI asked for draw {idx} (nextInt) and the record ends at {len}");
+                *at = idx + 1;
+                match self.tape[(*start + idx) as usize] {
+                    ReplayDraw::Int(v) if v >= 0 && v < bound => v,
+                    other => panic!("mob: nextInt({bound}) recorded {other:?}, which is not a draw in range"),
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn next_float(&mut self) -> f32 {
+        match self.rng {
+            EntityRng::Lcg(r) => r.next_float(),
+            EntityRng::Xoroshiro(r) => r.next_float(),
+            EntityRng::Replay { start, len, at } => {
+                let idx = *at;
+                assert!(idx < *len, "mob: the AI asked for draw {idx} (nextFloat) and the record ends at {len}");
+                *at = idx + 1;
+                match self.tape[(*start + idx) as usize] {
+                    ReplayDraw::Float(v) if (0.0..1.0).contains(&v) => v,
+                    other => panic!("mob: nextFloat recorded {other:?}, which is not a draw in [0, 1)"),
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn next_double(&mut self) -> f64 {
+        match self.rng {
+            EntityRng::Lcg(r) => r.next_double(),
+            EntityRng::Xoroshiro(r) => r.next_double(),
+            EntityRng::Replay { start, len, at } => {
+                let idx = *at;
+                assert!(idx < *len, "mob: the AI asked for draw {idx} (nextDouble) and the record ends at {len}");
+                *at = idx + 1;
+                match self.tape[(*start + idx) as usize] {
+                    ReplayDraw::Double(v) if (0.0..1.0).contains(&v) => v,
+                    other => panic!("mob: nextDouble recorded {other:?}, which is not a draw in [0, 1)"),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex16(bytes: [u8; 16]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn md5_128_matches_rfc1321_and_sequence_keys() {
+        assert_eq!(hex16(md5_128(b"")), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(hex16(md5_128(b"abc")), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            md5_128_parts(&[b"minecraft:blocks/", b"end_stone"]),
+            md5_128(b"minecraft:blocks/end_stone")
+        );
+    }
+
+    #[test]
+    fn xoroshiro_sequence_is_deterministic_and_non_zero() {
+        let mut a = Xoroshiro128pp::from_sequence_parts(0, &[b"minecraft:blocks/", b"end_stone"]);
+        let b = Xoroshiro128pp::from_sequence_parts(0, &[b"minecraft:blocks/", b"end_stone"]);
+        assert_eq!(a, b);
+        assert_ne!((a.lo | a.hi), 0);
+        let f = a.next_float();
+        assert!((0.0..1.0).contains(&f));
+    }
 }
 

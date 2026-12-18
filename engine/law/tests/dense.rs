@@ -43,7 +43,7 @@ use law::certificate::{
 };
 #[path = "support/record.rs"]
 mod record;
-use record::{Draw, Record};
+use record::{replay_draws, Draw};
 use law::mob::{self, Mob, COW};
 use law::sim::{SimLivingEntity, SimWorld};
 use law::ticks::TickPriority;
@@ -380,9 +380,7 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
     let record = [Draw::Int(1); 512];
     // The cow rides the same world's calendar: `Class::Mob` is a column of `SimWorld` beside
     // the cell's and the fluid's, so one `step_tick` carries the bot, the line and the cow.
-    let record = Record::new(&record);
-    let taken = record.counter();
-    let cow = sim.spawn(&COW, Vec3::new(COW_AT[0], COW_AT[1], COW_AT[2]), 0, record);
+    let cow = sim.spawn_replay(&COW, Vec3::new(COW_AT[0], COW_AT[1], COW_AT[2]), 0, &replay_draws(&record));
 
     // The columns are the jar's phases, and a world that holds both kinds reads them in that order:
     // the cells', then the fluid's, then the mobs'. The composite's clock below is that order.
@@ -437,7 +435,7 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
 
     let start_bot = bot_fields(&sim.living_entities[0]);
     let start_cow = cow_fields(sim.mob(cow));
-    let start_draws = taken.get();
+    let start_draws = sim.mob_draws_taken(cow);
     let start_count: i32 = field(&start_cow, "tick_count").parse().expect("a count");
 
     // The sparse side's schedule for the cow, from the row and nothing else: a body at rest owes the
@@ -507,7 +505,7 @@ fn a_world_holding_a_bot_and_a_mob_gives_the_same_bits_in_both_orders() {
             }
         }
         let turns = claimed.iter().filter(|c| **c <= t).count();
-        assert_eq!(taken.get(), start_draws + turns, "tick {t}: the cow took one draw a turn");
+        assert_eq!(sim.mob_draws_taken(cow), start_draws + turns, "tick {t}: the cow took one draw a turn");
     }
 
     // The schedule is the row's: after the body's first turn the AI is asked on

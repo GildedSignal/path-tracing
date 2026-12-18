@@ -12,6 +12,20 @@ use law::math::RandomSource;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Draw { Int(i32), Float(f32), Double(f64) }
 
+impl Draw {
+    pub fn into_replay(self) -> law::math::ReplayDraw {
+        match self {
+            Self::Int(v) => law::math::ReplayDraw::Int(v),
+            Self::Float(v) => law::math::ReplayDraw::Float(v),
+            Self::Double(v) => law::math::ReplayDraw::Double(v),
+        }
+    }
+}
+
+pub fn replay_draws(values: &[Draw]) -> Vec<law::math::ReplayDraw> {
+    values.iter().copied().map(Draw::into_replay).collect()
+}
+
 /// The draws, in the order the AI takes them, taken once each; `taken` is shared so a test can read
 /// the count after handing the record to a world.
 #[derive(Clone, Debug, Default)]

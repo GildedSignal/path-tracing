@@ -126,8 +126,8 @@ pub fn damage(power: f32, dist_sqr: f64, exposure: f32) -> f32 {
 // `survives_explosion` passes without a draw), while `BLOCK` and `MOB` read
 // `block_explosion_drop_decay` and `mob_explosion_drop_decay` (both default true: `DESTROY_WITH_DECAY`,
 // so each stack survives `nextFloat() <= 1/radius`). That draw is on the loot table's own
-// `RandomSequence`, which the law does not hold and nature never resets between scenarios: a crystal's,
-// a bed's or an anchor's drops are paid here as if every stack survived, and the game names it.
+// `Xoroshiro128++` `RandomSequence` (`math::Xoroshiro128pp::from_sequence_parts`), which `SimWorld`
+// steps per block sequence name (`minecraft:blocks/<name>`) when `source != Source::Tnt`.
 
 /// `Block.getExplosionResistance`, dumped from the 26.2 jar for every block in registry order —
 /// the order `states.tsv` lists them, which is `BlockId`'s order — as raw f32 bits.

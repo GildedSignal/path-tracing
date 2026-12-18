@@ -22,7 +22,7 @@ mod walk;
 use law::certificate::{Class, Dep, Evidence, Generator, Table};
 #[path = "support/record.rs"]
 mod record;
-use record::{Draw, Record};
+use record::{replay_draws, Draw, Record};
 use law::mob::{self, Cadence, Mob, Row, COW, KINDS, ZOMBIE};
 use law::sim::SimWorld;
 use law::{Block, Vec3, World};
@@ -85,9 +85,7 @@ fn a_cow_standing_in_a_world_wakes_nothing_until_its_wander_is_due() {
     // Every interval draw is a miss, so the cow stands for the whole window: the state the claim is
     // about, and the wander is never anything but due.
     let draws = [Draw::Int(1); 128];
-    let draws = Record::new(&draws);
-    let taken = draws.counter();
-    let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, draws);
+    let cow = world.spawn_replay(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &replay_draws(&draws));
 
     // Before its first turn: one entry, nothing asked, nothing looked at, nothing woken.
     assert_eq!(world.calendar().len(), 1, "a mob is one entry, not one per cadence");
@@ -127,7 +125,7 @@ fn a_cow_standing_in_a_world_wakes_nothing_until_its_wander_is_due() {
     // Tick 1 is the body's (it has ground to find), then the AI's parity: every even tick of 64.
     assert_eq!(turns, 1 + 32, "the body's first turn, then the parity's");
     // The cadence's own price: one interval draw an AI turn, taken from the record.
-    assert_eq!(taken.get(), turns as usize, "one draw an AI turn");
+    assert_eq!(world.mob_draws_taken(cow), turns as usize, "one draw an AI turn");
 
     // The entry now: the AI's, judged by the bound the gate will draw against.
     let entry = world.calendar().entry(handle).expect("a placed entry");
@@ -167,9 +165,7 @@ fn a_zombies_hunt_fires_on_its_own_ticks() {
             record.push(Draw::Int(1));
         }
     }
-    let given = Record::new(&record);
-    let taken = given.counter();
-    let zombie = world.spawn(&ZOMBIE, Vec3::new(0.5, 0.0, 0.5), 0, given);
+    let zombie = world.spawn_replay(&ZOMBIE, Vec3::new(0.5, 0.0, 0.5), 0, &replay_draws(&record));
     world.pose(mob::player_body(Vec3::new(1.5, 0.0, 0.5)));
 
     let mut turns = 0u64;
@@ -200,7 +196,7 @@ fn a_zombies_hunt_fires_on_its_own_ticks() {
     assert_eq!(hits, vec![20, 40, 60], "the zombie hits on its interval, and only then");
     assert_eq!(world.mob(zombie).row.hit.expect("a melee row").amount, 3.0, "mob_attack on ATTACK_DAMAGE");
     // The draws: the record consumed exactly, in the order the two gates ask.
-    assert_eq!(taken.get(), record.len(), "the record is consumed exactly");
+    assert_eq!(world.mob_draws_taken(zombie), record.len(), "the record is consumed exactly");
     // One slot for the whole life of the mob, and it stood where it was put.
     assert_eq!(world.calendar().len(), 1, "the same handle, re-derived");
     assert_eq!(world.mob_handle(zombie), 0);
@@ -229,9 +225,7 @@ fn a_world_that_turns_a_mob_is_the_mob_ticked_every_tick() {
     assert!(hand.position.x != 0.5, "the cow really walked: {}", hand.position.x);
 
     let mut world = SimWorld::new(&base);
-    let given = Record::new(&record);
-    let taken = given.counter();
-    let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, given);
+    let cow = world.spawn_replay(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &replay_draws(&record));
     for _ in 0..64 {
         world.step_tick();
         if let Some((_, [x, y, z])) = world.mob_log().drawn.first().copied() {
@@ -239,7 +233,7 @@ fn a_world_that_turns_a_mob_is_the_mob_ticked_every_tick() {
         }
     }
     same(world.mob(cow), &hand, "the world's turns against the hand's ticks");
-    assert_eq!(taken.get(), hand_draws.taken(), "and the same draws were taken");
+    assert_eq!(world.mob_draws_taken(cow), hand_draws.taken(), "and the same draws were taken");
     assert_eq!(world.calendar().wakes(), 0);
 }
 
@@ -304,7 +298,7 @@ fn a_body_with_somewhere_to_be_owes_the_next_tick() {
     assert!(!m.moving());
 
     let mut world = SimWorld::new(&base);
-    let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, Record::new(&[Draw::Int(1); 64]));
+    let cow = world.spawn_replay(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &replay_draws(&[Draw::Int(1); 64]));
     // The caller steers it: the entry moves to the next tick, and the cause says whose turn it is.
     world.steer(cow, vec![[8.5, 0.0, 0.5]]);
     let entry = world.calendar().entry(world.mob_handle(cow)).expect("a placed entry");
@@ -330,7 +324,7 @@ fn a_record_that_runs_out_is_a_refusal() {
     let base = ground();
     let mut world = SimWorld::new(&base);
     // One interval draw for ten ticks: the second AI turn asks for a draw the record does not hold.
-    world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, Record::new(&[Draw::Int(1)]));
+    world.spawn_replay(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &replay_draws(&[Draw::Int(1)]));
     for _ in 0..10 {
         world.step_tick();
     }
@@ -343,8 +337,8 @@ fn one_edit_under_a_mob_wakes_exactly_its_turn() {
     let base = ground();
     let mut world = SimWorld::new(&base);
     let draws = [Draw::Int(1); 64];
-    let cow = world.spawn(&COW, Vec3::new(0.5, 0.0, 0.5), 0, Record::new(&draws));
-    let zombie = world.spawn(&ZOMBIE, Vec3::new(40.5, 0.0, 40.5), 1, Record::new(&draws));
+    let cow = world.spawn_replay(&COW, Vec3::new(0.5, 0.0, 0.5), 0, &replay_draws(&draws));
+    let zombie = world.spawn_replay(&ZOMBIE, Vec3::new(40.5, 0.0, 40.5), 1, &replay_draws(&draws));
     let handle = world.mob_handle(cow);
     assert_ne!(handle, world.mob_handle(zombie));
     assert_eq!(world.calendar().wakes(), 0, "the law's own spawn is not an edit");

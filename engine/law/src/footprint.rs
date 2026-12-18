@@ -342,3 +342,42 @@ impl<W: World> World for RecordingWorld<'_, W> {
         complete
     }
 }
+
+/// Compile-time zero-cost world footprint tracing hook (`NoTrace` vs `RecordTrace`).
+pub trait SimTrace {
+    fn record_cell(&mut self, pos: BlockPos, mask: u8);
+    fn record_sweep(&mut self, from: Aabb, to: Aabb);
+    fn is_recording() -> bool;
+}
+
+/// Zero-sized trace sink: compiles completely away (0 ns) on unrecorded ticks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoTrace;
+
+impl SimTrace for NoTrace {
+    #[inline(always)] fn record_cell(&mut self, _pos: BlockPos, _mask: u8) {}
+    #[inline(always)] fn record_sweep(&mut self, _from: Aabb, _to: Aabb) {}
+    #[inline(always)] fn is_recording() -> bool { false }
+}
+
+/// Active trace sink writing accessed cells and swept boxes into a [`Footprint`].
+pub struct RecordTrace<'a>(pub &'a mut Footprint);
+
+impl SimTrace for RecordTrace<'_> {
+    #[inline]
+    fn record_cell(&mut self, pos: BlockPos, mask: u8) {
+        *self.0.reads.entry(pos).or_default() |= mask;
+    }
+
+    #[inline]
+    fn record_sweep(&mut self, from: Aabb, to: Aabb) {
+        let lo = crate::world::block_pos(crate::Vec3::new(
+            from.min.x.min(to.min.x), from.min.y.min(to.min.y), from.min.z.min(to.min.z)));
+        let hi = crate::world::block_pos(crate::Vec3::new(
+            from.max.x.max(to.max.x), from.max.y.max(to.max.y), from.max.z.max(to.max.z)));
+        cells(lo, hi, |p| { self.0.swept.insert(p); });
+    }
+
+    #[inline(always)]
+    fn is_recording() -> bool { true }
+}

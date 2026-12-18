@@ -1497,8 +1497,10 @@ pub struct SimWorld<'a, W: World> {
     turn_scratch: Vec<Crossing<Turn>>,
     /// The world's mobs, in the order they were spawned: the column's own state, beside the cells'.
     mobs: Vec<crate::mob::Mob>,
-    /// Each mob's own random, which its AI draws from.
-    mob_draws: Vec<Box<dyn crate::math::RandomSource + 'a>>,
+    /// Each mob's own inline `Copy` RNG (never interleaved with hot kinematics; zero `Box<dyn>`).
+    mob_rngs: Vec<crate::math::EntityRng>,
+    /// Shared replay tape for deterministic scenario/test mob schedules using `EntityRng::Replay`.
+    replay_tape: Vec<crate::math::ReplayDraw>,
     /// The bodies a mob can perceive: `Sensing`'s entries, in the caller's order.
     mob_posed: Vec<crate::mob::Body>,
     /// One handle per mob: its turn's slot on the one calendar, for the whole of its life.
@@ -1546,6 +1548,10 @@ pub struct SimWorld<'a, W: World> {
     player_sourced: bool,
     /// The scenario's seed, which the seed clock counts from (`CLOCK` starts there).
     seed: i64,
+    /// `ServerLevel.getSeed()`: world seed for `RandomSequences` (default 0, matching GameTestServer).
+    pub world_seed: i64,
+    /// Saved `Xoroshiro128++` streams keyed by MD5-128 of sequence id (loot tables / blast decay).
+    random_sequences: Vec<((u64, u64), crate::math::Xoroshiro128pp)>,
     pub living_entities: Vec<SimLivingEntity>,
     /// The scenario's one server player: the law's own body, driven by an input a tick. `None` in a
     /// world a bot only plans in.
@@ -1608,7 +1614,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             machines: HashMap::new(),
             turn_scratch: Vec::new(),
             mobs: Vec::new(),
-            mob_draws: Vec::new(),
+            mob_rngs: Vec::new(),
+            replay_tape: Vec::new(),
             mob_posed: Vec::new(),
             mob_handles: Vec::new(),
             mob_last: Vec::new(),
@@ -1634,6 +1641,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             unseeded: 0,
             player_sourced: false,
             seed: 0,
+            world_seed: 0,
+            random_sequences: Vec::new(),
             living_entities: Vec::new(),
             player: None,
             pressure_plate_positions: BTreeSet::new(),
@@ -1855,16 +1864,43 @@ impl<'a, W: World> SimWorld<'a, W> {
         row: &'static crate::mob::Row,
         position: Vec3,
         id: i32,
-        random: impl crate::math::RandomSource + 'a,
+        random: crate::math::JavaRandom,
+    ) -> u32 {
+        self.spawn_with_rng(row, position, id, crate::math::EntityRng::Lcg(random))
+    }
+
+    pub fn spawn_with_rng(
+        &mut self,
+        row: &'static crate::mob::Row,
+        position: Vec3,
+        id: i32,
+        rng: crate::math::EntityRng,
     ) -> u32 {
         let slot = self.mobs.len() as u32;
         self.mobs.push(crate::mob::Mob::new(row, position, id));
-        self.mob_draws.push(Box::new(random));
+        self.mob_rngs.push(rng);
         self.mob_last.push(self.game_time.max(0) as u64);
         let facts = self.mob_facts(slot);
         let handle = self.calendar.place(turn_entry(&TurnFacts::Mob(facts)));
         self.mob_handles.push(handle);
         slot
+    }
+
+    pub fn spawn_replay(
+        &mut self,
+        row: &'static crate::mob::Row,
+        position: Vec3,
+        id: i32,
+        draws: &[crate::math::ReplayDraw],
+    ) -> u32 {
+        let start = u32::try_from(self.replay_tape.len()).expect("replay tape fits in u32");
+        let len = u32::try_from(draws.len()).expect("replay slice fits in u32");
+        self.replay_tape.extend_from_slice(draws);
+        self.spawn_with_rng(row, position, id, crate::math::EntityRng::Replay { start, len, at: 0 })
+    }
+
+    pub fn mob_draws_taken(&self, slot: u32) -> usize {
+        self.mob_rngs[slot as usize].draws_taken()
     }
 
     /// A body the world's mobs can perceive. The nearest within `FOLLOW_RANGE` whose sight line is
@@ -1936,12 +1972,13 @@ impl<'a, W: World> SimWorld<'a, W> {
         let i = cause.mob as usize;
         let gap = now.saturating_sub(self.mob_last[i]);
         {
-            let Self { world, mobs, mob_draws, mob_posed, mob_log, .. } = self;
+            let Self { world, mobs, mob_rngs, replay_tape, mob_posed, mob_log, .. } = self;
             mob_log.causes.push(cause);
             if gap > 1 {
                 mobs[i].idle(&*world, (gap - 1) as i32);
             }
-            let step = mobs[i].tick(&*world, mob_posed, &mut *mob_draws[i]);
+            let mut rng = crate::math::EntityRngRef { rng: &mut mob_rngs[i], tape: replay_tape };
+            let step = mobs[i].tick(&*world, mob_posed, &mut rng);
             if let Some((body, hit)) = step.hit {
                 mob_log.hits.push((i, body, hit));
             }
@@ -7536,12 +7573,25 @@ impl<'a, W: World> SimWorld<'a, W> {
             if cell.is_air() {
                 continue;
             }
-            self.collect_blast_drops(pos, cell, &mut collectors);
+            self.collect_blast_drops(pos, cell, blast, &mut collectors);
             self.set_cell_with_flags(pos, StateId::AIR, update_flags::ALL);
         }
         for collector in collectors {
             self.pop_item(collector.pos, collector.item);
         }
+    }
+
+    fn block_random_sequence(&mut self, block_name: &str) -> &mut crate::math::Xoroshiro128pp {
+        let key = crate::math::seed_from_hash_of_parts(&[b"minecraft:blocks/", block_name.as_bytes()]);
+        if let Some(pos) = self.random_sequences.iter().position(|(k, _)| *k == key) {
+            return &mut self.random_sequences[pos].1;
+        }
+        let rng = crate::math::Xoroshiro128pp::from_sequence_parts(
+            self.world_seed,
+            &[b"minecraft:blocks/", block_name.as_bytes()],
+        );
+        self.random_sequences.push((key, rng));
+        &mut self.random_sequences.last_mut().expect("just pushed").1
     }
 
     /// `ExplosionDamageCalculator.getBlockExplosionResistance`: the cell's block and fluid
@@ -7563,19 +7613,37 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// `BlockBehaviour.onExplosionHit`'s drop half: the cell's loot where it stands, each stack
     /// handed to [`crate::blast::add_or_append_stack`]. A bed head drops its bed
     /// ([`crate::block_hooks::bed_drop`]), the foot nothing, and a TNT block answers
-    /// `dropFromExplosion` false, so its stack is never collected.
-    fn collect_blast_drops(&self, pos: BlockPos, cell: StateId, collectors: &mut Vec<crate::blast::StackCollector>) {
+    /// `dropFromExplosion` false, so its stack is never collected. When `blast.source` uses
+    /// `DESTROY_WITH_DECAY` (`Block` / `Mob`, default true), `ExplosionCondition.survivesExplosion`
+    /// rolls `nextFloat() <= 1 / power` on the block loot table's own `Xoroshiro128++` `RandomSequence`.
+    fn collect_blast_drops(
+        &mut self,
+        pos: BlockPos,
+        cell: StateId,
+        blast: crate::blast::Blast,
+        collectors: &mut Vec<crate::blast::StackCollector>,
+    ) {
         let name = cell.block().name();
         if name == "tnt" {
             return;
         }
         if let Some(item) = crate::block_hooks::bed_drop(name, cell.get("part")) {
-            crate::blast::add_or_append_stack(collectors, pos, item, 1);
+            if matches!(blast.source, crate::blast::Source::Tnt)
+                || self.block_random_sequence(name).next_float() <= 1.0f32 / blast.power
+            {
+                crate::blast::add_or_append_stack(collectors, pos, item, 1);
+            }
             return;
         }
         let Some((stacks, items)) = crate::items::cell_loot(name) else {
             return;
         };
+        if !matches!(blast.source, crate::blast::Source::Tnt) {
+            let threshold = 1.0f32 / blast.power;
+            if self.block_random_sequence(name).next_float() > threshold {
+                return;
+            }
+        }
         let item = items.split('|').next().expect("a loot row names its item");
         for _ in 0..stacks {
             crate::blast::add_or_append_stack(collectors, pos, item, 1);
