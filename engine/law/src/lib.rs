@@ -81,6 +81,7 @@ pub mod fishing;
 pub mod tnt;
 pub mod combat;
 pub mod entity_contact;
+pub mod entity_table;
 pub mod explosion;
 
 pub mod climb;

@@ -554,6 +554,7 @@ NameTagItem	row	table:items_law.tsv#items_law_witness	a row of the item-verb tab
 # unplaced: engine/law/src/breath.rs — the air section of baseTick: its loss and refill are rows of clock (AIR, REFILL) under the water-breathing gates (water_breathing), so the module carries the gates, not a mechanism
 # unplaced: engine/law/src/elytra.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/entity_contact.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
+# unplaced: engine/law/src/entity_table.rs — a generator the law is built from, not a mechanism of nature: SoA entity storage and tick order
 # unplaced: engine/law/src/env_damage.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
 # unplaced: engine/law/src/experience.rs — its mechanism is placed by table:experience.tsv; the module is the code path, not a census row
 # unplaced: engine/law/src/explosion.rs — a generator the law is built from, not a mechanism of nature: it carries rows, it is not one
