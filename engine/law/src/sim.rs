@@ -13,7 +13,14 @@
 //!   what came due (`Wheel::looked`), and a player's edit reaches exactly the entries that named the
 //!   cell ([`SimWorld::player_edit`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::math::{FxMap, FxSet};
+
+const SMALL_INT_STR: [&str; 16] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+];
+const BOTTLE_PROP: [&str; 3] = ["has_bottle_0", "has_bottle_1", "has_bottle_2"];
 
 use crate::boat::{self, BoatBody, Controls as BoatControls};
 use crate::entity_contact::{ContactEntity, ContactKind, SpatialCrowdIndex, TeamCollisionRule};
@@ -1458,8 +1465,73 @@ impl MobTurnLog {
 }
 
 // ============================================================================
-// 5. SimWorld<'a, W: World>
+// 5. SimScratch, BlockEntityTable, and SimWorld<'a, W: World>
 // ============================================================================
+
+/// Reusable working buffers kept strictly separate from simulation state
+/// (never cloned, hashed, or checkpointed).
+pub struct SimScratch {
+    turn_scratch: Vec<Crossing<Turn>>,
+    mob_causes: Vec<Turn>,
+    neighbor_updater: NeighborQueue<BlockId>,
+    crowd_index: SpatialCrowdIndex,
+    contacts: Vec<ContactEntity>,
+    active_boats: Vec<usize>,
+    neighbor_idx: Vec<usize>,
+    neighbor_pairs: Vec<(ContactEntity, bool)>,
+    foes: Vec<crate::mob::Body>,
+    pearl_targets: Vec<crate::basis::body::Target>,
+    pearl_blaze: Vec<bool>,
+    piston_pushes: Vec<Push>,
+    piston_item_pushes: Vec<Push>,
+    struck: Vec<Struck>,
+    blast_collectors: Vec<crate::blast::StackCollector>,
+    triggers: Vec<TriggerEntity>,
+    reached_plates: Vec<BlockPos>,
+    reached_wires: Vec<BlockPos>,
+    order_pos: Vec<BlockPos>,
+    shulker_pushes: Vec<(bool, usize, Aabb, Vec3, f64)>,
+}
+
+impl Default for SimScratch {
+    fn default() -> Self {
+        Self {
+            turn_scratch: Vec::new(),
+            mob_causes: Vec::new(),
+            neighbor_updater: NeighborQueue::new(1_000_000),
+            crowd_index: SpatialCrowdIndex::new(),
+            contacts: Vec::new(),
+            active_boats: Vec::new(),
+            neighbor_idx: Vec::new(),
+            neighbor_pairs: Vec::new(),
+            foes: Vec::new(),
+            pearl_targets: Vec::new(),
+            pearl_blaze: Vec::new(),
+            piston_pushes: Vec::new(),
+            piston_item_pushes: Vec::new(),
+            struck: Vec::new(),
+            blast_collectors: Vec::new(),
+            triggers: Vec::new(),
+            reached_plates: Vec::new(),
+            reached_wires: Vec::new(),
+            order_pos: Vec::new(),
+            shulker_pushes: Vec::new(),
+        }
+    }
+}
+
+/// Consolidated per-cell block-entity state (pistons, containers, conduits, brushables,
+/// torch toggles, and sky-clocked daylight detectors).
+#[derive(Default)]
+pub struct BlockEntityTable {
+    pub moving_pistons: FxMap<BlockPos, MovingPistonEntry>,
+    pub moving_piston_order: Vec<BlockPos>,
+    pub places: Vec<(BlockPos, SimPlace)>,
+    pub conduits: Vec<(BlockPos, crate::block_hooks::ConduitBody)>,
+    pub brushables: Vec<(BlockPos, crate::block_hooks::BrushableBody)>,
+    pub torch_toggles: FxMap<BlockPos, crate::redstone::torch::Toggles>,
+    pub daylight_positions: BTreeSet<BlockPos>,
+}
 
 pub struct SimWorld<'a, W: World> {
     world: WorldDelta<'a, W>,
@@ -1492,9 +1564,7 @@ pub struct SimWorld<'a, W: World> {
     calendar: Wheel<Turn, TurnFacts>,
     /// Where a machine's entry sits. One machine per `(machine, cell)` — the jar's own key, the one
     /// `LevelChunkTicks.ticksPerPosition` dedupes by — so the refusal and the schedule are one fact.
-    machines: HashMap<(Machine, BlockPos), u32>,
-    /// One buffer, reused: the turns a phase handed over, before any of them runs.
-    turn_scratch: Vec<Crossing<Turn>>,
+    machines: FxMap<(Machine, BlockPos), u32>,
     /// The world's mobs, in the order they were spawned: the column's own state, beside the cells'.
     mobs: Vec<crate::mob::Mob>,
     /// Each mob's own inline `Copy` RNG (never interleaved with hot kinematics; zero `Box<dyn>`).
@@ -1510,11 +1580,8 @@ pub struct SimWorld<'a, W: World> {
     /// What the mob turns of the last tick did. Held on the world rather than in [`WorldTick`] so
     /// that the summary stays `Copy`; cleared at the start of every tick, so it is this tick's.
     mob_log: MobTurnLog,
-    neighbor_updater: NeighborQueue<BlockId>,
     block_events: VecDeque<BlockEvent>,
-    block_events_set: HashSet<BlockEvent>,
-    moving_pistons: HashMap<BlockPos, MovingPistonEntry>,
-    moving_piston_order: Vec<BlockPos>,
+    block_events_set: FxSet<BlockEvent>,
     pub falling_blocks: Vec<FallingEntity>,
     /// The falling bodies born in the tick now running, which the level has not listed yet: a body
     /// joins the list only once it has survived its birth tick, and the entity pass ticks it that
@@ -1558,39 +1625,15 @@ pub struct SimWorld<'a, W: World> {
     pub player: Option<SimPlayer>,
     pub pressure_plate_positions: BTreeSet<BlockPos>,
     pub tripwire_positions: BTreeSet<BlockPos>,
-    /// The places with a body ([`SimPlace`]), in the order the jar made them: a place is its seats,
-    /// and the stand's three bottle bits are written from them. `Level.tickBlockEntities` walks the
-    /// block entities in the order they were created, which is this list's order.
-    pub places: Vec<(BlockPos, SimPlace)>,
-    /// The conduits the world holds, in the order they were made: `ConduitBlock.getTicker` installs
-    /// `serverTick` on the server, and the body is the active bit the last shape read made plus the
-    /// tick the next short ambient sound is due ([`crate::block_hooks::ConduitBody`]).
-    pub conduits: Vec<(BlockPos, crate::block_hooks::ConduitBody)>,
-    /// The brushable blocks the world holds: `BrushableBlockEntity` has no ticker of its own — the
-    /// body is moved by the brush's strokes ([`Self::brush_on_use_tick`]) and by the block's
-    /// scheduled reset tick ([`crate::block_hooks::brush_check_reset`]).
-    pub brushables: Vec<(BlockPos, crate::block_hooks::BrushableBody)>,
-    /// The daylight detectors the world holds: the one class whose field moves on a clock rather
-    /// than on an edit, so the block-entity phase walks them on the sky's beat
-    /// ([`Self::tick_daylight`]).
-    daylight_positions: BTreeSet<BlockPos>,
-    crowd_index: SpatialCrowdIndex,
-    piston_push_scratch: Vec<Push>,
-    /// The pushes one moving block hands the world's items: `Level.getEntities` walks one list of
-    /// bodies whatever their kind, so the same stroke is paid to more than one of the law's lists.
-    piston_item_push_scratch: Vec<Push>,
-    /// `RedstoneTorchBlock`'s static `toggles`: one list of turn-offs per torch cell, which is the
-    /// jar's own per-cell state (`redstone::torch::Toggles`) and not a field of the block.
-    torch_toggles: HashMap<BlockPos, crate::redstone::torch::Toggles>,
+    pub block_entities: BlockEntityTable,
     /// The world's own `entityTickList.forEach`: true only while the entity passes run. A body
     /// born before them is in the list the pass walks and takes its first tick in its birth tick;
     /// one born during them (a falling block's landing drop) is added to a list already walking,
     /// so its first tick is the next one.
     entity_phase: bool,
-    /// What the projectiles struck this tick, which [`SimWorld::land_struck`] plays after the living pass.
-    struck: Vec<Struck>,
     /// The level's own random (`Level.random`), the jar's 48-bit generator. A body has its own.
     random: crate::math::JavaRandom,
+    scratch: SimScratch,
 }
 
 impl<'a, W: World> SimWorld<'a, W> {
@@ -1611,8 +1654,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             ticking: false,
             sub_tick_counter: SubTickCounter::default(),
             calendar: Wheel::new(),
-            machines: HashMap::new(),
-            turn_scratch: Vec::new(),
+            machines: FxMap::default(),
             mobs: Vec::new(),
             mob_rngs: Vec::new(),
             replay_tape: Vec::new(),
@@ -1620,11 +1662,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             mob_handles: Vec::new(),
             mob_last: Vec::new(),
             mob_log: MobTurnLog::default(),
-            neighbor_updater: NeighborQueue::new(1_000_000),
             block_events: VecDeque::new(),
-            block_events_set: HashSet::new(),
-            moving_pistons: HashMap::new(),
-            moving_piston_order: Vec::new(),
+            block_events_set: FxSet::default(),
             falling_blocks: Vec::new(),
             falling_born: Vec::new(),
             boats: Vec::new(),
@@ -1647,17 +1686,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             player: None,
             pressure_plate_positions: BTreeSet::new(),
             tripwire_positions: BTreeSet::new(),
-            places: Vec::new(),
-            conduits: Vec::new(),
-            brushables: Vec::new(),
-            daylight_positions: BTreeSet::new(),
-            crowd_index: SpatialCrowdIndex::new(),
-            piston_push_scratch: Vec::new(),
-            piston_item_push_scratch: Vec::new(),
-            torch_toggles: HashMap::new(),
+            block_entities: BlockEntityTable::default(),
             entity_phase: false,
-            struck: Vec::new(),
             random: crate::math::JavaRandom::new(0),
+            scratch: SimScratch::default(),
         }
     }
 
@@ -1700,7 +1732,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     pub fn moving_piston(&self, pos: BlockPos) -> Option<&MovingPistonEntry> {
-        self.moving_pistons.get(&pos)
+        self.block_entities.moving_pistons.get(&pos)
     }
 
     /// Direct setup write without triggering neighbor/shape updates (for building fixtures).
@@ -1714,13 +1746,13 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn update_hook_tracking(&mut self, pos: BlockPos, cell: &StateId) {
         self.pressure_plate_positions.remove(&pos);
         self.tripwire_positions.remove(&pos);
-        self.daylight_positions.remove(&pos);
+        self.block_entities.daylight_positions.remove(&pos);
         match cell.kind() {
             CellState::PressurePlate(_) => { self.pressure_plate_positions.insert(pos); }
             CellState::TripwireWire(_) => { self.tripwire_positions.insert(pos); }
             _ => {}
         }
-        if cell.block().name() == "daylight_detector" { self.daylight_positions.insert(pos); }
+        if cell.block().name() == "daylight_detector" { self.block_entities.daylight_positions.insert(pos); }
     }
 
     #[inline]
@@ -2030,10 +2062,10 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn with_neighbor_queue(
         &mut self, seed: impl FnOnce(&mut Self, &mut NeighborQueue<BlockId>),
     ) -> DrainStats {
-        let mut queue = std::mem::take(&mut self.neighbor_updater);
+        let mut queue = std::mem::take(&mut self.scratch.neighbor_updater);
         seed(self, &mut queue);
         let stats = queue.drain_with(|_| {}, |queue, event| self.handle_neighbor_event(queue, event));
-        self.neighbor_updater = queue;
+        self.scratch.neighbor_updater = queue;
         stats
     }
     fn apply_set_cell(
@@ -2196,7 +2228,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 self.update_wire_neighbors(queue, pos, old_cell.block());
             }
             CellState::MovingPiston { .. } => {
-                self.moving_pistons.remove(&pos);
+                self.block_entities.moving_pistons.remove(&pos);
             }
             _ => {}
         }
@@ -2976,7 +3008,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let target = crate::basis::closure::wire_target(block_sig, incoming);
         if target != power {
             let wire_id = wire.block();
-            let next = wire.with("power", &target.to_string());
+            let next = wire.with("power", SMALL_INT_STR[target as usize]);
             self.apply_set_cell(
                 queue.as_deref_mut(),
                 pos,
@@ -3380,7 +3412,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         } else if !has_signal && extended {
             let front2 = facing.relative_by(pos, 2);
             let mut event = piston_trigger::CONTRACT;
-            if let Some(entry) = self.moving_pistons.get(&front2) {
+            if let Some(entry) = self.block_entities.moving_pistons.get(&front2) {
                 // `getProgress(0)` = `progress_o`, the move's start-of-tick progress; `mutant-piston-contact-le` counts 0.5.
                 let early = if cfg!(feature = "mutant-piston-contact-le") {
                     entry.moving.progress_o <= 0.5
@@ -3418,7 +3450,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 let front_moving_piston =
                     matches!(self.cell(head_pos).kind(), CellState::MovingPiston { .. });
                 let front2_moving_piston_extending_same_direction =
-                    self.moving_pistons.get(&front2_pos).is_some_and(|e| {
+                    self.block_entities.moving_pistons.get(&front2_pos).is_some_and(|e| {
                         e.moving.extending && e.moving.direction == dir
                     });
                 let front2_block = self.cell(front2_pos).as_piston_block();
@@ -3502,10 +3534,10 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn install_moving_piston(&mut self, pos: BlockPos, moving: MovingPiston, carried: StateId, sticky: bool, flags: i32) {
         let state = Self::piston_part("moving_piston", moving.direction, sticky);
         self.set_cell_with_flags(pos, state, flags);
-        if !self.moving_pistons.contains_key(&pos) {
-            self.moving_piston_order.push(pos);
+        if !self.block_entities.moving_pistons.contains_key(&pos) {
+            self.block_entities.moving_piston_order.push(pos);
         }
-        self.moving_pistons.insert(
+        self.block_entities.moving_pistons.insert(
             pos,
             MovingPistonEntry {
                 pos,
@@ -3543,7 +3575,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let to_destroy = resolver.to_destroy();
         let push_dir = resolver.push_direction();
 
-        let mut map: HashMap<BlockPos, StateId> = HashMap::with_capacity(to_push.len());
+        let mut map: FxMap<BlockPos, StateId> = FxMap::with_capacity_and_hasher(to_push.len(), Default::default());
         let mut orig_push_cells = Vec::with_capacity(to_push.len());
         for &p in to_push {
             let c = self.cell(p);
@@ -3623,7 +3655,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     fn final_tick_moving_piston(&mut self, pos: BlockPos) {
-        let Some(entry) = self.moving_pistons.remove(&pos) else {
+        let Some(entry) = self.block_entities.moving_pistons.remove(&pos) else {
             return;
         };
         if matches!(self.cell(pos).kind(), CellState::MovingPiston { .. }) {
@@ -3646,25 +3678,25 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn place_written(&mut self, pos: BlockPos, new_cell: &StateId) {
         let name = new_cell.block().name();
         if name == "brewing_stand" || name == "hopper" {
-            if !self.places.iter().any(|(at, _)| *at == pos) {
-                self.places.push((pos, SimPlace::default()));
+            if !self.block_entities.places.iter().any(|(at, _)| *at == pos) {
+                self.block_entities.places.push((pos, SimPlace::default()));
             }
-        } else if let Some(at) = self.places.iter().position(|(at, _)| *at == pos) {
-            self.places.remove(at);
+        } else if let Some(at) = self.block_entities.places.iter().position(|(at, _)| *at == pos) {
+            self.block_entities.places.remove(at);
         }
         if name == "conduit" {
-            if !self.conduits.iter().any(|(at, _)| *at == pos) {
-                self.conduits.push((pos, crate::block_hooks::ConduitBody::default()));
+            if !self.block_entities.conduits.iter().any(|(at, _)| *at == pos) {
+                self.block_entities.conduits.push((pos, crate::block_hooks::ConduitBody::default()));
             }
-        } else if let Some(at) = self.conduits.iter().position(|(at, _)| *at == pos) {
-            self.conduits.remove(at);
+        } else if let Some(at) = self.block_entities.conduits.iter().position(|(at, _)| *at == pos) {
+            self.block_entities.conduits.remove(at);
         }
         if matches!(name, "suspicious_sand" | "suspicious_gravel") {
-            if !self.brushables.iter().any(|(at, _)| *at == pos) {
-                self.brushables.push((pos, crate::block_hooks::BrushableBody::default()));
+            if !self.block_entities.brushables.iter().any(|(at, _)| *at == pos) {
+                self.block_entities.brushables.push((pos, crate::block_hooks::BrushableBody::default()));
             }
-        } else if let Some(at) = self.brushables.iter().position(|(at, _)| *at == pos) {
-            self.brushables.remove(at);
+        } else if let Some(at) = self.block_entities.brushables.iter().position(|(at, _)| *at == pos) {
+            self.block_entities.brushables.remove(at);
         }
         // `ShulkerBoxBlockEntity`'s body: the seventeen boxes are one family, named by the undyed
         // box and the sixteen dyed ones; the facing is the cell's own `FACING` property.
@@ -3687,18 +3719,21 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// (`@0-46`): the counter steps down every tick, and a place off its cooldown is pinned to zero
     /// and released once into `tryMoveItems` ([`Self::hopper_try_move`]).
     fn tick_places(&mut self) -> usize {
-        let order: Vec<BlockPos> = self.places.iter().map(|(pos, _)| *pos).collect();
+        if self.block_entities.places.is_empty() { return 0; }
+        let mut order = std::mem::take(&mut self.scratch.order_pos);
+        order.clear();
+        order.extend(self.block_entities.places.iter().map(|(pos, _)| *pos));
         let mut ticked = 0usize;
-        for pos in order {
+        for &pos in &order {
             let cell = self.cell(pos);
             let name = cell.block().name();
             if name != "brewing_stand" && name != "hopper" {
                 continue;
             }
             ticked += 1;
-            let Some(at) = self.places.iter().position(|(at, _)| *at == pos) else { continue };
+            let Some(at) = self.block_entities.places.iter().position(|(at, _)| *at == pos) else { continue };
             if name == "hopper" {
-                let body = &mut self.places[at].1;
+                let body = &mut self.block_entities.places[at].1;
                 body.left -= 1;
                 body.ticked = self.game_time;
                 if body.left > 0 {
@@ -3708,16 +3743,17 @@ impl<'a, W: World> SimWorld<'a, W> {
                 self.hopper_try_move(pos, at, HopperSuck::Above);
                 continue;
             }
-            let body = &mut self.places[at].1;
+            let body = &mut self.block_entities.places[at].1;
             body.brew.tick(false, false, None);
             if !crate::containers::potion_bits_written(&mut body.bits, &body.seats) { continue; }
             let bits = body.bits.unwrap_or_default();
             let mut state = cell;
             for (bit, on) in bits.iter().enumerate() {
-                state = state.with(&format!("has_bottle_{bit}"), if *on { "true" } else { "false" });
+                state = state.with(BOTTLE_PROP[bit], if *on { "true" } else { "false" });
             }
             self.set_cell_with_flags(pos, state, 2);
         }
+        self.scratch.order_pos = order;
         ticked
     }
 
@@ -3725,17 +3761,17 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// then the supplier — both halves run whatever the first answered (`ior`, not a short-circuit)
     /// — and only a move sets the counter to `MOVE_ITEM_SPEED`.
     fn hopper_try_move(&mut self, pos: BlockPos, at: usize, suck: HopperSuck) -> bool {
-        if self.places[at].1.left > 0 {
+        if self.block_entities.places[at].1.left > 0 {
             return false;
         }
         if self.cell(pos).get("enabled") != Some("true") {
             return false;
         }
         let mut moved = false;
-        if self.places[at].1.seats.iter().any(|s| !s.stock.empty()) {
+        if self.block_entities.places[at].1.seats.iter().any(|s| !s.stock.empty()) {
             moved = self.hopper_eject(pos, at);
         }
-        if !crate::containers::inventory_full(&self.places[at].1.seats) {
+        if !crate::containers::inventory_full(&self.block_entities.places[at].1.seats) {
             let sucked = match suck {
                 HopperSuck::Above => self.hopper_suck(pos, at),
                 HopperSuck::Item(item) => self.hopper_suck_item(at, item),
@@ -3743,7 +3779,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             moved |= sucked;
         }
         if moved {
-            self.places[at].1.left = crate::containers::MOVE_ITEM_SPEED;
+            self.block_entities.places[at].1.left = crate::containers::MOVE_ITEM_SPEED;
         }
         moved
     }
@@ -3754,31 +3790,31 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn hopper_eject(&mut self, pos: BlockPos, at: usize) -> bool {
         let facing = self.cell(pos).direction("facing");
         let to_pos = facing.relative_by(pos, 1);
-        let Some(to) = self.places.iter().position(|(p, _)| *p == to_pos) else {
+        let Some(to) = self.block_entities.places.iter().position(|(p, _)| *p == to_pos) else {
             return false;
         };
         let dir = facing.opposite();
         let slots = self.place_slots(to, Some(dir));
         // `isFullContainer` @379-414: every face slot non-empty and exactly at its top.
         if slots.iter().all(|&s| {
-            let st = &self.places[to].1.seats[s];
+            let st = &self.block_entities.places[to].1.seats[s];
             !st.stock.empty() && st.stock.amount == st.stock.hi
         }) {
             return false;
         }
-        for i in 0..self.places[at].1.seats.len() {
-            if self.places[at].1.seats[i].stock.empty() {
+        for i in 0..self.block_entities.places[at].1.seats.len() {
+            if self.block_entities.places[at].1.seats[i].stock.empty() {
                 continue;
             }
-            let count = self.places[at].1.seats[i].stock.amount;
-            let mut one = self.places[at].1.seats[i];
+            let count = self.block_entities.places[at].1.seats[i].stock.amount;
+            let mut one = self.block_entities.places[at].1.seats[i];
             one.stock.amount = 1;
-            self.places[at].1.seats[i].stock.amount -= 1;
+            self.block_entities.places[at].1.seats[i].stock.amount -= 1;
             self.place_add_item(Some(at), to, &mut one, Some(dir));
             if one.stock.empty() {
                 return true;
             }
-            self.places[at].1.seats[i].stock.amount = count;
+            self.block_entities.places[at].1.seats[i].stock.amount = count;
         }
         false
     }
@@ -3789,10 +3825,10 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// keeps them out.
     fn hopper_suck(&mut self, pos: BlockPos, at: usize) -> bool {
         let above = [pos[0], pos[1] + 1, pos[2]];
-        if let Some(src) = self.places.iter().position(|(p, _)| *p == above) {
+        if let Some(src) = self.block_entities.places.iter().position(|(p, _)| *p == above) {
             let slots = self.place_slots(src, Some(Direction::Down));
             for &slot in slots {
-                let stack = self.places[src].1.seats[slot];
+                let stack = self.block_entities.places[src].1.seats[slot];
                 if stack.stock.empty() {
                     continue;
                 }
@@ -3805,12 +3841,12 @@ impl<'a, W: World> SimWorld<'a, W> {
                 let count = stack.stock.amount;
                 let mut one = stack;
                 one.stock.amount = 1;
-                self.places[src].1.seats[slot].stock.amount -= 1;
+                self.block_entities.places[src].1.seats[slot].stock.amount -= 1;
                 self.place_add_item(Some(src), at, &mut one, None);
                 if one.stock.empty() {
                     return true;
                 }
-                self.places[src].1.seats[slot].stock.amount = count;
+                self.block_entities.places[src].1.seats[slot].stock.amount = count;
             }
             return false;
         }
@@ -3862,7 +3898,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// The slots a place's body exposes to a face: a brewing stand is a `WorldlyContainer`
     /// (`getSlotsForFace`), a hopper is not, so it exposes all five seats.
     fn place_slots(&self, at: usize, dir: Option<Direction>) -> &'static [usize] {
-        let name = self.cell(self.places[at].0).block().name();
+        let name = self.cell(self.block_entities.places[at].0).block().name();
         match (name, dir) {
             ("brewing_stand", Some(d)) => crate::containers::through(match d {
                 Direction::Up => crate::containers::Face::Up,
@@ -3876,7 +3912,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// The receiver's gate for one slot: a stand's `canPlaceItem` (and face gate, the same answer),
     /// anything else's default `true`.
     fn place_admits(&self, at: usize, slot: usize, key: u32, seat_empty: bool) -> bool {
-        if self.cell(self.places[at].0).block().name() == "brewing_stand" {
+        if self.cell(self.block_entities.places[at].0).block().name() == "brewing_stand" {
             crate::containers::stand_admits(slot, key, seat_empty)
         } else {
             true
@@ -3886,7 +3922,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// The source's gate for giving one slot up: a stand's `canTakeItemThroughFace`, anything
     /// else's default `true`.
     fn place_take(&self, at: usize, slot: usize, key: u32) -> bool {
-        if self.cell(self.places[at].0).block().name() == "brewing_stand" {
+        if self.cell(self.block_entities.places[at].0).block().name() == "brewing_stand" {
             crate::containers::stand_take(slot, key)
         } else {
             true
@@ -3903,18 +3939,18 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn place_add_item(&mut self, giver: Option<usize>, to: usize, incoming: &mut crate::items::SlotStack, dir: Option<Direction>) -> bool {
         let slots = self.place_slots(to, dir);
         let key = incoming.item;
-        let was_empty = self.places[to].1.seats.iter().all(|s| s.stock.empty());
-        let giver_ticked = giver.map(|g| self.places[g].1.ticked);
+        let was_empty = self.block_entities.places[to].1.seats.iter().all(|s| s.stock.empty());
+        let giver_ticked = giver.map(|g| self.block_entities.places[g].1.ticked);
         let giver_is_hopper =
-            giver.is_some_and(|g| self.cell(self.places[g].0).block().name() == "hopper");
-        let to_is_hopper = self.cell(self.places[to].0).block().name() == "hopper";
-        let mut seats = self.places[to].1.seats;
+            giver.is_some_and(|g| self.cell(self.block_entities.places[g].0).block().name() == "hopper");
+        let to_is_hopper = self.cell(self.block_entities.places[to].0).block().name() == "hopper";
+        let mut seats = self.block_entities.places[to].1.seats;
         let moved = crate::containers::pour(&mut seats, slots, incoming, |slot, seat| {
             self.place_admits(to, slot, key, seat.stock.empty())
         });
-        self.places[to].1.seats = seats;
+        self.block_entities.places[to].1.seats = seats;
         if moved && to_is_hopper {
-            let body = &mut self.places[to].1;
+            let body = &mut self.block_entities.places[to].1;
             let rate = match giver_ticked.filter(|_| giver_is_hopper) {
                 Some(g) => crate::containers::receiver_rate(was_empty, body.left, body.ticked, g),
                 None => {
@@ -3939,43 +3975,49 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// targeting would draw a random pick for.
     fn tick_conduits(&mut self) -> usize {
         use crate::block_hooks::{CONDUIT_ACTIVE_MIN, CONDUIT_AMBIENT_BOUND, CONDUIT_AMBIENT_DELAY, CONDUIT_AMBIENT_EVERY, CONDUIT_FRAME_BLOCKS, CONDUIT_SHAPE_EVERY};
-        let order: Vec<BlockPos> = self.conduits.iter().map(|(pos, _)| *pos).collect();
+        if self.block_entities.conduits.is_empty() { return 0; }
+        let mut order = std::mem::take(&mut self.scratch.order_pos);
+        order.clear();
+        order.extend(self.block_entities.conduits.iter().map(|(pos, _)| *pos));
         let mut ticked = 0usize;
-        for pos in order {
+        for &pos in &order {
             if self.cell(pos).block().name() != "conduit" {
                 continue;
             }
             ticked += 1;
             let now = self.game_time;
-            let Some(at) = self.conduits.iter().position(|(at, _)| *at == pos) else { continue };
+            let Some(at) = self.block_entities.conduits.iter().position(|(at, _)| *at == pos) else { continue };
             if now % CONDUIT_SHAPE_EVERY == 0 {
                 let count = crate::block_hooks::conduit_shape(
                     pos,
                     |at| self.is_water(self.cell(at)),
                     |at| CONDUIT_FRAME_BLOCKS.contains(&self.cell(at).block().name()),
                 );
-                self.conduits[at].1.active = count.is_some_and(|c| c >= CONDUIT_ACTIVE_MIN);
+                self.block_entities.conduits[at].1.active = count.is_some_and(|c| c >= CONDUIT_ACTIVE_MIN);
             }
-            if self.conduits[at].1.active {
+            if self.block_entities.conduits[at].1.active {
                 if now % CONDUIT_AMBIENT_EVERY == 0 {
                     // `serverTick@138-160`: the long ambient sound, which draws nothing.
                 }
-                if now > self.conduits[at].1.next_ambient {
+                if now > self.block_entities.conduits[at].1.next_ambient {
                     let draw = i64::from(self.random.next_int(CONDUIT_AMBIENT_BOUND));
-                    self.conduits[at].1.next_ambient = now + CONDUIT_AMBIENT_DELAY + draw;
+                    self.block_entities.conduits[at].1.next_ambient = now + CONDUIT_AMBIENT_DELAY + draw;
                 }
             }
         }
+        self.scratch.order_pos = order;
         ticked
     }
 
     fn tick_block_entities(&mut self) -> usize {
-        let order = std::mem::take(&mut self.moving_piston_order);
-        let mut next_order = Vec::with_capacity(order.len());
+        if self.block_entities.moving_piston_order.is_empty() { return 0; }
+        let mut order = std::mem::take(&mut self.scratch.order_pos);
+        order.clear();
+        std::mem::swap(&mut order, &mut self.block_entities.moving_piston_order);
         let mut ticked = 0usize;
 
-        for pos in order {
-            let Some(mut entry) = self.moving_pistons.remove(&pos) else {
+        for &pos in &order {
+            let Some(mut entry) = self.block_entities.moving_pistons.remove(&pos) else {
                 continue;
             };
             ticked += 1;
@@ -3998,11 +4040,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                     self.enqueue_update_neighbors(None, pos, id, None);
                 }
             } else {
-                next_order.push(pos);
-                self.moving_pistons.insert(pos, entry);
+                self.block_entities.moving_piston_order.push(pos);
+                self.block_entities.moving_pistons.insert(pos, entry);
             }
         }
-        self.moving_piston_order = next_order;
+        self.scratch.order_pos = order;
         ticked
     }
 
@@ -4018,9 +4060,12 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// [`SimWorld::enqueue_update_neighbors`]; the `updateNeighbourShapes` half (a shape-reading
     /// neighbour of a moving lid) has no caller here — no scenario attaches one to a box.
     fn tick_shulker_boxes(&mut self) -> usize {
-        let order: Vec<BlockPos> = self.world.shulker.keys().copied().collect();
+        if self.world.shulker.is_empty() { return 0; }
+        let mut order = std::mem::take(&mut self.scratch.order_pos);
+        order.clear();
+        order.extend(self.world.shulker.keys().copied());
         let mut ticked = 0usize;
-        for pos in order {
+        for &pos in &order {
             let cell = self.cell(pos);
             let name = cell.block().name();
             if name != "shulker_box" && !name.ends_with("_shulker_box") {
@@ -4044,7 +4089,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `Level.getEntities(null, band)`: every body the band meets, whatever its list — the
             // living bodies and the items are the lists this world walks for a stroke (the piston
             // push's own census); a body whose push reaction is `IGNORE` is passed over.
-            let mut pushes: Vec<(bool, usize, Aabb, Vec3, f64)> = Vec::new();
+            let mut pushes = std::mem::take(&mut self.scratch.shulker_pushes);
+            pushes.clear();
             for (i, e) in self.living_entities.iter().enumerate() {
                 if !e.alive || e.removed || e.spectator || e.push_reaction == PushReaction::Ignore {
                     continue;
@@ -4063,7 +4109,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     pushes.push((true, i, aabb, push, 0.0));
                 }
             }
-            for (is_item, i, aabb, wanted, fall) in pushes {
+            for &(is_item, i, aabb, wanted, fall) in &pushes {
                 let clipped = self.swept_move(aabb, wanted, fall);
                 if is_item {
                     let body = &mut self.items[i].body;
@@ -4078,7 +4124,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                 }
             }
+            self.scratch.shulker_pushes = pushes;
         }
+        self.scratch.order_pos = order;
         ticked
     }
 
@@ -4101,7 +4149,11 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn swept_move(&self, body: Aabb, wanted: Vec3, fall_distance: f64) -> Vec3 {
         if wanted.length_sqr() == 0.0 { return wanted; }
         let ctx = CollisionContext { feet_y: body.min.y, descending: false, fall_distance, leather_boots: false };
-        collide_with_shapes(wanted, body, &self.collect_world_collisions(body.expand(wanted), ctx))
+        if self.block_entities.moving_pistons.is_empty() {
+            crate::basis::sweep::moved(&self.world, body, ctx, wanted)
+        } else {
+            collide_with_shapes(wanted, body, &self.collect_world_collisions(body.expand(wanted), ctx))
+        }
     }
 
     /// `EntityFluidInteraction.update 33-423` for one fluid: the tracker's `height` over the cells
@@ -4172,7 +4224,7 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     fn collect_world_collisions(&self, bounds: Aabb, ctx: CollisionContext) -> Vec<VoxelShape> {
         let mut shapes = self.world.collisions(bounds, ctx);
-        for entry in self.moving_pistons.values() {
+        for entry in self.block_entities.moving_pistons.values() {
             if !entry.moving.extending
                 && entry.moving.is_source_piston
                 && matches!(
@@ -4229,7 +4281,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let query = moved[..nboxes].iter().zip(&swept).map(|(&b, &area)| b.hull(area))
             .reduce(Aabb::hull).unwrap();
         let slime = entry.carried.piston_kind() == PistonBlockKind::SlimeBlock;
-        let pushes = &mut self.piston_push_scratch;
+        let pushes = &mut self.scratch.piston_pushes;
         pushes.clear();
         for (index, entity) in self.living_entities.iter().enumerate() {
             let mut body = entity.piston_body(entry.pos);
@@ -4258,7 +4310,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         // piston-destroyed torch's drop stands where the head put it and not where the cell's
         // jitter left it. `Entity.getPistonPushReaction` is NORMAL for an item, and nothing sticky
         // reads a body that is not a player, so the row is the box and the push.
-        let item_pushes = &mut self.piston_item_push_scratch;
+        let item_pushes = &mut self.scratch.piston_item_pushes;
         item_pushes.clear();
         for (index, item) in self.items.iter().enumerate() {
             if item.removed {
@@ -4370,11 +4422,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
                 // `BrushableBlock.tick@0-27`: the body's reset check runs before the falling read.
                 if let CellState::Falling(FallingKind::Brushable) = cell.kind() {
-                    if let Some(at) = self.brushables.iter().position(|(p, _)| *p == pos) {
+                    if let Some(at) = self.block_entities.brushables.iter().position(|(p, _)| *p == pos) {
                         let reset =
-                            crate::block_hooks::brush_check_reset(&mut self.brushables[at].1, self.game_time);
+                            crate::block_hooks::brush_check_reset(&mut self.block_entities.brushables[at].1, self.game_time);
                         if let Some(dusted) = reset.wrote {
-                            let state = cell.with("dusted", &dusted.to_string());
+                            let state = cell.with("dusted", SMALL_INT_STR[dusted as usize]);
                             self.set_cell_with_flags(pos, state, update_flags::ALL);
                         }
                         if reset.reschedule {
@@ -4404,8 +4456,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 self.sensor_input(pos, SensorInput::Scheduled { bodies: &[], arrows: &[] });
             }
             BlockTickKind::PressurePlate if matches!(cell.kind(), CellState::PressurePlate(_)) => {
-                let bodies = self.trigger_entities();
+                let bodies = self.take_trigger_entities();
                 self.sensor_input(pos, SensorInput::Scheduled { bodies: &bodies, arrows: &[] });
+                self.scratch.triggers = bodies;
             }
             BlockTickKind::Button | BlockTickKind::PressurePlate => {}
             // A bulb owes no scheduled turn (its crossing is delay zero); a turn that somehow
@@ -4413,8 +4466,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             BlockTickKind::CopperBulb => {}
 
             BlockTickKind::TripwireWire => {
-                let triggers = self.trigger_entities();
+                let triggers = self.take_trigger_entities();
                 self.rule(None, |sim, evs| world_hooks::tripwire_tick(&mut Pending::new(sim), pos, &triggers, evs));
+                self.scratch.triggers = triggers;
             }
             BlockTickKind::TripwireHook => {
                 self.rule(None, |sim, evs| world_hooks::tripwire_hook_tick(&mut Pending::new(sim), pos, evs));
@@ -4477,7 +4531,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         let climbed = crate::fire::climb(age, self.random.next_int(crate::fire::STEP.0), crate::fire::STEP);
         if climbed != age {
-            let next = self.cell(pos).with("age", &climbed.to_string());
+            let next = self.cell(pos).with("age", SMALL_INT_STR[climbed as usize]);
             self.set_cell_with_flags(pos, next, 260);
         }
         if !INFINIBURN_BELOW {
@@ -4516,7 +4570,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         if caught {
             let rung = crate::fire::climb(age, self.random.next_int(crate::fire::CATCH_AGE.0), crate::fire::CATCH_AGE);
             let next = if held.block().name() == "fire" { held } else { BlockId::of("fire").default_state() };
-            self.set_cell_with_flags(at, next.with("age", &rung.to_string()), 3);
+            self.set_cell_with_flags(at, next.with("age", SMALL_INT_STR[rung as usize]), 3);
         } else {
             self.set_cell_with_flags(at, StateId::AIR, 3);
         }
@@ -4545,7 +4599,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         continue;
                     }
                     let rung = crate::fire::climb(age, self.random.next_int(crate::fire::CATCH_AGE.0), crate::fire::CATCH_AGE);
-                    let next = BlockId::of("fire").default_state().with("age", &rung.to_string());
+                    let next = BlockId::of("fire").default_state().with("age", SMALL_INT_STR[rung as usize]);
                     self.set_cell_with_flags(at, next, 3);
                 }
             }
@@ -4576,7 +4630,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             BlockTickKind::Torch => {
                 let real = self.game_time;
                 let signal = self.torch_has_neighbor_signal(pos, cell);
-                let toggles = self.torch_toggles.entry(pos).or_default();
+                let toggles = self.block_entities.torch_toggles.entry(pos).or_default();
                 scheduled::torch(cell, signal, toggles, real)
             }
             _ => return,
@@ -4834,7 +4888,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         if let Some(handle) = self.machines.remove(&(cause.machine, cause.pos)) {
             self.calendar.release(handle);
         }
-        self.torch_toggles.remove(&cause.pos);
+        self.block_entities.torch_toggles.remove(&cause.pos);
     }
 
     /// A sensor cell's first change, scheduled **once** at the moment the cell is written: the row
@@ -5679,7 +5733,12 @@ impl<'a, W: World> SimWorld<'a, W> {
                 // `ItemEntity.tick` 153-218: `noPhysics = !noCollision(bb.deflate(1e-7))`.
                 let b = crate::items::aabb(at);
                 let ctx = CollisionContext { feet_y: b.min.y, descending: false, fall_distance: 0.0, leather_boots: false };
-                if self.collect_world_collisions(b.deflate(1.0e-7), ctx).is_empty() { return None; }
+                let clear = if self.block_entities.moving_pistons.is_empty() {
+                    self.world.no_collision(b.deflate(1.0e-7), ctx)
+                } else {
+                    self.collect_world_collisions(b.deflate(1.0e-7), ctx).is_empty()
+                };
+                if clear { return None; }
                 let centre = Vec3::new(at.x, (b.min.y + b.max.y) / 2.0, at.z);
                 no_physics = true;
                 Some(crate::basis::body::closest_space(centre, v, random.next_float(), |p| self.world.collision_shape(p, ctx).is_block()))
@@ -5747,7 +5806,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     if it.removed {
                         break;
                     }
-                    if let Some(at) = self.places.iter().position(|(q, _)| *q == p) {
+                    if let Some(at) = self.block_entities.places.iter().position(|(q, _)| *q == p) {
                         self.hopper_try_move(p, at, HopperSuck::Item(&mut it));
                     }
                 }
@@ -5790,18 +5849,23 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     fn tick_pearls(&mut self) -> usize {
-        let targets: Vec<crate::basis::body::Target> = self
-            .living_entities
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.alive && !e.spectator)
-            .map(|(i, e)| crate::basis::body::Target { id: i as u64, aabb: e.aabb(), can_hit: true })
-            .collect();
+        if self.pearls.is_empty() { return 0; }
+        let mut targets = std::mem::take(&mut self.scratch.pearl_targets);
+        targets.clear();
+        targets.extend(
+            self.living_entities
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.alive && !e.spectator)
+                .map(|(i, e)| crate::basis::body::Target { id: i as u64, aabb: e.aabb(), can_hit: true }),
+        );
         // `Snowball.onHitEntity`'s `instanceof Blaze`, read before the pass: a pearl's landing writes
         // its owner's body in the same pass.
-        let blaze: Vec<bool> = self.living_entities.iter().map(|e| e.kind == "minecraft:blaze").collect();
-        let struck = &mut self.struck;
-        crate::basis::body::pass(&mut self.pearls, |p| p.removed, |p| {
+        let mut blaze = std::mem::take(&mut self.scratch.pearl_blaze);
+        blaze.clear();
+        blaze.extend(self.living_entities.iter().map(|e| e.kind == "minecraft:blaze"));
+        let mut struck = std::mem::take(&mut self.scratch.struck);
+        let ran = crate::basis::body::pass(&mut self.pearls, |p| p.removed, |p| {
             if p.kind != Thrown::Pearl {
                 let hit = crate::pearl::throwable_flight(&self.world, &mut p.state, &targets);
                 // `Snowball.onHitEntity @0-41` and `ThrownEgg.onHitEntity`: one hurt from the thrown
@@ -5867,7 +5931,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                 None => {}
             }
             p.removed = true;
-        })
+        });
+        self.scratch.struck = struck;
+        self.scratch.pearl_blaze = blaze;
+        self.scratch.pearl_targets = targets;
+        ran
     }
 
     /// `AbstractArrow.onHitEntity` (`@0-692`) on a living body: `Mth.ceil(|v| * baseDamage)`, a
@@ -5891,15 +5959,17 @@ impl<'a, W: World> SimWorld<'a, W> {
         if e.invulnerable_time > 10 && damage as f32 <= e.last_hurt {
             return None;
         }
-        self.struck.push(Struck::Hurt { target: t, amount: damage as f32, motion: state.vel });
+        self.scratch.struck.push(Struck::Hurt { target: t, amount: damage as f32, motion: state.vel });
         crate::projectiles::arrow_hit_pitch(random.next_float());
         Some(state.pierce_level == 0)
     }
 
     /// What the projectiles struck this tick ([`Struck`]), played after the living pass.
     fn land_struck(&mut self) {
-        for struck in std::mem::take(&mut self.struck) {
-            match struck {
+        if self.scratch.struck.is_empty() { return; }
+        let mut struck = std::mem::take(&mut self.scratch.struck);
+        for item in struck.drain(..) {
+            match item {
                 Struck::Hurt { target, amount, motion } => {
                     self.hurt_by_projectile(target, amount, motion);
                 }
@@ -5917,6 +5987,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
+        self.scratch.struck = struck;
     }
 
     /// `entity.hurtServer(level, source, amount)` for a source with no position and no knockback
@@ -6183,22 +6254,30 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     fn tick_living_and_crowd_push(&mut self) -> usize {
         let living_len = self.living_entities.len();
-        let active_boats: Vec<usize> = self
-            .boats
-            .iter()
-            .enumerate()
-            .filter_map(|(bi, b)| (!b.removed).then_some(bi))
-            .collect();
         if living_len == 0 {
             return 0;
         }
 
+        let mut active_boats = std::mem::take(&mut self.scratch.active_boats);
+        active_boats.clear();
+        active_boats.extend(self.boats.iter().enumerate().filter_map(|(bi, b)| (!b.removed).then_some(bi)));
+
         let mut cram_events = 0usize;
         let max_cram = self.max_entity_cramming;
-        let mut crowd_idx = std::mem::take(&mut self.crowd_index);
-        let mut contacts = Vec::with_capacity(living_len + active_boats.len());
-        let mut neighbor_idx_scratch = Vec::new();
-        let mut neighbor_pairs = Vec::new();
+        let mut crowd_idx = std::mem::take(&mut self.scratch.crowd_index);
+        let mut contacts = std::mem::take(&mut self.scratch.contacts);
+        contacts.clear();
+        contacts.reserve(living_len + active_boats.len());
+        for e in &self.living_entities {
+            contacts.push(e.as_contact_entity());
+        }
+        for &bi in &active_boats {
+            let b = &self.boats[bi].body.boat;
+            contacts.push(ContactEntity::boat(b.position, b.velocity));
+        }
+        crowd_idx.rebuild(&contacts);
+        let mut neighbor_idx_scratch = std::mem::take(&mut self.scratch.neighbor_idx);
+        let mut neighbor_pairs = std::mem::take(&mut self.scratch.neighbor_pairs);
 
         for i in 0..living_len {
             {
@@ -6452,15 +6531,20 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
 
             // Per-entity `pushEntities` in spawn order (matching `ServerLevel` sequential tick).
-            contacts.clear();
-            for e in &self.living_entities {
-                contacts.push(e.as_contact_entity());
+            if self.living_entities.len() + active_boats.len() != contacts.len() {
+                contacts.clear();
+                for e in &self.living_entities {
+                    contacts.push(e.as_contact_entity());
+                }
+                for &bi in &active_boats {
+                    let b = &self.boats[bi].body.boat;
+                    contacts.push(ContactEntity::boat(b.position, b.velocity));
+                }
+                crowd_idx.rebuild(&contacts);
+            } else {
+                contacts[i] = self.living_entities[i].as_contact_entity();
+                crowd_idx.relocate(&contacts, i);
             }
-            for &bi in &active_boats {
-                let b = &self.boats[bi].body.boat;
-                contacts.push(ContactEntity::boat(b.position, b.velocity));
-            }
-            crowd_idx.rebuild(&contacts);
             crowd_idx.query_pushable(&contacts, i, &mut neighbor_idx_scratch);
             if !neighbor_idx_scratch.is_empty() {
                 neighbor_pairs.clear();
@@ -6480,12 +6564,15 @@ impl<'a, W: World> SimWorld<'a, W> {
                     cram_events += 1;
                 }
                 self.living_entities[i].velocity = me.velocity;
+                contacts[i] = self.living_entities[i].as_contact_entity();
                 for (k, &j) in neighbor_idx_scratch.iter().enumerate() {
+                    let pushed_vel = neighbor_pairs[k].0.velocity;
+                    contacts[j].velocity = pushed_vel;
                     if j < living_len {
-                        self.living_entities[j].velocity = neighbor_pairs[k].0.velocity;
+                        self.living_entities[j].velocity = pushed_vel;
                     } else {
                         let bi = active_boats[j - living_len];
-                        self.boats[bi].body.boat.velocity = neighbor_pairs[k].0.velocity;
+                        self.boats[bi].body.boat.velocity = pushed_vel;
                     }
                 }
             }
@@ -6509,7 +6596,11 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         }
 
-        self.crowd_index = crowd_idx;
+        self.scratch.neighbor_pairs = neighbor_pairs;
+        self.scratch.neighbor_idx = neighbor_idx_scratch;
+        self.scratch.contacts = contacts;
+        self.scratch.crowd_index = crowd_idx;
+        self.scratch.active_boats = active_boats;
         cram_events
     }
 
@@ -6537,7 +6628,8 @@ impl<'a, W: World> SimWorld<'a, W> {
         let threshold = if e.eye_height < 0.4 { 0.0 } else { 0.4 };     // Entity.getFluidJumpThreshold
         // `Sensing`'s bodies: every other living body and the player, in the level's order. The
         // player sits among them at `player_at`, so a target goal can name it by index.
-        let mut foes: Vec<crate::mob::Body> = Vec::new();
+        let mut foes = std::mem::take(&mut self.scratch.foes);
+        foes.clear();
         let mut player_at: Option<usize> = None;
         for (j, other) in self.living_entities.iter().enumerate() {
             if j == i || !other.alive || other.removed || other.spectator { continue; }
@@ -6572,6 +6664,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let mind = e.mind.as_mut().expect("a body with a schedule thinks");
         (mind.position, mind.on_ground, mind.velocity, mind.y_rot) = (at, on_ground, velocity, yaw);
         let jump = mind.think(schedule, &self.world, senses, &mut e.random);
+        self.scratch.foes = foes;
         jump && water > 0.0 && (!on_ground || water > threshold)
     }
 
@@ -6884,9 +6977,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         // @214-224: the brush sound, which draws nothing. @227-282: the server half — the block
         // entity, when the cell holds one.
-        let Some(at) = self.brushables.iter().position(|(p, _)| *p == pos) else { return };
+        let Some(at) = self.block_entities.brushables.iter().position(|(p, _)| *p == pos) else { return };
         let now = self.game_time;
-        let step = brush_step(&mut self.brushables[at].1, now, face);
+        let step = brush_step(&mut self.block_entities.brushables[at].1, now, face);
         match step {
             BrushStep::TooSoon => {}
             BrushStep::Stroked { wrote, completed } => {
@@ -6905,7 +6998,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     // write when the completion moved, flags 3.
                     self.schedule_block_tick(pos, BlockTickKind::FallingBlock, BRUSH_RESET_TICK);
                     if let Some(dusted) = wrote {
-                        let state = cell.with("dusted", &dusted.to_string());
+                        let state = cell.with("dusted", SMALL_INT_STR[dusted as usize]);
                         self.set_cell_with_flags(pos, state, update_flags::ALL);
                     }
                 }
@@ -7413,7 +7506,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let ctx = crate::interact::UseOnContext { pos, hand, is_client_side: false, look };
         match crate::interact::anchor_use_item_on(charges, held_fuel, off_fuel, &ctx) {
             AnchorClick::Charge { charges } => {
-                let state = cell.with("charges", &charges.to_string());
+                let state = cell.with("charges", SMALL_INT_STR[charges as usize]);
                 self.set_cell_with_flags(pos, state, 3);
                 let player = self.player.as_mut()?;
                 let slot = player.hand_slot(hand);
@@ -7567,7 +7660,8 @@ impl<'a, W: World> SimWorld<'a, W> {
         // source is never a player), the cell goes with flags `3`, and the partner cascade a bed
         // half fires destroys and pops synchronously inside the set, in the shuffled order. The
         // collectors pop after the loop, one `Block.popResource` each, in list order.
-        let mut collectors: Vec<crate::blast::StackCollector> = Vec::new();
+        let mut collectors = std::mem::take(&mut self.scratch.blast_collectors);
+        collectors.clear();
         for pos in positions {
             let cell = self.cell(pos);
             if cell.is_air() {
@@ -7576,9 +7670,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             self.collect_blast_drops(pos, cell, blast, &mut collectors);
             self.set_cell_with_flags(pos, StateId::AIR, update_flags::ALL);
         }
-        for collector in collectors {
+        for collector in collectors.drain(..) {
             self.pop_item(collector.pos, collector.item);
         }
+        self.scratch.blast_collectors = collectors;
     }
 
     fn block_random_sequence(&mut self, block_name: &str) -> &mut crate::math::Xoroshiro128pp {
@@ -7730,53 +7825,64 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// `getGameTime() % 20 == 0` before it reads the sky and the clock, so the cadence is the world's
     /// ([`crate::sensors::daylight::beats`]) and the row is that module's.
     fn tick_daylight(&mut self) -> usize {
-        if !crate::sensors::daylight::beats(self.game_time) { return 0; }
+        if self.block_entities.daylight_positions.is_empty() || !crate::sensors::daylight::beats(self.game_time) { return 0; }
         let (sky_darken, sun_angle) =
             (crate::weather::day::sky_darken(self.day_time), crate::weather::day::sun_angle(self.day_time));
         let mut written = 0usize;
-        for pos in std::mem::take(&mut self.daylight_positions) {
+        for pos in std::mem::take(&mut self.block_entities.daylight_positions) {
             let cell = self.cell(pos);
             let inverted = cell.get("inverted").as_deref() == Some("true");
             let held = cell.get("power").and_then(|p| p.parse::<u8>().ok()).unwrap_or(0);
             if let Some((power, flags)) = crate::sensors::daylight::tick(held, crate::mob::sky_level(self.world(), pos, self.max_y), sky_darken, sun_angle, inverted) {
-                self.set_cell_with_flags(pos, cell.with("power", &power.to_string()), flags);
+                self.set_cell_with_flags(pos, cell.with("power", SMALL_INT_STR[power as usize]), flags);
                 written += 1;
             }
-            if self.cell(pos).block().name() == "daylight_detector" { self.daylight_positions.insert(pos); }
+            if self.cell(pos).block().name() == "daylight_detector" { self.block_entities.daylight_positions.insert(pos); }
         }
         written
     }
 
-    fn trigger_entities(&self) -> Vec<TriggerEntity> {
-        self.living_entities.iter().filter(|entity| entity.alive)
-            .map(SimLivingEntity::as_trigger_entity).collect()
+    fn take_trigger_entities(&mut self) -> Vec<TriggerEntity> {
+        let mut triggers = std::mem::take(&mut self.scratch.triggers);
+        triggers.clear();
+        triggers.extend(
+            self.living_entities
+                .iter()
+                .filter(|entity| entity.alive)
+                .map(SimLivingEntity::as_trigger_entity),
+        );
+        triggers
     }
 
-    /// The entity phase's one sensor question: which cells does a body's own box reach. A plate or
-    /// a wire is never asked anything until a body is in it, and a cell with no body in it is not
-    /// looked at at all — `contact`, not a poll: the cell's schedule comes from its row
-    /// ([`Self::schedule_sensor`]), and this is only the trigger set arriving.
-    ///
-    /// A body leaving is not this path's either: the plate owes its `press` from the tick it stood,
-    /// so the fall is the deadline's and not a per-tick re-read's.
     fn check_world_hooks(&mut self) {
-        let triggers = self.trigger_entities();
-        if triggers.is_empty() {
+        if self.pressure_plate_positions.is_empty() && self.tripwire_positions.is_empty() {
             return;
         }
-        let reached = |cells: &BTreeSet<BlockPos>| -> Vec<BlockPos> {
-            cells
+        let triggers = self.take_trigger_entities();
+        if triggers.is_empty() {
+            self.scratch.triggers = triggers;
+            return;
+        }
+        let mut plates = std::mem::take(&mut self.scratch.reached_plates);
+        plates.clear();
+        plates.extend(
+            self.pressure_plate_positions
                 .iter()
                 .copied()
-                .filter(|pos| triggers.iter().any(|t| t.bbox.intersects(cell_box(*pos))))
-                .collect()
-        };
-        let plates = reached(&self.pressure_plate_positions);
-        let wires = reached(&self.tripwire_positions);
-        for pos in plates {
+                .filter(|pos| triggers.iter().any(|t| t.bbox.intersects(cell_box(*pos)))),
+        );
+        let mut wires = std::mem::take(&mut self.scratch.reached_wires);
+        wires.clear();
+        wires.extend(
+            self.tripwire_positions
+                .iter()
+                .copied()
+                .filter(|pos| triggers.iter().any(|t| t.bbox.intersects(cell_box(*pos)))),
+        );
+        for &pos in &plates {
             self.sensor_input(pos, SensorInput::Contact { bodies: &triggers, arrows: &[], client: false });
         }
-        for pos in wires {
+        for &pos in &wires {
             if let CellState::TripwireWire(wire_st) = self.cell(pos).kind() {
                 let box_w = wire_st.shape().moved(Vec3::block_corner(pos));
                 for trigger in triggers.iter().filter(|t| t.bbox.intersects(box_w)) {
@@ -7786,6 +7892,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
+        self.scratch.reached_wires = wires;
+        self.scratch.reached_plates = plates;
+        self.scratch.triggers = triggers;
     }
 
     // ------------------------------------------------------------------------
@@ -7820,7 +7929,7 @@ impl<'a, W: World> SimWorld<'a, W> {
 
         self.handling_tick = true;
         self.ticking = true;
-        let mut scratch = std::mem::take(&mut self.turn_scratch);
+        let mut scratch = std::mem::take(&mut self.scratch.turn_scratch);
 
         // Phase 1: the cells' own turns (the jar's `blockTicks` column).
         self.calendar.due_class_into(Class::Cell, now, MAX_TICKS_PER_TICK, &mut scratch);
@@ -7848,15 +7957,18 @@ impl<'a, W: World> SimWorld<'a, W> {
         let mob_ticks_ran = if self.calendar.holds(Class::Mob) {
             self.calendar.due_class_into(Class::Mob, now, MAX_TICKS_PER_TICK, &mut scratch);
             let ran = scratch.len();
-            let causes: Vec<Turn> = scratch.iter().map(|c| c.cause).collect();
-            for cause in causes {
+            let mut causes = std::mem::take(&mut self.scratch.mob_causes);
+            causes.clear();
+            causes.extend(scratch.iter().map(|c| c.cause));
+            for &cause in &causes {
                 self.run_turn(cause);
             }
+            self.scratch.mob_causes = causes;
             ran
         } else {
             0
         };
-        self.turn_scratch = scratch;
+        self.scratch.turn_scratch = scratch;
 
         // `ServerLevel.tick`: the End's fight ticks before the entity list — its counters, the player
         // scan and the dragon it makes, which is listed before the pass and so takes its first tick
@@ -7985,12 +8097,12 @@ impl<W: World> PistonWorld for SimWorld<'_, W> {
 /// over the sim's cells. The sim then applies the rule's events with their update flags.
 struct Pending<'s, 'a, W: World> {
     sim: &'s SimWorld<'a, W>,
-    pending: HashMap<BlockPos, StateId>,
+    pending: FxMap<BlockPos, StateId>,
 }
 
 impl<'s, 'a, W: World> Pending<'s, 'a, W> {
     fn new(sim: &'s SimWorld<'a, W>) -> Self {
-        Self { sim, pending: HashMap::new() }
+        Self { sim, pending: FxMap::default() }
     }
 }
 
