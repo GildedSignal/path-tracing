@@ -797,6 +797,10 @@ pub struct Mob {
     pub wanted: Option<Vec3>,
     /// The body the melee chases, as an index into the tick's slice.
     pub target: Option<usize>,
+    /// The target a `Hunt` goal's `canUse` found, held until `start` copies it to [`Mob::target`] —
+    /// `NearestAttackableTargetGoal` sets its own `targetMob` in `canUse` and `mob.setTarget` in
+    /// `start`, after the selector has stopped the goals it replaces.
+    pending_target: Option<usize>,
     /// `MeleeAttackGoal.ticksUntilNextAttack`.
     pub ticks_until_next_attack: i32,
     /// `MeleeAttackGoal.lastCanUseCheck`: the goal may only look for a path once in twenty ticks.
@@ -814,7 +818,7 @@ impl Mob {
         Self {
             row, position, velocity: Vec3::default(), y_rot: 0.0, on_ground: false, horizontal_collision: false,
             speed: 0.0, forward: 0.0, sideways: 0.0, jumping: false, no_jump_delay: 0, tick_count: 0, game_time: 0, id,
-            no_action_time: 0, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, breathe: 1, wanted: None, target: None,
+            no_action_time: 0, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, breathe: 1, wanted: None, target: None, pending_target: None,
             ticks_until_next_attack: 0, last_can_use_check: 0, attack_time: -1, see_time: 0, speed_modifier: 0.0,
         }
     }
@@ -962,6 +966,13 @@ pub enum Rule {
     /// `RemoveBlockGoal` over `MoveToBlockGoal` (a zombie's turtle egg): its wait counts down on its
     /// turns, and spent it finds no block and redraws `reduced(200 + nextInt(200))`.
     Seek,
+    /// `FleeSunGoal`: no target, bright outside, on fire, sky over the head and no helmet — then
+    /// `getHidePos` walks ten candidate cells, each three draws (`nextInt(20)`, `nextInt(6)`,
+    /// `nextInt(20)` offset from the body's cell), keeping the first that hides from the sky and
+    /// scores under `0.0` on `getWalkTargetValue`. `PathfinderMob.getWalkTargetValue` is `0.0` for
+    /// every kind here, so no candidate scores under it and the search always spends all thirty
+    /// draws and finds nothing; a kind that overrides the value is a field away.
+    FleeSun { speed_modifier: f64 },
 }
 
 /// A kind's schedule: `getAmbientSoundInterval` (`Mob` 80, `Animal` 120), what its ambient sound
@@ -1093,8 +1104,9 @@ pub const ZOMBIE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plai
     ],
 };
 
-/// `AbstractSkeleton.registerGoals`: restrict-sun 2, flee-sun 3 and avoid-wolf 3 (no draw before a
-/// fire or a wolf), the stroll 5, look 6, look around 6; the bow goal `reassessWeaponGoal` adds draws
+/// `AbstractSkeleton.registerGoals`: restrict-sun 2 (no draw — it sets the navigation's avoid-sun
+/// flag, which the law does not carry), flee-sun 3 and avoid-wolf 3 (no draw before a fire or a
+/// wolf), the stroll 5, look 6, look around 6; the bow goal `reassessWeaponGoal` adds draws
 /// nothing without a target. Its targets: hurt-by 1, then players 2, golems 3 and baby turtles 3.
 pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: true, height: 0, ai_step_draws: 0,
     targets: &[
@@ -1103,6 +1115,7 @@ pub const SKELETON_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Pl
         slot(3, TARGET, Rule::Hunt { player: false }),
     ],
     goals: &[
+        slot(3, MOVE, Rule::FleeSun { speed_modifier: 1.0 }),
         slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
         slot(6, LOOK, Rule::Look { range: 8.0 }),
         slot(6, MOVE | LOOK, Rule::LookAround),
@@ -1312,6 +1325,17 @@ pub struct Senses<'a> {
     pub floats: bool,
     /// The squared distance to the world's player, if it has one.
     pub player: Option<f64>,
+    /// The index of the player in [`Senses::foes`], when the player is among them.
+    pub player_at: Option<usize>,
+    /// Whether the schedule has a target selector. When false ([`Mob::tick`]'s path), a goal that
+    /// reads the target falls back to the nearest body — the caller's foe slice stands in for the
+    /// target selector the path does not run.
+    pub has_target_selector: bool,
+    /// `LivingEntity.isOnFire` — `Entity.remainingFireTicks > 0`, read before the move.
+    pub on_fire: bool,
+    /// `Level.isBrightOutside()` and `Level.canSeeSky(blockPosition())` at the body's eye:
+    /// the day the sky leaves and the column the sky reaches.
+    pub sky: (bool, bool),
     /// The bodies `Sensing` holds, which a melee, a leap or a shot spends its target on.
     pub foes: &'a [Body],
 }
@@ -1389,6 +1413,7 @@ impl Mob {
         for _ in 0..s.ai_step_draws {
             r.next_float();
         }
+        let senses = Senses { has_target_selector: !s.targets.is_empty(), ..senses };
         let float = self.ai(s.targets, s.goals, world, senses, r, &mut Step::default());
         // `Mob.serverAiStep`: `PathNavigation.tick`, then `customServerAiStep`, then the controls —
         // the one step a kind owns past its goals.
@@ -1464,9 +1489,41 @@ impl Mob {
             Rule::Gate { bound } => { r.next_int(clock::reduced(bound)); false }
             Rule::Look { range } => r.next_float() < 0.02f32 && near(range),
             Rule::LookAround => r.next_float() < 0.02f32,
-            Rule::Hunt { player } => r.next_int(clock::reduced(10)) == 0 && player && near(self.row.follow),
+            // NearestAttackableTargetGoal.canUse: one draw in `randomInterval` (the constructor's
+            // raw 10 — no `reducedTickDelay` here, unlike RandomStrollGoal and LeapAtTargetGoal),
+            // then findTarget — the player when `player`, else the nearest body within FOLLOW_RANGE
+            // in sight. The found body is held in `pending_target` until `start` copies it.
+            Rule::Hunt { player } => {
+                if r.next_int(TARGET_INTERVAL) != 0 { return false; }
+                if player {
+                    let Some(at) = s.player_at else { return false };
+                    if !near(self.row.follow) { return false; }
+                    self.pending_target = Some(at);
+                    true
+                } else {
+                    let Some(t) = nearest(world, self, s.foes) else { return false };
+                    self.pending_target = Some(t);
+                    true
+                }
+            }
             Rule::Seek => {
                 if self.count[i] > 0 { self.count[i] -= 1 } else { self.count[i] = clock::reduced(200 + r.next_int(200)) }
+                false
+            }
+            // FleeSunGoal.canUse: no target, bright outside, on fire, sky over the head, no helmet
+            // (the law carries no equipment, so the slot is always empty) — then getHidePos.
+            Rule::FleeSun { .. } => {
+                if self.target.is_some() || !s.sky.0 || !s.on_fire || !s.sky.1 { return false; }
+                // getHidePos: ten candidates, each three draws (nextInt(20), nextInt(6), nextInt(20)
+                // as the offset from the body's cell), kept when it hides from the sky and scores
+                // under 0.0 on getWalkTargetValue. `PathfinderMob.getWalkTargetValue` is 0.0 for
+                // every kind here and no skeleton kind overrides it, so no candidate is ever kept:
+                // the search spends all thirty draws and finds nothing.
+                for _ in 0..10 {
+                    r.next_int(20);
+                    r.next_int(6);
+                    r.next_int(20);
+                }
                 false
             }
             Rule::Stroll { interval, xz, y, .. } => {
@@ -1488,20 +1545,21 @@ impl Mob {
             }
             // LeapAtTargetGoal.canUse, in the jar's order: a body nobody rides, a target, a squared
             // distance between four and sixteen, ground under the feet, and one draw in `reduced(5)`.
+            // The target is read (`mob.getTarget()`); where no target selector runs, the nearest body
+            // stands in — held in `pending_target` until `start` copies it for `leap` to read.
             Rule::Leap { .. } => {
                 if !self.on_ground { return false; }
-                let Some(t) = target_of(world, self, s.foes) else { return false };
+                let Some(t) = target_of(world, self, s) else { return false };
                 let distance = s.foes[t].position.minus(self.position).length_sqr();
                 if !(LEAP_NEAR..=LEAP_FAR).contains(&distance) { return false; }
                 if r.next_int(clock::reduced(LEAP_INTERVAL)) != 0 { return false; }
-                self.target = Some(t);
+                self.pending_target = Some(t);
                 true
             }
             // RangedAttackGoal.canUse: `target != null && target.isAlive()`, and nothing else — no draw,
-            // no hold, no distance. The target is the one a target goal found; the law has no target
-            // goals, so the caller's foe slice is that goal (`target_of`).
+            // no hold, no distance. The target is the one a target goal found (`target_of`).
             Rule::Ranged { .. } => {
-                self.target = target_of(world, self, s.foes);
+                self.target = target_of(world, self, s);
                 self.target.is_some()
             }
         }
@@ -1535,7 +1593,18 @@ impl Mob {
                 self.wanted = self.target.and_then(|t| foes.get(t)).map(|f| f.position);
             }
             // LeapAtTargetGoal.start: the goal writes the body's velocity and touches no navigation.
-            Rule::Leap { yd } => leap(self, foes, yd),
+            // The target `canUse` read is copied from `pending_target` first — where a target
+            // selector set `target`, the copy is the same body; where none ran, it is the nearest.
+            Rule::Leap { yd } => {
+                if self.pending_target.is_some() {
+                    self.target = self.pending_target;
+                    self.pending_target = None;
+                }
+                leap(self, foes, yd);
+            }
+            // NearestAttackableTargetGoal.start: `mob.setTarget(targetMob)` — the target `canUse`
+            // found, copied now that the selector has stopped the goals this one replaces.
+            Rule::Hunt { .. } => { self.target = self.pending_target; self.pending_target = None; }
             // RangedAttackGoal has no `start`: its clock begins at -1 in the constructor.
             _ => {}
         }
@@ -1550,8 +1619,15 @@ impl Mob {
             Rule::Gate { .. } => false,                  // never starts, so never continues
             Rule::Look { range } => near(range) && self.count[i] > 0,
             Rule::LookAround => self.count[i] >= 0,
-            Rule::Hunt { player } => player && near(self.row.follow),
+            Rule::Hunt { player } => {
+                if player {
+                    s.player_at.is_some() && near(self.row.follow)
+                } else {
+                    self.target.is_some_and(|t| t < s.foes.len())
+                }
+            }
             Rule::Seek => false,
+            Rule::FleeSun { .. } => false,               // never starts (no hide pos), so never continues
             Rule::Stroll { .. } => !self.route.is_empty(),
             // MeleeAttackGoal with `followingTargetEvenIfNotSeen` false: a live target and a path.
             Rule::Melee { .. } => target && !self.route.is_empty(),
@@ -1573,6 +1649,8 @@ impl Mob {
                 self.speed = 0.0;
             }
             Rule::Ranged { .. } => { self.target = None; self.see_time = 0; self.attack_time = -1; }
+            // TargetGoal.stop: `mob.setTarget(null)` — the target a target goal held is cleared.
+            Rule::Hunt { .. } => { self.target = None; self.pending_target = None; }
             _ => {}
         }
     }
@@ -1646,14 +1724,15 @@ fn spit(m: &Mob, target: Body, draws: &mut (impl RandomSource + ?Sized), power: 
     ])
 }
 
-/// Who a goal that spends a target spends it on. The jar's **target goals** pick this body
-/// (`NearestAttackableTargetGoal`, a hurt, an owner's enemy); the law has no target goals, so the
-/// caller's foe slice is the filter and a target the body already holds is kept — which is the field
-/// `LeapAtTargetGoal.canUse` and `RangedAttackGoal.canUse` read (`mob.getTarget()`) — with the
-/// nearest body within `FOLLOW_RANGE` and in sight standing in for the one a target goal would have
-/// found.
-fn target_of(world: &impl World, m: &Mob, foes: &[Body]) -> Option<usize> {
-    m.target.filter(|i| *i < foes.len()).or_else(|| nearest(world, m, foes))
+/// Who a goal that spends a target spends it on: `mob.getTarget()`, the body a **target goal**
+/// set (`NearestAttackableTargetGoal.findTarget` → `Mob.setTarget`). A goal that reads the target
+/// — `LeapAtTargetGoal.canUse`, `RangedAttackGoal.canUse` — takes only what a target goal left.
+/// Where no target selector runs ([`Mob::tick`]'s path), the nearest body within `FOLLOW_RANGE`
+/// and in sight stands in for the one a target goal would have found.
+fn target_of(world: &impl World, m: &Mob, s: Senses) -> Option<usize> {
+    m.target.filter(|i| *i < s.foes.len()).or_else(|| {
+        if s.has_target_selector { None } else { nearest(world, m, s.foes) }
+    })
 }
 
 /// `NearestAttackableTargetGoal.findTarget` under `TargetGoal.getFollowDistance`: the nearest body
