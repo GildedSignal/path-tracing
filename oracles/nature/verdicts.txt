@@ -371,8 +371,8 @@ loot_flowers_lava.txt PASS
 loot_flowers_water-min.txt PASS
 loot_flowers_water.txt PASS
 loot_torch_piston.txt PASS
-magma_cube_hop-min.txt FAIL
-magma_cube_hop.txt FAIL
+magma_cube_hop-min.txt PASS
+magma_cube_hop.txt PASS
 minecart_on_rail-min.txt PASS
 minecart_on_rail.txt PASS
 nether_anchor_charge-min.txt PASS
@@ -484,8 +484,8 @@ skeleton_in_daylight-min-min.txt PASS
 skeleton_in_daylight-min.txt PASS
 skeleton_in_daylight.txt FAIL
 slime_honey_split.txt PASS
-slime_hop-min.txt FAIL
-slime_hop.txt FAIL
+slime_hop-min.txt PASS
+slime_hop.txt PASS
 slime_structure.txt PASS
 smoke.txt PASS
 snowball_hurts_blaze-min.txt FAIL
