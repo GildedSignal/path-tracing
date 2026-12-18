@@ -650,6 +650,13 @@ impl SpaceTimeIndex {
         out.sort_unstable();
         out.dedup();
     }
+
+    /// Drops every indexed entry while retaining allocated buckets for reuse.
+    pub fn clear(&mut self) {
+        self.cells.clear();
+        self.columns.clear();
+        for s in &mut self.scalars { s.clear(); }
+    }
 }
 
 /// The class-major calendar: one sorted column of handles per [`Class`], drained in class order and
@@ -811,6 +818,29 @@ impl<C, F> Wheel<C, F> {
     /// The columns read: one per [`Wheel::due_class`] call — work that grows with the number of phases,
     /// never with the number of entries.
     pub fn consulted(&self) -> u64 { self.consulted }
+
+    /// Snapshot of `[wakes, fired, looked, consulted]` for exact rollback.
+    pub fn counters(&self) -> [u64; 4] {
+        [self.wakes, self.fired, self.looked, self.consulted]
+    }
+
+    /// Restores `[wakes, fired, looked, consulted]` after rolling back.
+    pub fn set_counters(&mut self, [wakes, fired, looked, consulted]: [u64; 4]) {
+        self.wakes = wakes;
+        self.fired = fired;
+        self.looked = looked;
+        self.consulted = consulted;
+    }
+
+    /// Drops all entries and counters while keeping the wheel's buffers warm.
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.free.clear();
+        for column in &mut self.columns { column.clear(); }
+        self.resting.clear();
+        self.index.clear();
+        self.set_counters([0; 4]);
+    }
 
     /// The wake-up an edit buys: the index's candidates, filtered by each entry's own deps, so the list
     /// is exact. One hash, one multiply and one AND per candidate handle; nothing else moves.

@@ -220,6 +220,31 @@ fn main() {
         },
     );
 
+    // 3c. Phase 1D full SimWorld 1-cow checkpoint + 1-tick + rollback (0-alloc warm path).
+    let _ckpt_1cow_rb = measure_with_setup(
+        "3c_simworld_ckpt_1cow_tick_rb",
+        5,
+        2_000,
+        1,
+        || {
+            let mut sim = SimWorld::new(&flat_bw);
+            let mut cow = SimLivingEntity::of_kind("minecraft:cow").expect("cow");
+            cow.position = Vec3::new(0.5, 1.0, 0.5);
+            cow.on_ground = true;
+            sim.spawn_living(cow);
+            let warm = sim.checkpoint();
+            let _ = sim.step_tick();
+            sim.rollback(warm);
+            sim
+        },
+        |sim| {
+            let mark = sim.checkpoint();
+            let tick = sim.step_tick();
+            sim.rollback(mark);
+            black_box(tick.game_time)
+        },
+    );
+
     // 4. SimWorld::step_tick -- Quiet world (0 entities, flat stone floor).
     let _quiet = measure_with_setup(
         "4_simworld_quiet_world",

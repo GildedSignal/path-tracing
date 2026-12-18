@@ -83,11 +83,14 @@ pub struct WorldDelta<'a, W: World> {
     /// cell whose shape a write alone does not fix. A `BTreeMap` because the block-entity pass
     /// walks it and the walk's order must not depend on a hasher's seed.
     shulker: BTreeMap<BlockPos, ShulkerBoxBody>,
+    shulker_journal: Vec<(BlockPos, Option<ShulkerBoxBody>)>,
+    shulker_undo_depth: usize,
 }
 
 /// A shulker box's block-entity body: the lid's animation state, the viewer count its block event
 /// carries, and the collision shape the state currently answers ([`ShulkerBoxBody::refresh_shape`]
 /// rebuilds it whenever the progress moves).
+#[derive(Clone, Debug)]
 pub struct ShulkerBoxBody {
     pub facing: Direction,
     pub state: crate::block_hooks::ShulkerBoxEntityState,
@@ -131,7 +134,16 @@ fn redstone_block() -> BlockId {
 
 impl<'a, W: World> WorldDelta<'a, W> {
     pub fn new(base: &'a W) -> Self {
-        Self { base, cells: BTreeMap::new(), journal: Vec::new(), bounds: None, hooks: [0; 3], shulker: BTreeMap::new() }
+        Self {
+            base,
+            cells: BTreeMap::new(),
+            journal: Vec::new(),
+            bounds: None,
+            hooks: [0; 3],
+            shulker: BTreeMap::new(),
+            shulker_journal: Vec::new(),
+            shulker_undo_depth: 0,
+        }
     }
 
     #[inline]
@@ -150,7 +162,7 @@ impl<'a, W: World> WorldDelta<'a, W> {
         let before = self.cells.insert(zyx(pos), state);
         // A cell that stops being a shulker box loses its block-entity body with the block.
         if before.is_some_and(|s| s.block() != state.block()) {
-            self.shulker.remove(&pos);
+            self.remove_shulker(pos);
         }
         self.count(before, Some(state));
         self.journal.push((pos, before, prev_bounds));
@@ -158,7 +170,50 @@ impl<'a, W: World> WorldDelta<'a, W> {
 
     /// The shulker box body at `pos`, registering a fresh closed one when the cell is a box.
     pub fn shulker_body(&mut self, pos: BlockPos, facing: Direction) -> &mut ShulkerBoxBody {
+        if self.shulker_undo_depth > 0 {
+            if let Some(prev) = self.shulker.get(&pos) {
+                self.shulker_journal.push((pos, Some(prev.clone())));
+            } else {
+                self.shulker_journal.push((pos, None));
+            }
+        }
         self.shulker.entry(pos).or_insert_with(|| ShulkerBoxBody::new(facing))
+    }
+
+    /// Removes the shulker box body at `pos` and logs it if checkpointing is active.
+    pub fn remove_shulker(&mut self, pos: BlockPos) -> Option<ShulkerBoxBody> {
+        let prev = self.shulker.remove(&pos);
+        if self.shulker_undo_depth > 0 {
+            if let Some(ref body) = prev {
+                self.shulker_journal.push((pos, Some(body.clone())));
+            }
+        }
+        prev
+    }
+
+    /// Starts shulker-body journaling and returns the journal length mark.
+    pub fn checkpoint_shulkers(&mut self) -> usize {
+        self.shulker_undo_depth += 1;
+        self.shulker_journal.len()
+    }
+
+    /// Replays shulker-body edits back to `mark`, restoring the prior `BTreeMap`.
+    pub fn rollback_shulkers(&mut self, mark: usize) {
+        self.shulker_undo_depth -= 1;
+        while self.shulker_journal.len() > mark {
+            match self.shulker_journal.pop().expect("shulker journal") {
+                (pos, Some(body)) => { self.shulker.insert(pos, body); }
+                (pos, None) => { self.shulker.remove(&pos); }
+            }
+        }
+    }
+
+    /// Discards the undo depth for an accepted checkpoint.
+    pub fn commit_shulkers(&mut self, mark: usize) {
+        self.shulker_undo_depth -= 1;
+        if self.shulker_undo_depth == 0 {
+            self.shulker_journal.truncate(mark);
+        }
     }
 
     pub fn shulker_body_ref(&self, pos: BlockPos) -> Option<&ShulkerBoxBody> {
@@ -1526,6 +1581,11 @@ impl MobTurnLog {
         self.drawn.clear();
         self.jumped.clear();
     }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.causes.is_empty() && self.hits.is_empty() && self.drawn.is_empty() && self.jumped.is_empty()
+    }
 }
 
 // ============================================================================
@@ -1586,7 +1646,7 @@ impl Default for SimScratch {
 
 /// Consolidated per-cell block-entity state (pistons, containers, conduits, brushables,
 /// torch toggles, and sky-clocked daylight detectors).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct BlockEntityTable {
     pub moving_pistons: FxMap<BlockPos, MovingPistonEntry>,
     pub moving_piston_order: Vec<BlockPos>,
@@ -1595,6 +1655,105 @@ pub struct BlockEntityTable {
     pub brushables: Vec<(BlockPos, crate::block_hooks::BrushableBody)>,
     pub torch_toggles: FxMap<BlockPos, crate::redstone::torch::Toggles>,
     pub daylight_positions: BTreeSet<BlockPos>,
+}
+
+impl BlockEntityTable {
+    /// Whether no block entity, piston sweep, or daylight/torch side state is registered.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.moving_pistons.is_empty()
+            && self.moving_piston_order.is_empty()
+            && self.places.is_empty()
+            && self.conduits.is_empty()
+            && self.brushables.is_empty()
+            && self.torch_toggles.is_empty()
+            && self.daylight_positions.is_empty()
+    }
+
+    /// Empties every block-entity container while keeping backing allocations warm.
+    pub fn clear(&mut self) {
+        self.moving_pistons.clear();
+        self.moving_piston_order.clear();
+        self.places.clear();
+        self.conduits.clear();
+        self.brushables.clear();
+        self.torch_toggles.clear();
+        self.daylight_positions.clear();
+    }
+}
+
+#[derive(Clone)]
+struct SimColdSnapshot {
+    calendar: Wheel<Turn, TurnFacts>,
+    machines: FxMap<(Machine, BlockPos), u32>,
+    mobs: Vec<crate::mob::Mob>,
+    mob_rngs: Vec<crate::math::EntityRng>,
+    replay_tape: Vec<crate::math::ReplayDraw>,
+    mob_posed: Vec<crate::mob::Body>,
+    mob_handles: Vec<u32>,
+    mob_last: Vec<u64>,
+    mob_log: MobTurnLog,
+    block_events: VecDeque<BlockEvent>,
+    block_events_set: FxSet<BlockEvent>,
+    falling_ids: Vec<EntityIdx>,
+    falling_born_ids: Vec<EntityIdx>,
+    arena: Option<SimArena>,
+    player: Option<SimPlayer>,
+    random_sequences: Vec<((u64, u64), crate::math::Xoroshiro128pp)>,
+    pressure_plate_positions: BTreeSet<BlockPos>,
+    tripwire_positions: BTreeSet<BlockPos>,
+    block_entities: BlockEntityTable,
+}
+
+/// Exact rollback token for [`SimWorld::checkpoint`], [`SimWorld::rollback`], and
+/// [`SimWorld::commit_checkpoint`].
+#[derive(Clone, Copy, Debug)]
+pub struct SimMark {
+    world_cells_mark: usize,
+    world_shulker_mark: usize,
+    game_time: i64,
+    day_time: i64,
+    min_y: i32,
+    max_y: i32,
+    fast_lava: bool,
+    dimension: crate::entity_contact::DimensionSurface,
+    lava_source_conversion: bool,
+    entity_drops: bool,
+    max_entity_cramming: i32,
+    water_evaporates: bool,
+    handling_tick: bool,
+    ticking: bool,
+    sub_tick_counter: SubTickCounter,
+    dragon_fight: bool,
+    next_entity_id: i32,
+    uniquifier: u64,
+    unseeded: i64,
+    player_sourced: bool,
+    seed: i64,
+    world_seed: i64,
+    entity_phase: bool,
+    random: crate::math::JavaRandom,
+    entities_mark: crate::entity_table::EntityMark,
+    living_ids_len: usize,
+    living_cold_mark: crate::entity_table::ColdMark,
+    living_minds_mark: crate::entity_table::ColdMark,
+    dragons_mark: crate::entity_table::ColdMark,
+    falling_cold_mark: crate::entity_table::ColdMark,
+    boat_ids_len: usize,
+    boat_cold_mark: crate::entity_table::ColdMark,
+    pearl_ids_len: usize,
+    pearl_cold_mark: crate::entity_table::ColdMark,
+    cart_ids_len: usize,
+    cart_cold_mark: crate::entity_table::ColdMark,
+    arrow_ids_len: usize,
+    arrow_cold_mark: crate::entity_table::ColdMark,
+    bullet_ids_len: usize,
+    bullet_cold_mark: crate::entity_table::ColdMark,
+    item_ids_len: usize,
+    item_cold_mark: crate::entity_table::ColdMark,
+    tnt_ids_len: usize,
+    tnt_cold_mark: crate::entity_table::ColdMark,
+    cold_idx: Option<usize>,
 }
 
 pub struct SimWorld<'a, W: World> {
@@ -1703,6 +1862,7 @@ pub struct SimWorld<'a, W: World> {
     entity_phase: bool,
     /// The level's own random (`Level.random`), the jar's 48-bit generator. A body has its own.
     random: crate::math::JavaRandom,
+    undo_cold: Vec<SimColdSnapshot>,
     scratch: SimScratch,
 }
 
@@ -1771,7 +1931,229 @@ impl<'a, W: World> SimWorld<'a, W> {
             block_entities: BlockEntityTable::default(),
             entity_phase: false,
             random: crate::math::JavaRandom::new(0),
+            undo_cold: Vec::new(),
             scratch: SimScratch::default(),
+        }
+    }
+
+    #[inline]
+    fn has_cold_state(&self) -> bool {
+        !self.calendar.is_empty()
+            || !self.machines.is_empty()
+            || !self.mobs.is_empty()
+            || !self.mob_rngs.is_empty()
+            || !self.replay_tape.is_empty()
+            || !self.mob_posed.is_empty()
+            || !self.mob_handles.is_empty()
+            || !self.mob_last.is_empty()
+            || !self.mob_log.is_empty()
+            || !self.block_events.is_empty()
+            || !self.block_events_set.is_empty()
+            || !self.falling_ids.is_empty()
+            || !self.falling_born_ids.is_empty()
+            || self.arena.is_some()
+            || self.player.is_some()
+            || !self.random_sequences.is_empty()
+            || !self.pressure_plate_positions.is_empty()
+            || !self.tripwire_positions.is_empty()
+            || !self.block_entities.is_empty()
+    }
+
+    /// Captures a lightweight checkpoint for speculative ticks or edits without cloning the whole world.
+    pub fn checkpoint(&mut self) -> SimMark {
+        let cold_idx = if self.has_cold_state() {
+            let idx = self.undo_cold.len();
+            self.undo_cold.push(SimColdSnapshot {
+                calendar: self.calendar.clone(),
+                machines: self.machines.clone(),
+                mobs: self.mobs.clone(),
+                mob_rngs: self.mob_rngs.clone(),
+                replay_tape: self.replay_tape.clone(),
+                mob_posed: self.mob_posed.clone(),
+                mob_handles: self.mob_handles.clone(),
+                mob_last: self.mob_last.clone(),
+                mob_log: self.mob_log.clone(),
+                block_events: self.block_events.clone(),
+                block_events_set: self.block_events_set.clone(),
+                falling_ids: self.falling_ids.clone(),
+                falling_born_ids: self.falling_born_ids.clone(),
+                arena: self.arena.clone(),
+                player: self.player.clone(),
+                random_sequences: self.random_sequences.clone(),
+                pressure_plate_positions: self.pressure_plate_positions.clone(),
+                tripwire_positions: self.tripwire_positions.clone(),
+                block_entities: self.block_entities.clone(),
+            });
+            Some(idx)
+        } else {
+            None
+        };
+        SimMark {
+            world_cells_mark: self.world.checkpoint(),
+            world_shulker_mark: self.world.checkpoint_shulkers(),
+            game_time: self.game_time,
+            day_time: self.day_time,
+            min_y: self.min_y,
+            max_y: self.max_y,
+            fast_lava: self.fast_lava,
+            dimension: self.dimension,
+            lava_source_conversion: self.lava_source_conversion,
+            entity_drops: self.entity_drops,
+            max_entity_cramming: self.max_entity_cramming,
+            water_evaporates: self.water_evaporates,
+            handling_tick: self.handling_tick,
+            ticking: self.ticking,
+            sub_tick_counter: self.sub_tick_counter,
+            dragon_fight: self.dragon_fight,
+            next_entity_id: self.next_entity_id,
+            uniquifier: self.uniquifier,
+            unseeded: self.unseeded,
+            player_sourced: self.player_sourced,
+            seed: self.seed,
+            world_seed: self.world_seed,
+            entity_phase: self.entity_phase,
+            random: self.random,
+            entities_mark: self.entities.checkpoint(),
+            living_ids_len: self.living_ids.len(),
+            living_cold_mark: self.living_cold.checkpoint(),
+            living_minds_mark: self.living_minds.checkpoint(),
+            dragons_mark: self.dragons.checkpoint(),
+            falling_cold_mark: self.falling_cold.checkpoint(),
+            boat_ids_len: self.boat_ids.len(),
+            boat_cold_mark: self.boat_cold.checkpoint(),
+            pearl_ids_len: self.pearl_ids.len(),
+            pearl_cold_mark: self.pearl_cold.checkpoint(),
+            cart_ids_len: self.cart_ids.len(),
+            cart_cold_mark: self.cart_cold.checkpoint(),
+            arrow_ids_len: self.arrow_ids.len(),
+            arrow_cold_mark: self.arrow_cold.checkpoint(),
+            bullet_ids_len: self.bullet_ids.len(),
+            bullet_cold_mark: self.bullet_cold.checkpoint(),
+            item_ids_len: self.item_ids.len(),
+            item_cold_mark: self.item_cold.checkpoint(),
+            tnt_ids_len: self.tnt_ids.len(),
+            tnt_cold_mark: self.tnt_cold.checkpoint(),
+            cold_idx,
+        }
+    }
+
+    /// Reverts all `SimWorld` state back to `mark`, keeping reusable `Scratch` and buffer capacities warm.
+    pub fn rollback(&mut self, mark: SimMark) {
+        self.world.rollback(mark.world_cells_mark);
+        self.world.rollback_shulkers(mark.world_shulker_mark);
+        self.game_time = mark.game_time;
+        self.day_time = mark.day_time;
+        self.min_y = mark.min_y;
+        self.max_y = mark.max_y;
+        self.fast_lava = mark.fast_lava;
+        self.dimension = mark.dimension;
+        self.lava_source_conversion = mark.lava_source_conversion;
+        self.entity_drops = mark.entity_drops;
+        self.max_entity_cramming = mark.max_entity_cramming;
+        self.water_evaporates = mark.water_evaporates;
+        self.handling_tick = mark.handling_tick;
+        self.ticking = mark.ticking;
+        self.sub_tick_counter = mark.sub_tick_counter;
+        self.dragon_fight = mark.dragon_fight;
+        self.next_entity_id = mark.next_entity_id;
+        self.uniquifier = mark.uniquifier;
+        self.unseeded = mark.unseeded;
+        self.player_sourced = mark.player_sourced;
+        self.seed = mark.seed;
+        self.world_seed = mark.world_seed;
+        self.entity_phase = mark.entity_phase;
+        self.random = mark.random;
+
+        self.entities.rollback(mark.entities_mark);
+        self.living_ids.truncate(mark.living_ids_len);
+        self.living_cold.rollback(mark.living_cold_mark);
+        self.living_minds.rollback(mark.living_minds_mark);
+        self.dragons.rollback(mark.dragons_mark);
+        self.falling_cold.rollback(mark.falling_cold_mark);
+        self.boat_ids.truncate(mark.boat_ids_len);
+        self.boat_cold.rollback(mark.boat_cold_mark);
+        self.pearl_ids.truncate(mark.pearl_ids_len);
+        self.pearl_cold.rollback(mark.pearl_cold_mark);
+        self.cart_ids.truncate(mark.cart_ids_len);
+        self.cart_cold.rollback(mark.cart_cold_mark);
+        self.arrow_ids.truncate(mark.arrow_ids_len);
+        self.arrow_cold.rollback(mark.arrow_cold_mark);
+        self.bullet_ids.truncate(mark.bullet_ids_len);
+        self.bullet_cold.rollback(mark.bullet_cold_mark);
+        self.item_ids.truncate(mark.item_ids_len);
+        self.item_cold.rollback(mark.item_cold_mark);
+        self.tnt_ids.truncate(mark.tnt_ids_len);
+        self.tnt_cold.rollback(mark.tnt_cold_mark);
+
+        if let Some(idx) = mark.cold_idx {
+            self.undo_cold.truncate(idx + 1);
+            let snap = self.undo_cold.pop().expect("cold snapshot");
+            self.calendar = snap.calendar;
+            self.machines = snap.machines;
+            self.mobs = snap.mobs;
+            self.mob_rngs = snap.mob_rngs;
+            self.replay_tape = snap.replay_tape;
+            self.mob_posed = snap.mob_posed;
+            self.mob_handles = snap.mob_handles;
+            self.mob_last = snap.mob_last;
+            self.mob_log = snap.mob_log;
+            self.block_events = snap.block_events;
+            self.block_events_set = snap.block_events_set;
+            self.falling_ids = snap.falling_ids;
+            self.falling_born_ids = snap.falling_born_ids;
+            self.arena = snap.arena;
+            self.player = snap.player;
+            self.random_sequences = snap.random_sequences;
+            self.pressure_plate_positions = snap.pressure_plate_positions;
+            self.tripwire_positions = snap.tripwire_positions;
+            self.block_entities = snap.block_entities;
+        } else {
+            if !self.undo_cold.is_empty() {
+                self.undo_cold.clear();
+            }
+            if self.has_cold_state() {
+                self.calendar.clear();
+                self.machines.clear();
+                self.mobs.clear();
+                self.mob_rngs.clear();
+                self.replay_tape.clear();
+                self.mob_posed.clear();
+                self.mob_handles.clear();
+                self.mob_last.clear();
+                self.mob_log.clear();
+                self.block_events.clear();
+                self.block_events_set.clear();
+                self.falling_ids.clear();
+                self.falling_born_ids.clear();
+                self.arena = None;
+                self.player = None;
+                self.random_sequences.clear();
+                self.pressure_plate_positions.clear();
+                self.tripwire_positions.clear();
+                self.block_entities.clear();
+            }
+        }
+    }
+
+    /// Commits a checkpoint so edits become permanent without rolling back.
+    pub fn commit_checkpoint(&mut self, mark: SimMark) {
+        self.world.commit_shulkers(mark.world_shulker_mark);
+        self.entities.commit_checkpoint(mark.entities_mark);
+        self.living_cold.commit_checkpoint(mark.living_cold_mark);
+        self.living_minds.commit_checkpoint(mark.living_minds_mark);
+        self.dragons.commit_checkpoint(mark.dragons_mark);
+        self.falling_cold.commit_checkpoint(mark.falling_cold_mark);
+        self.boat_cold.commit_checkpoint(mark.boat_cold_mark);
+        self.pearl_cold.commit_checkpoint(mark.pearl_cold_mark);
+        self.cart_cold.commit_checkpoint(mark.cart_cold_mark);
+        self.arrow_cold.commit_checkpoint(mark.arrow_cold_mark);
+        self.bullet_cold.commit_checkpoint(mark.bullet_cold_mark);
+        self.item_cold.commit_checkpoint(mark.item_cold_mark);
+        self.tnt_cold.commit_checkpoint(mark.tnt_cold_mark);
+        if let Some(idx) = mark.cold_idx {
+            self.undo_cold.truncate(idx);
+        } else {
+            self.undo_cold.clear();
         }
     }
 
@@ -3792,7 +4174,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             let facing = new_cell.direction("facing");
             self.world.shulker_body(pos, facing);
         } else if self.world.shulker_body_ref(pos).is_some() {
-            self.world.shulker.remove(&pos);
+            self.world.remove_shulker(pos);
         }
     }
 
@@ -9314,4 +9696,137 @@ fn piston_head_boxes(facing: Direction) -> [Aabb; 2] {
         Direction::East => Aabb::new(-0.25, 0.375, 0.375, 0.75, 0.625, 0.625),
     };
     [plate, arm]
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::*;
+    use crate::BoxWorld;
+
+    fn flat_stone_world() -> BoxWorld {
+        let stone = BlockId::of("stone").default_state();
+        let mut bw = BoxWorld::default();
+        bw.fill([-32, 0, -32], [32, 0, 32], stone.model_block().clone());
+        bw
+    }
+
+    #[test]
+    fn rollback_single_cow_is_bit_exact() {
+        let bw = flat_stone_world();
+        let mut sim = SimWorld::new(&bw);
+        let mut cow = SimLivingEntity::of_kind("minecraft:cow").expect("cow");
+        cow.position = Vec3::new(0.5, 4.0, 0.5);
+        sim.spawn_living(cow);
+
+        let mark = sim.checkpoint();
+        let mut first_ticks = Vec::new();
+        for _ in 0..10 {
+            first_ticks.push(sim.step_tick());
+        }
+        let eidx = sim.living_ids[0];
+        let pos1 = sim.entities.pos(eidx);
+        let vel1 = sim.entities.vel(eidx);
+        let rng1 = sim.entities.rng[eidx.as_usize()];
+        let world_rng1 = sim.random;
+
+        sim.rollback(mark);
+        assert_eq!(sim.game_time, 0);
+        assert_eq!(sim.entities.len(), 1);
+        assert_eq!(sim.entities.pos(eidx), Vec3::new(0.5, 4.0, 0.5));
+        assert_eq!(sim.entities.vel(eidx), Vec3::new(0.0, 0.0, 0.0));
+
+        let mut second_ticks = Vec::new();
+        for _ in 0..10 {
+            second_ticks.push(sim.step_tick());
+        }
+        assert_eq!(first_ticks.len(), second_ticks.len());
+        for (a, b) in first_ticks.iter().zip(&second_ticks) {
+            assert_eq!(a.game_time, b.game_time);
+            assert_eq!(a.block_ticks_ran, b.block_ticks_ran);
+            assert_eq!(a.fluid_ticks_ran, b.fluid_ticks_ran);
+        }
+        assert_eq!(sim.entities.pos(eidx).x.to_bits(), pos1.x.to_bits());
+        assert_eq!(sim.entities.pos(eidx).y.to_bits(), pos1.y.to_bits());
+        assert_eq!(sim.entities.pos(eidx).z.to_bits(), pos1.z.to_bits());
+        assert_eq!(sim.entities.vel(eidx).x.to_bits(), vel1.x.to_bits());
+        assert_eq!(sim.entities.vel(eidx).y.to_bits(), vel1.y.to_bits());
+        assert_eq!(sim.entities.vel(eidx).z.to_bits(), vel1.z.to_bits());
+        assert_eq!(sim.entities.rng[eidx.as_usize()], rng1);
+        assert_eq!(sim.random, world_rng1);
+    }
+
+    #[test]
+    fn rollback_mixed_world_nested_is_bit_exact() {
+        let bw = flat_stone_world();
+        let mut sim = SimWorld::new(&bw);
+        let stone = BlockId::of("stone").default_state();
+        let sand = BlockId::of("sand").default_state();
+        let shulker = BlockId::of("shulker_box").default_state();
+        let water = StateId::parse("minecraft:water", |p| (p == "level").then_some("0")).expect("water");
+
+        sim.set_cell_with_flags([-2, 1, 2], shulker, 2);
+        sim.world.shulker_body([-2, 1, 2], Direction::Up).viewer.count = 1;
+        sim.world.shulker_body([-2, 1, 2], Direction::Up).state.status =
+            crate::block_hooks::ShulkerAnimationStatus::Opening;
+        sim.set_cell_with_flags([5, 2, 5], water, 3);
+
+        let mut cow = SimLivingEntity::of_kind("minecraft:cow").expect("cow");
+        cow.position = Vec3::new(0.5, 2.0, 0.5);
+        sim.spawn_living(cow);
+        sim.spawn_falling_block([2, 6, 2], sand);
+        sim.spawn_boat(Vec3::new(-4.5, 1.0, -4.5), 0.25);
+
+        let m_outer = sim.checkpoint();
+        for _ in 0..3 {
+            sim.step_tick();
+        }
+        let mid_pos = sim.living_pos(0);
+        let mid_time = sim.game_time;
+        let mid_entities = sim.entities.len();
+
+        let m_inner = sim.checkpoint();
+        sim.set_cell_with_flags([-2, 1, 2], stone, 2);
+        sim.spawn_falling_block([3, 7, 3], sand);
+        for _ in 0..4 {
+            sim.step_tick();
+        }
+        let end_time = sim.game_time;
+        let end_pos = sim.living_pos(0);
+        let end_entities = sim.entities.len();
+        let end_falling = sim.falling_ids.len();
+        let end_shulker_gone = sim.world.shulker_body_ref([-2, 1, 2]).is_none();
+        assert!(end_shulker_gone);
+
+        sim.rollback(m_inner);
+        assert_eq!(sim.game_time, mid_time);
+        assert_eq!(sim.entities.len(), mid_entities);
+        assert_eq!(sim.living_pos(0), mid_pos);
+        assert!(sim.world.shulker_body_ref([-2, 1, 2]).is_some());
+        assert_eq!(sim.cell([-2, 1, 2]), shulker);
+
+        // Replay identical steps from inner mark.
+        sim.set_cell_with_flags([-2, 1, 2], stone, 2);
+        sim.spawn_falling_block([3, 7, 3], sand);
+        for _ in 0..4 {
+            sim.step_tick();
+        }
+        assert_eq!(sim.game_time, end_time);
+        assert_eq!(sim.entities.len(), end_entities);
+        assert_eq!(sim.falling_ids.len(), end_falling);
+        assert_eq!(sim.living_pos(0).x.to_bits(), end_pos.x.to_bits());
+        assert_eq!(sim.living_pos(0).y.to_bits(), end_pos.y.to_bits());
+        assert_eq!(sim.living_pos(0).z.to_bits(), end_pos.z.to_bits());
+
+        // Rollback all the way to outer mark, then commit a fresh step.
+        sim.rollback(m_outer);
+        assert_eq!(sim.game_time, 0);
+        assert_eq!(sim.entities.len(), 3);
+        assert_eq!(sim.living_pos(0), Vec3::new(0.5, 2.0, 0.5));
+        assert!(sim.world.shulker_body_ref([-2, 1, 2]).is_some());
+
+        let m_commit = sim.checkpoint();
+        sim.step_tick();
+        sim.commit_checkpoint(m_commit);
+        assert_eq!(sim.game_time, 1);
+    }
 }
