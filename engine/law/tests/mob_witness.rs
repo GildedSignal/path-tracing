@@ -438,6 +438,7 @@ fn a_third_kind_is_a_row() {
         water_sensitive: false,
         hurt_teleport_roll: 0,
         control: mob::Control::Ground,
+        flying: false,
     };
     let world = ground();
     let mut sheep = Mob::new(&SHEEP, Vec3::new(0.5, 0.0, 0.5), 3);
