@@ -4902,7 +4902,18 @@ impl<'a, W: World> SimWorld<'a, W> {
         // What the body does with that seed is `adopt`'s to overwrite, but the sources created after
         // it are its to shift, which is why the turn is taken here and not at `of_kind`.
         entity.random = crate::math::JavaRandom::new(self.unseeded_seed());
-        entity.mind = crate::mob::schedule(entity.kind).and(crate::mob::row(entity.kind)).map(|(_, row)| crate::mob::Mob::new(row, entity.position, id));
+        // `Entity`'s constructor draws on the body's own random before `adopt` reseeds it — the
+        // insecure UUID's two `nextLong`s and `LivingEntity`'s initial `yRot = nextFloat() * 2π`.
+        // The draws are erased by the reseed, but the yaw survives in `yHeadRot`, and a cube's move
+        // control derives its first direction from it ([`crate::mob::cube_control_yrot`]).
+        let construction_yaw = crate::mob::row(entity.kind).map(|_| crate::mob::construction_yaw(&mut entity.random));
+        entity.mind = crate::mob::schedule(entity.kind).and(crate::mob::row(entity.kind)).map(|(_, row)| {
+            let mut mind = crate::mob::Mob::new(row, entity.position, id);
+            if let (Some(yaw), crate::mob::Control::Cube { .. }) = (construction_yaw, row.control) {
+                mind.control.yrot = crate::mob::cube_control_yrot(yaw);
+            }
+            mind
+        });
         let idx = self.living_entities.len();
         self.living_entities.push(entity);
         idx
@@ -5811,6 +5822,32 @@ impl<'a, W: World> SimWorld<'a, W> {
                     // first finds itself in water (never its first tick).
                     if wet && !em.wet && em.mind.as_ref().is_some_and(|m| m.tick_count > 1) { crate::items::water_splash_draws(&mut em.random, em.width); }
                     em.wet = wet;
+                    // `AbstractCubeMob.tick`'s tail, after `super.tick()` (the move above): a cube that
+                    // landed this tick spawns its burst — two `nextFloat`s a particle, `width * 2 * 16`
+                    // particles — and plays the squish sound, whose pitch is two more. `wasOnGround` is
+                    // the ground the last tick ended on, so the burst fires on the landing tick only.
+                    let landing = match em.mind.as_mut() {
+                        Some(mind) => match mind.row.control {
+                            crate::mob::Control::Cube { .. } => {
+                                let land = on_ground && !mind.was_on_ground;
+                                mind.was_on_ground = on_ground;
+                                land.then_some(em.width)
+                            }
+                            _ => None,
+                        },
+                        None => None,
+                    };
+                    if let Some(width) = landing {
+                        let bound = width * 2.0f32 * 16.0f32;
+                        let mut n = 0i32;
+                        while (n as f32) < bound {
+                            em.random.next_float();
+                            em.random.next_float();
+                            n += 1;
+                        }
+                        em.random.next_float();
+                        em.random.next_float();
+                    }
                 }
             }
 
@@ -5941,6 +5978,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let e = &self.living_entities[i];
         let (Some(_), Some(schedule)) = (&e.mind, crate::mob::schedule(e.kind)) else { return false };
         let water = self.fluid_tracker(e.aabb(), FluidKind::Water).0;
+        let lava = self.fluid_tracker(e.aabb(), FluidKind::Lava).0;
         let threshold = if e.eye_height < 0.4 { 0.0 } else { 0.4 };     // Entity.getFluidJumpThreshold
         // `Sensing`'s bodies: every other living body and the player, in the level's order. The
         // player sits among them at `player_at`, so a target goal can name it by index.
@@ -5965,7 +6003,8 @@ impl<'a, W: World> SimWorld<'a, W> {
         let eye = block_pos(e.position.plus(Vec3::new(0.0, e.eye_height as f64, 0.0)));
         let senses = crate::mob::Senses {
             in_water: water > 0.0,
-            floats: water > threshold || self.fluid_tracker(e.aabb(), FluidKind::Lava).0 > 0.0,
+            in_lava: lava > 0.0,
+            floats: water > threshold || lava > 0.0,
             player: self.player.as_ref().map(|p| p.state.position.minus(e.position).length_sqr()),
             player_at,
             has_target_selector: false, // set by `Mob::think` from the schedule's targets
