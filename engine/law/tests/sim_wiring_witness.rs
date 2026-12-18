@@ -64,7 +64,7 @@ fn a_cart_the_world_holds_runs_the_rails_the_world_holds() {
     let at = Vec3::new(2.5, 1.0, 8.5);
     let motion = Vec3::new(0.4, 0.0, 0.0);
     let cart = world.summon_minecart(CartKind::Rideable, at, motion, 0.0);
-    assert_eq!(world.carts[cart].name(), "minecart", "the body names itself as the game registers it");
+    assert_eq!(world.cart_name(cart), "minecart", "the body names itself as the game registers it");
     assert_eq!(cart_kind_of("minecraft:minecart"), Some(CartKind::Rideable));
     assert_eq!(cart_kind_name(CartKind::Hopper), "hopper_minecart");
     assert_eq!(cart_kind_of("minecraft:cow"), None, "a cow is no cart");
@@ -78,23 +78,23 @@ fn a_cart_the_world_holds_runs_the_rails_the_world_holds() {
         let summary = world.step_tick();
         assert_eq!(summary.carts_ticked, 1, "the cart is in the entity pass at tick {tick}");
         let step = law::minecart::tick(&cells, &mut bare, cart_conditions(), &mut facing).expect("on the rail");
-        let got = world.carts[cart].cart.position;
+        let got = world.cart_pos(cart);
         assert_eq!(bits(got), bits(bare.position), "the world's cart parts from the law at tick {tick}");
-        let velocity = world.carts[cart].cart.velocity;
+        let velocity = world.cart_vel(cart);
         assert_eq!(bits(velocity), bits(bare.velocity), "the world's cart's velocity parts at tick {tick}");
         // The rail the cart is on afterwards is the cell the world stored, not a copy of the double's.
-        let on = world.carts[cart].rail.expect("a cart on rails ends its tick on one");
+        let on = world.cart_rail(cart).expect("a cart on rails ends its tick on one");
         assert_eq!(on.cell, step.cell, "tick {tick}");
         assert_eq!(on.rail, step.rail, "tick {tick}");
         assert_eq!(on.rail.shape, RailShape::EastWest);
-        assert_eq!(world.carts[cart].facing, facing, "the facing the move points at, tick {tick}");
+        assert_eq!(world.cart_facing(cart), facing, "the facing the move points at, tick {tick}");
     }
-    assert!(world.carts[cart].cart.position.x > at.x, "the cart ran east down its own rail");
+    assert!(world.cart_pos(cart).x > at.x, "the cart ran east down its own rail");
     // `Facing::turned`: a cart running east is turned a half turn from the spawn's zero, and the jar
     // flips the sprite instead of spinning it, so the yaw it reads is again `0` with `flipped` true
     // (`OldMinecartBehavior.tick @173-341`, the row `tests/rail_wire_witness.rs` walks).
-    assert_eq!(world.carts[cart].facing.yaw.to_bits(), 0.0f32.to_bits());
-    assert!(world.carts[cart].facing.flipped, "the about-face is the sprite's, not the body's");
+    assert_eq!(world.cart_facing(cart).yaw.to_bits(), 0.0f32.to_bits());
+    assert!(world.cart_facing(cart).flipped, "the about-face is the sprite's, not the body's");
 }
 
 /// An arrow loosed at a crystal: the flight is [`arrow_free_tick`]'s, the hit is
@@ -117,12 +117,12 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
     let (mut bare_yaw, mut bare_pitch) = (0.0f32, 0.0f32);
     let mut hit = None;
     for tick in 1..=6 {
-        let listed = !world.arrows[arrow].removed;
+        let listed = !world.arrow_removed(arrow);
         let summary = world.step_tick();
         // A body the world has let go is not walked again: `Projectile.tick`'s list is spent by the
         // same tick that removes it, which is why the count is one on the hit tick and zero after.
         assert_eq!(summary.arrows_ticked, usize::from(listed), "the arrow's pass at tick {tick}");
-        if world.arrows[arrow].removed {
+        if world.arrow_removed(arrow) {
             hit.get_or_insert(tick);
             continue;
         }
@@ -130,19 +130,19 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
         // with, before the move and its drag — the bare arrow's own, read before its tick.
         let facing = bare.vel;
         assert!(arrow_free_tick(&mut bare, false, false));
-        let got = world.arrows[arrow].state;
+        let got = *world.arrow_state(arrow);
         assert_eq!(bits(got.pos), bits(bare.pos), "the world's arrow parts from the law at tick {tick}");
         assert_eq!(bits(got.vel), bits(bare.vel), "its velocity parts at tick {tick}");
         assert_eq!(got.in_ground, bare.in_ground);
         let (x_rot, y_rot) = arrow_face(bare_pitch, bare_yaw, facing, false);
         (bare_pitch, bare_yaw) = (x_rot, y_rot);
-        assert_eq!(world.arrows[arrow].pitch.to_bits(), bare_pitch.to_bits(), "the pitch at tick {tick}");
-        assert_eq!(world.arrows[arrow].yaw.to_bits(), bare_yaw.to_bits(), "the yaw at tick {tick}");
+        assert_eq!(world.arrow_pitch(arrow).to_bits(), bare_pitch.to_bits(), "the pitch at tick {tick}");
+        assert_eq!(world.arrow_yaw(arrow).to_bits(), bare_yaw.to_bits(), "the yaw at tick {tick}");
     }
     let hit = hit.expect("the arrow reached the crystal within six ticks");
     assert!(world.living_removed(crystal), "the crystal's own hurt row removed it at tick {hit}");
     assert!(!world.living_alive(crystal), "and the body is dead at tick {hit}");
-    let flown = world.arrows[arrow].state.pos.x;
+    let flown = world.arrow_state(arrow).pos.x;
     assert!(flown <= 4.5, "the arrow travelled west, toward the crystal");
 }
 

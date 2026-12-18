@@ -420,7 +420,7 @@ impl<'a> Law<'a> {
     ) -> Result<usize, String> {
         if kind.ends_with("_boat") || kind.ends_with("_raft") {
             let i = self.world.spawn_boat(at, yaw);
-            self.world.boats[i].body.boat.velocity = motion;
+            self.world.set_boat_vel(i, motion);
             return Ok(self.push(kind, Held::Boat(i)));
         }
         // The bodies `SimWorld` summons by their own entries: a cart `law::rail_wire` runs, an arrow
@@ -456,8 +456,8 @@ impl<'a> Law<'a> {
             // `Entity`'s constructor creates the body's own random: one unseeded source, whose seed the
             // trace names at first sight and `adopt` sets.
             let random = law::math::JavaRandom::new(self.world.unseeded_seed());
-            self.world.pearls.push(law::sim::SimPearl { state, owner_idx: None, removed: false, random, kind: thrown });
-            return Ok(self.push(kind, Held::Pearl(self.world.pearls.len() - 1)));
+            let i = self.world.spawn_pearl(law::sim::SimPearl { state, owner_idx: None, removed: false, random, kind: thrown });
+            return Ok(self.push(kind, Held::Pearl(i)));
         }
         if kind == "item" {
             // The stack is the `Item` tag's, which is what the law names a body by: a command that
@@ -725,13 +725,13 @@ impl<'a> Law<'a> {
                 self.world.set_living_health(i, 0.0);
                 self.world.set_living_alive(i, false);
             }
-            Held::Boat(i) => self.world.boats[i].removed = true,
-            Held::Pearl(i) => self.world.pearls[i].removed = true,
+            Held::Boat(i) => self.world.set_boat_removed(i, true),
+            Held::Pearl(i) => self.world.set_pearl_removed(i, true),
             Held::Item(i) => self.world.items[i].removed = true,
-            Held::Cart(i) => self.world.carts[i].removed = true,
-            Held::Arrow(i) => self.world.arrows[i].removed = true,
-            Held::Tnt(i) => self.world.tnt[i].removed = true,
-            Held::Bullet(i) => self.world.bullets[i].removed = true,
+            Held::Cart(i) => self.world.set_cart_removed(i, true),
+            Held::Arrow(i) => self.world.set_arrow_removed(i, true),
+            Held::Tnt(i) => self.world.set_tnt_removed(i, true),
+            Held::Bullet(i) => self.world.set_bullet_removed(i, true),
             // `Entity.kill` on a player is `hurt(genericKill, Float.MAX_VALUE)`: the health is spent
             // and the body stays listed for its death ticks, as a mob's does.
             Held::Player => {
@@ -786,14 +786,12 @@ impl<'a> Law<'a> {
                 }
             }
             Held::Boat(b) => {
-                let e = &mut self.world.boats[b].body.boat;
-                if let Some(m) = motion { e.velocity = m; }
-                if let Some(p) = pos { e.position = p; }
+                if let Some(m) = motion { self.world.set_boat_vel(b, m); }
+                if let Some(p) = pos { self.world.set_boat_pos(b, p); }
             }
             Held::Pearl(b) => {
-                let e = &mut self.world.pearls[b].state;
-                if let Some(m) = motion { e.vel = m; }
-                if let Some(p) = pos { e.pos = p; }
+                if let Some(m) = motion { self.world.set_pearl_vel(b, m); }
+                if let Some(p) = pos { self.world.set_pearl_pos(b, p); }
             }
             Held::Item(b) => {
                 let e = &mut self.world.items[b].body;
@@ -801,24 +799,20 @@ impl<'a> Law<'a> {
                 if let Some(p) = pos { e.position = p; }
             }
             Held::Cart(b) => {
-                let e = &mut self.world.carts[b].cart;
-                if let Some(m) = motion { e.velocity = m; }
-                if let Some(p) = pos { e.position = p; }
+                if let Some(m) = motion { self.world.set_cart_vel(b, m); }
+                if let Some(p) = pos { self.world.set_cart_pos(b, p); }
             }
             Held::Arrow(b) => {
-                let e = &mut self.world.arrows[b].state;
-                if let Some(m) = motion { e.vel = m; }
-                if let Some(p) = pos { e.pos = p; }
+                if let Some(m) = motion { self.world.set_arrow_vel(b, m); }
+                if let Some(p) = pos { self.world.set_arrow_pos(b, p); }
             }
             Held::Tnt(b) => {
-                let e = &mut self.world.tnt[b].body;
-                if let Some(m) = motion { e.vel = m; }
-                if let Some(p) = pos { e.pos = p; }
+                if let Some(m) = motion { self.world.set_tnt_vel(b, m); }
+                if let Some(p) = pos { self.world.set_tnt_pos(b, p); }
             }
             Held::Bullet(b) => {
-                let e = &mut self.world.bullets[b].bullet;
-                if let Some(m) = motion { e.vel = m; }
-                if let Some(p) = pos { e.pos = p; }
+                if let Some(m) = motion { self.world.set_bullet_vel(b, m); }
+                if let Some(p) = pos { self.world.set_bullet_pos(b, p); }
             }
             Held::Player => {
                 let p = self.world.player.as_mut().expect("a placed player");
@@ -870,16 +864,15 @@ impl<'a> Law<'a> {
             let e = &w.items[i];
             (!e.removed).then_some((Some(e.body.id), "item", Held::Item(i)))
         });
-        walk(&mut s[2], w.tnt.len(), &|i| {
-            let e = &w.tnt[i];
-            (!e.removed).then_some((Some(e.id), "tnt", Held::Tnt(i)))
+        walk(&mut s[2], w.tnt_len(), &|i| {
+            (!w.tnt_removed(i)).then_some((Some(w.tnt_id(i)), "tnt", Held::Tnt(i)))
         });
-        walk(&mut s[3], w.pearls.len(), &|i| (!w.pearls[i].removed).then_some((None, w.pearls[i].kind.name(), Held::Pearl(i))));
-        walk(&mut s[4], w.arrows.len(), &|i| (!w.arrows[i].removed).then_some((None, "arrow", Held::Arrow(i))));
+        walk(&mut s[3], w.pearl_len(), &|i| (!w.pearl_removed(i)).then_some((None, w.pearl_kind(i).name(), Held::Pearl(i))));
+        walk(&mut s[4], w.arrow_len(), &|i| (!w.arrow_removed(i)).then_some((None, "arrow", Held::Arrow(i))));
         walk(&mut s[5], w.living_len(), &|i| {
             (!w.living_removed(i)).then(|| (None, leak(w.living_kind(i).trim_start_matches("minecraft:")), Held::Living(i)))
         });
-        walk(&mut s[6], w.bullets.len(), &|i| (!w.bullets[i].removed).then_some((None, "shulker_bullet", Held::Bullet(i))));
+        walk(&mut s[6], w.bullet_len(), &|i| (!w.bullet_removed(i)).then_some((None, "shulker_bullet", Held::Bullet(i))));
         born.sort_by_key(|b| b.0);
         for (_, kind, h) in born {
             self.entities.push((kind, h));
@@ -907,35 +900,47 @@ impl<'a> Law<'a> {
             // draw from it (292 LCG steps by the third tick in water, the boat's own water physics):
             // the `-` says so, and the comparison skips the field rather than passing it.
             Held::Boat(i) => {
-                let b = &self.world.boats[i];
-                (b.body.boat.position, b.body.boat.velocity, b.body.boat.yaw, b.body.on_ground, b.removed, "-".to_owned())
+                let b = self.world.boat_body(i);
+                (b.boat.position, b.boat.velocity, b.boat.yaw, b.on_ground, self.world.boat_removed(i), "-".to_owned())
             }
             Held::Pearl(i) => {
-                let p = &self.world.pearls[i];
-                (p.state.pos, p.state.vel, p.state.yaw, p.state.on_ground, p.removed, format!("{:x}", p.random.state()))
+                let p = self.world.pearl_state(i);
+                (p.pos, p.vel, p.yaw, p.on_ground, self.world.pearl_removed(i), format!("{:x}", self.world.pearl_random_state(i)))
             }
             Held::Item(i) => {
                 let e = &self.world.items[i];
                 (e.body.position, e.body.velocity, e.yaw, e.body.on_ground, e.removed, format!("{:x}", e.random.state()))
             }
             Held::Cart(i) => {
-                let c = &self.world.carts[i];
-                (c.cart.position, c.cart.velocity, c.facing.yaw, c.on_ground, c.removed, format!("{:x}", c.random.state()))
+                (
+                    self.world.cart_pos(i),
+                    self.world.cart_vel(i),
+                    self.world.cart_facing(i).yaw,
+                    self.world.cart_on_ground(i),
+                    self.world.cart_removed(i),
+                    format!("{:x}", self.world.cart_random_state(i)),
+                )
             }
             // `Entity.onGround` is written by `Entity.move` alone, and an arrow's `stepMoveAndHit`
             // places it with `setPos`: stuck in a wall or a floor, it is never on the ground.
             Held::Arrow(i) => {
-                let a = &self.world.arrows[i];
-                (a.state.pos, a.state.vel, a.yaw, false, a.removed, format!("{:x}", a.random.state()))
+                let a = self.world.arrow_state(i);
+                (a.pos, a.vel, self.world.arrow_yaw(i), false, self.world.arrow_removed(i), format!("{:x}", self.world.arrow_random_state(i)))
             }
             Held::Bullet(i) => {
-                let b = &self.world.bullets[i];
-                (b.bullet.pos, b.bullet.vel, b.yaw, false, b.removed, format!("{:x}", b.random.state()))
+                let b = self.world.bullet_state(i);
+                (b.pos, b.vel, self.world.bullet_yaw(i), false, self.world.bullet_removed(i), format!("{:x}", self.world.bullet_random_state(i)))
             }
             // `PrimedTnt` holds no rotation: its yaw is the constructor's zero.
             Held::Tnt(i) => {
-                let e = &self.world.tnt[i];
-                (e.body.pos, e.body.vel, 0.0, e.body.on_ground, e.removed, format!("{:x}", e.random.state()))
+                (
+                    self.world.tnt_pos(i),
+                    self.world.tnt_vel(i),
+                    0.0,
+                    self.world.tnt_on_ground(i),
+                    self.world.tnt_removed(i),
+                    format!("{:x}", self.world.tnt_random_state(i)),
+                )
             }
             // The player's own body: `PlayerState` carries the position, velocity, rotation, ground
             // flag and the body's random, and the tick writes them all.
@@ -974,12 +979,12 @@ impl<'a> Law<'a> {
             Held::Falling(i) => !self.world.falling_blocks[i].removed,
             Held::Living(i) => !self.world.living_removed(i),
             Held::Item(i) => !self.world.items[i].removed,
-            Held::Boat(i) => !self.world.boats[i].removed,
-            Held::Pearl(i) => !self.world.pearls[i].removed,
-            Held::Cart(i) => !self.world.carts[i].removed,
-            Held::Arrow(i) => !self.world.arrows[i].removed,
-            Held::Tnt(i) => !self.world.tnt[i].removed,
-            Held::Bullet(i) => !self.world.bullets[i].removed,
+            Held::Boat(i) => !self.world.boat_removed(i),
+            Held::Pearl(i) => !self.world.pearl_removed(i),
+            Held::Cart(i) => !self.world.cart_removed(i),
+            Held::Arrow(i) => !self.world.arrow_removed(i),
+            Held::Tnt(i) => !self.world.tnt_removed(i),
+            Held::Bullet(i) => !self.world.bullet_removed(i),
             // The scenario's player is never removed: it is the level's body for the whole run.
             Held::Player => true,
         };
@@ -1172,11 +1177,11 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Re
                     Held::Living(i) => law.world.set_living_random_seed(i, seed),
                     Held::Item(i) => law.world.items[i].random.set_seed(seed),
                     Held::Boat(_) => {}
-                    Held::Pearl(i) => law.world.pearls[i].random.set_seed(seed),
-                    Held::Cart(i) => law.world.carts[i].random.set_seed(seed),
-                    Held::Arrow(i) => law.world.arrows[i].random.set_seed(seed),
-                    Held::Tnt(i) => law.world.tnt[i].random.set_seed(seed),
-                    Held::Bullet(i) => law.world.bullets[i].random.set_seed(seed),
+                    Held::Pearl(i) => law.world.set_pearl_random_seed(i, seed),
+                    Held::Cart(i) => law.world.set_cart_random_seed(i, seed),
+                    Held::Arrow(i) => law.world.set_arrow_random_seed(i, seed),
+                    Held::Tnt(i) => law.world.set_tnt_random_seed(i, seed),
+                    Held::Bullet(i) => law.world.set_bullet_random_seed(i, seed),
                     Held::Player => {
                         if let Some(p) = law.world.player.as_mut() { p.random.set_seed(seed); }
                     }

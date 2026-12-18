@@ -4471,7 +4471,7 @@ fn jar_world_sim() {
         }
 
         let b_idx = sim.spawn_boat(Vec3::new(256.5, 65.8, 0.5), 0.0);
-        sim.boats[b_idx].body.boat.velocity = Vec3::new(0.15, 0.0, 0.25);
+        sim.set_boat_vel(b_idx, Vec3::new(0.15, 0.0, 0.25));
 
         let p0 = sim.spawn_living(pig_entity(270.5, 65.0, 0.5));
         let p1 = sim.spawn_living(pig_entity(270.6, 65.0, 0.5));
@@ -4481,7 +4481,7 @@ fn jar_world_sim() {
         for t in 1..=8usize {
             sim.step_tick();
             let row = e1_rows[t - 1];
-            let b = &sim.boats[b_idx].body;
+            let b = sim.boat_body(b_idx);
             assert_eq!(b.boat.position.x.to_bits(), parse_h64(row[2]), "E1 t={t} bx");
             assert_eq!(b.boat.position.y.to_bits(), parse_h64(row[3]), "E1 t={t} by");
             assert_eq!(b.boat.position.z.to_bits(), parse_h64(row[4]), "E1 t={t} bz");
@@ -4502,22 +4502,20 @@ fn jar_world_sim() {
             assert_eq!(sim.living_pos(p3).z.to_bits(), parse_h64(row[17]), "E1 t={t} p3z");
         }
 
-        sim.boats[b_idx].removed = true;
+        sim.set_boat_removed(b_idx, true);
         let pb_idx = sim.spawn_boat(Vec3::new(257.5, 64.9, 0.5), 30.0);
-        sim.boats[pb_idx].controls = BoatControls {
-            left: true,
-            right: false,
-            forward: true,
-            backward: false,
-        };
-        sim.boats[pb_idx].player_controlling = true;
-        sim.boats[pb_idx].apply_controls = true;
-        sim.boats[pb_idx].server_side = false;
+        sim.set_boat_controls(
+            pb_idx,
+            BoatControls { left: true, right: false, forward: true, backward: false },
+            true,
+            true,
+            false,
+        );
 
         for t in 1..=6usize {
             sim.step_tick();
             let row = e2_rows[t - 1];
-            let b = &sim.boats[pb_idx].body;
+            let b = sim.boat_body(pb_idx);
             assert_eq!(b.boat.position.x.to_bits(), parse_h64(row[2]), "E2 t={t} bx");
             assert_eq!(b.boat.position.y.to_bits(), parse_h64(row[3]), "E2 t={t} by");
             assert_eq!(b.boat.position.z.to_bits(), parse_h64(row[4]), "E2 t={t} bz");

@@ -81,7 +81,7 @@ fn every_body_takes_its_id_from_the_levels_one_counter() {
     let _falling = world.spawn_falling_block([2, 4, 2], sand);
     let tnt = world.summon_tnt(Vec3::new(4.5, 2.0, 4.5), Vec3::default());
     let other = world.spawn_item_loaded(Vec3::new(6.5, 2.0, 6.5), "minecraft:stone", None, None);
-    assert_eq!(world.tnt[tnt].id, 3);
+    assert_eq!(world.tnt_id(tnt), 3);
     assert_eq!(world.items[other].body.id, 4, "the counter is the level's, not a list's");
     // The falling body is born during the cells' phase of the tick the next `step_tick` runs, so it
     // joins the level's list there; its id is already the one the counter gave it.
@@ -277,11 +277,12 @@ fn a_summoned_primed_block_sits_where_it_was_named_and_keeps_its_fuse() {
     let mut world = SimWorld::new(&base);
     let at = Vec3::new(8.5, 4.0, 8.5);
     let index = world.summon_tnt(at, Vec3::default());
-    assert_eq!(world.tnt[index].body.fuse, law::tnt::DEFAULT_FUSE_TIME, "80, the constructor's own");
-    assert_eq!(world.tnt[index].body.pos.x.to_bits(), at.x.to_bits());
-    assert_eq!(world.tnt[index].body.pos.y.to_bits(), at.y.to_bits(), "no hop, no nudge");
+    let init_body = world.tnt_body(index);
+    assert_eq!(init_body.fuse, law::tnt::DEFAULT_FUSE_TIME, "80, the constructor's own");
+    assert_eq!(init_body.pos.x.to_bits(), at.x.to_bits());
+    assert_eq!(init_body.pos.y.to_bits(), at.y.to_bits(), "no hop, no nudge");
     world.step_tick();
-    let body = world.tnt[index].body;
+    let body = world.tnt_body(index);
     assert_eq!(
         body.pos.y.to_bits(),
         (4.0f64 - 0.04f64).to_bits(),
@@ -492,23 +493,23 @@ fn a_cart_keeps_the_ground_flag_no_tick_writes() {
         Vec3::new(0.4, 0.0, 0.0),
         0.0,
     );
-    assert!(!world.carts[cart].on_ground);
+    assert!(!world.cart_on_ground(cart));
     for _ in 0..3 {
         world.step_tick();
-        assert!(!world.carts[cart].on_ground, "a rail-borne cart's flag is never written");
+        assert!(!world.cart_on_ground(cart), "a rail-borne cart's flag is never written");
     }
-    assert!(world.carts[cart].cart.position.x > 2.5, "and it still rides its rail");
+    assert!(world.cart_pos(cart).x > 2.5, "and it still rides its rail");
 }
 
-/// One `SimTnt` is enough to name the shape of the row; the fields are the body's.
+/// One `PrimedTnt` is enough to name the shape of the row; the fields are the body's.
 #[test]
 fn a_primed_body_is_one_tnt_row() {
     let base = ground();
     let mut world = SimWorld::new(&base);
     let index = world.summon_tnt(Vec3::new(0.5, 2.0, 0.5), Vec3::new(0.1, 0.0, 0.0));
-    let _: &SimTnt = &world.tnt[index];
-    assert_eq!(world.tnt[index].body.vel.x.to_bits(), 0.1f64.to_bits(), "the command's `Motion` stands");
-    assert_eq!(world.tnt[index].first_tick, 1, "born outside a tick, its first turn is the next one");
+    let body = world.tnt_body(index);
+    assert_eq!(body.vel.x.to_bits(), 0.1f64.to_bits(), "the command's `Motion` stands");
+    assert_eq!(world.tnt_first_tick(index), 1, "born outside a tick, its first turn is the next one");
 }
 
 // ============================================================================
@@ -690,20 +691,20 @@ fn a_thrown_pearl_pays_the_levels_pitch_and_carries_its_owner() {
     }
     let before = world.random_state();
     world.use_item(Hand::Main);
-    assert_eq!(world.pearls.len(), 1, "the click threw a body");
+    assert_eq!(world.pearl_len(), 1, "the click threw a body");
     assert_eq!(steps_apart(before, world.random_state()), 1, "`level.getRandom().nextFloat()` in the sound");
     assert!(world.player.as_ref().expect("the player").slots.get(&0).is_none(), "`ItemStack.consume(1)`");
-    assert_eq!(world.pearls[0].owner_idx, Some(law::sim::PLAYER_OWNER), "the body the pearl is the player's");
+    assert_eq!(world.pearl_owner(0), Some(law::sim::PLAYER_OWNER), "the body the pearl is the player's");
     let eye = 1.0 + f64::from(1.62f32) - 0.1;
-    assert!((world.pearls[0].state.pos.y - eye).abs() < 1.0e-6, "`ThrowableItemProjectile` leaves the eye less 0.1");
+    assert!((world.pearl_state(0).pos.y - eye).abs() < 1.0e-6, "`ThrowableItemProjectile` leaves the eye less 0.1");
     for _ in 0..40 {
         world.step_tick();
-        if world.pearls[0].removed {
+        if world.pearl_removed(0) {
             break;
         }
     }
     let player = world.player.as_ref().expect("the player");
-    assert!(world.pearls[0].removed, "the pearl lands");
+    assert!(world.pearl_removed(0), "the pearl lands");
     assert!(player.state.position.x < 0.5, "and carries the body west of where it stood");
     assert!(player.state.health <= 15.0, "`damageSources().fall()`'s five, before the food's regen");
 }
