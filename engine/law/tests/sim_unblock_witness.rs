@@ -77,17 +77,17 @@ fn every_body_takes_its_id_from_the_levels_one_counter() {
     let mut world = SimWorld::new(&base);
     let sand = BlockId::of("sand").default_state();
     let item = world.spawn_item_loaded(Vec3::new(0.5, 2.0, 0.5), "minecraft:stone", None, None);
-    assert_eq!(world.items[item].body.id, 1, "the first body is the level's id 1");
+    assert_eq!(world.item_id(item), 1, "the first body is the level's id 1");
     let _falling = world.spawn_falling_block([2, 4, 2], sand);
     let tnt = world.summon_tnt(Vec3::new(4.5, 2.0, 4.5), Vec3::default());
     let other = world.spawn_item_loaded(Vec3::new(6.5, 2.0, 6.5), "minecraft:stone", None, None);
     assert_eq!(world.tnt_id(tnt), 3);
-    assert_eq!(world.items[other].body.id, 4, "the counter is the level's, not a list's");
+    assert_eq!(world.item_id(other), 4, "the counter is the level's, not a list's");
     // The falling body is born during the cells' phase of the tick the next `step_tick` runs, so it
     // joins the level's list there; its id is already the one the counter gave it.
-    assert_eq!(world.falling_blocks.len(), 0, "a born body waits for the entity pass");
+    assert_eq!(world.falling_len(), 0, "a born body waits for the entity pass");
     world.step_tick();
-    assert_eq!(world.falling_blocks[0].id, 2, "and takes its turn in id order with the items");
+    assert_eq!(world.falling_id(0), 2, "and takes its turn in id order with the items");
 }
 
 /// A body born before the pass is walked by it, and the walk counts it once: the item and the
@@ -125,9 +125,9 @@ fn an_item_reads_the_friction_of_the_cell_its_box_rests_on() {
     // x and z both at 2.01: the box (1.885..2.135) hangs over the ice at (1,0,1) by a tenth of a
     // block, and the cell under the body's middle - (2,0,2), air - is not the cell it stands on.
     let item = world.spawn_item_loaded(Vec3::new(2.01, 1.0, 2.01), "minecraft:stone", None, None);
-    world.items[item].body.velocity = Vec3::new(0.1, 0.0, 0.0);
+    world.set_item_vel(item, Vec3::new(0.1, 0.0, 0.0));
     world.step_tick();
-    let body = &world.items[item].body;
+    let body = world.item_body(item);
     assert!(body.on_ground, "the ice's top face is where the box comes to rest");
     // `ItemEntity.tick 285-304`: f = getAirDrag() = 0.98f, f *= getFriction() = 0.98f for ice, the
     // product in `f32` — 0.9604000449180603 — then applied to the horizontal speed.
@@ -156,10 +156,10 @@ fn a_body_the_push_took_meets_no_lava() {
     // The box (0.875..1.125 of x and z) is inside the stone column at (1,1,1): `noPhysics` is true,
     // so the tick pushes it out and `applyEffectsFromBlocks` reads nothing.
     let item = world.spawn_item_loaded(Vec3::new(1.0, 1.1, 1.0), "minecraft:redstone", None, None);
-    assert_eq!(world.items[item].body.health, 5, "`ItemEntity.health` starts at five");
+    assert_eq!(world.item_body(item).health, 5, "`ItemEntity.health` starts at five");
     world.step_tick();
-    assert_eq!(world.items[item].body.health, 5, "a pushed body is inside no block and no fluid");
-    assert!(!world.items[item].removed, "and it is not discarded");
+    assert_eq!(world.item_body(item).health, 5, "a pushed body is inside no block and no fluid");
+    assert!(!world.item_removed(item), "and it is not discarded");
 }
 
 /// `Entity.baseTick` → `updateFluidInteraction` → `Tracker.applyCurrentTo 0-137` runs for every body,
@@ -626,10 +626,10 @@ fn a_fall_that_kills_drops_the_kinds_loot_and_stops_the_body() {
         world.living_on_ground(cow),
     );
     assert_eq!(world.living_health(cow), 0.0);
-    let stacks: Vec<&str> = world.items.iter().map(|i| i.stack).collect();
+    let stacks: Vec<&str> = (0..world.item_len()).map(|i| world.item_stack(i)).collect();
     assert_eq!(stacks, vec!["minecraft:leather", "minecraft:beef"], "`entities/cow`, in the table's order");
-    for item in &world.items {
-        assert_eq!(item.body.position, died, "`Entity.spawnAtLocation` puts each stack where the body stood");
+    for i in 0..world.item_len() {
+        assert_eq!(world.item_pos(i), died, "`Entity.spawnAtLocation` puts each stack where the body stood");
     }
     // A dead body is still in the level's list, and ticks nothing but its death clock.
     let still = world.living_random_state(cow);
@@ -720,12 +720,12 @@ fn a_summoned_body_turns_the_unseeded_clock_once() {
         let base = ground();
         let mut world = SimWorld::new(&base);
         let first = world.spawn_item_loaded(Vec3::new(0.5, 1.0, 0.5), "minecraft:leather", None, None);
-        let first = world.items[first].body.velocity;
+        let first = world.item_vel(first);
         if with_cow {
             world.spawn_living(body("cow", Vec3::new(4.5, 1.0, 0.5)));
         }
         let second = world.spawn_item_loaded(Vec3::new(0.5, 1.0, 0.5), "minecraft:leather", None, None);
-        (first, world.items[second].body.velocity)
+        (first, world.item_vel(second))
     };
     let (first_alone, second_alone) = spawn(false);
     let (first_with_cow, second_with_cow) = spawn(true);

@@ -740,7 +740,7 @@ pub struct SimPlace {
 /// item entities above), and `entityInside` hands the one item entity that entered.
 enum HopperSuck<'a> {
     Above,
-    Item(&'a mut SimItem),
+    Item { stack: &'static str, count: &'a mut i32, removed: &'a mut bool },
 }
 
 /// One `ItemEntity` in this world: the row's body (`items::ItemBody`, which carries the position,
@@ -836,6 +836,25 @@ pub struct ArrowCold {
 #[derive(Clone, Copy, Debug)]
 pub struct BulletCold {
     pub bullet: crate::projectiles::ShulkerBullet,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FallingCold {
+    pub stuck: Vec3,
+    pub cell: StateId,
+    pub drop_item: bool,
+    pub cancel_drop: bool,
+    pub hurt_entities: bool,
+    pub fall_damage_per_distance: f32,
+    pub fall_damage_max: i32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ItemCold {
+    pub stack: &'static str,
+    pub count: i32,
+    pub pickup_delay: i32,
+    pub body: crate::items::ItemBody,
 }
 
 #[derive(Clone, Debug)]
@@ -1627,11 +1646,12 @@ pub struct SimWorld<'a, W: World> {
     mob_log: MobTurnLog,
     block_events: VecDeque<BlockEvent>,
     block_events_set: FxSet<BlockEvent>,
-    pub falling_blocks: Vec<FallingEntity>,
+    falling_ids: Vec<EntityIdx>,
     /// The falling bodies born in the tick now running, which the level has not listed yet: a body
     /// joins the list only once it has survived its birth tick, and the entity pass ticks it that
     /// tick (its id is the newest, so it ticks last).
-    falling_born: Vec<FallingEntity>,
+    falling_born_ids: Vec<EntityIdx>,
+    falling_cold: ColdSideTable<FallingCold>,
     boat_ids: Vec<EntityIdx>,
     boat_cold: ColdSideTable<BoatCold>,
     pearl_ids: Vec<EntityIdx>,
@@ -1648,8 +1668,8 @@ pub struct SimWorld<'a, W: World> {
     /// `ServerLevel.getDragonFight() != null`: the level is the End, whose constructor makes a fight
     /// whether or not one ever ticks ([`SimWorld::enter_level`]). A crystal's tick reads it.
     pub dragon_fight: bool,
-    /// The world's items, in the order they were dropped: what a broken cell leaves behind.
-    pub items: Vec<SimItem>,
+    item_ids: Vec<EntityIdx>,
+    item_cold: ColdSideTable<ItemCold>,
     tnt_ids: Vec<EntityIdx>,
     tnt_cold: ColdSideTable<TntCold>,
     /// `ServerLevel.ENTITY_COUNTER`: one id for every body in the level, from 1.
@@ -1714,8 +1734,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             mob_log: MobTurnLog::default(),
             block_events: VecDeque::new(),
             block_events_set: FxSet::default(),
-            falling_blocks: Vec::new(),
-            falling_born: Vec::new(),
+            falling_ids: Vec::new(),
+            falling_born_ids: Vec::new(),
+            falling_cold: ColdSideTable::new(),
             boat_ids: Vec::new(),
             boat_cold: ColdSideTable::new(),
             pearl_ids: Vec::new(),
@@ -1728,7 +1749,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             bullet_cold: ColdSideTable::new(),
             arena: None,
             dragon_fight: false,
-            items: Vec::new(),
+            item_ids: Vec::new(),
+            item_cold: ColdSideTable::new(),
             tnt_ids: Vec::new(),
             tnt_cold: ColdSideTable::new(),
             next_entity_id: 0,
@@ -3840,7 +3862,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         if !crate::containers::inventory_full(&self.block_entities.places[at].1.seats) {
             let sucked = match suck {
                 HopperSuck::Above => self.hopper_suck(pos, at),
-                HopperSuck::Item(item) => self.hopper_suck_item(at, item),
+                HopperSuck::Item { stack, count, removed } => self.hopper_suck_item(at, stack, count, removed),
             };
             moved |= sucked;
         }
@@ -3927,16 +3949,25 @@ impl<'a, W: World> SimWorld<'a, W> {
             return false;
         }
         let suck = crate::block_hooks::hopper_suck_aabb(pos);
-        for i in 0..self.items.len() {
-            if self.items[i].removed {
+        for i in 0..self.item_ids.len() {
+            let eidx = self.item_ids[i];
+            if self.entities.is_removed(eidx) {
                 continue;
             }
-            if !crate::items::aabb(self.items[i].body.position).intersects(suck) {
+            if !crate::items::aabb(self.entities.pos(eidx)).intersects(suck) {
                 continue;
             }
-            let mut item = self.items[i].clone();
-            if self.hopper_suck_item(at, &mut item) {
-                self.items[i] = item;
+            let payload = self.entities.payload_idx[eidx.as_usize()];
+            let (stack, mut count) = {
+                let c = self.item_cold.get(payload).expect("item cold");
+                (c.stack, c.count)
+            };
+            let mut removed = false;
+            if self.hopper_suck_item(at, stack, &mut count, &mut removed) {
+                self.item_cold.get_mut(payload).expect("item cold").count = count;
+                if removed {
+                    self.entities.mark_removed(eidx);
+                }
                 return true;
             }
         }
@@ -3946,18 +3977,18 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// The `entityInside` supplier: `addItem(hopper, thatItemEntity)` @557-587 for the one body
     /// that entered — the whole stack, the entity discarded when it all fits, and a remainder left
     /// as the entity's count. True when anything moved.
-    fn hopper_suck_item(&mut self, at: usize, item: &mut SimItem) -> bool {
-        if item.removed {
+    fn hopper_suck_item(&mut self, at: usize, item_stack: &'static str, count: &mut i32, removed: &mut bool) -> bool {
+        if *removed {
             return false;
         }
-        let mut stack = crate::containers::stack_of(item.stack, item.count);
+        let mut stack = crate::containers::stack_of(item_stack, *count);
         self.place_add_item(None, at, &mut stack, None);
         if stack.stock.empty() {
-            item.removed = true;
+            *removed = true;
             return true;
         }
-        let moved = stack.stock.amount != item.count;
-        item.count = stack.stock.amount;
+        let moved = stack.stock.amount != *count;
+        *count = stack.stock.amount;
         moved
     }
 
@@ -4171,11 +4202,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                     pushes.push((false, i, aabb, push, self.entities.fall_distance[eidx.as_usize()]));
                 }
             }
-            for (i, item) in self.items.iter().enumerate() {
-                if item.removed {
+            for i in 0..self.item_ids.len() {
+                if self.item_removed(i) {
                     continue;
                 }
-                let aabb = crate::items::aabb(item.body.position);
+                let aabb = crate::items::aabb(self.item_pos(i));
                 if aabb.intersects(band) {
                     pushes.push((true, i, aabb, push, 0.0));
                 }
@@ -4183,9 +4214,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             for &(is_item, i, aabb, wanted, fall) in &pushes {
                 let clipped = self.swept_move(aabb, wanted, fall);
                 if is_item {
-                    let body = &mut self.items[i].body;
-                    body.position = body.position.plus(clipped);
-                    body.on_ground = clipped.y != wanted.y && wanted.y < 0.0;
+                    let eidx = self.item_ids[i];
+                    let next_pos = self.entities.pos(eidx).plus(clipped);
+                    let on_ground = clipped.y != wanted.y && wanted.y < 0.0;
+                    self.set_item_pos(i, next_pos);
+                    self.entities.set_flag(eidx, EntityFlags::ON_GROUND, on_ground);
+                    let payload = self.entities.payload_idx[eidx.as_usize()];
+                    self.item_cold.get_mut(payload).expect("item cold").body.on_ground = on_ground;
                 } else {
                     let eidx = self.living_ids[i];
                     let next_pos = self.entities.pos(eidx).plus(clipped);
@@ -4386,34 +4421,39 @@ impl<'a, W: World> SimWorld<'a, W> {
         // piston-destroyed torch's drop stands where the head put it and not where the cell's
         // jitter left it. `Entity.getPistonPushReaction` is NORMAL for an item, and nothing sticky
         // reads a body that is not a player, so the row is the box and the push.
-        let item_pushes = &mut self.scratch.piston_item_pushes;
+        let mut item_pushes = std::mem::take(&mut self.scratch.piston_item_pushes);
         item_pushes.clear();
-        for (index, item) in self.items.iter().enumerate() {
-            if item.removed {
+        for index in 0..self.item_ids.len() {
+            let eidx = self.item_ids[index];
+            if self.entities.is_removed(eidx) {
                 continue;
             }
+            let pos = self.entities.pos(eidx);
+            let vel = self.entities.vel(eidx);
+            let on_ground = self.entities.flags[eidx.as_usize()].has(EntityFlags::ON_GROUND);
             let mut body = PistonEntity {
-                aabb: crate::items::aabb(item.body.position),
-                position: item.body.position,
-                delta_movement: item.body.velocity,
+                aabb: crate::items::aabb(pos),
+                position: pos,
+                delta_movement: vel,
                 push_reaction: PushReaction::Normal,
-                on_ground: item.body.on_ground,
+                on_ground,
                 server_player: false,
                 supported_by_block: false,
             };
             if body.aabb.intersects(query) {
-                stroke.push(index, &mut body, swept[..nboxes].iter().copied(), slime, entry.moving.is_source_piston, item_pushes);
+                stroke.push(index, &mut body, swept[..nboxes].iter().copied(), slime, entry.moving.is_source_piston, &mut item_pushes);
             }
         }
         for push in item_pushes.iter() {
-            let body = &mut self.items[push.entity].body;
             if let Some(vel) = push.velocity_snap {
-                body.velocity = vel;
+                self.set_item_vel(push.entity, vel);
             }
             if push.distance > 0.0 {
-                body.position = body.position.plus(push.direction.vector(push.distance));
+                let next = self.item_pos(push.entity).plus(push.direction.vector(push.distance));
+                self.set_item_pos(push.entity, next);
             }
         }
+        self.scratch.piston_item_pushes = item_pushes;
 
         // Honey block sticky drag (`moveStuckEntities`)
         let move_dir = stroke.movement();
@@ -4455,19 +4495,12 @@ impl<'a, W: World> SimWorld<'a, W> {
             CellState::Falling(k) => falling::breaks_on_landing(k),
             _ => false,
         };
-        let idx = self.falling_born.len(); // this tick's born list, not the level's: it lists after
+        let idx = self.falling_born_ids.len(); // this tick's born list, not the level's: it lists after
         // The body's own random is one unseeded source, created with it (`Entity`'s constructor),
         // so it takes this scenario's next seed even though nothing here draws from it yet: the
         // seed clock is the level's, every body advances it once.
         let random = crate::math::JavaRandom::new(self.unseeded_seed());
-        self.falling_born.push(FallingEntity {
-            id,
-            pos: Vec3::new(x, y, z),
-            vel: Vec3::default(),
-            yaw: 0.0,
-            time: 0,
-            fall_distance: 0.0,
-            on_ground: false,
+        let payload = self.falling_cold.push(FallingCold {
             stuck: Vec3::default(),
             cell,
             drop_item: true,
@@ -4475,10 +4508,24 @@ impl<'a, W: World> SimWorld<'a, W> {
             hurt_entities: hurt,
             fall_damage_per_distance: per_dist,
             fall_damage_max: max_dmg,
-            removed: false,
-            remaining_fire_ticks: 0,
-            random,
         });
+        let eidx = self.spawn_simple_entity(
+            EntityKind::FALLING_BLOCK,
+            id,
+            self.born_now(),
+            Vec3::new(x, y, z),
+            Vec3::default(),
+            0.49,
+            0.98,
+            0.0,
+            EntityFlags(EntityFlags::ALIVE),
+            0.0,
+            0.0,
+            0,
+            random,
+            payload,
+        );
+        self.falling_born_ids.push(eidx);
         idx
     }
 
@@ -4996,16 +5043,16 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn tick_loose_bodies(&mut self) -> (usize, usize, usize) {
         // Bodies the cells' or the fluids' phase made in this tick join the list here; the pass has
         // not begun, so they take their first turn in it.
-        let listed = self.falling_blocks.len();
-        let born = std::mem::take(&mut self.falling_born);
-        self.falling_blocks.extend(born);
-        let (falling, items, tnt) = (self.falling_blocks.len(), self.items.len(), self.tnt_ids.len());
+        let listed = self.falling_ids.len();
+        let born = std::mem::take(&mut self.falling_born_ids);
+        self.falling_ids.extend(born);
+        let (falling, items, tnt) = (self.falling_ids.len(), self.item_ids.len(), self.tnt_ids.len());
         let (mut f, mut i, mut t) = (0usize, 0usize, 0usize);
         let (mut falling_blocks_ticked, mut items_ticked, mut tnt_ticked) = (0usize, 0usize, 0usize);
         while f < falling || i < items || t < tnt {
             let next = [
-                self.falling_blocks.get(f).map(|body| (body.id, 0usize)),
-                self.items.get(i).map(|body| (body.body.id, 1)),
+                self.falling_ids.get(f).map(|&eidx| (self.entities.entity_id[eidx.as_usize()], 0usize)),
+                self.item_ids.get(i).map(|&eidx| (self.entities.entity_id[eidx.as_usize()], 1)),
                 self.tnt_ids.get(t).map(|&eidx| (self.entities.entity_id[eidx.as_usize()], 2)),
             ]
             .into_iter()
@@ -5023,10 +5070,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         // discarded by it is not in that list at all — the fall it made is a block write and, at
         // most, a dropped item, and the trace names neither. Its index was handed to nobody, so the
         // bodies born after it close the gap.
-        let mut j = listed.min(self.falling_blocks.len());
-        while j < self.falling_blocks.len() {
-            if self.falling_blocks[j].removed {
-                self.falling_blocks.remove(j);
+        let mut j = listed.min(self.falling_ids.len());
+        while j < self.falling_ids.len() {
+            if self.entities.is_removed(self.falling_ids[j]) {
+                self.falling_ids.remove(j);
             } else {
                 j += 1;
             }
@@ -5034,20 +5081,125 @@ impl<'a, W: World> SimWorld<'a, W> {
         (falling_blocks_ticked, items_ticked, tnt_ticked)
     }
 
+    fn falling_snapshot_at(&self, eidx: EntityIdx) -> FallingEntity {
+        let s = eidx.as_usize();
+        let cold = self.falling_cold.get(self.entities.payload_idx[s]).expect("falling cold");
+        let random = match self.entities.rng[s] {
+            EntityRng::Lcg(r) => r,
+            _ => unreachable!("falling entity uses Lcg RNG"),
+        };
+        FallingEntity {
+            id: self.entities.entity_id[s],
+            pos: self.entities.pos(eidx),
+            vel: self.entities.vel(eidx),
+            yaw: self.entities.yaw[s],
+            time: self.entities.age_or_fuse[s],
+            fall_distance: self.entities.fall_distance[s],
+            on_ground: self.entities.flags[s].has(EntityFlags::ON_GROUND),
+            stuck: cold.stuck,
+            cell: cold.cell,
+            drop_item: cold.drop_item,
+            cancel_drop: cold.cancel_drop,
+            hurt_entities: cold.hurt_entities,
+            fall_damage_per_distance: cold.fall_damage_per_distance,
+            fall_damage_max: cold.fall_damage_max,
+            removed: self.entities.is_removed(eidx),
+            remaining_fire_ticks: self.entities.fire_ticks[s],
+            random,
+        }
+    }
+
+    fn item_snapshot_at(&self, eidx: EntityIdx) -> SimItem {
+        let s = eidx.as_usize();
+        let cold = self.item_cold.get(self.entities.payload_idx[s]).expect("item cold");
+        let random = match self.entities.rng[s] {
+            EntityRng::Lcg(r) => r,
+            _ => unreachable!("item entity uses Lcg RNG"),
+        };
+        SimItem {
+            stack: cold.stack,
+            count: cold.count,
+            pickup_delay: cold.pickup_delay,
+            body: cold.body.clone(),
+            yaw: self.entities.yaw[s],
+            removed: self.entities.is_removed(eidx),
+            first_tick: self.entities.first_tick[s],
+            wet: self.entities.flags[s].has(EntityFlags::WET),
+            random,
+        }
+    }
+
+    // --- FallingBlock accessors ---
+    #[inline] pub fn falling_len(&self) -> usize { self.falling_ids.len() }
+    #[inline] pub fn falling_id(&self, i: usize) -> i32 { self.entities.entity_id[self.falling_ids[i].as_usize()] }
+    #[inline] pub fn falling_pos(&self, i: usize) -> Vec3 { self.entities.pos(self.falling_ids[i]) }
+    #[inline] pub fn falling_vel(&self, i: usize) -> Vec3 { self.entities.vel(self.falling_ids[i]) }
+    #[inline] pub fn falling_yaw(&self, i: usize) -> f32 { self.entities.yaw[self.falling_ids[i].as_usize()] }
+    #[inline] pub fn falling_time(&self, i: usize) -> i32 { self.entities.age_or_fuse[self.falling_ids[i].as_usize()] }
+    #[inline] pub fn falling_fall_distance(&self, i: usize) -> f64 { self.entities.fall_distance[self.falling_ids[i].as_usize()] }
+    #[inline] pub fn falling_on_ground(&self, i: usize) -> bool { self.entities.flags[self.falling_ids[i].as_usize()].has(EntityFlags::ON_GROUND) }
+    #[inline] pub fn falling_removed(&self, i: usize) -> bool { self.entities.is_removed(self.falling_ids[i]) }
+    #[inline] pub fn falling_cold(&self, i: usize) -> &FallingCold {
+        self.falling_cold.get(self.entities.payload_idx[self.falling_ids[i].as_usize()]).expect("falling cold")
+    }
+    #[inline] pub fn falling_random_state(&self, i: usize) -> u64 { self.simple_random_state(self.falling_ids[i]) }
+    #[inline] pub fn set_falling_pos(&mut self, i: usize, pos: Vec3) { self.entities.set_pos(self.falling_ids[i], pos); }
+    #[inline] pub fn set_falling_vel(&mut self, i: usize, vel: Vec3) { self.entities.set_vel(self.falling_ids[i], vel); }
+    #[inline] pub fn set_falling_removed(&mut self, i: usize, v: bool) { self.entities.set_flag(self.falling_ids[i], EntityFlags::REMOVED, v); }
+    #[inline] pub fn set_falling_random_seed(&mut self, i: usize, seed: i64) { self.simple_lcg_mut(self.falling_ids[i]).set_seed(seed); }
+
+    // --- Item accessors ---
+    #[inline] pub fn item_len(&self) -> usize { self.item_ids.len() }
+    #[inline] pub fn item_id(&self, i: usize) -> i32 { self.entities.entity_id[self.item_ids[i].as_usize()] }
+    #[inline] pub fn item_stack(&self, i: usize) -> &'static str {
+        self.item_cold.get(self.entities.payload_idx[self.item_ids[i].as_usize()]).expect("item cold").stack
+    }
+    #[inline] pub fn item_count(&self, i: usize) -> i32 {
+        self.item_cold.get(self.entities.payload_idx[self.item_ids[i].as_usize()]).expect("item cold").count
+    }
+    #[inline] pub fn set_item_count(&mut self, i: usize, count: i32) {
+        let payload = self.entities.payload_idx[self.item_ids[i].as_usize()];
+        self.item_cold.get_mut(payload).expect("item cold").count = count;
+    }
+    #[inline] pub fn item_pos(&self, i: usize) -> Vec3 { self.entities.pos(self.item_ids[i]) }
+    pub fn set_item_pos(&mut self, i: usize, pos: Vec3) {
+        let eidx = self.item_ids[i];
+        self.entities.set_pos(eidx, pos);
+        let payload = self.entities.payload_idx[eidx.as_usize()];
+        self.item_cold.get_mut(payload).expect("item cold").body.position = pos;
+    }
+    #[inline] pub fn item_vel(&self, i: usize) -> Vec3 { self.entities.vel(self.item_ids[i]) }
+    pub fn set_item_vel(&mut self, i: usize, vel: Vec3) {
+        let eidx = self.item_ids[i];
+        self.entities.set_vel(eidx, vel);
+        let payload = self.entities.payload_idx[eidx.as_usize()];
+        self.item_cold.get_mut(payload).expect("item cold").body.velocity = vel;
+    }
+    #[inline] pub fn item_yaw(&self, i: usize) -> f32 { self.entities.yaw[self.item_ids[i].as_usize()] }
+    #[inline] pub fn item_on_ground(&self, i: usize) -> bool { self.entities.flags[self.item_ids[i].as_usize()].has(EntityFlags::ON_GROUND) }
+    #[inline] pub fn item_removed(&self, i: usize) -> bool { self.entities.is_removed(self.item_ids[i]) }
+    #[inline] pub fn set_item_removed(&mut self, i: usize, v: bool) { self.entities.set_flag(self.item_ids[i], EntityFlags::REMOVED, v); }
+    #[inline] pub fn item_body(&self, i: usize) -> &crate::items::ItemBody {
+        &self.item_cold.get(self.entities.payload_idx[self.item_ids[i].as_usize()]).expect("item cold").body
+    }
+    #[inline] pub fn item_random_state(&self, i: usize) -> u64 { self.simple_random_state(self.item_ids[i]) }
+    #[inline] pub fn set_item_random_seed(&mut self, i: usize, seed: i64) { self.simple_lcg_mut(self.item_ids[i]).set_seed(seed); }
+
     /// One falling body's `FallingBlockEntity.tick`, for the index the merged entity pass hands
     /// over ([`Self::tick_loose_bodies`]). `ticked` counts the bodies this call walked, so the
     /// caller's total is the sum over the indices it named.
     fn tick_falling_blocks(&mut self, due: &[usize]) -> usize {
         let mut ticked = 0usize;
         for &i in due {
-            if self.falling_blocks[i].removed {
+            let eidx = self.falling_ids[i];
+            if self.entities.is_removed(eidx) {
                 continue;
             }
             ticked += 1;
-            let mut fb = self.falling_blocks[i].clone();
+            let mut fb = self.falling_snapshot_at(eidx);
+            let orig_random = fb.random;
             if fb.cell.is_air() {
-                fb.removed = true;
-                self.falling_blocks[i] = fb;
+                self.entities.mark_removed(eidx);
                 continue;
             }
             fb.time += 1;
@@ -5267,7 +5419,27 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                 }
             }
-            self.falling_blocks[i] = fb;
+            self.entities.set_pos(eidx, fb.pos);
+            self.entities.set_vel(eidx, fb.vel);
+            self.entities.set_age_or_fuse(eidx, fb.time);
+            self.entities.set_fall_distance(eidx, fb.fall_distance);
+            self.entities.set_flag(eidx, EntityFlags::ON_GROUND, fb.on_ground);
+            self.entities.set_flag(eidx, EntityFlags::REMOVED, fb.removed);
+            self.entities.set_fire_ticks(eidx, fb.remaining_fire_ticks);
+            if fb.random != orig_random {
+                self.entities.record_slot(eidx);
+                self.entities.rng[eidx.as_usize()] = EntityRng::Lcg(fb.random);
+            }
+            let payload = self.entities.payload_idx[eidx.as_usize()];
+            *self.falling_cold.get_mut(payload).expect("falling cold") = FallingCold {
+                stuck: fb.stuck,
+                cell: fb.cell,
+                drop_item: fb.drop_item,
+                cancel_drop: fb.cancel_drop,
+                hurt_entities: fb.hurt_entities,
+                fall_damage_per_distance: fb.fall_damage_per_distance,
+                fall_damage_max: fb.fall_damage_max,
+            };
         }
         ticked
     }
@@ -6304,13 +6476,14 @@ impl<'a, W: World> SimWorld<'a, W> {
         yaw: Option<f32>,
     ) -> usize {
         let idx = self.spawn_item(at, stack);
-        let item = &mut self.items[idx];
-        item.pickup_delay = 0;
+        let eidx = self.item_ids[idx];
+        let payload = self.entities.payload_idx[eidx.as_usize()];
+        self.item_cold.get_mut(payload).expect("item cold").pickup_delay = 0;
         if let Some(motion) = motion {
-            item.body.velocity = motion;
+            self.set_item_vel(idx, motion);
         }
         if let Some(yaw) = yaw {
-            item.yaw = yaw;
+            self.entities.set_yaw(eidx, yaw);
         }
         idx
     }
@@ -6332,18 +6505,32 @@ impl<'a, W: World> SimWorld<'a, W> {
             health: crate::items::STACK_HEALTH,
             walk: None,
         };
-        self.items.push(SimItem {
+        let first_tick = self.born_now();
+        let payload = self.item_cold.push(ItemCold {
             stack,
             count: 1,
             pickup_delay: crate::items::DEFAULT_PICKUP_DELAY,
             body,
-            yaw,
-            removed: false,
-            first_tick: self.game_time + i64::from(self.entity_phase || !self.ticking),
-            wet: false,
-            random: rng,
         });
-        self.items.len() - 1
+        let eidx = self.spawn_simple_entity(
+            EntityKind::ITEM,
+            id,
+            first_tick,
+            at,
+            velocity,
+            0.125,
+            0.25,
+            0.2125,
+            EntityFlags(EntityFlags::ALIVE),
+            yaw,
+            0.0,
+            0,
+            rng,
+            payload,
+        );
+        let idx = self.item_ids.len();
+        self.item_ids.push(eidx);
+        idx
     }
 
     /// `CollisionGetter.findSupportingBlock`: of the cells whose collision shape meets `plane`, the one
@@ -6415,7 +6602,8 @@ impl<'a, W: World> SimWorld<'a, W> {
     fn tick_items(&mut self, due: &[usize]) -> usize {
         let mut ticked = 0usize;
         for &i in due {
-            if self.items[i].removed || self.game_time < self.items[i].first_tick {
+            let eidx = self.item_ids[i];
+            if self.entities.is_removed(eidx) || self.game_time < self.entities.first_tick[eidx.as_usize()] {
                 // A body born inside this tick's entity pass is in the level's list but not in the
                 // walk already running it: its first tick is the next one. One born in the cells'
                 // or the fluids' phase (a shape event's loot) is in the list the pass walks, and
@@ -6423,7 +6611,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                 continue;
             }
             ticked += 1;
-            let mut it = self.items[i].clone();
+            let mut it = self.item_snapshot_at(eidx);
+            let orig_random = it.random;
             // `ItemEntity.tick`: the pickup delay counts down, a never-pickup body excepted.
             if it.pickup_delay > 0 && it.pickup_delay != crate::items::INFINITE_PICKUP_DELAY {
                 it.pickup_delay -= 1;
@@ -6561,7 +6750,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                         break;
                     }
                     if let Some(at) = self.block_entities.places.iter().position(|(q, _)| *q == p) {
-                        self.hopper_try_move(p, at, HopperSuck::Item(&mut it));
+                        self.hopper_try_move(
+                            p,
+                            at,
+                            HopperSuck::Item { stack: it.stack, count: &mut it.count, removed: &mut it.removed },
+                        );
                     }
                 }
             }
@@ -6579,7 +6772,23 @@ impl<'a, W: World> SimWorld<'a, W> {
                 crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
             }
             it.wet = wet;
-            self.items[i] = it;
+            self.entities.set_pos(eidx, it.body.position);
+            self.entities.set_vel(eidx, it.body.velocity);
+            self.entities.set_yaw(eidx, it.yaw);
+            self.entities.set_flag(eidx, EntityFlags::ON_GROUND, it.body.on_ground);
+            self.entities.set_flag(eidx, EntityFlags::WET, it.wet);
+            self.entities.set_flag(eidx, EntityFlags::REMOVED, it.removed);
+            if it.random != orig_random {
+                self.entities.record_slot(eidx);
+                self.entities.rng[eidx.as_usize()] = EntityRng::Lcg(it.random);
+            }
+            let payload = self.entities.payload_idx[eidx.as_usize()];
+            *self.item_cold.get_mut(payload).expect("item cold") = ItemCold {
+                stack: it.stack,
+                count: it.count,
+                pickup_delay: it.pickup_delay,
+                body: it.body,
+            };
         }
         ticked
     }
@@ -7798,15 +8007,22 @@ impl<'a, W: World> SimWorld<'a, W> {
         let pose = player.state.pose;
         let body = Aabb::from_bottom(player.state.position, PLAYER_WIDTH, pose.height());
         let reach = crate::items::pickup_box(body, None);
-        for i in 0..self.items.len() {
-            let it = &self.items[i];
-            if it.removed || !crate::items::can_pickup(body, None, it.body.position, it.pickup_delay) {
+        for i in 0..self.item_ids.len() {
+            let eidx = self.item_ids[i];
+            if self.entities.is_removed(eidx) {
                 continue;
             }
-            let (item, count) = (it.stack, it.count);
+            let (pos, pickup_delay, item, count) = {
+                let payload = self.entities.payload_idx[eidx.as_usize()];
+                let cold = self.item_cold.get(payload).expect("item cold");
+                (self.entities.pos(eidx), cold.pickup_delay, cold.stack, cold.count)
+            };
+            if !crate::items::can_pickup(body, None, pos, pickup_delay) {
+                continue;
+            }
             let left = self.player.as_mut().map_or(count, |p| p.add_to_inventory(item, count));
-            self.items[i].count = left;
-            self.items[i].removed = left == 0;
+            self.set_item_count(i, left);
+            self.set_item_removed(i, left == 0);
         }
         for i in 0..self.arrow_ids.len() {
             let eidx = self.arrow_ids[i];
@@ -8289,9 +8505,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                     bodies.push(self.living_aabb(i));
                 }
             }
-            for item in self.items.iter() {
-                if !item.removed {
-                    bodies.push(crate::items::aabb(item.body.position));
+            for i in 0..self.item_ids.len() {
+                if !self.item_removed(i) {
+                    bodies.push(crate::items::aabb(self.item_pos(i)));
                 }
             }
             if let Some(p) = &self.player {

@@ -468,7 +468,7 @@ impl<'a> Law<'a> {
             let i = self.world.spawn_item_loaded(at, stack, Some(motion), Some(yaw));
             // `ItemStack.CODEC`'s `count`, one when the tag names none.
             let count = nbt.and_then(|n| nbt_field(nbt_field(n, "Item")?, "count")).and_then(nbt_number);
-            self.world.items[i].count = count.map_or(1, |c| c as i32);
+            self.world.set_item_count(i, count.map_or(1, |c| c as i32));
             return Ok(self.push(kind, Held::Item(i)));
         }
         let mut e = law::sim::SimLivingEntity::of_kind(kind)
@@ -720,14 +720,14 @@ impl<'a> Law<'a> {
     /// which is why the law's death and its removal are two fields.
     fn discard(&mut self, i: usize) -> Result<(), String> {
         match self.entities[i].1 {
-            Held::Falling(i) => self.world.falling_blocks[i].removed = true,
+            Held::Falling(i) => self.world.set_falling_removed(i, true),
             Held::Living(i) => {
                 self.world.set_living_health(i, 0.0);
                 self.world.set_living_alive(i, false);
             }
             Held::Boat(i) => self.world.set_boat_removed(i, true),
             Held::Pearl(i) => self.world.set_pearl_removed(i, true),
-            Held::Item(i) => self.world.items[i].removed = true,
+            Held::Item(i) => self.world.set_item_removed(i, true),
             Held::Cart(i) => self.world.set_cart_removed(i, true),
             Held::Arrow(i) => self.world.set_arrow_removed(i, true),
             Held::Tnt(i) => self.world.set_tnt_removed(i, true),
@@ -772,9 +772,8 @@ impl<'a> Law<'a> {
         let health = nbt_field(nbt, "Health").and_then(|v| nbt_number(v));
         match self.entities[i].1 {
             Held::Falling(b) => {
-                let e = &mut self.world.falling_blocks[b];
-                if let Some(m) = motion { e.vel = m; }
-                if let Some(p) = pos { e.pos = p; }
+                if let Some(m) = motion { self.world.set_falling_vel(b, m); }
+                if let Some(p) = pos { self.world.set_falling_pos(b, p); }
             }
             Held::Living(b) => {
                 if let Some(m) = motion { self.world.set_living_vel(b, m); }
@@ -794,9 +793,8 @@ impl<'a> Law<'a> {
                 if let Some(p) = pos { self.world.set_pearl_pos(b, p); }
             }
             Held::Item(b) => {
-                let e = &mut self.world.items[b].body;
-                if let Some(m) = motion { e.velocity = m; }
-                if let Some(p) = pos { e.position = p; }
+                if let Some(m) = motion { self.world.set_item_vel(b, m); }
+                if let Some(p) = pos { self.world.set_item_pos(b, p); }
             }
             Held::Cart(b) => {
                 if let Some(m) = motion { self.world.set_cart_vel(b, m); }
@@ -856,13 +854,11 @@ impl<'a> Law<'a> {
             *seen = len;
         };
         let s = &mut self.seen;
-        walk(&mut s[0], w.falling_blocks.len(), &|i| {
-            let e = &w.falling_blocks[i];
-            (!e.removed).then_some((Some(e.id), "falling_block", Held::Falling(i)))
+        walk(&mut s[0], w.falling_len(), &|i| {
+            (!w.falling_removed(i)).then_some((Some(w.falling_id(i)), "falling_block", Held::Falling(i)))
         });
-        walk(&mut s[1], w.items.len(), &|i| {
-            let e = &w.items[i];
-            (!e.removed).then_some((Some(e.body.id), "item", Held::Item(i)))
+        walk(&mut s[1], w.item_len(), &|i| {
+            (!w.item_removed(i)).then_some((Some(w.item_id(i)), "item", Held::Item(i)))
         });
         walk(&mut s[2], w.tnt_len(), &|i| {
             (!w.tnt_removed(i)).then_some((Some(w.tnt_id(i)), "tnt", Held::Tnt(i)))
@@ -883,8 +879,14 @@ impl<'a> Law<'a> {
         let (kind, held) = self.entities[n];
         let (p, v, yaw, ground, removed, random) = match held {
             Held::Falling(i) => {
-                let e = &self.world.falling_blocks[i];
-                (e.pos, e.vel, e.yaw, e.on_ground, e.removed, format!("{:x}", e.random.state()))
+                (
+                    self.world.falling_pos(i),
+                    self.world.falling_vel(i),
+                    self.world.falling_yaw(i),
+                    self.world.falling_on_ground(i),
+                    self.world.falling_removed(i),
+                    format!("{:x}", self.world.falling_random_state(i)),
+                )
             }
             Held::Living(i) => {
                 (
@@ -908,8 +910,14 @@ impl<'a> Law<'a> {
                 (p.pos, p.vel, p.yaw, p.on_ground, self.world.pearl_removed(i), format!("{:x}", self.world.pearl_random_state(i)))
             }
             Held::Item(i) => {
-                let e = &self.world.items[i];
-                (e.body.position, e.body.velocity, e.yaw, e.body.on_ground, e.removed, format!("{:x}", e.random.state()))
+                (
+                    self.world.item_pos(i),
+                    self.world.item_vel(i),
+                    self.world.item_yaw(i),
+                    self.world.item_on_ground(i),
+                    self.world.item_removed(i),
+                    format!("{:x}", self.world.item_random_state(i)),
+                )
             }
             Held::Cart(i) => {
                 (
@@ -976,9 +984,9 @@ impl<'a> Law<'a> {
         // gone from the trace at that tick's end: its state is not held to the last one the game
         // printed while it stood there.
         let listed = match held {
-            Held::Falling(i) => !self.world.falling_blocks[i].removed,
+            Held::Falling(i) => !self.world.falling_removed(i),
             Held::Living(i) => !self.world.living_removed(i),
-            Held::Item(i) => !self.world.items[i].removed,
+            Held::Item(i) => !self.world.item_removed(i),
             Held::Boat(i) => !self.world.boat_removed(i),
             Held::Pearl(i) => !self.world.pearl_removed(i),
             Held::Cart(i) => !self.world.cart_removed(i),
@@ -994,19 +1002,19 @@ impl<'a> Law<'a> {
         match (std::env::var("JUDGE_MODEL").ok().as_deref(), held) {
             (Some("health"), Held::Living(i)) => vec![("Health", float_text(self.world.living_health(i)))],
             (_, Held::Falling(i)) => {
-                let fb = &self.world.falling_blocks[i];
+                let fc = self.world.falling_cold(i);
                 let mut paths = vec![
-                    ("Time", fb.time.to_string()),
-                    ("fall_distance", double_text(fb.fall_distance)),
-                    ("BlockState.Name", block_name(fb.cell)),
-                    ("HurtEntities", flag_text(fb.hurt_entities)),
-                    ("FallHurtAmount", float_text(fb.fall_damage_per_distance)),
-                    ("FallHurtMax", fb.fall_damage_max.to_string()),
-                    ("CancelDrop", flag_text(fb.cancel_drop)),
-                    ("DropItem", flag_text(fb.drop_item)),
+                    ("Time", self.world.falling_time(i).to_string()),
+                    ("fall_distance", double_text(self.world.falling_fall_distance(i))),
+                    ("BlockState.Name", block_name(fc.cell)),
+                    ("HurtEntities", flag_text(fc.hurt_entities)),
+                    ("FallHurtAmount", float_text(fc.fall_damage_per_distance)),
+                    ("FallHurtMax", fc.fall_damage_max.to_string()),
+                    ("CancelDrop", flag_text(fc.cancel_drop)),
+                    ("DropItem", flag_text(fc.drop_item)),
                 ];
                 // The carried state's properties, as the game serializes them beside its name.
-                for (property, value) in state_properties(fb.cell) {
+                for (property, value) in state_properties(fc.cell) {
                     paths.push((leak(&format!("BlockState.Properties.{property}")), value));
                 }
                 paths
@@ -1173,9 +1181,9 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Re
             let seed = seeds.get_mut(&(kind.to_owned(), birth)).and_then(|q| q.pop_front());
             if let Some(seed) = seed.filter(|_| std::env::var_os("JUDGE_NO_SEEDS").is_none()) {
                 match held {
-                    Held::Falling(i) => law.world.falling_blocks[i].random.set_seed(seed),
+                    Held::Falling(i) => law.world.set_falling_random_seed(i, seed),
                     Held::Living(i) => law.world.set_living_random_seed(i, seed),
-                    Held::Item(i) => law.world.items[i].random.set_seed(seed),
+                    Held::Item(i) => law.world.set_item_random_seed(i, seed),
                     Held::Boat(_) => {}
                     Held::Pearl(i) => law.world.set_pearl_random_seed(i, seed),
                     Held::Cart(i) => law.world.set_cart_random_seed(i, seed),

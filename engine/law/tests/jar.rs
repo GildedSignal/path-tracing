@@ -4407,30 +4407,26 @@ fn jar_world_sim() {
         for t in 1..=22usize {
             sim.step_tick();
             let row = d_rows[t - 1];
-            let fb_sand = sim
-                .falling_blocks
-                .iter()
-                .find(|fb| !fb.removed && (fb.pos.x - 192.5).abs() < 0.1);
-            let fb_anvil = sim
-                .falling_blocks
-                .iter()
-                .find(|fb| !fb.removed && (fb.pos.x - 196.5).abs() < 0.1);
+            let fb_sand = (0..sim.falling_len())
+                .find(|&fi| !sim.falling_removed(fi) && (sim.falling_pos(fi).x - 192.5).abs() < 0.1);
+            let fb_anvil = (0..sim.falling_len())
+                .find(|&fi| !sim.falling_removed(fi) && (sim.falling_pos(fi).x - 196.5).abs() < 0.1);
 
             if row[2] == "LANDED" {
                 assert!(fb_sand.is_none(), "D t={t} expected sand landed");
             } else {
-                let fb = fb_sand.unwrap_or_else(|| panic!("D t={t} expected sand airborne"));
-                assert_eq!(fb.pos.y.to_bits(), parse_h64(row[2]), "D t={t} sand y");
-                assert_eq!(fb.vel.y.to_bits(), parse_h64(row[3]), "D t={t} sand vy");
-                assert_eq!(fb.time.to_string(), row[4], "D t={t} sand time");
+                let fi = fb_sand.unwrap_or_else(|| panic!("D t={t} expected sand airborne"));
+                assert_eq!(sim.falling_pos(fi).y.to_bits(), parse_h64(row[2]), "D t={t} sand y");
+                assert_eq!(sim.falling_vel(fi).y.to_bits(), parse_h64(row[3]), "D t={t} sand vy");
+                assert_eq!(sim.falling_time(fi).to_string(), row[4], "D t={t} sand time");
             }
             assert_eq!(sim_block_tag(&sim, [192, 65, 0]), row[5], "D t={t} sand block");
             if row[6] == "LANDED" {
                 assert!(fb_anvil.is_none(), "D t={t} expected anvil landed");
             } else {
-                let fb = fb_anvil.unwrap_or_else(|| panic!("D t={t} expected anvil airborne"));
-                assert_eq!(fb.pos.y.to_bits(), parse_h64(row[6]), "D t={t} anvil y");
-                assert_eq!(fb.vel.y.to_bits(), parse_h64(row[7]), "D t={t} anvil vy");
+                let fi = fb_anvil.unwrap_or_else(|| panic!("D t={t} expected anvil airborne"));
+                assert_eq!(sim.falling_pos(fi).y.to_bits(), parse_h64(row[6]), "D t={t} anvil y");
+                assert_eq!(sim.falling_vel(fi).y.to_bits(), parse_h64(row[7]), "D t={t} anvil vy");
             }
             assert_eq!(
                 sim.living_health(pig_d2).to_bits(),
