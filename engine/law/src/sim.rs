@@ -662,6 +662,18 @@ pub struct SimPearl {
     pub kind: Thrown,
 }
 
+/// What a projectile's hit does to the bodies around it. The level ticks in id order and a projectile
+/// is younger than what it hits, so the body it struck has already moved this tick: the law's
+/// projectile passes run before the living pass, and these are played after it
+/// ([`SimWorld::land_struck`]).
+#[derive(Clone, Copy, Debug)]
+enum Struck {
+    /// `LivingEntity.hurtServer` from the projectile: the body, the amount, the projectile's motion.
+    Hurt { target: usize, amount: f32, motion: Vec3 },
+    /// `ThrownEgg.onHit @72-161`: one chick at the egg's place and yaw.
+    Chick { at: Vec3, yaw: f32 },
+}
+
 /// The thrown item bodies the law carries: one flight, three landings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Thrown {
@@ -1564,9 +1576,8 @@ pub struct SimWorld<'a, W: World> {
     /// one born during them (a falling block's landing drop) is added to a list already walking,
     /// so its first tick is the next one.
     entity_phase: bool,
-    /// What the snowballs and eggs struck this tick: the kind, the hit, where it broke, its motion,
-    /// its yaw and the chicks it hatched. [`SimWorld::land_thrown`] plays them after the living pass.
-    thrown_hits: Vec<(Thrown, crate::basis::body::Hit, Vec3, Vec3, f32, i32)>,
+    /// What the projectiles struck this tick, which [`SimWorld::land_struck`] plays after the living pass.
+    struck: Vec<Struck>,
     /// The level's own random (`Level.random`), the jar's 48-bit generator. A body has its own.
     random: crate::math::JavaRandom,
 }
@@ -1631,7 +1642,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             piston_item_push_scratch: Vec::new(),
             torch_toggles: HashMap::new(),
             entity_phase: false,
-            thrown_hits: Vec::new(),
+            struck: Vec::new(),
             random: crate::math::JavaRandom::new(0),
         }
     }
@@ -5225,15 +5236,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             match crate::projectiles::shulker_bullet_move(&self.world, &mut b.bullet, &targets) {
                 crate::basis::body::Hit::Miss => {}
                 crate::basis::body::Hit::Block { .. } => b.removed = true,
-                // `LivingEntity.dealDefaultKnockback`: a projectile's push is its own velocity,
-                // negated, at the `0.4f` the jar widens.
+                // `ShulkerBullet.onHitEntity`: the hurt and its knockback; the bullets tick after the
+                // living pass, so the body it struck has already moved.
                 crate::basis::body::Hit::Entity { id, .. } => {
-                    let e = &mut self.living_entities[id as usize];
-                    if e.hurt(crate::projectiles::SHULKER_BULLET_DAMAGE) {
-                        let (v, ground, resist, random) = (e.velocity, e.on_ground, e.knockback_resistance, &mut e.random);
-                        let push = crate::combat::living_knockback(v, ground, 0.4f32 as f64, -b.bullet.vel.x, -b.bullet.vel.z, resist, || random.next_double());
-                        e.velocity = push.unwrap_or(v);
-                    }
+                    self.hurt_by_projectile(id as usize, crate::projectiles::SHULKER_BULLET_DAMAGE, b.bullet.vel);
                     b.removed = true;
                 }
             }
@@ -5760,22 +5766,32 @@ impl<'a, W: World> SimWorld<'a, W> {
             .filter(|(_, e)| e.alive && !e.spectator)
             .map(|(i, e)| crate::basis::body::Target { id: i as u64, aabb: e.aabb(), can_hit: true })
             .collect();
-        let struck = &mut self.thrown_hits;
+        // `Snowball.onHitEntity`'s `instanceof Blaze`, read before the pass: a pearl's landing writes
+        // its owner's body in the same pass.
+        let blaze: Vec<bool> = self.living_entities.iter().map(|e| e.kind == "minecraft:blaze").collect();
+        let struck = &mut self.struck;
         crate::basis::body::pass(&mut self.pearls, |p| p.removed, |p| {
             if p.kind != Thrown::Pearl {
                 let hit = crate::pearl::throwable_flight(&self.world, &mut p.state, &targets);
-                if hit == crate::basis::body::Hit::Miss {
-                    return;
+                // `Snowball.onHitEntity @0-41` and `ThrownEgg.onHitEntity`: one hurt from the thrown
+                // source — three to a blaze from a snowball, zero to anything else, which still lands.
+                match hit {
+                    crate::basis::body::Hit::Miss => return,
+                    crate::basis::body::Hit::Entity { id, .. } => {
+                        let target = id as usize;
+                        let amount = crate::projectiles::snowball_damage(p.kind == Thrown::Snowball && blaze[target]);
+                        struck.push(Struck::Hurt { target, amount, motion: p.state.vel });
+                    }
+                    crate::basis::body::Hit::Block { .. } => {}
                 }
                 // `ThrownEgg.onHit @15-46`, on the egg's own random: `nextInt(8) == 0` lays one chick
                 // and only then `nextInt(32) == 0` four.
-                let chicks = if p.kind == Thrown::Egg {
+                if p.kind == Thrown::Egg {
                     let roll8 = p.random.next_int(8);
-                    crate::projectiles::egg_chicks(roll8, || p.random.next_int(32))
-                } else {
-                    0
-                };
-                struck.push((p.kind, hit, p.state.pos, p.state.vel, p.state.yaw, chicks));
+                    for _ in 0..crate::projectiles::egg_chicks(roll8, || p.random.next_int(32)) {
+                        struck.push(Struck::Chick { at: p.state.pos, yaw: p.state.yaw });
+                    }
+                }
                 // `Snowball.onHit` / `ThrownEgg.onHit`: the burst is broadcast and the body discarded.
                 p.removed = true;
                 return;
@@ -5823,29 +5839,51 @@ impl<'a, W: World> SimWorld<'a, W> {
         })
     }
 
-    /// The snowballs' and eggs' `onHit`, played after the living pass: a thrown body is younger
-    /// than what it hits, and the level ticks in id order, so the body it struck has already moved
-    /// this tick (`snowball_hurts_blaze`: the blaze holds its place and carries the knockback).
-    fn land_thrown(&mut self) {
-        for (kind, hit, at, motion, yaw, chicks) in std::mem::take(&mut self.thrown_hits) {
-            // `Snowball.onHitEntity @0-41` and `ThrownEgg.onHitEntity`: one hurt from the thrown
-            // source — three to a blaze from a snowball, zero to anything else, which still lands.
-            if let crate::basis::body::Hit::Entity { id, .. } = hit {
-                let t = id as usize;
-                let blaze = kind == Thrown::Snowball && self.living_entities[t].kind == "minecraft:blaze";
-                self.hurt_by_projectile(t, crate::projectiles::snowball_damage(blaze), motion);
-            }
-            // `ThrownEgg.onHit @72-161`: each chick is `CHICKEN.create(level, TRIGGERED)` with
-            // `setAge(-24000)` — a baby, whose box `AgeableMob.getScale` halves — `snapTo` the egg's
-            // place at its `yRot` and a zero pitch, and `addFreshEntity`.
-            for _ in 0..chicks {
-                let Some(mut chick) = SimLivingEntity::of_kind("minecraft:chicken") else { break };
-                chick.position = at;
-                chick.yaw = yaw;
-                chick.width *= 0.5;
-                chick.height *= 0.5;
-                chick.eye_height *= 0.5;
-                self.spawn_living(chick);
+    /// `AbstractArrow.onHitEntity` (`@0-692`) on a living body: `Mth.ceil(|v| * baseDamage)`, a
+    /// crit's `nextInt(damage / 2 + 2)` on the arrow's random, the hurt ([`Struck::Hurt`], played
+    /// after the living pass), the hit's sound — one more `nextFloat` on the arrow's random — and the
+    /// discard of an arrow that pierces nothing. Answers whether the arrow is spent.
+    ///
+    /// A body that refuses the hurt (inside its hold for no more than the last hit) sends the jar's
+    /// arrow back (`ProjectileDeflection.REVERSE` and a fifth of its speed); that branch is not the
+    /// law's yet, so a refused hit is `None` and the arrow flies on as if it had met nothing.
+    /// `SpectralArrow`'s `Glowing` and the arrow count are effects and counters the law's bodies do not
+    /// hold: their paths stay unjudged.
+    fn arrow_hits_living(&mut self, i: usize, state: &crate::projectiles::ArrowState, t: usize) -> Option<bool> {
+        let random = &mut self.arrows[i].random;
+        let mut damage = crate::projectiles::arrow_damage(state.vel, state.base_damage);
+        if state.crit {
+            let roll = random.next_int(crate::projectiles::arrow_crit_bonus_bound(damage));
+            damage = crate::projectiles::arrow_crit_damage(damage, roll);
+        }
+        let e = &self.living_entities[t];
+        if e.invulnerable_time > 10 && damage as f32 <= e.last_hurt {
+            return None;
+        }
+        self.struck.push(Struck::Hurt { target: t, amount: damage as f32, motion: state.vel });
+        crate::projectiles::arrow_hit_pitch(random.next_float());
+        Some(state.pierce_level == 0)
+    }
+
+    /// What the projectiles struck this tick ([`Struck`]), played after the living pass.
+    fn land_struck(&mut self) {
+        for struck in std::mem::take(&mut self.struck) {
+            match struck {
+                Struck::Hurt { target, amount, motion } => {
+                    self.hurt_by_projectile(target, amount, motion);
+                }
+                // `CHICKEN.create(level, TRIGGERED)` with `setAge(-24000)` — a baby, whose box
+                // `AgeableMob.getScale` halves — `snapTo` the egg's place at its `yRot` and a zero
+                // pitch, and `addFreshEntity`.
+                Struck::Chick { at, yaw } => {
+                    let Some(mut chick) = SimLivingEntity::of_kind("minecraft:chicken") else { continue };
+                    chick.position = at;
+                    chick.yaw = yaw;
+                    chick.width *= 0.5;
+                    chick.height *= 0.5;
+                    chick.eye_height *= 0.5;
+                    self.spawn_living(chick);
+                }
             }
         }
     }
@@ -5936,8 +5974,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             // `AbstractArrow.stepMoveAndHit`: the bodies the move's segment meets
             // (`ProjectileUtil.getManyEntityHitResult`), each box grown by `computeMargin` — the
             // arrow's `tickCount`, which `tickNonPassenger` has already raised for this tick. A
-            // crystal's own `hurtServer` removes it in one blow, and a level-0 arrow is spent on the
-            // body it hits.
+            // crystal's own `hurtServer` removes it in one blow; any other living body takes
+            // `onHitEntity`'s hurt. A level-0 arrow is spent on the body it hits.
             if !state.in_ground && !removed {
                 let (from, to) = (state.pos, state.pos.plus(state.vel));
                 let age = (self.game_time - self.arrows[i].first_tick + 1) as i32;
@@ -5945,7 +5983,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 let hit = (0..self.living_entities.len())
                     .filter(|&t| {
                         let e = &self.living_entities[t];
-                        e.kind == crate::crystal::END_CRYSTAL.name && !e.removed
+                        !e.removed && e.alive && !e.spectator
                     })
                     .filter_map(|t| {
                         let at = self.living_entities[t].aabb().deflate(-grow).clip_or_inside(from, to)?;
@@ -5954,9 +5992,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .map(|(_, t)| t);
                 if let Some(t) = hit {
-                    self.hurt_end_crystal(t, false);
-                    if state.pierce_level == 0 {
-                        removed = true;
+                    if self.living_entities[t].kind == crate::crystal::END_CRYSTAL.name {
+                        self.hurt_end_crystal(t, false);
+                        if state.pierce_level == 0 {
+                            removed = true;
+                        }
+                    } else if let Some(spent) = self.arrow_hits_living(i, &state, t) {
+                        removed = spent;
                     }
                 }
             }
@@ -7686,7 +7728,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let arrows_ticked = self.tick_arrows();
         self.tick_crystals();
         let crowd_cram_damage_events = self.tick_living_and_crowd_push();
-        self.land_thrown();
+        self.land_struck();
         self.tick_bullets();
         // The fight's own column — the respawn counter and the player scan. The dragon's tick,
         // `checkCrystals` included, is the living pass above ([`SimWorld::tick_dragon`]).
