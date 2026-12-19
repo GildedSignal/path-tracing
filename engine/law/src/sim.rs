@@ -6224,6 +6224,25 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.insert_living(id, entity)
     }
 
+    /// `SummonCommand.createEntity`'s `Mob.finalizeSpawn` — run by the command's no-tag forms after
+    /// the body is made and snapped, before it is added; the scenario's `summon` op never runs it,
+    /// and neither does the command's tag form. The kind's row script, drawn on the level's random,
+    /// which every link of the chain reads (`ServerLevelAccessor.getRandom`). `AgeableMob`'s baby
+    /// roll is not drawn: a command's group data starts at group size zero. What the draws set — the
+    /// variant, the sound variant, the follow-range modifier, the left-handed flag — are paths the
+    /// law carries no field for; the verdict names them unjudged, and the draws are what the trace
+    /// reads.
+    pub fn finalize_spawn(&mut self, kind: &str) {
+        let Some((_, row)) = crate::mob::row(kind) else { return };
+        for &draw in row.finalize_spawn {
+            match draw {
+                crate::mob::SpawnDraw::Pick(bound) => { let _ = self.random.next_int(bound as i32); }
+                crate::mob::SpawnDraw::Triangle(center, spread) => { let _ = self.random.triangle(center, spread); }
+                crate::mob::SpawnDraw::LeftHanded => { let _ = self.random.next_float() < 0.05; }
+            }
+        }
+    }
+
     #[inline]
     pub fn living_len(&self) -> usize { self.living_ids.len() }
 

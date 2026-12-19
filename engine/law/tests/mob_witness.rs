@@ -439,6 +439,7 @@ fn a_third_kind_is_a_row() {
         hurt_teleport_roll: 0,
         control: mob::Control::Ground,
         flying: false,
+        finalize_spawn: &[], // the sheep's finalizeSpawn chain is not ported; the parting names it
     };
     let world = ground();
     let mut sheep = Mob::new(&SHEEP, Vec3::new(0.5, 0.0, 0.5), 3);

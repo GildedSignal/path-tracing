@@ -227,7 +227,7 @@ impl<'a> Law<'a> {
                 let at = Vec3::new(f(2)? + self.ox as f64, f(3)?, f(4)? + self.oz as f64);
                 let motion = Vec3::new(f(5)?, f(6)?, f(7)?);
                 let yaw = if w.len() > 8 { w[8].parse::<f32>().map_err(|e| e.to_string())? } else { 0.0 };
-                self.summon_body(kind, at, motion, (yaw, 0.0), None)?;
+                self.summon_body(kind, at, motion, (yaw, 0.0), None, false)?;
             }
             // The server command, played as the law ops the jar's command performs.
             "cmd" => self.command(&w[1..])?,
@@ -410,7 +410,8 @@ impl<'a> Law<'a> {
     /// names it. A mob is its [`law::mob::Row`]'s box and eye (`SimLivingEntity::of_kind`, which
     /// carries the kind, so a mob's tick reads its row from the body); a kind the law has no body for
     /// is refused, naming it. `nbt` is the command's tag compound, empty for the op; the turn is the
-    /// body's yaw and pitch.
+    /// body's yaw and pitch. `finalize` is whether the jar runs `Mob.finalizeSpawn` over the body
+    /// after it is made and snapped: the command's no-tag forms do, its tag form and the op do not.
     fn summon_body(
         &mut self,
         kind: &str,
@@ -418,6 +419,7 @@ impl<'a> Law<'a> {
         motion: Vec3,
         (yaw, pitch): (f32, f32),
         nbt: Option<&str>,
+        finalize: bool,
     ) -> Result<usize, String> {
         if kind.ends_with("_boat") || kind.ends_with("_raft") {
             let i = self.world.spawn_boat(at, yaw);
@@ -478,6 +480,11 @@ impl<'a> Law<'a> {
         e.velocity = motion;
         e.yaw = yaw;
         let idx = self.world.spawn_living(e);
+        // `SummonCommand.createEntity` runs `Mob.finalizeSpawn` after the body is made and snapped
+        // and before it is added; the op never does, and neither does the command's tag form.
+        if finalize {
+            self.world.finalize_spawn(kind);
+        }
         Ok(self.push(kind, Held::Living(idx)))
     }
 
@@ -528,17 +535,17 @@ impl<'a> Law<'a> {
             // `snapTo` the command's position — `Vec3Argument`'s center-corrected one, so a whole
             // number lands in the middle of its block in x and z and at the height it names — with
             // the rotation the tags carry, or the zero the game's load leaves when they carry none.
-            // `Mob.finalizeSpawn`, which the command runs and the scenario's `summon` op does not (the
-            // baby roll and the kind's spawn equipment, drawn from the level's random), is a mechanism
-            // the law has no row for: the parting names it, at the level's random, on the body's first
-            // tick.
+            // The no-tag forms then run `Mob.finalizeSpawn` over a mob — the kind's row script, drawn
+            // from the level's random — while the tag form passes false and the scenario's `summon`
+            // op never runs it; a kind whose chain is not ported still parts, and the verdict names
+            // it, at the level's random, on the body's first tick.
             "summon" => {
                 let kind = arg(1).trim_start_matches("minecraft:");
                 let at = Vec3::new(d(2)?.floor() + 0.5, d(3)?, d(4)?.floor() + 0.5);
                 let nbt = w.get(5).copied().filter(|t| t.starts_with('{'));
                 let motion = nbt.and_then(|t| nbt_vec(t, "Motion")).unwrap_or_default();
                 let turn = nbt.and_then(|t| nbt_vec(t, "Rotation")).map_or((0.0, 0.0), |r| (r.x as f32, r.y as f32));
-                self.summon_body(kind, at, motion, turn, nbt)?;
+                self.summon_body(kind, at, motion, turn, nbt, nbt.is_none())?;
             }
             "kill" => {
                 for i in self.targets(verb, w.get(1).copied())? {
