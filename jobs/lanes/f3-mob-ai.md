@@ -3,6 +3,30 @@
 Goal: make warden_stand, warden_stand-min, wolf_and_sheep, skeleton_in_daylight, zombie_into_water,
 enderman_in_water, phantom_air, phantom_air-min pass bit-exact.
 
+## Progress
+
+- **enderman_in_water: ROSE.** Root cause was the judge's `flat` preset margin (16 blocks) being
+  smaller than the enderman's teleport range (32 blocks). Nature's teleport target landed at local
+  x=37.11, outside the law's flat preset (max local x=31), so the law's `BoxWorld` returned AIR and
+  the teleport pre-scan found no solid ground. Fixed by widening the margin to 48 in judge.rs
+  (harness block: the flat preset must cover the widest block read a body can reach). Also added
+  the jar's `randomTeleport` destination validation (`noCollision` + `!containsAnyLiquid` +
+  restore-on-failure) to sim.rs — correct port of `LivingEntity.randomTeleport` regardless of
+  whether it was the triggering gap.
+- **phantom_air / phantom_air-min: port in progress, not yet bit-exact.** Ported
+  `PhantomMoveControl` (`steer_phantom`), `PhantomCircleAroundAnchorGoal` (`Rule::PhantomCircle`,
+  `phantom_select_next`, `phantom_circle_tick`), `Control::Phantom`, `flying: true` on the row, and
+  the schedule entry. The phantom now moves in the right direction with the right yaw (-4.0) and
+  the RNG states match nature exactly through tick 1 (8 LCG steps, verified draw-by-draw). The
+  remaining gap is in the velocity magnitudes: the law's `math::cos`/`math::sin`/`math::atan2`
+  lookup tables return slightly different f32 values than the jar's `Mth.cos`/`Mth.sin`/`Mth.atan2`
+  for the angles involved (e.g. cos(86°): law 0.06983511 vs jar ~0.06976). The `SIN_SCALE`
+  constant matches the jar's `10430.378350470453d` exactly; the difference is in the table values
+  or the index computation. Also found: the jar applies `reducedTickDelay` to
+  `NearestAttackableTargetGoal`'s random interval (constructor bytecode: `randomInterval =
+  reducedTickDelay(10) = 5`), but the law's `Rule::Hunt` uses raw `TARGET_INTERVAL = 10`. This
+  doesn't affect the RNG state for the phantom seed (both take 1 LCG step) but is a latent bug.
+
 ## Verdicts at lane start
 
 | scenario | verdict | first parting |

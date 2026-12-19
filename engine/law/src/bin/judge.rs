@@ -158,13 +158,15 @@ enum Dim {
     End,
 }
 
-/// The jar's flat preset under every scenario: bedrock, two dirt, grass.
+/// The jar's flat preset under every scenario: bedrock, two dirt, grass. The margin covers the
+/// widest reach a body can put a block read at: an enderman's teleport spans 32 blocks from its
+/// position, and the position can sit at the box's edge, so 48 clears 32 + the box's own half.
 fn flat(world: &mut SimWorld<'_, BoxWorld>, lo: BlockPos, hi: BlockPos) -> Result<(), String> {
     let layers = [(-64, "minecraft:bedrock"), (-63, "minecraft:dirt"), (-62, "minecraft:dirt"), (-61, "minecraft:grass_block[snowy=false]")];
     for (y, s) in layers {
         let id = state(s)?;
-        for x in lo[0] - 16..=hi[0] + 16 {
-            for z in lo[2] - 16..=hi[2] + 16 {
+        for x in lo[0] - 48..=hi[0] + 48 {
+            for z in lo[2] - 48..=hi[2] + 48 {
                 world.set_cell_raw([x, y, z], id);
             }
         }
