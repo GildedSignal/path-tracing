@@ -162,6 +162,13 @@ pub struct Row {
     pub step: f32,
     /// `Attributes.JUMP_STRENGTH`, read by `LivingEntity.getJumpPower`.
     pub jump: f64,
+    /// `Attributes.SAFE_FALL_DISTANCE`, read by `LivingEntity.calculateFallPower`: the blocks a body
+    /// falls free before its landing is priced. The attribute's own default is 3.0; a kind whose
+    /// createAttributes overrides it (the horse family and the camel at 6.0) reads its own.
+    pub safe_fall: f64,
+    /// `Attributes.FALL_DAMAGE_MULTIPLIER`, read by `LivingEntity.calculateFallDamage`: the attribute's
+    /// default is 1.0; the horse family and the camel override it at 0.5.
+    pub fall_mult: f64,
     /// `EntityTypes.<kind>.sized(width, height)`.
     pub width: f32,
     pub height: f32,
@@ -290,6 +297,8 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         follow: f64::from_bits(bits(row, column(b"follow_range"))),
         step: f64::from_bits(bits(row, column(b"step_height"))) as f32,
         jump: f64::from_bits(bits(row, column(b"jump_strength"))),
+        safe_fall: f64::from_bits(bits(row, column(b"safe_fall_distance"))),
+        fall_mult: f64::from_bits(bits(row, column(b"fall_damage_multiplier"))),
         width: f32::from_bits(bits(row, column(b"width")) as u32),
         height: f32::from_bits(bits(row, column(b"height")) as u32),
         eye: f32::from_bits(bits(row, column(b"eye")) as u32),

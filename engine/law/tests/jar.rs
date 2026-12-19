@@ -4879,6 +4879,27 @@ fn mount_jump_strength_is_the_attribute_default_unless_the_kind_overrides() {
     assert_eq!(MountState::horse().jump_strength_attribute.to_bits(), 0x3fe6666666666666u64, "the horse's own 0.7d");
 }
 
+/// The fall price reads the body's own two attributes, not three hardcoded blocks:
+/// `LivingEntity.calculateFallDamage @4579-4595` floors `(distance + 1e-6 - SAFE_FALL_DISTANCE) *
+/// (double) multiplier * FALL_DAMAGE_MULTIPLIER` — negative powers floor negative and `causeFallDamage
+/// @81-83` gates `i > 0`, so under the safe distance there is no hurt. The old inline copy in sim.rs
+/// hardcoded safe 3.0 and dropped the multiplier; the horse family and the camel override both
+/// attributes (6.0 and 0.5, `AbstractHorse.createBaseHorseAttributes` @37-52), which is where the two
+/// copies parted. Every kind the law can judge today carries the defaults, so the change is
+/// bit-identical there and the differing values are pinned here.
+#[test]
+fn fall_price_reads_the_bodys_own_attributes() {
+    use law::core::fall_damage_price;
+    assert_eq!(fall_damage_price(5.0, 1.0, 6.0, 0.5), -1, "under the safe distance the jar floors a negative power: no hurt");
+    assert_eq!(fall_damage_price(10.0, 1.0, 6.0, 0.5), 2, "ten blocks on a horse: floor(4.000001 * 0.5)");
+    assert_eq!(fall_damage_price(10.0, 1.0, 3.0, 1.0), 7, "ten blocks on a default body");
+    let (_, horse) = law::mob::row("minecraft:horse").expect("the horse row");
+    assert_eq!(horse.safe_fall.to_bits(), 0x4018000000000000u64, "SAFE_FALL_DISTANCE 6.0");
+    assert_eq!(horse.fall_mult.to_bits(), 0x3fe0000000000000u64, "FALL_DAMAGE_MULTIPLIER 0.5");
+    let (_, cow) = law::mob::row("minecraft:cow").expect("the cow row");
+    assert_eq!((cow.safe_fall, cow.fall_mult), (3.0, 1.0), "the defaults every scheduled kind carries");
+}
+
 // ---------------------------------------------------------------------------
 // mining: the destroy-speed chain, the tool rule scans and the break gates, as rows
 // ---------------------------------------------------------------------------

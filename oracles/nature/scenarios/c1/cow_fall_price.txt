@@ -1,0 +1,13 @@
+# A cow dropped onto stone prices its landing through `LivingEntity.calculateFallDamage`: the fall
+# distance plus 1e-6, less the body's SAFE_FALL_DISTANCE attribute, times the block's multiplier,
+# times FALL_DAMAGE_MULTIPLIER, floored — `core::fall_damage_price`, the one copy the player's land
+# and the sim's living pass now share. A cow carries the attributes' defaults (3.0 and 1.0), so the
+# price is the number the old inline copy hardcoded: this scenario guards the shared formula against
+# the default row. The kinds whose attributes differ (horse, camel: 6.0 and 0.5) carry no schedule,
+# so nature cannot judge them yet — their random parts at the first tick, the `warden_stand` gap —
+# and their values are pinned in `tests/jar.rs` instead.
+box -3 -2 -3 18 16 18
+ticks 40
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:cow 7.5 12 7.5 0 0 0 0
