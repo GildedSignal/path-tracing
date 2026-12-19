@@ -120,7 +120,7 @@ blaze_still.txt PASS
 boat_drop.txt PASS
 boat_on_water.txt PASS
 bow_full_draw.txt PASS
-bow_threshold_shot-min.txt FAIL
+bow_threshold_shot-min.txt PASS
 bow_threshold_shot.txt PASS
 box_01-min.txt PASS
 box_01.txt PASS
@@ -284,8 +284,8 @@ drop_wire_then_torch.txt PASS
 effect_instant_damage_hurts.txt PASS
 effect_poison_bites.txt PASS
 effect_saturation_feeds.txt PASS
-egg_throw_hatch-min.txt FAIL
-egg_throw_hatch.txt FAIL
+egg_throw_hatch-min.txt PASS
+egg_throw_hatch.txt PASS
 end_arena-min.txt FAIL
 end_arena.txt FAIL
 end_arena_wide.txt FAIL
