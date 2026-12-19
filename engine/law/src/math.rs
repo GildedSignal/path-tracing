@@ -107,6 +107,13 @@ pub trait RandomSource {
     fn next_int(&mut self, bound: i32) -> i32;
     fn next_float(&mut self) -> f32;
     fn next_double(&mut self) -> f64;
+    /// `RandomSource.triangle(double, double) @0-17`: `center + spread * (nextDouble - nextDouble)`,
+    /// the first draw minus the second — the jar's own default method, so every generator answers it
+    /// the same way and no caller spells the two draws by hand.
+    fn triangle(&mut self, center: f64, spread: f64) -> f64 {
+        let (a, b) = (self.next_double(), self.next_double());
+        crate::basis::body::triangle(center, spread, [a, b])
+    }
 }
 
 impl RandomSource for JavaRandom {
@@ -200,12 +207,6 @@ impl JavaRandom {
     /// `RandomSource.nextIntBetweenInclusive(min, max)`: `nextInt(max - min + 1) + min`.
     pub fn next_int_between_inclusive(&mut self, min: i32, max: i32) -> i32 {
         self.next_int(max - min + 1) + min
-    }
-
-    /// `RandomSource.triangle(double, double)`: `center + spread * (nextDouble - nextDouble)`.
-    pub fn triangle(&mut self, center: f64, spread: f64) -> f64 {
-        let (a, b) = (self.next_double(), self.next_double());
-        crate::basis::body::triangle(center, spread, [a, b])
     }
 
     /// `RandomSource.triangle(float, float)`, in `f32`.

@@ -13,7 +13,7 @@
 
 use crate::basis::clock::{self, Crossing};
 use crate::effects::{EffectKind, MobEffectInstance, TickRule};
-use crate::math::{self, JavaRandom};
+use crate::math::{self, JavaRandom, RandomSource};
 use crate::weather::Difficulty;
 use crate::{Aabb, BlockPos, Vec3};
 
@@ -797,9 +797,11 @@ pub const BLAZE_BURST_INTERVAL: [i32; 3] = [60, 6, 100];
 pub const BLAZE_SHOT_SPREAD: f64 = 2.297;
 pub const BLAZE_CHASE_UNSEEN: i32 = 5;
 
-/// `customServerAiStep@0-105`: the height it holds is one triangle draw every hundred ticks; while the target's
-/// eyes are above its own plus that offset it rises by a third of the gap to `0.3`.
-pub fn blaze_hover(mut left: i32, offset: f32, random: &mut JavaRandom) -> (i32, f32) {
+/// `customServerAiStep@0-40`: the height it holds is one triangle draw every hundred ticks; while the target's
+/// eyes are above its own plus that offset it rises by a third of the gap to `0.3`. The draw is
+/// `random.triangle(0.5d, 6.891d)` @28-34, narrowed `d2f` @39 into `allowedHeightOffset`; the count
+/// decrements first (@2-7) and draws when it comes round (@14), re-armed at `bipush 100` @18.
+pub fn blaze_hover<R: RandomSource + ?Sized>(mut left: i32, offset: f32, random: &mut R) -> (i32, f32) {
     if due(&mut left) {
         (BLAZE_HOVER_PERIOD, random.triangle(BLAZE_HOVER_CENTRE, BLAZE_HOVER_SPREAD) as f32)
     } else {
