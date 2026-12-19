@@ -1,0 +1,16 @@
+# growth, cocoa by bonemeal: a player uses bone meal on a young cocoa pod on a jungle log. Random
+# ticks are the pod's own growth clock, but nature boots with `random_tick_speed 0`, so the bonemeal
+# use is the growth event a scenario can drive: `CocoaBlock.performBonemeal` ages the pod — the `B`
+# line's new age and the spent meal are the mechanic. (Sugar cane and cactus are not
+# BonemealableBlock in 26.2 and their random tick never fires here, so they have no drivable
+# growth event; wheat, bamboo, cocoa and sweet berry bush do.)
+box -3 -2 -3 18 8 18
+ticks 30
+seed 2728272827282728272
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:jungle_log
+set 9 1 8 minecraft:cocoa[age=0,facing=east]
+at 0 player 8.5 1 6.5 0 0
+at 0 hold 0 minecraft:bone_meal 16
+at 0 select 0
+at 5 use_on 9 1 8 up main

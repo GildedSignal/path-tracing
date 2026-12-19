@@ -1,0 +1,14 @@
+# growth, a wheat crop by bonemeal: a player uses bone meal on a wheat crop on dry farmland. With
+# `random_tick_speed 0` the crop's own clock never turns in nature, so the bonemeal use is the
+# growth event: `CropBlock.performBonemeal` grows the crop several ages at once — the `B` line's
+# new age and the spent meal are the mechanic.
+box -3 -2 -3 18 8 18
+ticks 30
+seed 2829282928292829282
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:farmland[moisture=0]
+set 8 2 8 minecraft:wheat[age=0]
+at 0 player 8.5 1 6.5 0 30
+at 0 hold 0 minecraft:bone_meal 16
+at 0 select 0
+at 5 use_on 8 2 8 up main
