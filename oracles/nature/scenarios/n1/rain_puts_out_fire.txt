@@ -1,0 +1,19 @@
+# weather, rain start reaching a cell: an old fire on bare stone is burning when the rain command
+# lands at tick 5. The command writes the sky's raining flag at once; the rain level then ramps
+# 0.01 a tick (`advanceWeatherCycle` runs even with `advance_weather false`) and `isRaining`
+# (rain level > 0.2) turns true about twenty ticks later. `FireBlock`'s own tick asks
+# `isNearRain` — rain puts a fire out with the draw `nextFloat() < 0.2 + age*0.03`
+# (`fire::rain_puts_out`), near-certain at age 15 — so the fire's `B` line and the level random's
+# `L` line at its tick (37 for this seed) are the mechanic. Rain itself draws nothing from the
+# level random. Stone below and no flammable neighbours keep the fire's own burn-out and spread
+# out of the reading. The weather is cleared at tick 45, after the fire's tick, and the level
+# ramps back to 0 by tick 85, so the next scenario the pool runs in the same server inherits no
+# sky.
+box -3 -2 -3 18 10 18
+ticks 90
+seed 3435343534343435343
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 set 8 1 8 minecraft:fire[age=15]
+at 0 player 8.5 1 5.5 0 0
+at 5 cmd weather rain 400
+at 45 cmd weather clear 400
