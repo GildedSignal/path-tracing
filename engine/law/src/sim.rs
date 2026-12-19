@@ -9433,48 +9433,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let listed = self.falling_ids.len();
         let born = std::mem::take(&mut self.falling_born_ids);
         self.falling_ids.extend(born);
-        // The crowd push's read of the bodies, built once a phase and kept current as each body
-        // ticks, so a push reads what the jar reads at the moment the entity ticks.
-        let mut contacts = std::mem::take(&mut self.scratch.contacts);
-        let mut crowd_index = std::mem::take(&mut self.scratch.crowd_index);
-        let mut active_boats = std::mem::take(&mut self.scratch.active_boats);
-        let mut neighbor_idx = std::mem::take(&mut self.scratch.neighbor_idx);
-        let mut neighbor_pairs = std::mem::take(&mut self.scratch.neighbor_pairs);
-        contacts.clear();
-        active_boats.clear();
-        if !self.living_ids.is_empty() {
-            active_boats.extend((0..self.boat_ids.len()).filter(|&bi| !self.boat_removed(bi)));
-            contacts.reserve(self.living_ids.len() + active_boats.len());
-            for i in 0..self.living_ids.len() {
-                contacts.push(self.living_contact_entity(i));
-            }
-            for &bi in &active_boats {
-                let b = &self.boat_body(bi).boat;
-                contacts.push(ContactEntity::boat(b.position, b.velocity));
-            }
-            crowd_index.rebuild(&contacts);
-        }
-        let mut crowd = Crowd {
-            contacts: &mut contacts,
-            index: &mut crowd_index,
-            boats: &active_boats,
-            living_len: self.living_ids.len(),
-            neighbor_idx: &mut neighbor_idx,
-            neighbor_pairs: &mut neighbor_pairs,
-        };
-        let mut walk = std::mem::take(&mut self.scratch.tick_walk);
-        walk.clear();
-        self.entities.visit_tick_order(|i| walk.push(i));
-        let mut counts = EntityCounts::default();
-        for &eidx in &walk {
-            self.tick_entity(eidx, &mut crowd, &mut counts);
-        }
-        self.scratch.tick_walk = walk;
-        self.scratch.contacts = contacts;
-        self.scratch.crowd_index = crowd_index;
-        self.scratch.active_boats = active_boats;
-        self.scratch.neighbor_idx = neighbor_idx;
-        self.scratch.neighbor_pairs = neighbor_pairs;
+        let counts = self.walk_entities();
         // `ServerLevel`'s list is `getAllEntities` at the tick's end: a body born in this tick and
         // discarded by it is not in that list at all — the fall it made is a block write and, at
         // most, a dropped item, and the trace names neither. Its index was handed to nobody, so the
@@ -9564,6 +9523,56 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             _ => {}
         }
+    }
+
+    /// The entity phase's one walk; a level with no body walks nothing and builds nothing.
+    fn walk_entities(&mut self) -> EntityCounts {
+        let mut counts = EntityCounts::default();
+        if self.entities.tick_order.active().is_empty() {
+            return counts;
+        }
+        // The crowd push's read of the bodies, built once a phase and kept current as each body
+        // ticks, so a push reads what the jar reads at the moment the entity ticks.
+        let mut contacts = std::mem::take(&mut self.scratch.contacts);
+        let mut crowd_index = std::mem::take(&mut self.scratch.crowd_index);
+        let mut active_boats = std::mem::take(&mut self.scratch.active_boats);
+        let mut neighbor_idx = std::mem::take(&mut self.scratch.neighbor_idx);
+        let mut neighbor_pairs = std::mem::take(&mut self.scratch.neighbor_pairs);
+        contacts.clear();
+        active_boats.clear();
+        if !self.living_ids.is_empty() {
+            active_boats.extend((0..self.boat_ids.len()).filter(|&bi| !self.boat_removed(bi)));
+            contacts.reserve(self.living_ids.len() + active_boats.len());
+            for i in 0..self.living_ids.len() {
+                contacts.push(self.living_contact_entity(i));
+            }
+            for &bi in &active_boats {
+                let b = &self.boat_body(bi).boat;
+                contacts.push(ContactEntity::boat(b.position, b.velocity));
+            }
+            crowd_index.rebuild(&contacts);
+        }
+        let mut crowd = Crowd {
+            contacts: &mut contacts,
+            index: &mut crowd_index,
+            boats: &active_boats,
+            living_len: self.living_ids.len(),
+            neighbor_idx: &mut neighbor_idx,
+            neighbor_pairs: &mut neighbor_pairs,
+        };
+        let mut walk = std::mem::take(&mut self.scratch.tick_walk);
+        walk.clear();
+        self.entities.visit_tick_order(|i| walk.push(i));
+        for &eidx in &walk {
+            self.tick_entity(eidx, &mut crowd, &mut counts);
+        }
+        self.scratch.tick_walk = walk;
+        self.scratch.contacts = contacts;
+        self.scratch.crowd_index = crowd_index;
+        self.scratch.active_boats = active_boats;
+        self.scratch.neighbor_idx = neighbor_idx;
+        self.scratch.neighbor_pairs = neighbor_pairs;
+        counts
     }
 
     /// One turn the calendar handed over. The entry has already left its column (the wheel spends it
