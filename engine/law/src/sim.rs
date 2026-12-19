@@ -6214,11 +6214,21 @@ impl<'a, W: World> SimWorld<'a, W> {
         // The draws are erased by the reseed, but the yaw survives in `yHeadRot`, and a cube's move
         // control derives its first direction from it ([`crate::mob::cube_control_yrot`]).
         let construction_yaw = crate::mob::row(entity.kind).map(|_| crate::mob::construction_yaw(&mut entity.random));
+        // A brain kind's construction continues on the body's own random after the uuid and yaw:
+        // the packages' seventeen `ShufflingList` randoms (seventeen unseeded-source turns, in
+        // package order), then the nine sensor delays (`Sensor.randomlyDelayStart`), then
+        // `registerBrainGoals`' schedule read at the construction game time. `adopt` re-seeds the
+        // body's random afterwards; the shuffling randoms and the sensor phases are not re-seeded.
+        let brain = crate::brain::def(entity.kind).map(|def| {
+            let (game_time, day_time) = (self.game_time, self.day_time);
+            crate::brain::Brain::new(def, &mut || self.unseeded_seed(), &mut entity.random, game_time, day_time)
+        });
         entity.mind = crate::mob::schedule(entity.kind).and(crate::mob::row(entity.kind)).map(|(_, row)| {
             let mut mind = crate::mob::Mob::new(row, entity.position, id);
             if let (Some(yaw), crate::mob::Control::Cube { .. }) = (construction_yaw, row.control) {
                 mind.control.yrot = crate::mob::cube_control_yrot(yaw);
             }
+            mind.brain = brain;
             mind
         });
         self.insert_living(id, entity)
@@ -8070,7 +8080,13 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         let mind = self.living_minds.get_mut(m_idx).expect("a body with a schedule thinks");
         (mind.position, mind.on_ground, mind.velocity, mind.y_rot) = (pos, on_ground, vel, yaw);
-        let jump = mind.think(schedule, &self.world, senses, rng);
+        let (game_time, day_time) = (self.game_time, self.day_time);
+        let jump = if mind.brain.is_some() {
+            let ctx = crate::mob::BrainCtx { level: &mut self.random, game_time, day_time };
+            mind.think_inner(schedule, &self.world, senses, rng, Some(ctx))
+        } else {
+            mind.think(schedule, &self.world, senses, rng)
+        };
         self.scratch.foes = foes;
         jump && water > 0.0 && (!on_ground || water > threshold)
     }

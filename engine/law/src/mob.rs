@@ -883,6 +883,9 @@ pub struct Mob {
     /// `AbstractCubeMob.wasOnGround` — the ground the last tick ended on, which the landing burst
     /// reads (`onGround() && !wasOnGround`). Written after the move, in the world's tick.
     pub was_on_ground: bool,
+    /// The Mojang Brain of a kind whose AI is a behavior tree rather than goal selectors
+    /// ([`crate::brain`]); `None` for every goal-selector kind.
+    pub brain: Option<crate::brain::Brain>,
 }
 
 impl Mob {
@@ -892,7 +895,7 @@ impl Mob {
             speed: 0.0, forward: 0.0, sideways: 0.0, jumping: false, no_jump_delay: 0, tick_count: 0, game_time: 0, id,
             no_action_time: 0, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, breathe: 1, wanted: None, target: None, pending_target: None,
             ticks_until_next_attack: 0, last_can_use_check: 0, attack_time: -1, see_time: 0, speed_modifier: 0.0,
-            control: ControlState::default(), chosen_degrees: 0.0, was_on_ground: false,
+            control: ControlState::default(), chosen_degrees: 0.0, was_on_ground: false, brain: None,
         }
     }
 
@@ -1341,6 +1344,22 @@ pub const SHEEP_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plai
     slot(8, MOVE | LOOK, Rule::LookAround),
 ]};
 
+/// The villager's row of cadences. Its AI is not goal selectors at all — `registerGoals` holds
+/// none — but a Brain ([`crate::brain`]), which ticks every tick rather than on the selector
+/// parity; the schedule carries only what `Mob.baseTick` and the tick chain still own: the
+/// ambient interval (`Mob.getAmbientSoundInterval`'s 80; no villager override), the voice
+/// (`Villager.getAmbientSound` is `VILLAGER_AMBIENT` while neither sleeping nor trading, so a hit
+/// spends `getVoicePitch`'s two floats), no burn, no height step, no `aiStep` draws.
+pub const VILLAGER_SCHEDULE: Schedule = Schedule {
+    ambient: 80,
+    voice: Voice::Plain,
+    burns: false,
+    height: 0,
+    ai_step_draws: 0,
+    targets: &[],
+    goals: &[],
+};
+
 /// `Wolf.registerGoals`: float 1, the leap 4 (`yd` 0.4f), the melee 5, the stroll 8, look 10 (eight),
 /// look around 10; the sit, the avoid-llama, the follow-owner, the breed and the beg draw nothing
 /// without an owner, a llama, a partner or a held bone. Its targets: owner-hurt-by 1, owner-hurt 2,
@@ -1511,6 +1530,7 @@ pub fn schedule(kind: &str) -> Option<&'static Schedule> {
         "slime" | "magma_cube" => Some(&SLIME_SCHEDULE),
         "ghast" => Some(&GHAST_SCHEDULE),
         "phantom" => Some(&PHANTOM_SCHEDULE),
+        "villager" => Some(&VILLAGER_SCHEDULE),
         _ => None,
     }
 }
@@ -1640,11 +1660,33 @@ fn ghast_can_reach(world: &impl World, m: &Mob, dir: Vec3) -> bool {
     })
 }
 
+/// The world side of a brain tick: the level's own random (`ServerLevel.random`), and the two
+/// clocks the schedule and the behaviors read (`Level.getGameTime` and the day time).
+pub struct BrainCtx<'a> {
+    pub level: &'a mut crate::math::JavaRandom,
+    pub game_time: i64,
+    pub day_time: i64,
+}
+
 impl Mob {
     /// One tick of a body nature runs up to its move: `Mob.baseTick`'s ambient sound, then
     /// [`Mob::ai`] over the kind's two selectors and [`Mob::steer`]. Returns whether `JumpControl`
     /// was asked to jump.
     pub fn think<R: RandomSource + ?Sized>(&mut self, s: &Schedule, world: &impl World, senses: Senses, r: &mut R) -> bool {
+        self.think_inner(s, world, senses, r, None)
+    }
+
+    /// [`Mob::think`] with the world side a brain kind's tick needs. A body carrying a
+    /// [`crate::brain::Brain`] runs it between the selectors and the controls, in
+    /// `Villager.customServerAiStep`'s order: `Brain.tick`, then the raid check.
+    pub fn think_inner<R: RandomSource + ?Sized>(
+        &mut self,
+        s: &Schedule,
+        world: &impl World,
+        senses: Senses,
+        r: &mut R,
+        brain: Option<BrainCtx>,
+    ) -> bool {
         let time = self.ambient;
         self.ambient += 1;
         if r.next_int(1000) < time {
@@ -1662,6 +1704,12 @@ impl Mob {
         }
         let senses = Senses { has_target_selector: !s.targets.is_empty(), ..senses };
         let float = self.ai(s.targets, s.goals, world, senses, r, &mut Step::default());
+        // A brain kind's `customServerAiStep`: `Brain.tick`, then `Villager.customServerAiStep`'s
+        // raid check — one `nextInt(100)` on the body's random every tick, whatever it answers.
+        if let (Some(ctx), Some(brain)) = (brain, self.brain.as_mut()) {
+            brain.tick(world, r, ctx.level, ctx.game_time, ctx.day_time, self.position, &senses);
+            r.next_int(100);
+        }
         // `Mob.serverAiStep`: `PathNavigation.tick`, then `customServerAiStep`, then the controls —
         // the one step a kind owns past its goals.
         if s.height > 0 {
