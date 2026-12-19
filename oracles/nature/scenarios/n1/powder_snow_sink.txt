@@ -1,0 +1,10 @@
+# powder_snow: a cow dropped into a four-deep powder snow column. A body inside powder snow is held
+# by the cell (`Entity.stuckSpeedMultiplier`, the law's `climb::Surface::keep_of`), sinks slowly
+# instead of free-falling, and freezes: `ticks_frozen` climbs one a tick in the `N` lines until the
+# body is fully frozen and the freeze damage starts taking Health.
+box -3 -2 -3 18 12 18
+ticks 200
+seed 7370737073707370737
+fill 0 0 0 15 0 15 minecraft:stone
+fill 8 1 8 8 4 8 minecraft:powder_snow
+at 0 summon minecraft:cow 8.5 8 8.5 0 0 0

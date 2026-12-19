@@ -1,0 +1,11 @@
+# powder_snow freeze on the scenario's player: the player stands inside two powder snow cells and
+# the server holds it there, so the whole trace is `Entity.baseTick`'s inside-block read — the
+# freeze collector (`core::server_freeze_step`): `TicksFrozen` climbs one a tick to fully frozen,
+# then the freeze damage takes Health on its own clock. A player's own state is judged exactly.
+box -3 -2 -3 18 8 18
+ticks 200
+seed 8480848084848084848
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:powder_snow
+set 8 2 8 minecraft:powder_snow
+at 0 player 8.5 1 8.5 0 0
