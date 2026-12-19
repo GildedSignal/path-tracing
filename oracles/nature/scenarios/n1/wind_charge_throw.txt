@@ -1,0 +1,12 @@
+# wind charge: a player throws a wind charge at a cow. `WindChargeItem.use` spawns the projectile
+# like a snowball's, and on the hit the wind burst knocks the bodies around it back — the
+# projectile's `E` lines and the cow's velocity and Health on the burst are the mechanic.
+box -3 -2 -3 18 10 18
+ticks 40
+seed 2425242524252425242
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:cow 12.5 1 8.5 0 0 0
+at 0 player 8.5 1 8.5 270 0
+at 0 hold 0 minecraft:wind_charge 8
+at 0 select 0
+at 2 use main
