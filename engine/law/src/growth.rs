@@ -625,7 +625,7 @@ pub struct Spread { pub at: BlockPos, pub state: StateId }
 fn face_property(dir: Direction) -> Option<&'static str> { (dir != Direction::Down).then(|| DIRECTION[dir as usize]) }
 
 /// Whether the cell holds a face toward `dir`.
-fn face(cell: StateId, dir: Direction) -> bool { face_property(dir).is_some_and(|property| cell.get(property) == Some("true")) }
+fn face(cell: StateId, dir: Direction) -> bool { face_property(dir).is_some_and(|property| cell.on(property)) }
 
 /// The cell with `dir`'s face turned on.
 fn put(cell: StateId, dir: Direction) -> StateId { cell.with(face_property(dir).expect("a vine's face"), "true") }

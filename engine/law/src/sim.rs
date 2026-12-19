@@ -2918,7 +2918,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 {
                     if let Some((ticks, priority)) = crate::redstone::observer_arms(
                         true,
-                        cell.get("powered") == Some("true"),
+                        cell.on("powered"),
                         self.has_scheduled_tick(pos, cell.block()),
                         false,
                     ) {
@@ -3107,7 +3107,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         ) {
                             self.rewrite(Some(queue), pos, cell, next, false, flags, recursion_left);
                         }
-                        if cell.get("waterlogged") == Some("true") {
+                        if cell.on("waterlogged") {
                             self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
                         }
                     }
@@ -3124,7 +3124,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                             let next = cell.with_bool(DIRECTION[direction as usize], side);
                             self.rewrite(Some(queue), pos, cell, next, false, flags, recursion_left);
                         }
-                        if cell.get("waterlogged") == Some("true") {
+                        if cell.on("waterlogged") {
                             self.schedule_fluid_tick(pos, FluidTickKind::Water, WATER_TICK_DELAY);
                         }
                     }
@@ -3146,7 +3146,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                                 && partner.get("part") != cell.get("part");
                             if other_half {
                                 let next =
-                                    cell.with_bool("occupied", partner.get("occupied") == Some("true"));
+                                    cell.with_bool("occupied", partner.on("occupied"));
                                 self.rewrite(Some(queue), pos, cell, next, false, flags, recursion_left);
                             } else {
                                 self.destroy_on_shape(Some(queue), pos, flags, recursion_left);
@@ -3410,10 +3410,9 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// is why a device answers on its `FACING` — that is the face the cell in front of it sees.
     fn device_signal(&self, pos: BlockPos, cell: StateId, dir: Direction) -> Option<u8> {
         let kind = BlockTickKind::of(cell.block())?;
-        let on = |property: &str| cell.get(property) == Some("true");
         Some(match kind {
             BlockTickKind::Repeater | BlockTickKind::Comparator => {
-                if !on("powered") || dir != cell.direction("facing") {
+                if !cell.on("powered") || dir != cell.direction("facing") {
                     return Some(0);
                 }
                 match kind {
@@ -3426,13 +3425,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                     _ => 15,
                 }
             }
-            BlockTickKind::Observer => u8::from(on("powered") && dir == cell.direction("facing")) * 15,
+            BlockTickKind::Observer => u8::from(cell.on("powered") && dir == cell.direction("facing")) * 15,
             BlockTickKind::Torch => {
                 let facing = match cell.get("facing") {
                     Some(_) => cell.direction("facing"),
                     None => Direction::Up,
                 };
-                crate::redstone::torch::wall_get_signal(on("lit"), facing, dir) as u8
+                crate::redstone::torch::wall_get_signal(cell.on("lit"), facing, dir) as u8
             }
             // A dispenser emits nothing: it is a machine, not a source.
             BlockTickKind::Dispenser => 0,
@@ -3445,7 +3444,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// The torch's two fields: `lit`, and the wall form's `facing` (`None` standing).
     fn torch_fields(&self, cell: StateId) -> (bool, Option<Direction>) {
         let wall = cell.get("facing").is_some();
-        (cell.get("lit") == Some("true"), wall.then(|| cell.direction("facing")))
+        (cell.on("lit"), wall.then(|| cell.direction("facing")))
     }
 
     /// `RedstoneTorchBlock.hasNeighborSignal @0-11` and `RedstoneWallTorchBlock`'s override: a torch
@@ -4234,7 +4233,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         if self.block_entities.places[at].1.left > 0 {
             return false;
         }
-        if self.cell(pos).get("enabled") != Some("true") {
+        if !self.cell(pos).on("enabled") {
             return false;
         }
         let mut moved = false;
@@ -5279,7 +5278,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 crate::redstone::diode_neighbor_schedule(
                     crate::redstone::repeater_game_delay(setting),
                     self.diode_locked(pos, cell),
-                    cell.get("powered") == Some("true"),
+                    cell.on("powered"),
                     self.diode_reads_on(pos, cell),
                     self.has_scheduled_tick(pos, cell.block()),
                     prioritize,
@@ -5298,7 +5297,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             BlockTickKind::Dispenser => {
                 let above = Direction::Up.relative(pos);
                 match crate::redstone::dispenser_neighbor_changed(
-                    cell.get("triggered") == Some("true"),
+                    cell.on("triggered"),
                     self.has_neighbor_signal(pos),
                     self.has_neighbor_signal(above),
                 ) {
@@ -5321,7 +5320,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             // (`redstone::owes(lit, !signal)`), which is one comparison and no state.
             BlockTickKind::Torch
                 if crate::redstone::owes(
-                    cell.get("lit") == Some("true"),
+                    cell.on("lit"),
                     !self.torch_has_neighbor_signal(pos, cell),
                 ) =>
             {
@@ -5330,7 +5329,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             // A lamp follows its signal: it lights in the tick that hears it, and owes a turn when
             // it goes dark (`redstone::lamp_edge`, the row the tick reads again).
             BlockTickKind::Lamp => {
-                let lit = cell.get("lit") == Some("true");
+                let lit = cell.on("lit");
                 match crate::redstone::lamp_edge(lit, self.has_neighbor_signal(pos)) {
                     crate::redstone::LampEdge::Light => {
                         let on = cell.with_bool("lit", true);
@@ -5355,8 +5354,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             // the light along (`redstone::copper_bulb::check_and_flip`). The sound the flip plays
             // draws nothing, so the row's third field is spent here unheard.
             BlockTickKind::CopperBulb => {
-                let lit = cell.get("lit") == Some("true");
-                let powered = cell.get("powered") == Some("true");
+                let lit = cell.on("lit");
+                let powered = cell.on("powered");
                 if let Some((lit, powered, _sound)) =
                     crate::block_hooks::copper_bulb_flip(lit, powered, self.has_neighbor_signal(pos))
                 {
@@ -9219,7 +9218,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         if cell.is_air() {
             return None;
         }
-        let fluid = if matches!(cell.kind(), CellState::Fluid { .. }) || cell.get("waterlogged") == Some("true") {
+        let fluid = if matches!(cell.kind(), CellState::Fluid { .. }) || cell.on("waterlogged") {
             100.0f32
         } else {
             0.0f32
@@ -9314,7 +9313,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let facing = Direction::BY_2D.into_iter()
             .find(|dir| crate::basis::cell::DIRECTION[*dir as usize] == cell.get("facing").unwrap_or_default())?;
         let state = crate::interact::BedState {
-            part, facing, occupied: cell.get("occupied").as_deref() == Some("true"),
+            part, facing, occupied: cell.on("occupied"),
         };
         let head = if part == crate::interact::BedPart::Foot { facing.relative(pos) } else { pos };
         let other_half_is_bed = self.cell(facing.opposite().relative(head)).block().name() == "red_bed";
@@ -9362,7 +9361,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let mut written = 0usize;
         for pos in std::mem::take(&mut self.block_entities.daylight_positions) {
             let cell = self.cell(pos);
-            let inverted = cell.get("inverted").as_deref() == Some("true");
+            let inverted = cell.on("inverted");
             let held = cell.get("power").and_then(|p| p.parse::<u8>().ok()).unwrap_or(0);
             if let Some((power, flags)) = crate::sensors::daylight::tick(held, crate::mob::sky_level(self.world(), pos, self.max_y), sky_darken, sun_angle, inverted) {
                 self.set_cell_with_flags(pos, cell.with("power", SMALL_INT_STR[power as usize]), flags);

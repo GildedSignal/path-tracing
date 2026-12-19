@@ -154,7 +154,7 @@ pub(crate) fn bucket_pickup_block(
             FlowKind::Water => (BucketContent::Water, BucketSound::PickupWater),
             FlowKind::Lava { .. } => (BucketContent::Lava, BucketSound::PickupLava),
         },
-        _ if cell.is_waterlogged_container() && cell.get("waterlogged") == Some("true") => {
+        _ if cell.is_waterlogged_container() && cell.on("waterlogged") => {
             let dry = cell.with_bool("waterlogged", false);
             events.push(CellEvent::SetBlock { pos, state: dry, flags: UPDATE_ALL });
             if !world.can_survive(pos, dry) {

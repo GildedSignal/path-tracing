@@ -8,13 +8,6 @@ use crate::interact::Direction;
 use crate::neighbor::update_flags;
 use crate::{Aabb, Axis, BlockPos, CollisionContext, Vec3, World};
 
-/// A state's boolean property, `false` where the block does not carry it: the one spelling of the
-/// read every guard, every scheduled turn and every rail makes of a row.
-#[inline]
-fn on(state: StateId, property: &str) -> bool {
-    state.get(property) == Some("true")
-}
-
 // ============================================================================
 // 1. Position-offset XZ collision (Mth.getSeed, Bamboo, Speleothem / SulfurSpike)
 // ============================================================================
@@ -524,7 +517,7 @@ pub fn evaluate_entity_inside(state: StateId, entity: HookEntityKind, ctx: HookC
         }
         // `DetectorRailBlock`: the press check, which itself decides whether anything moves.
         Hook::DetectorRail => detector_rail_entity_inside(
-            on(state, "powered"), ctx.detector_can_survive, ctx.detector_has_minecart,
+            state.on("powered"), ctx.detector_can_survive, ctx.detector_has_minecart,
         ).map(WorldHookAction::DetectorRailCheck),
         // The four bodies that read a world rather than a row: `world_hooks`' three sensor
         // trampolines and `big_dripleaf_entity_inside`. The row is what tells each of them it owns
@@ -552,14 +545,14 @@ pub fn evaluate_step_on(state: StateId, entity: HookEntityKind, ctx: HookContext
         Hook::SculkShrieker => {
             let player = entity == HookEntityKind::Player || ctx.shrieker_has_player_source;
             let silent = ctx.is_server_level && !ctx.is_client_side && state.rules().has_block_entity
-                && !on(state, "shrieking") && player;
+                && !state.on("shrieking") && player;
             silent.then_some(WorldHookAction::SculkShriek {
                 schedule_delay: SCULK_SHRIEKER_DELAY,
                 try_warn: ctx.shrieker_can_respond,
             })
         }
         // `RedStoneOreBlock`: an unlit ore lights, unless the stepper is careful.
-        Hook::RedStoneOre => (!ctx.stepping_carefully && !on(state, "lit"))
+        Hook::RedStoneOre => (!ctx.stepping_carefully && !state.on("lit"))
             .then_some(WorldHookAction::SetRedstoneOreLit { flags: update_flags::ALL }),
         // `TurtleEggBlock`: a permitted body takes one egg, or the block on the last.
         Hook::TurtleEgg => {
@@ -819,7 +812,7 @@ pub mod scheduled {
     /// `locked` (`isLocked`) and `should_turn_on` (`shouldTurnOn`) are the world's reads and the
     /// caller's; everything else is the state's.
     pub fn diode(state: StateId, locked: bool, should_turn_on: bool) -> Turn {
-        let powered = on(state, "powered");
+        let powered = state.on("powered");
         let setting = state.get("delay").and_then(|d| d.parse().ok()).unwrap_or(1);
         let facing = state.direction("facing").opposite();
         let tick = diode_tick(locked, powered, should_turn_on, repeater_game_delay(setting));
@@ -841,7 +834,7 @@ pub mod scheduled {
     /// a pulse that turned on owes its off at `OBSERVER` (`ObserverTick::PowerOn`'s `off_after`).
     pub fn observer(state: StateId) -> Turn {
         let facing = state.direction("facing").opposite();
-        let turn = match observer_tick(on(state, "powered")) {
+        let turn = match observer_tick(state.on("powered")) {
             ObserverTick::PowerOff => Turn::wrote(state.with_bool("powered", false)),
             ObserverTick::PowerOn { off_after } => Turn::owing(
                 Some((off_after, OBSERVER.1)),
@@ -856,7 +849,7 @@ pub mod scheduled {
     /// inventory — and is not this module's: what a **calendar** does with the turn is the field's
     /// end, which is here.
     pub fn dispenser(state: StateId) -> Turn {
-        if !on(state, "triggered") {
+        if !state.on("triggered") {
             return Turn::QUIET;
         }
         Turn { announce: Announce::Around, ..Turn::wrote(state.with_bool("triggered", false)) }
@@ -870,7 +863,7 @@ pub mod scheduled {
     /// because the next crossing is the one a neighbour's change schedules (`neighborChanged`),
     /// which is exactly why a torch loop is a *chain* and not a period the wheel has to hold.
     pub fn torch(state: StateId, signal: bool, toggles: &mut torch::Toggles, now: i64) -> Turn {
-        let lit = on(state, "lit");
+        let lit = state.on("lit");
         let tick = torch::tick(lit, signal, toggles, now);
         let moved = tick.lit != lit;
         let turn = if moved {
@@ -888,7 +881,7 @@ pub mod scheduled {
     /// lit lamp whose signal came back while its turn was owed stays lit — and the write carries
     /// `CLIENTS` alone (@36-37: `setBlock(…, 2)`), so nothing hears it: a lamp is the end of a wire.
     pub fn lamp(state: StateId, signal: bool) -> Turn {
-        match crate::redstone::lamp_edge(on(state, "lit"), signal) {
+        match crate::redstone::lamp_edge(state.on("lit"), signal) {
             crate::redstone::LampEdge::Darken => Turn::wrote(state.with_bool("lit", false)),
             _ => Turn::QUIET,
         }

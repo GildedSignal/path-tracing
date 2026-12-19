@@ -310,7 +310,7 @@ impl FrameGlyph {
             Self::Any => true,
             Self::Eye(facing) => {
                 state.block() == frame
-                    && state.get("eye") == Some("true")
+                    && state.on("eye")
                     && state.get("facing") == Some(DIRECTION[facing as usize])
             }
         }
@@ -377,7 +377,7 @@ pub fn fill_end_portal(world: &mut impl WorldMut, ring: &EndRing) -> [BlockPos; 
 /// nine cells otherwise.
 pub fn eye_opens_portal(world: &mut impl WorldMut, clicked: BlockPos) -> Option<[BlockPos; 9]> {
     let state = world.cell(clicked);
-    if state.block() != BlockId::of("end_portal_frame") || state.get("eye") == Some("true") {
+    if state.block() != BlockId::of("end_portal_frame") || state.on("eye") {
         return None;
     }
     world.set_flags(clicked, state.with_bool("eye", true), 2);
