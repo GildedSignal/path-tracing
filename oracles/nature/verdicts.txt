@@ -476,6 +476,7 @@ sheep_still.txt PASS
 short_pulse.txt PASS
 shulker_box_broken_by_piston-min.txt INERT
 shulker_box_broken_by_piston.txt PASS
+shulker_box_lid_lifts_cow-min.txt FAIL
 shulker_box_lid_lifts_cow.txt FAIL
 shulker_bullet_arc-min.txt PASS
 shulker_bullet_arc.txt PASS
@@ -527,9 +528,9 @@ up_under_sand-min.txt PASS
 up_under_sand.txt PASS
 upper_half_lever.txt PASS
 villager_finds_bed.txt FAIL
-villager_still-min-min.txt FAIL
-villager_still-min.txt FAIL
-villager_still.txt FAIL
+villager_still-min-min.txt PASS
+villager_still-min.txt PASS
+villager_still.txt PASS
 villager_wants_the_loaf.txt FAIL
 w7-10-min-min.txt INERT
 w7-10-min.txt INERT
