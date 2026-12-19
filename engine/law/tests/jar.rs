@@ -4863,6 +4863,22 @@ fn jar_mounts_breath_void() {
     assert_eq!((state.hurt_cooldown.remaining_ticks, state.hurt_cooldown.last_raw_hit.to_bits()), (0, 0.0f32.to_bits()));
 }
 
+/// The mounts' JUMP_STRENGTH bases, against the jar's attribute registration: `Attributes.<clinit>
+/// @514-539` registers jump_strength at 0.41999998688697815d (f32 0.42 widened) and
+/// `LivingEntity.createLivingAttributes` @69-72 adds it at that default, so a kind whose
+/// createAttributes adds no override rides at 0.42f widened — Pig (@0-21), Strider (@0-9) and
+/// HappyGhast (@0-57) add none; only AbstractHorse (@3-9, 0.7d) and Camel (@21-27, the same
+/// 0.41999998688697815d) override. The old BASES carried the horse's 0.7 on all three, a
+/// horse-row carry-over the jar proves wrong; `mob_kinds.tsv` carries the same bits.
+#[test]
+fn mount_jump_strength_is_the_attribute_default_unless_the_kind_overrides() {
+    use law::mounts::MountState;
+    for m in [MountState::pig(), MountState::strider(), MountState::happy_ghast(), MountState::camel()] {
+        assert_eq!(m.jump_strength_attribute.to_bits(), 0x3fdae147a0000000u64, "{:?} rides at 0.42f widened", m.kind);
+    }
+    assert_eq!(MountState::horse().jump_strength_attribute.to_bits(), 0x3fe6666666666666u64, "the horse's own 0.7d");
+}
+
 // ---------------------------------------------------------------------------
 // mining: the destroy-speed chain, the tool rule scans and the break gates, as rows
 // ---------------------------------------------------------------------------
