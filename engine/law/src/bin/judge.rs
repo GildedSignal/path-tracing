@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::process::ExitCode;
 
 use law::basis::cell::{lookup, StateId};
-use law::sim::{SimPlayer, SimWorld};
+use law::sim::SimWorld;
 use law::{BlockPos, BoxWorld, Vec3};
 
 struct Scenario {
@@ -271,7 +271,8 @@ impl<'a> Law<'a> {
                 p.input.pitch = pitch;
             }
             None => {
-                self.world.player = Some(SimPlayer::at(at, yaw, pitch));
+                // The law installs the player (its login takes an entity id, like every body).
+                self.world.place_player(at, yaw, pitch);
                 self.push("player", Held::Player);
             }
         }
