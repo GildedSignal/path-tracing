@@ -1,0 +1,11 @@
+# natural spawning, the despawn half: a zombie summoned 132 blocks from the scenario's player.
+# `Mob.checkDespawn` reads the nearest player every tick and a monster past its category's despawn
+# distance is discarded outright — the zombie's `E` line ending removed is the mechanic. The spawn
+# half is the harness's own doing: nature boots the server with `spawn_mobs false` (Nature.java),
+# so no scenario can show a natural spawn.
+box -3 -2 -3 150 8 18
+ticks 60
+seed 2324232423242324232
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 0 summon minecraft:zombie 140.5 1 8.5 0 0 0
