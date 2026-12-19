@@ -1,0 +1,15 @@
+# chiseled bookshelf: a player right-clicks the shelf's front face with a book in hand.
+# `ChiseledBookShelfBlock.useItemOn` takes the hit slot from the click's position on the face the
+# shelf faces (`SelectableSlotContainer.getHitSlot` — a click on any other face maps to no slot and
+# passes), writes the book into that slot and flips the block state's occupied bit — the `B` line
+# and the spent book in the player's inventory are the mechanic. A plain bookshelf has no use at
+# all; its only mechanic, enchanting power, reads a table's menu, which the trace holds no window into.
+box -3 -2 -3 18 8 18
+ticks 30
+seed 3132313231323132313
+fill 0 0 0 15 0 15 minecraft:stone
+set 0 1 0 minecraft:chiseled_bookshelf[facing=south]
+at 0 player 0.5 1 2.5 180 0
+at 0 hold 0 minecraft:book 1
+at 0 select 0
+at 5 use_on 0 1 0 south main
