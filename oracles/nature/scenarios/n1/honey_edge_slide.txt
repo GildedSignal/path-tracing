@@ -1,0 +1,13 @@
+# honey_block slide: a boat falling past a honey pillar's face with its box clipping the cell's
+# outer shell. Honey's collision column is inset a sixteenth (`Block.column(14, 0, 15)`), so a body
+# whose box overlaps only that shell falls freely while `HoneyBlock.entityInside` still fires:
+# `isSlidingDown` asks for feet under the column's top (cellY + 0.9375), a fall faster than 0.08,
+# and the centre past 0.4375 + half-width from the cell's centre — then `doSlideMovement` throttles
+# the fall to a slow slide down the face. A boat is one of the four kinds the effect names and
+# carries no AI, so the whole motion in the trace is the mechanic: free fall, then the slide.
+box -3 -2 -3 18 14 18
+ticks 80
+seed 5150151515151515151
+fill 0 0 0 15 0 15 minecraft:stone
+fill 8 1 8 8 5 8 minecraft:honey_block
+at 0 summon minecraft:oak_boat 9.66 10 8.5 0 0 0
