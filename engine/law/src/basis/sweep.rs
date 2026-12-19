@@ -12,8 +12,10 @@ use crate::{Aabb, Axis, CollisionContext, Vec3, VoxelShape, World};
 /// every 26.2 verdict; the witness tests drive [`Delta::MC_26_3`] by hand.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Delta {
-    /// `ThrownEnderpearl.onHit`: the landing transition carries `Relative.ROTATION` alone for a
-    /// server player and `Vec3.ZERO` for any other owner, so both branches zero the owner's velocity.
+    /// `ThrownEnderpearl.onHit`'s other-owner arm: 26.2's landing `TeleportTransition` carries the
+    /// owner's own `getDeltaMovement()` with no relatives, so a non-player owner keeps its velocity;
+    /// 26.3 carries `Vec3.ZERO`, so it is zeroed. The server-player arm zeroes in both releases — its
+    /// known movement is `lastKnownClientMovement` — and never reads this flag.
     pub momentum_reset: bool,
     /// `Entity.restituteMovementAfterCollisions`: the vertical bounce is refused at one gravity as
     /// well as under it (`-movement.y <= gravity`, was `<`).

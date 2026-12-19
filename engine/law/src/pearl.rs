@@ -10,7 +10,12 @@
 //! sets `pos` onto the hit point, and `ThrownEnderpearl.onHit` teleports the
 //! owner to `oldPosition()` (start-of-impact-tick position) with no clamp or
 //! chunk check, then calls `resetFallDistance()` before `hurtServer(5.0f)`.
-//! At DataVersion 5023, both landing branches zero the owner's velocity.
+//! A server player lands at rest in both releases: `PositionMoveRotation.of` reads
+//! `getKnownMovement()`, which `ServerPlayer` overrides to `lastKnownClientMovement` — zero until a
+//! client move packet arrives — and the transition's own delta is `Vec3.ZERO` (26.2 with
+//! `Relative.DELTA` relative, so known + zero; 26.3 with `Relative.ROTATION` alone). Any other owner
+//! keeps its `getDeltaMovement()` on 26.2 (no relatives) and is zeroed at DataVersion 5023;
+//! [`crate::basis::sweep::Delta::momentum_reset`] gates only that other-owner arm.
 
 use crate::basis::body::{facing, launch, lerp_rotation, trace, Hit, Medium, Order, Target, THROWABLE};
 use crate::math::wrap_degrees;
@@ -147,6 +152,8 @@ pub struct PearlLanding {
 }
 
 impl PearlLanding {
+    /// The other-owner arm's landing velocity — kept on 26.2, zeroed on 26.3. A server player never
+    /// reads this: that arm lands at rest in both releases (see [`pearl_tick_at`]).
     pub fn owner_velocity(self, before: Vec3) -> Vec3 {
         if self.reset_momentum { Vec3::default() } else { before }
     }
@@ -184,10 +191,13 @@ pub fn throwable_flight(world: &impl World, body: &mut PearlState, entities: &[T
     hit
 }
 
-/// [`pearl_tick`] at an explicit `DataVersion`: `ThrownEnderpearl.onHit`'s transition depends on the
-/// release alone. 26.2 hands it the owner's own velocity — `Relative.union(ROTATION, DELTA)` for a
-/// server player, `owner.getDeltaMovement()` for any other owner — and the owner keeps it; 26.3 hands
-/// `Relative.ROTATION` alone, or `Vec3.ZERO`, so both branches zero it ([`PearlLanding::reset_momentum`]).
+/// [`pearl_tick`] at an explicit `DataVersion`: `ThrownEnderpearl.onHit` builds the landing
+/// `TeleportTransition` per owner kind. A server player's transition carries `Vec3.ZERO` as its delta
+/// — 26.2 with `Relative.union(ROTATION, DELTA)`, so `calculateAbsolute` adds it to the known movement,
+/// which `ServerPlayer.getKnownMovement` answers as `lastKnownClientMovement` (zero until a client move
+/// packet arrives); 26.3 with `Relative.ROTATION` alone — so the player lands at rest in both releases.
+/// Any other owner's transition carries its own `getDeltaMovement()` with no relatives on 26.2 (kept)
+/// and `Vec3.ZERO` on 26.3 (zeroed); that arm alone is [`PearlLanding::reset_momentum`].
 pub fn pearl_tick_at(
     data_version: i32,
     world: &impl World,

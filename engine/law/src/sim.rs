@@ -7244,7 +7244,18 @@ impl<'a, W: World> SimWorld<'a, W> {
                     Some(PLAYER_OWNER) => {
                         if let Some(pl) = self.player.as_mut() {
                             pl.state.position = landing.teleport_pos;
-                            pl.state.velocity = landing.owner_velocity(pl.state.velocity);
+                                // `Entity.teleportSetPosition` writes the delta `calculateAbsolute`
+                                // answers, and for a player that is NOT the velocity it had:
+                                // `PositionMoveRotation.of(player)` reads `ServerPlayer.getKnownMovement`,
+                                // which is `lastKnownClientMovement` — `Vec3.ZERO`, written only by
+                                // `setKnownMovement` off a client move packet, which nature's mock
+                                // connection never sends. The transition carries `Vec3.ZERO` besides
+                                // (26.2 with `Relative.DELTA` relative, so known + zero; 26.3 with
+                                // `Relative.ROTATION` alone, so the zero absolute), and the landing
+                                // leaves the player at rest either way. A mob owner is the other arm:
+                                // its transition carries its own delta with empty relatives, so 26.2
+                                // keeps it and 26.3 zeroes it — [`PearlLanding::owner_velocity`].
+                                pl.state.velocity = Vec3::default();
                             if landing.reset_fall_distance {
                                 pl.state.fall_distance = 0.0;
                             }
