@@ -1,0 +1,10 @@
+# TNT primed by redstone: a TNT block sits unpowered until a redstone block is written beside it at
+# tick 5. The placement's neighbour updates reach `TntBlock.neighborChanged`, which primes the block
+# — the cell empties and a primed TNT body takes its place, fuse burning — so the `B` line, the new
+# `E` body and the later crater are the mechanic.
+box -3 -2 -3 18 10 18
+ticks 120
+seed 3334333433333334333
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:tnt
+at 5 set 9 1 8 minecraft:redstone_block
