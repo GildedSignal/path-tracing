@@ -1,0 +1,13 @@
+# scaffolding distance relaxation: a supported column with a horizontal arm whose cells all carry
+# distance 0. `distance` is the horizontal step count to the nearest support (`ScaffoldingBlock`'s
+# support read, the law's `place::scaffolding_state`): the column on the stone keeps 0, the arm cell
+# hanging over air relaxes to 1 with bottom set, and the far arm cell follows — the placement's own
+# scheduled tick writes the corrected states in the `B` lines.
+box -3 -2 -3 18 8 18
+ticks 40
+seed 1213121312121312121
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:scaffolding[distance=0,bottom=false]
+set 8 2 8 minecraft:scaffolding[distance=0,bottom=false]
+set 9 2 8 minecraft:scaffolding[distance=0,bottom=false]
+set 10 2 8 minecraft:scaffolding[distance=0,bottom=false]
