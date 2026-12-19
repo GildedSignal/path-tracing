@@ -141,8 +141,28 @@ identical RNG state at tick 10, the same `canUse` calls should draw the same ran
 divergence means either the AI parity (`(tickCount + id) % 2`) differs — the law's entity ID
 has different parity than nature's — or nature's FleeSun preconditions failed at tick 11
 (skeleton no longer on fire, or sky not visible). Nature's trace shows Fire=154 at tick 11, so
-`isOnFire()` is true. Unresolved this lane; the entity-ID parity hypothesis could not be
-confirmed or refuted without deeper instrumentation.
+`isOnFire()` is true.
+
+**Entity-ID parity ruled out.** The jar's `Entity.getId()` throws on id=0 ("Tried to access
+entity ID before ID assignment"), so the first assigned ID is >= 1. The law's
+`take_entity_id()` starts `next_entity_id` at 0, increments first, returns 1 — the first entity
+gets ID 1 in both. The AI parity formula `(tickCount + getId()) % 2 == 0 || tickCount <= 1`
+matches the law's `ai_turn` exactly (verified against `Mob.serverAiStep` bytecode). With both
+at ID 1 (odd), whole turns fall on odd ticks in both.
+
+**FleeSun pre-condition analysis.** Nature's tick 10→11 draws exactly 9 steps (verified:
+state[10] + 9 LCG steps = state[11]). A whole turn without FleeSun's getHidePos draws ~8-9
+steps; with getHidePos it draws 38 (30 from getHidePos's 10 candidates × 3 nextInts). Nature
+draws 9, so FleeSun's `canUse()` returned false BEFORE `setWantedPos()` — one of the 5
+pre-conditions failed. The jar's `FleeSunGoal.canUse()` checks: (1) no target, (2)
+`level.isBrightOutside()`, (3) `mob.isOnFire()`, (4) `level.canSeeSky(blockPosition())`,
+(5) head slot empty. The skeleton is on fire (Fire=154, which requires `isSunBurnTick()` →
+`isBrightOutside() && canSeeSky()`), so conditions 2-4 must pass. No target, no helmet in the
+trace NBT. All 5 should pass — yet nature's canUse returns false. The law's `Rule::FleeSun`
+models conditions 1-4 as `self.target.is_some() || !s.sky.0 || !s.on_fire || !s.sky.1`, where
+`s.sky.0` is `sky_level >= DAYLIGHT` (geometric block check) and the jar's `isBrightOutside()`
+is `getSkyDarken() < 4` (time-of-day check). These are different mechanisms that could diverge.
+Unresolved this lane.
 
 ### zombie_into_water — 61 extra LCG steps at tick 35 (root cause unresolved)
 
