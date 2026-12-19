@@ -13,19 +13,27 @@ enderman_in_water, phantom_air, phantom_air-min pass bit-exact.
   the jar's `randomTeleport` destination validation (`noCollision` + `!containsAnyLiquid` +
   restore-on-failure) to sim.rs — correct port of `LivingEntity.randomTeleport` regardless of
   whether it was the triggering gap.
-- **phantom_air / phantom_air-min: port in progress, not yet bit-exact.** Ported
+- **phantom_air / phantom_air-min: port attempted, not bit-exact; reverted.** Ported
   `PhantomMoveControl` (`steer_phantom`), `PhantomCircleAroundAnchorGoal` (`Rule::PhantomCircle`,
   `phantom_select_next`, `phantom_circle_tick`), `Control::Phantom`, `flying: true` on the row, and
-  the schedule entry. The phantom now moves in the right direction with the right yaw (-4.0) and
-  the RNG states match nature exactly through tick 1 (8 LCG steps, verified draw-by-draw). The
-  remaining gap is in the velocity magnitudes: the law's `math::cos`/`math::sin`/`math::atan2`
-  lookup tables return slightly different f32 values than the jar's `Mth.cos`/`Mth.sin`/`Mth.atan2`
-  for the angles involved (e.g. cos(86°): law 0.06983511 vs jar ~0.06976). The `SIN_SCALE`
-  constant matches the jar's `10430.378350470453d` exactly; the difference is in the table values
-  or the index computation. Also found: the jar applies `reducedTickDelay` to
-  `NearestAttackableTargetGoal`'s random interval (constructor bytecode: `randomInterval =
+  the schedule entry, plus the `RandomSource::next_boolean` infrastructure. Verified line-by-line
+  against the bytecode: `steer_phantom`, `phantom_select_next`, `phantom_circle_tick`, `start()`,
+  `Mth.approach`/`approachDegrees`/`degreesDifference`/`wrapDegrees`, and the `sin.bin` table all
+  match the jar exactly (sin.bin entries verified bit-for-bit against `(float)Math.sin(i /
+  10430.378350470453D)`). The RNG matches nature through tick 1 (8 LCG steps). The phantom moves in
+  the right direction with the right yaw (-4.0). The remaining gap is in the velocity magnitudes.
+  **Key finding:** with the anchor at `blockPosition()` (current law behavior, matching the trace's
+  `anchor_pos [20487,5,7]`), the tick-1 x parting is 0.00027. With the anchor at
+  `blockPosition().above(5)` (what `finalizeSpawn` would set), the parting drops to 0.0000068 —
+  40x closer. This strongly suggests nature's anchor is at `above(5)`, but the Nature harness's
+  `summon` op does not call `finalizeSpawn` (verified: `type.create` → factory, `addFreshEntity` →
+  `addEntity` → `entityManager.addNewEntity`, none call `finalizeSpawn`), and the trace shows
+  `anchor_pos [20487,5,7]` (changed at tick 1, meaning it was null at tick 0 and set by
+  `selectNext`). The contradiction is unresolved. Also found: the jar applies `reducedTickDelay`
+  to `NearestAttackableTargetGoal`'s random interval (constructor bytecode: `randomInterval =
   reducedTickDelay(10) = 5`), but the law's `Rule::Hunt` uses raw `TARGET_INTERVAL = 10`. This
   doesn't affect the RNG state for the phantom seed (both take 1 LCG step) but is a latent bug.
+  All phantom WIP changes reverted; only this finding is committed.
 
 ## Verdicts at lane start
 
