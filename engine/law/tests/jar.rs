@@ -3580,9 +3580,9 @@ fn jar_cauldron_and_redstone() {
                 let exp_upd = bit(c[5]);
                 let exp_sched = parse_sched(c[6]);
                 let expected = match (exp_trig, exp_upd, exp_sched) {
-                    (true, true, Some((4, TickPriority::Normal))) => DispenserEdge::Arm { dispense_after: 4 },
-                    (false, true, None) => DispenserEdge::Disarm,
-                    (_, false, None) => DispenserEdge::NoChange,
+                    (true, true, Some((4, TickPriority::Normal))) => Edge::Arm { after: 4 },
+                    (false, true, None) => Edge::Disarm,
+                    (_, false, None) => Edge::NoChange,
                     other => panic!("unexpected dispenser edge {other:?} in {row}"),
                 };
                 assert_eq!(

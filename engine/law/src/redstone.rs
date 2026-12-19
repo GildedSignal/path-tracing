@@ -12,7 +12,7 @@
 //! | `observer_arms` → `observer_tick` | `clock` | a pulse: arm at `OBSERVER`, off at `OBSERVER` |
 //! | `torch` | `clock` + `cell` | toggle `2`, window `8 in 60`, restart `160`; the blanked face |
 //! | `comparator` (five rules) | `cell` + `clock` | a *level* where a repeater carries a bit; `COMPARE` / `SUBTRACT`; `COMPARATOR`'s priority; the stored level and the notify |
-//! | `lamp_edge`, `copper_bulb` | `clock` + `cell` | a darkening owes `4` (the lighting is the same tick); a flip owes a crossing of delay zero |
+//! | the lamp's darkening (`edge`), `copper_bulb` | `clock` + `cell` | a darkening owes `4` (the lighting is the same tick); a flip owes a crossing of delay zero |
 //! | `dispenser_neighbor_changed`, `crafter` | `clock` + `cell` + `body` | the quasi-connectivity read; the `4`-tick arm, the `6`-tick hold, the front it spits through |
 //! | `Control`, `control_input`, `diode` | `cell` | five branches; the two side cells, the front read, the face it answers on, its lock |
 //! | `target`, `daylight` | `ray` + `clock`, `clock` + `cell` | the hit's radial offset (`20` / `8`); the sun's phase and the level map |
@@ -35,6 +35,29 @@ pub(crate) const fn binary_signal(active: bool) -> u8 { if active { 15 } else { 
 /// still still fires.
 #[inline]
 pub const fn owes(field: bool, input: bool) -> bool { field != input }
+
+/// The one edge every device reads, answered as what the disagreeing cell does: [`owes`] is the
+/// crossing, a rising input arms a turn `after` `delay` ticks, a falling one disarms, and a field
+/// that already agrees owes nothing. The dispenser's and the crafter's `neighborChanged` are this
+/// row at their own delays; the note, the bulb, the bell, the lamp and the openables' toggle read
+/// the same crossing at a delay of zero and map the answer to their own payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    NoChange,
+    Arm { after: i32 },
+    Disarm,
+}
+
+/// `DispenserBlock.neighborChanged`@0-113's and `CrafterBlock.neighborChanged`@0-128's one edge:
+/// the input read and the arm's delay are the caller's, the crossing and its answer are this.
+#[inline]
+pub const fn edge(field: bool, input: bool, delay: i32) -> Edge {
+    match owes(field, input) {
+        false => Edge::NoChange,
+        true if input => Edge::Arm { after: delay },
+        true => Edge::Disarm,
+    }
+}
 
 /// What a cell answers a **control input** query with — the read a diode's side input and a
 /// repeater's lock are both made of (`DiodeBlock.getAlternateSignal` @0-67 asks it twice).
@@ -85,8 +108,11 @@ pub const fn signal_on(powered: bool, face: crate::neighbor::Direction, query: c
     signal_on_face(binary_signal(powered), face, query) as i32
 }
 
-/// `BlockState.isSignalSource`'s whole answer, `15` or `0`: a torch, a bulb, a lectern, a rod and a
-/// pressed rail all read it, so each module's `own_signal` is this row and not a spelling of its own.
+/// `BlockState.isSignalSource`'s whole answer, `15` or `0`: a torch, a bulb, a lectern, a rod, a
+/// pressed rail, a repeater (`RepeaterBlock.getOutputSignal` is `DiodeBlock`'s `@0-2`) and a
+/// jukebox (`JukeboxBlock.ownSignal@0-39`: fifteen while a song is loaded, a record whose song has
+/// stopped is not a signal) all read it, so each module's `own_signal` is this row and not a
+/// spelling of its own.
 #[inline]
 pub const fn own_signal(powered: bool) -> i32 { binary_signal(powered) as i32 }
 
@@ -121,25 +147,6 @@ pub const LAMP: Delay = (4, TickPriority::Normal);
 pub const LECTERN: Delay = (2, TickPriority::Normal);
 /// `LightningRodBlock.onLightningStrike @28-33`: a strike powers the rod for `ACTIVATION_TICKS` (`8`).
 pub const LIGHTNING_ROD: Delay = (8, TickPriority::Normal);
-
-/// What a **redstone lamp** owes on hearing a neighbour (`RedstoneLampBlock.neighborChanged @8-64`): a dark
-/// lamp with a signal lights in the same tick, a lit lamp that lost it owes [`LAMP`]'s turn, and agreement
-/// owes nothing. `tick` is the same row read once more (`@0-40`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LampEdge {
-    Light,
-    Darken,
-    NoChange,
-}
-
-#[inline]
-pub const fn lamp_edge(lit: bool, signal: bool) -> LampEdge {
-    match (lit, signal) {
-        (false, true) => LampEdge::Light,
-        (true, false) => LampEdge::Darken,
-        _ => LampEdge::NoChange,
-    }
-}
 
 /// `RepeaterBlock.getDelay` (`@0-15`): `DELAY * 2` game ticks (setting `1..=4` → `2..=8`).
 #[inline]
@@ -273,11 +280,6 @@ pub mod diode {
         if changed_axis_is_lateral && !client_side { Some(locked) } else { None }
     }
 
-    /// `RepeaterBlock.getOutputSignal` is `DiodeBlock`'s @0-2, `15`: a repeater's `ownSignal` is a bit
-    /// wearing a level's clothes. A comparator's is its block entity's stored level instead.
-    #[inline]
-    pub const fn repeater_own_signal(powered: bool) -> i32 { if powered { 15 } else { 0 } }
-
     /// `RepeaterBlock.useWithoutItem` @0-35: `DELAY` cycles `1 -> 2 -> 3 -> 4 -> 1`, and only a player
     /// who may build can turn it. `RepeaterBlock.getDelay` @0-15 is that setting doubled.
     #[inline]
@@ -316,27 +318,15 @@ pub const fn observer_tick(powered: bool) -> ObserverTick {
 }
 
 /// `DispenserBlock.neighborChanged` (`@0-113`): the dispenser's input is read at `pos` and at
-/// `pos.above()` (quasi-connectivity `@10-16`); the edge is the same [`owes`] as the repeater's, at
-/// `+4 NORMAL` (`@54-55`), and it writes `TRIGGERED` with `flags=2` (`@75`, `@109`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DispenserEdge {
-    Arm { dispense_after: i32 },
-    Disarm,
-    NoChange,
-}
-
+/// `pos.above()` (quasi-connectivity `@10-16`); the edge is [`edge`] at `+4 NORMAL` (`@54-55`), and
+/// it writes `TRIGGERED` with `flags=2` (`@75`, `@109`).
 #[inline]
 pub const fn dispenser_neighbor_changed(
     triggered: bool,
     signal_at_dispenser: bool,
     signal_at_cell_above: bool,
-) -> DispenserEdge {
-    let powered = signal_at_dispenser || signal_at_cell_above;
-    match owes(triggered, powered) {
-        false => DispenserEdge::NoChange,
-        true if powered => DispenserEdge::Arm { dispense_after: DISPENSER.0 },
-        true => DispenserEdge::Disarm,
-    }
+) -> Edge {
+    edge(triggered, signal_at_dispenser || signal_at_cell_above, DISPENSER.0)
 }
 
 /// `RedstoneTorchBlock` / `RedstoneWallTorchBlock` (`2`-tick delay, `8`-in-`60` burnout, `160`-tick restart).
@@ -644,12 +634,15 @@ pub mod note {
     #[inline]
     pub const fn cycle(note: i32) -> i32 { if note < MAX_NOTE { note + 1 } else { MIN_NOTE } }
 
-    /// `NoteBlock.neighborChanged` @0-59: the `POWERED` edge is [`super::owes`] with no delay at all, the
+    /// `NoteBlock.neighborChanged` @0-59: the `POWERED` edge is [`super::edge`] with no delay at all, the
     /// note plays on the rising edge only, and `POWERED` is written with flags `3` on both. The answer is
     /// `(the value written, whether it sounds)`, and `None` is a settled cell.
     #[inline]
     pub const fn power_edge(powered: bool, has_signal: bool) -> Option<(bool, bool)> {
-        if super::owes(powered, has_signal) { Some((has_signal, has_signal)) } else { None }
+        match super::edge(powered, has_signal, 0) {
+            super::Edge::NoChange => None,
+            _ => Some((has_signal, has_signal)),
+        }
     }
 }
 
@@ -662,8 +655,11 @@ pub mod copper_bulb {
     /// the rising edge (`!powered && signal`) flips `LIT`.
     #[inline]
     pub const fn check_and_flip(lit: bool, powered: bool, signal: bool) -> Option<(bool, bool)> {
-        if !super::owes(powered, signal) { return None; }
-        Some((if powered { lit } else { !lit }, signal))
+        match super::edge(powered, signal, 0) {
+            super::Edge::NoChange => None,
+            super::Edge::Arm { .. } => Some((!lit, true)),
+            super::Edge::Disarm => Some((lit, false)),
+        }
     }
 
     /// `CopperBulbBlock.getAnalogOutputSignal @0-26`: `15` when `lit`, `0` when dark.
@@ -673,40 +669,19 @@ pub mod copper_bulb {
 /// `CrafterBlock`: a cell with nine seats that, on a `TRIGGERED` rising edge, waits four ticks, crafts
 /// once, and throws what it made out of its front face.
 ///
-/// It is four existing rows and one new shape: the arm is [`super::owes`] with `CRAFTER`'s delay, the
-/// disarm writes **two** properties (a crafter that loses its signal while `CRAFTING` must not look
-/// busy), the craft sets a six-tick hold `clock::Cooldown` reads, and the throw is a body's first
-/// position and velocity. The recipe is *not* here: which grid makes what is the game's data.
+/// It is four existing rows and one new shape: the arm is [`super::edge`] with `CRAFTER`'s delay
+/// (`@39-74`: `scheduleTick(pos, this, 4)` first, then `TRIGGERED=true` (flags `2`) and the block
+/// entity's own triggered bit — the entry is queued before the state is written), the disarm writes
+/// **two** properties (`@87-125`: `TRIGGERED=false` **and** `CRAFTING=false`, flags `2`; the block
+/// entity is cleared too, so a crafter disarmed mid-craft drops the craft), the craft sets a
+/// six-tick hold `clock::Cooldown` reads, and the throw is a body's first position and velocity.
+/// The recipe is *not* here: which grid makes what is the game's data.
 pub mod crafter {
     use crate::basis::body::triangle;
     use crate::basis::clock::Cooldown;
     use crate::neighbor::Direction;
     use crate::shapes::Axis;
     use crate::Vec3;
-
-    /// `CrafterBlock.neighborChanged` @0-128: the same edge as every other device, and the only one
-    /// whose disarm writes two properties.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Edge {
-        /// `@39-74`: `scheduleTick(pos, this, 4)` first, then `TRIGGERED=true` (flags `2`) and the
-        /// block entity's own triggered bit — the entry is queued before the state is written.
-        Arm { after: i32 },
-        /// `@87-125`: `TRIGGERED=false` **and** `CRAFTING=false` (flags `2`); the block entity is
-        /// cleared too. A crafter disarmed mid-craft drops the craft.
-        Disarm,
-        /// The field already agrees with its input.
-        NoChange,
-    }
-
-    /// `CrafterBlock.neighborChanged` @0-128.
-    #[inline]
-    pub const fn edge(triggered: bool, has_signal: bool) -> Edge {
-        match super::owes(triggered, has_signal) {
-            false => Edge::NoChange,
-            true if has_signal => Edge::Arm { after: super::CRAFTER.0 },
-            true => Edge::Disarm,
-        }
-    }
 
     /// `CrafterBlock.dispenseFrom` @104-108: `setCraftingTicksRemaining(6)` — the craft is *shown* 6 ticks.
     pub const CRAFTING_TICKS: i32 = 6;
@@ -1329,10 +1304,9 @@ pub mod bell {
 
     #[inline]
     pub const fn neighbor_changed(powered: bool, has_signal: bool) -> Option<Edge> {
-        if super::owes(powered, has_signal) {
-            Some(Edge { ring: has_signal, powered: has_signal, flags: WRITE_FLAGS })
-        } else {
-            None
+        match super::edge(powered, has_signal, 0) {
+            super::Edge::NoChange => None,
+            _ => Some(Edge { ring: has_signal, powered: has_signal, flags: WRITE_FLAGS }),
         }
     }
 

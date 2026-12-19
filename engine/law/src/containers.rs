@@ -484,10 +484,6 @@ pub fn set_item(empty: bool, playable: bool) -> Record {
     Record { has, plays: has && playable }
 }
 
-/// `JukeboxBlock.ownSignal@0-39`: fifteen while a song is loaded, nothing otherwise. A record still
-/// in the seat whose song has stopped is not a signal.
-pub fn own_signal(playing: bool) -> i32 { if playing { 15 } else { 0 } }
-
 /// `JukeboxBlockEntity.getComparatorOutput@0-36`: the song's own `comparatorOutput`, or nothing when
 /// the seat holds no song at all.
 pub fn song_signal(song: Option<i32>) -> i32 { song.unwrap_or(0) }

@@ -5301,19 +5301,19 @@ impl<'a, W: World> SimWorld<'a, W> {
                     self.has_neighbor_signal(pos),
                     self.has_neighbor_signal(above),
                 ) {
-                    crate::redstone::DispenserEdge::Arm { dispense_after } => {
+                    crate::redstone::Edge::Arm { after } => {
                         // The edge writes `TRIGGERED` in the tick it arms the turn
                         // (`DispenserBlock.neighborChanged @75`), so the turn has a field to clear.
                         let on = cell.with_bool("triggered", true);
                         self.apply_set_cell(queue.as_deref_mut(), pos, on, update_flags::CLIENTS, update_flags::DEFAULT_LIMIT);
-                        Some((dispense_after.max(0) as u32, crate::redstone::DISPENSER.1))
+                        Some((after.max(0) as u32, crate::redstone::DISPENSER.1))
                     }
-                    crate::redstone::DispenserEdge::Disarm => {
+                    crate::redstone::Edge::Disarm => {
                         let off = cell.with_bool("triggered", false);
                         self.apply_set_cell(queue.as_deref_mut(), pos, off, update_flags::CLIENTS, update_flags::DEFAULT_LIMIT);
                         None
                     }
-                    crate::redstone::DispenserEdge::NoChange => None,
+                    crate::redstone::Edge::NoChange => None,
                 }
             }
             // A torch owes a tick exactly when its field and its inverted input disagree
@@ -5327,11 +5327,11 @@ impl<'a, W: World> SimWorld<'a, W> {
                 Some((crate::redstone::TORCH.0 as u32, crate::redstone::TORCH.1))
             }
             // A lamp follows its signal: it lights in the tick that hears it, and owes a turn when
-            // it goes dark (`redstone::lamp_edge`, the row the tick reads again).
+            // it goes dark (`redstone::edge`, the row the tick reads again).
             BlockTickKind::Lamp => {
                 let lit = cell.on("lit");
-                match crate::redstone::lamp_edge(lit, self.has_neighbor_signal(pos)) {
-                    crate::redstone::LampEdge::Light => {
+                match crate::redstone::edge(lit, self.has_neighbor_signal(pos), 0) {
+                    crate::redstone::Edge::Arm { .. } => {
                         let on = cell.with_bool("lit", true);
                         self.apply_set_cell(
                             queue.as_deref_mut(),
@@ -5342,10 +5342,10 @@ impl<'a, W: World> SimWorld<'a, W> {
                         );
                         None
                     }
-                    crate::redstone::LampEdge::Darken => {
+                    crate::redstone::Edge::Disarm => {
                         Some((crate::redstone::LAMP.0 as u32, crate::redstone::LAMP.1))
                     }
-                    crate::redstone::LampEdge::NoChange => None,
+                    crate::redstone::Edge::NoChange => None,
                 }
             }
             // `CopperBulbBlock.neighborChanged` → `checkAndFlip` (`@0-117`): the same zero-delay

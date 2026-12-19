@@ -13,7 +13,7 @@ mod walk;
 
 
 use law::block_hooks::ShulkerAnimationStatus;
-use law::containers::{absorb, banner_survives, book_shelf_signal, book_tick, bottles_changed, can_respond, catalyst_pulse_clears, chain_fits, copper_connect, donors, dry_pitch, due, editor_dropped, fires, hand_over, hit_slot, hotbar_reaches, hotbar_seat, jukebox_ejects, least_oxidised, lid_pitch, lid_status, next_pose, note_claims_use, note_sounds, own_signal, pop_out, pose_signal, pot_admits, pot_after_insert, pot_cracks, pot_pitch, receiver_rate, relative_hit, section, sensor_click_pitch, set_item, shelf_signal, sign_use, song_signal, song_tick, through, uniform_pivot, warden_reply, Beat, Body, Brew, Copper, Face, Grid, Place, Pivot, Reply, Sensor, SensorPhase, SensorTick, Shriek, Shrieker, Side, SignUse, Soak, Stream, Text, Viewer, BARREL, BOOK_SHELF_GRID, BREWING_STAND, CHEST, DISPENSER, DROPPER, ENCHANTING_TABLE, GOLEM_POSES, HANGING_SIGN, HANGING_SIGN_TEXT, HOPPER, JUKEBOX, SENSOR_ACTIVE_TICKS, SENSOR_COOLDOWN_TICKS, SHELF_GRID, SHULKER_BOX, SIGN, SIGN_TEXT, SPONGE_DEPTH, WARNING_MAX};
+use law::containers::{absorb, banner_survives, book_shelf_signal, book_tick, bottles_changed, can_respond, catalyst_pulse_clears, chain_fits, copper_connect, donors, dry_pitch, due, editor_dropped, fires, hand_over, hit_slot, hotbar_reaches, hotbar_seat, jukebox_ejects, least_oxidised, lid_pitch, lid_status, next_pose, note_claims_use, note_sounds, pop_out, pose_signal, pot_admits, pot_after_insert, pot_cracks, pot_pitch, receiver_rate, relative_hit, section, sensor_click_pitch, set_item, shelf_signal, sign_use, song_signal, song_tick, through, uniform_pivot, warden_reply, Beat, Body, Brew, Copper, Face, Grid, Place, Pivot, Reply, Sensor, SensorPhase, SensorTick, Shriek, Shrieker, Side, SignUse, Soak, Stream, Text, Viewer, BARREL, BOOK_SHELF_GRID, BREWING_STAND, CHEST, DISPENSER, DROPPER, ENCHANTING_TABLE, GOLEM_POSES, HANGING_SIGN, HANGING_SIGN_TEXT, HOPPER, JUKEBOX, SENSOR_ACTIVE_TICKS, SENSOR_COOLDOWN_TICKS, SHELF_GRID, SHULKER_BOX, SIGN, SIGN_TEXT, SPONGE_DEPTH, WARNING_MAX};
 use law::items::{SlotStack, Stock};
 use law::neighbor::Direction;
 use law::math::JavaRandom;
@@ -341,7 +341,7 @@ fn containers_hand_over_one_item() {
             // Two signals from one seat: the block's own while a song is loaded, and the record's.
             "SIGNAL" => {
                 let song = if f[3] == "-" { None } else { Some(f[3].parse::<i32>().unwrap()) };
-                assert_eq!(own_signal(f[2] == "1"), f[4].parse::<i32>().unwrap(), "{at}: the signal the block gives");
+                assert_eq!(law::redstone::own_signal(f[2] == "1"), f[4].parse::<i32>().unwrap(), "{at}: the signal the block gives");
                 assert_eq!(song_signal(song), f[5].parse::<i32>().unwrap(), "{at}: the comparator's");
             }
             // A sign's editor is dropped once the eye is reach plus four from the sign's box.

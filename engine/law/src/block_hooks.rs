@@ -877,12 +877,13 @@ pub mod scheduled {
         }
     }
 
-    /// `RedstoneLampBlock.tick` @0-41: the turn is only the **darkening** half of `lamp_edge` — a
-    /// lit lamp whose signal came back while its turn was owed stays lit — and the write carries
-    /// `CLIENTS` alone (@36-37: `setBlock(…, 2)`), so nothing hears it: a lamp is the end of a wire.
+    /// `RedstoneLampBlock.tick` @0-41 and `neighborChanged` @8-64: the turn is only the **darkening**
+    /// half of `redstone::edge` — a dark lamp with a signal lights in the same tick, a lit lamp whose
+    /// signal came back while its turn was owed stays lit — and the write carries `CLIENTS` alone
+    /// (@36-37: `setBlock(…, 2)`), so nothing hears it: a lamp is the end of a wire.
     pub fn lamp(state: StateId, signal: bool) -> Turn {
-        match crate::redstone::lamp_edge(state.on("lit"), signal) {
-            crate::redstone::LampEdge::Darken => Turn::wrote(state.with_bool("lit", false)),
+        match crate::redstone::edge(state.on("lit"), signal, 0) {
+            crate::redstone::Edge::Disarm => Turn::wrote(state.with_bool("lit", false)),
             _ => Turn::QUIET,
         }
     }

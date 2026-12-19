@@ -29,7 +29,8 @@ mod walk;
 
 use law::neighbor::Direction;
 use law::redstone::{
-    comparator, crafter, diode, note, tick_priority_value, Control, TickPriority, CRAFTER,
+    comparator, crafter, diode, edge, note, own_signal, tick_priority_value, Control, Edge,
+    TickPriority, CRAFTER,
 };
 use law::redstone::{bell, detector_rail, lectern, lightning_rod, openable};
 use law::shapes::Axis;
@@ -279,7 +280,7 @@ fn the_repeater_rows_are_the_jar() {
     // DiodeBlock.getSignal @0-23 over a repeater's own 15/0.
     for row in of("REP_SIGNAL") {
         let f = row.fields();
-        let own = diode::repeater_own_signal(bit(f[1]));
+        let own = own_signal(bit(f[1]));
         assert_eq!(
             diode::get_signal(direction(f[2]), direction(f[3]), own),
             f[4].parse::<i32>().expect("a signal"),
@@ -363,13 +364,13 @@ fn the_crafter_rows_are_the_jar() {
     for row in of("CRAFTER_EDGE") {
         let f = row.fields();
         let expected = match f[3] {
-            "arm" => crafter::Edge::Arm { after: schedule(f[4]).0 },
-            "disarm" => crafter::Edge::Disarm,
-            "none" => crafter::Edge::NoChange,
+            "arm" => Edge::Arm { after: schedule(f[4]).0 },
+            "disarm" => Edge::Disarm,
+            "none" => Edge::NoChange,
             other => panic!("{row}: {other} is not an edge"),
         };
-        assert_eq!(crafter::edge(bit(f[1]), bit(f[2])), expected, "{row}: {f:?}");
-        if let crafter::Edge::Arm { after } = expected {
+        assert_eq!(edge(bit(f[1]), bit(f[2]), CRAFTER.0), expected, "{row}: {f:?}");
+        if let Edge::Arm { after } = expected {
             let scheduled = schedule(f[4]);
             assert_eq!(
                 (after, tick_priority_value(CRAFTER.1)),
