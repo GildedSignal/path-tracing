@@ -144,12 +144,21 @@ has different parity than nature's — or nature's FleeSun preconditions failed 
 `isOnFire()` is true. Unresolved this lane; the entity-ID parity hypothesis could not be
 confirmed or refuted without deeper instrumentation.
 
-### zombie_into_water — drowning conversion missing
+### zombie_into_water — 61 extra LCG steps at tick 35 (root cause unresolved)
 
-The law draws 61 MORE LCG steps than nature at tick 35. Unjudged paths: InWaterTime 69,
-DrownedConversionTime 1. The jar's `Zombie.aiStep()` ticks `inWaterTime` and, after 600 ticks
-(30 seconds) in water, converts to a drowned (`DrownedConversionTime`). The conversion process
-and its random draws are not in the law. Not attempted this lane.
+The law draws 61 MORE LCG steps than nature at tick 35 (verified: law's RNG state is exactly
+LCG^61(nature's state)). The RNG matches through tick 34, so all 61 extra steps are drawn at
+tick 35 alone. Nature's per-tick draw pattern (computed from the trace's RNG states): whole
+turns draw 9 steps (ticks 30-34) then 8 steps (ticks 35+), non-whole turns draw 2 steps. The
+zombie enters water at tick 13 (`InWaterTime` starts counting from 0); `DrownedConversionTime`
+stays -1 throughout — the drowning conversion NEVER triggers in this scenario (`inWaterTime`
+reaches only ~22 of the 600 needed in 80 ticks). So the missing `Zombie.aiStep` conversion
+logic is NOT the cause. The jar's `MoveToBlockGoal.canUse()` (modelled by `Rule::Seek`) draws
+`nextInt(200)` only when `nextStartTick <= 0`, matching the law. The jar's `serverAiStep()`
+increments `noActionTime` once per tick and resets it only in `checkDespawn()` when a player is
+near — no player here, so it increments every tick, matching the law. The AI parity formula
+`(tickCount + getId()) % 2 == 0 || tickCount <= 1` matches the law's `ai_turn`. Root cause of
+the 61 extra steps at tick 35 is unresolved this lane.
 
 ### wolf_and_sheep — goal schedule RNG divergence
 
