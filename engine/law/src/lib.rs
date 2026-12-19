@@ -108,6 +108,7 @@ pub mod portal;
 pub mod portal_wire;
 pub mod weather;
 pub mod world_hooks;
+pub mod worldgen;
 
 pub mod block_hooks;
 pub mod containers;

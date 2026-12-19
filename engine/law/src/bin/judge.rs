@@ -1186,10 +1186,14 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds, pool:
     let mut seeded = 0usize;
     // `freshFight`: the End's fight at `BlockPos.ZERO`, made where nature makes it (after the level's
     // seed, before the build); the dragon is the fight's first tick's, and `adopt` lists it. The
-    // island, its spikes' crystals and the arena's player are worldgen and nature's setup, which the
-    // law does not make: the game names that parting.
+    // island, its spikes' crystals and the arena's player are worldgen and nature's setup, which
+    // `setup_end_arena` now makes ([`SimWorld::worldgen_end_arena`]); the player is registered here
+    // because `adopt` walks the entity vectors and a server player is not in the level's list.
     if s.arena {
         law.world.setup_end_arena([0, 0, 0]);
+        if law.world.player.is_some() {
+            law.entities.push(("player", Held::Player));
+        }
     }
     // The flat preset is the overworld's: the nether and the end hold what the scenario builds.
     if dim == Dim::Overworld {
