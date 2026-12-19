@@ -10087,23 +10087,12 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         self.scratch.turn_scratch = scratch;
 
-        // `ServerLevel.tick` → `chunkSource.tick()` → `tickChunk(chunk, randomTickSpeed)` for every
-        // block-ticking chunk: the precipitation check draws `nextInt(48)` `randomTickSpeed` times
-        // per chunk (`ServerLevel.tickChunk @35-73`), whether or not it precipitates. The End
-        // arena's block-ticking set — the chunks the fight's DRAGON ticket and nature's
-        // PLAYER_SIMULATION tickets hold at block-tick level — is 69 chunks at the default
-        // `randomTickSpeed` 3, so 207 LCG steps of the level's random per tick. (Verified against
-        // nature's `L` lines: exactly 207 steps every tick, all seven arena scenarios; the
-        // overworld's pooled scenarios draw none — their chunks sit at a different ticket level.)
-        if self.arena.is_some() {
-            for _ in 0..207 {
-                self.random.next_int(48);
-            }
-        }
         // `ServerLevel.tick`: the End's fight ticks before the entity list — its counters, the player
         // scan and the dragon it makes, which is listed before the loop and so takes its first tick
         // now. The dragon's own tick, `checkCrystals` included, is the living chain
-        // ([`SimWorld::tick_dragon`]).
+        // ([`SimWorld::tick_dragon`]). The chunk-tick draws (`ServerLevel.tickChunk`'s precipitation
+        // check) are the k1-chunk-tick lane's general chunk tick, not this lane's; until it lands the
+        // arena scenarios part on the level random, which is expected.
         let arena_ticks = self.tick_arena();
         // The jar's one entity loop: `entityTickList.forEach(this::tickNonPassenger)` walks every
         // body in spawn order, each body's own tick, riders after their vehicle. What is born
