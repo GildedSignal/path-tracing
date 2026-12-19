@@ -1664,7 +1664,7 @@ pub fn coral_plant_update_shape(
     }
     CoralPlantShape::Owed {
         die: coral_die_tick(scan_for_water, draw),
-        water: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY),
+        water: crate::world_hooks::water_owed(waterlogged),
     }
 }
 
@@ -1690,7 +1690,7 @@ pub fn amethyst_cluster_update_shape(
     if dir == facing.opposite() && !can_survive {
         return AmethystClusterShape::Air;
     }
-    AmethystClusterShape::Owed { water: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY) }
+    AmethystClusterShape::Owed { water: crate::world_hooks::water_owed(waterlogged) }
 }
 
 // ---- 6.4 BarrelBlock ----------------------------------------------------------------------------
@@ -1804,7 +1804,7 @@ pub const fn carpet_becomes_air(can_survive: bool) -> bool {
 /// no face, and `isPathfindable@0-1` is `false`. Its placement is `place::pillar_axis` (`@20-38`).
 #[inline]
 pub const fn chain_update_shape(waterlogged: bool) -> Option<u32> {
-    if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None }
+    crate::world_hooks::water_owed(waterlogged)
 }
 
 // ---- 6.8 ChiseledBookShelfBlock -----------------------------------------------------------------
@@ -2116,7 +2116,7 @@ pub fn waterlogged_shell_update(
     if refusing == Some(dir) && !can_survive {
         return ShellShape::Air;
     }
-    ShellShape::Owed { water: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY) }
+    ShellShape::Owed { water: crate::world_hooks::water_owed(waterlogged) }
 }
 
 /// `WATERLOGGED = level.getFluidState(pos).is(Fluids.WATER)` — the one placement read of
@@ -2124,15 +2124,6 @@ pub fn waterlogged_shell_update(
 /// `BarrierBlock@4-33`, `HeavyCoreBlock@12-35` and `CopperGolemStatueBlock@32-48`.
 pub const fn waterlogged_placement(fluid_is_water: bool) -> bool {
     fluid_is_water
-}
-
-/// `getStateForPlacement`'s horizontal row — `getHorizontalDirection().getOpposite()`, the block
-/// facing the player who placed it: `GlazedTerracottaBlock@0-20`, `VaultBlock@0-20`,
-/// `CopperGolemStatueBlock@16-32` and `SegmentableBlock@53-72`. The same read `place::workstation_facing`
-/// makes for the menu-only workstations, stated here without a `PlaceContext` because these four
-/// rows take no click beyond the direction they were placed from.
-pub const fn faces_the_player(horizontal: Direction) -> Direction {
-    horizontal.opposite()
 }
 
 /// `BarrierBlock.pickupBlock@0-34` and `canPlaceLiquid@0-34`: a creative player gets the parent's
@@ -2189,7 +2180,8 @@ pub fn lantern_placement(
 // ---- 7.3 CopperGolemStatueBlock ----------------------------------------------------------------
 
 /// `CopperGolemStatueBlock$Pose` in the jar's order (`<clinit>@0-59`: STANDING, SITTING, RUNNING,
-/// STAR). `getNextPose@0-17` is `BY_ID.apply(ordinal + 1)` over
+/// STAR). `getStateForPlacement@16-32` is the placer's horizontal direction turned around, the read
+/// `place::workstation_facing` names. `getNextPose@0-17` is `BY_ID.apply(ordinal + 1)` over
 /// `ByIdMap.continuous(..., OutOfBoundsStrategy.ZERO)` (`Pose.<clinit>@66-80`), so the last pose turns
 /// back into the first; `getAnalogOutputSignal@0-15` is `ordinal + 1`, one signal per pose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2480,7 +2472,7 @@ pub const fn segment_placement(
             amount: if next < SEGMENT_MAX_AMOUNT { next } else { SEGMENT_MAX_AMOUNT },
         }
     } else {
-        SegmentPlacement::Fresh { facing: faces_the_player(horizontal) }
+        SegmentPlacement::Fresh { facing: horizontal.opposite() }
     }
 }
 
@@ -2609,7 +2601,8 @@ pub const fn structure_trigger(mode: StructureMode) -> StructureTrigger {
 
 /// `VaultBlock.useItemOn@0-23`: an empty hand or a vault that is not `ACTIVE` answers
 /// `TRY_WITH_EMPTY_HAND` before the cell is read, on both sides (`@24-28`); only a key in an active
-/// vault reaches the block entity. `getStateForPlacement@0-20` is `faces_the_player`.
+/// vault reaches the block entity. `getStateForPlacement@0-20` is the placer's horizontal direction
+/// turned around — `place::workstation_facing`'s read.
 pub const fn vault_accepts_key(hand_empty: bool, active: bool) -> bool {
     !hand_empty && active
 }
@@ -2970,7 +2963,7 @@ pub fn wall_hanging_sign_update(
     if dir.axis() == facing.clockwise().axis() && !can_survive {
         return ShellShape::Air;
     }
-    ShellShape::Owed { water: if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None } }
+    ShellShape::Owed { water: crate::world_hooks::water_owed(waterlogged) }
 }
 
 /// `CeilingHangingSignBlock.updateShape@0-43` and `canSurvive@0-24`: only `UP` asks, the ceiling
@@ -3140,7 +3133,7 @@ pub const fn multiface_update(
     dir: Direction,
     neighbour_attaches: bool,
 ) -> MultifaceUpdate {
-    let water = if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None };
+    let water = crate::world_hooks::water_owed(waterlogged);
     if !multiface_has_any_face(faces) {
         return MultifaceUpdate { faces, air: true, water };
     }
@@ -3182,13 +3175,6 @@ pub const SCULK_SHRIEKER_DEFAULT: ShriekerState =
 #[inline]
 pub const fn shrieker_placement(cell_holds_water: bool) -> ShriekerState {
     ShriekerState { waterlogged: cell_holds_water, ..SCULK_SHRIEKER_DEFAULT }
-}
-
-/// `updateShape@0-16`: a waterlogged shell owes the water's own tick and nothing else here — the
-/// `BaseEntityBlock` tail (`@34-48`) answers the state unchanged.
-#[inline]
-pub const fn shrieker_update_shape(waterlogged: bool) -> Option<u32> {
-    if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None }
 }
 
 /// The four sources `SculkShriekerBlockEntity.tryGetPlayer@0-100` asks about, in the order it asks.

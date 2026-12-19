@@ -1133,7 +1133,7 @@ pub mod openable {
             Toggle {
                 open: !open,
                 flags: SIGNAL_FLAGS,
-                water_tick: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY),
+                water_tick: crate::world_hooks::water_owed(waterlogged),
             }
         }
 

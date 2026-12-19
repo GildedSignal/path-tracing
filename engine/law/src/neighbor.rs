@@ -103,6 +103,7 @@ impl Direction {
     #[inline]
     pub const fn is_horizontal(self) -> bool { !matches!(self.axis(), Axis::Y) }
 
+    /// `BlockPos.relative(dir, n)`: the cell `n` steps along `self`.
     #[inline]
     pub const fn relative_by(self, [x, y, z]: BlockPos, n: i32) -> BlockPos {
         let [sx, sy, sz] = self.step();

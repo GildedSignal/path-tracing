@@ -18,13 +18,6 @@ use crate::math;
 use crate::sensors::{self, Map, Sensor, Support};
 use crate::{Aabb, BlockPos, Vec3};
 
-/// `pos.relative(dir, n)`.
-#[inline]
-pub const fn step_n(dir: Direction, [x, y, z]: BlockPos, n: i32) -> BlockPos {
-    let [dx, dy, dz] = dir.step();
-    [x + dx * n, y + dy * n, z + dz * n]
-}
-
 /// `BlockPos.closerThan` and `Entity.closerThan`: the squared distance strictly under the reach's square, so
 /// the corner of a reach is out — one predicate for the conduit's two and the sonic boom's.
 #[inline]
@@ -44,6 +37,16 @@ pub const UPDATE_NONE: i32 = update_flags::INVISIBLE | update_flags::SKIP_BLOCK_
 
 /// `Fluids.WATER.getTickDelay(level)`.
 pub const WATER_TICK_DELAY: u32 = 5;
+
+/// A waterlogged shell's owed turn — `updateShape` schedules the fluid's own tick when the cell
+/// holds water and nothing otherwise: `ChainBlock.updateShape@0-33`, `SculkShriekerBlock`'s
+/// `updateShape@0-16` (the `BaseEntityBlock` tail `@34-48` answers the state unchanged), the coral
+/// plant, the amethyst cluster, the waterlogged shell, the wall hanging sign, the multiface and the
+/// trapdoor toggle's `@38-50` are this one read.
+#[inline]
+pub const fn water_owed(waterlogged: bool) -> Option<u32> {
+    if waterlogged { Some(WATER_TICK_DELAY) } else { None }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BucketContent { Empty, Water, Lava }
@@ -785,7 +788,7 @@ impl TripwireLine {
         changed_dist: i32, changed: Option<TripwireWireState>,
     ) -> Self {
         for i in from..TRIPWIRE_DIST_MAX {
-            let wire = match world.cell(step_n(dir, pos, i)).kind() {
+            let wire = match world.cell(dir.relative_by(pos, i)).kind() {
                 CellState::TripwireHook(hook) => {
                     self.far = if hook.facing == dir.opposite() { i } else { 0 };
                     break;
@@ -912,7 +915,7 @@ fn write_hook_line(
         });
     }
     if line.far > 0 {
-        let far_pos = step_n(dir, pos, line.far);
+        let far_pos = dir.relative_by(pos, line.far);
         let far = TripwireHookState { facing: dir.opposite(), ..hook_new };
         set_hook(world, far_pos, far, events);
         notify_attached(far_pos, far.support(), state.block_id, events);
@@ -930,9 +933,9 @@ fn write_hook_line(
     }
     if state.attached != hook_new.attached {
         for j in 1..line.far {
-            if let CellState::TripwireWire(mut wire) = world.cell(step_n(dir, pos, j)).kind() {
+            if let CellState::TripwireWire(mut wire) = world.cell(dir.relative_by(pos, j)).kind() {
                 wire.attached = hook_new.attached;
-                set_wire(world, step_n(dir, pos, j), wire, UPDATE_ALL, events);
+                set_wire(world, dir.relative_by(pos, j), wire, UPDATE_ALL, events);
             }
         }
     }
@@ -945,9 +948,9 @@ fn owning_hook(
     world: &impl WorldMut, pos: BlockPos, dir: Direction, line: &mut TripwireLine,
 ) -> Option<(BlockPos, TripwireHookState, i32)> {
     for i in 1..TRIPWIRE_DIST_MAX {
-        match world.cell(step_n(dir, pos, i)).kind() {
+        match world.cell(dir.relative_by(pos, i)).kind() {
             CellState::TripwireHook(hook) => {
-                return (hook.facing == dir.opposite()).then_some((step_n(dir, pos, i), hook, i));
+                return (hook.facing == dir.opposite()).then_some((dir.relative_by(pos, i), hook, i));
             }
             CellState::TripwireWire(wire) => line.powered |= !wire.disarmed && wire.powered,
             _ => return None,

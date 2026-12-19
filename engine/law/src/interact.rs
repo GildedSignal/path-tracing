@@ -408,7 +408,7 @@ pub fn use_without_item(cell: StateId, ctx: &UseOnContext) -> HandUse {
         CellState::TrapDoor { open, waterlogged, .. } if can_open_by_hand(cell.block()) => HandUse::Wrote {
             state: cell.with_bool("open", !open),
             flags: 2,
-            water_tick: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY),
+            water_tick: crate::world_hooks::water_owed(waterlogged),
             draws: true,
         },
         // `FenceGateBlock.useWithoutItem` (`@0-186`): an open gate closes with flags `10`; a closed

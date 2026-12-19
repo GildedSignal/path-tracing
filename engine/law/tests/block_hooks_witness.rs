@@ -1061,8 +1061,9 @@ fn the_shell_schedules_its_water_on_every_face_but_the_one_that_kills() {
     assert!(barrier_fluid_needs_creative(true, true));
     assert!(!barrier_fluid_needs_creative(true, false));
     assert!(!barrier_fluid_needs_creative(false, true));
-    // `getHorizontalDirection().getOpposite()`, one row for four classes (`@0-20`, `@0-32`).
-    assert_eq!(faces_the_player(Direction::North), Direction::South);
+    // `getHorizontalDirection().getOpposite()` (`GlazedTerracottaBlock@0-20`), read through the row
+    // name `decoration::glazed_terracotta_facing` carries.
+    assert_eq!(law::decoration::glazed_terracotta_facing(Direction::North), Direction::South);
 }
 
 #[test]
@@ -1736,8 +1737,8 @@ fn a_shrieker_is_placed_dry_or_under_water() {
     assert_eq!(shrieker_placement(false), SCULK_SHRIEKER_DEFAULT);
     assert_eq!(shrieker_placement(true), ShriekerState { shrieking: false, waterlogged: true, can_summon: false });
     // `updateShape @0-16`: the water tick is owed by the shell, and by it alone.
-    assert_eq!(shrieker_update_shape(true), Some(WATER_TICK_DELAY));
-    assert_eq!(shrieker_update_shape(false), None);
+    assert_eq!(law::world_hooks::water_owed(true), Some(WATER_TICK_DELAY));
+    assert_eq!(law::world_hooks::water_owed(false), None);
 }
 
 /// `SculkShriekerBlockEntity.tryGetPlayer @0-100`: the four sources in the jar's order — the body, then
