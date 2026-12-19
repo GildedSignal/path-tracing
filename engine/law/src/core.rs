@@ -581,7 +581,18 @@ fn move_body<'w>(s: &mut PlayerState, world: &'w impl World, mut wanted: Vec3) -
         s.movement_this_tick = Some(wanted);
         s.position = s.position.plus(moved);
     }
-    (s.horizontal_collision, s.vertical_collision, s.vertical_collision_below, s.on_ground) = (m.horizontal(), m.y, m.below(), m.below());
+    // `Entity.move`'s "rest" section: `horizontalCollision` is written every move, but the vertical
+    // trio (`verticalCollision`, `verticalCollisionBelow`, `onGround` via `setOnGroundWithMovement`)
+    // only when the move wanted a vertical component or the body is locally authoritative
+    // (`Entity.isLocalInstanceAuthoritative`). A player is client-authoritative
+    // (`Player.isClientAuthoritative`), so on the server a move that wanted no vertical component —
+    // the rest a teleport leaves, e.g. — leaves the vertical flags and `onGround` untouched.
+    s.horizontal_collision = m.horizontal();
+    if wanted.y != 0.0 {
+        s.vertical_collision = m.y;
+        s.vertical_collision_below = m.below();
+        s.on_ground = m.below();
+    }
     support(s, world, moved);
     s.minor_horizontal_collision = minor_collision(s, moved);
     if !s.in_water { immerse(s, world); }

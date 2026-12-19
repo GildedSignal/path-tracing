@@ -133,8 +133,24 @@ pub struct ControlState {
     pub wanted: Option<Vec3>,
 }
 
+/// One draw a kind's `finalizeSpawn` makes on the level's random, in the jar's order — what
+/// `SummonCommand.createEntity` runs for the command's no-tag forms after the body is made and
+/// snapped, and the scenario's `summon` op never runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpawnDraw {
+    /// `Util.getRandomSafe`'s pick from a list of `bound` entries: `nextInt(bound)` — a variant
+    /// (`VariantUtils.selectVariantToSpawn` → `PriorityProvider.pick`) or a sound variant
+    /// (`Registry.getRandom`).
+    Pick(u32),
+    /// `RandomSource.triangle(center, spread)` — `Mob.finalizeSpawn`'s follow-range
+    /// `random_spawn_bonus` modifier, drawn when the attribute holds no such modifier yet.
+    Triangle(f64, f64),
+    /// `Mob.finalizeSpawn`'s `setLeftHanded(nextFloat() < 0.05f)` roll.
+    LeftHanded,
+}
+
 /// A kind of mob, as numbers: `createAttributes`' rows, the entity's box, and the moving goals its
-/// `registerGoals` holds. Nothing else about a kind exists.
+/// `registerGoals` holds, plus the draws its `finalizeSpawn` makes when a command summons it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Row {
     /// `Attributes.MOVEMENT_SPEED`. The jar's attribute is a `double`; `MoveControl` narrows the
@@ -179,6 +195,10 @@ pub struct Row {
     /// `Ghast.travel` → `travelFlying`: the body takes no gravity and a flat drag (0.91 in air,
     /// 0.8 in water, 0.5 in lava) instead of `travelInAir`'s friction and `Attributes.GRAVITY`.
     pub flying: bool,
+    /// The draws the kind's `finalizeSpawn` makes on the level's random when a command summons the
+    /// kind without a tag ([`SpawnDraw`], in the jar's order). Empty while the kind's chain is not
+    /// ported: the parting names it.
+    pub finalize_spawn: &'static [SpawnDraw],
 }
 
 /// `LeapAtTargetGoal.canUse`'s distance band on the squared distance to the target: at least four
@@ -281,13 +301,27 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         hurt_teleport_roll: 0,
         control: Control::Ground,
         flying: false,
+        finalize_spawn: &[],
     }
 }
 
 /// `EntityTypes.COW`: `AbstractCow.registerGoals`' one moving goal: the wander at priority 5. Its other
 /// seven goals need a player holding wheat, a calf, a partner or a hurt of its own, which a lone cow
-/// on a plain does not have.
-pub const COW: Row = kind("minecraft:cow", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
+/// on a plain does not have. `Cow.finalizeSpawn`, which a command's no-tag `summon` runs over the body:
+/// the variant pick (`VariantUtils.selectVariantToSpawn` — the spawn-context filter leaves the one
+/// temperate variant here, the flat world's biome being in neither variant tag, so `nextInt(1)`), the
+/// sound pick (`CowSoundVariants.pickRandomSoundVariant` over the two registered sound variants,
+/// `nextInt(2)`), then `Mob.finalizeSpawn`'s follow-range `random_spawn_bonus` triangle and left-handed
+/// roll. `AgeableMob`'s baby roll is not drawn: a command's group data starts at group size zero.
+pub const COW: Row = Row {
+    finalize_spawn: &[
+        SpawnDraw::Pick(1),
+        SpawnDraw::Pick(2),
+        SpawnDraw::Triangle(0.0, 0.11485000000000001),
+        SpawnDraw::LeftHanded,
+    ],
+    ..kind("minecraft:cow", &[slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })])
+};
 
 /// `EntityTypes.ZOMBIE`: `Zombie.addBehaviourGoals`' two moving goals: the attack at priority 3 and the same
 /// wander row a cow holds at priority 7. The target goal that feeds the attack is
