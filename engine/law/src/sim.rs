@@ -6793,6 +6793,18 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.next_entity_id
     }
 
+    /// `PlayerList.placeNewPlayer`: the scenario's one server player installed. Nature's login
+    /// constructs the `ServerPlayer`, and `Entity`'s constructor takes the level's next id
+    /// (`ServerLevel.getNextEntityId`) from the same counter every later body draws its number
+    /// from — so the player takes its number here like every other kind. A body summoned after
+    /// the player reads its AI parity (`Mob.serverAiStep`'s `(tickCount + id) % 2`) and an item
+    /// its rest cadence (`(tickCount + id) % 4`) from that counter, so a world that skipped the
+    /// login's number hands every later body an id one low and inverts their parity.
+    pub fn place_player(&mut self, at: Vec3, yaw: f32, pitch: f32) {
+        self.take_entity_id();
+        self.player = Some(SimPlayer::at(at, yaw, pitch));
+    }
+
     /// The seed `RandomSupport.generateUniqueSeed` gives the n-th unseeded source of this scenario:
     /// the uniquifier advances on every call and is xored with `seed + n` (the judge's clock). A
     /// body's own random is one such source, created with the body; nature re-seeds it at first
