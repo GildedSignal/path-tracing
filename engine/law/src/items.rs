@@ -485,7 +485,15 @@ pub fn tick_at(
     match fluid {
         Fluid::None => crate::basis::body::ITEM.gravity(&mut body.velocity, false), // applyGravity (Entity 3832-3850)
         Fluid::Water | Fluid::Lava => {
-            // setFluidMovement: x,z *= drag; y += 5e-4f while y < 0.06f (gravity is NOT applied)
+            // `ItemEntity.setFluidMovement @13-35`, reached from `tick @76-100` (water over 0.1 deep)
+            // via setUnderwaterMovement @1-4 (x,z drag 0.99f widened; lava: setUnderLavaMovement @1-4,
+            // 0.95f widened): y += f2d(5.0E-4f) while y < 0.05999999865889549d (0.06f widened), else
+            // y += 0.0 — a guard, NOT a cap. The tick's tail @271-319 then scales the velocity by
+            // getAirDrag() (0.98f widened; x,z also by the ground's friction when landed), so the net
+            // rise is (y + rise) * 0.98 and the threshold is never crossed from below — the guard
+            // still shows in the transient. Gravity is NOT applied. `ExperienceOrb.setUnderwaterMovement`
+            // is a different jar method — Math.min(y + 5e-4, 0.06), ported in `experience.rs` — so the
+            // two copies each match their own method and must not be merged onto each other.
             let drag = if fluid == Fluid::Water { crate::basis::body::ITEM.water_drag as f64 } else { LAVA_DRAG };
             body.velocity.x *= drag;
             body.velocity.z *= drag;

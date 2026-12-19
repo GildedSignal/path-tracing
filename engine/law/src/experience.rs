@@ -183,7 +183,11 @@ pub fn tick(
     let bounds = orb.aabb();
     let clash = !world.no_collision(bounds, crate::CollisionContext::empty(bounds.min.y)); // `!Level.noCollision(bb)`, before the move
     if in_water {
-        // setUnderwaterMovement @0-39: the two flat axes drag, `y` rises to its cap, no gravity.
+        // `ExperienceOrb.setUnderwaterMovement @0-39`: the two flat axes drag 0.99f widened, and y is
+        // Math.min(y + 5.000000237487257E-4d, 0.05999999865889549d) — add-then-cap, no guard, no
+        // gravity. `ItemEntity.setFluidMovement` is a different jar method (a guard-add with no cap,
+        // ported in `items.rs`); the two copies each match their own method and must not be merged
+        // onto each other.
         orb.vel.x *= UNDERWATER_DRAG;
         orb.vel.z *= UNDERWATER_DRAG;
         orb.vel.y = (orb.vel.y + UNDERWATER_RISE).min(UNDERWATER_CAP);   // Math.min, no guard
