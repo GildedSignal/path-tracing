@@ -48,10 +48,12 @@ All seven arena scenarios still FAIL, but the partings have moved downstream:
 
 3. **Event draws**: arena_death parts at tick 359 (experience orb draws during the dragon death sequence), arena_kill/arena_respawn at tick 2 (the `damage` command's draws). These are downstream of the dragon/fight simulation.
 
-4. **The density-function evaluator**: the terrain heights and crystal yaws are stored as derived constants (verified against the jar's output) rather than computed from the seed by a general evaluator. The SimplexNoise, ImprovedNoise, and EndIslandDensityFunction ports are in place; PerlinNoise, BlendedNoise, the density-function tree evaluator, and the NoiseBasedChunkGenerator cell-grid fill are the remaining pieces.
+4. **The density-function evaluator — DONE (fix 2).** `PerlinNoise`, `BlendedNoise`, and `EndDensityEvaluator` are ported in `worldgen.rs`, verified bit-exact against `EndHeightmapOracle.java` (which drives the jar's own `BlendedNoise` + `EndIslandDensityFunction` + the final_density tree with cell interpolation). The terrain heights and podium Y in `sim.rs` are now computed from the seed via `evaluator.heightmap_at(x, z)`, not stored as constants. Ground truth: `D:/path-tracing-target/wgout/heightmap.tsv`, `blended_corners.tsv`, `density.tsv`.
+
+5. **Crystal yaw (fix 1) — NOT DONE.** `CRYSTAL_YAW_BITS_SEED0` is still a constant copied from nature's trace. Computing it requires porting the `WorldgenRandom` chain: `XoroshiroRandomSource` (Xoroshiro128+), `RandomSupport.generateUniqueSeed()` (uniquifier clock), `WorldgenRandom.setDecorationSeed`/`setFeatureSeed`, and the chunk decoration order (`applyBiomeDecoration`). The bytecode decodings are in the scratchpad.
 
 ## Key files
-- `engine/law/src/worldgen.rs` — the worldgen module
-- `engine/world/tools/WorldgenOracle.java` — the jar probe
-- `jobs/lanes/bytecode/` — saved javap output for all ported classes
+- `engine/law/src/worldgen.rs` — the worldgen module (SimplexNoise, ImprovedNoise, PerlinNoise, BlendedNoise, EndIslandDensityFunction, EndDensityEvaluator, spikes, podium)
+- `engine/world/tools/WorldgenOracle.java` — the jar probe (Simplex, Improved, EndIsland, spikes)
+- `engine/world/tools/EndHeightmapOracle.java` — the jar probe for the full density tree + heightmap
 - Scratchpad `findings.md` — all verified bytecode decodings

@@ -293,6 +293,319 @@ impl EndIslandDensityFunction {
 
 // ─── Tests against the jar's own output (WorldgenOracle) ───
 
+// ─── PerlinNoise (net/minecraft/world/level/levelgen/synth/PerlinNoise) ───
+
+/// `PerlinNoise.wrap @505-519`: `value - lfloor(value / 3.3554432E7 + 0.5) * 3.3554432E7`.
+#[inline]
+pub fn perlin_wrap(value: f64) -> f64 {
+    value - (crate::math::lfloor(value / 3.3554432e7 + 0.5) as f64) * 3.3554432e7
+}
+
+/// `PerlinNoise` in legacy mode (`createLegacyForBlendedNoise`, the `useLegacy=false` constructor
+/// path @140-342). One `ImprovedNoise` per non-zero amplitude, created from the same `RandomSource`
+/// in order: the first goes to index `-firstOctave`, then indices `-firstOctave - 1` down to `0`.
+pub struct PerlinNoise {
+    noise_levels: Vec<Option<ImprovedNoise>>,
+    first_octave: i32,
+    amplitudes: Vec<f64>,
+    #[allow(dead_code)]
+    lowest_freq_input_factor: f64,
+    #[allow(dead_code)]
+    lowest_freq_value_factor: f64,
+}
+
+impl PerlinNoise {
+    /// `createLegacyForBlendedNoise(random, IntStream.rangeClosed(first, last))` @17-34:
+    /// `makeAmplitudes` gives `firstOctave = first`, `amplitudes[i] = 1.0` for each octave in
+    /// `first..=last`; the constructor is called with `useLegacy = false`.
+    pub fn create_legacy_for_blended_noise(rng: &mut JavaRandom, first: i32, last: i32) -> Self {
+        let first_octave = first;
+        let size = (last - first + 1) as usize;
+        let amplitudes = vec![1.0; size];
+        let mut noise_levels: Vec<Option<ImprovedNoise>> = (0..size).map(|_| None).collect();
+        // useLegacy=false path @140-342: one shared first ImprovedNoise, then per-octave draws.
+        let first_noise = ImprovedNoise::new(rng);
+        let idx = (-first_octave) as usize; // = -first
+        if idx < size && amplitudes[idx] != 0.0 {
+            noise_levels[idx] = Some(first_noise);
+        }
+        let mut i = idx as i32 - 1;
+        while i >= 0 {
+            let iu = i as usize;
+            if iu < size && amplitudes[iu] != 0.0 {
+                noise_levels[iu] = Some(ImprovedNoise::new(rng));
+            } else {
+                rng.consume_count(262); // skipOctave
+            }
+            i -= 1;
+        }
+        // Indices >= size would also skipOctave, but rangeClosed(first, last) never produces them.
+        let lowest_freq_input_factor = 2f64.powi(first_octave);
+        let lowest_freq_value_factor =
+            2f64.powi(size as i32 - 1) / (2f64.powi(size as i32) - 1.0);
+        Self {
+            noise_levels,
+            first_octave,
+            amplitudes,
+            lowest_freq_input_factor,
+            lowest_freq_value_factor,
+        }
+    }
+
+    /// `getOctaveNoise @...`: `noiseLevels[noiseLevels.length - 1 - octave]`.
+    #[inline]
+    pub fn get_octave_noise(&self, octave: i32) -> Option<&ImprovedNoise> {
+        let idx = self.noise_levels.len() as i32 - 1 - octave;
+        if idx >= 0 && (idx as usize) < self.noise_levels.len() {
+            self.noise_levels[idx as usize].as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// `maxBrokenValue(y) @...`: `edgeValue(y + 2.0)`.
+    pub fn max_broken_value(&self, y: f64) -> f64 {
+        self.edge_value(y + 2.0)
+    }
+
+    /// `edgeValue @...`: sum of `amplitudes[i] * value * factor` over non-null octaves, halving
+    /// `factor` each step from `lowestFreqValueFactor`.
+    fn edge_value(&self, value: f64) -> f64 {
+        let mut result = 0.0;
+        let mut factor = self.lowest_freq_value_factor;
+        for i in 0..self.noise_levels.len() {
+            if self.noise_levels[i].is_some() {
+                result += self.amplitudes[i] * value * factor;
+            }
+            factor /= 2.0;
+        }
+        result
+    }
+}
+
+// ─── BlendedNoise (net/minecraft/world/level/levelgen/synth/BlendedNoise) ───
+
+/// `BlendedNoise` — the `old_blended_noise` density function. Three `PerlinNoise` octave sets
+/// (minLimit, maxLimit, main) created from one `RandomSource` in constructor order.
+pub struct BlendedNoise {
+    min_limit_noise: PerlinNoise,
+    max_limit_noise: PerlinNoise,
+    main_noise: PerlinNoise,
+    xz_multiplier: f64,
+    y_multiplier: f64,
+    xz_factor: f64,
+    y_factor: f64,
+    smear_scale_multiplier: f64,
+    #[allow(dead_code)]
+    max_value: f64,
+}
+
+impl BlendedNoise {
+    /// `BlendedNoise(RandomSource, xzScale, yScale, xzFactor, yFactor, smearScaleMultiplier)`
+    /// @85-103: `minLimit = createLegacyForBlendedNoise(random, rangeClosed(-15, 0))`,
+    /// `maxLimit = createLegacyForBlendedNoise(random, rangeClosed(-15, 0))`,
+    /// `main = createLegacyForBlendedNoise(random, rangeClosed(-7, 0))`, then the private
+    /// constructor sets `xzMultiplier = 684.412 * xzScale`, `yMultiplier = 684.412 * yScale`,
+    /// `maxValue = minLimit.maxBrokenValue(yMultiplier)`.
+    pub fn new(
+        rng: &mut JavaRandom,
+        xz_scale: f64,
+        y_scale: f64,
+        xz_factor: f64,
+        y_factor: f64,
+        smear_scale_multiplier: f64,
+    ) -> Self {
+        let min_limit_noise = PerlinNoise::create_legacy_for_blended_noise(rng, -15, 0);
+        let max_limit_noise = PerlinNoise::create_legacy_for_blended_noise(rng, -15, 0);
+        let main_noise = PerlinNoise::create_legacy_for_blended_noise(rng, -7, 0);
+        let xz_multiplier = 684.412 * xz_scale;
+        let y_multiplier = 684.412 * y_scale;
+        let max_value = min_limit_noise.max_broken_value(y_multiplier);
+        Self {
+            min_limit_noise,
+            max_limit_noise,
+            main_noise,
+            xz_multiplier,
+            y_multiplier,
+            xz_factor,
+            y_factor,
+            smear_scale_multiplier,
+            max_value,
+        }
+    }
+
+    /// `compute(FunctionContext) @139-409`. See the bytecode for the exact operation order.
+    pub fn compute(&self, block_x: i32, block_y: i32, block_z: i32) -> f64 {
+        let d2 = block_x as f64 * self.xz_multiplier;
+        let d4 = block_y as f64 * self.y_multiplier;
+        let d6 = block_z as f64 * self.xz_multiplier;
+        let d8 = d2 / self.xz_factor;
+        let d10 = d4 / self.y_factor;
+        let d12 = d6 / self.xz_factor;
+        let d14 = self.y_multiplier * self.smear_scale_multiplier;
+        let d16 = d14 / self.y_factor;
+
+        // Main noise: 8 octaves @105-187.
+        let mut sum = 0.0f64;
+        let mut freq = 1.0f64;
+        for i in 0..8i32 {
+            if let Some(noise) = self.main_noise.get_octave_noise(i) {
+                sum += noise.noise(
+                    perlin_wrap(d8 * freq),
+                    perlin_wrap(d10 * freq),
+                    perlin_wrap(d12 * freq),
+                    d16 * freq,
+                    d10 * freq,
+                ) / freq;
+            }
+            freq /= 2.0;
+        }
+
+        // @189-229: d27 = (sum/10 + 1)/2; useMin = d27 >= 1.0; useMax = d27 <= 0.0.
+        let d27 = (sum / 10.0 + 1.0) / 2.0;
+        let use_min = d27 >= 1.0;
+        let use_max = d27 <= 0.0;
+
+        // Min/max limit noise: 16 octaves @231-386.
+        let mut min_sum = 0.0f64;
+        let mut max_sum = 0.0f64;
+        let mut freq = 1.0f64;
+        for i in 0..16i32 {
+            let wx = perlin_wrap(d2 * freq);
+            let wy = perlin_wrap(d4 * freq);
+            let wz = perlin_wrap(d6 * freq);
+            let y_amp = d14 * freq;
+            let y_max = d4 * freq;
+            if !use_min {
+                if let Some(noise) = self.min_limit_noise.get_octave_noise(i) {
+                    min_sum += noise.noise(wx, wy, wz, y_amp, y_max) / freq;
+                }
+            }
+            if !use_max {
+                if let Some(noise) = self.max_limit_noise.get_octave_noise(i) {
+                    max_sum += noise.noise(wx, wy, wz, y_amp, y_max) / freq;
+                }
+            }
+            freq /= 2.0;
+        }
+
+        // @388-409: Mth.clampedLerp(d27, minSum/512, maxSum/512) / 128.
+        let delta = d27.clamp(0.0, 1.0);
+        let start = min_sum / 512.0;
+        let end = max_sum / 512.0;
+        (start + delta * (end - start)) / 128.0
+    }
+}
+
+// ─── End final_density evaluator ───
+
+/// The End's `final_density` tree from `noise_settings/end.json`, evaluated with the
+/// `interpolated` marker's cell sampling (cellWidth=8, cellHeight=4 from size_horizontal=2,
+/// size_vertical=1 via QuartPos.toBlock = `size << 2`).
+pub struct EndDensityEvaluator {
+    end_islands: EndIslandDensityFunction,
+    base_3d_noise: BlendedNoise,
+    cell_width: i32,
+    cell_height: i32,
+}
+
+/// `Mth.clampedMap(value, min, max, newMin, newMax)`:
+/// `clamp((value - min) / (max - min), 0, 1) * (newMax - newMin) + newMin`.
+#[inline]
+fn clamped_map(value: f64, min: f64, max: f64, new_min: f64, new_max: f64) -> f64 {
+    ((value - min) / (max - min)).clamp(0.0, 1.0) * (new_max - new_min) + new_min
+}
+
+/// `DensityFunctions$Mapped$Type.SQUEEZE` transform @121-145:
+/// `c = clamp(x, -1, 1); c/2 - c^3/24`.
+#[inline]
+fn squeeze(x: f64) -> f64 {
+    let c = x.clamp(-1.0, 1.0);
+    c / 2.0 - c * c * c / 24.0
+}
+
+impl EndDensityEvaluator {
+    /// Creates the evaluator for the End's noise settings with the given world seed.
+    /// Seed wiring (`RandomState$1NoiseWiringHelper.wrapNew`, `legacy_random_source: true`):
+    /// `EndIslandDensityFunction(worldSeed)` directly, and `BlendedNoise.withNewRandom(
+    /// new LegacyRandomSource(worldSeed))` for `base_3d_noise`.
+    pub fn new(world_seed: i64) -> Self {
+        let end_islands = EndIslandDensityFunction::new(world_seed);
+        let mut rng = JavaRandom::new(world_seed);
+        // old_blended_noise(smear=4.0, xz_factor=80.0, xz_scale=0.25, y_factor=160.0, y_scale=0.25)
+        // BlendedNoise(RandomSource, xzScale, yScale, xzFactor, yFactor, smearScaleMultiplier)
+        let base_3d_noise = BlendedNoise::new(&mut rng, 0.25, 0.25, 80.0, 160.0, 4.0);
+        Self {
+            end_islands,
+            base_3d_noise,
+            cell_width: 8,  // size_horizontal=2 → QuartPos.toBlock(2) = 2 << 2 = 8
+            cell_height: 4, // size_vertical=1 → QuartPos.toBlock(1) = 1 << 2 = 4
+        }
+    }
+
+    /// The inner density (the subtree wrapped by `interpolated`): everything inside
+    /// `squeeze(interpolated(...))`. `blend_density` is identity in the End (no blending data).
+    fn inner_density(&self, x: i32, y: i32, z: i32) -> f64 {
+        let end_islands_val = self.end_islands.compute(x, z);
+        let base_3d_val = self.base_3d_noise.compute(x, y, z);
+        let sloped_cheese = end_islands_val + base_3d_val;
+        let yf = y as f64;
+        // y_clamped_gradient(from_value=1.0, from_y=56, to_value=0.0, to_y=312)
+        let grad2 = clamped_map(yf, 56.0, 312.0, 1.0, 0.0);
+        let add23 = 23.4375 + sloped_cheese;
+        let mul2 = grad2 * add23;
+        let add_m23 = -23.4375 + mul2;
+        let add_0234 = 0.234375 + add_m23;
+        // y_clamped_gradient(from_value=0.0, from_y=4, to_value=1.0, to_y=32)
+        let grad1 = clamped_map(yf, 4.0, 32.0, 0.0, 1.0);
+        let mul1 = grad1 * add_0234;
+        let add_m0234 = -0.234375 + mul1;
+        0.64 * add_m0234
+    }
+
+    /// The full `final_density` at block (x, y, z): sample the inner density at the 8 surrounding
+    /// cell corners, trilinearly interpolate, then apply `squeeze` (which is outside
+    /// `interpolated` in the tree).
+    pub fn final_density(&self, x: i32, y: i32, z: i32) -> f64 {
+        let cell_x = x.div_euclid(self.cell_width);
+        let cell_y = y.div_euclid(self.cell_height);
+        let cell_z = z.div_euclid(self.cell_width);
+        let dx = (x - cell_x * self.cell_width) as f64 / self.cell_width as f64;
+        let dy = (y - cell_y * self.cell_height) as f64 / self.cell_height as f64;
+        let dz = (z - cell_z * self.cell_width) as f64 / self.cell_width as f64;
+        let mut corners = [0.0f64; 8];
+        for i in 0..8usize {
+            let ox = (i & 1) as i32;
+            let oy = ((i >> 1) & 1) as i32;
+            let oz = ((i >> 2) & 1) as i32;
+            let cx = (cell_x + ox) * self.cell_width;
+            let cy = (cell_y + oy) * self.cell_height;
+            let cz = (cell_z + oz) * self.cell_width;
+            corners[i] = self.inner_density(cx, cy, cz);
+        }
+        let c00 = corners[0] + dx * (corners[1] - corners[0]);
+        let c10 = corners[2] + dx * (corners[3] - corners[2]);
+        let c01 = corners[4] + dx * (corners[5] - corners[4]);
+        let c11 = corners[6] + dx * (corners[7] - corners[6]);
+        let c0 = c00 + dy * (c10 - c00);
+        let c1 = c01 + dy * (c11 - c01);
+        let interp = c0 + dz * (c1 - c0);
+        squeeze(interp)
+    }
+
+    /// The `MOTION_BLOCKING` heightmap value at column (x, z): the highest Y in `0..=128` where
+    /// `final_density > 0` (the chunk generator fills a block when the interpolated density is
+    /// positive; the End's default fluid is air, so only solid blocks count).
+    pub fn heightmap_at(&self, x: i32, z: i32) -> i32 {
+        for y in (0..=128i32).rev() {
+            if self.final_density(x, y, z) > 0.0 {
+                return y;
+            }
+        }
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +667,41 @@ mod tests {
             shuffled.swap(i, j);
         }
         assert_eq!(shuffled, vec![6, 5, 1, 7, 3, 9, 0, 2, 4, 8]);
+    }
+
+    #[test]
+    fn end_heightmap_matches_jar() {
+        // Ground truth from EndHeightmapOracle (the jar's own BlendedNoise + EndIslandDensityFunction
+        // + the final_density tree with cell interpolation), D:/path-tracing-target/wgout/heightmap.tsv.
+        let eval = EndDensityEvaluator::new(0);
+        let expected = [
+            (0, 0, 62), (16, 16, 64), (3, -1, 63), (3, 0, 63), (3, 1, 63),
+            (15, 15, 64), (15, 16, 64), (15, 17, 64), (16, 15, 64), (16, 17, 64),
+            (17, 15, 64), (17, 16, 64), (17, 17, 64), (8, 8, 63), (-8, -8, 62),
+            (4, 4, 63), (-4, 4, 62), (4, -4, 63), (-4, -4, 62),
+        ];
+        for (x, z, want) in expected {
+            let got = eval.heightmap_at(x, z);
+            assert_eq!(got, want, "heightmap at ({x},{z})");
+        }
+    }
+
+    #[test]
+    fn blended_noise_matches_jar() {
+        // First few values from D:/path-tracing-target/wgout/blended_corners.tsv (seed 0).
+        let mut rng = JavaRandom::new(0);
+        let noise = BlendedNoise::new(&mut rng, 0.25, 0.25, 80.0, 160.0, 4.0);
+        let cases = [
+            (-16, 0, -16, "0x1.12771b7ba481bp-2"),
+            (-16, 4, -16, "0x1.15b7fdff1a5f6p-2"),
+            (-16, 8, -16, "0x1.166840a157b6ap-2"),
+            (-16, 12, -16, "0x1.244b1006d61b2p-2"),
+        ];
+        for (x, y, z, want_hex) in cases {
+            let got = noise.compute(x, y, z);
+            let want = parse_hex(want_hex);
+            assert_eq!(got.to_bits(), want.to_bits(), "blended at ({x},{y},{z})");
+        }
     }
 }
 

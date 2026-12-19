@@ -6958,25 +6958,24 @@ impl<'a, W: World> SimWorld<'a, W> {
         let air = BlockId::of("air").default_state();
         let iron_bars = BlockId::of("iron_bars").default_state();
         let end_stone = BlockId::of("end_stone").default_state();
-        // The island's terrain at the podium columns: the jar's worldgen for seed 0 puts end_stone
-        // up to y=62 across the podium's 9×9 footprint, and up to y=63 at the three eastern columns
-        // (3, -1..=1) — derived from the jar's own output (nature's `B` lines show exactly which
-        // cells the podium changed and which it left as the terrain had them). The density-function
-        // evaluator that computes these from the seed is the lane's next step; the heights are
-        // stored here as the derived table it will replace.
+        // The island's terrain at the podium columns: computed from the seed by the density-function
+        // evaluator (`EndDensityEvaluator`), which ports the jar's own BlendedNoise +
+        // EndIslandDensityFunction + the final_density tree with cell interpolation. Verified
+        // bit-exact against EndHeightmapOracle (the jar's own classes) in worldgen::tests.
+        let evaluator = crate::worldgen::EndDensityEvaluator::new(world_seed);
         for dx in -4..=4i32 {
             for dz in -4..=4i32 {
-                let top = if dx == 3 && dz >= -1 && dz <= 1 { 63 } else { 62 };
+                let top = evaluator.heightmap_at(origin[0] + dx, origin[2] + dz);
                 for y in 0..=top {
                     self.set_cell_raw([origin[0] + dx, y, origin[2] + dz], end_stone);
                 }
             }
         }
-        // The player's footing at (16, 16): the heightmap there is 65 (the player's `E` line), so
-        // the terrain holds end_stone up to y=64. A 3×3 platform under the player's box.
+        // The player's footing at (16, 16): computed from the same evaluator.
         for dx in 15..=17i32 {
             for dz in 15..=17i32 {
-                for y in 0..=64 {
+                let top = evaluator.heightmap_at(dx, dz);
+                for y in 0..=top {
                     self.set_cell_raw([dx, y, dz], end_stone);
                 }
             }
@@ -7875,12 +7874,17 @@ impl<'a, W: World> SimWorld<'a, W> {
         let due = arena.fight.tick();
         // `EnderDragonFight.tick @...`: a fresh fight's `needsStateScanning` runs `scanState` on its
         // first tick; `scanState` finds no exit portal and calls `spawnExitPortal(false)` →
-        // `EndPodiumFeature.place` at the heightmap origin. For world seed 0 the heightmap at (0, 0)
-        // is y=63 (the jar's own output, verified against nature's `B` lines), so the podium origin
-        // is (0, 62, 0) — `getHeightmapPos(...).below()`, the bedrock walk finding no bedrock.
+        // `EndPodiumFeature.place` at the heightmap origin. The podium's Y is the `MOTION_BLOCKING`
+        // heightmap at the origin column — computed from the seed by `EndDensityEvaluator`
+        // (the jar's own density functions + cell interpolation, verified bit-exact against
+        // EndHeightmapOracle). `getHeightmapPos` returns the first air Y (heightmap + 1); the
+        // podium origin is one below that, which is the highest solid block Y — exactly what
+        // `heightmap_at` returns.
         if !arena.state_scanned {
             arena.state_scanned = true;
-            let podium_origin = [arena.origin[0], 62, arena.origin[2]];
+            let evaluator = crate::worldgen::EndDensityEvaluator::new(0i64);
+            let podium_y = evaluator.heightmap_at(arena.origin[0], arena.origin[2]);
+            let podium_origin = [arena.origin[0], podium_y, arena.origin[2]];
             for (pos, id) in crate::worldgen::podium_blocks(podium_origin) {
                 self.set_cell_raw(pos, id);
             }
