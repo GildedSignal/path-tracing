@@ -1,0 +1,9 @@
+# shulker_box_lid_lifts_cow-min: the smallest world that still parts where shulker_box_lid_lifts_cow.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cow: parts at tick # on x: nature #  law # 
+# source: 9 lines, 257 cells; here: 6 lines, 32 cells
+box -2 -2 -2 17 12 17
+ticks 39
+seed 7302000000000000004
+fill 0 0 0 7 0 3 minecraft:stone
+at 0 player 2.5 1 0.5 90 0
+at 5 cmd summon minecraft:cow ~x 2 ~z
