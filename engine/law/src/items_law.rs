@@ -43,7 +43,7 @@
 //!
 //! **What the law does not hold, and does not claim:** a tool's `MAX_DAMAGE`, its rule table or a
 //! caller for the scan, the frame's ring, the crystal's body (`crystal.rs`), the eye's throw
-//! (`projectiles.rs`), the rod's line (`fishing.rs`; the retract's ladder is `retrieve_use`), the
+//! (`projectiles.rs`), the rod's line (`fishing.rs`; the retract's wear is `fishing::reel_wear`), the
 //! debug stick's game-master edit (`handleInteraction` writes only for a player of
 //! `canUseGameMasterBlocks`, which a survival use never is), a bundle's stacks, a map's 16384 colour
 //! bytes, a book's recipes, the fifteen `WAXABLES` collections (`waxed` reads the twin off the block
@@ -632,14 +632,6 @@ pub const FISHING_ROD_MAX_DAMAGE: i32 = crate::fishing::ROD_MAX_DAMAGE;
 /// — and otherwise casts one through `spawnProjectile` for `ITEM_USED`. The rod states no
 /// `UseCooldown`, so `ServerPlayerGameMode.useItem @14-28` never turns the second press aside.
 pub const fn rod_retracts(has_hook: bool) -> bool { has_hook }
-
-/// `FishingHook.retrieve@0-437`: the durability a retract costs, as the jar's first-match ladder — a
-/// stopped hook `0`, a hooked item `3`, any other hooked body `5`, a bite `1`, a hook resting on the
-/// ground `2`, and `0` for an empty retract. The order is the table's; a bite outranks the ground.
-pub fn retrieve_use(stop: bool, item_entity: bool, entity: bool, nibble: bool, on_ground: bool) -> i32 {
-    let ladder = [(item_entity, 3), (entity, 5), (nibble, 1), (on_ground, 2)];
-    if stop { 0 } else { ladder.iter().find(|(held, _)| *held).map_or(0, |(_, wear)| *wear) }
-}
 
 // ================================================================================= firework rocket
 
