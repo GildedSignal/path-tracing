@@ -1332,6 +1332,13 @@ pub struct SimPlayer {
     pub charged_crossbow: Option<usize>,
     /// `Player.attackStrengthTicker`: `Player.tick` adds one a tick and `Player.onAttack` spends it.
     pub attack_charge: crate::combat::AttackCharge,
+    /// `ServerPlayer.lastKnownClientMovement`: the movement the client's last position packet
+    /// claimed, which `ServerPlayer.getKnownMovement @22-26` answers for a shooter that rides
+    /// nothing — not the body's own delta, which `Entity.getKnownMovement @29-33` would give a
+    /// plain body. The law's connection delivers no position packet (`move` writes the input
+    /// only), so the field stays `Vec3.ZERO`, as nature's socket-less player's does; the ridden
+    /// vehicle's branch (`@5-21`) has no row, no judged path rides and shoots.
+    pub known_movement: Vec3,
     /// The rule the body's tick refused, by name. The law's own body stops there rather than run
     /// half a tick, and the judge prints the name instead of guessing the rest.
     pub refused: Option<String>,
@@ -1359,6 +1366,7 @@ impl Default for SimPlayer {
             using: None,
             charged_crossbow: None,
             attack_charge: crate::combat::AttackCharge::default(),
+            known_movement: Vec3::default(),
             refused: None,
         }
     }
@@ -8548,7 +8556,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let slot = player.hand_slot(hand);
         let (count, position, eye) = (player.slots.get(&slot).map_or(0, |s| s.count), player.state.position, player.state.pose.eye_height());
         let (pitch, yaw) = (player.state.pitch, player.state.yaw);
-        let (known, on_ground) = (player.state.movement_this_tick.unwrap_or_default(), player.state.on_ground);
+        let (known, on_ground) = (player.known_movement, player.state.on_ground);
         let invulnerable = player.state.profile.invulnerable;
         let tick_count = self.game_time as i32;
         let pearl = |draws| crate::pearl::PearlUseInput {
@@ -8636,7 +8644,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let Some(player) = self.player.as_ref() else { return usize::MAX };
         let (pos, eye, pitch, yaw) =
             (player.state.position, player.state.pose.eye_height(), player.state.pitch, player.state.yaw);
-        let (known, on_ground) = (player.state.movement_this_tick.unwrap_or_default(), player.state.on_ground);
+        let (known, on_ground) = (player.known_movement, player.state.on_ground);
         let instabuild = player.state.profile.instabuild;
         self.take_entity_id();
         let mut source = crate::math::JavaRandom::new(self.unseeded_seed());
@@ -9082,7 +9090,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             item_damage_bonus: 0.0,
             attack_strength_ticker: player.attack_charge.0, attack_speed: crate::player::ATTACK_SPEED,
             attacker_velocity: player.state.velocity,
-            attacker_known_movement: player.state.movement_this_tick.unwrap_or_default(),
+            attacker_known_movement: player.known_movement,
             attacker_speed: player.state.speed, attacker_yaw: player.state.yaw,
             crit: crate::combat::CritGate {
                 fall_distance: player.state.fall_distance, on_ground: player.state.on_ground,
