@@ -205,7 +205,7 @@ cmd_kill_all.txt PASS
 cmd_setblock.txt PASS
 cmd_setblock_sand.txt PASS
 cmd_summon.txt PASS
-cmd_summon_mob.txt FAIL
+cmd_summon_mob.txt PASS
 cmd_time-min.txt PASS
 cmd_time.txt PASS
 cmd_weather.txt INERT
@@ -417,7 +417,7 @@ player_hunger.txt PASS
 player_look.txt PASS
 player_pearl_throw-min-min.txt PASS
 player_pearl_throw-min.txt PASS
-player_pearl_throw.txt FAIL
+player_pearl_throw.txt PASS
 player_shield_arrow-min.txt PASS
 player_shield_arrow.txt FAIL
 player_stand.txt PASS
