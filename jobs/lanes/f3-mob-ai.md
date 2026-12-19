@@ -1,0 +1,143 @@
+# Lane f3-mob-ai: Nature mob-AI targets
+
+Goal: make warden_stand, warden_stand-min, wolf_and_sheep, skeleton_in_daylight, zombie_into_water,
+enderman_in_water, phantom_air, phantom_air-min pass bit-exact.
+
+## Verdicts at lane start
+
+| scenario | verdict | first parting |
+|---|---|---|
+| phantom_air.txt | FAIL | phantom x tick 1: nature 20487.5016, law 20487.5 |
+| phantom_air-min.txt | FAIL | phantom x tick 1: nature 30727.5013, law 30727.5 |
+| warden_stand.txt | FAIL | level random tick 3 (1 step short); warden random tick 1 (31 steps short) |
+| warden_stand-min.txt | FAIL | level random tick 1 (1 short); warden random tick 1 (1 short) |
+| enderman_in_water.txt | FAIL | enderman x tick 2: nature teleported to 24613.11, law stayed 24583.5 |
+| skeleton_in_daylight.txt | FAIL | skeleton x tick 11: nature 8200.5625, law 8200.5; Fire 81, HurtTime 50, Health 6 unjudged |
+| zombie_into_water.txt | FAIL | zombie random tick 35: law 61 LCG steps MORE than nature |
+| wolf_and_sheep.txt | FAIL | wolf x tick 11 (law moved, nature still); sheep x tick 16 (law moved, nature still) |
+
+Already PASS: enderman_in_water-min, enderman_in_water-min-min, skeleton_in_daylight-min,
+skeleton_in_daylight-min-min, wolf_and_sheep-min, zombie_into_water-min.
+
+## Findings per target
+
+### phantom_air / phantom_air-min — missing flight AI (not ported)
+
+The law's PHANTOM row is `kind("minecraft:phantom", &[])` with `control: Control::Ground`,
+`flying: false`, and PHANTOM_SCHEDULE has `goals: &[]`. Nature's phantom at tick 1 has non-zero
+velocity and has moved ~0.0017 in x; the law's stands still.
+
+The jar's Phantom:
+- `travel(Vec3)` calls `travelFlying(vec3, 0.2f)` = `travelFlying(vec3, 0.02f, 0.02f, 0.2f)`:
+  no gravity, flat drag (0.8 water / 0.5 lava / 0.91 air) after the move. The `moveRelative`
+  friction (0.2 air) is a no-op because PhantomMoveControl writes `deltaMovement` directly and
+  leaves `xxa/zza` at zero.
+- `PhantomMoveControl.tick()` writes `deltaMovement` directly:
+  `current + (target_vel - current) * 0.2`, where target_vel is computed from the direction to
+  `moveTargetPoint` with a speed that approaches 1.8 or 0.2 depending on the yaw difference.
+- `PhantomCircleAroundAnchorGoal` (priority 3): `canUse()` true when no target;
+  `start()` draws `nextFloat` (distance = 5 + f*10), `nextFloat` (height = -4 + f*9),
+  `nextBoolean` (clockwise), then `selectNext()`; `tick()` draws
+  `nextInt(adjustedTickDelay(350))` and `nextInt(adjustedTickDelay(250))`, then `selectNext()`.
+- `selectNext()` sets `anchorPoint = blockPosition()` if null, then computes
+  `moveTargetPoint = anchor + (distance*cos(angle), -4 + height, distance*sin(angle))`.
+- `finalizeSpawn` sets `anchorPoint = blockPosition().above(5)` — the law does not model
+  finalizeSpawn (README: "has no row: the parting names it"), so the law's anchor would be
+  `blockPosition()` (from selectNext's null-check) instead of `above(5)`, a different point.
+
+Porting this exactly needs: a `Control::Phantom` move control (~50 lines), the circle goal with
+its draws (~40 lines), the finalizeSpawn anchor (~5 lines), `flying: true` on the row, and
+schedule entries. The attack-strategy and sweep goals return false without a target and draw
+nothing, so they can be absent from the schedule. Estimated ~100 lines; not attempted this lane.
+
+### warden_stand / warden_stand-min — Brain AI (not ported)
+
+The warden's random is 31 LCG steps short at tick 1 (full) / 1 step short (min); the level's
+random is 1 step short at tick 3 (full) / tick 1 (min). The N paths `listener.event_delay` and
+`listener.selector.tick` name the vibration listener. The warden is a Brain-based mob
+(`WardenAi`); `Brain.tick()` runs sensors and behaviors that draw on the body's random and the
+level's. The frontier (`jobs/port-system/frontier.md`) lists Warden under "do not port yet".
+Porting a Brain AI exactly (activities, memories, sensors, behavior packages, the vibration
+listener's selector cadence) is a large system; not attempted this lane.
+
+### enderman_in_water — teleport destination validation missing
+
+The water-sensitivity hurt and the `hurt_teleport_roll` nextInt(10) are in sim.rs:7921. The RNG
+matches nature through tick 2 (both at 29ff1045fa89), but nature's enderman teleports at tick 2
+while the law's stays in the water until tick 5.
+
+The jar's `EnderMan.teleport()` draws 3 randoms (nextDouble x, nextInt(64) y, nextDouble z),
+then `teleport(x, y, z)`:
+1. Pre-scan: from `BlockPos.containing(x,y,z)` down while the block AT the position does not
+   `blocksMotion()`; stop at the first solid block or min Y.
+2. If that block is not solid OR is water: return false.
+3. Call `LivingEntity.randomTeleport(x, y, z, true)` with the ORIGINAL (x, y, z):
+   a. Scan down from `BlockPos.containing(x,y,z)` while the block BELOW is not solid,
+      decrementing y by 1.0 each step.
+   b. When the block below is solid: `teleportTo(x, adjusted_y, z)`.
+   c. Validate: `level.noCollision(this)` AND `!level.containsAnyLiquid(getBoundingBox())`.
+   d. If validation fails: restore the original position, return false.
+
+The law's sim.rs:7930-7960 has the pre-scan and the second scan but **omits step 3c/3d** — the
+`noCollision` and `containsAnyLiquid` validation and the restore-on-failure. It also does not
+check `level.hasChunkAt(pos)` before scanning. The law teleports whenever the second scan finds
+a solid block below, without validating the destination box.
+
+Whether this explains the tick-2 vs tick-5 divergence is not confirmed: the RNG matches at
+tick 2, so both sides drew the same teleport target; if the law's scan found a solid block and
+teleported, the position would change. The law's enderman rising in the water for ticks 1-4
+(y: 1.0 → 1.04 → 1.086 → 1.15 → 1.23) before teleporting at tick 5 suggests the teleport roll
+returned zero on ticks 1-4 in the law but non-zero on tick 1 in nature — which cannot happen
+with identical RNG state unless the roll is drawn at a different point in the sequence. The
+hurt-sound draws (2 nextFloats in `apply_living_hurt` when the hit lands) and the invulnerability
+window interaction are the suspected divergence point; not resolved this lane.
+
+### skeleton_in_daylight — RNG diverges at tick 11 (FleeSun goal?)
+
+RNG matches nature through tick 10, then diverges:
+- ticks 2→3, 4→5, 6→7, 8→9: 38 steps each (whole AI turns; includes FleeSun's 30 draws)
+- ticks 3→4, 5→6, 7→8, 9→10: 2 steps each (non-whole turns)
+- tick 10→11: nature 9 steps, law 38 steps
+
+The 38-step whole turns include `FleeSunGoal.getHidePos()`'s 30 draws (10 candidates × 3
+nextInts). The jar's `getHidePos()` returns early when a candidate satisfies
+`!canSeeSky(candidate) && getWalkTargetValue(candidate) < 0.0f`; the law's `Rule::FleeSun`
+always draws all 30 and returns false (comment: "no candidate is ever kept").
+
+At tick 11 the law draws 38 (FleeSun ran) but nature draws 9 (FleeSun did not run). With
+identical RNG state at tick 10, the same `canUse` calls should draw the same randoms. The
+divergence means either the AI parity (`(tickCount + id) % 2`) differs — the law's entity ID
+has different parity than nature's — or nature's FleeSun preconditions failed at tick 11
+(skeleton no longer on fire, or sky not visible). Nature's trace shows Fire=154 at tick 11, so
+`isOnFire()` is true. Unresolved this lane; the entity-ID parity hypothesis could not be
+confirmed or refuted without deeper instrumentation.
+
+### zombie_into_water — drowning conversion missing
+
+The law draws 61 MORE LCG steps than nature at tick 35. Unjudged paths: InWaterTime 69,
+DrownedConversionTime 1. The jar's `Zombie.aiStep()` ticks `inWaterTime` and, after 600 ticks
+(30 seconds) in water, converts to a drowned (`DrownedConversionTime`). The conversion process
+and its random draws are not in the law. Not attempted this lane.
+
+### wolf_and_sheep — goal schedule RNG divergence
+
+The law's wolf moves at tick 11 (nature: tick 17); the law's sheep moves at tick 16 (nature:
+never in 20 ticks). WOLF_SCHEDULE and SHEEP_SCHEDULE exist with their goals. The law's mobs
+start their stroll goals earlier than nature's, meaning the RNG draws in the goal selector
+diverge before the stroll's `nextInt(reduced(120))` returns zero. The suspected cause is the
+same class of issue as the skeleton: a draw-order or entity-ID-parity difference in the AI
+selector. Not resolved this lane.
+
+## What would unblock each target
+
+- phantom: port PhantomMoveControl + PhantomCircleAroundAnchorGoal + finalizeSpawn anchor +
+  `flying: true`; ~100 lines, exact against the bytecode above.
+- warden: port WardenAi (Brain, vibration listener); large system, on the frontier's
+  "do not port yet" list.
+- enderman: add the `noCollision`/`containsAnyLiquid` validation and restore-on-failure to the
+  teleport in sim.rs:7930-7960; then re-judge to see if the tick-2 divergence resolves or the
+  hurt-sound draw order is the remaining gap.
+- skeleton: determine whether the tick-11 divergence is entity-ID parity or a FleeSun
+  precondition; if ID parity, the fix belongs in how the judge assigns entity IDs, not in mob.rs.
+- zombie: port `Zombie.aiStep`'s inWaterTime/DrownedConversionTime and the conversion.
+- wolf_and_sheep: same root-cause investigation as the skeleton.
