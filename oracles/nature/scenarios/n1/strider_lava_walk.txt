@@ -1,0 +1,9 @@
+# mounts, the strider on lava: a strider dropped onto a still lava pool. A strider is the mount
+# that walks on lava — its own travel reads the lava as ground — so where its `E` y settles (on the
+# surface, not in the fluid) is the mechanic, against a law row that holds the kind's box and goals.
+box -3 -2 -3 18 8 18
+ticks 60
+seed 2021202120212021202
+fill 0 0 0 15 0 15 minecraft:stone
+fill 4 1 4 12 1 12 minecraft:lava
+at 0 summon minecraft:strider 8.5 3 8.5 0 0 0
