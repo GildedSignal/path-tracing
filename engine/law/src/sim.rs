@@ -1604,8 +1604,8 @@ pub struct SimScratch {
     neighbor_idx: Vec<usize>,
     neighbor_pairs: Vec<(ContactEntity, bool)>,
     foes: Vec<crate::mob::Body>,
-    pearl_targets: Vec<crate::basis::body::Target>,
-    pearl_blaze: Vec<bool>,
+    targets: Vec<crate::basis::body::Target>,
+    tick_walk: Vec<EntityIdx>,
     piston_pushes: Vec<Push>,
     piston_item_pushes: Vec<Push>,
     struck: Vec<Struck>,
@@ -1629,8 +1629,8 @@ impl Default for SimScratch {
             neighbor_idx: Vec::new(),
             neighbor_pairs: Vec::new(),
             foes: Vec::new(),
-            pearl_targets: Vec::new(),
-            pearl_blaze: Vec::new(),
+            targets: Vec::new(),
+            tick_walk: Vec::new(),
             piston_pushes: Vec::new(),
             piston_item_pushes: Vec::new(),
             struck: Vec::new(),
@@ -1642,6 +1642,33 @@ impl Default for SimScratch {
             shulker_pushes: Vec::new(),
         }
     }
+}
+
+/// The crowd push's read of the bodies for one entity phase: the contacts in `[living…, boats…]`
+/// order and the spatial index over them, built once a phase and kept current as each body ticks
+/// (`relocate`), so a push reads what the jar reads at the moment the entity ticks. The buffers
+/// are `SimScratch`'s, taken out for the phase so the tick methods can hold them across `&mut self`
+/// calls; an empty `boats` and `living_len` of 0 is the phase that built no read (no living body).
+struct Crowd<'a> {
+    contacts: &'a mut Vec<ContactEntity>,
+    index: &'a mut SpatialCrowdIndex,
+    boats: &'a [usize],
+    living_len: usize,
+    neighbor_idx: &'a mut Vec<usize>,
+    neighbor_pairs: &'a mut Vec<(ContactEntity, bool)>,
+}
+
+/// The per-kind tick counters the one entity walk hands back to [`SimWorld::step_tick`].
+#[derive(Default)]
+struct EntityCounts {
+    falling: usize,
+    items: usize,
+    tnt: usize,
+    boats: usize,
+    pearls: usize,
+    carts: usize,
+    arrows: usize,
+    cram: usize,
 }
 
 /// Consolidated per-cell block-entity state (pistons, containers, conduits, brushables,
@@ -5417,52 +5444,6 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.schedule_block_tick(pos, kind, delay)
     }
 
-    /// `ServerLevel.tickNonPassenger` over the level's one `entityTickList`, walked **in entity id
-    /// order** (`getNextEntityId` numbers every body in the level from one counter). The falling
-    /// bodies, the items and the primed blocks are three of this world's lists and the jar's is one, so
-    /// the pass merges them by that id: an item that exists before a falling block moves before it
-    /// lands, and each body takes its own row, one at a time, in the merged order.
-    fn tick_loose_bodies(&mut self) -> (usize, usize, usize) {
-        // Bodies the cells' or the fluids' phase made in this tick join the list here; the pass has
-        // not begun, so they take their first turn in it.
-        let listed = self.falling_ids.len();
-        let born = std::mem::take(&mut self.falling_born_ids);
-        self.falling_ids.extend(born);
-        let (falling, items, tnt) = (self.falling_ids.len(), self.item_ids.len(), self.tnt_ids.len());
-        let (mut f, mut i, mut t) = (0usize, 0usize, 0usize);
-        let (mut falling_blocks_ticked, mut items_ticked, mut tnt_ticked) = (0usize, 0usize, 0usize);
-        while f < falling || i < items || t < tnt {
-            let next = [
-                self.falling_ids.get(f).map(|&eidx| (self.entities.entity_id[eidx.as_usize()], 0usize)),
-                self.item_ids.get(i).map(|&eidx| (self.entities.entity_id[eidx.as_usize()], 1)),
-                self.tnt_ids.get(t).map(|&eidx| (self.entities.entity_id[eidx.as_usize()], 2)),
-            ]
-            .into_iter()
-            .flatten()
-            .min_by_key(|(id, _)| *id)
-            .map(|(_, kind)| kind);
-            match next {
-                Some(0) => { falling_blocks_ticked += self.tick_falling_blocks(&[f]); f += 1; }
-                Some(1) => { items_ticked += self.tick_items(&[i]); i += 1; }
-                Some(_) => { tnt_ticked += self.tick_tnt(&[t]); t += 1; }
-                None => break,
-            }
-        }
-        // `ServerLevel`'s list is `getAllEntities` at the tick's end: a body born in this tick and
-        // discarded by it is not in that list at all — the fall it made is a block write and, at
-        // most, a dropped item, and the trace names neither. Its index was handed to nobody, so the
-        // bodies born after it close the gap.
-        let mut j = listed.min(self.falling_ids.len());
-        while j < self.falling_ids.len() {
-            if self.entities.is_removed(self.falling_ids[j]) {
-                self.falling_ids.remove(j);
-            } else {
-                j += 1;
-            }
-        }
-        (falling_blocks_ticked, items_ticked, tnt_ticked)
-    }
-
     fn falling_snapshot_at(&self, eidx: EntityIdx) -> FallingEntity {
         let s = eidx.as_usize();
         let cold = self.falling_cold.get(self.entities.payload_idx[s]).expect("falling cold");
@@ -5567,263 +5548,257 @@ impl<'a, W: World> SimWorld<'a, W> {
     #[inline] pub fn item_random_state(&self, i: usize) -> u64 { self.simple_random_state(self.item_ids[i]) }
     #[inline] pub fn set_item_random_seed(&mut self, i: usize, seed: i64) { self.simple_lcg_mut(self.item_ids[i]).set_seed(seed); }
 
-    /// One falling body's `FallingBlockEntity.tick`, for the index the merged entity pass hands
-    /// over ([`Self::tick_loose_bodies`]). `ticked` counts the bodies this call walked, so the
-    /// caller's total is the sum over the indices it named.
-    fn tick_falling_blocks(&mut self, due: &[usize]) -> usize {
-        let mut ticked = 0usize;
-        for &i in due {
-            let eidx = self.falling_ids[i];
-            if self.entities.is_removed(eidx) {
-                continue;
-            }
-            ticked += 1;
-            let mut fb = self.falling_snapshot_at(eidx);
-            let orig_random = fb.random;
-            if fb.cell.is_air() {
-                self.entities.mark_removed(eidx);
-                continue;
-            }
-            fb.time += 1;
-            crate::basis::body::ITEM.gravity(&mut fb.vel, false);
-
-            // `xo, yo, zo`: where the tick began, the near end of the clip `@154-195` takes.
-            let from = fb.pos;
-            let bounds = fb.aabb();
-            // `Entity.move` opens with the multiplier the last tick's hook left: the move is cut by it
-            // and the body's own velocity is spent (`setDeltaMovement(Vec3::ZERO)`).
-            let held_by = (fb.stuck.length_sqr() > 1.0e-7).then(|| std::mem::take(&mut fb.stuck));
-            let wanted = crate::climb::held(held_by, fb.vel, &mut fb.vel);
-            // `Entity.move` resets a fall in flight before it moves: the look ahead finds a cell that
-            // stops a fall, and the distance starts again from this tick's own move.
-            if fb.fall_distance != 0.0 && falling::resets_fall_ahead(from, wanted, |pos| self.ends_fall(pos)) {
-                fb.fall_distance = 0.0;
-            }
-            let moved = self.swept_move(bounds, wanted, fb.fall_distance);
-            fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
-
-            let bpos_at = block_pos(fb.pos);
-            let breaks_on_landing = match fb.cell.kind() {
-                CellState::Falling(k) => falling::breaks_on_landing(k),
-                _ => false,
-            };
-            let is_concrete_powder =
-                matches!(fb.cell.kind(), CellState::Falling(FallingKind::ConcretePowder));
-            // `@104-131`: the cell the powder stands in holds water.
-            let cell_holds_water = self.is_water(self.cell(bpos_at));
-            // `@133-239`: the other way in — a water source the powder's own sweep crossed above
-            // one block a tick; `@232-239` makes that source the cell its landing is decided at.
-            let crossed_water_source = if is_concrete_powder && fb.vel.length_sqr() > 1.0 {
-                self.sweep_crossed_water_source(from, fb.pos)
-            } else {
-                None
-            };
-            // The jar's `bl5`: `isConcretePowder && (cell holds water || crossed a source)`.
-            let in_water = cell_holds_water || crossed_water_source.is_some();
-            let powder_in_water = in_water && is_concrete_powder;
-            let bpos = crossed_water_source.unwrap_or(bpos_at);
-
-            // `Entity.checkFallDamage @0-25`: `isInWater() ? … : fallDistance -= (double)(float) y`
-            // (`(float)` before the subtraction!). A falling block's own `tick` never runs
-            // `baseTick`, so its `isInWater()` is false however deep it is: the distance it falls
-            // through water counts, and an anvil that drops into a lake is hurt by the whole fall.
-            if moved.y < 0.0 {
-                fb.fall_distance -= (moved.y as f32) as f64;
-            }
-            if fb.on_ground {
-                if fb.fall_distance > 0.0 && fb.hurt_entities {
-                    let cells = falling::fall_distance_cells(fb.fall_distance);
-                    let dmg = falling::fall_damage(cells, fb.fall_damage_per_distance, fb.fall_damage_max);
-                    if dmg > 0.0 {
-                        let fbb = fb.aabb();
-                        for index in 0..self.living_ids.len() {
-                            let eidx = self.living_ids[index];
-                            let f = self.entities.flags[eidx.as_usize()];
-                            if f.has(EntityFlags::ALIVE) && !f.has(EntityFlags::SPECTATOR) && self.entities.aabb(eidx).intersects(fbb) {
-                                self.apply_living_hurt(index, dmg);
-                            }
-                        }
-                        if let CellState::Falling(FallingKind::Anvil {
-                            facing_x_axis: _,
-                            stage,
-                        }) = fb.cell.kind()
-                        {
-                            // `FallingBlockEntity.causeFallDamage`: the body's own random.
-                            // `mutant-anvil-roll-skip`: the roll is read as zero without drawing.
-                            let r = if cfg!(feature = "mutant-anvil-roll-skip") { 0.0 } else { fb.random.next_float() };
-                            if falling::anvil_degrades(cells, r) {
-                                let next_stage = stage.damage();
-                                if next_stage == AnvilStage::Broken {
-                                    fb.cancel_drop = true;
-                                } else {
-                                    let next_id = match next_stage {
-                                        AnvilStage::Intact => BlockId::of("anvil"),
-                                        AnvilStage::Chipped => BlockId::of("chipped_anvil"),
-                                        AnvilStage::Damaged => BlockId::of("damaged_anvil"),
-                                        AnvilStage::Broken => BlockId::of("air"),
-                                    };
-                                    fb.cell = next_id.default_state().with("facing", fb.cell.get("facing").unwrap());
-                                }
-                            }
-                        }
-                    }
-                }
-                fb.fall_distance = 0.0;
-            }
-
-            // `FallingBlockEntity.tick`'s `applyEffectsFromBlocks`, after the move `Entity.move`
-            // ends with `checkFallDamage`: `Entity.checkInsideBlocks` reads the box the move ended
-            // in, deflated by `1e-5`, and every cell that box covers hooks the body it meets. A web
-            // takes the move to a twentieth and clears the fall the tick just accumulated
-            // (`Entity.makeStuckInBlock` writes `fallDistance = 0` and the cell's multiplier into
-            // `stuckSpeedMultiplier`), and that multiplier cuts the *next* move and is spent there
-            // (`Entity.move`), which is why the body only comes to rest a tick later.
-            let bb = fb.aabb().deflate(1.0e-5);
-            let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
-            let cells: Vec<BlockPos> = (lo[2]..=hi[2])
-                .flat_map(|z| (lo[1]..=hi[1]).map(move |y| (y, z)))
-                .flat_map(|(y, z)| (lo[0]..=hi[0]).map(move |x| [x, y, z])).collect();
-            if let Some(keep) = cells.iter().find_map(|&pos| crate::climb::Surface::keep_of(&self.cell(pos).model_block(), false)) {
-                fb.stuck = keep;
-                fb.fall_distance = 0.0;
-            }
-            // A body that breaks what it meets: the cell's `entityInside` row for a falling block
-            // (`FrogspawnBlock.entityInside`: the spawn is broken and drops nothing).
-            for pos in cells {
-                let state = self.cell(pos);
-                if state.hooks().inside != crate::basis::cell::Hook::Frogspawn { continue; }
-                let ask = crate::block_hooks::evaluate_entity_inside(state, crate::block_hooks::HookEntityKind::FallingBlock, Default::default());
-                if let crate::block_hooks::WorldHookAction::DestroyBlock { drop } = ask.action { self.destroy_block(pos, drop); }
-            }
-            // The fluids the sweep crossed, read through the box that swept: `lavaIgnite` lights the
-            // body for three hundred ticks, a water cell puts the fire out (`clearFire`), and the
-            // tick that puts it out pays `playEntityOnFireExtinguishedSound`'s two draws of the body's
-            // own random. `burned` is the fire the tick began with (`Entity.applyEffectsFromBlocks
-            // @76-113`): the sound is the transition's, not the state's, so standing in water is
-            // silent and only the tick the water reaches the body is heard.
-            let swept = bounds.expand(moved);
-            let (slo, shi) = (block_pos(swept.min), block_pos(swept.max));
-            let burned = fb.remaining_fire_ticks > 0;
-            // The cells are visited the way the move meets them — top first on the way down — because
-            // the last cell's row is the one that stands: a body that sinks through lava into the
-            // water under it is put out, and one that rises out of water into lava is lit.
-            for step in 0..=(shi[1] - slo[1]) {
-                let y = if moved.y < 0.0 { shi[1] - step } else { slo[1] + step };
-                for x in slo[0]..=shi[0] {
-                    for z in slo[2]..=shi[2] {
-                        let fluid = self.cell([x, y, z]).model_block().fluid;
-                        if fluid.kind == FluidKind::Empty { continue; }
-                        let corner = Vec3::new(x as f64, y as f64, z as f64);
-                        let top = (y as f32 + fluid.surface_height(&self.world, [x, y, z])) as f64;
-                        let surface = VoxelShape::boxes(&[Aabb::new(corner.x, corner.y, corner.z, corner.x + 1.0, top, corner.z + 1.0)]);
-                        if !bounds.collided_along(moved, &surface) { continue; }
-                        fb.remaining_fire_ticks = match fluid.kind {
-                            FluidKind::Lava => falling::ignited(fb.remaining_fire_ticks),
-                            _ => falling::cleared_fire(fb.remaining_fire_ticks),
-                        };
-                    }
-                }
-            }
-            falling::extinguished_sound(burned, fb.remaining_fire_ticks > 0, &mut fb.random);
-
-            let solidify_powder = if is_concrete_powder {
-                let neigh_water = self.water_sides(bpos);
-                falling::concrete_powder_should_solidify(in_water, neigh_water)
-            } else {
-                false
-            };
-
-            let landing_cell = self.cell(bpos);
-            let below_cell = self.cell(Direction::Down.relative_by(bpos, 1));
-            let below_is_free = falling::is_free(
-                below_cell.is_air(),
-                false,
-                matches!(below_cell.kind(), CellState::Fluid { .. }),
-                below_cell.rules().can_be_replaced,
-            );
-            let ctx = LandingContext {
-                on_ground: fb.on_ground,
-                in_water,
-                landing_is_moving_piston: matches!(
-                    landing_cell.kind(),
-                    CellState::MovingPiston { .. }
-                ),
-                cancel_drop: fb.cancel_drop,
-                landing_can_be_replaced: landing_cell.is_air() || landing_cell.rules().can_be_replaced,
-                carried_can_survive: self.can_survive(bpos, fb.cell) && !breaks_on_landing,
-                below_is_free,
-                is_concrete_powder,
-                carried_has_waterlogged: fb.cell.is_waterlogged_container(),
-                landing_fluid_is_water: self.is_water(landing_cell),
-                drop_item: fb.drop_item,
-                entity_drops_gamerule: self.entity_drops,
-                set_block_succeeded: self.in_world_bounds(bpos),
-            };
-            if fb.on_ground || powder_in_water {
-                fb.vel = falling::damp_landing_velocity(fb.vel);
-            }
-            match falling::resolve_landing(ctx) {
-                LandingOutcome::Placed { flags, waterlogged } => {
-                    let mut placed = if solidify_powder {
-                        BlockId::of(falling::concrete_of(fb.cell.block().name())).default_state()
-                    } else {
-                        fb.cell.clone()
-                    };
-                    if waterlogged && !solidify_powder {
-                        placed = placed.with_bool("waterlogged", true);
-                    }
-                    self.set_cell_with_flags(bpos, placed, flags);
-                    fb.removed = true;
-                }
-                LandingOutcome::DiscardCancelledNoDrop => {
-                    fb.removed = true;
-                }
-                LandingOutcome::PreconditionRefuse { spawn_drop }
-                | LandingOutcome::SetBlockRejectedDiscard { spawn_drop } => {
-                    // `FallingBlockEntity.tick` 741/784: the carried block is left where the body
-                    // stands when the landing refuses it and the world drops items.
-                    if spawn_drop {
-                        let stack = fb.cell.block().name();
-                        self.drop_item_at(fb.pos, stack);
-                    }
-                    fb.removed = true;
-                }
-                LandingOutcome::Airborne
-                | LandingOutcome::SurviveMovingPiston
-                | LandingOutcome::SetBlockRejectedRetry => {
-                    if falling::discards(fb.time, bpos[1], self.min_y, self.max_y) {
-                        fb.removed = true;
-                    } else {
-                        // `mutant-falling-drag`: the falling body's vertical drag is 0.97, not 0.98.
-                        let drag_y = if cfg!(feature = "mutant-falling-drag") { 0.97 } else { 0.98 };
-                        let row = crate::basis::body::AffineBody { drag_y, ..crate::basis::body::ITEM };
-                        fb.vel = row.friction_drag(fb.vel, fb.vel.y, 1.0);
-                    }
-                }
-            }
-            self.entities.set_pos(eidx, fb.pos);
-            self.entities.set_vel(eidx, fb.vel);
-            self.entities.set_age_or_fuse(eidx, fb.time);
-            self.entities.set_fall_distance(eidx, fb.fall_distance);
-            self.entities.set_flag(eidx, EntityFlags::ON_GROUND, fb.on_ground);
-            self.entities.set_flag(eidx, EntityFlags::REMOVED, fb.removed);
-            self.entities.set_fire_ticks(eidx, fb.remaining_fire_ticks);
-            if fb.random != orig_random {
-                self.entities.record_slot(eidx);
-                self.entities.rng[eidx.as_usize()] = EntityRng::Lcg(fb.random);
-            }
-            let payload = self.entities.payload_idx[eidx.as_usize()];
-            *self.falling_cold.get_mut(payload).expect("falling cold") = FallingCold {
-                stuck: fb.stuck,
-                cell: fb.cell,
-                drop_item: fb.drop_item,
-                cancel_drop: fb.cancel_drop,
-                hurt_entities: fb.hurt_entities,
-                fall_damage_per_distance: fb.fall_damage_per_distance,
-                fall_damage_max: fb.fall_damage_max,
-            };
+    /// One falling body's `FallingBlockEntity.tick`, walked by the one entity loop
+    /// ([`SimWorld::step_tick`]) at the body's own place in the tick order.
+    fn tick_falling_block(&mut self, eidx: EntityIdx) -> bool {
+        if self.entities.is_removed(eidx) {
+            return false;
         }
-        ticked
+        let mut fb = self.falling_snapshot_at(eidx);
+        let orig_random = fb.random;
+        if fb.cell.is_air() {
+            self.entities.mark_removed(eidx);
+            return true;
+        }
+        fb.time += 1;
+        crate::basis::body::ITEM.gravity(&mut fb.vel, false);
+
+        // `xo, yo, zo`: where the tick began, the near end of the clip `@154-195` takes.
+        let from = fb.pos;
+        let bounds = fb.aabb();
+        // `Entity.move` opens with the multiplier the last tick's hook left: the move is cut by it
+        // and the body's own velocity is spent (`setDeltaMovement(Vec3::ZERO)`).
+        let held_by = (fb.stuck.length_sqr() > 1.0e-7).then(|| std::mem::take(&mut fb.stuck));
+        let wanted = crate::climb::held(held_by, fb.vel, &mut fb.vel);
+        // `Entity.move` resets a fall in flight before it moves: the look ahead finds a cell that
+        // stops a fall, and the distance starts again from this tick's own move.
+        if fb.fall_distance != 0.0 && falling::resets_fall_ahead(from, wanted, |pos| self.ends_fall(pos)) {
+            fb.fall_distance = 0.0;
+        }
+        let moved = self.swept_move(bounds, wanted, fb.fall_distance);
+        fb.on_ground = crate::basis::body::settle(&mut fb.pos, &mut fb.vel, moved).below();
+
+        let bpos_at = block_pos(fb.pos);
+        let breaks_on_landing = match fb.cell.kind() {
+            CellState::Falling(k) => falling::breaks_on_landing(k),
+            _ => false,
+        };
+        let is_concrete_powder =
+            matches!(fb.cell.kind(), CellState::Falling(FallingKind::ConcretePowder));
+        // `@104-131`: the cell the powder stands in holds water.
+        let cell_holds_water = self.is_water(self.cell(bpos_at));
+        // `@133-239`: the other way in — a water source the powder's own sweep crossed above
+        // one block a tick; `@232-239` makes that source the cell its landing is decided at.
+        let crossed_water_source = if is_concrete_powder && fb.vel.length_sqr() > 1.0 {
+            self.sweep_crossed_water_source(from, fb.pos)
+        } else {
+            None
+        };
+        // The jar's `bl5`: `isConcretePowder && (cell holds water || crossed a source)`.
+        let in_water = cell_holds_water || crossed_water_source.is_some();
+        let powder_in_water = in_water && is_concrete_powder;
+        let bpos = crossed_water_source.unwrap_or(bpos_at);
+
+        // `Entity.checkFallDamage @0-25`: `isInWater() ? … : fallDistance -= (double)(float) y`
+        // (`(float)` before the subtraction!). A falling block's own `tick` never runs
+        // `baseTick`, so its `isInWater()` is false however deep it is: the distance it falls
+        // through water counts, and an anvil that drops into a lake is hurt by the whole fall.
+        if moved.y < 0.0 {
+            fb.fall_distance -= (moved.y as f32) as f64;
+        }
+        if fb.on_ground {
+            if fb.fall_distance > 0.0 && fb.hurt_entities {
+                let cells = falling::fall_distance_cells(fb.fall_distance);
+                let dmg = falling::fall_damage(cells, fb.fall_damage_per_distance, fb.fall_damage_max);
+                if dmg > 0.0 {
+                    let fbb = fb.aabb();
+                    for index in 0..self.living_ids.len() {
+                        let eidx = self.living_ids[index];
+                        let f = self.entities.flags[eidx.as_usize()];
+                        if f.has(EntityFlags::ALIVE) && !f.has(EntityFlags::SPECTATOR) && self.entities.aabb(eidx).intersects(fbb) {
+                            self.apply_living_hurt(index, dmg);
+                        }
+                    }
+                    if let CellState::Falling(FallingKind::Anvil {
+                        facing_x_axis: _,
+                        stage,
+                    }) = fb.cell.kind()
+                    {
+                        // `FallingBlockEntity.causeFallDamage`: the body's own random.
+                        // `mutant-anvil-roll-skip`: the roll is read as zero without drawing.
+                        let r = if cfg!(feature = "mutant-anvil-roll-skip") { 0.0 } else { fb.random.next_float() };
+                        if falling::anvil_degrades(cells, r) {
+                            let next_stage = stage.damage();
+                            if next_stage == AnvilStage::Broken {
+                                fb.cancel_drop = true;
+                            } else {
+                                let next_id = match next_stage {
+                                    AnvilStage::Intact => BlockId::of("anvil"),
+                                    AnvilStage::Chipped => BlockId::of("chipped_anvil"),
+                                    AnvilStage::Damaged => BlockId::of("damaged_anvil"),
+                                    AnvilStage::Broken => BlockId::of("air"),
+                                };
+                                fb.cell = next_id.default_state().with("facing", fb.cell.get("facing").unwrap());
+                            }
+                        }
+                    }
+                }
+            }
+            fb.fall_distance = 0.0;
+        }
+
+        // `FallingBlockEntity.tick`'s `applyEffectsFromBlocks`, after the move `Entity.move`
+        // ends with `checkFallDamage`: `Entity.checkInsideBlocks` reads the box the move ended
+        // in, deflated by `1e-5`, and every cell that box covers hooks the body it meets. A web
+        // takes the move to a twentieth and clears the fall the tick just accumulated
+        // (`Entity.makeStuckInBlock` writes `fallDistance = 0` and the cell's multiplier into
+        // `stuckSpeedMultiplier`), and that multiplier cuts the *next* move and is spent there
+        // (`Entity.move`), which is why the body only comes to rest a tick later.
+        let bb = fb.aabb().deflate(1.0e-5);
+        let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
+        let cells: Vec<BlockPos> = (lo[2]..=hi[2])
+            .flat_map(|z| (lo[1]..=hi[1]).map(move |y| (y, z)))
+            .flat_map(|(y, z)| (lo[0]..=hi[0]).map(move |x| [x, y, z])).collect();
+        if let Some(keep) = cells.iter().find_map(|&pos| crate::climb::Surface::keep_of(&self.cell(pos).model_block(), false)) {
+            fb.stuck = keep;
+            fb.fall_distance = 0.0;
+        }
+        // A body that breaks what it meets: the cell's `entityInside` row for a falling block
+        // (`FrogspawnBlock.entityInside`: the spawn is broken and drops nothing).
+        for pos in cells {
+            let state = self.cell(pos);
+            if state.hooks().inside != crate::basis::cell::Hook::Frogspawn { continue; }
+            let ask = crate::block_hooks::evaluate_entity_inside(state, crate::block_hooks::HookEntityKind::FallingBlock, Default::default());
+            if let crate::block_hooks::WorldHookAction::DestroyBlock { drop } = ask.action { self.destroy_block(pos, drop); }
+        }
+        // The fluids the sweep crossed, read through the box that swept: `lavaIgnite` lights the
+        // body for three hundred ticks, a water cell puts the fire out (`clearFire`), and the
+        // tick that puts it out pays `playEntityOnFireExtinguishedSound`'s two draws of the body's
+        // own random. `burned` is the fire the tick began with (`Entity.applyEffectsFromBlocks
+        // @76-113`): the sound is the transition's, not the state's, so standing in water is
+        // silent and only the tick the water reaches the body is heard.
+        let swept = bounds.expand(moved);
+        let (slo, shi) = (block_pos(swept.min), block_pos(swept.max));
+        let burned = fb.remaining_fire_ticks > 0;
+        // The cells are visited the way the move meets them — top first on the way down — because
+        // the last cell's row is the one that stands: a body that sinks through lava into the
+        // water under it is put out, and one that rises out of water into lava is lit.
+        for step in 0..=(shi[1] - slo[1]) {
+            let y = if moved.y < 0.0 { shi[1] - step } else { slo[1] + step };
+            for x in slo[0]..=shi[0] {
+                for z in slo[2]..=shi[2] {
+                    let fluid = self.cell([x, y, z]).model_block().fluid;
+                    if fluid.kind == FluidKind::Empty { continue; }
+                    let corner = Vec3::new(x as f64, y as f64, z as f64);
+                    let top = (y as f32 + fluid.surface_height(&self.world, [x, y, z])) as f64;
+                    let surface = VoxelShape::boxes(&[Aabb::new(corner.x, corner.y, corner.z, corner.x + 1.0, top, corner.z + 1.0)]);
+                    if !bounds.collided_along(moved, &surface) { continue; }
+                    fb.remaining_fire_ticks = match fluid.kind {
+                        FluidKind::Lava => falling::ignited(fb.remaining_fire_ticks),
+                        _ => falling::cleared_fire(fb.remaining_fire_ticks),
+                    };
+                }
+            }
+        }
+        falling::extinguished_sound(burned, fb.remaining_fire_ticks > 0, &mut fb.random);
+
+        let solidify_powder = if is_concrete_powder {
+            let neigh_water = self.water_sides(bpos);
+            falling::concrete_powder_should_solidify(in_water, neigh_water)
+        } else {
+            false
+        };
+
+        let landing_cell = self.cell(bpos);
+        let below_cell = self.cell(Direction::Down.relative_by(bpos, 1));
+        let below_is_free = falling::is_free(
+            below_cell.is_air(),
+            false,
+            matches!(below_cell.kind(), CellState::Fluid { .. }),
+            below_cell.rules().can_be_replaced,
+        );
+        let ctx = LandingContext {
+            on_ground: fb.on_ground,
+            in_water,
+            landing_is_moving_piston: matches!(
+                landing_cell.kind(),
+                CellState::MovingPiston { .. }
+            ),
+            cancel_drop: fb.cancel_drop,
+            landing_can_be_replaced: landing_cell.is_air() || landing_cell.rules().can_be_replaced,
+            carried_can_survive: self.can_survive(bpos, fb.cell) && !breaks_on_landing,
+            below_is_free,
+            is_concrete_powder,
+            carried_has_waterlogged: fb.cell.is_waterlogged_container(),
+            landing_fluid_is_water: self.is_water(landing_cell),
+            drop_item: fb.drop_item,
+            entity_drops_gamerule: self.entity_drops,
+            set_block_succeeded: self.in_world_bounds(bpos),
+        };
+        if fb.on_ground || powder_in_water {
+            fb.vel = falling::damp_landing_velocity(fb.vel);
+        }
+        match falling::resolve_landing(ctx) {
+            LandingOutcome::Placed { flags, waterlogged } => {
+                let mut placed = if solidify_powder {
+                    BlockId::of(falling::concrete_of(fb.cell.block().name())).default_state()
+                } else {
+                    fb.cell.clone()
+                };
+                if waterlogged && !solidify_powder {
+                    placed = placed.with_bool("waterlogged", true);
+                }
+                self.set_cell_with_flags(bpos, placed, flags);
+                fb.removed = true;
+            }
+            LandingOutcome::DiscardCancelledNoDrop => {
+                fb.removed = true;
+            }
+            LandingOutcome::PreconditionRefuse { spawn_drop }
+            | LandingOutcome::SetBlockRejectedDiscard { spawn_drop } => {
+                // `FallingBlockEntity.tick` 741/784: the carried block is left where the body
+                // stands when the landing refuses it and the world drops items.
+                if spawn_drop {
+                    let stack = fb.cell.block().name();
+                    self.drop_item_at(fb.pos, stack);
+                }
+                fb.removed = true;
+            }
+            LandingOutcome::Airborne
+            | LandingOutcome::SurviveMovingPiston
+            | LandingOutcome::SetBlockRejectedRetry => {
+                if falling::discards(fb.time, bpos[1], self.min_y, self.max_y) {
+                    fb.removed = true;
+                } else {
+                    // `mutant-falling-drag`: the falling body's vertical drag is 0.97, not 0.98.
+                    let drag_y = if cfg!(feature = "mutant-falling-drag") { 0.97 } else { 0.98 };
+                    let row = crate::basis::body::AffineBody { drag_y, ..crate::basis::body::ITEM };
+                    fb.vel = row.friction_drag(fb.vel, fb.vel.y, 1.0);
+                }
+            }
+        }
+        self.entities.set_pos(eidx, fb.pos);
+        self.entities.set_vel(eidx, fb.vel);
+        self.entities.set_age_or_fuse(eidx, fb.time);
+        self.entities.set_fall_distance(eidx, fb.fall_distance);
+        self.entities.set_flag(eidx, EntityFlags::ON_GROUND, fb.on_ground);
+        self.entities.set_flag(eidx, EntityFlags::REMOVED, fb.removed);
+        self.entities.set_fire_ticks(eidx, fb.remaining_fire_ticks);
+        if fb.random != orig_random {
+            self.entities.record_slot(eidx);
+            self.entities.rng[eidx.as_usize()] = EntityRng::Lcg(fb.random);
+        }
+        let payload = self.entities.payload_idx[eidx.as_usize()];
+        *self.falling_cold.get_mut(payload).expect("falling cold") = FallingCold {
+            stuck: fb.stuck,
+            cell: fb.cell,
+            drop_item: fb.drop_item,
+            cancel_drop: fb.cancel_drop,
+            hurt_entities: fb.hurt_entities,
+            fall_damage_per_distance: fb.fall_damage_per_distance,
+            fall_damage_max: fb.fall_damage_max,
+        };
+        true
     }
 
     /// `ClipContext.Block.FALLDAMAGE_RESETTING` with water beside it: a cell a fall ends in — a water
@@ -6595,51 +6570,45 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// which is gravity alone, the move along the segment the sweep only asks about, the hit — a block
     /// or a body ends the bullet (`onHit` → `destroy`), a living body taking `hurtOrSimulate`'s four
     /// first — and the half-turn toward the move. The levitation `onHitEntity` leaves is an effect, and
-    /// the law's bodies hold none: the game names it where it lifts the body.
-    fn tick_bullets(&mut self) -> usize {
-        if self.bullet_ids.is_empty() {
-            return 0;
+    /// the law's bodies hold none: the game names it where it lifts the body. The bodies the move can
+    /// hit are read live at the bullet's own tick, as the jar's scan reads them.
+    fn tick_bullet(&mut self, eidx: EntityIdx) -> bool {
+        if self.entities.is_removed(eidx) {
+            return false;
         }
-        let targets: Vec<crate::basis::body::Target> = (0..self.living_ids.len())
-            .filter(|&i| {
-                let f = self.entities.flags[self.living_ids[i].as_usize()];
-                f.has(EntityFlags::ALIVE) && !f.has(EntityFlags::REMOVED) && !f.has(EntityFlags::NO_PHYSICS)
-            })
-            .map(|i| crate::basis::body::Target { id: i as u64, aabb: self.living_aabb(i), can_hit: true })
-            .collect();
-        let mut ticked = 0usize;
-        for i in 0..self.bullet_ids.len() {
-            let eidx = self.bullet_ids[i];
-            let s = eidx.as_usize();
-            if self.entities.is_removed(eidx) || self.game_time < self.entities.first_tick[s] {
-                continue;
-            }
-            ticked += 1;
-            let payload = self.entities.payload_idx[s];
-            let mut b = *self.bullet_cold.get(payload).expect("bullet cold");
-            let (mut yaw, mut pitch) = (self.entities.yaw[s], self.entities.pitch[s]);
-            let mut removed = false;
-            crate::projectiles::shulker_bullet_steer(&mut b.bullet, None);
-            match crate::projectiles::shulker_bullet_move(&self.world, &mut b.bullet, &targets) {
-                crate::basis::body::Hit::Miss => {}
-                crate::basis::body::Hit::Block { .. } => removed = true,
-                // `ShulkerBullet.onHitEntity`: the hurt and its knockback; the bullets tick after the
-                // living pass, so the body it struck has already moved.
-                crate::basis::body::Hit::Entity { id, .. } => {
-                    self.hurt_by_projectile(id as usize, crate::projectiles::SHULKER_BULLET_DAMAGE, b.bullet.vel);
-                    removed = true;
-                }
-            }
-            (pitch, yaw) = crate::projectiles::rotate_towards_movement(pitch, yaw, b.bullet.vel, 0.5);
-            *self.bullet_cold.get_mut(payload).expect("bullet cold") = b;
-            self.entities.set_pos(eidx, b.bullet.pos);
-            self.entities.set_vel(eidx, b.bullet.vel);
-            self.entities.set_yaw_pitch(eidx, yaw, pitch);
-            if removed {
-                self.entities.mark_removed(eidx);
+        let s = eidx.as_usize();
+        let mut targets = std::mem::take(&mut self.scratch.targets);
+        targets.clear();
+        targets.extend((0..self.living_ids.len()).filter_map(|i| {
+            let f = self.entities.flags[self.living_ids[i].as_usize()];
+            (f.has(EntityFlags::ALIVE) && !f.has(EntityFlags::REMOVED) && !f.has(EntityFlags::NO_PHYSICS))
+                .then(|| crate::basis::body::Target { id: i as u64, aabb: self.living_aabb(i), can_hit: true })
+        }));
+        let payload = self.entities.payload_idx[s];
+        let mut b = *self.bullet_cold.get(payload).expect("bullet cold");
+        let (mut yaw, mut pitch) = (self.entities.yaw[s], self.entities.pitch[s]);
+        let mut removed = false;
+        crate::projectiles::shulker_bullet_steer(&mut b.bullet, None);
+        match crate::projectiles::shulker_bullet_move(&self.world, &mut b.bullet, &targets) {
+            crate::basis::body::Hit::Miss => {}
+            crate::basis::body::Hit::Block { .. } => removed = true,
+            // `ShulkerBullet.onHitEntity`: the hurt and its knockback, on the body as it stands at
+            // this bullet's own tick.
+            crate::basis::body::Hit::Entity { id, .. } => {
+                self.hurt_by_projectile(id as usize, crate::projectiles::SHULKER_BULLET_DAMAGE, b.bullet.vel);
+                removed = true;
             }
         }
-        ticked
+        (pitch, yaw) = crate::projectiles::rotate_towards_movement(pitch, yaw, b.bullet.vel, 0.5);
+        *self.bullet_cold.get_mut(payload).expect("bullet cold") = b;
+        self.entities.set_pos(eidx, b.bullet.pos);
+        self.entities.set_vel(eidx, b.bullet.vel);
+        self.entities.set_yaw_pitch(eidx, yaw, pitch);
+        if removed {
+            self.entities.mark_removed(eidx);
+        }
+        self.scratch.targets = targets;
+        true
     }
 
     /// `EntityTypes.ARROW.create(level, COMMAND)` with the position, motion and rotation a `summon`
@@ -6699,26 +6668,22 @@ impl<'a, W: World> SimWorld<'a, W> {
         Some(())
     }
 
-    /// `EndCrystal.tick`'s server arm for every standing crystal: in a level with a fight, an empty
+    /// `EndCrystal.tick`'s server arm for one standing crystal: in a level with a fight, an empty
     /// cell at the crystal's `blockPosition` takes `BaseFireBlock.getState` through
     /// `setBlockAndUpdate` — the fire's `onPlace` spends the level's draw for its first turn. The
     /// `time++` the client's bob reads is no field any judged path holds.
-    fn tick_crystals(&mut self) {
+    fn tick_crystal(&mut self, eidx: EntityIdx) {
         if !self.dragon_fight {
             return;
         }
-        for i in 0..self.living_ids.len() {
-            if self.living_kind(i) != crate::crystal::END_CRYSTAL.name
-                || self.living_removed(i)
-                || !self.living_alive(i)
-            {
-                continue;
-            }
-            let pos = crate::world::block_pos(self.living_pos(i));
-            if self.cell(pos).is_air() {
-                let fire = self.fire_placed(pos);
-                self.set_cell_with_flags(pos, fire, update_flags::ALL);
-            }
+        let f = self.entities.flags[eidx.as_usize()];
+        if f.has(EntityFlags::REMOVED) || !f.has(EntityFlags::ALIVE) {
+            return;
+        }
+        let pos = crate::world::block_pos(self.entities.pos(eidx));
+        if self.cell(pos).is_air() {
+            let fire = self.fire_placed(pos);
+            self.set_cell_with_flags(pos, fire, update_flags::ALL);
         }
     }
 
@@ -6976,342 +6941,331 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    /// `ItemEntity.tick` for every body the merged entity pass hands over
-    /// ([`Self::tick_loose_bodies`]). `items::tick` is the row (its schedule, its fluid float, its
+    /// `ItemEntity.tick` for one body, walked by the one entity loop ([`SimWorld::step_tick`]) at
+    /// its own place in the tick order. `items::tick` is the row (its schedule, its fluid float, its
     /// move, its drag, its bounce, its age); the world here reads what the row cannot: the fluid the
     /// body stands in, the sweep it moves through, and the friction of the cell the jar's
     /// `getBlockPosBelowThatAffectsMyMovement` names.
-    fn tick_items(&mut self, due: &[usize]) -> usize {
-        let mut ticked = 0usize;
-        for &i in due {
-            let eidx = self.item_ids[i];
-            if self.entities.is_removed(eidx) || self.game_time < self.entities.first_tick[eidx.as_usize()] {
-                // A body born inside this tick's entity pass is in the level's list but not in the
-                // walk already running it: its first tick is the next one. One born in the cells'
-                // or the fluids' phase (a shape event's loot) is in the list the pass walks, and
-                // takes its first tick in its birth tick.
-                continue;
-            }
-            ticked += 1;
-            let mut it = self.item_snapshot_at(eidx);
-            let orig_random = it.random;
-            // `ItemEntity.tick`: the pickup delay counts down, a never-pickup body excepted.
-            if it.pickup_delay > 0 && it.pickup_delay != crate::items::INFINITE_PICKUP_DELAY {
-                it.pickup_delay -= 1;
-            }
-            // `ItemEntity.tick 16` runs `Entity.tick` → `baseTick 100` → `updateFluidInteraction`
-            // before anything else the item does, so the current's push meets the velocity the body
-            // held and the fluid float then drags it like any other speed. `@484-494` runs the same
-            // row again after the move, which is the push the tick ends holding. A falling block's
-            // own tick is not this one — it never runs `baseTick`, and its flight carries no push.
-            let body = crate::items::aabb(it.body.position);
-            let (water, lava, velocity) = self.fluid_interaction(body, it.body.velocity);
-            it.body.velocity = velocity;
-            // `Entity.updateFluidInteraction 42-70`: a body that finds water under a box that did not
-            // splashes, and the `firstTick` the row reads is still true here on the body's own first
-            // walk (`baseTick 243-245` clears it after this call). The splash is paid from the body's
-            // own random, before anything the item's own tick draws.
-            let wet = water > 0.0;
-            if wet && !it.wet && self.game_time != it.first_tick {
-                crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
-            }
-            it.wet = wet;
-            // `ItemEntity.tick 75-128`: `setUnderwaterMovement` when the body is in water and its
-            // column is over `0.1`, else the lava's row under the same gate, else gravity. The column
-            // is the tracker's height, so a body above a water cell with its feet in the air above it
-            // still floats (`@89-93`), which the cell under its middle cannot tell.
-            let fluid = if water > 0.10000000149011612 {
-                crate::items::Fluid::Water
-            } else if lava > 0.10000000149011612 {
-                crate::items::Fluid::Lava
+    fn tick_item(&mut self, eidx: EntityIdx) -> bool {
+        if self.entities.is_removed(eidx) {
+            return false;
+        }
+        let mut it = self.item_snapshot_at(eidx);
+        let orig_random = it.random;
+        // `ItemEntity.tick`: the pickup delay counts down, a never-pickup body excepted.
+        if it.pickup_delay > 0 && it.pickup_delay != crate::items::INFINITE_PICKUP_DELAY {
+            it.pickup_delay -= 1;
+        }
+        // `ItemEntity.tick 16` runs `Entity.tick` → `baseTick 100` → `updateFluidInteraction`
+        // before anything else the item does, so the current's push meets the velocity the body
+        // held and the fluid float then drags it like any other speed. `@484-494` runs the same
+        // row again after the move, which is the push the tick ends holding. A falling block's
+        // own tick is not this one — it never runs `baseTick`, and its flight carries no push.
+        let body = crate::items::aabb(it.body.position);
+        let (water, lava, velocity) = self.fluid_interaction(body, it.body.velocity);
+        it.body.velocity = velocity;
+        // `Entity.updateFluidInteraction 42-70`: a body that finds water under a box that did not
+        // splashes, and the `firstTick` the row reads is still true here on the body's own first
+        // walk (`baseTick 243-245` clears it after this call). The splash is paid from the body's
+        // own random, before anything the item's own tick draws.
+        let wet = water > 0.0;
+        if wet && !it.wet && self.game_time != it.first_tick {
+            crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
+        }
+        it.wet = wet;
+        // `ItemEntity.tick 75-128`: `setUnderwaterMovement` when the body is in water and its
+        // column is over `0.1`, else the lava's row under the same gate, else gravity. The column
+        // is the tracker's height, so a body above a water cell with its feet in the air above it
+        // still floats (`@89-93`), which the cell under its middle cannot tell.
+        let fluid = if water > 0.10000000149011612 {
+            crate::items::Fluid::Water
+        } else if lava > 0.10000000149011612 {
+            crate::items::Fluid::Lava
+        } else {
+            crate::items::Fluid::None
+        };
+        // The feet read once per tick, every read at the post-move position: the friction cell
+        // (`getOnPos(0.999999f)`) and the ground cell (`getOnPosLegacy()` = `getOnPos(0.2f)`,
+        // the main supporting block) for the landing's restitution and slime's `stepOn`.
+        // `moved` is None when no sweep ran, when only the friction and the slime flag are read.
+        let foot = |from: Vec3, to: Vec3, moved: Option<crate::basis::body::Moved>| {
+            let support = self.item_support(from, to);
+            let friction = self.world().block(self.item_on_pos_cell(support, to, 0.999999f32 as f64)).friction;
+            let block = self.world().block(self.item_on_pos_cell(support, to, 0.2f32 as f64));
+            // `restituteMovementAfterCollisions`' vertical gate: a landing below, faster than
+            // the body's own gravity, on a support that does not suppress the bounce; a
+            // non-living body takes eight tenths of the support's own restitution.
+            let bounce = match moved {
+                Some(m) if m.below() && -m.wanted.y >= crate::basis::body::ITEM.gravity && !block.suppresses_bounce => {
+                    (block.bounce * 0.8f32) as f64
+                }
+                _ => 0.0,
+            };
+            crate::items::FootRow { friction, bounce, slime: block.slime }
+        };
+        // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
+        // `tickCount` grows: the body's first walk reads 1, so its clock is one past
+        // `first_tick` however long it waited to be walked.
+        let now = (self.game_time - it.first_tick + 1) as i32;
+        let random = &mut it.random;
+        // `noPhysics`, the flag the escape below sets: a body whose box clashes is pushed out
+        // instead of swept, and it is what `Entity.isAffectedByBlocks` refuses the tick's walk for.
+        let mut no_physics = false;
+        let escape = |at: Vec3, v: Vec3| {
+            // `ItemEntity.tick` 153-218: `noPhysics = !noCollision(bb.deflate(1e-7))`.
+            let b = crate::items::aabb(at);
+            let ctx = CollisionContext { feet_y: b.min.y, descending: false, fall_distance: 0.0, leather_boots: false };
+            let clear = if self.block_entities.moving_pistons.is_empty() {
+                self.world.no_collision(b.deflate(1.0e-7), ctx)
             } else {
-                crate::items::Fluid::None
+                self.collect_world_collisions(b.deflate(1.0e-7), ctx).is_empty()
             };
-            // The feet read once per tick, every read at the post-move position: the friction cell
-            // (`getOnPos(0.999999f)`) and the ground cell (`getOnPosLegacy()` = `getOnPos(0.2f)`,
-            // the main supporting block) for the landing's restitution and slime's `stepOn`.
-            // `moved` is None when no sweep ran, when only the friction and the slime flag are read.
-            let foot = |from: Vec3, to: Vec3, moved: Option<crate::basis::body::Moved>| {
-                let support = self.item_support(from, to);
-                let friction = self.world().block(self.item_on_pos_cell(support, to, 0.999999f32 as f64)).friction;
-                let block = self.world().block(self.item_on_pos_cell(support, to, 0.2f32 as f64));
-                // `restituteMovementAfterCollisions`' vertical gate: a landing below, faster than
-                // the body's own gravity, on a support that does not suppress the bounce; a
-                // non-living body takes eight tenths of the support's own restitution.
-                let bounce = match moved {
-                    Some(m) if m.below() && -m.wanted.y >= crate::basis::body::ITEM.gravity && !block.suppresses_bounce => {
-                        (block.bounce * 0.8f32) as f64
-                    }
-                    _ => 0.0,
-                };
-                crate::items::FootRow { friction, bounce, slime: block.slime }
-            };
-            // `Entity.tick` runs `baseTick` first (`ItemEntity.tick` 11-16), and that is where
-            // `tickCount` grows: the body's first walk reads 1, so its clock is one past
-            // `first_tick` however long it waited to be walked.
-            let now = (self.game_time - it.first_tick + 1) as i32;
-            let random = &mut it.random;
-            // `noPhysics`, the flag the escape below sets: a body whose box clashes is pushed out
-            // instead of swept, and it is what `Entity.isAffectedByBlocks` refuses the tick's walk for.
-            let mut no_physics = false;
-            let escape = |at: Vec3, v: Vec3| {
-                // `ItemEntity.tick` 153-218: `noPhysics = !noCollision(bb.deflate(1e-7))`.
-                let b = crate::items::aabb(at);
-                let ctx = CollisionContext { feet_y: b.min.y, descending: false, fall_distance: 0.0, leather_boots: false };
-                let clear = if self.block_entities.moving_pistons.is_empty() {
-                    self.world.no_collision(b.deflate(1.0e-7), ctx)
-                } else {
-                    self.collect_world_collisions(b.deflate(1.0e-7), ctx).is_empty()
-                };
-                if clear { return None; }
-                let centre = Vec3::new(at.x, (b.min.y + b.max.y) / 2.0, at.z);
-                no_physics = true;
-                Some(crate::basis::body::closest_space(centre, v, random.next_float(), |p| self.world.collision_shape(p, ctx).is_block()))
-            };
-            let events = crate::items::tick_at(&mut it.body, now, fluid, foot, escape, |at, wanted| {
-                // `AbstractBoat.maxUpStep() == 0.0f`'s cousin: a non-living body never steps up, so
-                // the move is the sweep alone (`Entity.collide` with no candidate heights).
-                self.swept_move(crate::items::aabb(at), wanted, 0.0)
+            if clear { return None; }
+            let centre = Vec3::new(at.x, (b.min.y + b.max.y) / 2.0, at.z);
+            no_physics = true;
+            Some(crate::basis::body::closest_space(centre, v, random.next_float(), |p| self.world.collision_shape(p, ctx).is_block()))
+        };
+        let events = crate::items::tick_at(&mut it.body, now, fluid, foot, escape, |at, wanted| {
+            // `AbstractBoat.maxUpStep() == 0.0f`'s cousin: a non-living body never steps up, so
+            // the move is the sweep alone (`Entity.collide` with no candidate heights).
+            self.swept_move(crate::items::aabb(at), wanted, 0.0)
+        });
+        if events.despawn {
+            it.removed = true;
+        }
+        // `Entity.applyEffectsFromBlocks 0-7` asks `isAffectedByBlocks` first: a body the push
+        // took (`noPhysics`) meets no block and no fluid at all this tick.
+        // `LavaFluid.entityInside`: the tick's walk burns a body its box crosses, one
+        // `Entity.lavaHurt` per lava cell (`runAfter(LAVA_IGNITE)` queues one per cell the walk
+        // visited), each paid from the body's own random. The walk is the move's own segment, or
+        // the last one walked again on a tick the rest skip takes; the box swept is the one at
+        // the segment's start (`Entity.collidedWithShapeMovingFrom`), the cells the box at its
+        // end crosses (`Entity.checkInsideBlocks`' `makeBoundingBox(to).deflate(1e-5)`).
+        if let Some((from, to)) = it.body.walk.filter(|_| !no_physics) {
+            let movement = to.minus(from);
+            let swept = crate::items::aabb(from);
+            let mut burns = 0usize;
+            crate::basis::ray::cells_along(from, to, crate::items::aabb(to).deflate(1.0e-5f32 as f64), |p, _| {
+                let fluid = self.world.hook_block(p).fluid;
+                if fluid.kind != crate::world::FluidKind::Lava { return true; }
+                let o = Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                let top = (p[1] as f32 + fluid.surface_height(&self.world, p)) as f64;
+                let lava = crate::VoxelShape::boxes(&[Aabb::new(o.x, o.y, o.z, o.x + 1.0, top, o.z + 1.0)]);
+                if swept.collided_along(movement, &lava) { burns += 1; }
+                true
             });
-            if events.despawn {
-                it.removed = true;
-            }
-            // `Entity.applyEffectsFromBlocks 0-7` asks `isAffectedByBlocks` first: a body the push
-            // took (`noPhysics`) meets no block and no fluid at all this tick.
-            // `LavaFluid.entityInside`: the tick's walk burns a body its box crosses, one
-            // `Entity.lavaHurt` per lava cell (`runAfter(LAVA_IGNITE)` queues one per cell the walk
-            // visited), each paid from the body's own random. The walk is the move's own segment, or
-            // the last one walked again on a tick the rest skip takes; the box swept is the one at
-            // the segment's start (`Entity.collidedWithShapeMovingFrom`), the cells the box at its
-            // end crosses (`Entity.checkInsideBlocks`' `makeBoundingBox(to).deflate(1e-5)`).
-            if let Some((from, to)) = it.body.walk.filter(|_| !no_physics) {
-                let movement = to.minus(from);
-                let swept = crate::items::aabb(from);
-                let mut burns = 0usize;
-                crate::basis::ray::cells_along(from, to, crate::items::aabb(to).deflate(1.0e-5f32 as f64), |p, _| {
-                    let fluid = self.world.hook_block(p).fluid;
-                    if fluid.kind != crate::world::FluidKind::Lava { return true; }
-                    let o = Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-                    let top = (p[1] as f32 + fluid.surface_height(&self.world, p)) as f64;
-                    let lava = crate::VoxelShape::boxes(&[Aabb::new(o.x, o.y, o.z, o.x + 1.0, top, o.z + 1.0)]);
-                    if swept.collided_along(movement, &lava) { burns += 1; }
-                    true
-                });
-                for _ in 0..burns {
-                    if crate::items::lava_hurt(&mut it.body, now, &mut it.random) {
-                        it.removed = true;
-                        break;
-                    }
-                }
-                // `HopperBlock.entityInside` → `HopperBlockEntity.entityInside` @0-78: an item
-                // entity whose box meets the suck AABB hands itself to the hopper's `tryMoveItems`.
-                // The cells are the same walk `checkInsideBlocks` reads; the firings are collected
-                // here and run after, where the world can be mutated.
-                let mut hoppers: Vec<BlockPos> = Vec::new();
-                crate::basis::ray::cells_along(from, to, crate::items::aabb(to).deflate(1.0e-5f32 as f64), |p, _| {
-                    let cell = self.cell(p);
-                    if cell.hooks().inside == crate::basis::cell::Hook::Hopper {
-                        let reaches = crate::items::aabb(it.body.position)
-                            .intersects(crate::block_hooks::hopper_suck_aabb(p));
-                        let ask = crate::block_hooks::evaluate_entity_inside(
-                            cell,
-                            crate::block_hooks::HookEntityKind::Item { non_empty: true },
-                            crate::block_hooks::HookContext {
-                                entity_intersects_suck_aabb: reaches,
-                                ..Default::default()
-                            },
-                        );
-                        if let crate::block_hooks::WorldHookAction::HopperTryMoveItems = ask.action {
-                            hoppers.push(p);
-                        }
-                    }
-                    true
-                });
-                for p in hoppers {
-                    if it.removed {
-                        break;
-                    }
-                    if let Some(at) = self.block_entities.places.iter().position(|(q, _)| *q == p) {
-                        self.hopper_try_move(
-                            p,
-                            at,
-                            HopperSuck::Item { stack: it.stack, count: &mut it.count, removed: &mut it.removed },
-                        );
-                    }
+            for _ in 0..burns {
+                if crate::items::lava_hurt(&mut it.body, now, &mut it.random) {
+                    it.removed = true;
+                    break;
                 }
             }
-            // `ItemEntity.tick 484-494`: `this.needsSync |= this.updateFluidInteraction()`, the same
-            // row a second time, on the box the move left the body in.
-            let body = crate::items::aabb(it.body.position);
-            let (water, _, velocity) = self.fluid_interaction(body, it.body.velocity);
-            it.body.velocity = velocity;
-            // The trailing call is also where a body that moved into water this tick first reports
-            // it (`Entity.updateFluidInteraction 42-70`): the splash is paid from the body's own
-            // random, and "in water" is the tracker's water column reaching the box, not the cell
-            // under the body's middle.
-            let wet = water > 0.0;
-            if wet && !it.wet {
-                crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
+            // `HopperBlock.entityInside` → `HopperBlockEntity.entityInside` @0-78: an item
+            // entity whose box meets the suck AABB hands itself to the hopper's `tryMoveItems`.
+            // The cells are the same walk `checkInsideBlocks` reads; the firings are collected
+            // here and run after, where the world can be mutated.
+            let mut hoppers: Vec<BlockPos> = Vec::new();
+            crate::basis::ray::cells_along(from, to, crate::items::aabb(to).deflate(1.0e-5f32 as f64), |p, _| {
+                let cell = self.cell(p);
+                if cell.hooks().inside == crate::basis::cell::Hook::Hopper {
+                    let reaches = crate::items::aabb(it.body.position)
+                        .intersects(crate::block_hooks::hopper_suck_aabb(p));
+                    let ask = crate::block_hooks::evaluate_entity_inside(
+                        cell,
+                        crate::block_hooks::HookEntityKind::Item { non_empty: true },
+                        crate::block_hooks::HookContext {
+                            entity_intersects_suck_aabb: reaches,
+                            ..Default::default()
+                        },
+                    );
+                    if let crate::block_hooks::WorldHookAction::HopperTryMoveItems = ask.action {
+                        hoppers.push(p);
+                    }
+                }
+                true
+            });
+            for p in hoppers {
+                if it.removed {
+                    break;
+                }
+                if let Some(at) = self.block_entities.places.iter().position(|(q, _)| *q == p) {
+                    self.hopper_try_move(
+                        p,
+                        at,
+                        HopperSuck::Item { stack: it.stack, count: &mut it.count, removed: &mut it.removed },
+                    );
+                }
             }
-            it.wet = wet;
-            self.entities.set_pos(eidx, it.body.position);
-            self.entities.set_vel(eidx, it.body.velocity);
-            self.entities.set_yaw(eidx, it.yaw);
-            self.entities.set_flag(eidx, EntityFlags::ON_GROUND, it.body.on_ground);
-            self.entities.set_flag(eidx, EntityFlags::WET, it.wet);
-            self.entities.set_flag(eidx, EntityFlags::REMOVED, it.removed);
-            if it.random != orig_random {
-                self.entities.record_slot(eidx);
-                self.entities.rng[eidx.as_usize()] = EntityRng::Lcg(it.random);
-            }
-            let payload = self.entities.payload_idx[eidx.as_usize()];
-            *self.item_cold.get_mut(payload).expect("item cold") = ItemCold {
-                stack: it.stack,
-                count: it.count,
-                pickup_delay: it.pickup_delay,
-                body: it.body,
-            };
         }
-        ticked
+        // `ItemEntity.tick 484-494`: `this.needsSync |= this.updateFluidInteraction()`, the same
+        // row a second time, on the box the move left the body in.
+        let body = crate::items::aabb(it.body.position);
+        let (water, _, velocity) = self.fluid_interaction(body, it.body.velocity);
+        it.body.velocity = velocity;
+        // The trailing call is also where a body that moved into water this tick first reports
+        // it (`Entity.updateFluidInteraction 42-70`): the splash is paid from the body's own
+        // random, and "in water" is the tracker's water column reaching the box, not the cell
+        // under the body's middle.
+        let wet = water > 0.0;
+        if wet && !it.wet {
+            crate::items::water_splash_draws(&mut it.random, crate::items::WIDTH);
+        }
+        it.wet = wet;
+        self.entities.set_pos(eidx, it.body.position);
+        self.entities.set_vel(eidx, it.body.velocity);
+        self.entities.set_yaw(eidx, it.yaw);
+        self.entities.set_flag(eidx, EntityFlags::ON_GROUND, it.body.on_ground);
+        self.entities.set_flag(eidx, EntityFlags::WET, it.wet);
+        self.entities.set_flag(eidx, EntityFlags::REMOVED, it.removed);
+        if it.random != orig_random {
+            self.entities.record_slot(eidx);
+            self.entities.rng[eidx.as_usize()] = EntityRng::Lcg(it.random);
+        }
+        let payload = self.entities.payload_idx[eidx.as_usize()];
+        *self.item_cold.get_mut(payload).expect("item cold") = ItemCold {
+            stack: it.stack,
+            count: it.count,
+            pickup_delay: it.pickup_delay,
+            body: it.body,
+        };
+        true
     }
 
-    fn tick_boats(&mut self) -> usize {
-        let mut ticked = 0usize;
-        for i in 0..self.boat_ids.len() {
-            let eidx = self.boat_ids[i];
-            if self.entities.is_removed(eidx) {
-                continue;
-            }
-            ticked += 1;
-            let payload = self.entities.payload_idx[eidx.as_usize()];
-            let mut boat = *self.boat_cold.get(payload).expect("boat cold");
-            boat::tick_body(
-                &mut boat.body,
-                &self.world,
-                boat.controls,
-                boat.server_side,
-                boat.player_controlling,
-                boat.apply_controls,
-            );
-            // `AbstractBoat.controlBoat` calls `delta.add(dx, 0.0, dz)`, turning `-0.0 + 0.0` -> `+0.0`.
-            if boat.apply_controls && boat.body.boat.velocity.y == 0.0 {
-                boat.body.boat.velocity.y += 0.0;
-            }
-            *self.boat_cold.get_mut(payload).expect("boat cold") = boat;
-            self.entities.set_pos(eidx, boat.body.boat.position);
-            self.entities.set_vel(eidx, boat.body.boat.velocity);
-            self.entities.set_yaw(eidx, boat.body.boat.yaw);
-            self.entities.set_flag(eidx, EntityFlags::ON_GROUND, boat.body.on_ground);
+    fn tick_boat(&mut self, eidx: EntityIdx, crowd: &mut Crowd) -> bool {
+        if self.entities.is_removed(eidx) {
+            return false;
         }
-        ticked
+        let payload = self.entities.payload_idx[eidx.as_usize()];
+        let mut boat = *self.boat_cold.get(payload).expect("boat cold");
+        boat::tick_body(
+            &mut boat.body,
+            &self.world,
+            boat.controls,
+            boat.server_side,
+            boat.player_controlling,
+            boat.apply_controls,
+        );
+        // `AbstractBoat.controlBoat` calls `delta.add(dx, 0.0, dz)`, turning `-0.0 + 0.0` -> `+0.0`.
+        if boat.apply_controls && boat.body.boat.velocity.y == 0.0 {
+            boat.body.boat.velocity.y += 0.0;
+        }
+        *self.boat_cold.get_mut(payload).expect("boat cold") = boat;
+        self.entities.set_pos(eidx, boat.body.boat.position);
+        self.entities.set_vel(eidx, boat.body.boat.velocity);
+        self.entities.set_yaw(eidx, boat.body.boat.yaw);
+        self.entities.set_flag(eidx, EntityFlags::ON_GROUND, boat.body.on_ground);
+        // The crowd read follows the move: boat rows and boat ids grow in lockstep, so the payload
+        // index is the boat index, and its contact sits past the living ones.
+        let bi = payload as usize;
+        if let Some(k) = crowd.boats.iter().position(|&b| b == bi) {
+            let ci = crowd.living_len + k;
+            crowd.contacts[ci] = ContactEntity::boat(boat.body.boat.position, boat.body.boat.velocity);
+            crowd.index.relocate(crowd.contacts, ci);
+        }
+        true
     }
 
-    fn tick_pearls(&mut self) -> usize {
-        if self.pearl_ids.is_empty() { return 0; }
-        let mut targets = std::mem::take(&mut self.scratch.pearl_targets);
+    fn tick_pearl(&mut self, eidx: EntityIdx, crowd: &mut Crowd) -> bool {
+        if self.entities.is_removed(eidx) {
+            return false;
+        }
+        // The bodies the flight can hit, read live at this pearl's own tick, as the jar's scan reads them.
+        let mut targets = std::mem::take(&mut self.scratch.targets);
         targets.clear();
         targets.extend((0..self.living_ids.len()).filter_map(|i| {
-            let eidx = self.living_ids[i];
-            let f = self.entities.flags[eidx.as_usize()];
+            let e = self.living_ids[i];
+            let f = self.entities.flags[e.as_usize()];
             (f.has(EntityFlags::ALIVE) && !f.has(EntityFlags::SPECTATOR)).then(|| {
-                crate::basis::body::Target { id: i as u64, aabb: self.entities.aabb(eidx), can_hit: true }
+                crate::basis::body::Target { id: i as u64, aabb: self.entities.aabb(e), can_hit: true }
             })
         }));
-        // `Snowball.onHitEntity`'s `instanceof Blaze`, read before the pass: a pearl's landing writes
-        // its owner's body in the same pass.
-        let mut blaze = std::mem::take(&mut self.scratch.pearl_blaze);
-        blaze.clear();
-        blaze.extend((0..self.living_ids.len()).map(|i| self.living_kind(i) == "minecraft:blaze"));
         let mut struck = std::mem::take(&mut self.scratch.struck);
-        let mut ran = 0usize;
-        for i in 0..self.pearl_ids.len() {
-            let eidx = self.pearl_ids[i];
-            if self.entities.is_removed(eidx) {
-                continue;
-            }
-            ran += 1;
-            let payload = self.entities.payload_idx[eidx.as_usize()];
-            let mut p = *self.pearl_cold.get(payload).expect("pearl cold");
-            let mut removed = false;
-            if p.kind != Thrown::Pearl {
-                let hit = crate::pearl::throwable_flight(&self.world, &mut p.state, &targets);
-                let mut miss = false;
-                match hit {
-                    crate::basis::body::Hit::Miss => miss = true,
-                    crate::basis::body::Hit::Entity { id, .. } => {
-                        let target = id as usize;
-                        let amount = crate::projectiles::snowball_damage(p.kind == Thrown::Snowball && blaze[target]);
-                        struck.push(Struck::Hurt { target, amount, motion: p.state.vel });
-                    }
-                    crate::basis::body::Hit::Block { .. } => {}
+        let payload = self.entities.payload_idx[eidx.as_usize()];
+        let mut p = *self.pearl_cold.get(payload).expect("pearl cold");
+        let mut removed = false;
+        if p.kind != Thrown::Pearl {
+            let hit = crate::pearl::throwable_flight(&self.world, &mut p.state, &targets);
+            let mut miss = false;
+            match hit {
+                crate::basis::body::Hit::Miss => miss = true,
+                crate::basis::body::Hit::Entity { id, .. } => {
+                    let target = id as usize;
+                    // `Snowball.onHitEntity`'s `instanceof Blaze`, read live at the hit.
+                    let amount = crate::projectiles::snowball_damage(
+                        p.kind == Thrown::Snowball && self.living_kind(target) == "minecraft:blaze",
+                    );
+                    struck.push(Struck::Hurt { target, amount, motion: p.state.vel });
                 }
-                if !miss {
-                    if p.kind == Thrown::Egg {
-                        let rng = self.simple_lcg_mut(eidx);
-                        let roll8 = rng.next_int(8);
-                        for _ in 0..crate::projectiles::egg_chicks(roll8, || rng.next_int(32)) {
-                            struck.push(Struck::Chick { at: p.state.pos, yaw: p.state.yaw });
+                crate::basis::body::Hit::Block { .. } => {}
+            }
+            if !miss {
+                if p.kind == Thrown::Egg {
+                    let rng = self.simple_lcg_mut(eidx);
+                    let roll8 = rng.next_int(8);
+                    for _ in 0..crate::projectiles::egg_chicks(roll8, || rng.next_int(32)) {
+                        struck.push(Struck::Chick { at: p.state.pos, yaw: p.state.yaw });
+                    }
+                }
+                removed = true;
+            }
+        } else {
+            let owner = p.owner_idx;
+            let owner_ok = match owner {
+                Some(PLAYER_OWNER) => self.player.as_ref().is_some_and(|pl| !pl.removed && pl.state.health > 0.0),
+                Some(idx) => {
+                    idx < self.living_ids.len()
+                        && self.entities.flags[self.living_ids[idx].as_usize()].has(EntityFlags::ALIVE)
+                }
+                None => false,
+            };
+            if let Some(landing) = pearl::pearl_tick(&self.world, &mut p.state, &targets, owner_ok) {
+                let pearl_hurt = crate::core::Hit { amount: crate::pearl::PEARL_DAMAGE, ..crate::core::Hit::FALL };
+                match owner {
+                    Some(PLAYER_OWNER) => {
+                        if let Some(pl) = self.player.as_mut() {
+                            pl.state.position = landing.teleport_pos;
+                            pl.state.velocity = landing.owner_velocity(pl.state.velocity);
+                            if landing.reset_fall_distance {
+                                pl.state.fall_distance = 0.0;
+                            }
+                            crate::core::hurt(&mut pl.state, pearl_hurt);
                         }
                     }
-                    removed = true;
-                }
-            } else {
-                let owner = p.owner_idx;
-                let owner_ok = match owner {
-                    Some(PLAYER_OWNER) => self.player.as_ref().is_some_and(|pl| !pl.removed && pl.state.health > 0.0),
                     Some(idx) => {
-                        idx < self.living_ids.len()
-                            && self.entities.flags[self.living_ids[idx].as_usize()].has(EntityFlags::ALIVE)
-                    }
-                    None => false,
-                };
-                if let Some(landing) = pearl::pearl_tick(&self.world, &mut p.state, &targets, owner_ok) {
-                    let pearl_hurt = crate::core::Hit { amount: crate::pearl::PEARL_DAMAGE, ..crate::core::Hit::FALL };
-                    match owner {
-                        Some(PLAYER_OWNER) => {
-                            if let Some(pl) = self.player.as_mut() {
-                                pl.state.position = landing.teleport_pos;
-                                pl.state.velocity = landing.owner_velocity(pl.state.velocity);
-                                if landing.reset_fall_distance {
-                                    pl.state.fall_distance = 0.0;
-                                }
-                                crate::core::hurt(&mut pl.state, pearl_hurt);
+                        if idx < self.living_ids.len() {
+                            let oidx = self.living_ids[idx];
+                            self.entities.set_pos(oidx, landing.teleport_pos);
+                            let next_vel = landing.owner_velocity(self.entities.vel(oidx));
+                            self.entities.set_vel(oidx, next_vel);
+                            if landing.reset_fall_distance {
+                                self.entities.set_fall_distance(oidx, 0.0);
                             }
-                        }
-                        Some(idx) => {
-                            if idx < self.living_ids.len() {
-                                let oidx = self.living_ids[idx];
-                                self.entities.set_pos(oidx, landing.teleport_pos);
-                                let next_vel = landing.owner_velocity(self.entities.vel(oidx));
-                                self.entities.set_vel(oidx, next_vel);
-                                if landing.reset_fall_distance {
-                                    self.entities.set_fall_distance(oidx, 0.0);
-                                }
-                                let hp = (self.entities.health[oidx.as_usize()] - landing.damage).max(0.0);
-                                self.entities.set_health(oidx, hp);
-                                if hp == 0.0 {
-                                    self.entities.set_flag(oidx, EntityFlags::ALIVE, false);
-                                }
+                            let hp = (self.entities.health[oidx.as_usize()] - landing.damage).max(0.0);
+                            self.entities.set_health(oidx, hp);
+                            if hp == 0.0 {
+                                self.entities.set_flag(oidx, EntityFlags::ALIVE, false);
                             }
+                            // The crowd read follows the teleport, as the jar's next push reads it live.
+                            crowd.contacts[idx] = self.living_contact_entity(idx);
+                            crowd.index.relocate(crowd.contacts, idx);
                         }
-                        None => {}
                     }
-                    removed = true;
+                    None => {}
                 }
-            }
-            *self.pearl_cold.get_mut(payload).expect("pearl cold") = p;
-            self.entities.set_pos(eidx, p.state.pos);
-            self.entities.set_vel(eidx, p.state.vel);
-            self.entities.set_yaw(eidx, p.state.yaw);
-            self.entities.set_flag(eidx, EntityFlags::ON_GROUND, p.state.on_ground);
-            if removed {
-                self.entities.mark_removed(eidx);
+                removed = true;
             }
         }
+        *self.pearl_cold.get_mut(payload).expect("pearl cold") = p;
+        self.entities.set_pos(eidx, p.state.pos);
+        self.entities.set_vel(eidx, p.state.vel);
+        self.entities.set_yaw(eidx, p.state.yaw);
+        self.entities.set_flag(eidx, EntityFlags::ON_GROUND, p.state.on_ground);
+        if removed {
+            self.entities.mark_removed(eidx);
+        }
         self.scratch.struck = struck;
-        self.scratch.pearl_blaze = blaze;
-        self.scratch.pearl_targets = targets;
-        ran
+        self.scratch.targets = targets;
+        true
     }
 
     /// `AbstractArrow.onHitEntity` (`@0-692`) on a living body: `Mth.ceil(|v| * baseDamage)`, a
@@ -7324,8 +7278,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// law's yet, so a refused hit is `None` and the arrow flies on as if it had met nothing.
     /// `SpectralArrow`'s `Glowing` and the arrow count are effects and counters the law's bodies do not
     /// hold: their paths stay unjudged.
-    fn arrow_hits_living(&mut self, i: usize, state: &crate::projectiles::ArrowState, t: usize) -> Option<bool> {
-        let eidx = self.arrow_ids[i];
+    fn arrow_hits_living(&mut self, eidx: EntityIdx, state: &crate::projectiles::ArrowState, t: usize) -> Option<bool> {
         let mut damage = crate::projectiles::arrow_damage(state.vel, state.base_damage);
         if state.crit {
             let bound = crate::projectiles::arrow_crit_bonus_bound(damage);
@@ -7427,136 +7380,126 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// `EntityType.create` left stands, which is what nature prints for a summoned cart's first
     /// turns. A probe under the box's floor instead reads the rail's own 1/16 shape and calls every
     /// rail-borne cart "on the ground" on its first tick, which is where `minecart_on_rail` parts.
-    fn tick_minecarts(&mut self) -> usize {
-        let mut ticked = 0usize;
-        for i in 0..self.cart_ids.len() {
-            let eidx = self.cart_ids[i];
-            let s = eidx.as_usize();
-            if self.entities.is_removed(eidx) || self.game_time < self.entities.first_tick[s] {
-                continue;
-            }
-            ticked += 1;
-            let payload = self.entities.payload_idx[s];
-            let cold = *self.cart_cold.get(payload).expect("cart cold");
-            let (kind, mut facing) = (cold.kind, cold.facing);
-            let mut cart = crate::minecart::Minecart {
-                position: self.entities.pos(eidx),
-                velocity: self.entities.vel(eidx),
-            };
-            let on_ground = self.entities.flags[s].has(EntityFlags::ON_GROUND);
-            let bounds = cart_box(cart.position);
-            let (water, _, _) = self.fluid_interaction(bounds, cart.velocity);
-            let conditions = crate::minecart::CartConditions {
-                in_water: water > 0.0,
-                kind,
-                occupied: false,
-                on_ground,
-                ..crate::minecart::CartConditions::default()
-            };
-            let rail = crate::minecart::tick(&*self, &mut cart, conditions, &mut facing);
-            self.entities.set_pos(eidx, cart.position);
-            self.entities.set_vel(eidx, cart.velocity);
-            self.entities.set_yaw(eidx, facing.yaw);
-            let c_mut = self.cart_cold.get_mut(payload).expect("cart cold");
-            c_mut.facing = facing;
-            c_mut.rail = rail;
+    fn tick_cart(&mut self, eidx: EntityIdx) -> bool {
+        if self.entities.is_removed(eidx) {
+            return false;
         }
-        ticked
+        let s = eidx.as_usize();
+        let payload = self.entities.payload_idx[s];
+        let cold = *self.cart_cold.get(payload).expect("cart cold");
+        let (kind, mut facing) = (cold.kind, cold.facing);
+        let mut cart = crate::minecart::Minecart {
+            position: self.entities.pos(eidx),
+            velocity: self.entities.vel(eidx),
+        };
+        let on_ground = self.entities.flags[s].has(EntityFlags::ON_GROUND);
+        let bounds = cart_box(cart.position);
+        let (water, _, _) = self.fluid_interaction(bounds, cart.velocity);
+        let conditions = crate::minecart::CartConditions {
+            in_water: water > 0.0,
+            kind,
+            occupied: false,
+            on_ground,
+            ..crate::minecart::CartConditions::default()
+        };
+        let rail = crate::minecart::tick(&*self, &mut cart, conditions, &mut facing);
+        self.entities.set_pos(eidx, cart.position);
+        self.entities.set_vel(eidx, cart.velocity);
+        self.entities.set_yaw(eidx, facing.yaw);
+        let c_mut = self.cart_cold.get_mut(payload).expect("cart cold");
+        c_mut.facing = facing;
+        c_mut.rail = rail;
+        true
     }
 
-    /// One `AbstractArrow.tick` per arrow, in the jar's order: the two fluid samples the move reads,
-    /// the bodies the box meets (`Projectile.tick` scans before it moves), the move, the block the
-    /// segment clips, and the rotation the move points at.
+    /// One `AbstractArrow.tick` for one arrow, in the jar's order: the two fluid samples the move
+    /// reads, the bodies the box meets (`Projectile.tick` scans before it moves, read live at the
+    /// arrow's own tick), the move, the block the segment clips, and the rotation the move points at.
     /// An end crystal the box meets is [`Self::hurt_end_crystal`]'s.
-    fn tick_arrows(&mut self) -> usize {
-        let mut ticked = 0usize;
-        for i in 0..self.arrow_ids.len() {
-            let eidx = self.arrow_ids[i];
-            let s = eidx.as_usize();
-            let first_tick = self.entities.first_tick[s];
-            if self.entities.is_removed(eidx) || self.game_time < first_tick {
-                continue;
-            }
-            ticked += 1;
-            let payload = self.entities.payload_idx[s];
-            let mut cold = *self.arrow_cold.get(payload).expect("arrow cold");
-            let mut state = cold.state;
-            let (mut yaw, mut pitch, mut removed) = (self.entities.yaw[s], self.entities.pitch[s], false);
-            // `Entity.updateFluidHeight`: the box the tick starts in, and the one the move reaches.
-            let reach = Vec3::new(state.pos.x + state.vel.x, state.pos.y + state.vel.y, state.pos.z + state.vel.z);
-            let wet = self.fluid_tracker(arrow_box(state.pos), FluidKind::Water).0 > 0.0;
-            let wet_after = self.fluid_tracker(arrow_box(reach), FluidKind::Water).0 > 0.0;
-            // `AbstractArrow.stepMoveAndHit`: the bodies the move's segment meets
-            // (`ProjectileUtil.getManyEntityHitResult`), each box grown by `computeMargin` — the
-            // arrow's `tickCount`, which `tickNonPassenger` has already raised for this tick. A
-            // crystal's own `hurtServer` removes it in one blow; any other living body takes
-            // `onHitEntity`'s hurt. A level-0 arrow is spent on the body it hits.
-            if !state.in_ground && !removed {
-                let (from, to) = (state.pos, state.pos.plus(state.vel));
-                let age = (self.game_time - first_tick + 1) as i32;
-                let grow = crate::basis::body::margin(age) as f64;
-                let hit = (0..self.living_ids.len())
-                    .filter(|&t| {
-                        let f = self.entities.flags[self.living_ids[t].as_usize()];
-                        !f.has(EntityFlags::REMOVED) && f.has(EntityFlags::ALIVE) && !f.has(EntityFlags::SPECTATOR)
-                    })
-                    .filter_map(|t| {
-                        let at = self.living_aabb(t).deflate(-grow).clip_or_inside(from, to)?;
-                        Some((from.minus(at).length_sqr(), t))
-                    })
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .map(|(_, t)| t);
-                if let Some(t) = hit {
-                    if self.living_kind(t) == crate::crystal::END_CRYSTAL.name {
-                        self.hurt_end_crystal(t, false);
-                        if state.pierce_level == 0 {
-                            removed = true;
-                        }
-                    } else if let Some(spent) = self.arrow_hits_living(i, &state, t) {
-                        removed = spent;
+    fn tick_arrow(&mut self, eidx: EntityIdx) -> bool {
+        if self.entities.is_removed(eidx) {
+            return false;
+        }
+        let s = eidx.as_usize();
+        let first_tick = self.entities.first_tick[s];
+        let payload = self.entities.payload_idx[s];
+        let mut cold = *self.arrow_cold.get(payload).expect("arrow cold");
+        let mut state = cold.state;
+        let (mut yaw, mut pitch, mut removed) = (self.entities.yaw[s], self.entities.pitch[s], false);
+        // `Entity.updateFluidHeight`: the box the tick starts in, and the one the move reaches.
+        let reach = Vec3::new(state.pos.x + state.vel.x, state.pos.y + state.vel.y, state.pos.z + state.vel.z);
+        let wet = self.fluid_tracker(arrow_box(state.pos), FluidKind::Water).0 > 0.0;
+        let wet_after = self.fluid_tracker(arrow_box(reach), FluidKind::Water).0 > 0.0;
+        // `AbstractArrow.stepMoveAndHit`: the bodies the move's segment meets
+        // (`ProjectileUtil.getManyEntityHitResult`), each box grown by `computeMargin` — the
+        // arrow's `tickCount`, which `tickNonPassenger` has already raised for this tick. A
+        // crystal's own `hurtServer` removes it in one blow; any other living body takes
+        // `onHitEntity`'s hurt. A level-0 arrow is spent on the body it hits.
+        if !state.in_ground && !removed {
+            let (from, to) = (state.pos, state.pos.plus(state.vel));
+            let age = (self.game_time - first_tick + 1) as i32;
+            let grow = crate::basis::body::margin(age) as f64;
+            let hit = (0..self.living_ids.len())
+                .filter(|&t| {
+                    let f = self.entities.flags[self.living_ids[t].as_usize()];
+                    !f.has(EntityFlags::REMOVED) && f.has(EntityFlags::ALIVE) && !f.has(EntityFlags::SPECTATOR)
+                })
+                .filter_map(|t| {
+                    let at = self.living_aabb(t).deflate(-grow).clip_or_inside(from, to)?;
+                    Some((from.minus(at).length_sqr(), t))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, t)| t);
+            if let Some(t) = hit {
+                if self.living_kind(t) == crate::crystal::END_CRYSTAL.name {
+                    self.hurt_end_crystal(t, false);
+                    if state.pierce_level == 0 {
+                        removed = true;
                     }
+                } else if let Some(spent) = self.arrow_hits_living(eidx, &state, t) {
+                    removed = spent;
                 }
-            }
-            if !removed {
-                let from = state.pos;
-                // `AbstractArrow.tick @398-484`: a flying arrow turns toward the velocity it starts
-                // the move with (the water's inertia already in it), before the move and its hit; a
-                // grounded one holds its facing.
-                if !state.in_ground {
-                    let mut facing = state.vel;
-                    if wet {
-                        crate::basis::body::ARROW.inertia(&mut facing);
-                    }
-                    (pitch, yaw) = crate::projectiles::arrow_face(pitch, yaw, facing, false);
-                }
-                let alive = crate::projectiles::arrow_free_tick(&mut state, wet, wet_after);
-                // `Level.clipIncludingBorder(COLLIDER, Fluid.NONE)` down the segment the row wanted —
-                // a point's ray, not the box's sweep, so a wall stops the arrow at its face and not a
-                // half-width short — and a clip is `onHitBlock` at the ray's location, which backs the
-                // body off and grounds it.
-                let ctx = crate::CollisionContext::empty(from.y);
-                let ray = crate::basis::ray::clip(from, state.pos, crate::basis::ray::ClipFluidMode::None, |pos| {
-                    (self.world.collision_shape(pos, ctx), None, 0.0, false)
-                });
-                if ray.is_hit() {
-                    state.pos = ray.location();
-                    crate::projectiles::arrow_hit_block(&mut state);
-                    // The hit's sound: `arrow_hit_pitch` over one `nextFloat` of the arrow's own random.
-                    let hit_draw = self.simple_lcg_mut(eidx).next_float();
-                    crate::projectiles::arrow_hit_pitch(hit_draw);
-                }
-                removed = !alive;
-            }
-            cold.state = state;
-            *self.arrow_cold.get_mut(payload).expect("arrow cold") = cold;
-            self.entities.set_pos(eidx, state.pos);
-            self.entities.set_vel(eidx, state.vel);
-            self.entities.set_yaw_pitch(eidx, yaw, pitch);
-            if removed {
-                self.entities.mark_removed(eidx);
             }
         }
-        ticked
+        if !removed {
+            let from = state.pos;
+            // `AbstractArrow.tick @398-484`: a flying arrow turns toward the velocity it starts
+            // the move with (the water's inertia already in it), before the move and its hit; a
+            // grounded one holds its facing.
+            if !state.in_ground {
+                let mut facing = state.vel;
+                if wet {
+                    crate::basis::body::ARROW.inertia(&mut facing);
+                }
+                (pitch, yaw) = crate::projectiles::arrow_face(pitch, yaw, facing, false);
+            }
+            let alive = crate::projectiles::arrow_free_tick(&mut state, wet, wet_after);
+            // `Level.clipIncludingBorder(COLLIDER, Fluid.NONE)` down the segment the row wanted —
+            // a point's ray, not the box's sweep, so a wall stops the arrow at its face and not a
+            // half-width short — and a clip is `onHitBlock` at the ray's location, which backs the
+            // body off and grounds it.
+            let ctx = crate::CollisionContext::empty(from.y);
+            let ray = crate::basis::ray::clip(from, state.pos, crate::basis::ray::ClipFluidMode::None, |pos| {
+                (self.world.collision_shape(pos, ctx), None, 0.0, false)
+            });
+            if ray.is_hit() {
+                state.pos = ray.location();
+                crate::projectiles::arrow_hit_block(&mut state);
+                // The hit's sound: `arrow_hit_pitch` over one `nextFloat` of the arrow's own random.
+                let hit_draw = self.simple_lcg_mut(eidx).next_float();
+                crate::projectiles::arrow_hit_pitch(hit_draw);
+            }
+            removed = !alive;
+        }
+        cold.state = state;
+        *self.arrow_cold.get_mut(payload).expect("arrow cold") = cold;
+        self.entities.set_pos(eidx, state.pos);
+        self.entities.set_vel(eidx, state.vel);
+        self.entities.set_yaw_pitch(eidx, yaw, pitch);
+        if removed {
+            self.entities.mark_removed(eidx);
+        }
+        true
     }
 
     /// `EnderDragonFight.tick` and the dragon's own crystal row, in the jar's order: the fight's three
@@ -7665,389 +7608,363 @@ impl<'a, W: World> SimWorld<'a, W> {
         *self.dragons.get_mut(d_idx).expect("dragon") = d;
     }
 
-    fn tick_living_and_crowd_push(&mut self) -> usize {
-        let living_len = self.living_ids.len();
-        if living_len == 0 {
-            return 0;
-        }
-
-        let mut active_boats = std::mem::take(&mut self.scratch.active_boats);
-        active_boats.clear();
-        active_boats.extend((0..self.boat_ids.len()).filter(|&bi| !self.boat_removed(bi)));
-
+    /// One living body's `LivingEntity.tick` chain, walked by the one entity loop
+    /// ([`SimWorld::step_tick`]) at the body's own place in the tick order: the death clock, the
+    /// fire and the hold, the AI and the move, and the crowd push against the phase's crowd read,
+    /// kept current as each body ticks. Returns the cramming damage events.
+    fn tick_living(&mut self, eidx: EntityIdx, crowd: &mut Crowd) -> usize {
+        // Living rows and ids grow in lockstep in `insert_living`, so the payload index is the
+        // body's living index.
+        let i = self.entities.payload_idx[eidx.as_usize()] as usize;
+        debug_assert_eq!(self.living_ids[i], eidx);
+        let slot = eidx.as_usize();
         let mut cram_events = 0usize;
-        let max_cram = self.max_entity_cramming;
-        let mut crowd_idx = std::mem::take(&mut self.scratch.crowd_index);
-        let mut contacts = std::mem::take(&mut self.scratch.contacts);
-        contacts.clear();
-        contacts.reserve(living_len + active_boats.len());
-        for i in 0..living_len {
-            contacts.push(self.living_contact_entity(i));
-        }
-        for &bi in &active_boats {
-            let b = &self.boat_body(bi).boat;
-            contacts.push(ContactEntity::boat(b.position, b.velocity));
-        }
-        crowd_idx.rebuild(&contacts);
-        let mut neighbor_idx_scratch = std::mem::take(&mut self.scratch.neighbor_idx);
-        let mut neighbor_pairs = std::mem::take(&mut self.scratch.neighbor_pairs);
-
-        for i in 0..living_len {
-            let eidx = self.living_ids[i];
-            let slot = eidx.as_usize();
-            {
-                let f = self.entities.flags[slot];
-                // `LivingEntity.tickDeath`: a killed body stays in the level's list for twenty turns
-                // and ticks nothing but that clock — no AI, no move, no draw — and at the twentieth
-                // `remove(KILLED)` takes it out. Its loot was dropped on the turn it died (`bury`).
-                if !f.has(EntityFlags::ALIVE) {
-                    let dt = self.entities.death_time[slot] + 1;
-                    self.entities.set_death_time(eidx, dt);
-                    if dt >= DEATH_TICKS {
-                        self.entities.mark_removed(eidx);
-                    }
-                    continue;
+        {
+            let f = self.entities.flags[slot];
+            // `LivingEntity.tickDeath`: a killed body stays in the level's list for twenty turns
+            // and ticks nothing but that clock — no AI, no move, no draw — and at the twentieth
+            // `remove(KILLED)` takes it out. Its loot was dropped on the turn it died (`bury`).
+            if !f.has(EntityFlags::ALIVE) {
+                let dt = self.entities.death_time[slot] + 1;
+                self.entities.set_death_time(eidx, dt);
+                if dt >= DEATH_TICKS {
+                    self.entities.mark_removed(eidx);
                 }
-                if f.has(EntityFlags::SPECTATOR) {
-                    continue;
+                return cram_events;
+            }
+            if f.has(EntityFlags::SPECTATOR) {
+                return cram_events;
+            }
+            let (kind, fall_scale, water_sensitive, hurt_teleport_roll, mind_idx, dragon_idx) = {
+                let c = self.living_cold_ref(i);
+                (c.kind, c.fall_scale, f.has(EntityFlags::WATER_SENSITIVE), c.hurt_teleport_roll, c.mind_idx, c.dragon_idx)
+            };
+            // `EnderDragon.aiStep` replaces the living chain outright — no `drop_small_motion`
+            // (nature's dragon keeps a velocity under the drop threshold), no gravity, no crowd
+            // push — so a body the dragon state rides takes [`SimWorld::tick_dragon`] and nothing
+            // else. A removed body is out of the level's list and ticks nothing.
+            if dragon_idx.is_some() {
+                if !f.has(EntityFlags::REMOVED) {
+                    self.tick_dragon(i);
                 }
-                let (kind, fall_scale, water_sensitive, hurt_teleport_roll, mind_idx, dragon_idx) = {
-                    let c = self.living_cold_ref(i);
-                    (c.kind, c.fall_scale, f.has(EntityFlags::WATER_SENSITIVE), c.hurt_teleport_roll, c.mind_idx, c.dragon_idx)
-                };
-                // `EnderDragon.aiStep` replaces the living chain outright — no `drop_small_motion`
-                // (nature's dragon keeps a velocity under the drop threshold), no gravity, no crowd
-                // push — so a body the dragon state rides takes [`SimWorld::tick_dragon`] and nothing
-                // else. A removed body is out of the level's list and ticks nothing.
-                if dragon_idx.is_some() {
-                    if !f.has(EntityFlags::REMOVED) {
-                        self.tick_dragon(i);
-                    }
-                    continue;
+                return cram_events;
+            }
+            // `Entity.baseTick`'s fire, before the ambient clock and the AI: a body alight is hurt
+            // once on each twentieth fire tick and never in lava, and the fire burns down by one
+            // whatever the hit's hold makes of it. The hold's own decrement is the same pass.
+            let fire = self.entities.fire_ticks[slot];
+            if fire > 0 {
+                let in_lava = self.fluid_tracker(self.entities.aabb(eidx), FluidKind::Lava).0 > 0.0;
+                if fire % 20 == 0 && !in_lava {
+                    self.apply_living_hurt(i, 1.0);
                 }
-                // `Entity.baseTick`'s fire, before the ambient clock and the AI: a body alight is hurt
-                // once on each twentieth fire tick and never in lava, and the fire burns down by one
-                // whatever the hit's hold makes of it. The hold's own decrement is the same pass.
-                let fire = self.entities.fire_ticks[slot];
-                if fire > 0 {
-                    let in_lava = self.fluid_tracker(self.entities.aabb(eidx), FluidKind::Lava).0 > 0.0;
-                    if fire % 20 == 0 && !in_lava {
-                        self.apply_living_hurt(i, 1.0);
-                    }
-                    self.entities.set_fire_ticks(eidx, fire - 1);
+                self.entities.set_fire_ticks(eidx, fire - 1);
+            }
+            let next_inv = (self.entities.invuln_ticks[slot] - 1).max(0);
+            self.entities.set_invuln_ticks(eidx, next_inv);
+            // `LivingEntity.aiStep`'s first body line, before the AI and the jump: a living body
+            // that is not the player drops each axis under `0.003`.
+            let mut cur_vel = self.entities.vel(eidx);
+            crate::basis::body::drop_small_motion(&mut cur_vel);
+            self.entities.set_vel(eidx, cur_vel);
+            let jump = self.think(i);
+            let f = self.entities.flags[slot];
+            if !f.has(EntityFlags::NO_PHYSICS) && f.has(EntityFlags::APPLY_GRAVITY) {
+                let bounds = self.entities.aabb(eidx);
+                let pos0 = self.entities.pos(eidx);
+                let vel0 = self.entities.vel(eidx);
+                let on_ground0 = f.has(EntityFlags::ON_GROUND);
+                let width = self.entities.half_w[slot] * 2.0;
+                let height = self.entities.height[slot];
+                let eye_height = self.entities.eye_h[slot];
+                let prev_wet = f.has(EntityFlags::WET);
+                // `LivingEntity.travelInAir` reads the friction of the block under the body
+                // before the move, from the ground it stood on at the tick's start.
+                let under = crate::basis::body::below_cell(pos0);
+                let ground = self.cell(under).model_block();
+                let friction = if on_ground0 { crate::math::modified_friction(ground.friction, 1.0) } else { 1.0 };
+                // `LivingEntity.travel`: the body's own mind strokes the medium with the vector
+                // `MoveControl` wrote, on the velocity the jump gate left; a body with no
+                // schedule ([`crate::mob::row`] has none) strokes nothing. The medium is the
+                // tracker's answer (`isInWater` and `isInLava`, set in `Entity.baseTick` from the
+                // box the tick begins with) and not a fresh read of the eye's cell.
+                let (water, water_current) = self.fluid_tracker(bounds, FluidKind::Water);
+                let (lava, lava_current) = self.fluid_tracker(bounds, FluidKind::Lava);
+                let medium = crate::basis::body::fluid(water, lava, eye_height);
+                // `LivingEntity.onClimbable`, the water arm's `horizontalCollision && …` half.
+                let here = block_pos(pos0);
+                let grip = crate::climb::Surface::of(&self.cell(here).model_block(), &ground, &self.cell([here[0], here[1] - 1, here[2]]).model_block(), false).grip;
+                let (mut position, mut velocity, fall) = (pos0, vel0, self.entities.fall_distance[slot]);
+                let (mut input, mut yaw) = (Vec3::default(), self.entities.yaw[slot]);
+                let mut flying = false;
+                let mut mind_tick_count = 0i32;
+                if let Some(m_idx) = mind_idx {
+                    let mind = self.living_minds.get(m_idx).expect("living mind");
+                    flying = mind.row.flying;
+                    mind_tick_count = mind.tick_count;
+                    velocity = mind.velocity;
+                    input = crate::mob::stroke(mind, medium, on_ground0, friction);
+                    yaw = mind.y_rot;
                 }
-                let next_inv = (self.entities.invuln_ticks[slot] - 1).max(0);
-                self.entities.set_invuln_ticks(eidx, next_inv);
-                // `LivingEntity.aiStep`'s first body line, before the AI and the jump: a living body
-                // that is not the player drops each axis under `0.003`.
-                let mut cur_vel = self.entities.vel(eidx);
-                crate::basis::body::drop_small_motion(&mut cur_vel);
-                self.entities.set_vel(eidx, cur_vel);
-                let jump = self.think(i);
-                let f = self.entities.flags[slot];
-                if !f.has(EntityFlags::NO_PHYSICS) && f.has(EntityFlags::APPLY_GRAVITY) {
-                    let bounds = self.entities.aabb(eidx);
-                    let pos0 = self.entities.pos(eidx);
-                    let vel0 = self.entities.vel(eidx);
-                    let on_ground0 = f.has(EntityFlags::ON_GROUND);
-                    let width = self.entities.half_w[slot] * 2.0;
-                    let height = self.entities.height[slot];
-                    let eye_height = self.entities.eye_h[slot];
-                    let prev_wet = f.has(EntityFlags::WET);
-                    // `LivingEntity.travelInAir` reads the friction of the block under the body
-                    // before the move, from the ground it stood on at the tick's start.
-                    let under = crate::basis::body::below_cell(pos0);
-                    let ground = self.cell(under).model_block();
-                    let friction = if on_ground0 { crate::math::modified_friction(ground.friction, 1.0) } else { 1.0 };
-                    // `LivingEntity.travel`: the body's own mind strokes the medium with the vector
-                    // `MoveControl` wrote, on the velocity the jump gate left; a body with no
-                    // schedule ([`crate::mob::row`] has none) strokes nothing. The medium is the
-                    // tracker's answer (`isInWater` and `isInLava`, set in `Entity.baseTick` from the
-                    // box the tick begins with) and not a fresh read of the eye's cell.
-                    let (water, water_current) = self.fluid_tracker(bounds, FluidKind::Water);
-                    let (lava, lava_current) = self.fluid_tracker(bounds, FluidKind::Lava);
-                    let medium = crate::basis::body::fluid(water, lava, eye_height);
-                    // `LivingEntity.onClimbable`, the water arm's `horizontalCollision && …` half.
-                    let here = block_pos(pos0);
-                    let grip = crate::climb::Surface::of(&self.cell(here).model_block(), &ground, &self.cell([here[0], here[1] - 1, here[2]]).model_block(), false).grip;
-                    let (mut position, mut velocity, fall) = (pos0, vel0, self.entities.fall_distance[slot]);
-                    let (mut input, mut yaw) = (Vec3::default(), self.entities.yaw[slot]);
-                    let mut flying = false;
-                    let mut mind_tick_count = 0i32;
-                    if let Some(m_idx) = mind_idx {
-                        let mind = self.living_minds.get(m_idx).expect("living mind");
-                        flying = mind.row.flying;
-                        mind_tick_count = mind.tick_count;
-                        velocity = mind.velocity;
-                        input = crate::mob::stroke(mind, medium, on_ground0, friction);
-                        yaw = mind.y_rot;
-                    }
-                    // `Entity.baseTick` → `updateFluidInteraction` → `Tracker.applyCurrentTo 0-137`: a
-                    // current pushes the body it stands in before the body's own tick reads its speed,
-                    // water at `0.014` and lava at the Nether's `0.0023333333`, and a body the current
-                    // can barely move is lifted to `0.0045`.
-                    velocity = Self::apply_current(water_current, velocity, 0.014);
-                    velocity = Self::apply_current(lava_current, velocity, if self.fast_lava { 0.007 } else { 0.0023333333333333335 });
-                    if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
-                    velocity = velocity.plus(input);
-                    // `Ghast.travel` → `travelFlying`: no gravity, a flat drag (0.8f in water, 0.5
-                    // in lava, 0.91f in air — the f32 values the jar's `scale` takes, widened to
-                    // f64) after the move, where `travelInAir` takes `Attributes.GRAVITY` and the
-                    // ground's friction. The `moveRelative` stroke is `input` above.
-                    let moved = if flying {
-                        let drag = match medium {
-                            crate::basis::body::Fluid::Water => 0.8f32 as f64,
-                            crate::basis::body::Fluid::Lava { .. } => 0.5f32 as f64,
-                            crate::basis::body::Fluid::Air => 0.91f32 as f64,
-                        };
-                        let swept = self.swept_move(bounds, velocity, fall);
-                        let m = crate::basis::body::settle(&mut position, &mut velocity, swept);
-                        velocity = velocity.scale(drag);
-                        m
-                    } else {
-                        crate::basis::body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut position, &mut velocity, medium, friction, grip,
-                            |w| self.swept_move(bounds, w, fall),
-                            |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
-                            // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy`, after the move.
-                            |p| { let b = self.cell(block_pos(Vec3::new(p.x, p.y - 0.2, p.z))).model_block(); (b.bounce as f64, b.suppresses_bounce) },
-                            // `Entity.isFree`, which `jumpOutOfFluid` asks of the box the hop would land in.
-                            |offset| crate::basis::body::is_free(&self.world, bounds, offset),
-                        )
+                // `Entity.baseTick` → `updateFluidInteraction` → `Tracker.applyCurrentTo 0-137`: a
+                // current pushes the body it stands in before the body's own tick reads its speed,
+                // water at `0.014` and lava at the Nether's `0.0023333333`, and a body the current
+                // can barely move is lifted to `0.0045`.
+                velocity = Self::apply_current(water_current, velocity, 0.014);
+                velocity = Self::apply_current(lava_current, velocity, if self.fast_lava { 0.007 } else { 0.0023333333333333335 });
+                if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
+                velocity = velocity.plus(input);
+                // `Ghast.travel` → `travelFlying`: no gravity, a flat drag (0.8f in water, 0.5
+                // in lava, 0.91f in air — the f32 values the jar's `scale` takes, widened to
+                // f64) after the move, where `travelInAir` takes `Attributes.GRAVITY` and the
+                // ground's friction. The `moveRelative` stroke is `input` above.
+                let moved = if flying {
+                    let drag = match medium {
+                        crate::basis::body::Fluid::Water => 0.8f32 as f64,
+                        crate::basis::body::Fluid::Lava { .. } => 0.5f32 as f64,
+                        crate::basis::body::Fluid::Air => 0.91f32 as f64,
                     };
-                    let on_ground = moved.below();
-                    // `Entity.move`'s tail, `checkFallDamage`: the fall this move added (`dy < 0` and dry,
-                    // as a `float`), then on the ground `Block.fallOn`'s price for the cell under the body
-                    // (`getOnPosLegacy`), and `LivingEntity.calculateFallDamage`'s floor of it against the
-                    // three blocks every body falls free. The price is a hit like any other — the window,
-                    // the armour's row and the sound are [`Self::apply_living_hurt`]'s, which is where a
-                    // fall that kills takes the death arm instead of the hurt sound.
-                    let fall = if medium != crate::basis::body::Fluid::Water && moved.moved.y < 0.0 { fall - (moved.moved.y as f32) as f64 } else { fall };
-                    let fall_damage = if on_ground && fall > 0.0 {
-                        let under = self.cell(block_pos(Vec3::new(position.x, position.y - 0.2, position.z))).model_block();
-                        let (distance, multiplier) = crate::core::fall_on(&under, fall);
-                        crate::math::floor((distance + 1.0e-6 - 3.0) * multiplier as f64).max(0) as f32
-                    } else {
-                        0.0
-                    };
-                    let wet = self.fluid_tracker(Aabb::from_bottom(position, width, height), FluidKind::Water).0 > 0.0;
-                    // `Chicken.aiStep`'s tail, after `super.aiStep()` (the move above): a falling body's
-                    // vertical speed is multiplied by the kind's [`crate::mob::Row::fall_scale`] — the
-                    // chicken's `0.6`, every other kind's `1.0`. The scale lands on the velocity the next
-                    // tick starts with, not on the move this tick made.
-                    if !on_ground && velocity.y < 0.0 && fall_scale != 1.0 {
-                        velocity.y *= fall_scale;
-                    }
-                    self.entities.set_pos(eidx, position);
-                    self.entities.set_vel(eidx, velocity);
-                    self.entities.set_flag(eidx, EntityFlags::ON_GROUND, on_ground);
-                    self.entities.set_yaw(eidx, yaw);
-                    self.entities.set_fall_distance(eidx, if on_ground { 0.0 } else { fall });
-                    if fall_damage >= 1.0 {
-                        self.apply_living_hurt(i, fall_damage);
-                    }
-                    // The mind is the body: what the move did to the box is what the next tick's
-                    // navigation, move control and gate read.
-                    if let Some(m_idx) = mind_idx {
-                        let mind = self.living_minds.get_mut(m_idx).expect("living mind");
-                        (mind.position, mind.velocity, mind.on_ground) = (position, velocity, on_ground);
-                    }
-                    // `Entity.doWaterSplashEffect`, after the move, on the tick a body that has a schedule
-                    // first finds itself in water (never its first tick).
-                    if wet && !prev_wet && mind_tick_count > 1 {
-                        crate::items::water_splash_draws(self.living_lcg_mut(i), width);
-                    }
-                    self.entities.set_flag(eidx, EntityFlags::WET, wet);
-                    // `AbstractCubeMob.tick`'s tail, after `super.tick()` (the move above): a cube that
-                    // landed this tick spawns its burst — two `nextFloat`s a particle, `width * 2 * 16`
-                    // particles — and plays the squish sound, whose pitch is two more. `wasOnGround` is
-                    // the ground the last tick ended on, so the burst fires on the landing tick only.
-                    let landing = if let Some(m_idx) = mind_idx {
-                        let mind = self.living_minds.get_mut(m_idx).expect("living mind");
-                        match mind.row.control {
-                            crate::mob::Control::Cube { .. } => {
-                                let land = on_ground && !mind.was_on_ground;
-                                mind.was_on_ground = on_ground;
-                                land.then_some(width)
-                            }
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    if let Some(width) = landing {
-                        let rng = self.entities.rng_mut(eidx);
-                        let bound = width * 2.0f32 * 16.0f32;
-                        let mut n = 0i32;
-                        while (n as f32) < bound {
-                            rng.next_float_tagged(DrawKind::Cosmetic);
-                            rng.next_float_tagged(DrawKind::Cosmetic);
-                            n += 1;
-                        }
-                        rng.next_float_tagged(DrawKind::Cosmetic);
-                        rng.next_float_tagged(DrawKind::Cosmetic);
-                    }
-                }
-
-                // `Entity.move`'s `checkInsideBlocks`, on the box the move ended in, deflated by `1e-5`:
-                // every lava cell the body is inside lights it (`LavaFluid.entityInside`'s `LAVA_IGNITE`)
-                // and then hurts it for four (`Entity.lavaHurt`), once per cell, so a pool pays the hit's
-                // hold rather than its depth. The burn sound is the living body's: `applyEffectsFromBlocks`
-                // stops its ops once the health is gone (`core`'s collector breaks on the same line).
-                {
-                    let bb = self.entities.aabb(eidx).deflate(1.0e-5);
-                    let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
-                    for x in lo[0]..=hi[0] {
-                        for y in lo[1]..=hi[1] {
-                            for z in lo[2]..=hi[2] {
-                                let fluid = self.cell([x, y, z]).model_block().fluid;
-                                if !matches!(fluid.kind, FluidKind::Lava { .. }) {
-                                    continue;
-                                }
-                                let next_fire = self.entities.fire_ticks[slot].max(crate::mob::LAVA_FIRE_TICKS);
-                                self.entities.set_fire_ticks(eidx, next_fire);
-                                if self.apply_living_hurt(i, 4.0) && self.living_alive(i) {
-                                    self.entities.rng_mut(eidx).next_float_tagged(DrawKind::Cosmetic);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // `LivingEntity.aiStep`'s water sensitivity, after the move: `isSensitiveToWater()` and
-                // `isInWaterOrRain()` hurts the body for `1.0` (drowning) — the enderman's `true`, every
-                // other kind's `false`. `EnderMan.hurtServer`'s tail then rolls `nextInt(bound)` after a
-                // non-living hurt — landed or absorbed — and `teleport()` fires when the roll is NOT zero
-                // (the jar's `ifeq` skips the call on a zero).
-                if water_sensitive && self.living_alive(i) {
-                    let in_water = self.fluid_tracker(self.entities.aabb(eidx), FluidKind::Water).0 > 0.0;
-                    if in_water {
-                        self.apply_living_hurt(i, 1.0);
-                        if hurt_teleport_roll > 0
-                            && self.entities.rng_mut(eidx).next_int_tagged(hurt_teleport_roll as i32, DrawKind::Physics) != 0
-                        {
-                            // `EnderMan.teleport()`: the target from five draws — `nextDouble` for x
-                            // and z (`(d - 0.5) * 64.0`), `nextInt(64) - 32` for y — then
-                            // `teleport(x, y, z)`, which scans down from the target block while the
-                            // block AT it is air, and on a solid non-water block calls
-                            // `randomTeleport(x, y, z, true)`, which scans down again while the block
-                            // BELOW is air and teleports to `(x, adjusted_y, z)`.
-                            let cur = self.entities.pos(eidx);
-                            let (tx, ty, tz) = {
-                                let rng = self.entities.rng_mut(eidx);
-                                (
-                                    cur.x + (rng.next_double_tagged(DrawKind::Physics) - 0.5) * 64.0,
-                                    cur.y + (rng.next_int_tagged(64, DrawKind::Physics) - 32) as f64,
-                                    cur.z + (rng.next_double_tagged(DrawKind::Physics) - 0.5) * 64.0,
-                                )
-                            };
-                            let (bx, bz) = (tx.floor() as i32, tz.floor() as i32);
-                            let mut py = ty.floor() as i32;
-                            while py > self.min_y && !self.cell([bx, py, bz]).rules().blocks_motion {
-                                py -= 1;
-                            }
-                            let state = self.cell([bx, py, bz]);
-                            if state.rules().blocks_motion && state.model_block().fluid.kind != FluidKind::Water {
-                                let mut ry = ty;
-                                let mut rpy = ty.floor() as i32;
-                                let mut found = false;
-                                while rpy > self.min_y {
-                                    if self.cell([bx, rpy - 1, bz]).rules().blocks_motion {
-                                        found = true;
-                                        break;
-                                    }
-                                    ry -= 1.0;
-                                    rpy -= 1;
-                                }
-                                if found {
-                                    let teleported = Vec3::new(tx, ry, tz);
-                                    self.entities.set_pos(eidx, teleported);
-                                    if let Some(m_idx) = mind_idx {
-                                        self.living_minds.get_mut(m_idx).expect("living mind").position = teleported;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Per-entity `pushEntities` in spawn order (matching `ServerLevel` sequential tick).
-                if self.living_ids.len() + active_boats.len() != contacts.len() {
-                    contacts.clear();
-                    for idx in 0..self.living_ids.len() {
-                        contacts.push(self.living_contact_entity(idx));
-                    }
-                    for &bi in &active_boats {
-                        let b = &self.boat_body(bi).boat;
-                        contacts.push(ContactEntity::boat(b.position, b.velocity));
-                    }
-                    crowd_idx.rebuild(&contacts);
+                    let swept = self.swept_move(bounds, velocity, fall);
+                    let m = crate::basis::body::settle(&mut position, &mut velocity, swept);
+                    velocity = velocity.scale(drag);
+                    m
                 } else {
-                    contacts[i] = self.living_contact_entity(i);
-                    crowd_idx.relocate(&contacts, i);
+                    crate::basis::body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut position, &mut velocity, medium, friction, grip,
+                        |w| self.swept_move(bounds, w, fall),
+                        |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
+                        // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy`, after the move.
+                        |p| { let b = self.cell(block_pos(Vec3::new(p.x, p.y - 0.2, p.z))).model_block(); (b.bounce as f64, b.suppresses_bounce) },
+                        // `Entity.isFree`, which `jumpOutOfFluid` asks of the box the hop would land in.
+                        |offset| crate::basis::body::is_free(&self.world, bounds, offset),
+                    )
+                };
+                let on_ground = moved.below();
+                // `Entity.move`'s tail, `checkFallDamage`: the fall this move added (`dy < 0` and dry,
+                // as a `float`), then on the ground `Block.fallOn`'s price for the cell under the body
+                // (`getOnPosLegacy`), and `LivingEntity.calculateFallDamage`'s floor of it against the
+                // three blocks every body falls free. The price is a hit like any other — the window,
+                // the armour's row and the sound are [`Self::apply_living_hurt`]'s, which is where a
+                // fall that kills takes the death arm instead of the hurt sound.
+                let fall = if medium != crate::basis::body::Fluid::Water && moved.moved.y < 0.0 { fall - (moved.moved.y as f32) as f64 } else { fall };
+                let fall_damage = if on_ground && fall > 0.0 {
+                    let under = self.cell(block_pos(Vec3::new(position.x, position.y - 0.2, position.z))).model_block();
+                    let (distance, multiplier) = crate::core::fall_on(&under, fall);
+                    crate::math::floor((distance + 1.0e-6 - 3.0) * multiplier as f64).max(0) as f32
+                } else {
+                    0.0
+                };
+                let wet = self.fluid_tracker(Aabb::from_bottom(position, width, height), FluidKind::Water).0 > 0.0;
+                // `Chicken.aiStep`'s tail, after `super.aiStep()` (the move above): a falling body's
+                // vertical speed is multiplied by the kind's [`crate::mob::Row::fall_scale`] — the
+                // chicken's `0.6`, every other kind's `1.0`. The scale lands on the velocity the next
+                // tick starts with, not on the move this tick made.
+                if !on_ground && velocity.y < 0.0 && fall_scale != 1.0 {
+                    velocity.y *= fall_scale;
                 }
-                crowd_idx.query_pushable(&contacts, i, &mut neighbor_idx_scratch);
-                if !neighbor_idx_scratch.is_empty() {
-                    neighbor_pairs.clear();
-                    for &j in &neighbor_idx_scratch {
-                        neighbor_pairs.push((contacts[j], false));
-                    }
-                    let mut me = contacts[i];
-                    // `LivingEntity.pushEntities`: the body's own random, drawn only at the cap.
-                    let mut rng_copy = self.entities.rng[slot];
-                    let cram_dmg = crate::entity_contact::push_entities(
-                        &mut me,
-                        &mut neighbor_pairs,
-                        max_cram,
-                        || rng_copy.next_int_tagged(4, DrawKind::Physics),
-                    );
-                    if rng_copy != self.entities.rng[slot] {
-                        self.entities.record_slot(eidx);
-                        self.entities.rng[slot] = rng_copy;
-                    }
-                    if let Some(dmg) = cram_dmg {
-                        self.apply_living_hurt(i, dmg);
-                        cram_events += 1;
-                    }
-                    self.entities.set_vel(eidx, me.velocity);
-                    contacts[i] = self.living_contact_entity(i);
-                    for (k, &j) in neighbor_idx_scratch.iter().enumerate() {
-                        let pushed_vel = neighbor_pairs[k].0.velocity;
-                        contacts[j].velocity = pushed_vel;
-                        if j < living_len {
-                            self.entities.set_vel(self.living_ids[j], pushed_vel);
-                        } else {
-                            let bi = active_boats[j - living_len];
-                            self.set_boat_vel(bi, pushed_vel);
+                self.entities.set_pos(eidx, position);
+                self.entities.set_vel(eidx, velocity);
+                self.entities.set_flag(eidx, EntityFlags::ON_GROUND, on_ground);
+                self.entities.set_yaw(eidx, yaw);
+                self.entities.set_fall_distance(eidx, if on_ground { 0.0 } else { fall });
+                if fall_damage >= 1.0 {
+                    self.apply_living_hurt(i, fall_damage);
+                }
+                // The mind is the body: what the move did to the box is what the next tick's
+                // navigation, move control and gate read.
+                if let Some(m_idx) = mind_idx {
+                    let mind = self.living_minds.get_mut(m_idx).expect("living mind");
+                    (mind.position, mind.velocity, mind.on_ground) = (position, velocity, on_ground);
+                }
+                // `Entity.doWaterSplashEffect`, after the move, on the tick a body that has a schedule
+                // first finds itself in water (never its first tick).
+                if wet && !prev_wet && mind_tick_count > 1 {
+                    crate::items::water_splash_draws(self.living_lcg_mut(i), width);
+                }
+                self.entities.set_flag(eidx, EntityFlags::WET, wet);
+                // `AbstractCubeMob.tick`'s tail, after `super.tick()` (the move above): a cube that
+                // landed this tick spawns its burst — two `nextFloat`s a particle, `width * 2 * 16`
+                // particles — and plays the squish sound, whose pitch is two more. `wasOnGround` is
+                // the ground the last tick ended on, so the burst fires on the landing tick only.
+                let landing = if let Some(m_idx) = mind_idx {
+                    let mind = self.living_minds.get_mut(m_idx).expect("living mind");
+                    match mind.row.control {
+                        crate::mob::Control::Cube { .. } => {
+                            let land = on_ground && !mind.was_on_ground;
+                            mind.was_on_ground = on_ground;
+                            land.then_some(width)
                         }
+                        _ => None,
                     }
-                }
-                // `Mob.aiStep`'s `burnUndead`, after the move and the push: `isSunBurnTick` reads the
-                // brightness over the eye first and the sight after the roll, so the roll is spent
-                // whatever the body stands in. The roll that lands lights the body for eight seconds,
-                // which `Entity.baseTick` above then burns.
-                if let Some(schedule) = crate::mob::schedule(kind).filter(|s| s.burns && mind_idx.is_some()) {
-                    let pos_now = self.entities.pos(eidx);
-                    let eye_h = self.entities.eye_h[slot];
-                    let eye = block_pos(pos_now.plus(Vec3::new(0.0, eye_h as f64, 0.0)));
-                    let day = crate::mob::daylight(&self.world, eye, self.max_y);
-                    if schedule.burn(day, self.living_lcg_mut(i)) {
-                        let next_fire = self.entities.fire_ticks[slot].max(crate::mob::SUN_FIRE_TICKS);
-                        self.entities.set_fire_ticks(eidx, next_fire);
+                } else {
+                    None
+                };
+                if let Some(width) = landing {
+                    let rng = self.entities.rng_mut(eidx);
+                    let bound = width * 2.0f32 * 16.0f32;
+                    let mut n = 0i32;
+                    while (n as f32) < bound {
+                        rng.next_float_tagged(DrawKind::Cosmetic);
+                        rng.next_float_tagged(DrawKind::Cosmetic);
+                        n += 1;
                     }
-                }
-                // `LivingEntity.die`'s loot, dropped where the body stands on the turn its health ran
-                // out — whichever hit spent it: `hurtServer`'s dying arm is one arm for every cause.
-                if !self.living_alive(i) {
-                    self.bury(i);
+                    rng.next_float_tagged(DrawKind::Cosmetic);
+                    rng.next_float_tagged(DrawKind::Cosmetic);
                 }
             }
-        }
 
-        self.scratch.neighbor_pairs = neighbor_pairs;
-        self.scratch.neighbor_idx = neighbor_idx_scratch;
-        self.scratch.contacts = contacts;
-        self.scratch.crowd_index = crowd_idx;
-        self.scratch.active_boats = active_boats;
+            // `Entity.move`'s `checkInsideBlocks`, on the box the move ended in, deflated by `1e-5`:
+            // every lava cell the body is inside lights it (`LavaFluid.entityInside`'s `LAVA_IGNITE`)
+            // and then hurts it for four (`Entity.lavaHurt`), once per cell, so a pool pays the hit's
+            // hold rather than its depth. The burn sound is the living body's: `applyEffectsFromBlocks`
+            // stops its ops once the health is gone (`core`'s collector breaks on the same line).
+            {
+                let bb = self.entities.aabb(eidx).deflate(1.0e-5);
+                let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
+                for x in lo[0]..=hi[0] {
+                    for y in lo[1]..=hi[1] {
+                        for z in lo[2]..=hi[2] {
+                            let fluid = self.cell([x, y, z]).model_block().fluid;
+                            if !matches!(fluid.kind, FluidKind::Lava { .. }) {
+                                continue;
+                            }
+                            let next_fire = self.entities.fire_ticks[slot].max(crate::mob::LAVA_FIRE_TICKS);
+                            self.entities.set_fire_ticks(eidx, next_fire);
+                            if self.apply_living_hurt(i, 4.0) && self.living_alive(i) {
+                                self.entities.rng_mut(eidx).next_float_tagged(DrawKind::Cosmetic);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // `LivingEntity.aiStep`'s water sensitivity, after the move: `isSensitiveToWater()` and
+            // `isInWaterOrRain()` hurts the body for `1.0` (drowning) — the enderman's `true`, every
+            // other kind's `false`. `EnderMan.hurtServer`'s tail then rolls `nextInt(bound)` after a
+            // non-living hurt — landed or absorbed — and `teleport()` fires when the roll is NOT zero
+            // (the jar's `ifeq` skips the call on a zero).
+            if water_sensitive && self.living_alive(i) {
+                let in_water = self.fluid_tracker(self.entities.aabb(eidx), FluidKind::Water).0 > 0.0;
+                if in_water {
+                    self.apply_living_hurt(i, 1.0);
+                    if hurt_teleport_roll > 0
+                        && self.entities.rng_mut(eidx).next_int_tagged(hurt_teleport_roll as i32, DrawKind::Physics) != 0
+                    {
+                        // `EnderMan.teleport()`: the target from five draws — `nextDouble` for x
+                        // and z (`(d - 0.5) * 64.0`), `nextInt(64) - 32` for y — then
+                        // `teleport(x, y, z)`, which scans down from the target block while the
+                        // block AT it is air, and on a solid non-water block calls
+                        // `randomTeleport(x, y, z, true)`, which scans down again while the block
+                        // BELOW is air and teleports to `(x, adjusted_y, z)`.
+                        let cur = self.entities.pos(eidx);
+                        let (tx, ty, tz) = {
+                            let rng = self.entities.rng_mut(eidx);
+                            (
+                                cur.x + (rng.next_double_tagged(DrawKind::Physics) - 0.5) * 64.0,
+                                cur.y + (rng.next_int_tagged(64, DrawKind::Physics) - 32) as f64,
+                                cur.z + (rng.next_double_tagged(DrawKind::Physics) - 0.5) * 64.0,
+                            )
+                        };
+                        let (bx, bz) = (tx.floor() as i32, tz.floor() as i32);
+                        let mut py = ty.floor() as i32;
+                        while py > self.min_y && !self.cell([bx, py, bz]).rules().blocks_motion {
+                            py -= 1;
+                        }
+                        let state = self.cell([bx, py, bz]);
+                        if state.rules().blocks_motion && state.model_block().fluid.kind != FluidKind::Water {
+                            let mut ry = ty;
+                            let mut rpy = ty.floor() as i32;
+                            let mut found = false;
+                            while rpy > self.min_y {
+                                if self.cell([bx, rpy - 1, bz]).rules().blocks_motion {
+                                    found = true;
+                                    break;
+                                }
+                                ry -= 1.0;
+                                rpy -= 1;
+                            }
+                            if found {
+                                let teleported = Vec3::new(tx, ry, tz);
+                                self.entities.set_pos(eidx, teleported);
+                                if let Some(m_idx) = mind_idx {
+                                    self.living_minds.get_mut(m_idx).expect("living mind").position = teleported;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Per-entity `pushEntities` in spawn order (matching `ServerLevel` sequential tick).
+            if self.living_ids.len() + crowd.boats.len() != crowd.contacts.len() {
+                crowd.contacts.clear();
+                for idx in 0..self.living_ids.len() {
+                    crowd.contacts.push(self.living_contact_entity(idx));
+                }
+                for &bi in crowd.boats {
+                    let b = &self.boat_body(bi).boat;
+                    crowd.contacts.push(ContactEntity::boat(b.position, b.velocity));
+                }
+                crowd.index.rebuild(&crowd.contacts);
+            } else {
+                crowd.contacts[i] = self.living_contact_entity(i);
+                crowd.index.relocate(&crowd.contacts, i);
+            }
+            crowd.index.query_pushable(&crowd.contacts, i, &mut crowd.neighbor_idx);
+            if !crowd.neighbor_idx.is_empty() {
+                crowd.neighbor_pairs.clear();
+                for &j in crowd.neighbor_idx.iter() {
+                    crowd.neighbor_pairs.push((crowd.contacts[j], false));
+                }
+                let mut me = crowd.contacts[i];
+                // `LivingEntity.pushEntities`: the body's own random, drawn only at the cap.
+                let mut rng_copy = self.entities.rng[slot];
+                let cram_dmg = crate::entity_contact::push_entities(
+                    &mut me,
+                    &mut crowd.neighbor_pairs,
+                    self.max_entity_cramming,
+                    || rng_copy.next_int_tagged(4, DrawKind::Physics),
+                );
+                if rng_copy != self.entities.rng[slot] {
+                    self.entities.record_slot(eidx);
+                    self.entities.rng[slot] = rng_copy;
+                }
+                if let Some(dmg) = cram_dmg {
+                    self.apply_living_hurt(i, dmg);
+                    cram_events += 1;
+                }
+                self.entities.set_vel(eidx, me.velocity);
+                crowd.contacts[i] = self.living_contact_entity(i);
+                for (k, &j) in crowd.neighbor_idx.iter().enumerate() {
+                    let pushed_vel = crowd.neighbor_pairs[k].0.velocity;
+                    crowd.contacts[j].velocity = pushed_vel;
+                    if j < crowd.living_len {
+                        self.entities.set_vel(self.living_ids[j], pushed_vel);
+                    } else {
+                        let bi = crowd.boats[j - crowd.living_len];
+                        self.set_boat_vel(bi, pushed_vel);
+                    }
+                }
+            }
+            // `Mob.aiStep`'s `burnUndead`, after the move and the push: `isSunBurnTick` reads the
+            // brightness over the eye first and the sight after the roll, so the roll is spent
+            // whatever the body stands in. The roll that lands lights the body for eight seconds,
+            // which `Entity.baseTick` above then burns.
+            if let Some(schedule) = crate::mob::schedule(kind).filter(|s| s.burns && mind_idx.is_some()) {
+                let pos_now = self.entities.pos(eidx);
+                let eye_h = self.entities.eye_h[slot];
+                let eye = block_pos(pos_now.plus(Vec3::new(0.0, eye_h as f64, 0.0)));
+                let day = crate::mob::daylight(&self.world, eye, self.max_y);
+                if schedule.burn(day, self.living_lcg_mut(i)) {
+                    let next_fire = self.entities.fire_ticks[slot].max(crate::mob::SUN_FIRE_TICKS);
+                    self.entities.set_fire_ticks(eidx, next_fire);
+                }
+            }
+            // `LivingEntity.die`'s loot, dropped where the body stands on the turn its health ran
+            // out — whichever hit spent it: `hurtServer`'s dying arm is one arm for every cause.
+            if !self.living_alive(i) {
+                self.bury(i);
+            }
+        }
         cram_events
     }
 
@@ -9267,36 +9184,36 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    /// `PrimedTnt.tick` for the bodies the merged pass hands over, through [`crate::tnt::tick`]: the
-    /// medium is the box's own water column (`Entity.isInWater`), the spend is the fuse, and on the
-    /// spend `discard()` then `explode()` — the body leaves the list and the burst does its work on
-    /// the world ([`SimWorld::execute_blast`]).
-    fn tick_tnt(&mut self, due: &[usize]) -> usize {
-        let mut ticked = 0usize;
-        for &i in due {
-            let eidx = self.tnt_ids[i];
-            let s = eidx.as_usize();
-            if self.entities.is_removed(eidx) || self.game_time < self.entities.first_tick[s] { continue; }
-            ticked += 1;
-            let mut body = self.tnt_body(i);
-            body.in_water = self.fluid_tracker(crate::tnt::PrimedTnt::aabb(&body), FluidKind::Water).0 > 0.0;
-            match crate::tnt::tick(&self.world, &mut body) {
-                crate::tnt::Tick::Running => {}
-                crate::tnt::Tick::Spent { blast } => {
-                    self.entities.mark_removed(eidx);
-                    self.execute_blast(crate::tnt::explosion_centre(body.pos), blast);
-                }
-            }
-            self.entities.set_pos(eidx, body.pos);
-            self.entities.set_vel(eidx, body.vel);
-            self.entities.set_flag(eidx, EntityFlags::ON_GROUND, body.on_ground);
-            self.entities.set_age_or_fuse(eidx, body.fuse);
-            let payload = self.entities.payload_idx[s];
-            let cold = self.tnt_cold.get_mut(payload).expect("tnt cold");
-            cold.explosion_power = body.explosion_power;
-            cold.in_water = body.in_water;
+    /// `PrimedTnt.tick` for one body, walked by the one entity loop ([`SimWorld::step_tick`]) at
+    /// its own place in the tick order, through [`crate::tnt::tick`]: the medium is the box's own
+    /// water column (`Entity.isInWater`), the spend is the fuse, and on the spend `discard()` then
+    /// `explode()` — the body leaves the list and the burst does its work on the world
+    /// ([`SimWorld::execute_blast`]).
+    fn tick_tnt(&mut self, eidx: EntityIdx) -> bool {
+        if self.entities.is_removed(eidx) {
+            return false;
         }
-        ticked
+        let s = eidx.as_usize();
+        // TNT rows and ids grow in lockstep in `summon_tnt`, so the payload index is the body's index.
+        let i = self.entities.payload_idx[s] as usize;
+        let mut body = self.tnt_body(i);
+        body.in_water = self.fluid_tracker(crate::tnt::PrimedTnt::aabb(&body), FluidKind::Water).0 > 0.0;
+        match crate::tnt::tick(&self.world, &mut body) {
+            crate::tnt::Tick::Running => {}
+            crate::tnt::Tick::Spent { blast } => {
+                self.entities.mark_removed(eidx);
+                self.execute_blast(crate::tnt::explosion_centre(body.pos), blast);
+            }
+        }
+        self.entities.set_pos(eidx, body.pos);
+        self.entities.set_vel(eidx, body.vel);
+        self.entities.set_flag(eidx, EntityFlags::ON_GROUND, body.on_ground);
+        self.entities.set_age_or_fuse(eidx, body.fuse);
+        let payload = self.entities.payload_idx[s];
+        let cold = self.tnt_cold.get_mut(payload).expect("tnt cold");
+        cold.explosion_power = body.explosion_power;
+        cold.in_water = body.in_water;
+        true
     }
 
     /// `BedBlock.useWithoutItem` (`@0-240`) on a click: in a level whose
@@ -9436,8 +9353,8 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// 2. `BlockTicks` (`MAX_TICKS_PER_TICK` cap)
     /// 3. `FluidTicks` (`MAX_TICKS_PER_TICK` cap)
     /// 4. `BlockEvents` (pistons)
-    /// 5. `Entities` (mobs, falling blocks, boats, pearls, carts, arrows, living/crowd push, the End's
-    ///    fight, plate/tripwire hooks)
+    /// 5. `Entities` (the mob column, then the jar's one `entityTickList` loop — every body's own
+    ///    tick in spawn order — with the End's fight before it and the plate/tripwire hooks after)
     /// 6. `BlockEntities` (moving pistons)
     ///
     /// Phases 2 and 3 are the world's own calendar read once each: `collect_due` gathered a whole
@@ -9480,10 +9397,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         let block_events_ran = self.run_block_events();
 
         // Phase 4: Entities. The mob column first: its turns are the ones the calendar schedules,
-        // and the passes below are the subsystems that were always run. The two do not read each
-        // other today, so the order inside this phase is unobservable — it is written here because
-        // the phase is the jar's one entity loop and a scheduled turn is the part of it this world
-        // knows the tick of in advance.
+        // and the one entity loop below is the subsystem that was always run. The two do not read
+        // each other today, so the order inside this phase is unobservable — it is written here
+        // because the phase is the jar's one entity loop and a scheduled turn is the part of it
+        // this world knows the tick of in advance.
         let mob_ticks_ran = if self.calendar.holds(Class::Mob) {
             self.calendar.due_class_into(Class::Mob, now, MAX_TICKS_PER_TICK, &mut scratch);
             let ran = scratch.len();
@@ -9501,27 +9418,89 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.scratch.turn_scratch = scratch;
 
         // `ServerLevel.tick`: the End's fight ticks before the entity list — its counters, the player
-        // scan and the dragon it makes, which is listed before the pass and so takes its first tick
-        // now. The dragon's own tick, `checkCrystals` included, is the living pass
+        // scan and the dragon it makes, which is listed before the loop and so takes its first tick
+        // now. The dragon's own tick, `checkCrystals` included, is the living chain
         // ([`SimWorld::tick_dragon`]).
         let arena_ticks = self.tick_arena();
-        // The entity passes are one list in the jar, walked from a snapshot: what is born in the
-        // phase but after its own pass waits for the next tick (see `entity_phase`). A body born
-        // in the cells' or the fluids' phase does not wait: the pass has not begun.
+        // The jar's one entity loop: `entityTickList.forEach(this::tickNonPassenger)` walks every
+        // body in spawn order, each body's own tick, riders after their vehicle. What is born
+        // mid-phase is deferred to the next tick (`TickOrder`), so the walk is a snapshot; a body
+        // born in the cells' or the fluids' phase does not wait: the phase has not begun.
         self.entity_phase = true;
         self.entities.begin_entity_phase();
-        let (falling_blocks_ticked, items_ticked, tnt_ticked) = self.tick_loose_bodies();
-        let boats_ticked = self.tick_boats();
-        let pearls_ticked = self.tick_pearls();
-        let carts_ticked = self.tick_minecarts();
-        let arrows_ticked = self.tick_arrows();
-        self.tick_crystals();
-        let crowd_cram_damage_events = self.tick_living_and_crowd_push();
+        // Bodies the cells' or the fluids' phase made in this tick join the falling list here; the
+        // phase has not begun, so they take their first turn in it.
+        let listed = self.falling_ids.len();
+        let born = std::mem::take(&mut self.falling_born_ids);
+        self.falling_ids.extend(born);
+        // The crowd push's read of the bodies, built once a phase and kept current as each body
+        // ticks, so a push reads what the jar reads at the moment the entity ticks.
+        let mut contacts = std::mem::take(&mut self.scratch.contacts);
+        let mut crowd_index = std::mem::take(&mut self.scratch.crowd_index);
+        let mut active_boats = std::mem::take(&mut self.scratch.active_boats);
+        let mut neighbor_idx = std::mem::take(&mut self.scratch.neighbor_idx);
+        let mut neighbor_pairs = std::mem::take(&mut self.scratch.neighbor_pairs);
+        contacts.clear();
+        active_boats.clear();
+        if !self.living_ids.is_empty() {
+            active_boats.extend((0..self.boat_ids.len()).filter(|&bi| !self.boat_removed(bi)));
+            contacts.reserve(self.living_ids.len() + active_boats.len());
+            for i in 0..self.living_ids.len() {
+                contacts.push(self.living_contact_entity(i));
+            }
+            for &bi in &active_boats {
+                let b = &self.boat_body(bi).boat;
+                contacts.push(ContactEntity::boat(b.position, b.velocity));
+            }
+            crowd_index.rebuild(&contacts);
+        }
+        let mut crowd = Crowd {
+            contacts: &mut contacts,
+            index: &mut crowd_index,
+            boats: &active_boats,
+            living_len: self.living_ids.len(),
+            neighbor_idx: &mut neighbor_idx,
+            neighbor_pairs: &mut neighbor_pairs,
+        };
+        let mut walk = std::mem::take(&mut self.scratch.tick_walk);
+        walk.clear();
+        self.entities.visit_tick_order(|i| walk.push(i));
+        let mut counts = EntityCounts::default();
+        for &eidx in &walk {
+            self.tick_entity(eidx, &mut crowd, &mut counts);
+        }
+        self.scratch.tick_walk = walk;
+        self.scratch.contacts = contacts;
+        self.scratch.crowd_index = crowd_index;
+        self.scratch.active_boats = active_boats;
+        self.scratch.neighbor_idx = neighbor_idx;
+        self.scratch.neighbor_pairs = neighbor_pairs;
+        // `ServerLevel`'s list is `getAllEntities` at the tick's end: a body born in this tick and
+        // discarded by it is not in that list at all — the fall it made is a block write and, at
+        // most, a dropped item, and the trace names neither. Its index was handed to nobody, so the
+        // bodies born after it close the gap.
+        let mut j = listed.min(self.falling_ids.len());
+        while j < self.falling_ids.len() {
+            if self.entities.is_removed(self.falling_ids[j]) {
+                self.falling_ids.remove(j);
+            } else {
+                j += 1;
+            }
+        }
         self.land_struck();
-        self.tick_bullets();
         self.check_world_hooks();
         self.entities.end_entity_phase();
         self.entity_phase = false;
+        let EntityCounts {
+            falling: falling_blocks_ticked,
+            items: items_ticked,
+            tnt: tnt_ticked,
+            boats: boats_ticked,
+            pearls: pearls_ticked,
+            carts: carts_ticked,
+            arrows: arrows_ticked,
+            cram: crowd_cram_damage_events,
+        } = counts;
 
         // Phase 5: BlockEntities (moving pistons), then the one class whose field moves on the sky's
         // clock rather than on an edit: the daylight detector's block entity, on its own beat. The
@@ -9557,6 +9536,33 @@ impl<'a, W: World> SimWorld<'a, W> {
             daylight_ticked,
             crowd_cram_damage_events,
             neighbor_stats: DrainStats::default(),
+        }
+    }
+
+    /// One body's tick in the one entity loop, dispatched on its kind — the jar's `entity.tick()`
+    /// per list entry. A body the walk names but that was removed since the walk was collected
+    /// ticks nothing: each per-kind method answers whether it ran, and the counters count only
+    /// the bodies that did.
+    fn tick_entity(&mut self, eidx: EntityIdx, crowd: &mut Crowd, counts: &mut EntityCounts) {
+        match self.entities.kind[eidx.as_usize()] {
+            EntityKind::FALLING_BLOCK => counts.falling += self.tick_falling_block(eidx) as usize,
+            EntityKind::ITEM => counts.items += self.tick_item(eidx) as usize,
+            EntityKind::TNT => counts.tnt += self.tick_tnt(eidx) as usize,
+            EntityKind::BOAT => counts.boats += self.tick_boat(eidx, crowd) as usize,
+            EntityKind::MINECART => counts.carts += self.tick_cart(eidx) as usize,
+            EntityKind::PEARL => counts.pearls += self.tick_pearl(eidx, crowd) as usize,
+            EntityKind::ARROW => counts.arrows += self.tick_arrow(eidx) as usize,
+            EntityKind::SHULKER_BULLET => {
+                self.tick_bullet(eidx);
+            }
+            EntityKind::END_CRYSTAL => {
+                self.tick_crystal(eidx);
+                counts.cram += self.tick_living(eidx, crowd);
+            }
+            EntityKind::LIVING | EntityKind::ENDER_DRAGON | EntityKind::PLAYER_PROXY => {
+                counts.cram += self.tick_living(eidx, crowd);
+            }
+            _ => {}
         }
     }
 
