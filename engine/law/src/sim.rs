@@ -3,7 +3,7 @@
 //! Wires the standalone ported 26.2 subsystems together without duplicating their rules:
 //! - [`WorldDelta`] holds each edited cell's canonical state over any immutable `&'a W: World`,
 //!   journaled so edits undo and certificates their footprint meets can be found.
-//! - [`SimWorld`] executes [`SERVER_TICK_PHASES`] (`ticks::LevelTicks`, `fluid`, `neighbor`,
+//! - [`SimWorld`] executes [`SERVER_TICK_PHASES`] ([`crate::certificate::Wheel`], `fluid`, `neighbor`,
 //!   `piston`, `falling`, `entity_contact`, `boat`, `pearl`, `place`, `mining`, `interact`,
 //!   `world_hooks`, `explosion`, `combat`) against the cells' canonical states.
 //! - [`SimWorld`] holds its own **calendar** ([`crate::certificate::Wheel`]): one entry per turn a

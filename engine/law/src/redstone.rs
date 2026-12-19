@@ -19,8 +19,8 @@
 //! | `note`, `lectern`, `lightning_rod`, `bell`, `detector_rail` | `clock` + `cell` | one property each: the pitch `2^((n-12)/12)`; the `2`-tick page pulse and the page's level; the `8`-tick strike and `3002 + axis`; the `50`/`5`/`40` phase; the pressed rail's `15` on `UP` |
 //! | `openable::door`, `openable::fence_gate`, `openable::trapdoor` | `cell` | the placement's `POWERED = OPEN`; the hand's `10`; the wind charge's toggle; the gate's `IN_WALL` |
 //!
-//! `LevelTicks` scheduling and neighbor drain ordering live in `crate::ticks` and `crate::neighbor`; the
-//! wheel these crossings are placed on is `crate::certificate`.
+//! Neighbor drain ordering lives in `crate::neighbor`; the wheel these crossings are placed on — the
+//! jar's `LevelTicks` scheduling — is `crate::certificate`.
 
 pub use crate::ticks::TickPriority;
 

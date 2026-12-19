@@ -15,7 +15,6 @@ use law::neighbor::{
     NeighborQueue, Direction, UpdateEvent,
 };
 use law::piston::{BlockKind, PistonBlock, PistonWorld, Resolver};
-use law::ticks::{LevelTicks, SubTickCounter, ScheduledTick, TickPriority, MAX_TICKS_PER_TICK};
 use law::{Aabb, BlockPos, Vec3};
 
 fn ns_per_op(iters: usize, elapsed: std::time::Duration) -> f64 {
@@ -71,57 +70,6 @@ fn benchmark_ported_core_laws() {
             parade_ns / 10_000.0,
             dense_ns / 1000.0,
             dense_ns / 10_000.0,
-        );
-    }
-
-    // 2. LevelTicks: schedule + drain 65,536 ticks across 16 chunks.
-    {
-        let mut lt = LevelTicks::new();
-        let mut out = Vec::with_capacity(MAX_TICKS_PER_TICK);
-        // Warmup capacity
-        let mut sub = SubTickCounter::default();
-        for i in 0..MAX_TICKS_PER_TICK {
-            let chunk_x = ((i & 15) as i32) * 16;
-            let pos = [chunk_x + ((i >> 4) & 15) as i32, (i >> 12) as i32, ((i >> 8) & 15) as i32];
-            lt.schedule(ScheduledTick {
-                kind: 1u16,
-                pos,
-                trigger_tick: 1,
-                priority: TickPriority::Normal,
-                sub_tick_order: sub.next(),
-            });
-        }
-        lt.collect_due(1, MAX_TICKS_PER_TICK, |_| true, &mut out);
-
-        let mut total_sched = std::time::Duration::ZERO;
-        let mut total_drain = std::time::Duration::ZERO;
-        let runs = 5usize;
-        for r in 0..runs {
-            let gt = (r + 2) as i64;
-            let ts = Instant::now();
-            for i in 0..MAX_TICKS_PER_TICK {
-                let chunk_x = ((i & 15) as i32) * 16;
-                let pos = [chunk_x + ((i >> 4) & 15) as i32, (i >> 12) as i32, ((i >> 8) & 15) as i32];
-                lt.schedule(ScheduledTick {
-                    kind: 1u16,
-                    pos,
-                    trigger_tick: gt,
-                    priority: TickPriority::Normal,
-                    sub_tick_order: sub.next(),
-                });
-            }
-            total_sched += ts.elapsed();
-            let td = Instant::now();
-            lt.collect_due(gt, MAX_TICKS_PER_TICK, |_| true, &mut out);
-            black_box(out.len());
-            total_drain += td.elapsed();
-        }
-        println!(
-            "PERF LevelTicks 65536 (16 chunks): schedule={:.3} ms ({:.1} ns/tick), drain={:.3} ms ({:.1} ns/tick)",
-            (total_sched.as_secs_f64() / runs as f64) * 1000.0,
-            (total_sched.as_nanos() as f64 / runs as f64) / 65_536.0,
-            (total_drain.as_secs_f64() / runs as f64) * 1000.0,
-            (total_drain.as_nanos() as f64 / runs as f64) / 65_536.0,
         );
     }
 

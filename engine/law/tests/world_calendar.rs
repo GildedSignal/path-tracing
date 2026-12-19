@@ -159,7 +159,7 @@ fn a_machine_that_re_schedules_keeps_one_entry() {
 }
 
 /// The turn a cell owes is the jar's own order: the block column drains before the fluid column, and
-/// within a column by `(tick, priority, sub-tick order)` — the key `ScheduledTick::key` is. Two
+/// within a column by `(tick, priority, sub-tick order)` — the key `Certificate::key` is. Two
 /// turns due on the same tick are ordered by the order they were scheduled in.
 #[test]
 fn the_columns_are_the_jars_phases_and_a_tie_is_the_scheduling_order() {

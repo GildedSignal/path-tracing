@@ -25,7 +25,7 @@ use law::certificate::{
     daylight, Certificate, Class, Crossing, Dep, Deps, Edit, Evidence, Generator, Local, Phase,
     Seat, Table, Wheel,
 };
-use law::ticks::{LevelTicks, SubTickCounter, TickPriority};
+use law::ticks::TickPriority;
 
 /// The entry every row is placed as: the sensor column, normal priority, one id, the daylight
 /// generator as owner, the certificate table as evidence, the law's own root clock.
@@ -199,36 +199,32 @@ fn re_derivation_is_the_generator_again() {
     assert_eq!(scan(&darker, moved.horizon()), moved.crossings());
 }
 
-/// The predicted causes enter the engine through the queue that already exists: `LevelTicks`
-/// drains them in exactly the certified order, and nothing else is queued.
+/// The predicted causes enter the engine through the queue that already exists: the wheel drains
+/// them in exactly the certified order, and nothing else is queued.
 #[test]
 fn the_crossings_are_the_engine_schedule() {
     let facts = daylight::Facts { sky_brightness: 3, phase: Phase { start_deg: 0.0, step_deg: 0.7 }, horizon: 300, ..facts(0, 300) };
     let cert = daylight::derive(&facts);
-    let mut order = SubTickCounter::default();
-    let mut ticks: LevelTicks<i32> = LevelTicks::new();
-    for tick in cert.as_scheduled(facts.pos, &mut order) {
-        assert!(ticks.schedule(tick), "one tick per cause");
-    }
-    assert_eq!(ticks.total_queued(), cert.crossings().len());
+    let crossings = cert.crossings().to_vec();
+    let horizon = cert.horizon();
+    let mut wheel: Wheel<i32, daylight::Facts> = Wheel::new();
+    wheel.place(cert);
 
     let mut drained: Vec<Crossing<i32>> = Vec::new();
-    let mut out = Vec::new();
-    for now in 0..=cert.horizon() {
-        ticks.collect_due(now as i64, 64, |_| true, &mut out);
-        for t in &out {
-            drained.push(Crossing { at: t.trigger_tick as u64, cause: t.kind });
+    for now in 0..=horizon {
+        for (_class, crossing) in wheel.due(now) {
+            drained.push(crossing);
         }
     }
-    assert_eq!(drained, cert.crossings().to_vec());
+    assert_eq!(drained, crossings);
 
     // A certificate that predicts nothing schedules nothing: the emptiness reaches the engine.
     let settled = daylight::derive(&daylight::Facts { inverted: true, ..facts });
-    let mut none: LevelTicks<i32> = LevelTicks::new();
-    for tick in settled.as_scheduled(facts.pos, &mut order) {
-        none.schedule(tick);
+    let mut none: Wheel<i32, daylight::Facts> = Wheel::new();
+    none.place(settled);
+    for now in 0..=horizon {
+        assert!(none.due(now).is_empty(), "a settled entry never comes due");
     }
-    assert_eq!(none.total_queued(), 0);
 }
 
 /// The test that matters: with the world undisturbed, the wheel produces **zero** wake-ups for N
