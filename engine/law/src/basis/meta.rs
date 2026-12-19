@@ -128,7 +128,7 @@ pub struct BranchRule {
 pub const HORIZONTAL_VELOCITY_SNAP_SQR: f64 = 9.0e-6;
 /// `LivingEntity.aiStep` vertical velocity snap threshold (`|v_y| < 0.003`).
 pub const VERTICAL_VELOCITY_SNAP: f64 = 0.003;
-/// `SlimeBlock.stepOn` low-vertical-speed horizontal damping threshold (`|v_y| < 0.1`).
+/// `SlimeBlock.stepOn@15` low-vertical-speed horizontal damping gate (`|v_y| < 0.1`).
 pub const SLIME_LOW_VY_DAMP_THRESHOLD: f64 = 0.1;
 /// `Player.isHorizontalCollisionMinor` squared distance floor (`1.0e-5f` widened to `f64`).
 pub const MINOR_HORIZONTAL_COLLISION_MIN_SQR: f64 = 1.0e-5f32 as f64;

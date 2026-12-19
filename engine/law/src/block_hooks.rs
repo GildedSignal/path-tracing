@@ -2645,19 +2645,18 @@ pub const fn mushroom_can_survive(
 
 // ---- 8.1 SlimeBlock ------------------------------------------------------------------------------
 
-/// The three literals `SlimeBlock.stepOn@0-69` carries with no constant of its own: the speed gate
-/// `0.1` (`@15`), and the multiplier's two numbers, `0.4 + 0.2 * dy` (`@30-39`).
-pub const SLIME_STEP_ON_BELOW: f64 = 0.1;
+/// The multiplier's two literals, `0.4 + 0.2 * dy` (`SlimeBlock.stepOn@30-39`); the speed gate
+/// `0.1` (`@15`) lives in `basis::meta::SLIME_LOW_VY_DAMP_THRESHOLD`.
 pub const SLIME_STEP_ON_BASE: f64 = 0.4;
 pub const SLIME_STEP_ON_PER_SPEED: f64 = 0.2;
 
 /// `SlimeBlock.stepOn@0-69`: `dy = |deltaMovement.y|` (`@0-11`); a body that is not stepping
-/// carefully and moves slower than `0.1` has its **horizontal** speed multiplied by
-/// `0.4 + 0.2 * dy` and its vertical speed left alone (`Vec3.multiply(f, 1.0, f)`, `@42-57`).
-/// `super.stepOn@60-66` is the sound. The bounce a landing gets is `core`'s restitution row, not
-/// this one: this is what a body standing on the slime keeps.
+/// carefully and moves slower than `0.1` — `basis::meta::SLIME_LOW_VY_DAMP_THRESHOLD` — has its
+/// **horizontal** speed multiplied by `0.4 + 0.2 * dy`, its vertical speed left alone
+/// (`Vec3.multiply(f, 1.0, f)`, `@42-57`). `super.stepOn@60-66` is the sound. The bounce a landing
+/// gets is `core`'s restitution row, not this one: what a body standing on the slime keeps.
 pub const fn slime_step_on(dy: f64, stepping_carefully: bool) -> Option<f64> {
-    if dy < SLIME_STEP_ON_BELOW && !stepping_carefully {
+    if dy < crate::basis::meta::SLIME_LOW_VY_DAMP_THRESHOLD && !stepping_carefully {
         Some(SLIME_STEP_ON_BASE + SLIME_STEP_ON_PER_SPEED * dy)
     } else {
         None

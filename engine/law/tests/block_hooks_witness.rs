@@ -1364,7 +1364,7 @@ fn a_mushroom_takes_one_tick_in_twenty_five_and_stops_at_five() {
 fn a_slime_gives_its_sideways_speed_back_under_the_gate() {
     // `SlimeBlock.stepOn@13-19`: the gate is `|dy| < 0.1`, exclusive, and `@22-27` refuses a careful
     // stepper whatever the speed.
-    assert_eq!(SLIME_STEP_ON_BELOW, 0.1);
+    assert_eq!(law::basis::meta::SLIME_LOW_VY_DAMP_THRESHOLD, 0.1);
     assert_eq!(slime_step_on(0.0, false), Some(0.4));
     assert_eq!(slime_step_on(0.05, false), Some(SLIME_STEP_ON_BASE + SLIME_STEP_ON_PER_SPEED * 0.05));
     assert_eq!(slime_step_on(0.0999, false), Some(0.4 + 0.2 * 0.0999));

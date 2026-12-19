@@ -13,7 +13,7 @@ use crate::{
             BERRY_BUSH_HURT_DELTA, CLIMBABLE_CLAMP_SPEED, FLUID_FALLING_FIXED_POINT_THRESHOLD,
             FLUID_FALLING_REF_VY, FLUID_MIN_PUSH_NORM, HORIZONTAL_VELOCITY_SNAP_SQR,
             MINOR_HORIZONTAL_COLLISION_ANGLE_RAD, MINOR_HORIZONTAL_COLLISION_MIN_SQR,
-            SLIME_LOW_VY_DAMP_THRESHOLD, SWIM_LOOK_PITCH_BRANCH, VERTICAL_VELOCITY_SNAP,
+            SWIM_LOOK_PITCH_BRANCH, VERTICAL_VELOCITY_SNAP,
         },
         ray::{cells_along, BlockSet, SeenBlocks},
         sweep::axis_order,
@@ -698,8 +698,7 @@ pub fn apply_grounded_step(s: &mut PlayerState, world: &impl World) -> Option<Co
 }
 #[inline]
 fn step_on_block(s: &mut PlayerState, block: &Block) -> Option<ContactDamage> {
-    if block.slime && s.velocity.y.abs() < SLIME_LOW_VY_DAMP_THRESHOLD && !s.shift_key_down {
-        let f = 0.4 + s.velocity.y.abs() * 0.2;
+    if block.slime && let Some(f) = crate::block_hooks::slime_step_on(s.velocity.y.abs(), s.shift_key_down) {
         s.velocity = s.velocity.multiply(Vec3::new(f, 1.0, f));
     }
     match block.grounded_contact { GroundedContact::DamageUnlessCareful(request) if !s.shift_key_down => Some(request), _ => None }
