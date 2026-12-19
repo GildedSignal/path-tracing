@@ -716,29 +716,6 @@ impl FallingEntity {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct SimBoat {
-    pub body: BoatBody,
-    pub controls: BoatControls,
-    pub player_controlling: bool,
-    pub apply_controls: bool,
-    pub server_side: bool,
-    pub removed: bool,
-}
-
-impl Default for SimBoat {
-    fn default() -> Self {
-        Self {
-            body: BoatBody::default(),
-            controls: BoatControls::default(),
-            player_controlling: false,
-            apply_controls: false,
-            server_side: true,
-            removed: false,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct SimPearl {
     pub state: PearlState,
@@ -886,6 +863,10 @@ pub struct TntCold {
     pub in_water: bool,
 }
 
+/// The cold records below keep only what no column of [`EntityTable`] holds: a body's position,
+/// velocity, yaw, ground flag and fall distance are the hot columns', and a kind's working struct
+/// (`body`, `state`, `bullet`) is stored with those fields at their default. Its tick and its
+/// accessor fill them from the table, so a write to the table is never lost at the next tick.
 #[derive(Clone, Copy, Debug)]
 pub struct BoatCold {
     pub body: BoatBody,
@@ -902,10 +883,16 @@ pub struct PearlCold {
     pub kind: Thrown,
 }
 
+/// The half of a pearl's state its record keeps: the table holds the rest.
+fn pearl_rest(s: PearlState) -> PearlState {
+    PearlState { pos: Vec3::default(), vel: Vec3::default(), yaw: 0.0, on_ground: false, fall_distance: 0.0, ..s }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CartCold {
     pub kind: crate::minecart::CartKind,
-    pub facing: crate::minecart::Facing,
+    /// `AbstractMinecart.isFlipped()`: the half of [`crate::minecart::Facing`] the yaw column does not hold.
+    pub flipped: bool,
     pub rail: Option<crate::minecart::RailStep>,
 }
 
@@ -4874,8 +4861,6 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let on_ground = clipped.y != wanted.y && wanted.y < 0.0;
                     self.set_item_pos(i, next_pos);
                     self.entities.set_flag(eidx, EntityFlags::ON_GROUND, on_ground);
-                    let payload = self.entities.payload_idx[eidx.as_usize()];
-                    self.item_cold.get_mut(payload).expect("item cold").body.on_ground = on_ground;
                 } else {
                     let eidx = self.living_ids[i];
                     let next_pos = self.entities.pos(eidx).plus(clipped);
@@ -5813,7 +5798,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             stack: cold.stack,
             count: cold.count,
             pickup_delay: cold.pickup_delay,
-            body: cold.body.clone(),
+            body: crate::items::ItemBody {
+                position: self.entities.pos(eidx),
+                velocity: self.entities.vel(eidx),
+                id: self.entities.entity_id[s],
+                on_ground: self.entities.flags[s].has(EntityFlags::ON_GROUND),
+                ..cold.body
+            },
             yaw: self.entities.yaw[s],
             removed: self.entities.is_removed(eidx),
             first_tick: self.entities.first_tick[s],
@@ -5858,23 +5849,17 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn set_item_pos(&mut self, i: usize, pos: Vec3) {
         let eidx = self.item_ids[i];
         self.entities.set_pos(eidx, pos);
-        let payload = self.entities.payload_idx[eidx.as_usize()];
-        self.item_cold.get_mut(payload).expect("item cold").body.position = pos;
     }
     #[inline] pub fn item_vel(&self, i: usize) -> Vec3 { self.entities.vel(self.item_ids[i]) }
     pub fn set_item_vel(&mut self, i: usize, vel: Vec3) {
         let eidx = self.item_ids[i];
         self.entities.set_vel(eidx, vel);
-        let payload = self.entities.payload_idx[eidx.as_usize()];
-        self.item_cold.get_mut(payload).expect("item cold").body.velocity = vel;
     }
     #[inline] pub fn item_yaw(&self, i: usize) -> f32 { self.entities.yaw[self.item_ids[i].as_usize()] }
     #[inline] pub fn item_on_ground(&self, i: usize) -> bool { self.entities.flags[self.item_ids[i].as_usize()].has(EntityFlags::ON_GROUND) }
     #[inline] pub fn item_removed(&self, i: usize) -> bool { self.entities.is_removed(self.item_ids[i]) }
     #[inline] pub fn set_item_removed(&mut self, i: usize, v: bool) { self.entities.set_flag(self.item_ids[i], EntityFlags::REMOVED, v); }
-    #[inline] pub fn item_body(&self, i: usize) -> &crate::items::ItemBody {
-        &self.item_cold.get(self.entities.payload_idx[self.item_ids[i].as_usize()]).expect("item cold").body
-    }
+    #[inline] pub fn item_body(&self, i: usize) -> crate::items::ItemBody { self.item_snapshot_at(self.item_ids[i]).body }
     #[inline] pub fn item_random_state(&self, i: usize) -> u64 { self.simple_random_state(self.item_ids[i]) }
     #[inline] pub fn set_item_random_seed(&mut self, i: usize, seed: i64) { self.simple_lcg_mut(self.item_ids[i]).set_seed(seed); }
 
@@ -6223,15 +6208,12 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     pub fn spawn_boat(&mut self, position: Vec3, yaw: f32) -> usize {
         self.take_entity_id();
-        let mut b = SimBoat::default();
-        b.body.boat.position = position;
-        b.body.boat.yaw = yaw;
         let payload = self.boat_cold.push(BoatCold {
-            body: b.body,
-            controls: b.controls,
-            player_controlling: b.player_controlling,
-            apply_controls: b.apply_controls,
-            server_side: b.server_side,
+            body: BoatBody::default(),
+            controls: BoatControls::default(),
+            player_controlling: false,
+            apply_controls: false,
+            server_side: true,
         });
         let eidx = self.spawn_simple_entity(
             EntityKind::BOAT,
@@ -6263,7 +6245,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             .with_bit(EntityFlags::REMOVED, pearl.removed)
             .with_bit(EntityFlags::ON_GROUND, pearl.state.on_ground);
         let payload = self.pearl_cold.push(PearlCold {
-            state: pearl.state,
+            state: pearl_rest(pearl.state),
             owner_idx: pearl.owner_idx,
             kind: pearl.kind,
         });
@@ -6283,6 +6265,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             pearl.random,
             payload,
         );
+        self.entities.fall_distance[eidx.as_usize()] = pearl.state.fall_distance;
         let idx = self.pearl_ids.len();
         self.pearl_ids.push(eidx);
         idx
@@ -6319,22 +6302,16 @@ impl<'a, W: World> SimWorld<'a, W> {
     // --- Boat accessors ---
     #[inline] pub fn boat_len(&self) -> usize { self.boat_ids.len() }
     #[inline] pub fn boat_removed(&self, i: usize) -> bool { self.entities.is_removed(self.boat_ids[i]) }
-    #[inline] pub fn boat_body(&self, i: usize) -> &BoatBody {
-        let payload = self.entities.payload_idx[self.boat_ids[i].as_usize()];
-        &self.boat_cold.get(payload).expect("boat cold").body
+    #[inline] pub fn boat_body(&self, i: usize) -> BoatBody { self.boat_body_at(self.boat_ids[i]) }
+    /// A boat's whole body: the table's position, velocity, yaw and ground over the record's rest.
+    fn boat_body_at(&self, eidx: EntityIdx) -> BoatBody {
+        let s = eidx.as_usize();
+        let b = self.boat_cold.get(self.entities.payload_idx[s]).expect("boat cold").body;
+        let (position, velocity, yaw) = (self.entities.pos(eidx), self.entities.vel(eidx), self.entities.yaw[s]);
+        BoatBody { boat: boat::Boat { position, velocity, yaw, ..b.boat }, on_ground: self.entities.flags[s].has(EntityFlags::ON_GROUND), ..b }
     }
-    pub fn set_boat_pos(&mut self, i: usize, pos: Vec3) {
-        let eidx = self.boat_ids[i];
-        self.entities.set_pos(eidx, pos);
-        let payload = self.entities.payload_idx[eidx.as_usize()];
-        self.boat_cold.get_mut(payload).expect("boat cold").body.boat.position = pos;
-    }
-    pub fn set_boat_vel(&mut self, i: usize, vel: Vec3) {
-        let eidx = self.boat_ids[i];
-        self.entities.set_vel(eidx, vel);
-        let payload = self.entities.payload_idx[eidx.as_usize()];
-        self.boat_cold.get_mut(payload).expect("boat cold").body.boat.velocity = vel;
-    }
+    pub fn set_boat_pos(&mut self, i: usize, pos: Vec3) { self.entities.set_pos(self.boat_ids[i], pos); }
+    pub fn set_boat_vel(&mut self, i: usize, vel: Vec3) { self.entities.set_vel(self.boat_ids[i], vel); }
     #[inline] pub fn set_boat_removed(&mut self, i: usize, v: bool) { self.entities.set_flag(self.boat_ids[i], EntityFlags::REMOVED, v); }
     pub fn set_boat_controls(
         &mut self,
@@ -6355,9 +6332,13 @@ impl<'a, W: World> SimWorld<'a, W> {
     // --- Pearl accessors ---
     #[inline] pub fn pearl_len(&self) -> usize { self.pearl_ids.len() }
     #[inline] pub fn pearl_removed(&self, i: usize) -> bool { self.entities.is_removed(self.pearl_ids[i]) }
-    #[inline] pub fn pearl_state(&self, i: usize) -> &PearlState {
-        let payload = self.entities.payload_idx[self.pearl_ids[i].as_usize()];
-        &self.pearl_cold.get(payload).expect("pearl cold").state
+    #[inline] pub fn pearl_state(&self, i: usize) -> PearlState { self.pearl_state_at(self.pearl_ids[i]) }
+    /// A pearl's whole state: the table's position, velocity, yaw, ground and fall over the record's rest.
+    fn pearl_state_at(&self, eidx: EntityIdx) -> PearlState {
+        let (s, t) = (eidx.as_usize(), &self.entities);
+        let rest = self.pearl_cold.get(t.payload_idx[s]).expect("pearl cold").state;
+        let on_ground = t.flags[s].has(EntityFlags::ON_GROUND);
+        PearlState { pos: t.pos(eidx), vel: t.vel(eidx), yaw: t.yaw[s], on_ground, fall_distance: t.fall_distance[s], ..rest }
     }
     #[inline] pub fn pearl_owner(&self, i: usize) -> Option<usize> {
         self.pearl_cold.get(self.entities.payload_idx[self.pearl_ids[i].as_usize()]).expect("pearl cold").owner_idx
@@ -6369,14 +6350,10 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn set_pearl_pos(&mut self, i: usize, pos: Vec3) {
         let eidx = self.pearl_ids[i];
         self.entities.set_pos(eidx, pos);
-        let payload = self.entities.payload_idx[eidx.as_usize()];
-        self.pearl_cold.get_mut(payload).expect("pearl cold").state.pos = pos;
     }
     pub fn set_pearl_vel(&mut self, i: usize, vel: Vec3) {
         let eidx = self.pearl_ids[i];
         self.entities.set_vel(eidx, vel);
-        let payload = self.entities.payload_idx[eidx.as_usize()];
-        self.pearl_cold.get_mut(payload).expect("pearl cold").state.vel = vel;
     }
     #[inline] pub fn set_pearl_removed(&mut self, i: usize, v: bool) { self.entities.set_flag(self.pearl_ids[i], EntityFlags::REMOVED, v); }
     #[inline] pub fn set_pearl_random_seed(&mut self, i: usize, seed: i64) { self.simple_lcg_mut(self.pearl_ids[i]).set_seed(seed); }
@@ -6389,7 +6366,9 @@ impl<'a, W: World> SimWorld<'a, W> {
     #[inline] pub fn cart_pos(&self, i: usize) -> Vec3 { self.entities.pos(self.cart_ids[i]) }
     #[inline] pub fn cart_vel(&self, i: usize) -> Vec3 { self.entities.vel(self.cart_ids[i]) }
     #[inline] pub fn cart_facing(&self, i: usize) -> crate::minecart::Facing {
-        self.cart_cold.get(self.entities.payload_idx[self.cart_ids[i].as_usize()]).expect("cart cold").facing
+        let e = self.cart_ids[i];
+        let flipped = self.cart_cold.get(self.entities.payload_idx[e.as_usize()]).expect("cart cold").flipped;
+        crate::minecart::Facing { yaw: self.entities.yaw[e.as_usize()], flipped }
     }
     #[inline] pub fn cart_rail(&self, i: usize) -> Option<crate::minecart::RailStep> {
         self.cart_cold.get(self.entities.payload_idx[self.cart_ids[i].as_usize()]).expect("cart cold").rail
@@ -6404,8 +6383,11 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     // --- Arrow accessors ---
     #[inline] pub fn arrow_len(&self) -> usize { self.arrow_ids.len() }
-    #[inline] pub fn arrow_state(&self, i: usize) -> &crate::projectiles::ArrowState {
-        &self.arrow_cold.get(self.entities.payload_idx[self.arrow_ids[i].as_usize()]).expect("arrow cold").state
+    #[inline] pub fn arrow_state(&self, i: usize) -> crate::projectiles::ArrowState { self.arrow_state_at(self.arrow_ids[i]) }
+    /// An arrow's whole state: the table's position and velocity over the record's rest.
+    fn arrow_state_at(&self, eidx: EntityIdx) -> crate::projectiles::ArrowState {
+        let rest = self.arrow_cold.get(self.entities.payload_idx[eidx.as_usize()]).expect("arrow cold").state;
+        crate::projectiles::ArrowState { pos: self.entities.pos(eidx), vel: self.entities.vel(eidx), ..rest }
     }
     #[inline] pub fn arrow_yaw(&self, i: usize) -> f32 { self.entities.yaw[self.arrow_ids[i].as_usize()] }
     #[inline] pub fn arrow_pitch(&self, i: usize) -> f32 { self.entities.pitch[self.arrow_ids[i].as_usize()] }
@@ -6414,22 +6396,21 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn set_arrow_pos(&mut self, i: usize, pos: Vec3) {
         let eidx = self.arrow_ids[i];
         self.entities.set_pos(eidx, pos);
-        let payload = self.entities.payload_idx[eidx.as_usize()];
-        self.arrow_cold.get_mut(payload).expect("arrow cold").state.pos = pos;
     }
     pub fn set_arrow_vel(&mut self, i: usize, vel: Vec3) {
         let eidx = self.arrow_ids[i];
         self.entities.set_vel(eidx, vel);
-        let payload = self.entities.payload_idx[eidx.as_usize()];
-        self.arrow_cold.get_mut(payload).expect("arrow cold").state.vel = vel;
     }
     #[inline] pub fn set_arrow_removed(&mut self, i: usize, v: bool) { self.entities.set_flag(self.arrow_ids[i], EntityFlags::REMOVED, v); }
     #[inline] pub fn set_arrow_random_seed(&mut self, i: usize, seed: i64) { self.simple_lcg_mut(self.arrow_ids[i]).set_seed(seed); }
 
     // --- Bullet accessors ---
     #[inline] pub fn bullet_len(&self) -> usize { self.bullet_ids.len() }
-    #[inline] pub fn bullet_state(&self, i: usize) -> &crate::projectiles::ShulkerBullet {
-        &self.bullet_cold.get(self.entities.payload_idx[self.bullet_ids[i].as_usize()]).expect("bullet cold").bullet
+    #[inline] pub fn bullet_state(&self, i: usize) -> crate::projectiles::ShulkerBullet { self.bullet_state_at(self.bullet_ids[i]) }
+    /// A bullet's whole state: the table's position and velocity over the record's rest.
+    fn bullet_state_at(&self, eidx: EntityIdx) -> crate::projectiles::ShulkerBullet {
+        let rest = self.bullet_cold.get(self.entities.payload_idx[eidx.as_usize()]).expect("bullet cold").bullet;
+        crate::projectiles::ShulkerBullet { pos: self.entities.pos(eidx), vel: self.entities.vel(eidx), ..rest }
     }
     #[inline] pub fn bullet_yaw(&self, i: usize) -> f32 { self.entities.yaw[self.bullet_ids[i].as_usize()] }
     #[inline] pub fn bullet_pitch(&self, i: usize) -> f32 { self.entities.pitch[self.bullet_ids[i].as_usize()] }
@@ -6438,14 +6419,10 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn set_bullet_pos(&mut self, i: usize, pos: Vec3) {
         let eidx = self.bullet_ids[i];
         self.entities.set_pos(eidx, pos);
-        let payload = self.entities.payload_idx[eidx.as_usize()];
-        self.bullet_cold.get_mut(payload).expect("bullet cold").bullet.pos = pos;
     }
     pub fn set_bullet_vel(&mut self, i: usize, vel: Vec3) {
         let eidx = self.bullet_ids[i];
         self.entities.set_vel(eidx, vel);
-        let payload = self.entities.payload_idx[eidx.as_usize()];
-        self.bullet_cold.get_mut(payload).expect("bullet cold").bullet.vel = vel;
     }
     #[inline] pub fn set_bullet_removed(&mut self, i: usize, v: bool) { self.entities.set_flag(self.bullet_ids[i], EntityFlags::REMOVED, v); }
     #[inline] pub fn set_bullet_random_seed(&mut self, i: usize, seed: i64) { self.simple_lcg_mut(self.bullet_ids[i]).set_seed(seed); }
@@ -6877,7 +6854,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.take_entity_id();
         let (first_tick, seed) = (self.born_now(), self.unseeded_seed());
         let facing = crate::minecart::Facing::summoned(yaw);
-        let payload = self.cart_cold.push(CartCold { kind, facing, rail: None });
+        let payload = self.cart_cold.push(CartCold { kind, flipped: facing.flipped, rail: None });
         let eidx = self.spawn_simple_entity(
             EntityKind::MINECART,
             0,
@@ -6888,7 +6865,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             MINECART_HEIGHT,
             0.0,
             EntityFlags(EntityFlags::ALIVE),
-            yaw,
+            facing.yaw,
             0.0,
             0,
             crate::math::JavaRandom::new(seed),
@@ -6905,9 +6882,8 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn summon_shulker_bullet(&mut self, at: Vec3, motion: Vec3, yaw: f32) -> usize {
         self.take_entity_id();
         let (first_tick, seed) = (self.born_now(), self.unseeded_seed());
-        let bullet = crate::projectiles::ShulkerBullet { pos: at, vel: motion, ..Default::default() };
         let random = crate::math::JavaRandom::new(seed);
-        let payload = self.bullet_cold.push(BulletCold { bullet });
+        let payload = self.bullet_cold.push(BulletCold { bullet: Default::default() });
         let eidx = self.spawn_simple_entity(
             EntityKind::SHULKER_BULLET,
             0,
@@ -6948,7 +6924,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 .then(|| crate::basis::body::Target { id: i as u64, aabb: self.living_aabb(i), can_hit: true })
         }));
         let payload = self.entities.payload_idx[s];
-        let mut b = *self.bullet_cold.get(payload).expect("bullet cold");
+        let mut b = BulletCold { bullet: self.bullet_state_at(eidx) };
         let (mut yaw, mut pitch) = (self.entities.yaw[s], self.entities.pitch[s]);
         let mut removed = false;
         crate::projectiles::shulker_bullet_steer(&mut b.bullet, None);
@@ -6963,9 +6939,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         }
         (pitch, yaw) = crate::projectiles::rotate_towards_movement(pitch, yaw, b.bullet.vel, 0.5);
-        *self.bullet_cold.get_mut(payload).expect("bullet cold") = b;
         self.entities.set_pos(eidx, b.bullet.pos);
         self.entities.set_vel(eidx, b.bullet.vel);
+        b.bullet = crate::projectiles::ShulkerBullet { pos: Vec3::default(), vel: Vec3::default(), ..b.bullet };
+        *self.bullet_cold.get_mut(payload).expect("bullet cold") = b;
         self.entities.set_yaw_pitch(eidx, yaw, pitch);
         if removed {
             self.entities.mark_removed(eidx);
@@ -6979,8 +6956,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn summon_arrow(&mut self, at: Vec3, motion: Vec3, yaw: f32, pitch: f32) -> usize {
         self.take_entity_id();
         let (first_tick, seed) = (self.born_now(), self.unseeded_seed());
-        let state = crate::projectiles::ArrowState { pos: at, vel: motion, ..crate::projectiles::ArrowState::default() };
-        let payload = self.arrow_cold.push(ArrowCold { state, pickup: false });
+        let payload = self.arrow_cold.push(ArrowCold { state: Default::default(), pickup: false });
         let eidx = self.spawn_simple_entity(
             EntityKind::ARROW,
             0,
@@ -7361,15 +7337,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let yaw = crate::items::constructor_yaw(&mut rng);
         let velocity = crate::items::spawn_velocity(&mut rng);
         let id = self.take_entity_id();
-        let body = crate::items::ItemBody {
-            position: at,
-            velocity,
-            id,
-            on_ground: false,
-            rest: crate::items::Rest::at_rest(0, id, 0, 0),
-            health: crate::items::STACK_HEALTH,
-            walk: None,
-        };
+        let body = crate::items::ItemBody { rest: crate::items::Rest::at_rest(0, id, 0, 0), ..Default::default() };
         let first_tick = self.born_now();
         let payload = self.item_cold.push(ItemCold {
             stack,
@@ -7644,7 +7612,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             stack: it.stack,
             count: it.count,
             pickup_delay: it.pickup_delay,
-            body: it.body,
+            body: crate::items::ItemBody { rest: it.body.rest, health: it.body.health, walk: it.body.walk, ..Default::default() },
         };
         true
     }
@@ -7654,7 +7622,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             return false;
         }
         let payload = self.entities.payload_idx[eidx.as_usize()];
-        let mut boat = *self.boat_cold.get(payload).expect("boat cold");
+        let mut boat = BoatCold { body: self.boat_body_at(eidx), ..*self.boat_cold.get(payload).expect("boat cold") };
         boat::tick_body(
             &mut boat.body,
             &self.world,
@@ -7705,17 +7673,19 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
-        *self.boat_cold.get_mut(payload).expect("boat cold") = boat;
-        self.entities.set_pos(eidx, boat.body.boat.position);
-        self.entities.set_vel(eidx, boat.body.boat.velocity);
-        self.entities.set_yaw(eidx, boat.body.boat.yaw);
+        let b = boat.body.boat;
+        self.entities.set_pos(eidx, b.position);
+        self.entities.set_vel(eidx, b.velocity);
+        self.entities.set_yaw(eidx, b.yaw);
         self.entities.set_flag(eidx, EntityFlags::ON_GROUND, boat.body.on_ground);
+        boat.body = BoatBody { boat: boat::Boat { delta_rotation: b.delta_rotation, ..Default::default() }, on_ground: false, ..boat.body };
+        *self.boat_cold.get_mut(payload).expect("boat cold") = boat;
         // The crowd read follows the move: boat rows and boat ids grow in lockstep, so the payload
         // index is the boat index, and its contact sits past the living ones.
         let bi = payload as usize;
         if let Some(k) = crowd.boats.iter().position(|&b| b == bi) {
             let ci = crowd.living_len + k;
-            crowd.contacts[ci] = ContactEntity::boat(boat.body.boat.position, boat.body.boat.velocity);
+            crowd.contacts[ci] = ContactEntity::boat(b.position, b.velocity);
             crowd.index.relocate(crowd.contacts, ci);
         }
         true
@@ -7737,7 +7707,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         }));
         let mut struck = std::mem::take(&mut self.scratch.struck);
         let payload = self.entities.payload_idx[eidx.as_usize()];
-        let mut p = *self.pearl_cold.get(payload).expect("pearl cold");
+        let mut p = PearlCold { state: self.pearl_state_at(eidx), ..*self.pearl_cold.get(payload).expect("pearl cold") };
         let mut removed = false;
         if p.kind != Thrown::Pearl {
             let hit = crate::pearl::throwable_flight(&self.world, &mut p.state, &targets);
@@ -7822,11 +7792,12 @@ impl<'a, W: World> SimWorld<'a, W> {
                 removed = true;
             }
         }
-        *self.pearl_cold.get_mut(payload).expect("pearl cold") = p;
         self.entities.set_pos(eidx, p.state.pos);
         self.entities.set_vel(eidx, p.state.vel);
         self.entities.set_yaw(eidx, p.state.yaw);
         self.entities.set_flag(eidx, EntityFlags::ON_GROUND, p.state.on_ground);
+        self.entities.set_fall_distance(eidx, p.state.fall_distance);
+        *self.pearl_cold.get_mut(payload).expect("pearl cold") = PearlCold { state: pearl_rest(p.state), ..p };
         if removed {
             self.entities.mark_removed(eidx);
         }
@@ -7954,7 +7925,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let s = eidx.as_usize();
         let payload = self.entities.payload_idx[s];
         let cold = *self.cart_cold.get(payload).expect("cart cold");
-        let (kind, mut facing) = (cold.kind, cold.facing);
+        let (kind, mut facing) = (cold.kind, crate::minecart::Facing { yaw: self.entities.yaw[s], flipped: cold.flipped });
         let mut cart = crate::minecart::Minecart {
             position: self.entities.pos(eidx),
             velocity: self.entities.vel(eidx),
@@ -7974,7 +7945,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.entities.set_vel(eidx, cart.velocity);
         self.entities.set_yaw(eidx, facing.yaw);
         let c_mut = self.cart_cold.get_mut(payload).expect("cart cold");
-        c_mut.facing = facing;
+        c_mut.flipped = facing.flipped;
         c_mut.rail = rail;
         true
     }
@@ -7990,8 +7961,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         let s = eidx.as_usize();
         let first_tick = self.entities.first_tick[s];
         let payload = self.entities.payload_idx[s];
-        let mut cold = *self.arrow_cold.get(payload).expect("arrow cold");
-        let mut state = cold.state;
+        let mut state = self.arrow_state_at(eidx);
         let (mut yaw, mut pitch, mut removed) = (self.entities.yaw[s], self.entities.pitch[s], false);
         // `Entity.updateFluidHeight`: the box the tick starts in, and the one the move reaches.
         let reach = Vec3::new(state.pos.x + state.vel.x, state.pos.y + state.vel.y, state.pos.z + state.vel.z);
@@ -8058,10 +8028,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             removed = !alive;
         }
-        cold.state = state;
-        *self.arrow_cold.get_mut(payload).expect("arrow cold") = cold;
         self.entities.set_pos(eidx, state.pos);
         self.entities.set_vel(eidx, state.vel);
+        let rest = crate::projectiles::ArrowState { pos: Vec3::default(), vel: Vec3::default(), ..state };
+        self.arrow_cold.get_mut(payload).expect("arrow cold").state = rest;
         self.entities.set_yaw_pitch(eidx, yaw, pitch);
         if removed {
             self.entities.mark_removed(eidx);
@@ -9252,14 +9222,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         };
         let first_tick = self.born_now();
-        let state = crate::projectiles::ArrowState {
-            pos: spawn,
-            vel: launch.velocity,
-            ..crate::projectiles::ArrowState::default()
-        };
         // `AbstractArrow(type, owner, …)`: a player's arrow is `ALLOWED`, and `BowItem` /
         // `CrossbowItem` make it `CREATIVE_ONLY` for a player with infinite materials.
-        let payload = self.arrow_cold.push(ArrowCold { state, pickup: !instabuild });
+        let payload = self.arrow_cold.push(ArrowCold { state: Default::default(), pickup: !instabuild });
         let eidx = self.spawn_simple_entity(
             EntityKind::ARROW,
             0,

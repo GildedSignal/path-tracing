@@ -130,7 +130,7 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
         // with, before the move and its drag — the bare arrow's own, read before its tick.
         let facing = bare.vel;
         assert!(arrow_free_tick(&mut bare, false, false));
-        let got = *world.arrow_state(arrow);
+        let got = world.arrow_state(arrow);
         assert_eq!(bits(got.pos), bits(bare.pos), "the world's arrow parts from the law at tick {tick}");
         assert_eq!(bits(got.vel), bits(bare.vel), "its velocity parts at tick {tick}");
         assert_eq!(got.in_ground, bare.in_ground);
