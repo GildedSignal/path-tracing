@@ -186,21 +186,21 @@ fn the_bone_meal_lands_above_the_composter_with_two_float_draws() {
     // `extractProduce @7-30`: lower corner + (0.5, 1.01, 0.5), then `offsetRandomXZ(random, 0.7f)`
     // = `(nextFloat() - 0.5f) * 0.7f` on x and z, in f32 and only then widened.
     let pos: BlockPos = [3, 70, -5];
-    let centre = composter_produce_pos(pos, 0.5, 0.5);
+    let centre = law::shapes::offset_random_xz(pos, 0.5, 0.5);
     assert_eq!(centre.x.to_bits(), 3.5f64.to_bits());
     assert_eq!(centre.y.to_bits(), 71.01f64.to_bits());
     assert_eq!(centre.z.to_bits(), (-4.5f64).to_bits());
     // A zero draw is the -0.35 corner of the spread, and the f32 product is what widens.
-    let low = composter_produce_pos(pos, 0.0, 0.0);
-    assert_eq!(low.x, 3.5 + f64::from((-0.5f32) * COMPOSTER_PRODUCE_SPREAD));
-    assert_eq!(low.z, -4.5 + f64::from((-0.5f32) * COMPOSTER_PRODUCE_SPREAD));
+    let low = law::shapes::offset_random_xz(pos, 0.0, 0.0);
+    assert_eq!(low.x, 3.5 + f64::from((-0.5f32) * 0.7f32));
+    assert_eq!(low.z, -4.5 + f64::from((-0.5f32) * 0.7f32));
     // A one draw is the +0.35 corner.
-    let high = composter_produce_pos(pos, 1.0, 1.0);
-    assert_eq!(high.x, 3.5 + f64::from(0.5f32 * COMPOSTER_PRODUCE_SPREAD));
-    assert_eq!(high.z, -4.5 + f64::from(0.5f32 * COMPOSTER_PRODUCE_SPREAD));
+    let high = law::shapes::offset_random_xz(pos, 1.0, 1.0);
+    assert_eq!(high.x, 3.5 + f64::from(0.5f32 * 0.7f32));
+    assert_eq!(high.z, -4.5 + f64::from(0.5f32 * 0.7f32));
     // y never moves with the draws, and the entity keeps its default pickup delay.
     assert_eq!(high.y, centre.y);
-    assert_eq!(COMPOSTER_PRODUCE_Y, 1.01);
+    assert_eq!(law::shapes::offset_random_xz([0, 0, 0], 0.5, 0.5).y, 1.01);
 }
 
 // --- ConcretePowderBlock (`onLand @0-24`, `getStateForPlacement @0-42`) --------------------------

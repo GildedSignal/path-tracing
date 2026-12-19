@@ -6,6 +6,21 @@ pub struct Vec3 {
     pub y: f64,
     pub z: f64
 }
+
+/// `Vec3.atLowerCornerWithOffset(pos, 0.5, 1.01, 0.5)` then `Vec3.offsetRandomXZ(random, 0.7f)`
+/// (`@0-29`: `(nextFloat() - 0.5f) * 0.7f` on x and z, in f32 and only then widened) —
+/// `ComposterBlock.extractProduce@0-105`'s bone-meal point (the two `nextFloat` draws, `first` then
+/// `second`; the entity's `setDefaultPickUpDelay` is `10`) and `JukeboxBlockEntity.popOutTheItem@42-63`'s
+/// popped record are this one read.
+pub fn offset_random_xz(pos: [i32; 3], roll_x: f32, roll_z: f32) -> Vec3 {
+    let spread = |roll: f32| f64::from((roll - 0.5) * 0.7f32);
+    Vec3::new(
+        f64::from(pos[0]) + 0.5 + spread(roll_x),
+        f64::from(pos[1]) + 1.01,
+        f64::from(pos[2]) + 0.5 + spread(roll_z),
+    )
+}
+
 impl Vec3 {
     // Vec3.<init>
     pub const fn new(x: f64, y: f64, z: f64) -> Self { Self { x, y, z } }

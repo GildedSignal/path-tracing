@@ -13,7 +13,7 @@ mod walk;
 
 
 use law::block_hooks::ShulkerAnimationStatus;
-use law::containers::{absorb, banner_survives, book_shelf_signal, book_tick, bottles_changed, can_respond, catalyst_pulse_clears, chain_fits, copper_connect, donors, dry_pitch, due, editor_dropped, fires, hand_over, hit_slot, hotbar_reaches, hotbar_seat, jukebox_ejects, least_oxidised, lid_pitch, lid_status, next_pose, note_claims_use, note_sounds, pop_out, pose_signal, pot_admits, pot_after_insert, pot_cracks, pot_pitch, receiver_rate, relative_hit, section, sensor_click_pitch, set_item, shelf_signal, sign_use, song_signal, song_tick, through, uniform_pivot, warden_reply, Beat, Body, Brew, Copper, Face, Grid, Place, Pivot, Reply, Sensor, SensorPhase, SensorTick, Shriek, Shrieker, Side, SignUse, Soak, Stream, Text, Viewer, BARREL, BOOK_SHELF_GRID, BREWING_STAND, CHEST, DISPENSER, DROPPER, ENCHANTING_TABLE, GOLEM_POSES, HANGING_SIGN, HANGING_SIGN_TEXT, HOPPER, JUKEBOX, SENSOR_ACTIVE_TICKS, SENSOR_COOLDOWN_TICKS, SHELF_GRID, SHULKER_BOX, SIGN, SIGN_TEXT, SPONGE_DEPTH, WARNING_MAX};
+use law::containers::{absorb, banner_survives, book_shelf_signal, book_tick, bottles_changed, can_respond, catalyst_pulse_clears, chain_fits, copper_connect, donors, dry_pitch, due, editor_dropped, fires, hand_over, hit_slot, hotbar_reaches, hotbar_seat, jukebox_ejects, least_oxidised, lid_pitch, lid_status, note_claims_use, note_sounds, pot_admits, pot_after_insert, pot_cracks, pot_pitch, receiver_rate, relative_hit, section, sensor_click_pitch, set_item, shelf_signal, sign_use, song_signal, song_tick, through, uniform_pivot, warden_reply, Beat, Body, Brew, Copper, Face, Grid, Place, Pivot, Reply, Sensor, SensorPhase, SensorTick, Shriek, Shrieker, Side, SignUse, Soak, Stream, Text, Viewer, BARREL, BOOK_SHELF_GRID, BREWING_STAND, CHEST, DISPENSER, DROPPER, ENCHANTING_TABLE, HANGING_SIGN, HANGING_SIGN_TEXT, HOPPER, JUKEBOX, SENSOR_ACTIVE_TICKS, SENSOR_COOLDOWN_TICKS, SHELF_GRID, SHULKER_BOX, SIGN, SIGN_TEXT, SPONGE_DEPTH, WARNING_MAX};
 use law::items::{SlotStack, Stock};
 use law::neighbor::Direction;
 use law::math::JavaRandom;
@@ -499,9 +499,24 @@ fn copper_joins_the_least_oxidised() {
     assert_eq!(least_oxidised(chest(1, true), Some(chest(3, true))), chest(1, true), "two waxed chests keep their wax");
     assert_eq!(copper_connect(chest(2, true)), chest(2, true), "a chest that connects takes the neighbour's block");
 
-    assert_eq!(GOLEM_POSES.len(), 4);
-    assert_eq!([0, 1, 2, 3].map(next_pose), [1, 2, 3, 0], "the fourth pose's next is the first");
-    assert_eq!([0, 1, 2, 3].map(pose_signal), [1, 2, 3, 4], "a standing statue still says one");
+    let poses = [
+        law::block_hooks::CopperGolemPose::Standing,
+        law::block_hooks::CopperGolemPose::Sitting,
+        law::block_hooks::CopperGolemPose::Running,
+        law::block_hooks::CopperGolemPose::Star,
+    ];
+    assert_eq!(poses.len(), 4);
+    assert_eq!(
+        poses.map(law::block_hooks::statue_next_pose),
+        [
+            law::block_hooks::CopperGolemPose::Sitting,
+            law::block_hooks::CopperGolemPose::Running,
+            law::block_hooks::CopperGolemPose::Star,
+            law::block_hooks::CopperGolemPose::Standing,
+        ],
+        "the fourth pose's next is the first"
+    );
+    assert_eq!(poses.map(law::block_hooks::statue_output_signal), [1, 2, 3, 4], "a standing statue still says one");
 }
 
 /// `NoteBlock.playNote@0-28`, `NoteBlock.useItemOn@0-24` and `JukeboxBlockEntity.popOutTheItem@42-63`:
@@ -523,13 +538,14 @@ fn a_note_block_mouth_and_a_jukebox_mouth() {
     let mut rng = JavaRandom::new(7);
     let (roll_x, roll_z) = (rng.next_float(), rng.next_float());
     assert_eq!((roll_x.to_bits(), roll_z.to_bits()), (0x3f3b_0f17, 0x3f23_7734));
-    let at = pop_out([3, -60, 7], roll_x, roll_z);
+    let at = law::shapes::offset_random_xz([3, -60, 7], roll_x, roll_z);
     assert_eq!(
-        at.map(f64::to_bits),
+        [at.x, at.y, at.z].map(f64::to_bits),
         [0x400d_4aba_e600_0000, 0xc04d_7eb8_51eb_851f, 0x401e_634d_c480_0000],
         "the record leaves the lid at y + 1.01, inside a 0.7-wide square"
     );
-    assert_eq!(pop_out([0, 0, 0], 0.5, 0.5), [0.5, 1.01, 0.5], "a roll of exactly half is no offset");
+    let half = law::shapes::offset_random_xz([0, 0, 0], 0.5, 0.5);
+    assert_eq!([half.x, half.y, half.z], [0.5, 1.01, 0.5], "a roll of exactly half is no offset");
 }
 
 /// `SpongeBlock.removeWaterBreadthFirstSearch@0-29`, its visitor, and `WetSpongeBlock.onPlace@0-72`:

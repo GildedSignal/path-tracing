@@ -1067,22 +1067,6 @@ pub fn campfire_sedates(mut column: impl FnMut(i32) -> (bool, bool, bool)) -> bo
     false
 }
 
-/// `Vec3.offsetRandomXZ @0-29` is `(nextFloat() - 0.5f) * 0.7f` on x and z, in f32 then widened;
-/// `extractProduce @7-17` starts at `atLowerCornerWithOffset(pos, 0.5, 1.01, 0.5)`, and the entity's `setDefaultPickUpDelay` is `10`.
-pub const COMPOSTER_PRODUCE_SPREAD: f32 = 0.7;
-pub const COMPOSTER_PRODUCE_XZ: f64 = 0.5;
-pub const COMPOSTER_PRODUCE_Y: f64 = 1.01;
-/// `ComposterBlock.extractProduce @0-105`: the bone meal's position from the two `nextFloat` draws,
-/// `first` then `second`.
-#[inline]
-pub fn composter_produce_pos(pos: BlockPos, first: f32, second: f32) -> Vec3 {
-    let spread = |f: f32| f64::from((f - 0.5) * COMPOSTER_PRODUCE_SPREAD);
-    Vec3::new(
-        f64::from(pos[0]) + COMPOSTER_PRODUCE_XZ + spread(first),
-        f64::from(pos[1]) + COMPOSTER_PRODUCE_Y,
-        f64::from(pos[2]) + COMPOSTER_PRODUCE_XZ + spread(second),
-    )
-}
 /// `ComposterBlock.useItemOn @0-125`, which gates `addItem` (`place::composter_add_item`) only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposterUse {
@@ -2174,8 +2158,9 @@ pub fn lantern_placement(
 // ---- 7.3 CopperGolemStatueBlock ----------------------------------------------------------------
 
 /// `CopperGolemStatueBlock$Pose` in the jar's order (`<clinit>@0-59`: STANDING, SITTING, RUNNING,
-/// STAR). `getStateForPlacement@16-32` is the placer's horizontal direction turned around, the read
-/// `place::workstation_facing` names. `getNextPose@0-17` is `BY_ID.apply(ordinal + 1)` over
+/// STAR; the codec's names are `standing`, `sitting`, `running`, `star`). `getStateForPlacement@16-32`
+/// is the placer's horizontal direction turned around, the read `place::workstation_facing` names.
+/// `getNextPose@0-17` is `BY_ID.apply(ordinal + 1)` over
 /// `ByIdMap.continuous(..., OutOfBoundsStrategy.ZERO)` (`Pose.<clinit>@66-80`), so the last pose turns
 /// back into the first; `getAnalogOutputSignal@0-15` is `ordinal + 1`, one signal per pose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
