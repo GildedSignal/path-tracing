@@ -302,7 +302,7 @@ pub struct Due { pub players: bool, pub crystals: bool, pub dragon: bool }
 /// `tick @19-@261`: `players` starts at 21, so a fight scans on its first tick; a killed fight spawns
 /// nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fight { pub dragon_killed: bool, pub dragon_absent: bool, pub players: i32, pub crystals: i32, pub dragon: i32 }
+pub struct Fight { pub dragon_killed: bool, pub dragon_absent: bool, pub players: i32, pub crystals: i32, pub dragon: i32, pub has_previously_killed_dragon: bool }
 
 /// One counter stepped and wrapped: `tick @19-@261`'s three cadences are this one rule with three
 /// periods, and the player scan's counter starts at `21` so a fresh fight scans on its first tick.
@@ -314,7 +314,7 @@ fn cadence(counter: &mut i32, period: i32) -> bool {
 }
 
 impl Fight {
-    pub fn new() -> Self { Self { dragon_killed: false, dragon_absent: true, players: 21, crystals: 0, dragon: 0 } }
+    pub fn new() -> Self { Self { dragon_killed: false, dragon_absent: true, players: 21, crystals: 0, dragon: 0, has_previously_killed_dragon: false } }
     /// One tick, in the jar's order: the player scan, then the dragon, then the crystal count. A dragon
     /// that is away is not counted against (`@204-@233` increments only one that is here), and a fight
     /// that was killed looks for none.

@@ -947,13 +947,16 @@ pub fn crystal_yaws_for_level(world_seed: i64) -> [f32; 10] {
 /// `in2_5 = distSqr < 6.25`, `in3_5 = distSqr < 12.25`; below origin: `in2_5 ? BEDROCK : END_STONE`;
 /// above: AIR; at origin y: `!in2_5 ? BEDROCK : AIR` (inactive). Then the centre pillar
 /// (`origin.above(0..4)` = BEDROCK) and four wall torches at `origin.above(2).relative(dir)`.
-/// The active portal replaces the centre air with END_PORTAL — not placed here (the fight's
-/// `spawnExitPortal(false)` makes the inactive podium first).
-pub fn podium_blocks(origin: [i32; 3]) -> Vec<([i32; 3], crate::basis::cell::StateId)> {
+/// The active portal (`spawnExitPortal(true)` → `EndPodiumFeature(true).place`) replaces the
+/// centre air at `origin.y` within 2.5 with END_PORTAL; every other cell is the same block the
+/// inactive placement set (`dropPreviousAndSetBlock` vs `setBlock` differs only in the item drop,
+/// which the cells do not read).
+pub fn podium_blocks(origin: [i32; 3], active: bool) -> Vec<([i32; 3], crate::basis::cell::StateId)> {
     use crate::basis::cell::BlockId;
     let bedrock = BlockId::of("bedrock").default_state();
     let end_stone = BlockId::of("end_stone").default_state();
     let air = BlockId::of("air").default_state();
+    let end_portal = BlockId::of("end_portal").default_state();
     let mut out = Vec::new();
     let [ox, oy, oz] = origin;
     for dx in -4..=4i32 {
@@ -971,6 +974,8 @@ pub fn podium_blocks(origin: [i32; 3]) -> Vec<([i32; 3], crate::basis::cell::Sta
                     air
                 } else if !in2_5 {
                     bedrock
+                } else if active {
+                    end_portal
                 } else {
                     air
                 };

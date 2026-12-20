@@ -7641,6 +7641,34 @@ impl<'a, W: World> SimWorld<'a, W> {
             },
             None => amount,
         };
+        // `EnderDragon.handleKillingBlow @0-@30`: a non-sitting dragon whose health this blow
+        // would take to nothing is set back to 1 and its phase to DYING — the death itself comes
+        // later, from `DragonDeathPhase.doServerTick` at the podium. A sitting dragon takes the
+        // blow standing (the gate is `isSitting()`, not the health row).
+        if let Some(d) = self.living_dragon(i) {
+            if !d.phase.row().sitting {
+                let eidx = self.living_ids[i];
+                let prev = self.entities.health[eidx.as_usize()];
+                let invuln = self.entities.invuln_ticks[eidx.as_usize()];
+                let prev_hurt = self.entities.last_hurt[eidx.as_usize()];
+                let would_die = if invuln > 10 {
+                    amount > prev_hurt && prev - (amount - prev_hurt) <= 0.0
+                } else {
+                    prev - amount <= 0.0
+                };
+                if would_die {
+                    self.entities.set_health(eidx, 1.0);
+                    if let Some(d_idx) = self.living_cold_ref(i).dragon_idx {
+                        self.dragons.get_mut(d_idx).expect("dragon").phase = crate::dragon::Phase::Dying;
+                    }
+                    // The hurt's bookkeeping (last_hurt, invuln) still runs; only the killing
+                    // blow's health floor and phase change are this override.
+                    self.entities.set_last_hurt(eidx, amount);
+                    self.entities.set_invuln_ticks(eidx, 20);
+                    return true;
+                }
+            }
+        }
         self.apply_living_hurt(i, amount)
     }
 
@@ -7832,8 +7860,41 @@ impl<'a, W: World> SimWorld<'a, W> {
             let evaluator = crate::worldgen::EndDensityEvaluator::new(0i64);
             let podium_y = evaluator.heightmap_at(arena.origin[0], arena.origin[2]);
             let podium_origin = [arena.origin[0], podium_y, arena.origin[2]];
-            for (pos, id) in crate::worldgen::podium_blocks(podium_origin) {
+            for (pos, id) in crate::worldgen::podium_blocks(podium_origin, false) {
                 self.set_cell_raw(pos, id);
+            }
+        }
+        // `EnderDragon.onRemoval` → `EnderDragonFight.setDragonKilled @0-@91`: when the fight's
+        // dragon is gone (the `kill` command's `discard` set health 0 and alive false, or the
+        // death sequence spent it), the fight activates the exit portal — `spawnExitPortal(true)`
+        // re-places the podium with `EndPodiumFeature(true)`, whose only cell difference is the
+        // centre air at the origin Y within 2.5 becoming END_PORTAL — and, on the first kill,
+        // sets the dragon egg at `getHeightmapPos(MOTION_BLOCKING, getLocation(origin))` (@46-@76),
+        // which after the pillar stands is the pillar top + 1. The gateway spawn is not carried:
+        // no scenario this tick answers witnesses it.
+        if !arena.fight.dragon_killed {
+            if let Some(di) = arena.dragon {
+                if self.living_health(di) <= 0.0 || !self.living_alive(di) {
+                    arena.fight.dragon_killed = true;
+                    let evaluator = crate::worldgen::EndDensityEvaluator::new(0i64);
+                    let podium_y = evaluator.heightmap_at(arena.origin[0], arena.origin[2]);
+                    let podium_origin = [arena.origin[0], podium_y, arena.origin[2]];
+                    for (pos, id) in crate::worldgen::podium_blocks(podium_origin, true) {
+                        self.set_cell_raw(pos, id);
+                    }
+                    if !arena.fight.has_previously_killed_dragon {
+                        arena.fight.has_previously_killed_dragon = true;
+                        // The egg at the MOTION_BLOCKING heightmap of the origin column: scan down
+                        // from the top for the first non-air cell (the pillar top) and set above it.
+                        use crate::basis::cell::BlockId;
+                        let egg = BlockId::of("dragon_egg").default_state();
+                        let mut egg_y = self.max_y;
+                        while egg_y > self.min_y && self.cell([arena.origin[0], egg_y, arena.origin[2]]).is_air() {
+                            egg_y -= 1;
+                        }
+                        self.set_cell_raw([arena.origin[0], egg_y + 1, arena.origin[2]], egg);
+                    }
+                }
             }
         }
         if due.players {
