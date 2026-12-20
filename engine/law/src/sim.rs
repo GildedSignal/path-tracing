@@ -1344,6 +1344,57 @@ pub struct SimPlayer {
     pub refused: Option<String>,
 }
 
+/// A player the chunk map knows (`DistanceManager.addPlayer`): the chunk the body was constructed
+/// in — `PlayerList.placeNewPlayer` registers the section it stands in at login, and only
+/// `ChunkMap.move` re-registers it, which the harness's mock player never reaches (its `snapTo`
+/// and `teleportTo` move the body without re-registering) — and the position the 128-block
+/// spawning disk reads, which those moves do update.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RegisteredPlayer {
+    chunk: (i32, i32),
+    pos: Vec3,
+}
+
+/// The chunk a block position stands in (`SectionPos.of` floors, then `>> 4`).
+fn chunk_of(pos: Vec3) -> (i32, i32) {
+    ((pos.x.floor() as i32) >> 4, (pos.z.floor() as i32) >> 4)
+}
+
+/// The random-tick rows the law ports, by the cell that carries one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RandomTickKind {
+    BuddingAmethyst,
+    Nylium,
+    RedstoneOre,
+    Farmland,
+    Copper,
+    /// A row that reads light — listed for the section counter, sealed in `random_tick_block`.
+    LightRow,
+}
+
+/// The neighbour cell as `BuddingAmethystBlock.canClusterGrowAtState` and the growth chain read
+/// it (`block_hooks::AmethystCell`): air, source water, a bud or cluster with its FACING and its
+/// fluid, anything else `Other`.
+fn amethyst_cell_of(cell: StateId) -> crate::block_hooks::AmethystCell {
+    use crate::block_hooks::{AmethystCell, AmethystSize};
+    if cell.is_air() {
+        return AmethystCell::Air;
+    }
+    let water = matches!(cell.fluid_info(false), Some((crate::fluid::FlowKind::Water, f)) if f.source);
+    let facing = |cell: StateId| {
+        let name = cell.get("facing").unwrap_or("up");
+        Direction::ALL[DIRECTION.iter().position(|&d| d == name).unwrap_or(1)]
+    };
+    match cell.block().name() {
+        "water" if water => AmethystCell::Water,
+        "small_amethyst_bud" => AmethystCell::Bud { size: AmethystSize::Small, facing: facing(cell), fluid_is_water: water },
+        "medium_amethyst_bud" => AmethystCell::Bud { size: AmethystSize::Medium, facing: facing(cell), fluid_is_water: water },
+        "large_amethyst_bud" => AmethystCell::Bud { size: AmethystSize::Large, facing: facing(cell), fluid_is_water: water },
+        "amethyst_cluster" => AmethystCell::Bud { size: AmethystSize::Cluster, facing: facing(cell), fluid_is_water: water },
+        _ => AmethystCell::Other,
+    }
+}
+
 /// `LivingEntity`'s use in progress (`useItemRemaining`): the slot the click raised, the ticks the row
 /// still holds, and `isUseOnRelease`'s answer — a countdown finishes at zero, a release-only row
 /// finishes when the hand lets go.
@@ -1738,6 +1789,9 @@ struct SimColdSnapshot {
     pressure_plate_positions: BTreeSet<BlockPos>,
     tripwire_positions: BTreeSet<BlockPos>,
     block_entities: BlockEntityTable,
+    chunk_tickets: BTreeMap<(i32, i32), i32>,
+    registered_players: Vec<RegisteredPlayer>,
+    random_ticking_sections: BTreeMap<(i32, i32, i32), u32>,
 }
 
 /// Exact rollback token for [`SimWorld::checkpoint`], [`SimWorld::rollback`], and
@@ -1768,6 +1822,13 @@ pub struct SimMark {
     world_seed: i64,
     entity_phase: bool,
     random: crate::math::JavaRandom,
+    rand_value: i32,
+    last_inhabited_update: i64,
+    random_tick_speed: i32,
+    spawn_mobs: bool,
+    simulation_distance: i32,
+    raining: bool,
+    thundering: bool,
     entities_mark: crate::entity_table::EntityMark,
     living_ids_len: usize,
     living_cold_mark: crate::entity_table::ColdMark,
@@ -1897,6 +1958,41 @@ pub struct SimWorld<'a, W: World> {
     entity_phase: bool,
     /// The level's own random (`Level.random`), the jar's 48-bit generator. A body has its own.
     random: crate::math::JavaRandom,
+    /// The chunk tickets the level holds (`TicketStorage`), as chunk (x, z) → the least ticket
+    /// level at it. A chunk's simulation level is the least `ticket level + Chebyshev distance`
+    /// over all tickets (`ChunkTracker` walks the eight neighbours at +1). Set up before the
+    /// first tick, as nature loads its chunks — see [`SimWorld::add_chunk_ticket`].
+    chunk_tickets: BTreeMap<(i32, i32), i32>,
+    /// The players the chunk map knows ([`RegisteredPlayer`]). `PlayerList.placeNewPlayer`
+    /// registers the body at the section it is constructed in, and only `ChunkMap.move`
+    /// re-registers it; the harness's mock player is constructed at the origin and moved
+    /// afterwards by `snapTo`/`teleportTo`, which do not re-register.
+    registered_players: Vec<RegisteredPlayer>,
+    /// `GameRules.RANDOM_TICK_SPEED`. Nature's boot sets it to 0, so no judged scenario draws a
+    /// random tick; the law holds the rule so the chunk tick is the jar's whatever it is set to.
+    pub random_tick_speed: i32,
+    /// `GameRules.SPAWN_MOBS`. False in every judged scenario, which empties the spawning
+    /// categories before `NaturalSpawner.spawnForChunk` is reached.
+    pub spawn_mobs: bool,
+    /// The server's simulation distance. `DistanceManager.getPlayerTicketLevel` reads it
+    /// (`max(0, 31 - simulationDistance)`); the harness never sets it (`PlayerList`'s field
+    /// stays 0), so a player's own ticket lands at 31, the forced ticket's level.
+    pub simulation_distance: i32,
+    /// `Level.randValue`, the int LCG `getBlockRandomPos` steps. Nature seeds it from netty's
+    /// `ThreadLocalRandom` at construction — a seed no run repeats, which is why the harness runs
+    /// random ticks at speed 0; the law seeds it from the scenario seed in [`SimWorld::set_seed`].
+    rand_value: i32,
+    /// `ServerChunkCache.lastInhabitedUpdate`: the game time the last chunk tick ran at.
+    last_inhabited_update: i64,
+    /// The sections holding a random-tickable cell, counted on every write (in
+    /// [`SimWorld::update_hook_tracking`]): `LevelChunkSection.isRandomlyTicking` is a counter
+    /// read, so a section with none costs nothing beyond its draws.
+    random_ticking_sections: BTreeMap<(i32, i32, i32), u32>,
+    /// `Level.isRaining`/`isThundering`, the gates `tickThunder` and `tickPrecipitation` read.
+    /// Nature's boot sets `advance_weather false` and no judged scenario turns weather on, so
+    /// both hold false; the law keeps the state so the chunk tick is the jar's whenever it rains.
+    pub raining: bool,
+    pub thundering: bool,
     undo_cold: Vec<SimColdSnapshot>,
     scratch: SimScratch,
 }
@@ -1966,6 +2062,16 @@ impl<'a, W: World> SimWorld<'a, W> {
             block_entities: BlockEntityTable::default(),
             entity_phase: false,
             random: crate::math::JavaRandom::new(0),
+            chunk_tickets: BTreeMap::new(),
+            registered_players: Vec::new(),
+            random_tick_speed: 3,
+            spawn_mobs: true,
+            simulation_distance: 0,
+            rand_value: 0,
+            last_inhabited_update: 0,
+            random_ticking_sections: BTreeMap::new(),
+            raining: false,
+            thundering: false,
             undo_cold: Vec::new(),
             scratch: SimScratch::default(),
         }
@@ -1992,6 +2098,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             || !self.pressure_plate_positions.is_empty()
             || !self.tripwire_positions.is_empty()
             || !self.block_entities.is_empty()
+            || !self.chunk_tickets.is_empty()
+            || !self.registered_players.is_empty()
+            || !self.random_ticking_sections.is_empty()
     }
 
     /// Captures a lightweight checkpoint for speculative ticks or edits without cloning the whole world.
@@ -2018,6 +2127,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 pressure_plate_positions: self.pressure_plate_positions.clone(),
                 tripwire_positions: self.tripwire_positions.clone(),
                 block_entities: self.block_entities.clone(),
+                chunk_tickets: self.chunk_tickets.clone(),
+                registered_players: self.registered_players.clone(),
+                random_ticking_sections: self.random_ticking_sections.clone(),
             });
             Some(idx)
         } else {
@@ -2048,6 +2160,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             world_seed: self.world_seed,
             entity_phase: self.entity_phase,
             random: self.random,
+            rand_value: self.rand_value,
+            last_inhabited_update: self.last_inhabited_update,
+            random_tick_speed: self.random_tick_speed,
+            spawn_mobs: self.spawn_mobs,
+            simulation_distance: self.simulation_distance,
+            raining: self.raining,
+            thundering: self.thundering,
             entities_mark: self.entities.checkpoint(),
             living_ids_len: self.living_ids.len(),
             living_cold_mark: self.living_cold.checkpoint(),
@@ -2098,6 +2217,13 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.world_seed = mark.world_seed;
         self.entity_phase = mark.entity_phase;
         self.random = mark.random;
+        self.rand_value = mark.rand_value;
+        self.last_inhabited_update = mark.last_inhabited_update;
+        self.random_tick_speed = mark.random_tick_speed;
+        self.spawn_mobs = mark.spawn_mobs;
+        self.simulation_distance = mark.simulation_distance;
+        self.raining = mark.raining;
+        self.thundering = mark.thundering;
 
         self.entities.rollback(mark.entities_mark);
         self.living_ids.truncate(mark.living_ids_len);
@@ -2142,6 +2268,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             self.pressure_plate_positions = snap.pressure_plate_positions;
             self.tripwire_positions = snap.tripwire_positions;
             self.block_entities = snap.block_entities;
+            self.chunk_tickets = snap.chunk_tickets;
+            self.registered_players = snap.registered_players;
+            self.random_ticking_sections = snap.random_ticking_sections;
         } else {
             if !self.undo_cold.is_empty() {
                 self.undo_cold.clear();
@@ -2166,6 +2295,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 self.pressure_plate_positions.clear();
                 self.tripwire_positions.clear();
                 self.block_entities.clear();
+                self.chunk_tickets.clear();
+                self.registered_players.clear();
+                self.random_ticking_sections.clear();
             }
         }
     }
@@ -2203,6 +2335,11 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn set_seed(&mut self, seed: i64) {
         self.seed = seed;
         self.random.set_seed(seed);
+        // `Level.randValue` is seeded from netty's `ThreadLocalRandom` at construction — a seed no
+        // run repeats, which is why the harness runs random ticks at speed 0. The law seeds it
+        // from the scenario seed instead; no judged trace can read it, so the choice is the law's
+        // to make deterministic.
+        self.rand_value = crate::math::JavaRandom::new(seed).next_int_any();
     }
 
     /// The level's random state, read only: what the judge compares tick by tick.
@@ -2249,6 +2386,25 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// The classes the entity phase and the block-entity phase poll are indexed by position: a cell
     /// claims its index when written and gives up every index when another class overwrites it.
     fn update_hook_tracking(&mut self, pos: BlockPos, cell: &StateId) {
+        // The section's random-tick count (`LevelChunkSection`'s ticking counter): both write
+        // funnels call this before the write, so the old cell still stands at `pos` and the count
+        // moves from its section to the new cell's.
+        let section = (pos[0] >> 4, pos[1] >> 4, pos[2] >> 4);
+        if Self::random_tick_kind(self.cell(pos)).is_some() {
+            let empty = match self.random_ticking_sections.get_mut(&section) {
+                Some(count) => {
+                    *count -= 1;
+                    *count == 0
+                }
+                None => false,
+            };
+            if empty {
+                self.random_ticking_sections.remove(&section);
+            }
+        }
+        if Self::random_tick_kind(*cell).is_some() {
+            *self.random_ticking_sections.entry(section).or_insert(0) += 1;
+        }
         self.pressure_plate_positions.remove(&pos);
         self.tripwire_positions.remove(&pos);
         self.block_entities.daylight_positions.remove(&pos);
@@ -6796,6 +6952,35 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn place_player(&mut self, at: Vec3, yaw: f32, pitch: f32) {
         self.take_entity_id();
         self.player = Some(SimPlayer::at(at, yaw, pitch));
+        // `ChunkMap.addEntity` -> `updatePlayerStatus` -> `DistanceManager.addPlayer`: the login
+        // registers the chunk the body is constructed in and adds its player ticket there.
+        self.register_player(chunk_of(at), at);
+    }
+
+    /// A player the chunk map knows without a body of the law's: the arena's player, whose body
+    /// is nature's setup (the island it stands on is worldgen the law does not make). The chunk
+    /// tick reads only the registration and the position.
+    pub fn register_player(&mut self, chunk: (i32, i32), pos: Vec3) {
+        self.registered_players.push(RegisteredPlayer { chunk, pos });
+        // `DistanceManager.addPlayer` also adds the player's own ticket: PLAYER_SIMULATION at
+        // `getPlayerTicketLevel()` = max(0, 31 - simulationDistance).
+        let level = (31 - self.simulation_distance).max(0);
+        self.add_chunk_ticket(chunk, level);
+    }
+
+    /// `ServerPlayer.snapTo`/`teleportTo`: the body moves, the registration does not. Only
+    /// `ServerChunkCache.move` re-registers, and the harness's connection never calls it.
+    pub fn snap_player(&mut self, at: Vec3, yaw: f32, pitch: f32) {
+        for p in self.registered_players.iter_mut() {
+            p.pos = at;
+        }
+        if let Some(player) = self.player.as_mut() {
+            player.state.position = at;
+            player.state.yaw = yaw;
+            player.state.pitch = pitch;
+            player.input.yaw = yaw;
+            player.input.pitch = pitch;
+        }
     }
 
     /// The seed `RandomSupport.generateUniqueSeed` gives the n-th unseeded source of this scenario:
@@ -9420,6 +9605,282 @@ impl<'a, W: World> SimWorld<'a, W> {
     }
 
     // ------------------------------------------------------------------------
+    // The chunk tick (`ServerChunkCache.tick` -> `tickChunks`)
+    // ------------------------------------------------------------------------
+
+    /// `TicketStorage.addTicket`: a chunk's level reads the least ticket it holds. Nature's setup
+    /// adds two tickets over every chunk it loads — FORCED (`ChunkMap.FORCED_TICKET_LEVEL` =
+    /// `byStatus(ENTITY_TICKING)` = 31) and PLAYER_SIMULATION with radius 2 (`byStatus(FULL)`
+    /// 33 − 2 = 31) — and both land at 31, so the map keeps one entry per chunk.
+    pub fn add_chunk_ticket(&mut self, chunk: (i32, i32), level: i32) {
+        let entry = self.chunk_tickets.entry(chunk).or_insert(level);
+        if level < *entry {
+            *entry = level;
+        }
+    }
+
+    /// The chunks whose simulation level is at most `bound`: `ChunkTracker`'s min-fixed-point
+    /// answers level(c) = min over tickets of (ticket level + Chebyshev distance to the ticket),
+    /// so the set is the union of the Chebyshev disks of radius `bound − level` around each ticket.
+    fn chunks_at_most(&self, bound: i32) -> BTreeSet<(i32, i32)> {
+        let mut out = BTreeSet::new();
+        for (&(cx, cz), &level) in &self.chunk_tickets {
+            let radius = bound - level;
+            if radius < 0 {
+                continue;
+            }
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    out.insert((cx + dx, cz + dz));
+                }
+            }
+        }
+        out
+    }
+
+    /// `ChunkMap.anyPlayerCloseEnoughForSpawningInternal`: some registered player within 128
+    /// blocks of the chunk's centre — `euclideanDistanceSquared` < 16384, x and z only, the centre
+    /// `sectionToBlockCoord(chunk, 8)`. The harness's one player is never a spectator.
+    fn any_player_close_enough_for_spawning(&self, chunk: (i32, i32)) -> bool {
+        let cx = (chunk.0 * 16 + 8) as f64;
+        let cz = (chunk.1 * 16 + 8) as f64;
+        self.registered_players.iter().any(|p| {
+            let dx = cx - p.pos.x;
+            let dz = cz - p.pos.z;
+            dx * dx + dz * dz < 16384.0
+        })
+    }
+
+    /// `ServerChunkCache.tickChunks`, which `ServerLevel.tick` runs between the fluid ticks and
+    /// the block events: the spawning chunks collected and shuffled on the level's random, thunder
+    /// in the entity-ticking range, then `tickChunk` over the entity-ticking set. One mechanism
+    /// for every dimension — the sets come from the tickets and the registrations, never from the
+    /// scenario.
+    fn tick_chunks(&mut self) {
+        // `tick()`: dt = gameTime − lastInhabitedUpdate, then lastInhabitedUpdate = gameTime. The
+        // dt only feeds `LevelChunk.incrementInhabitedTime`, which no row reads today.
+        self.last_inhabited_update = self.game_time;
+
+        // `collectSpawningChunks`: the spawn candidates — `naturalSpawnChunkCounter` keeps the
+        // chunks within Chebyshev 8 of a registered player's chunk (source level 0, kept ≤ 8) —
+        // that hold a ticking chunk (simulation level ≤ 32: `ChunkHolder.getTickingChunk`
+        // promotes at BLOCK_TICKING) and stand close enough to a player.
+        let loaded = self.chunks_at_most(32);
+        let entity_ticking = self.chunks_at_most(31);
+        let mut candidates = BTreeSet::new();
+        for p in &self.registered_players {
+            for dx in -8..=8 {
+                for dz in -8..=8 {
+                    candidates.insert((p.chunk.0 + dx, p.chunk.1 + dz));
+                }
+            }
+        }
+        let mut spawning: Vec<(i32, i32)> = candidates
+            .into_iter()
+            .filter(|&c| loaded.contains(&c) && self.any_player_close_enough_for_spawning(c))
+            .collect();
+        // `Util.shuffle`: Fisher-Yates from the top — `nextInt(i)` for i = len down to 2, swapping
+        // i−1 with the draw — on the level's own random.
+        for i in (2..=spawning.len()).rev() {
+            let j = self.random.next_int(i as i32) as usize;
+            spawning.swap(i - 1, j);
+        }
+        // `tickSpawningChunk`: thunder when the chunk is in entity-ticking range, then the
+        // categories gate. `spawn_mobs` false empties the categories (`List.of()`), so
+        // `NaturalSpawner.spawnForChunk` is never reached — the seam this lane leaves.
+        for &c in &spawning {
+            if entity_ticking.contains(&c) {
+                self.tick_thunder(c);
+            }
+            if !self.spawn_mobs {
+                continue;
+            }
+            // seam: `ServerLevel.canSpawnEntitiesInChunk` + `NaturalSpawner.spawnForChunk`.
+        }
+        // `forEachBlockTickingChunk` — which in 26.2 walks the ENTITY-ticking set
+        // (`DistanceManager.forEachEntityTickingChunk` filters `ChunkLevel.isEntityTicking`,
+        // level ≤ 31) — and `tickChunk` on each.
+        let speed = self.random_tick_speed;
+        for c in entity_ticking {
+            self.tick_chunk(c, speed);
+        }
+        // seam: `ServerLevel.tickCustomSpawners` when `spawn_mobs` holds.
+    }
+
+    /// `ServerLevel.tickThunder`: the one draw in a hundred thousand, gated on rain and thunder.
+    fn tick_thunder(&mut self, chunk: (i32, i32)) {
+        if !self.raining || !self.thundering {
+            return;
+        }
+        if self.random.next_int(crate::weather::LIGHTNING_ODDS) != 0 {
+            return;
+        }
+        let at = self.get_block_random_pos(chunk.0 * 16, 0, chunk.1 * 16, 15);
+        // seam: `findLightningTargetAround`, `isRainingAt`, the skeleton-trap roll
+        // (`weather::lightning_strikes` holds the odds) and the LightningBolt body — the strike's
+        // bodies are the entity walk's, which this lane does not touch. No judged scenario rains
+        // (`advance_weather false`), so the game has not judged the strike itself.
+        let _ = at;
+    }
+
+    /// `ServerLevel.tickChunk`: the precipitation draws, then the random ticks of every section
+    /// that holds a random-tickable cell.
+    fn tick_chunk(&mut self, chunk: (i32, i32), speed: i32) {
+        let min_x = chunk.0 * 16;
+        let min_z = chunk.1 * 16;
+        // iceandsnow: `randomTickSpeed` draws of `nextInt(48)` on the level's random — the loop
+        // bound is the gamerule, not a constant.
+        for _ in 0..speed {
+            if self.random.next_int(crate::weather::PRECIPITATION_ODDS) == 0 {
+                let at = self.get_block_random_pos(min_x, 0, min_z, 15);
+                self.tick_precipitation(at);
+            }
+        }
+        if speed <= 0 {
+            return;
+        }
+        // tickBlocks: each randomly-ticking section, y ascending (`getSections` index order),
+        // `randomTickSpeed` positions from the level's own `randValue` LCG — not `random`.
+        let sections: Vec<i32> = self
+            .random_ticking_sections
+            .keys()
+            .filter(|(sx, _, sz)| *sx == chunk.0 && *sz == chunk.1)
+            .map(|(_, sy, _)| *sy)
+            .collect();
+        for sy in sections {
+            let min_y = sy * 16;
+            for _ in 0..speed {
+                let at = self.get_block_random_pos(min_x, min_y, min_z, 15);
+                let state = self.cell(at);
+                if let Some(kind) = Self::random_tick_kind(state) {
+                    self.random_tick_block(at, state, kind);
+                }
+                // the fluid's `randomTick`: no fluid the law models is randomly ticking.
+            }
+        }
+    }
+
+    /// `Level.getBlockRandomPos`: the level's own int LCG (`randValue = randValue*3 + 1013904223`),
+    /// not the 48-bit `random` — the positions cost no `random` draws.
+    fn get_block_random_pos(&mut self, x: i32, y: i32, z: i32, mask: i32) -> BlockPos {
+        self.rand_value = self.rand_value.wrapping_mul(3).wrapping_add(1013904223);
+        let i = self.rand_value >> 2;
+        [x + (i & 15), y + ((i >> 16) & mask), z + ((i >> 8) & 15)]
+    }
+
+    /// `ServerLevel.tickPrecipitation`: ice, snow and the cauldron fill. The draw that reaches it
+    /// is ported exactly (the `nextInt(48)` loop in [`SimWorld::tick_chunk`]); the body reads the
+    /// heightmap, the biome and the sky — `weather.rs` holds those rows — and no judged scenario
+    /// reaches it (`random_tick_speed 0`), so the body is the seam this lane leaves.
+    fn tick_precipitation(&mut self, at: BlockPos) {
+        let _ = at;
+        // seam: MOTION_BLOCKING heightmap, `biome.shouldFreeze`/`shouldSnow`, the snow-layer
+        // accumulation and `handlePrecipitation` (the cauldron fill).
+    }
+
+    /// The random tick a cell carries, by block name and state — the law's reading of
+    /// `BlockBehaviour.isRandomlyTicking` for the blocks it has a row for. The jar's set is
+    /// larger (every crop, the leaves, …); the table lists the rows the law ports, so a section
+    /// holding only unlisted cells would be undercounted — no judged scenario runs random ticks
+    /// (`random_tick_speed 0`), so the game has not judged this table yet.
+    fn random_tick_kind(cell: StateId) -> Option<RandomTickKind> {
+        let name = cell.block().name();
+        match name {
+            "budding_amethyst" => Some(RandomTickKind::BuddingAmethyst),
+            "crimson_nylium" | "warped_nylium" => Some(RandomTickKind::Nylium),
+            "redstone_ore" | "deepslate_redstone_ore" => {
+                // `RedStoneOreBlock.isRandomlyTicking` answers the LIT state: only the lit ore ticks.
+                (cell.get("lit") == Some("true")).then_some(RandomTickKind::RedstoneOre)
+            }
+            "farmland" => Some(RandomTickKind::Farmland),
+            _ if crate::growth::weathers_to(name).is_some() => Some(RandomTickKind::Copper),
+            // The rows that read light (`growth::around` asks a `Brightness` the sim does not
+            // have yet): listed so the section counter counts them, sealed in `random_tick_block`.
+            "sugar_cane" | "cactus" | "cactus_flower" | "kelp" | "ice" | "snow" | "cocoa" | "vine"
+            | "bamboo" | "sweet_berry_bush" | "wheat" | "carrots" | "potatoes" | "beetroots"
+            | "nether_wart" | "turtle_egg" | "oak_sapling" | "spruce_sapling" | "birch_sapling"
+            | "jungle_sapling" | "acacia_sapling" | "dark_oak_sapling" | "mangrove_propagule"
+            | "cherry_sapling" | "pale_oak_sapling" => Some(RandomTickKind::LightRow),
+            _ => None,
+        }
+    }
+
+    /// `BlockState.randomTick` on the level's random, in the jar's draw order, for the rows the
+    /// law can answer today.
+    fn random_tick_block(&mut self, pos: BlockPos, cell: StateId, kind: RandomTickKind) {
+        match kind {
+            RandomTickKind::BuddingAmethyst => {
+                // `BuddingAmethystBlock.randomTick`: one in five, then the direction — two draws,
+                // the gate first; the bud writes into the neighbour with its FACING and the
+                // neighbour's own fluid for WATERLOGGED, `setBlockAndUpdate` (flag 3).
+                if self.random.next_int(5) != 0 {
+                    return;
+                }
+                let dir = crate::block_hooks::budding_direction(self.random.next_int(6));
+                let at = dir.relative(pos);
+                let neighbour = self.cell(at);
+                if let Some(g) = crate::block_hooks::budding_growth(amethyst_cell_of(neighbour), dir) {
+                    let state = BlockId::of(g.bud)
+                        .default_state()
+                        .with("facing", DIRECTION[dir as usize])
+                        .with("waterlogged", if g.waterlogged { "true" } else { "false" });
+                    self.set_cell_with_flags(at, state, update_flags::ALL);
+                }
+            }
+            RandomTickKind::Nylium => {
+                // `NyliumBlock.randomTick`: no draw — the cell above must be air inside the build
+                // height, or the nylium turns back to netherrack.
+                let above = [pos[0], pos[1] + 1, pos[2]];
+                let can_stay = self.cell(above).is_air() && above[1] <= self.max_y;
+                if crate::block_hooks::nylium_random_tick(can_stay) {
+                    self.set_cell_with_flags(pos, BlockId::of("netherrack").default_state(), update_flags::ALL);
+                }
+            }
+            RandomTickKind::RedstoneOre => {
+                // `RedStoneOreBlock.randomTick`: the lit ore puts itself out; no draw.
+                if let Some(lit) = crate::block_hooks::redstone_ore_random_tick(true) {
+                    let state = cell.with("lit", if lit { "true" } else { "false" });
+                    self.set_cell_with_flags(pos, state, update_flags::ALL);
+                }
+            }
+            RandomTickKind::Farmland => {
+                // `FarmlandBlock.randomTick`: wet by water within four or by rain above; moisture
+                // up when wet, down when dry, dirt when dry at 0 and nothing maintains it. No
+                // draws. The rain term reads `isRainingAt` — biome and sky the law does not map —
+                // and no judged scenario rains, so the air above stands for the open sky.
+                let above = [pos[0], pos[1] + 1, pos[2]];
+                let wet = crate::entity_contact::farmland_is_near_water(self, pos)
+                    || (self.raining && self.cell(above).is_air());
+                let maintains = crate::entity_contact::should_maintain_farmland(self.cell(above));
+                if let Some(event) = crate::entity_contact::farmland_random_tick(pos, cell, wet, maintains) {
+                    self.apply_cell_events(None, &[event]);
+                }
+            }
+            RandomTickKind::Copper => {
+                // `WeatheringCopperFullBlock.randomTick`: `weathered` reads the neighbour scan and
+                // draws its own gate on the stream it is handed.
+                let mut r = std::mem::replace(&mut self.random, crate::math::JavaRandom::new(0));
+                let writes = crate::growth::weathered(self, pos, &mut r);
+                self.random = r;
+                if let Some(w) = writes {
+                    if let Some(own) = w.own {
+                        self.set_cell_with_flags(pos, own, w.own_flag);
+                    }
+                    if let Some(above) = w.above {
+                        self.set_cell_with_flags([pos[0], pos[1] + 1, pos[2]], above, w.above_flag);
+                    }
+                }
+            }
+            RandomTickKind::LightRow => {
+                // seam: the growth rows read light (`growth::around` asks a `Brightness`), and the
+                // sim has no light plane yet — a follow-up lane wires them. Unreachable while no
+                // judged scenario runs random ticks (`random_tick_speed 0`).
+                panic!("random tick of {}: the law has no light plane over the sim yet", cell.block().name());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
     // Unified `ServerLevel.tick` phase loop
     // ------------------------------------------------------------------------
 
@@ -9427,10 +9888,12 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// 1. `game_time += 1` (`tickTime`)
     /// 2. `BlockTicks` (`MAX_TICKS_PER_TICK` cap)
     /// 3. `FluidTicks` (`MAX_TICKS_PER_TICK` cap)
-    /// 4. `BlockEvents` (pistons)
-    /// 5. `Entities` (the mob column, then the jar's one `entityTickList` loop — every body's own
+    /// 4. The chunk tick (`ServerChunkCache.tick` → `tickChunks`: the spawning chunks shuffled on
+    ///    the level's random, thunder, and `tickChunk` over the entity-ticking set)
+    /// 5. `BlockEvents` (pistons)
+    /// 6. `Entities` (the mob column, then the jar's one `entityTickList` loop — every body's own
     ///    tick in spawn order — with the End's fight before it and the plate/tripwire hooks after)
-    /// 6. `BlockEntities` (moving pistons)
+    /// 7. `BlockEntities` (moving pistons)
     ///
     /// Phases 2 and 3 are the world's own calendar read once each: `collect_due` gathered a whole
     /// phase before any of its ticks ran, so a turn scheduled *by* a tick — even with a delay of
@@ -9468,10 +9931,14 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         self.handling_tick = false;
 
-        // Phase 3: BlockEvents (pistons)
+        // Phase 4: the chunk tick — `ServerChunkCache.tick`, between the fluid ticks and the
+        // block events, as `ServerLevel.tick` runs it.
+        self.tick_chunks();
+
+        // Phase 5: BlockEvents (pistons)
         let block_events_ran = self.run_block_events();
 
-        // Phase 4: Entities. The mob column first: its turns are the ones the calendar schedules,
+        // Phase 6: Entities. The mob column first: its turns are the ones the calendar schedules,
         // and the one entity loop below is the subsystem that was always run. The two do not read
         // each other today, so the order inside this phase is unobservable — it is written here
         // because the phase is the jar's one entity loop and a scheduled turn is the part of it

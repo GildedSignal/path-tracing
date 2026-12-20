@@ -56,11 +56,11 @@ pub const SNOW_LAYERS_MAX: i32 = 8;
 pub const CAULDRON_RAIN_CHANCE: f32 = 0.05f32;
 pub const CAULDRON_SNOW_CHANCE: f32 = 0.1f32;
 pub const CAULDRON_FULL_LEVEL: u8 = 3;
-/// `ServerLevel.tickChunk@45-52`: 16 `nextInt(48) == 0` draws per chunk, each a precipitation tick — the
-/// chunk tick is the world model's and no rule here runs it yet, so this row has no caller; its draw's bound
-/// is `ServerLevel.tickChunk@45-47`; `ServerLevel.tickThunder@52-60`: one strike per chunk tick when
-/// `nextInt(100000) == 0`; `LightningBolt.tick@133`: a normal-or-hard strike asks for `spawnFire(4)`.
-pub const PRECIPITATION_TRIES: i32 = 16;
+/// `ServerLevel.tickChunk@32-73`: the precipitation loop draws `nextInt(48) == 0` once per
+/// `randomTickSpeed` — the gamerule is the bound, not a constant — each hit a precipitation tick at
+/// `getBlockRandomPos(minX, 0, minZ, 15)`; the loop is ported in `sim.rs`'s chunk tick.
+/// `ServerLevel.tickThunder@48-60`: one strike per chunk tick when `nextInt(100000) == 0`;
+/// `LightningBolt.tick@133`: a normal-or-hard strike asks for `spawnFire(4)`.
 pub const PRECIPITATION_ODDS: i32 = 48;
 pub const LIGHTNING_ODDS: i32 = 100000;
 pub const LIGHTNING_FIRE_SPREAD: u32 = 4;

@@ -255,8 +255,9 @@ impl<'a> Law<'a> {
     }
 
     /// `player x y z [yaw pitch]`: the scenario's one server player, the law's own body, at
-    /// nature's position and seed. The first one is made (`PlayerList.placeNewPlayer`); a second
-    /// `player` moves it, which is `snapTo` and nothing else.
+    /// nature's position and seed. The first one is the login (`PlayerList.placeNewPlayer`
+    /// constructs the body at the origin and registers that chunk) followed by the op's `snapTo`;
+    /// a second `player` is the `snapTo` alone — it moves the body, not the registration.
     fn place_player(&mut self, w: &[String]) -> Result<(), String> {
         let f = |i: usize, d: f64| match w.get(i) {
             Some(v) => v.parse::<f64>().map_err(|e| format!("{v}: {e}")),
@@ -264,19 +265,14 @@ impl<'a> Law<'a> {
         };
         let at = Vec3::new(f(1, 0.0)? + self.ox as f64, f(2, 0.0)?, f(3, 0.0)? + self.oz as f64);
         let (yaw, pitch) = (f(4, 0.0)? as f32, f(5, 0.0)? as f32);
-        match self.world.player.as_mut() {
-            Some(p) => {
-                p.state.position = at;
-                p.state.yaw = yaw;
-                p.state.pitch = pitch;
-                p.input.yaw = yaw;
-                p.input.pitch = pitch;
-            }
-            None => {
-                // The law installs the player (its login takes an entity id, like every body).
-                self.world.place_player(at, yaw, pitch);
-                self.push("player", Held::Player);
-            }
+        if self.world.player.is_some() {
+            self.world.snap_player(at, yaw, pitch);
+        } else {
+            // The law installs the player (its login takes an entity id, like every body), constructed
+            // at the origin as `login()` constructs it, then snapped to the op's position.
+            self.world.place_player(Vec3::new(0.0, 0.0, 0.0), 0.0, 0.0);
+            self.world.snap_player(at, yaw, pitch);
+            self.push("player", Held::Player);
         }
         Ok(())
     }
@@ -1124,9 +1120,31 @@ fn leak(s: &str) -> &'static str {
 /// Nature's seeds by `(kind, birth)`, twins in nature's listing order.
 type Seeds = HashMap<(String, String), std::collections::VecDeque<i64>>;
 
+/// `String.hashCode` then `Math.floorMod(hash, POOL)` — the region `Nature.Scenario` assigns a
+/// scenario by its file name (POOL = 16, STRIDE = 2048).
+fn region_of(name: &str) -> i32 {
+    let mut h: i32 = 0;
+    for c in name.chars() {
+        h = h.wrapping_mul(31).wrapping_add(c as i32);
+    }
+    h.rem_euclid(16)
+}
+
+/// The chunk rectangle a scenario's own load forces, as `Nature.Scenario.run` computes it from
+/// the traced box and the origin: `(ox + x0 − 16) >> 4 .. (ox + x1 + 16) >> 4`, and the same in z.
+fn own_rect(s: &Scenario, ox: i32, oz: i32) -> (i32, i32, i32, i32) {
+    (
+        (ox + s.box_lo[0] - 16) >> 4,
+        (ox + s.box_hi[0] + 16) >> 4,
+        (oz + s.box_lo[2] - 16) >> 4,
+        (oz + s.box_hi[2] + 16) >> 4,
+    )
+}
+
 /// Plays the scenario on the law; the trace in nature's format, the paths the law models for each
-/// body and tick, or the refusal.
-fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Result<(Vec<String>, States), String> {
+/// body and tick, or the refusal. `pool` is the batch's region rectangle for a pooled scenario
+/// (`None` in single-scenario mode, where the scenario's own rectangle stands in).
+fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds, pool: Option<(i32, i32, i32, i32)>) -> Result<(Vec<String>, States), String> {
     let dim = match s.dim.as_str() {
         "overworld" | "minecraft:overworld" => Dim::Overworld,
         "the_nether" | "minecraft:the_nether" => Dim::Nether,
@@ -1140,6 +1158,31 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Re
     law.world.enter_level(&s.dim).ok_or_else(|| format!("dim {}: no level the law knows", s.dim))?;
     // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
     law.world.set_seed(s.seed);
+    // Nature's boot gamerules: `random_tick_speed 0` and `spawn_mobs false` (time and weather are
+    // held too, and the law holds no weather advance either).
+    law.world.random_tick_speed = 0;
+    law.world.spawn_mobs = false;
+    // The chunks nature loads and ticks. A pooled scenario's region rectangle is the pool's union
+    // over the batch (`Nature.Pool`); another level's or the arena's is its own load, the arena's
+    // the fight's own 19×19. Every chunk takes FORCED and PLAYER_SIMULATION with radius 2 — both
+    // ticket level 31, so one entry each.
+    let pooled = !s.arena && (s.dim == "overworld" || s.dim == "minecraft:overworld");
+    let rect = if s.arena {
+        Some((-9, 9, -9, 9))
+    } else if pooled {
+        // Single-scenario mode has no batch to union: the scenario's own rectangle (for the one
+        // region-0 scenario with a player it is the union entire).
+        Some(pool.unwrap_or_else(|| own_rect(s, ox, oz)))
+    } else {
+        Some(own_rect(s, ox, oz))
+    };
+    if let Some((cx0, cx1, cz0, cz1)) = rect {
+        for cx in cx0..=cx1 {
+            for cz in cz0..=cz1 {
+                law.world.add_chunk_ticket((cx, cz), 31);
+            }
+        }
+    }
     let mut seeded = 0usize;
     // `freshFight`: the End's fight at `BlockPos.ZERO`, made where nature makes it (after the level's
     // seed, before the build); the dragon is the fight's first tick's, and `adopt` lists it. The
@@ -1154,6 +1197,17 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds) -> Re
     }
     for w in &s.build {
         law.op(w, 2 | 16 | 32)?;
+    }
+    if s.arena {
+        // `arenaPlayer(16, 16)`: the login registers the origin chunk, then the teleport stands
+        // the body at (16.5, top, 16.5). The island is worldgen the law does not make, so the top
+        // is the law's own column read; the chunk tick reads only x and z, and the body itself is
+        // nature's setup (the same class of parting as the island).
+        let top = (law.world.min_y..=law.world.max_y)
+            .rev()
+            .find(|&y| !law.world.cell([16, y, 16]).is_air())
+            .unwrap_or(law.world.min_y);
+        law.world.register_player((0, 0), Vec3::new(16.5, top as f64, 16.5));
     }
     let mut out = vec![format!("S {} {start_time}", s.name)];
     let mut states = States::new();
@@ -1432,7 +1486,7 @@ impl Verdict {
     }
 }
 
-fn judge_one(scenario: &str, trace: &str, print: bool) -> (String, Verdict) {
+fn judge_one(scenario: &str, trace: &str, print: bool, pool: &HashMap<String, (i32, i32, i32, i32)>) -> (String, Verdict) {
     let s = parse_scenario(scenario);
     let verdict = |word, reason: String, partings| Verdict { word, reason, partings, unjudged: vec![] };
     let Some((start, ox, oz, nature)) = nature_lines(trace, &s.name) else {
@@ -1444,7 +1498,7 @@ fn judge_one(scenario: &str, trace: &str, print: bool) -> (String, Verdict) {
         let why = x.splitn(3, ' ').nth(2).unwrap_or("").to_owned();
         return (s.name, verdict("NO-NATURE", format!("nature could not play it: {why}"), vec![]));
     }
-    let (law, law_state) = match play(&s, start, ox, oz, nature_seeds(&nature)) {
+    let (law, law_state) = match play(&s, start, ox, oz, nature_seeds(&nature), pool.get(&s.name).copied()) {
         Err(reason) => return (s.name, verdict("REFUSED", reason, vec![])),
         Ok(law) => law,
     };
@@ -1497,6 +1551,34 @@ fn batch(list: &str, jobs: usize) -> ExitCode {
         })
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
+    // The pool's region rectangles, unioned over the batch as `Nature.Pool` unions them over the
+    // scenarios one server runs: a pooled scenario forces its region's whole rectangle, so the
+    // ticking-chunk set — and the shuffle the level's random feels — is the batch's, not one
+    // scenario's.
+    let mut pool: HashMap<String, (i32, i32, i32, i32)> = HashMap::new();
+    {
+        let mut rects: HashMap<i32, (i32, i32, i32, i32)> = HashMap::new();
+        let mut regions: Vec<(String, i32)> = Vec::new();
+        for (scenario, _) in &work {
+            let s = parse_scenario(scenario);
+            if s.arena || (s.dim != "overworld" && s.dim != "minecraft:overworld") {
+                continue;
+            }
+            let r = region_of(&s.name);
+            let (cx0, cx1, cz0, cz1) = own_rect(&s, 2048 * (r % 16), 2048 * (r / 16));
+            let e = rects.entry(r).or_insert((cx0, cx1, cz0, cz1));
+            e.0 = e.0.min(cx0);
+            e.1 = e.1.max(cx1);
+            e.2 = e.2.min(cz0);
+            e.3 = e.3.max(cz1);
+            regions.push((s.name, r));
+        }
+        for (name, r) in regions {
+            if let Some(&rect) = rects.get(&r) {
+                pool.insert(name, rect);
+            }
+        }
+    }
     let results: Vec<std::sync::Mutex<Option<(String, Verdict)>>> = work.iter().map(|_| std::sync::Mutex::new(None)).collect();
     std::thread::scope(|scope| {
         for _ in 0..jobs.max(1) {
@@ -1504,7 +1586,7 @@ fn batch(list: &str, jobs: usize) -> ExitCode {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some((scenario, trace)) = work.get(i) else { break };
                 let trace = std::fs::read_to_string(trace).unwrap_or_default();
-                let one = std::panic::catch_unwind(|| judge_one(scenario, &trace, false)).unwrap_or_else(|p| {
+                let one = std::panic::catch_unwind(|| judge_one(scenario, &trace, false, &pool)).unwrap_or_else(|p| {
                     let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
                     let name = std::path::Path::new(scenario).file_name().unwrap().to_string_lossy().into_owned();
                     (name, Verdict { word: "PANIC", reason: why.unwrap_or_default().replace('\n', " "), partings: vec![], unjudged: vec![] })
@@ -1548,7 +1630,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let trace = std::fs::read_to_string(&args[2]).expect("nature trace");
-    let (name, v) = judge_one(&args[1], &trace, args.iter().any(|a| a == "--print"));
+    let (name, v) = judge_one(&args[1], &trace, args.iter().any(|a| a == "--print"), &HashMap::new());
     println!("{name} {} {}", v.word, v.reason());
     for p in v.partings.iter().skip(1) {
         println!("  {p}");
