@@ -13,9 +13,7 @@
 //! `@198-@230`; the dossier reads `max(height, 5)`, `max(height, 10)`, `max(height, 15)`), and the boss
 //! bar's UUID spends two `nextLong`s.
 //!
-//! Not carried, named: `findPath`'s A* (`@0-@488`), whose tie-break is not witnessed, so the ring
-//! answers *which station next* and the path's own nodes wait for a scenario that parts on them; the
-//! parts' boxes and placement (`@65-@263`, `@1163-@1735`); `checkWalls`, so [`Dragon::in_wall`] is
+//! Not carried, named: the parts' boxes and placement (`@65-@263`, `@1163-@1735`); `checkWalls`, so [`Dragon::in_wall`] is
 //! held false; the phase graph's gates ([`TRANSITIONS`]) are tables the tick does not evaluate yet,
 //! so a dragon holds its initial phase; and the death payout's gateways (`spawnNewGateway@0-@109`:
 //! twenty blocks on a 96-block ring at y 75). What a part costs a body is here ([`hurt`]): the head
@@ -24,7 +22,9 @@
 //! The flight itself is carried: [`fly_step`] is `aiStep @531-@992` operation for operation, verified
 //! bit-exact against nature's own trace for eighty ticks of a hovering dragon (position, velocity,
 //! yaw and the body's random all match), with [`ambient_tick`] the `Mob.baseTick` gate and
-//! [`Dragon`] the state the tick reads.
+//! [`Dragon`] the state the tick reads. The path graph is carried too: [`Node`], [`BinaryHeap`],
+//! [`Path`], [`find_path`] (A* over the 24 stations) and [`reconstruct_path`], ported from
+//! `EnderDragon.findPath @0-@488` and `reconstructPath @0-@71`.
 
 use crate::basis::body::Moved;
 use crate::math::{self, JavaRandom};
@@ -400,18 +400,89 @@ pub struct Dragon {
     pub tick_count: i32,
     /// `EnderDragon.inWall`: `checkWalls` sets it and is not carried, so it is held false and named.
     pub in_wall: bool,
+    /// `DragonHoldingPatternPhase.clockwise`: the ring-walk direction, flipped when
+    /// `findNewTarget`'s `nextInt(8)` answers zero.
+    pub clockwise: bool,
+    /// `DragonHoldingPatternPhase.currentPath`: the A* path the holding pattern walks.
+    pub current_path: Option<Path>,
+    /// `EnderDragon.nodes`: the 24 path-graph stations, built once on the first
+    /// `findClosestNode` call (`nodes[0] == null` gate).
+    pub stations: Option<[BlockPos; STATIONS]>,
+    /// `EnderDragon.openSet`: the A* open set, reused across `findPath` calls.
+    pub open_set: BinaryHeap,
+    /// The path-graph nodes, built from `stations` on the first `findClosestNode`.
+    pub path_nodes: Option<[Node; STATIONS]>,
 }
 
 impl Dragon {
     /// `EnderDragon.<init>`'s fields the tick reads: the hover phase, a zero turn rate and ambient
     /// clock (Java's field default — the `Mob` constructor does not write it), no target, no crystal.
     pub fn new() -> Self {
-        Self { phase: INITIAL, y_rot_a: 0.0, ambient: 0, target: None, nearest_crystal: None, tick_count: 0, in_wall: false }
+        Self {
+            phase: INITIAL, y_rot_a: 0.0, ambient: 0, target: None, nearest_crystal: None,
+            tick_count: 0, in_wall: false, clockwise: false, current_path: None,
+            stations: None, open_set: BinaryHeap::new(), path_nodes: None,
+        }
     }
 }
 
 impl Default for Dragon {
     fn default() -> Self { Self::new() }
+}
+
+impl Dragon {
+    /// `DragonHoldingPatternPhase.findNewTarget @200-@360` + `navigateToNextPathNode @0-@96`,
+    /// the first-tick path (`currentPath == null`). Builds the 24 stations on first call
+    /// (`findClosestNode @0-@6`'s `nodes[0] == null` gate), finds the closest to the dragon,
+    /// draws `nextInt(8)` on the dragon's own random for the ring direction, picks the next
+    /// station, runs A* (`find_path`), advances the path, and sets the fly target from the
+    /// path's next node with a `nextFloat() * 20` y-lift (`navigateToNextPathNode @45-@78`).
+    /// `alive_crystals` gates the search start (`findClosestNode(x,y,z) @50-@52` and
+    /// `findPath @146-@148` scan from station 12 when it is zero) — `next_station`'s wrap
+    /// uses `dragonFight != null` (`findNewTarget @286-@299`), always true in the arena.
+    pub fn find_new_target(
+        &mut self,
+        rng: &mut JavaRandom,
+        pos: Vec3,
+        heights: impl Fn(i32, i32) -> i32,
+        alive_crystals: i32,
+    ) -> Vec3 {
+        let search_outer = alive_crystals > 0;
+        // `findClosestNode @0-@6`: build the stations once.
+        if self.stations.is_none() {
+            self.stations = Some(stations(&heights));
+        }
+        let stations = self.stations.expect("stations just built");
+        // Build the path-graph nodes from the stations (reset by `find_path` each call).
+        if self.path_nodes.is_none() {
+            self.path_nodes = Some(std::array::from_fn(|i| {
+                Node::new(stations[i][0], stations[i][1], stations[i][2])
+            }));
+        }
+        // `findClosestNode() @491-@507`: the closest station to the dragon's position.
+        let from = closest_station(&stations, pos, search_outer);
+        // `findNewTarget @217-@328`: `nextInt(8)`, the clockwise flip, the step, the wrap.
+        // The wrap condition is `dragonFight == null` (@286), always false in the arena.
+        let to = next_station(rng, from, true, &mut self.clockwise);
+        // `findNewTarget @328-@339`: `findPath(from, to, null)`.
+        {
+            let nodes = self.path_nodes.as_mut().expect("path_nodes just built");
+            self.current_path = find_path(nodes, &mut self.open_set, from, to, None, search_outer);
+        }
+        // `findNewTarget @342-@353`: `currentPath.advance()`.
+        // `navigateToNextPathNode @0-@96`: the next node's position with a `nextFloat()*20` lift.
+        if let Some(ref mut path) = self.current_path {
+            path.advance();
+            if !path.is_done() {
+                let nodes = self.path_nodes.as_ref().expect("path_nodes");
+                let node_pos = path.next_node_pos(nodes);
+                path.advance();
+                return fly_target(rng, node_pos);
+            }
+        }
+        // No path (the open set emptied at the start): stay put.
+        pos
+    }
 }
 
 /// `Mob.baseTick @17-@55`'s ambient gate, for a body the caller has already found alive: one
@@ -497,4 +568,289 @@ pub fn fly_step(pos: Vec3, delta: Vec3, yaw: f32, y_rot_a: f32, phase: Phase, ta
     let d23 = 0.8f64 + (0.15f64 * (dot(v22, v18) + 1.0f64)) / 2.0f64;
     delta = multiply3(delta, d23, 0.9100000262260437f64, d23);
     (pos, delta, yaw, y_rot_a)
+}
+
+// ─── Path graph: Node, BinaryHeap, Path, findPath (A*), reconstructPath ───
+// Ported from the 26.2 bytecode: `Node`, `BinaryHeap`, `Path`,
+// `EnderDragon.findPath @0-@488`, `EnderDragon.reconstructPath @0-@71`.
+
+/// `Node` — one station in the path graph. `heapIdx` starts at -1 (not in any heap);
+/// `inOpenSet()` is `heapIdx >= 0`.
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub heap_idx: i32,
+    pub g: f32,
+    pub h: f32,
+    pub f: f32,
+    pub came_from: Option<usize>,
+    pub closed: bool,
+}
+
+impl Node {
+    pub fn new(x: i32, y: i32, z: i32) -> Self {
+        Self { x, y, z, heap_idx: -1, g: 0.0, h: 0.0, f: 0.0, came_from: None, closed: false }
+    }
+    /// `Node.distanceTo @135-@170`: `Mth.sqrt` of the three squared differences in `f32`.
+    pub fn distance_to(&self, other: &Node) -> f32 {
+        let dx = (other.x - self.x) as f32;
+        let dy = (other.y - self.y) as f32;
+        let dz = (other.z - self.z) as f32;
+        math::sqrt(dx * dx + dy * dy + dz * dz)
+    }
+    /// `Node.distanceToSqr @235-@270`: the three squared differences in `f32`, no sqrt.
+    pub fn distance_to_sqr(&self, other: &Node) -> f32 {
+        let dx = (other.x - self.x) as f32;
+        let dy = (other.y - self.y) as f32;
+        let dz = (other.z - self.z) as f32;
+        dx * dx + dy * dy + dz * dz
+    }
+    /// `Node.inOpenSet @443-@452`: `heapIdx >= 0`.
+    pub fn in_open_set(&self) -> bool { self.heap_idx >= 0 }
+    /// `Node.equals @402-@437`: same x, y, z.
+    pub fn equals(&self, other: &Node) -> bool {
+        self.x == other.x && self.y == other.y && self.z == other.z
+    }
+}
+
+/// `BinaryHeap` — the A* open set. A min-heap on `Node.f`, with each node's `heap_idx`
+/// tracking its position. `insert` appends and `upHeap`s; `pop` takes the root, moves the
+/// last element to the root and `downHeap`s; `changeCost` re-sifts after an f update.
+#[derive(Clone, Debug)]
+pub struct BinaryHeap {
+    heap: Vec<usize>,
+    size: usize,
+}
+
+impl BinaryHeap {
+    pub fn new() -> Self { Self { heap: Vec::with_capacity(32), size: 0 } }
+    pub fn clear(&mut self) { self.size = 0; }
+    pub fn is_empty(&self) -> bool { self.size == 0 }
+
+    /// `BinaryHeap.insert @17-@92`: append at `size`, set `heapIdx`, `upHeap(size++)`.
+    pub fn insert(&mut self, nodes: &mut [Node], idx: usize) {
+        assert!(nodes[idx].heap_idx < 0, "OW KNOWS!");
+        if self.size == self.heap.len() {
+            self.heap.resize(self.size.max(1) * 2, 0);
+        }
+        self.heap[self.size] = idx;
+        nodes[idx].heap_idx = self.size as i32;
+        let at = self.size;
+        self.size += 1;
+        self.up_heap(nodes, at);
+    }
+
+    /// `BinaryHeap.pop @87-@57`: take heap[0], move the last element to the root,
+    /// `downHeap(0)` if any remain, set the popped node's `heapIdx` to -1.
+    pub fn pop(&mut self, nodes: &mut [Node]) -> usize {
+        let result = self.heap[0];
+        self.size -= 1;
+        self.heap[0] = self.heap[self.size];
+        if self.size > 0 {
+            self.down_heap(nodes, 0);
+        }
+        nodes[result].heap_idx = -1;
+        result
+    }
+
+    /// `BinaryHeap.changeCost @178-@35`: update `f`, then `upHeap` if it decreased,
+    /// `downHeap` otherwise.
+    pub fn change_cost(&mut self, nodes: &mut [Node], idx: usize, cost: f32) {
+        let old = nodes[idx].f;
+        nodes[idx].f = cost;
+        if cost < old {
+            self.up_heap(nodes, nodes[idx].heap_idx as usize);
+        } else {
+            self.down_heap(nodes, nodes[idx].heap_idx as usize);
+        }
+    }
+
+    /// `BinaryHeap.upHeap @207-@74`: bubble toward the root while `f < parent.f`.
+    /// Parent of `i` is `(i - 1) >> 1`.
+    fn up_heap(&mut self, nodes: &mut [Node], mut at: usize) {
+        let node = self.heap[at];
+        let f = nodes[node].f;
+        while at > 0 {
+            let parent = (at - 1) >> 1;
+            let parent_node = self.heap[parent];
+            if f >= nodes[parent_node].f { break; }
+            self.heap[at] = parent_node;
+            nodes[parent_node].heap_idx = at as i32;
+            at = parent;
+        }
+        self.heap[at] = node;
+        nodes[node].heap_idx = at as i32;
+    }
+
+    /// `BinaryHeap.downHeap @256-@162`: bubble toward the leaves while a child has
+    /// smaller `f`. Children of `i` are `2i+1` and `2i+2`; a missing right child is
+    /// treated as `f = Infinity`.
+    fn down_heap(&mut self, nodes: &mut [Node], mut at: usize) {
+        let node = self.heap[at];
+        let f = nodes[node].f;
+        loop {
+            let left = (at << 1) + 1;
+            let right = left + 1;
+            if left >= self.size { break; }
+            let left_node = self.heap[left];
+            let left_f = nodes[left_node].f;
+            let (right_node, right_f) = if right >= self.size {
+                (usize::MAX, f32::INFINITY)
+            } else {
+                let rn = self.heap[right];
+                (rn, nodes[rn].f)
+            };
+            if left_f < right_f {
+                if left_f >= f { break; }
+                self.heap[at] = left_node;
+                nodes[left_node].heap_idx = at as i32;
+                at = left;
+            } else {
+                if right_f >= f { break; }
+                self.heap[at] = right_node;
+                nodes[right_node].heap_idx = at as i32;
+                at = right;
+            }
+        }
+        self.heap[at] = node;
+        nodes[node].heap_idx = at as i32;
+    }
+}
+
+/// `Path` — the A* result: an ordered node list, a `nextNodeIndex` cursor, and the
+/// target BlockPos. `advance()` increments the cursor; `isDone()` is cursor >= len.
+#[derive(Clone, Debug)]
+pub struct Path {
+    pub nodes: Vec<usize>,
+    pub next_node_index: usize,
+    pub target: BlockPos,
+}
+
+impl Path {
+    /// `Path.advance @51-@10`: `nextNodeIndex++`.
+    pub fn advance(&mut self) { self.next_node_index += 1; }
+    /// `Path.isDone @71-@21`: `nextNodeIndex >= nodes.size()`.
+    pub fn is_done(&self) -> bool { self.next_node_index >= self.nodes.len() }
+    /// `Path.getNextNodePos`: `nodes[nextNodeIndex]` as a BlockPos.
+    pub fn next_node_pos(&self, all_nodes: &[Node]) -> BlockPos {
+        let n = &all_nodes[self.nodes[self.next_node_index]];
+        [n.x, n.y, n.z]
+    }
+}
+
+/// `EnderDragon.findPath @0-@488`: A* over the 24-station graph. Resets every node,
+/// seeds the open set with the start (g=0, h=distance to end, f=h), then pops the
+/// lowest-f node, closes it, and relaxes each adjacent unclosed node. The search starts
+/// at station 12 when no crystal stands (`aliveCrystals() == 0` → `bipush 12`), else at
+/// station 0. Returns `reconstructPath(start, end)` when the end is popped, or the path
+/// to the closest node reached when the open set empties (null when that is the start).
+/// `target` (the third arg) is a Node the caller wants the path to end at; null in the
+/// holding pattern's call.
+pub fn find_path(
+    nodes: &mut [Node; STATIONS],
+    open_set: &mut BinaryHeap,
+    from: usize,
+    to: usize,
+    target: Option<usize>,
+    outer_ring: bool,
+) -> Option<Path> {
+    // `@0-@58`: reset every node.
+    for n in nodes.iter_mut() {
+        n.closed = false;
+        n.f = 0.0;
+        n.g = 0.0;
+        n.h = 0.0;
+        n.came_from = None;
+        n.heap_idx = -1;
+    }
+    let start = from;
+    let end = to;
+    // `@77-@102`: start.g = 0, start.h = start.distanceTo(end), start.f = start.h.
+    nodes[start].g = 0.0;
+    nodes[start].h = nodes[start].distance_to(&nodes[end]);
+    nodes[start].f = nodes[start].h;
+    // `@105-@121`: openSet.clear(), openSet.insert(start).
+    open_set.clear();
+    open_set.insert(nodes, start);
+    // `@122`: best = start (the closest node to the end seen so far).
+    let mut best = start;
+    // `@126-@148`: the adjacency scan starts at station 12 when no crystal stands.
+    let scan_start = if outer_ring { 0 } else { 12 };
+    // `@150-@436`: the A* loop.
+    while !open_set.is_empty() {
+        // `@160-@167`: node = openSet.pop().
+        let cur = open_set.pop(nodes);
+        // `@169-@200`: if node == end, reconstruct and return.
+        if nodes[cur].equals(&nodes[end]) {
+            let mut final_end = end;
+            if let Some(t) = target {
+                nodes[t].came_from = Some(end);
+                final_end = t;
+            }
+            return Some(reconstruct_path(nodes, start, final_end));
+        }
+        // `@201-@221`: track the popped node closest to the end.
+        if nodes[cur].distance_to(&nodes[end]) < nodes[best].distance_to(&nodes[end]) {
+            best = cur;
+        }
+        // `@223-@226`: node.closed = true.
+        nodes[cur].closed = true;
+        // `@229-@264`: the jar finds node's index by reference equality against the
+        // stations array; the pop already handed us the index, so `cur` is it.
+        let cur_idx = cur;
+        // `@267-@433`: for each station adjacent to cur, relax.
+        for next in scan_start..STATIONS {
+            // `@278-@290`: skip if not adjacent (`nodeAdjacency[cur] & (1 << next) == 0`).
+            if ADJACENCY[cur_idx] & (1 << next) == 0 { continue; }
+            // `@302-@310`: skip if closed.
+            if nodes[next].closed { continue; }
+            // `@313-@326`: tentative g = cur.g + cur.distanceTo(next).
+            let tentative_g = nodes[cur].g + nodes[cur].distance_to(&nodes[next]);
+            // `@328-@344`: skip if in open set and tentative g >= next.g.
+            if nodes[next].in_open_set() && tentative_g >= nodes[next].g { continue; }
+            // `@347-@370`: next.cameFrom = cur, next.g = tentative, next.h = distance to end.
+            nodes[next].came_from = Some(cur);
+            nodes[next].g = tentative_g;
+            nodes[next].h = nodes[next].distance_to(&nodes[end]);
+            // `@373-@429`: if in open set, changeCost(g + h); else f = g + h, insert.
+            if nodes[next].in_open_set() {
+                let cost = nodes[next].g + nodes[next].h;
+                open_set.change_cost(nodes, next, cost);
+            } else {
+                nodes[next].f = nodes[next].g + nodes[next].h;
+                open_set.insert(nodes, next);
+            }
+        }
+    }
+    // `@439-@488`: open set empty. If best == start, no path (null). Otherwise log and
+    // reconstruct from start to best (with the target node appended if given).
+    if best == start {
+        return None;
+    }
+    let mut final_best = best;
+    if let Some(t) = target {
+        nodes[t].came_from = Some(best);
+        final_best = t;
+    }
+    Some(reconstruct_path(nodes, start, final_best))
+}
+
+/// `EnderDragon.reconstructPath @0-@71`: walk `cameFrom` from `end` back to `start`,
+/// prepending each node, then build a `Path` with the end's BlockPos as target.
+fn reconstruct_path(nodes: &[Node; STATIONS], _start: usize, end: usize) -> Path {
+    let mut list: Vec<usize> = Vec::new();
+    let mut cur = end;
+    list.insert(0, cur);
+    while let Some(prev) = nodes[cur].came_from {
+        cur = prev;
+        list.insert(0, cur);
+    }
+    let end_node = &nodes[end];
+    Path {
+        nodes: list,
+        next_node_index: 0,
+        target: [end_node.x, end_node.y, end_node.z],
+    }
 }

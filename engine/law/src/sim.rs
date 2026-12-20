@@ -7851,7 +7851,14 @@ impl<'a, W: World> SimWorld<'a, W> {
                 .expect("mob::KINDS holds ender_dragon, so of_kind answers it");
             e.position = crate::dragon::spawn_point(arena.origin);
             e.yaw = crate::dragon::spawn_yaw(&mut self.random);
-            arena.dragon = Some(self.spawn_living(e));
+            let living_idx = self.spawn_living(e);
+            arena.dragon = Some(living_idx);
+            // `EndDragonFight.createNewDragon @74-@81`: after the constructor,
+            // `dragon.getPhaseManager().setPhase(HOLDING_PATTERN)`. The constructor's own
+            // default is Hover (`Dragon::INITIAL`); the fight overwrites it.
+            if let Some(d_idx) = self.living_cold_ref(living_idx).dragon_idx {
+                self.dragons.get_mut(d_idx).expect("dragon").phase = crate::dragon::Phase::HoldingPattern;
+            }
         }
         self.arena = Some(arena);
         1
@@ -7906,9 +7913,26 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             d.nearest_crystal = best.map(|(c, _)| c);
         }
-        // `DragonHoverPhase.doServerTick @0-@18`: the target is fixed at the position the phase
-        // first ticks at; a phase that answers none skips the integrator (`aiStep @526-@528`).
-        if d.target.is_none() {
+        // `DragonHoldingPatternPhase.doServerTick @0-@81`: on the first tick `targetLocation`
+        // is null, so the distance is 0 (< 100) and `findNewTarget` runs — it picks a path
+        // node via `findClosestNode` + `nextInt(8)` on the dragon's own random, runs A*
+        // (`findPath`), and `navigateToNextPathNode` sets the fly target from the path's
+        // next node with a `nextFloat()*20` y-lift. Only the holding pattern runs this;
+        // sitting and strafe phases have their own `doServerTick`.
+        if d.target.is_none() && d.phase == crate::dragon::Phase::HoldingPattern {
+            let pos = self.entities.pos(eidx);
+            let alive_crystals = (0..self.living_ids.len())
+                .filter(|&c| self.living_kind(c) == crate::crystal::END_CRYSTAL.name && !self.living_removed(c))
+                .count() as i32;
+            let evaluator = crate::worldgen::EndDensityEvaluator::new(0i64);
+            // `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, (x,0,z)).getY()` is the first air
+            // Y — one above the highest solid block `heightmap_at` returns.
+            let heights = |x: i32, z: i32| evaluator.heightmap_at(x, z) + 1;
+            let rng = self.living_lcg_mut(i);
+            d.target = Some(d.find_new_target(rng, pos, heights, alive_crystals));
+        } else if d.target.is_none() {
+            // Non-holding phases fix the target at the position the phase first ticks at
+            // (`DragonHoverPhase.doServerTick @0-@18`).
             d.target = Some(self.entities.pos(eidx));
         }
         let Some(target) = d.target else {
