@@ -546,6 +546,13 @@ impl BlockId {
         StateId(s.first + s.default)
     }
 
+    /// Every value property `name` takes, in the `states.tsv` table's order — the generated row,
+    /// not a literal copied into code. `None` when the block has no such property.
+    pub fn property_values(self, name: &str) -> Option<&'static [&'static str]> {
+        let s = &models().states[self.0 as usize];
+        s.properties.iter().find(|(n, _)| *n == name).map(|(_, values)| values.as_slice())
+    }
+
     pub fn rules(self) -> Rules { self.default_state().rules() }
 
     /// The block's three per-tick hook answers: a row, not a name match.

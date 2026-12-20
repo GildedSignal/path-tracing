@@ -426,18 +426,25 @@ pub fn wire_should_connect_to(
 pub const fn wire_can_survive_on(sturdy_top: bool, is_hopper: bool) -> bool { sturdy_top || is_hopper }
 
 /// `BlockTags.SUPPORTS_VEGETATION` (`data/minecraft/tags/block/supports_vegetation.json`:
-/// `#minecraft:substrate_overworld` plus farmland), and `#substrate_overworld` is `#dirt`, `#mud`,
-/// `#moss_blocks` and `#grass_blocks` — eleven blocks, transcribed here as the tags close over them.
+/// `#minecraft:substrate_overworld` plus farmland), read from the generated tag table
+/// (`engine/world/data/tags.tsv`) rather than transcribed here as a literal — the tag's closure
+/// is data, and a second copy in code is a defect (`map/principles.md`: store the generator).
 /// `VegetationBlock.canSurvive` asks it of the cell below (`mayPlaceOn`), which is why a flower on
 /// stone goes when a neighbour changes and a flower on dirt stays.
-pub const SUPPORTS_VEGETATION: [&str; 11] = [
-    "dirt", "coarse_dirt", "rooted_dirt", "farmland", "mud", "muddy_mangrove_roots",
-    "moss_block", "pale_moss_block", "grass_block", "podzol", "mycelium",
-];
-
-/// `VegetationBlock.canSurvive` over the cell below's name.
-#[inline]
-pub fn supports_vegetation(name: &str) -> bool { SUPPORTS_VEGETATION.contains(&name) }
+pub fn supports_vegetation(name: &str) -> bool {
+    static TAGS: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
+    let tags = TAGS.get_or_init(|| {
+        include_str!(concat!(env!("PATHTRACING_DATA_DIR"), "/tags.tsv"))
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+            .filter_map(|line| {
+                let (tag, block) = line.split_once('\t')?;
+                (tag == "supports_vegetation").then_some(block)
+            })
+            .collect()
+    });
+    tags.contains(name)
+}
 
 /// `DoorBlock` / `TrapDoorBlock` / `FenceGateBlock` `neighborChanged`:
 /// toggles `(powered, open)` to `has_neighbor_signal` via `setBlock(..., update_flags::CLIENTS)` (flag 2)

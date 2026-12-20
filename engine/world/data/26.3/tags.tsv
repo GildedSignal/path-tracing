@@ -1,0 +1,14 @@
+# Block tags, one row per (tag, block): the closure of the jar's data/minecraft/tags/block/*.json.
+# Generated from the tag JSON files; a block with no row is in no tag.
+# tag	block
+supports_vegetation	dirt
+supports_vegetation	coarse_dirt
+supports_vegetation	rooted_dirt
+supports_vegetation	farmland
+supports_vegetation	mud
+supports_vegetation	muddy_mangrove_roots
+supports_vegetation	moss_block
+supports_vegetation	pale_moss_block
+supports_vegetation	grass_block
+supports_vegetation	podzol
+supports_vegetation	mycelium
