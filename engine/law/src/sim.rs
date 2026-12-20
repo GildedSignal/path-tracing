@@ -1332,6 +1332,11 @@ pub struct SimPlayer {
     pub charged_crossbow: Option<usize>,
     /// `Player.attackStrengthTicker`: `Player.tick` adds one a tick and `Player.onAttack` spends it.
     pub attack_charge: crate::combat::AttackCharge,
+    /// `Player.lastItemInMainHand`: the main hand's item type on the last tick, for the swap that
+    /// `Player.tick@266-288` reads after the increment — a different item type resets the ticker
+    /// (`resetAttackStrengthTicker@278`), the same type with a changed count does not
+    /// (`ItemStack.isSameItem@272` holds and the reset is skipped). `None` is an empty hand.
+    pub last_main_hand_item: Option<&'static str>,
     /// `ServerPlayer.lastKnownClientMovement`: the movement the client's last position packet
     /// claimed, which `ServerPlayer.getKnownMovement @22-26` answers for a shooter that rides
     /// nothing — not the body's own delta, which `Entity.getKnownMovement @29-33` would give a
@@ -1417,6 +1422,7 @@ impl Default for SimPlayer {
             using: None,
             charged_crossbow: None,
             attack_charge: crate::combat::AttackCharge::default(),
+            last_main_hand_item: None,
             known_movement: Vec3::default(),
             refused: None,
         }
@@ -8499,6 +8505,16 @@ impl<'a, W: World> SimWorld<'a, W> {
         // before the food's own (`Player.tick`'s `foodData.tick` is the last thing it does).
         player.tick_use();
         player.attack_charge = player.attack_charge.ticked();
+        // `Player.tick@228-288`: the ticker climbs first, then the main hand's item type is compared
+        // against `lastItemInMainHand` — a different type resets the ticker (`resetAttackStrengthTicker`
+        // `@278`), the same type with a changed count or components does not (`ItemStack.isSameItem`
+        // `@272` holds and the reset is skipped). The comparison is the item's name, which is what
+        // `isSameItem` reads.
+        let main_hand = player.held_item(crate::interact::Hand::Main);
+        if main_hand != player.last_main_hand_item {
+            player.attack_charge = crate::combat::AttackCharge(0);
+            player.last_main_hand_item = main_hand;
+        }
         let (input, start, fall) = (player.input, player.state.position, player.state.fall_distance);
         let (window, health) = (player.state.hurt_cooldown.remaining_ticks, player.state.health);
         let fire = player.state.remaining_fire_ticks;
@@ -9014,6 +9030,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                 return Some(answer);
             }
         }
+        // `ChiseledBookShelfBlock.useItemOn` is the shelf's own row with the hand's item, asked at
+        // the same level as the anchor's: [`Self::bookshelf_by_hand`].
+        if self.cell(pos).block().name() == "chiseled_bookshelf" {
+            if let Some(answer) = self.bookshelf_by_hand(pos, face, hand) {
+                return Some(answer);
+            }
+        }
         if hand_item.is_some_and(|item| crate::items_law::use_on_cell(item) == crate::items_law::UseOnCell::Place) {
             // The one placement row the law states is the torch's; another block item is a family it
             // has no row for, and the caller names it rather than the law placing something else.
@@ -9098,6 +9121,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         // that row answers `PASS` — and of the item rows only the honeycomb's writes a cell.
         if matches!(answer, crate::interact::HandUse::Pass) {
             if let Some(written) = self.wax_by_hand(pos, hand) {
+                return Some(written);
+            }
+            // `BoneMealItem.useOn` into `growCrop`: the item's own row on a `BonemealableBlock` cell.
+            if let Some(written) = self.bone_meal_by_hand(pos, hand) {
                 return Some(written);
             }
             // `BrushItem.useOn` @0-34: the item's own row. The hit is recomputed from the view
@@ -9194,6 +9221,165 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
+    /// `ChiseledBookShelfBlock.useItemOn@0-126`: the block's own row with the hand's item, asked
+    /// before the item ever places. The hit slot comes off the click's position on the face the
+    /// shelf faces — Nature.java hands `ServerPlayerGameMode.useItemOn` a `BlockHitResult` at
+    /// `Vec3.atCenterOf(pos).relative(face, 0.5)`, the clicked face's centre, so the local
+    /// coordinates are `(0.5, 0.5, 0.5) + face.step() * 0.5`. A click on any face but the shelf's
+    /// own `FACING` maps to no slot and passes. `addBook` writes the slot's `SLOT_n_OCCUPIED` bit
+    /// at flag `3` (`ChiseledBookShelfBlockEntity.updateState@102-118`: every slot's bit is
+    /// recomputed from the block entity's items, and the one just filled reads occupied) and
+    /// spends one book; the insert sound's pitch is the fixed `1.0F`, so no draw is taken.
+    fn bookshelf_by_hand(&mut self, pos: BlockPos, face: Direction, hand: crate::interact::Hand) -> Option<crate::interact::HandUse> {
+        let cell = self.cell(pos);
+        if cell.block().name() != "chiseled_bookshelf" { return None; }
+        let item = self.player.as_ref()?.held_item(hand)?;
+        let is_book = matches!(item, "minecraft:book" | "minecraft:written_book" | "minecraft:enchanted_book" | "minecraft:writable_book" | "minecraft:knowledge_book");
+        let facing = cell.direction("facing");
+        // `SelectableSlotContainer.getRelativeHitCoordinatesForBlockFace@5-13`: the ray's face must
+        // be the state's own FACING, or no slot is read at all.
+        let slot = if face == facing {
+            let [sx, sy, sz] = face.step();
+            let local = Vec3::new(0.5 + sx as f64 * 0.5, 0.5 + sy as f64 * 0.5, 0.5 + sz as f64 * 0.5);
+            crate::block_hooks::shelf_slot(facing, local)
+        } else {
+            None
+        };
+        let occupied = slot.is_some_and(|s| cell.on(&format!("slot_{s}_occupied")));
+        match crate::block_hooks::shelf_use_item_on(true, is_book, slot, occupied) {
+            crate::block_hooks::ShelfClick::Insert(slot) => {
+                let state = cell.with_bool(&format!("slot_{slot}_occupied"), true);
+                self.set_cell_with_flags(pos, state, 3);
+                let player = self.player.as_mut()?;
+                let hand_slot = player.hand_slot(hand);
+                if let Some(stack) = player.slots.get_mut(&hand_slot) {
+                    stack.count -= 1;
+                    if stack.count <= 0 { player.slots.remove(&hand_slot); }
+                }
+                Some(crate::interact::HandUse::Wrote { state, flags: 3, water_tick: None, draws: false })
+            }
+            crate::block_hooks::ShelfClick::Pass => None,
+            // `TRY_WITH_EMPTY_HAND`: the click passes to the shelf's own `useWithoutItem`, which
+            // the interact table does not carry — the shelf's empty-hand row is a named hole.
+            crate::block_hooks::ShelfClick::EmptyHand | crate::block_hooks::ShelfClick::Consume | crate::block_hooks::ShelfClick::Remove(_) => {
+                Some(crate::interact::HandUse::Answered)
+            }
+        }
+    }
+
+    /// `BoneMealItem.useOn@26-72` into `growCrop@0-93`: the hand's bone meal on a `BonemealableBlock`
+    /// cell. `growCrop` asks `isValidBonemealTarget` first — a false answer returns false and the
+    /// click falls through to `growWaterPlant` and `PASS`, spending nothing. On a server level a true
+    /// answer calls `isBonemealSuccess` (the sapling's `nextFloat() < 0.45` is the one row that draws
+    /// here) and, when that holds, `performBonemeal`; the stack shrinks by one either way
+    /// (`@85-87`), and `useOn`'s `levelEvent(1505, …)` spends no server draw. Each block's
+    /// `performBonemeal` is its own row of [`crate::growth`]: the crop's `getBonemealAgeIncrease` is
+    /// `Mth.nextInt(random, 2, 5)` = `2 + nextInt(3)`, the berry bush's `min(3, age + 1)` and the
+    /// cocoa's `age + 1` draw nothing, and the bamboo's `1 + nextInt(2)` stalks climb through
+    /// [`crate::growth::bamboo_meal`] and [`crate::growth::bamboo_grow`].
+    fn bone_meal_by_hand(&mut self, pos: BlockPos, hand: crate::interact::Hand) -> Option<crate::interact::HandUse> {
+        let item = self.player.as_ref()?.held_item(hand)?;
+        if item != "minecraft:bone_meal" { return None; }
+        let cell = self.cell(pos);
+        let name = cell.block().name();
+        // `BonemealableBlock.isValidBonemealTarget`: a crop at its max age, a berry bush at 3, a
+        // cocoa at 2 is not a target, and `growCrop` returns false without spending anything.
+        let (max_age, draws) = match name {
+            "wheat" | "carrots" | "potatoes" => (7, true),
+            "beetroots" => (3, true),
+            "sweet_berry_bush" => (3, false),
+            "cocoa" => (2, false),
+            "bamboo" => (0, true), // the bamboo's target check is its column height, handled below
+            _ => return None,
+        };
+        if name == "bamboo" {
+            return self.bamboo_meal_by_hand(pos, hand, cell);
+        }
+        let age = crate::growth::value(cell, "age")?;
+        if age >= max_age { return None; }
+        // `isBonemealSuccess` is `true` for every row here but the sapling's, which this dispatch
+        // does not carry; `performBonemeal` writes the cell at flag 2.
+        let new_age = if draws {
+            // `CropBlock.getBonemealAgeIncrease@0-9`: `Mth.nextInt(random, 2, 5)` — and `Mth.nextInt`
+            // is INCLUSIVE (`min + nextInt(max - min + 1)` @7-20), so `2 + nextInt(4)`, not `nextInt(3)`.
+            (age + self.random.next_int_between_inclusive(2, 5)).min(max_age)
+        } else if name == "sweet_berry_bush" {
+            // `SweetBerryBushBlock.performBonemeal@0-44`: `min(3, age + 1)`.
+            (age + 1).min(3)
+        } else {
+            // `CocoaBlock.performBonemeal@0-37`: `age + 1`.
+            age + 1
+        };
+        let state = crate::growth::set(cell, "age", new_age);
+        self.set_cell_with_flags(pos, state, 2);
+        let player = self.player.as_mut()?;
+        let slot = player.hand_slot(hand);
+        if let Some(stack) = player.slots.get_mut(&slot) {
+            stack.count -= 1;
+            if stack.count <= 0 { player.slots.remove(&slot); }
+        }
+        Some(crate::interact::HandUse::Wrote { state, flags: 2, water_tick: None, draws: false })
+    }
+
+    /// `BambooStalkBlock.performBonemeal@0-136`: `1 + nextInt(2)` stalks climb the column, each
+    /// grown by [`crate::growth::bamboo_grow`] at its own height, stopping at the ceiling of 16, at
+    /// a `stage` 1 cell, at a cell above that is not empty, or outside the build height. The
+    /// column's height above and below the clicked cell is `getHeightAboveUpToMax` and
+    /// `getHeightBelowUpToMax`, both counting same-block cells to the 16 ceiling.
+    fn bamboo_meal_by_hand(&mut self, pos: BlockPos, hand: crate::interact::Hand, _cell: crate::basis::cell::StateId) -> Option<crate::interact::HandUse> {
+        let bamboo = BlockId::of("bamboo");
+        // `getHeightAboveUpToMax` / `getHeightBelowUpToMax`: count same-block cells up and down.
+        let mut above = 0;
+        while above < crate::growth::BAMBOO_MAX_HEIGHT && self.cell(Direction::Up.relative_by(pos, above + 1)).block() == bamboo { above += 1; }
+        let mut below = 0;
+        while below < crate::growth::BAMBOO_MAX_HEIGHT && self.cell(Direction::Down.relative_by(pos, below + 1)).block() == bamboo { below += 1; }
+        // `isValidBonemealTarget@16-…`: the column has room for at least one more stalk.
+        if above + below + 1 >= crate::growth::BAMBOO_MAX_HEIGHT { return None; }
+        let mut height_above = above;
+        let mut height = above + below + 1;
+        let stalks = 1 + self.random.next_int(2);
+        let mut grown = 0;
+        let mut last_write: Option<(BlockPos, crate::basis::cell::StateId)> = None;
+        while grown < stalks {
+            // `@46-49`: `abovePos = pos.above(heightAbove)` — the cell the new stalk's base sits on,
+            // and `growBamboo` writes the stalk itself at `abovePos.above()` (`@225-227`).
+            let at = Direction::Up.relative_by(pos, height_above);
+            let above_cell = self.cell(at);
+            let above_above = Direction::Up.relative(at);
+            // `@69-109`: stop at the ceiling, at a `stage` 1 cell, at a non-empty cell above, or
+            // outside the build height.
+            if height >= crate::growth::BAMBOO_MAX_HEIGHT
+                || above_cell.get("stage") == Some("1")
+                || !self.cell(above_above).is_air()
+            {
+                break;
+            }
+            let below_cell = self.cell(Direction::Down.relative(at));
+            let below2_cell = self.cell(Direction::Down.relative_by(at, 2));
+            let b = crate::growth::bamboo_grow(above_cell, below_cell, below2_cell, height, &mut self.random);
+            if let Some(under) = b.below {
+                self.set_cell_with_flags(Direction::Down.relative(at), under, 3);
+            }
+            if let Some(under2) = b.below2 {
+                self.set_cell_with_flags(Direction::Down.relative_by(at, 2), under2, 3);
+            }
+            self.set_cell_with_flags(Direction::Up.relative(at), b.above, 3);
+            last_write = Some((Direction::Up.relative(at), b.above));
+            height_above += 1;
+            height += 1;
+            grown += 1;
+        }
+        if grown == 0 { return None; }
+        let player = self.player.as_mut()?;
+        let slot = player.hand_slot(hand);
+        if let Some(stack) = player.slots.get_mut(&slot) {
+            stack.count -= 1;
+            if stack.count <= 0 { player.slots.remove(&slot); }
+        }
+        let (at, state) = last_write?;
+        Some(crate::interact::HandUse::Wrote { state, flags: 3, water_tick: None, draws: false })
+    }
+
     /// `HoneycombItem.useOn`: the hand's item, where it is the honeycomb's row
     /// ([`crate::items_law::UseOnCell::Wax`]), offers the cell its waxed twin
     /// ([`crate::items_law::waxed`]) and spends one honeycomb on it. The write wears
@@ -9253,11 +9439,27 @@ impl<'a, W: World> SimWorld<'a, W> {
         let range = crate::player::ENTITY_ATTACK_RANGE;
         if crate::interact::aabb_distance_to_sqr(self.entities.aabb(eidx), eye) > range * range { return false; }
         let kb_res = self.living_cold_ref(target).knockback_resistance;
+        // `Player.attack@23-30`: the damage is `getAttributeValue(ATTACK_DAMAGE)`, the player's base
+        // plus the held item's attribute modifiers — the mace's `createAttributes` adds `5.0` damage
+        // and `-3.4` speed (`MaceItem.createAttributes@13-16`, `@38-41`). The item's own bonus is
+        // `Item.getAttackDamageBonus@145-157`, the mace's smash row ([`crate::combat::mace_attack_bonus`]).
+        let held = player.held_item(crate::interact::Hand::Main);
+        let (base_damage, attack_speed, item_bonus) = match held {
+            Some("minecraft:mace") => {
+                let bonus = crate::combat::mace_attack_bonus(
+                    player.state.fall_distance,
+                    player.state.fall_flying,
+                    0,
+                );
+                (crate::player::HAND_ATTACK_DAMAGE + 5.0, crate::player::ATTACK_SPEED - 3.4000000953674316, bonus)
+            }
+            _ => (crate::player::HAND_ATTACK_DAMAGE, crate::player::ATTACK_SPEED, 0.0),
+        };
         let input = crate::combat::AttackInput {
-            base_attack_damage: crate::player::HAND_ATTACK_DAMAGE,
-            enchanted_full_damage: crate::player::HAND_ATTACK_DAMAGE,
-            item_damage_bonus: 0.0,
-            attack_strength_ticker: player.attack_charge.0, attack_speed: crate::player::ATTACK_SPEED,
+            base_attack_damage: base_damage,
+            enchanted_full_damage: base_damage,
+            item_damage_bonus: item_bonus,
+            attack_strength_ticker: player.attack_charge.0, attack_speed,
             attacker_velocity: player.state.velocity,
             attacker_known_movement: player.known_movement,
             attacker_speed: player.state.speed, attacker_yaw: player.state.yaw,
@@ -9275,8 +9477,31 @@ impl<'a, W: World> SimWorld<'a, W> {
             hurt_succeeded: false,
         };
         let damage = crate::combat::resolve_player_attack(input, || 0.0).total_damage;
+        let attacker_pos = player.state.position;
         let landed = self.apply_living_hurt(target, damage);
         let mut rng_copy = self.entities.rng[slot];
+        // `LivingEntity.hurtServer` → `dealDefaultKnockback@0-103`: the hurt itself knocks the target
+        // back at `0.4` along `sourcePosition − target` (the non-projectile branch, `@55-88`), reading
+        // the body's current velocity — so it composes with the extra knockback below rather than
+        // being overwritten by it. The degenerate-direction retry draws on the body's own random.
+        let mut input = input;
+        if landed {
+            let target_pos = self.entities.pos(eidx);
+            let vel = self.entities.vel(eidx);
+            let on_ground = f.has(EntityFlags::ON_GROUND);
+            if let Some(v) = crate::combat::living_knockback(
+                vel,
+                on_ground,
+                0.4000000059604645,
+                attacker_pos.x - target_pos.x,
+                attacker_pos.z - target_pos.z,
+                kb_res,
+                || rng_copy.next_double_tagged(DrawKind::Physics),
+            ) {
+                self.entities.set_vel(eidx, v);
+            }
+            input.target_velocity = self.entities.vel(eidx);
+        }
         let swing = crate::combat::swing(
             crate::combat::AttackInput { hurt_succeeded: landed, ..input },
             || rng_copy.next_double_tagged(DrawKind::Physics),
