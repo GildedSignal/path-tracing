@@ -1,0 +1,7 @@
+# crafter_lever-min: the smallest world that still parts where crafter_lever.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=unchanged law=minecraft:crafter[crafting=false,orientation=north_up,triggered=false]
+# source: 8 lines, 260 cells; here: 4 lines, 2 cells
+box -3 -2 -3 18 15 18
+ticks 5
+set 8 1 8 minecraft:crafter[crafting=false,orientation=north_up,triggered=false]
+at 2 set 9 1 8 minecraft:lever[face=floor,facing=west,powered=true]
