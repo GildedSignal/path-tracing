@@ -1,0 +1,10 @@
+# lectern_page: a lectern holding a book, a player turns the page at tick 2.
+# `LecternBlock.signalPageChange` writes POWERED=true with flags 3, schedules a 2-tick
+# turn that clears it, and fires levelEvent(1043). The pulse answers on the UP face only.
+box -3 -2 -3 18 15 18
+ticks 14
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:lectern[facing=north,has_book=true,powered=false]
+player 8.5 1.0 10.5 0 0
+at 2 use_on 8 1 8 north main

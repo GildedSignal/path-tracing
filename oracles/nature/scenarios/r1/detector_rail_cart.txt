@@ -1,0 +1,9 @@
+# detector_rail_cart: a minecart summoned onto a detector rail at tick 1.
+# `DetectorRailBlock` checks for a cart inside its search box every 20 ticks
+# (PRESSED_CHECK_PERIOD) and on entity entry; a cart on the rail writes POWERED=true.
+box -3 -2 -3 18 15 18
+ticks 30
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:detector_rail[powered=false,shape=north_south,waterlogged=false]
+at 1 summon minecraft:minecart 8.5 1.2 8.5 0 0 0
