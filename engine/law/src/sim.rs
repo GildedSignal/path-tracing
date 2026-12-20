@@ -7335,13 +7335,17 @@ impl<'a, W: World> SimWorld<'a, W> {
                         continue;
                     }
                     let other_payload = self.entities.payload_idx[other_eidx.as_usize()];
-                    let (other_stack, other_count, other_delay, other_pos) = {
+                    let (other_stack, other_count, other_delay) = {
                         let cold = self.item_cold.get(other_payload).expect("item cold");
-                        (cold.stack, cold.count, cold.pickup_delay, cold.body.position)
+                        (cold.stack, cold.count, cold.pickup_delay)
                     };
                     if other_stack != it.stack {
                         continue;
                     }
+                    // The position is read from the entity table, not `item_cold.body`: the
+                    // body's position field is only written back at the end of its own tick, so
+                    // a body not yet ticked this pass would read stale.
+                    let other_pos = self.entities.pos(other_eidx);
                     let other_bb = crate::items::aabb(other_pos);
                     if !reach.intersects(other_bb) {
                         continue;
@@ -8368,7 +8372,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 // own clock (`game_time - first_tick + 1`).
                 let tick_count = (self.game_time - self.entities.first_tick[slot] + 1) as i32;
                 let freeze_damage = tick_count % 40 == 0 && fully_frozen && can_freeze;
-                if freeze_damage && self.living_alive(i) {
+                if freeze_damage && self.entities.flags[slot].has(EntityFlags::ALIVE) {
                     self.apply_living_hurt(i, 1.0);
                 }
             }
@@ -9417,8 +9421,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                         &mut self.random_sequences.last_mut().expect("just pushed").1
                     };
                     let count = seq.next_int(2) + 1;
-                    let idx = self.pop_item(pos, "minecraft:sweet_berries");
-                    let eidx = self.item_ids[idx];
+                    let eidx = self.pop_item(pos, "minecraft:sweet_berries");
                     let payload = self.entities.payload_idx[eidx.as_usize()];
                     self.item_cold.get_mut(payload).expect("item cold").count = count;
                     // The sound's pitch: `0.8 + 0.4 * nextFloat`, one draw of the level's random.
