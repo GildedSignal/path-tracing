@@ -10,17 +10,15 @@ use crate::{
         body::{input_vector, AffineBody, Moved, LIVING},
         clock::{self, COOLDOWN},
         meta::{
-            BERRY_BUSH_HURT_DELTA, CLIMBABLE_CLAMP_SPEED, FLUID_FALLING_FIXED_POINT_THRESHOLD,
+            CLIMBABLE_CLAMP_SPEED, FLUID_FALLING_FIXED_POINT_THRESHOLD,
             FLUID_FALLING_REF_VY, FLUID_MIN_PUSH_NORM, HORIZONTAL_VELOCITY_SNAP_SQR,
             MINOR_HORIZONTAL_COLLISION_ANGLE_RAD, MINOR_HORIZONTAL_COLLISION_MIN_SQR,
             SWIM_LOOK_PITCH_BRANCH, VERTICAL_VELOCITY_SNAP,
         },
-        ray::{cells_along, BlockSet, SeenBlocks},
-        sweep::axis_order,
     },
-    breath, env_damage::{self, Exposure, Source},
+    breath, env_damage::{self, Exposure, Source}, inside::{Class, Op, Toucher},
     math::{self, JavaRandom}, player::GameType, world::block_pos, Aabb, Axis, Block, BlockPos, CollisionContext, ContactDamage, FluidKind,
-    GroundedContact, HurtCooldown, Input, Inside, PlayerState, Pose, Vec3, VoxelShape, World,
+    GroundedContact, HurtCooldown, Input, Inside, PlayerState, Pose, Vec3, World,
 };
 
 /// A rule the port lacks, met during a tick: the law refuses by name. The state is then
@@ -703,10 +701,6 @@ fn immerse(s: &mut PlayerState, world: &impl World) {
     }
 }
 
-// Entity.makeStuckInBlock; Player.makeStuckInBlock (not while flying)
-fn stuck(s: &mut PlayerState, multiplier: Vec3) {
-    if !s.flying { s.fall_distance = 0.0; s.stuck_speed_multiplier = multiplier; }
-}
 
 /// The grounded stepOn cause on the already-moved player, before the cells crossed: slime's
 /// damping and magma's request (resolved on the server's timeline).
@@ -726,59 +720,46 @@ fn step_on_block(s: &mut PlayerState, block: &Block) -> Option<ContactDamage> {
 // Player.setRemainingFireTicks: creative/invulnerable caps fire at 1 tick.
 fn set_fire(s: &mut PlayerState, ticks: i32) { s.remaining_fire_ticks = if s.profile.invulnerable { ticks.min(1) } else { ticks }; }
 
-/// InsideBlockEffectApplier.StepBasedCollector: per step a set of effect kinds (in APPLY_ORDER:
-/// freeze, clear freeze, fire ignite, lava ignite, extinguish) and the hurts that run after
-/// their kind; flushed when the step changes, run after the whole crossing.
-#[derive(Default)]
-struct Collector { step: Option<i32>, kinds: u8, fire: Vec<bool>, lava: u8, run: Vec<Op> }
-#[derive(Clone, Copy)]
-enum Op { Kind(u8), LavaHurt, FireHurt(bool) }
-const FREEZE: u8 = 0; const CLEAR_FREEZE: u8 = 1; const FIRE_IGNITE: u8 = 2; const LAVA_IGNITE: u8 = 3; const EXTINGUISH: u8 = 4;
-impl Collector {
-    fn at(&mut self, step: i32) { if self.step != Some(step) { self.step = Some(step); self.flush(); } }
-    fn add(&mut self, kind: u8) { self.kinds |= 1 << kind; }
-    fn flush(&mut self) {
-        for kind in 0..5 {
-            if self.kinds & 1 << kind != 0 { self.run.push(Op::Kind(kind)); }
-            if kind == FIRE_IGNITE { self.run.extend(self.fire.drain(..).map(Op::FireHurt)); }
-            if kind == LAVA_IGNITE { self.run.extend((0..std::mem::take(&mut self.lava)).map(|_| Op::LavaHurt)); }
-        }
-        self.kinds = 0;
-    }
-    fn lava(&mut self) { self.add(CLEAR_FREEZE); self.add(LAVA_IGNITE); self.lava += 1; }
-    /// StepBasedCollector.applyAndClear on a server player, while alive; the first fire hurt is a request.
-    fn apply(mut self, s: &mut PlayerState) -> Option<ContactDamage> {
-        self.flush();
-        let mut fire_hit = None;
-        for op in self.run {
-            if s.health <= 0.0 { break; }
-            match op {
-                Op::Kind(FREEZE) => {
-                    s.in_powder_snow = true;
-                    if can_freeze(s) { s.ticks_frozen = (s.ticks_frozen + 1).min(FULLY_FROZEN_TICKS); }
-                }
-                Op::Kind(CLEAR_FREEZE) => s.ticks_frozen = 0,
-                // BaseFireBlock.fireIgnite: a server player gains one tick, then burns at least 8 seconds.
-                Op::Kind(FIRE_IGNITE) => {
-                    let next = crate::player::base_fire_ignite_ticks(s.remaining_fire_ticks, false, true);
-                    set_fire(s, next);
-                    if next >= 0 { s.ticks_frozen = 0; }
-                }
-                // Entity.lavaIgnite: 15 seconds, max-only.
-                Op::Kind(LAVA_IGNITE) => {
-                    if s.remaining_fire_ticks < 300 { set_fire(s, 300); }
-                    s.ticks_frozen = 0;
-                }
-                Op::Kind(_) => set_fire(s, crate::player::clear_fire_ticks(s.remaining_fire_ticks)),
-                Op::LavaHurt => { hurt(s, Hit::LAVA); }
-                Op::FireHurt(soul) => { fire_hit.get_or_insert(ContactDamage::InFire { soul }); }
+/// `StepBasedCollector.applyAndClear` on a server player, while alive; the first fire hurt is a request.
+fn apply_inside(s: &mut PlayerState, ops: Vec<Op>) -> Option<ContactDamage> {
+    let mut fire_hit = None;
+    for op in ops {
+        if s.health <= 0.0 { break; }
+        match op {
+            Op::Freeze => {
+                s.in_powder_snow = true;
+                if can_freeze(s) { s.ticks_frozen = (s.ticks_frozen + 1).min(FULLY_FROZEN_TICKS); }
             }
+            Op::ClearFreeze => s.ticks_frozen = 0,
+            // BaseFireBlock.fireIgnite: a server player gains one tick, then burns at least 8 seconds.
+            Op::FireIgnite => {
+                let next = crate::player::base_fire_ignite_ticks(s.remaining_fire_ticks, false, true);
+                set_fire(s, next);
+                if next >= 0 { s.ticks_frozen = 0; }
+            }
+            // Entity.lavaIgnite: 15 seconds, max-only.
+            Op::LavaIgnite => {
+                if s.remaining_fire_ticks < 300 { set_fire(s, 300); }
+                s.ticks_frozen = 0;
+            }
+            Op::Extinguish => set_fire(s, crate::player::clear_fire_ticks(s.remaining_fire_ticks)),
+            Op::LavaHurt => { hurt(s, Hit::LAVA); }
+            Op::FireHurt(soul) => { fire_hit.get_or_insert(ContactDamage::InFire { soul }); }
         }
-        fire_hit
+    }
+    fire_hit
+}
+
+/// The player as the cells see it.
+fn toucher(s: &PlayerState) -> Toucher {
+    Toucher {
+        position: s.position, velocity: s.velocity, fall: s.fall_distance, stuck: s.stuck_speed_multiplier, width: 0.6,
+        height: s.pose.height(), on_ground: s.on_ground, alive: s.health > 0.0, class: Class::Player, flying: s.flying,
+        weaving: s.profile.weaving, refuses: true, hooks: false,
     }
 }
 
-// Entity.applyEffectsFromBlocks; Entity.checkInsideBlocks; the fire grace tail
+// Entity.applyEffectsFromBlocks; Entity.checkInsideBlocks (`inside::walk`); the fire grace tail
 fn cross(
     s: &mut PlayerState,
     world: &impl World,
@@ -795,117 +776,19 @@ fn cross(
         None
     };
     let fire_before = s.remaining_fire_ticks;
-    let swept = s.bounding_box().expand(start.minus(s.position));
-    world.observe_region(crate::footprint::Query::Hooks, block_pos(swept.min), block_pos(swept.max));
-    let mut inside = None;
-    if world.has_inside_effects_in(block_pos(swept.min), block_pos(swept.max)) {
-        let delta = s.position.minus(start);
-        let (mut seen, mut collector, mut budget, mut from) = (SeenBlocks::new(), Collector::default(), 16, start);
-        if let Some(original) = wanted.filter(|_| delta.length_sqr() > 0.0) {
-            for axis in axis_order(original) {
-                if delta.get(axis) == 0.0 { continue; }
-                let to = from.plus(Vec3::default().with(axis, delta.get(axis)));
-                budget -= segment(s, world, from, to, &mut seen, &mut collector, budget, delta, &mut inside)?;
-                from = to;
-            }
-        } else {
-            budget -= segment(s, world, start, s.position, &mut seen, &mut collector, 16, delta, &mut inside)?;
-        }
-        if budget <= 0 { segment(s, world, s.position, s.position, &mut seen, &mut collector, 1, delta, &mut inside)?; }
-        inside = inside.or(collector.apply(s));
+    let mut body = toucher(s);
+    let touched = crate::inside::walk(&mut body, world, start, wanted)?;
+    (s.velocity, s.fall_distance, s.stuck_speed_multiplier) = (body.velocity, body.fall, body.stuck);
+    // WitherRoseBlock.entityInside: WITHER (40 ticks, amplifier 0) in the book, not on peaceful, not if invulnerable.
+    if touched.wither && world.difficulty() != 0 && !s.profile.invulnerable {
+        s.add_effect(crate::EffectKind::Wither, 40, 0);
+        s.effects = true;
     }
+    let inside = touched.contacts.first().copied().or(apply_inside(s, touched.ops()));
     // Server players not on fire and not newly lit return to the 20-tick grace.
     let after = s.remaining_fire_ticks;
     if fire_before < 0 && crate::player::apply_effects_fire_tail(after, fire_before, true, false, true) != after { set_fire(s, -20); }
     Ok(contact.or(inside))
-}
-
-// Entity.checkInsideBlocks: one axis segment of the move, cell by cell in the ray's order.
-#[allow(clippy::too_many_arguments)]
-fn segment(s: &mut PlayerState, world: &impl World, from: Vec3, to: Vec3, seen: &mut impl BlockSet, collector: &mut Collector,
-    budget: i32, delta: Vec3, damage: &mut Option<ContactDamage>) -> Result<i32, Refusal> {
-    let bounds = Aabb::player(to, s.pose.height()).deflate(1.0e-5f32 as f64);
-    let large = from.minus(to).length_sqr() > (1.0 - 1.0e-5f32 as f64) * (1.0 - 1.0e-5f32 as f64);
-    let (body, movement) = (Aabb::player(from, s.pose.height()), to.minus(from));
-    let (mut last, mut refused) = (0, None);
-    cells_along(from, to, bounds, |p, step| {
-        if s.health <= 0.0 || step >= budget { return false; }
-        last = step;
-        let block = world.hook_block(p);
-        if block.air { return true; }
-        let o = Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-        let inside = block.inside_shape.as_ref().is_none_or(|shape| body.collided_along_view(movement, shape.at(o)));
-        let fluid = block.fluid.kind != FluidKind::Empty && body.collided_along(movement,
-            &VoxelShape::boxes(&[Aabb::new(o.x, o.y, o.z, o.x + 1.0, (p[1] as f32 + block.fluid.surface_height(world, p)) as f64, o.z + 1.0)]));
-        if !(inside || fluid) || !seen.insert(p) { return true; }
-        if inside {
-            collector.at(step);
-            let cube = Aabb { min: o, max: o.plus(Vec3::new(1.0, 1.0, 1.0)) };
-            match inside_block(s, world, p, large || bounds.intersects(cube), collector, delta) {
-                Ok(d) => { if let Some(d) = d { damage.get_or_insert(d); } }
-                Err(rule) => { refused = Some(rule); return false; }
-            }
-        }
-        if fluid {
-            collector.at(step);
-            if block.fluid.kind == FluidKind::Water { collector.add(EXTINGUISH); } else { collector.lava(); }
-        }
-        true
-    });
-    match refused { Some(rule) => Err(rule), None => Ok(last + 1) }
-}
-
-// WebBlock, PowderSnowBlock, HoneyBlock, BubbleColumnBlock, BaseFireBlock, CampfireBlock,
-// SweetBerryBushBlock, CactusBlock, WitherRoseBlock .entityInside
-fn inside_block(s: &mut PlayerState, world: &impl World, p: BlockPos, intersects: bool, collector: &mut Collector, delta: Vec3) -> Result<Option<ContactDamage>, Refusal> {
-    let block = world.hook_block(p);
-    if let Some(m) = block.stuck_multiplier { stuck(s, m); }
-    Ok(match &block.inside {
-        Inside::None => None,
-        Inside::Cobweb => { stuck(s, if s.profile.weaving { Vec3::new(0.5, 0.25, 0.5) } else { Vec3::new(0.25, 0.05f32 as f64, 0.25) }); None }
-        Inside::PowderSnow => {
-            if world.hook_block(block_pos(s.position)).inside == Inside::PowderSnow { stuck(s, Vec3::new(0.9f32 as f64, 1.5, 0.9f32 as f64)); }
-            collector.add(FREEZE);
-            collector.add(EXTINGUISH);
-            None
-        }
-        Inside::Honey => {
-            // The slide reconstructs the pre-drag vertical speed; 0.4375 + width/2 is the edge.
-            let old_y = s.velocity.y / 0.98f32 as f64 + 0.08;
-            let edge = 0.4375 + (0.6f32 / 2.0f32) as f64;
-            if !s.on_ground && s.position.y <= p[1] as f64 + 0.9375 - 1.0e-7 && old_y < -0.08
-                && ((p[0] as f64 + 0.5 - s.position.x).abs() + 1.0e-7 > edge || (p[2] as f64 + 0.5 - s.position.z).abs() + 1.0e-7 > edge) {
-                if old_y < -0.13 { let f = -0.05 / old_y; s.velocity.x *= f; s.velocity.z *= f; }
-                s.velocity.y = (-0.05 - 0.08) * 0.98f32 as f64;
-                s.fall_distance = 0.0;
-            }
-            None
-        }
-        Inside::BubbleColumn { drag } => {
-            crate::basis::body::bubble_column_contact(s, world, p, drag, intersects);
-            None
-        }
-        Inside::Fire { soul } => { collector.add(CLEAR_FREEZE); collector.add(FIRE_IGNITE); collector.fire.push(*soul); None }
-        Inside::Campfire { soul } => Some(ContactDamage::Campfire { soul: *soul }),
-        Inside::BerryBush { hurt } => {
-            stuck(s, Vec3::new(0.8f32 as f64, 0.75, 0.8f32 as f64));
-            (*hurt && (delta.x.abs() >= BERRY_BUSH_HURT_DELTA || delta.z.abs() >= BERRY_BUSH_HURT_DELTA)).then_some(ContactDamage::SweetBerryBush)
-        }
-        Inside::Cactus => Some(ContactDamage::Cactus),
-        Inside::Extinguish => { collector.add(EXTINGUISH); None }
-        Inside::Lava => { collector.lava(); None }
-        Inside::EndPortal => refuse!("EndPortalBlock/EndGatewayBlock.entityInside: setAsInsidePortal leaves the dimension"),
-        Inside::NetherPortal => refuse!("NetherPortalBlock.entityInside: setAsInsidePortal enters portal"),
-        Inside::WitherRose => {
-            // The server adds WITHER (40 ticks, amplifier 0) to the book, not on peaceful, not if invulnerable.
-            if world.difficulty() != 0 && !s.profile.invulnerable {
-                s.add_effect(crate::EffectKind::Wither, 40, 0);
-                s.effects = true;
-            }
-            None
-        }
-        Inside::Unsupported(name) => refuse!("BlockState.entityInside: {name}"),
-    })
 }
 
 /// One hit through the ledger: a damage source's row (LivingEntity.hurtServer's gates, the
@@ -1093,7 +976,7 @@ pub fn server_freeze_step(ticks_frozen: i32, in_powder_snow: bool, can_freeze: b
 #[cfg(test)]
 mod witnesses {
     use super::*;
-    use crate::{BoxWorld, Fluid};
+    use crate::{BoxWorld, Fluid, VoxelShape};
 
     #[test]
     fn swim_machine_oracle_cases() {
@@ -1118,9 +1001,9 @@ mod witnesses {
     fn lava_hurt_and_collector_witnesses() {
         // probe-output.txt:3-18 and mycheck-output.txt:1-7, on a server player.
         let lava = |s: &mut PlayerState, cells: &[i32]| {
-            let mut c = Collector::default();
+            let mut c = crate::inside::Touched::default();
             for &step in cells { c.at(step); c.lava(); }
-            c.apply(s);
+            apply_inside(s, c.ops());
         };
         let mut s = PlayerState::default();
         lava(&mut s, &[0]);
@@ -1142,12 +1025,12 @@ mod witnesses {
             assert_eq!(s.health, 16.0);
         }
         // FREEZE runs before CLEAR_FREEZE in one flush.
-        let mut c = Collector::default();
+        let mut c = crate::inside::Touched::default();
         c.at(0);
-        c.add(CLEAR_FREEZE);
-        c.add(FREEZE);
+        c.add(Op::ClearFreeze);
+        c.add(Op::Freeze);
         let mut s = PlayerState { ticks_frozen: 10, ..Default::default() };
-        c.apply(&mut s);
+        apply_inside(&mut s, c.ops());
         assert_eq!(s.ticks_frozen, 0);
         // Fire resistance blocks the damage and exhaustion while ignite and clearFreeze run.
         let mut s = PlayerState { ticks_frozen: 10, profile: crate::Profile { fire_resistance: true, ..Default::default() }.into(), ..Default::default() };
@@ -1186,9 +1069,9 @@ mod witnesses {
         let p = s.position;
         let mut seen = std::collections::BTreeSet::new();
         let cross = |s: &mut PlayerState, world: &BoxWorld, seen: &mut std::collections::BTreeSet<BlockPos>| {
-            let mut c = Collector::default();
-            segment(s, world, p, p, seen, &mut c, 16, Vec3::default(), &mut None).unwrap();
-            c.apply(s);
+            let (mut b, mut c) = (toucher(s), crate::inside::Touched::default());
+            crate::inside::segment(&mut b, world, p, p, seen, &mut c, 16, Vec3::default()).unwrap();
+            apply_inside(s, c.ops());
         };
         cross(&mut s, &world, &mut seen);
         assert!(seen.contains(&[0, 0, 0]));

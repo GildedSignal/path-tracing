@@ -12,6 +12,7 @@ pub use attributes::{SpeedModifier, SpeedOperation};
 pub mod effects;
 pub use effects::{MobEffectInstance, EffectKind};
 pub mod core;
+pub mod inside;
 pub mod face;
 
 pub mod math;

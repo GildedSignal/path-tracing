@@ -1097,7 +1097,6 @@ fn jar_world_hooks() {
                 assert_eq!(got.join(","), f[1]);
             }
             "BUBBLE" => {
-                use law::basis::body::bubble_column_contact;
                 let block = BlockId::of(&f[1].to_ascii_lowercase()).default_state().model_block();
                 let open_top = f[2] == "true";
                 assert_eq!(block.shape.is_empty() && block.fluid.kind == FluidKind::Empty, open_top);
@@ -1108,18 +1107,17 @@ fn jar_world_hooks() {
                     fall_distance: d64(f[7]),
                     ..PlayerState::default()
                 };
-                bubble_column_contact(&mut state, &world, [0, 64, 0], &(f[3] == "true"), f[4] == "true");
+                if f[4] == "true" { law::inside::bubble_column(&world, [0, 64, 0], f[3] == "true", &mut state.velocity, &mut state.fall_distance); }
                 assert_eq!(state.velocity.y.to_bits(), h64(f[6]), "bubble vy line {raw}: {raw}");
                 assert_eq!(state.fall_distance.to_bits(), h64(f[8]), "bubble fall line {raw}: {raw}");
             }
             "BUBBLE_CLIMB" => {
-                use law::basis::body::bubble_column_contact;
                 let mut world = BoxWorld::default();
                 world.set([0, 65, 0], BlockId::of("water").default_state().model_block().clone());
                 let mut state = PlayerState::default();
                 for (t, hex) in f[1..].iter().enumerate() {
                     state.fall_distance = 1.0;
-                    bubble_column_contact(&mut state, &world, [0, 64, 0], &false, true);
+                    law::inside::bubble_column(&world, [0, 64, 0], false, &mut state.velocity, &mut state.fall_distance);
                     assert_eq!(state.fall_distance.to_bits(), 0.0f64.to_bits());
                     assert_eq!(state.velocity.y.to_bits(), h64(hex), "climb step {t}");
                 }
