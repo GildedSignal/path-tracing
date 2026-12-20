@@ -217,6 +217,17 @@ pub struct Row {
     /// kind without a tag ([`SpawnDraw`], in the jar's order). Empty while the kind's chain is not
     /// ported: the parting names it.
     pub finalize_spawn: &'static [SpawnDraw],
+    /// Whether the kind's class extends `Raider` in the jar ([`RAIDER_KINDS`]): `Raider` overrides
+    /// `Monster.updateNoActionTime` with its own (`@0-10`), which adds the two unconditionally,
+    /// the light never read — the witch's chain (`Witch` → `Raider` → `PatrollingMonster` →
+    /// `Monster`) dispatches there. Every `Raider` is a `Monster`, so this refines
+    /// [`Row::monster`] rather than replacing it.
+    pub raider: bool,
+    /// The kind's `getLightLevelDependentMagicValue` override: `Blaze`, `Vex` and `MagmaCube` answer
+    /// the constant `1.0f` (`@0-1`). `None` is the `Entity` default — the level's answer at the eye
+    /// cell ([`light_magic_value`]), which [`Senses::light`] carries. Read only by
+    /// `Monster.updateNoActionTime`, so only a non-`Raider` [`Row::monster`] kind's row carries one.
+    pub light_magic: Option<f32>,
 }
 
 /// `LeapAtTargetGoal.canUse`'s distance band on the squared distance to the target: at least four
@@ -335,6 +346,26 @@ const fn monster_name(name: &str) -> bool {
     false
 }
 
+/// The kinds whose class extends `Raider` in the 26.2 jar, read off the same `extends` chains:
+/// `Witch` and `Ravager` directly, the illagers through `AbstractIllager` — `Pillager` and
+/// `Vindicator` directly, `Evoker` and `Illusioner` through `SpellcasterIllager`. `Raider`
+/// overrides `updateNoActionTime`, so these kinds take its unconditional two rather than
+/// `Monster`'s light-gated one; the list is the whole hierarchy, as [`MONSTER_KINDS`] is.
+const RAIDER_KINDS: &[&str] = &[
+    "minecraft:evoker", "minecraft:illusioner", "minecraft:pillager", "minecraft:ravager",
+    "minecraft:vindicator", "minecraft:witch",
+];
+
+/// Whether the kind `kind()` is asked for is one of [`RAIDER_KINDS`].
+const fn raider_name(name: &str) -> bool {
+    let mut i = 0;
+    while i < RAIDER_KINDS.len() {
+        if named(name, RAIDER_KINDS[i]) { return true; }
+        i += 1;
+    }
+    false
+}
+
 const fn kind(name: &str, goals: &'static [Slot]) -> Row {
     let row = line(b"kind", 1, name.as_bytes());
     let mut melee = false;
@@ -364,6 +395,8 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         flying: false,
         monster: monster_name(name),
         finalize_spawn: &[],
+        raider: raider_name(name),
+        light_magic: None,
     }
 }
 
@@ -407,10 +440,11 @@ pub const BAT: Row = kind("minecraft:bat", &[]);
 /// Its target goals, which the caller's foe slice stands in for: Bee$BeeHurtByOtherGoal(1) Bee$BeeBecomeAngryTargetGoal(2) ResetUniversalAngerTargetGoal(3).
 pub const BEE: Row = kind("minecraft:bee", &[]);
 
-/// `EntityTypes.BLAZE`.
+/// `EntityTypes.BLAZE`: `Blaze.getLightLevelDependentMagicValue` answers the constant `1.0f` (`@0-1`),
+/// so `Monster.updateNoActionTime`'s two extra `noActionTime` land every tick, in light or dark.
 /// No other goal its selectors hold has a row yet: Blaze$BlazeAttackGoal(4) MoveTowardsRestrictionGoal(5) WaterAvoidingRandomStrollGoal(7) LookAtPlayerGoal(8) RandomLookAroundGoal(8).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1) NearestAttackableTargetGoal(2).
-pub const BLAZE: Row = kind("minecraft:blaze", &[]);
+pub const BLAZE: Row = Row { light_magic: Some(1.0), ..kind("minecraft:blaze", &[]) };
 
 /// `EntityTypes.BOGGED`: `AbstractSkeleton.registerGoals`'s row: `Stroll` at 5.
 /// No other goal its selectors hold has a row yet: RestrictSunGoal(2) FleeSunGoal(3) AvoidEntityGoal(3) LookAtPlayerGoal(6) RandomLookAroundGoal(6).
@@ -741,6 +775,9 @@ pub const WARDEN: Row = kind("minecraft:warden", &[]);
 /// `EntityTypes.WITCH`: `Witch.registerGoals`'s row: `Stroll` at 2.
 /// No other goal its selectors hold has a row yet: FloatGoal(1) RangedAttackGoal(2) LookAtPlayerGoal(3) RandomLookAroundGoal(3).
 /// Its target goals, which the caller's foe slice stands in for: HurtByTargetGoal(1).
+/// Her chain dispatches `Raider.updateNoActionTime` — the two extra `noActionTime` land every tick,
+/// in light or dark — and `Raider.aiStep @120-122` zeroes the count while her target is a player or
+/// an iron golem, which no schedule here holds.
 pub const WITCH: Row = kind("minecraft:witch", &[slot(2, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 })]);
 
 /// `EntityTypes.WITHER`.
@@ -1384,6 +1421,21 @@ pub fn daylight(world: &impl World, eye: BlockPos, top: i32) -> (bool, bool) {
     (i32::from(level) >= DAYLIGHT, level == crate::light::MAX)
 }
 
+/// `LevelReader.getLightLevelDependentMagicValue` `@0-36`, which `Entity.getLightLevelDependentMagicValue`
+/// `@0-42` asks at the eye cell: the raw brightness over fifteen, `f`, turned by `f / (4.0f - 3.0f * f)`
+/// and lerped from the dimension's ambient light to one — the jar pushes `ambientLight`, `f3`, `1.0f`
+/// into `Mth.lerp`, and `Mth.lerp(a, b, c)` reads `b + a * (c - b)`, so the value is
+/// `f3 + ambient * (1.0f - f3)`. The brightness is `getMaxLocalRawBrightness`: `LevelLightEngine.getRawBrightness`
+/// answers `max(block light, sky light - sky darken)`, and the law carries no block light, so the
+/// caller passes the sky's own level at the cell less the darken, floored at zero. `Monster.updateNoActionTime`
+/// `@0-22` reads the value against `0.5f`; with no ambient light that is a brightness of thirteen
+/// ([`DAYLIGHT`]), twelve sitting exactly on it and not passing.
+pub fn light_magic_value(brightness: i32, ambient_light: f32) -> f32 {
+    let f = brightness as f32 / 15.0f32;
+    let f3 = f / (4.0f32 - 3.0f32 * f);
+    f3 + ambient_light * (1.0f32 - f3)
+}
+
 /// `Entity.igniteForSeconds(8.0f)` as `igniteForTicks(Mth.floor(8.0f * 20.0f))` spells it: the fire
 /// a kind tagged `BURN_IN_DAYLIGHT` catches in the sun. Lava's `igniteForSeconds(15.0f)` is 300.
 pub const SUN_FIRE_TICKS: i32 = 160;
@@ -1699,6 +1751,11 @@ pub struct Senses<'a> {
     /// `Level.isBrightOutside()` and `Level.canSeeSky(blockPosition())` at the body's eye:
     /// the day the sky leaves and the column the sky reaches.
     pub sky: (bool, bool),
+    /// `Entity.getLightLevelDependentMagicValue` at the body's eye cell, before the kind's own
+    /// override ([`Row::light_magic`]): the level's answer ([`light_magic_value`]) over the sky's
+    /// level at the eye less the sky's darken — block light is not modeled, no scenario source
+    /// lights a cell the sky does not reach. `Monster.updateNoActionTime` reads it against `0.5f`.
+    pub light: f32,
     /// The bodies `Sensing` holds, which a melee, a leap or a shot spends its target on.
     pub foes: &'a [Body],
 }
@@ -1917,14 +1974,27 @@ impl Mob {
         self.tick_count += 1;                                        // ServerLevel.tickNonPassenger
         self.game_time += 1;                                         // Level.tick
         self.no_action_time += 1;                                    // Mob.serverAiStep
-        // `Monster.aiStep`'s `updateNoActionTime`, which the jar runs before `super.aiStep`
-        // reaches `serverAiStep`: a kind in the `Monster` hierarchy adds two more on every tick
-        // the light's magic value passes `0.5f` — the same gate [`daylight`]'s first answer
-        // models for the burn, read at the eye before the move. The idle clock is what
-        // `RandomStrollGoal.canUse`'s `checkNoActionTime` gate reads against its hundred, so a
-        // monster in daylight reaches the gate a third of the way there.
-        if self.row.monster && s.sky.0 {
-            self.no_action_time += 2;                                // Monster.updateNoActionTime
+        // `Monster.aiStep @0-12`'s `updateNoActionTime`, which the jar runs before `super.aiStep`
+        // reaches `serverAiStep`: a kind in the `Monster` hierarchy ([`Row::monster`]) adds two
+        // more on every tick the light's magic value passes `0.5f` (`Monster.updateNoActionTime
+        // @0-22`) — read as the value itself, not as the burn's daylight boolean:
+        // `Entity.getLightLevelDependentMagicValue @0-42` at the eye cell, the kind's override
+        // ([`Row::light_magic`]) answering first, else the level's answer ([`Senses::light`],
+        // [`light_magic_value`]). A `Raider` ([`Row::raider`]) dispatches
+        // `Raider.updateNoActionTime @0-10` instead, which adds the two unconditionally, the
+        // light never read. The idle clock is what `RandomStrollGoal.canUse`'s `checkNoActionTime`
+        // gate reads against its hundred; `LivingEntity.hurtServer @53-55` zeroes it on every hurt
+        // and `Mob.checkDespawn` zeroes it near a player (`SimWorld::think`,
+        // `SimWorld::apply_living_hurt`), so a body hurt every tick never reaches the gate.
+        // `Mob::tick`'s steered path passes `Senses::default()` — no light there, so a plain
+        // `Monster` keeps its one on that path, as before.
+        if self.row.monster {
+            if self.row.raider {
+                self.no_action_time += 2;                            // Raider.updateNoActionTime
+            } else {
+                let magic = self.row.light_magic.unwrap_or(s.light);
+                if magic > 0.5f32 { self.no_action_time += 2; }      // Monster.updateNoActionTime
+            }
         }
         let whole = ai_turn(self.tick_count, self.id);
         let mut jump = false;

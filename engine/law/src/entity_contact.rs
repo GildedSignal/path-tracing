@@ -1006,11 +1006,12 @@ pub fn wet_sponge_on_place(
     ))
 }
 
-/// A level's environment attributes, the three the contact rules read. 26.2 moved most dimension game rules
+/// A level's environment attributes, the four the contact rules read. 26.2 moved most dimension game rules
 /// into the level's attribute system (`Level.environmentAttributes()`); a dimension's
 /// `data/minecraft/dimension_type/*.json` names the values, and an attribute the file omits keeps the
 /// registry's default. The bed's rule (`BedBlock.useWithoutItem @154-174`), the anchor's licence
-/// (`RespawnAnchorBlock.canSetSpawn @1-17`) and the wet sponge's dry (`WetSpongeBlock.onPlace @0-17`) read it.
+/// (`RespawnAnchorBlock.canSetSpawn @1-17`) and the wet sponge's dry (`WetSpongeBlock.onPlace @0-17`) read it,
+/// and [`crate::mob::light_magic_value`] lerps from `ambient_light`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DimensionSurface {
     /// `gameplay/bed_rule`: default `BedRule.CAN_SLEEP_WHEN_DARK` (`@873-891`).
@@ -1019,20 +1020,24 @@ pub struct DimensionSurface {
     pub respawn_anchor_works: bool,
     /// `gameplay/water_evaporates`: default `false`, syncable (`@858-870`).
     pub water_evaporates: bool,
+    /// `ambient_light`: `DimensionType.ambientLight()`, the floor [`crate::mob::light_magic_value`]
+    /// lerps from — `LevelReader.getLightLevelDependentMagicValue @22-36` reads it off the dimension
+    /// type. The registry default is `0.0`; the three files name `0.0`, `0.1` and `0.25`.
+    pub ambient_light: f32,
 }
 
 impl DimensionSurface {
     /// `overworld`: `bed_rule {can_set_spawn: always, can_sleep: when_dark}`; the other two attributes are
-    /// omitted, so the registry's defaults stand.
+    /// omitted, so the registry's defaults stand. `ambient_light: 0.0`.
     pub const OVERWORLD: Self =
-        Self { bed_rule: crate::player::death::BedRule::CAN_SLEEP_WHEN_DARK, respawn_anchor_works: false, water_evaporates: false };
+        Self { bed_rule: crate::player::death::BedRule::CAN_SLEEP_WHEN_DARK, respawn_anchor_works: false, water_evaporates: false, ambient_light: 0.0 };
     /// `the_nether`: `bed_rule {can_set_spawn: never, can_sleep: never, explodes: true}`,
-    /// `respawn_anchor_works: true`, `water_evaporates: true`.
+    /// `respawn_anchor_works: true`, `water_evaporates: true`, `ambient_light: 0.1`.
     pub const NETHER: Self =
-        Self { bed_rule: crate::player::death::BedRule::EXPLODES, respawn_anchor_works: true, water_evaporates: true };
-    /// `the_end`: the nether's bed rule, and the overworld's other two.
+        Self { bed_rule: crate::player::death::BedRule::EXPLODES, respawn_anchor_works: true, water_evaporates: true, ambient_light: 0.1 };
+    /// `the_end`: the nether's bed rule, the overworld's other two attributes, `ambient_light: 0.25`.
     pub const END: Self =
-        Self { bed_rule: crate::player::death::BedRule::EXPLODES, respawn_anchor_works: false, water_evaporates: false };
+        Self { bed_rule: crate::player::death::BedRule::EXPLODES, respawn_anchor_works: false, water_evaporates: false, ambient_light: 0.25 };
 }
 
 #[cfg(test)]

@@ -6555,9 +6555,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             let c = self.living_cold_ref(i);
             (c.kind, c.mind_idx, c.dragon_idx)
         };
-        // `LivingEntity.hurtServer` zeroes `noActionTime` after its three early outs and before
-        // its invulnerability gate, so even a blow the invulnerable time refuses still resets the
-        // idle clock the stroll gate reads.
+        // `LivingEntity.hurtServer @53-55` zeroes `noActionTime` after its three early outs and
+        // before its invulnerability gate, so even a blow the invulnerable time refuses still
+        // resets the idle clock the stroll gate reads — a body hurt every tick (lava, fire)
+        // never accumulates the count `RandomStrollGoal.canUse` gates on.
         if let Some(m_idx) = mind_idx {
             self.living_minds.get_mut(m_idx).expect("living mind").no_action_time = 0;
         }
@@ -8711,6 +8712,15 @@ impl<'a, W: World> SimWorld<'a, W> {
             has_target_selector: false, // set by `Mob::think` from the schedule's targets
             on_fire,
             sky: crate::mob::daylight(&self.world, eye, self.max_y),
+            // `Entity.getLightLevelDependentMagicValue @0-42` at the eye cell: the sky's own level
+            // there less the sky's darken, floored at zero (`LevelLightEngine.getRawBrightness`
+            // answers `max(block, sky - darken)`; block light is not modeled — no scenario source
+            // lights a cell the sky does not reach), over the dimension's ambient light.
+            light: {
+                let sky = crate::mob::sky_level(&self.world, eye, self.max_y);
+                let darken = crate::weather::day::sky_darken(self.day_time);
+                crate::mob::light_magic_value((i32::from(sky) - darken).max(0), self.dimension.ambient_light)
+            },
             foes: &foes,
         };
         self.entities.record_slot(eidx);

@@ -350,20 +350,21 @@ fn a_wet_sponge_dries_where_water_evaporates() {
 
 // `data/minecraft/dimension_type/{overworld,the_nether,the_end}.json`'s `attributes`, and the
 // registry defaults a dimension that omits one keeps (`EnvironmentAttributes.<clinit>`:
-// `WATER_EVAPORATES @858-870`, `BED_RULE @873-891`, `RESPAWN_ANCHOR_WORKS @894-913`).
+// `WATER_EVAPORATES @858-870`, `BED_RULE @873-891`, `RESPAWN_ANCHOR_WORKS @894-913`), with each
+// file's own `ambient_light` (`0.0`, `0.1`, `0.25`), which `DimensionType.ambientLight()` answers.
 #[test]
-fn a_dimension_carries_the_three_attributes() {
+fn a_dimension_carries_the_four_attributes() {
     assert_eq!(
         DimensionSurface::OVERWORLD,
-        DimensionSurface { bed_rule: BedRule::CAN_SLEEP_WHEN_DARK, respawn_anchor_works: false, water_evaporates: false }
+        DimensionSurface { bed_rule: BedRule::CAN_SLEEP_WHEN_DARK, respawn_anchor_works: false, water_evaporates: false, ambient_light: 0.0 }
     );
     assert_eq!(
         DimensionSurface::NETHER,
-        DimensionSurface { bed_rule: BedRule::EXPLODES, respawn_anchor_works: true, water_evaporates: true }
+        DimensionSurface { bed_rule: BedRule::EXPLODES, respawn_anchor_works: true, water_evaporates: true, ambient_light: 0.1 }
     );
     assert_eq!(
         DimensionSurface::END,
-        DimensionSurface { bed_rule: BedRule::EXPLODES, respawn_anchor_works: false, water_evaporates: false }
+        DimensionSurface { bed_rule: BedRule::EXPLODES, respawn_anchor_works: false, water_evaporates: false, ambient_light: 0.25 }
     );
 
     // The rules a row decides, as the jar's own enum: `BedRule$Rule.test @0-54` answers ALWAYS true,
