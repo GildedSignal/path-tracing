@@ -2358,7 +2358,7 @@ fn travel(world: &impl World, m: &mut Mob, rest: bool) {
     m.velocity = m.velocity.plus(input);
     let known = rest && medium == body::Fluid::Air && !m.moving() && m.velocity.y <= 0.0;
     let (step, on_ground) = (m.row.step, m.on_ground);
-    let moved = body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut m.position, &mut m.velocity, medium, f, grip,
+    let moved = body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut m.position, &mut m.velocity, medium, f, grip, None,
         |w| if known { Vec3::new(w.x, 0.0, w.z) } else { sweep::collide(world, bounds, CollisionContext::empty(bounds.min.y), w, || on_ground, step) },
         |p| body::speed_factor(world.block(block_pos(p)), world.block(body::below_cell(p))),
         // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy` after the move.

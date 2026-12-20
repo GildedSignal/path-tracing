@@ -2749,25 +2749,19 @@ pub const fn honey_is_sliding_down(
     abs_dx + HONEY_EPSILON > reach || abs_dz + HONEY_EPSILON > reach
 }
 
-/// One slide's write: the velocity the tick leaves, and whether the fall distance is reset.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HoneySlide {
-    pub velocity: Vec3,
-    pub reset_fall_distance: bool,
-}
-
 /// `HoneyBlock.doSlideMovement@0-98`: a slide that began faster than `-0.13` (through
 /// `getOldDeltaY`) keeps its horizontal speed scaled by `-0.05 / old` and takes
-/// `getNewDeltaY(-0.05)` vertically, resetting nothing (`@19-66`); a slower one takes the same
-/// vertical speed with its horizontal speed untouched and resets the fall distance (`@69-97`).
-pub fn honey_slide(v: Vec3) -> HoneySlide {
+/// `getNewDeltaY(-0.05)` vertically (`@19-66`); a slower one takes the same vertical speed
+/// with its horizontal speed untouched (`@69-91`). Both branches converge at `@94` on
+/// `resetFallDistance()` — the fall distance is always reset, so the caller resets it.
+pub fn honey_slide(v: Vec3) -> Vec3 {
     let old = honey_old_delta_y(v.y);
     let y = honey_new_delta_y(-HONEY_THROTTLE);
     if old < -HONEY_SLIDE_STARTS {
         let f = -HONEY_THROTTLE / old;
-        HoneySlide { velocity: Vec3::new(v.x * f, y, v.z * f), reset_fall_distance: false }
+        Vec3::new(v.x * f, y, v.z * f)
     } else {
-        HoneySlide { velocity: Vec3::new(v.x, y, v.z), reset_fall_distance: true }
+        Vec3::new(v.x, y, v.z)
     }
 }
 

@@ -3000,6 +3000,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             CellState::Falling(_) => {
                 self.schedule_block_tick(pos, BlockTickKind::FallingBlock, 2);
             }
+            CellState::Scaffolding(_) => {
+                self.schedule_block_tick(pos, BlockTickKind::Scaffolding, place::SCAFFOLDING_TICK_DELAY);
+            }
             CellState::RedstoneWire { .. } if old_cell.block() != new_cell.block() => {
                 self.update_redstone_wire(queue.as_deref_mut(), pos);
                 for dir in [Direction::Up, Direction::Down] {
@@ -5240,8 +5243,15 @@ impl<'a, W: World> SimWorld<'a, W> {
                 if matches!(cell.kind(), CellState::Scaffolding(_)) {
                     let next = place::scaffolding_state(self, pos, cell);
                     if !place::scaffolding_supported(next) {
-                        self.spawn_falling_block(pos, cell);
-                        self.set_cell_with_flags(pos, StateId::AIR, update_flags::ALL);
+                        // `ScaffoldingBlock.tick @44-98`: a cell whose new distance is 7 falls as a
+                        // FallingBlockEntity only when its old distance was already 7; one that was
+                        // nearer is destroyed with its drop (`destroyBlock(pos, true)`).
+                        if cell.get("distance") == Some("7") {
+                            self.spawn_falling_block(pos, next);
+                            self.set_cell_with_flags(pos, StateId::AIR, update_flags::ALL);
+                        } else {
+                            self.destroy_block(pos, true);
+                        }
                     } else if next != cell {
                         self.set_cell_with_flags(pos, next, update_flags::ALL);
                     }
@@ -7625,6 +7635,44 @@ impl<'a, W: World> SimWorld<'a, W> {
         if boat.apply_controls && boat.body.boat.velocity.y == 0.0 {
             boat.body.boat.velocity.y += 0.0;
         }
+        // `Entity.move`'s `checkInsideBlocks`, on the box the move ended in, deflated by `1e-5`:
+        // `HoneyBlock.entityInside` asks `isSlidingDown` and, on a yes, `doSlideMovement`
+        // throttles the fall to a slide down the cell's face; `maybeDoSlideEffects` then spends
+        // two draws of the level's random for a body `honey_slide_effects_for` names.
+        {
+            let bb = crate::boat::boat_aabb(boat.body.boat.position).deflate(1.0e-5);
+            let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
+            let half_width = (crate::boat::BOAT_WIDTH / 2.0) as f64;
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        let pos = [x, y, z];
+                        if self.world.hook_block(pos).inside != Inside::Honey { continue; }
+                        let abs_dx = (pos[0] as f64 + 0.5 - boat.body.boat.position.x).abs();
+                        let abs_dz = (pos[2] as f64 + 0.5 - boat.body.boat.position.z).abs();
+                        if !crate::block_hooks::honey_is_sliding_down(
+                            boat.body.on_ground,
+                            boat.body.boat.position.y,
+                            pos[1],
+                            boat.body.boat.velocity.y,
+                            abs_dx,
+                            abs_dz,
+                            half_width,
+                        ) { continue; }
+                        let slide = crate::block_hooks::honey_slide(boat.body.boat.velocity);
+                        boat.body.boat.velocity = slide;
+                        self.entities.set_fall_distance(eidx, 0.0);
+                        if crate::block_hooks::honey_slide_effects_for(false, false, false, true) {
+                            let draws = [
+                                self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE),
+                                self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE),
+                            ];
+                            let _ = crate::block_hooks::honey_slide_effects(draws, false);
+                        }
+                    }
+                }
+            }
+        }
         *self.boat_cold.get_mut(payload).expect("boat cold") = boat;
         self.entities.set_pos(eidx, boat.body.boat.position);
         self.entities.set_vel(eidx, boat.body.boat.velocity);
@@ -8173,6 +8221,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             self.entities.set_vel(eidx, cur_vel);
             let jump = self.think(i);
             let f = self.entities.flags[slot];
+            let prev_pos = self.entities.pos(eidx);
             if !f.has(EntityFlags::NO_PHYSICS) && f.has(EntityFlags::APPLY_GRAVITY) {
                 let bounds = self.entities.aabb(eidx);
                 let pos0 = self.entities.pos(eidx);
@@ -8198,7 +8247,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 // `LivingEntity.onClimbable`, the water arm's `horizontalCollision && …` half.
                 let here = block_pos(pos0);
                 let grip = crate::climb::Surface::of(&self.cell(here).model_block(), &ground, &self.cell([here[0], here[1] - 1, here[2]]).model_block(), false).grip;
-                let (mut position, mut velocity, fall) = (pos0, vel0, self.entities.fall_distance[slot]);
+                let (mut position, mut velocity, mut fall) = (pos0, vel0, self.entities.fall_distance[slot]);
                 let (mut input, mut yaw) = (Vec3::default(), self.entities.yaw[slot]);
                 let mut flying = false;
                 let mut mind_tick_count = 0i32;
@@ -8218,6 +8267,29 @@ impl<'a, W: World> SimWorld<'a, W> {
                 velocity = Self::apply_current(lava_current, velocity, if self.fast_lava { 0.007 } else { 0.0023333333333333335 });
                 if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
                 velocity = velocity.plus(input);
+                // `Entity.move`'s opening: the multiplier a cell wrote onto the body
+                // (`stuckSpeedMultiplier`, from `Entity.makeStuckInBlock`) cuts this move and
+                // spends the velocity; `makeStuckInBlock` also reset the fall distance when it
+                // wrote the multiplier. The cells the body's box stands in answer it through
+                // `climb::Surface::keep_of` — the same row `checkInsideBlocks` asked at the end
+                // of the last move.
+                let stuck = {
+                    let bb = bounds.deflate(1.0e-5);
+                    let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
+                    let mut found = None;
+                    'stuck: for x in lo[0]..=hi[0] {
+                        for y in lo[1]..=hi[1] {
+                            for z in lo[2]..=hi[2] {
+                                if let Some(keep) = crate::climb::Surface::keep_of(&self.cell([x, y, z]).model_block(), false) {
+                                    found = Some(keep);
+                                    break 'stuck;
+                                }
+                            }
+                        }
+                    }
+                    found
+                };
+                if stuck.is_some() { fall = 0.0; }
                 // `Ghast.travel` → `travelFlying`: no gravity, a flat drag (0.8f in water, 0.5
                 // in lava, 0.91f in air — the f32 values the jar's `scale` takes, widened to
                 // f64) after the move, where `travelInAir` takes `Attributes.GRAVITY` and the
@@ -8233,7 +8305,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     velocity = velocity.scale(drag);
                     m
                 } else {
-                    crate::basis::body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut position, &mut velocity, medium, friction, grip,
+                    crate::basis::body::travel_in(crate::basis::sweep::BUILD_DELTA, &mut position, &mut velocity, medium, friction, grip, stuck,
                         |w| self.swept_move(bounds, w, fall),
                         |p| crate::basis::body::speed_factor(self.cell(block_pos(p)).model_block(), self.cell(crate::basis::body::below_cell(p)).model_block()),
                         // `restituteMovementAfterCollisions` reads the state at `getOnPosLegacy`, after the move.
@@ -8324,20 +8396,61 @@ impl<'a, W: World> SimWorld<'a, W> {
             // and then hurts it for four (`Entity.lavaHurt`), once per cell, so a pool pays the hit's
             // hold rather than its depth. The burn sound is the living body's: `applyEffectsFromBlocks`
             // stops its ops once the health is gone (`core`'s collector breaks on the same line).
+            // A berry bush past age 0 hurts a body that moved (`SweetBerryBushBlock.entityInside`,
+            // `growth::berry_hurts`), and a honey cell slides a falling body down its face
+            // (`HoneyBlock.entityInside` → `doSlideMovement`).
             {
                 let bb = self.entities.aabb(eidx).deflate(1.0e-5);
                 let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
+                let moved = prev_pos.minus(self.entities.pos(eidx));
+                let half_width = (self.entities.half_w[slot] * 2.0) as f64 / 2.0;
                 for x in lo[0]..=hi[0] {
                     for y in lo[1]..=hi[1] {
                         for z in lo[2]..=hi[2] {
-                            let fluid = self.cell([x, y, z]).model_block().fluid;
-                            if !matches!(fluid.kind, FluidKind::Lava { .. }) {
+                            let pos = [x, y, z];
+                            let block = self.cell(pos).model_block();
+                            let fluid = block.fluid;
+                            if matches!(fluid.kind, FluidKind::Lava { .. }) {
+                                let next_fire = self.entities.fire_ticks[slot].max(crate::mob::LAVA_FIRE_TICKS);
+                                self.entities.set_fire_ticks(eidx, next_fire);
+                                if self.apply_living_hurt(i, 4.0) && self.living_alive(i) {
+                                    self.entities.rng_mut(eidx).next_float_tagged(DrawKind::Cosmetic);
+                                }
                                 continue;
                             }
-                            let next_fire = self.entities.fire_ticks[slot].max(crate::mob::LAVA_FIRE_TICKS);
-                            self.entities.set_fire_ticks(eidx, next_fire);
-                            if self.apply_living_hurt(i, 4.0) && self.living_alive(i) {
-                                self.entities.rng_mut(eidx).next_float_tagged(DrawKind::Cosmetic);
+                            match block.inside {
+                                Inside::BerryBush { hurt: true } => {
+                                    if crate::growth::berry_hurts(self.cell(pos), moved) && self.living_alive(i) {
+                                        self.apply_living_hurt(i, 1.0);
+                                    }
+                                }
+                                Inside::Honey => {
+                                    let vel = self.entities.vel(eidx);
+                                    let abs_dx = (pos[0] as f64 + 0.5 - self.entities.pos(eidx).x).abs();
+                                    let abs_dz = (pos[2] as f64 + 0.5 - self.entities.pos(eidx).z).abs();
+                                    let on_ground = self.entities.flags[slot].has(EntityFlags::ON_GROUND);
+                                    if crate::block_hooks::honey_is_sliding_down(
+                                        on_ground,
+                                        self.entities.pos(eidx).y,
+                                        pos[1],
+                                        vel.y,
+                                        abs_dx,
+                                        abs_dz,
+                                        half_width,
+                                    ) {
+                                        let slide = crate::block_hooks::honey_slide(vel);
+                                        self.entities.set_vel(eidx, slide);
+                                        self.entities.set_fall_distance(eidx, 0.0);
+                                        if crate::block_hooks::honey_slide_effects_for(true, false, false, false) {
+                                            let draws = [
+                                                self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE),
+                                                self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE),
+                                            ];
+                                            let _ = crate::block_hooks::honey_slide_effects(draws, false);
+                                        }
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -9359,6 +9472,43 @@ impl<'a, W: World> SimWorld<'a, W> {
                 self.queue_block_event(pos, block_id, crate::containers::EVENT_SET_OPEN_COUNT, view.count);
             }
             return Some(crate::interact::HandUse::Answered);
+        }
+        // `SweetBerryBushBlock.useWithoutItem@0-141`: a bush past its first age is picked — the
+        // harvest loot table `harvest/sweet_berry_bush` drops sweet berries as item bodies
+        // (`Block.popResource` per stack, three jitter doubles each from the level's random),
+        // the sound's pitch is one draw of the level's random (`0.8 + 0.4 * nextFloat`), and the
+        // age is written back to 1 at flag 2. The table's own `random_sequence` is a separate
+        // stream (`RandomSequences`), so its uniform count roll spends nothing of the level's.
+        {
+            let cell = self.cell(pos);
+            if cell.block().name() == "sweet_berry_bush" {
+                let age = cell.get("age").and_then(|a| a.parse::<i32>().ok()).unwrap_or(0);
+                if age > 1 {
+                    // Pool 1 (age 3): one stack of one berry. Pool 2: one stack of a uniform
+                    // 1-2 count, rolled on the table's own `RandomSequences` stream.
+                    if age == 3 { self.pop_item(pos, "minecraft:sweet_berries"); }
+                    let key = crate::math::seed_from_hash_of_parts(&[b"minecraft:harvest/sweet_berry_bush"]);
+                    let seq = if let Some(p) = self.random_sequences.iter().position(|(k, _)| *k == key) {
+                        &mut self.random_sequences[p].1
+                    } else {
+                        let rng = crate::math::Xoroshiro128pp::from_sequence_parts(
+                            self.world_seed,
+                            &[b"minecraft:harvest/sweet_berry_bush"],
+                        );
+                        self.random_sequences.push((key, rng));
+                        &mut self.random_sequences.last_mut().expect("just pushed").1
+                    };
+                    let count = 1.0 + seq.next_float() as f64;
+                    for _ in 0..(count as i32) {
+                        self.pop_item(pos, "minecraft:sweet_berries");
+                    }
+                    // The sound's pitch: `0.8 + 0.4 * nextFloat`, one draw of the level's random.
+                    self.random.next_float();
+                    let picked = cell.with("age", "1");
+                    self.set_cell_with_flags(pos, picked, 2);
+                    return Some(crate::interact::HandUse::Answered);
+                }
+            }
         }
         let look = Direction::from_y_rot(yaw as f64);
         let ctx = crate::interact::UseOnContext { pos, hand, is_client_side: false, look };

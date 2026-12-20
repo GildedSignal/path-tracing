@@ -587,13 +587,15 @@ pub fn berry_picked(cell: StateId, r: &mut impl RandomSource) -> Option<Writes> 
     Some(Writes { own: Some(set(cell, "age", 1)), above: None, own_flag: 2, above_flag: 0 })
 }
 
-/// `SweetBerryBushBlock.entityInside@116-174`: a bush past age 0 hurts a body that barely moved —
-/// `x² + z² > 0` on the move it was given and both `|dx|` and `|dz|` under [`BERRY_BRUSH`], for `1.0`.
-/// The stuck multiplier `(0.8, 0.75, 0.8)` is the body's row (`climb::Surface::keep_of`), answered for
-/// every cell the body stands in; the hurt is this cell's own.
+/// `SweetBerryBushBlock.entityInside@116-174`: a bush past age 0 hurts a body that moved —
+/// `horizontalDistanceSqr > 0` on the move it was given and `|dx| >= 0.003` or `|dz| >= 0.003`
+/// ([`BERRY_BRUSH`] as the jar's float widens it), for `1.0` (`@144-159`: `ifge` on either axis
+/// falls through to the hurt; only both under skip it). The stuck multiplier `(0.8, 0.75, 0.8)`
+/// is the body's row (`climb::Surface::keep_of`), answered for every cell the body stands in;
+/// the hurt is this cell's own.
 pub fn berry_hurts(cell: StateId, moved: Vec3) -> bool {
     let (x, z) = (moved.x, moved.z);
-    value(cell, "age").is_some_and(|age| age != 0) && x * x + z * z > 0.0 && x.abs() < BERRY_BRUSH && z.abs() < BERRY_BRUSH
+    value(cell, "age").is_some_and(|age| age != 0) && x * x + z * z > 0.0 && (x.abs() >= BERRY_BRUSH || z.abs() >= BERRY_BRUSH)
 }
 
 /// The stream a vine's tick draws from: [`RandomSource`]'s three and the one bit `nextBoolean` spends,
