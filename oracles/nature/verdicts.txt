@@ -302,7 +302,7 @@ end_crystal_arrow_wide-min.txt PASS
 end_crystal_arrow_wide.txt PASS
 enderman_in_water-min-min.txt PASS
 enderman_in_water-min.txt PASS
-enderman_in_water.txt FAIL
+enderman_in_water.txt PASS
 enderman_still-min.txt PASS
 enderman_still.txt PASS
 fence_beside_fence_gate.txt PASS
