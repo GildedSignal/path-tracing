@@ -5679,12 +5679,22 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             // `NoteBlock.neighborChanged` @0-59: the `POWERED` edge is `redstone::edge` at delay
             // zero — the write lands in the tick that hears it, flags `3` on both edges — and the
-            // note sounds on the rising edge only (`redstone::note::power_edge`).
+            // note sounds on the rising edge only (`redstone::note::power_edge`). The sound is
+            // `playNote`'s `blockEvent`, which `Level.blockEvent` answers synchronously, so
+            // `triggerEvent`'s `playSeededSound` spends its `nextLong` on the level's random here,
+            // before the write, as the jar spends it (`redstone::note::sound_draw_owed`).
             BlockTickKind::NoteBlock => {
-                if let Some((powered, _sounds)) = crate::redstone::note::power_edge(
+                if let Some((powered, sounds)) = crate::redstone::note::power_edge(
                     cell.on("powered"),
                     self.has_neighbor_signal(pos),
                 ) {
+                    if sounds {
+                        let instrument = cell.get("instrument").and_then(crate::redstone::note::index);
+                        let above_air = self.cell(Direction::Up.relative(pos)).is_air();
+                        if crate::redstone::note::sound_draw_owed(instrument, above_air) {
+                            self.random.next_long();
+                        }
+                    }
                     let next = cell.with_bool("powered", powered);
                     self.apply_set_cell(
                         queue.as_deref_mut(),

@@ -652,6 +652,23 @@ pub mod note {
             _ => Some((has_signal, has_signal)),
         }
     }
+
+    /// `NoteBlock.playNote @16-49` and `triggerEvent @0-185`: whether the rising edge's note spends the
+    /// level's random. `playNote` runs only where the instrument's voice works from above or the cell over
+    /// the block is air; `Level.blockEvent` answers `triggerEvent` synchronously, and its
+    /// `playSeededSound(..., level.getRandom().nextLong())` spends one `nextLong` — two LCG steps. A custom
+    /// voice takes its sound from a skull block entity over the block, which the law does not hold, so it
+    /// sounds nothing and spends nothing.
+    #[inline]
+    pub const fn sound_draw_owed(instrument: Option<usize>, above_air: bool) -> bool {
+        match instrument {
+            Some(i) => {
+                let v = voice(i);
+                (works_above(v) || above_air) && !custom_sound(v)
+            }
+            None => false,
+        }
+    }
 }
 
 /// `CopperBulbBlock` (and `WeatheringCopperBulbBlock`): zero-delay rising-edge toggle,
