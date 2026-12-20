@@ -235,7 +235,7 @@ corner.txt PASS
 cow_drop_3-min.txt PASS
 cow_drop_3.txt PASS
 cow_fall_price.txt PASS
-cow_fling-min.txt FAIL
+cow_fling-min.txt PASS
 cow_fling.txt PASS
 cow_idle_400.txt PASS
 cow_idle_control.txt PASS
@@ -481,7 +481,7 @@ push_2.txt PASS
 pushes_cow-min.txt PASS
 pushes_cow.txt PASS
 pushes_torch_breaks.txt PASS
-rain_puts_out_fire.txt FAIL
+rain_puts_out_fire.txt PASS
 red_sand_h1.txt PASS
 red_sand_h16.txt PASS
 red_sand_h2.txt PASS
@@ -556,11 +556,11 @@ suspicious_sand_h40.txt PASS
 suspicious_sand_h5.txt PASS
 sweep_off_boxed_item.txt PASS
 through_wire.txt PASS
-thunder_start_fire.txt FAIL
-tnt_fuse_blast.txt FAIL
+thunder_start_fire.txt PASS
+tnt_fuse_blast.txt PASS
 tnt_primed-min.txt PASS
 tnt_primed.txt PASS
-tnt_redstone_prime.txt FAIL
+tnt_redstone_prime.txt PASS
 torch_and_lamp-min.txt PASS
 torch_and_lamp.txt PASS
 torch_clock-min.txt PASS
