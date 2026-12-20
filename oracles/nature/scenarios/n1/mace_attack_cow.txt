@@ -1,0 +1,13 @@
+# mace attack: a player swings a mace at a cow at full attack charge. `Player.attack` reads the held
+# item — the mace's own attack damage and its smash bonus on the fall distance — where the law's
+# swing is the hand's row with no item behind it, so the cow's `N` Health is where the two part.
+# The player is placed before the summon so the trace lists it as body 0 and the cow as body 1.
+box -3 -2 -3 18 8 18
+ticks 40
+seed 2526252625262526252
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 270 0
+at 0 summon minecraft:cow 9.5 1 8.5 0 0 0
+at 0 hold 0 minecraft:mace 1
+at 0 select 0
+at 25 attack 1

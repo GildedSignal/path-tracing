@@ -1,0 +1,11 @@
+# honey_block landing: a cow dropped eleven blocks onto a honey block's top face. `HoneyBlock.fallOn`
+# answers a landing differently from stone — the fall damage a living body takes is cut and the
+# landing sticks — so the cow's Health and its fall distance in the `N` lines are the mechanic,
+# against the same drop on the stone floor beside it.
+box -3 -2 -3 18 16 18
+ticks 60
+seed 6260626262626262626
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:honey_block
+at 0 summon minecraft:cow 8.5 12 8.5 0 0 0
+at 0 summon minecraft:cow 12.5 12 8.5 0 0 0

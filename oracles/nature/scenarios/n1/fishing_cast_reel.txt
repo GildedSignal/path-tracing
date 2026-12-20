@@ -1,0 +1,16 @@
+# fishing cast and reel: a player casts a fishing rod into a still pool and reels it back in.
+# `FishingRodItem.use` has two branches — the throw, which spawns the `FishingHook` body at the eye
+# with the constructor's own spread, and the retrieve, which discards it and wears the rod — and the
+# bobber's own tick flies it, lands it in the water and floats it. The `E` lines of the bobber and
+# the rod's wear are the mechanic.
+box -3 -2 -3 18 10 20
+ticks 80
+seed 1516151615161516151
+fill 0 0 0 15 0 15 minecraft:stone
+fill 2 1 4 14 1 16 minecraft:water
+at 0 player 8.5 1 2.5 0 0
+at 0 hold 0 minecraft:fishing_rod 1
+at 0 select 0
+at 1 look 0 15
+at 2 use main
+at 40 use main

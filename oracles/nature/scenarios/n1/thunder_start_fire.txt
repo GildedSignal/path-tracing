@@ -1,0 +1,20 @@
+# weather, thunder start: the same old fire on bare stone when the thunder command lands at tick 5.
+# The command writes raining and thundering at once; both levels ramp 0.01 a tick and
+# `isThundering` asks thunder level * rain level > 0.9, so the sky turns thundering about 95 ticks
+# later. This file's name lands it in the pool's region 0 — the world spawn — and its player stands
+# near the spawn, so the server's 49 spawning chunks around the spawn exist: `Util.shuffle` draws
+# 48 from the level random every tick (the `L` lines from tick 1; the law does not model this
+# shuffle — `player_zombie_two_hits` parts on it too), and once thundering each spawning chunk in
+# entity-ticking range (~25) draws the lightning roll `nextInt(100000)` (`tickThunder`), about
+# +25 steps a tick until six ticks after the clear. The fire's own tick at 31 asks `isNearRain`
+# and puts the fire out — the rain half of the thunder command. The weather is cleared at tick 105
+# and both levels are back under their thresholds before the end, so the next scenario the pool
+# runs in the same server inherits no sky.
+box -3 -2 -3 18 10 18
+ticks 190
+seed 3536353635363536353
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 set 8 1 8 minecraft:fire[age=15]
+at 0 player 8.5 1 5.5 0 0
+at 5 cmd weather thunder 400
+at 105 cmd weather clear 400

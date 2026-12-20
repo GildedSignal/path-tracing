@@ -1,0 +1,15 @@
+# fishing hook an entity: a player casts at a cow and reels in. The bobber's flight ends on the
+# cow's box instead of the water — `FishingHook` hooks the body it hits and rides it — and the
+# reel then pulls the hooked cow toward the player and wears the rod for a hooked body. The bobber's
+# `E` lines, the cow's velocity on the reel and the rod's wear are the mechanic.
+box -3 -2 -3 18 10 18
+ticks 80
+seed 1617161716171617161
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:cow 8.5 1 10.5 0 0 0
+at 0 player 8.5 1 4.5 0 0
+at 0 hold 0 minecraft:fishing_rod 1
+at 0 select 0
+at 1 look 0 10
+at 2 use main
+at 50 use main

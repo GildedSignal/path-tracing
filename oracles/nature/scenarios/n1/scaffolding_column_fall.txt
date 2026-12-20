@@ -1,0 +1,13 @@
+# scaffolding column fall: a three-high scaffolding column whose bottom cell is removed at tick 5.
+# The placement's own tick first relaxes the built states to the support read (`place::scaffolding_state`:
+# a vertical column on stone is all distance 0); the removal's neighbour updates then recompute the
+# cells above, find no support within the horizontal reach, and the unsupported cells break — nature
+# drops them as item bodies, so the `B` lines and the new `E` items are the mechanic.
+box -3 -2 -3 18 10 18
+ticks 60
+seed 1112111211121112111
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:scaffolding[distance=0,bottom=true]
+set 8 2 8 minecraft:scaffolding[distance=1,bottom=false]
+set 8 3 8 minecraft:scaffolding[distance=2,bottom=false]
+at 5 set 8 1 8 minecraft:air

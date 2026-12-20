@@ -1,0 +1,13 @@
+# sweet_berry_bush pick: a mature bush right-clicked with a stick in hand. `SweetBerryBushBlock`'s
+# use answers the click by dropping sweet berries as item bodies and writing the bush's own age
+# back down — the `B` line and the new `E` bodies are the mechanic; the law's hand has no row for
+# the bush's use, so what the game writes is what the verdict names.
+box -3 -2 -3 18 8 18
+ticks 40
+seed 1010101010101010101
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:sweet_berry_bush[age=3]
+at 0 player 8.5 1 6.5 0 0
+at 0 hold 0 minecraft:stick 1
+at 0 select 0
+at 5 use_on 8 1 8 up main

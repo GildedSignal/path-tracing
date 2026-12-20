@@ -1,0 +1,10 @@
+# TNT blast from a summoned primed TNT: the body falls to the floor, burns its fuse and explodes.
+# `PrimedTnt`'s own tick counts the fuse down and the blast then writes the crater and hurts the
+# bodies inside its radius — the `B` lines of the destroyed cells and the cow's `N` Health are the
+# mechanic.
+box -3 -2 -3 18 10 18
+ticks 120
+seed 3233323332323233323
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:cow 11.5 1 8.5 0 0 0
+at 0 summon minecraft:tnt 8.5 2 8.5 0 0 0

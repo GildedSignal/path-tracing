@@ -1,0 +1,14 @@
+# experience orbs from a player kill: a cow is brought to one health by a command and finished with
+# the player's own attack at full charge. The kill credits the player, so `LivingEntity.dropExperience`
+# spawns the orb bodies beside the cow's item drops; the orbs then follow the player inside their
+# radius and are collected on touch — the orb `E` lines and the player's own experience paths are
+# the mechanic. The player is placed before the summon so the trace lists it as body 0 and the cow
+# as body 1.
+box -3 -2 -3 18 8 18
+ticks 60
+seed 2122212221222122212
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 270 0
+at 0 summon minecraft:cow 9.5 1 8.5 0 0 0
+at 5 cmd damage @e[type=minecraft:cow,limit=1] 9 minecraft:generic
+at 25 attack 1
