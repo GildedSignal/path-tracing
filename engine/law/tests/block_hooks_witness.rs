@@ -1407,19 +1407,18 @@ fn a_honey_slide_needs_the_feet_inside_and_the_speed_under_the_gate() {
 }
 
 #[test]
-fn a_honey_slide_throttles_the_fast_fall_and_resets_the_slow_one() {
+fn a_honey_slide_throttles_the_fast_fall_and_keeps_the_slow_one() {
     // `doSlideMovement@19-66`: `getOldDeltaY(v.y) < -0.13` splits the write. A fall of `-0.4` reads
     // `-0.3282` and takes the throttle.
     let fast = honey_slide(Vec3::new(0.4, -0.4, -0.4));
     let scale = -HONEY_THROTTLE / honey_old_delta_y(-0.4);
-    assert_eq!(fast.velocity.x, 0.4 * scale);
-    assert_eq!(fast.velocity.z, -0.4 * scale);
-    assert_eq!(fast.velocity.y, honey_new_delta_y(-HONEY_THROTTLE));
-    assert!(!fast.reset_fall_distance);
+    assert_eq!(fast.x, 0.4 * scale);
+    assert_eq!(fast.z, -0.4 * scale);
+    assert_eq!(fast.y, honey_new_delta_y(-HONEY_THROTTLE));
     // `@69-94`: a fall of `-0.15` reads `-0.0730`, keeps the horizontal speed and resets the fall.
     let slow = honey_slide(Vec3::new(0.4, -0.15, -0.4));
-    assert_eq!(slow.velocity, Vec3::new(0.4, honey_new_delta_y(-HONEY_THROTTLE), -0.4));
-    assert!(slow.reset_fall_distance);
+    assert_eq!(slow, Vec3::new(0.4, honey_new_delta_y(-HONEY_THROTTLE), -0.4));
+    // `@94`: both branches end in `resetFallDistance()`; the caller resets it.
 }
 
 #[test]

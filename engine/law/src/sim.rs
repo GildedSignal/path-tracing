@@ -7417,10 +7417,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                             half_width,
                         ) { continue; }
                         let slide = crate::block_hooks::honey_slide(boat.body.boat.velocity);
-                        boat.body.boat.velocity = slide.velocity;
-                        if slide.reset_fall_distance {
-                            self.entities.set_fall_distance(eidx, 0.0);
-                        }
+                        boat.body.boat.velocity = slide;
+                        self.entities.set_fall_distance(eidx, 0.0);
                         if crate::block_hooks::honey_slide_effects_for(false, false, false, true) {
                             let draws = [
                                 self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE),
@@ -8181,10 +8179,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                                         half_width,
                                     ) {
                                         let slide = crate::block_hooks::honey_slide(vel);
-                                        self.entities.set_vel(eidx, slide.velocity);
-                                        if slide.reset_fall_distance {
-                                            self.entities.set_fall_distance(eidx, 0.0);
-                                        }
+                                        self.entities.set_vel(eidx, slide);
+                                        self.entities.set_fall_distance(eidx, 0.0);
                                         if crate::block_hooks::honey_slide_effects_for(true, false, false, false) {
                                             let draws = [
                                                 self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE),
