@@ -7874,7 +7874,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         // no scenario this tick answers witnesses it.
         if !arena.fight.dragon_killed {
             if let Some(di) = arena.dragon {
-                if self.living_health(di) <= 0.0 || !self.living_alive(di) {
+                if self.entities.health[self.living_ids[di].as_usize()] <= 0.0 || !self.entities.flag(self.living_ids[di], EntityFlags::ALIVE) {
                     arena.fight.dragon_killed = true;
                     let evaluator = crate::worldgen::EndDensityEvaluator::new(0i64);
                     let podium_y = evaluator.heightmap_at(arena.origin[0], arena.origin[2]);
@@ -7983,13 +7983,13 @@ impl<'a, W: World> SimWorld<'a, W> {
         if d.target.is_none() && d.phase == crate::dragon::Phase::HoldingPattern {
             let pos = self.entities.pos(eidx);
             let alive_crystals = (0..self.living_ids.len())
-                .filter(|&c| self.living_kind(c) == crate::crystal::END_CRYSTAL.name && !self.living_removed(c))
+                .filter(|&c| self.living_kind(c) == crate::crystal::END_CRYSTAL.name && !self.entities.is_removed(self.living_ids[c]))
                 .count() as i32;
             let evaluator = crate::worldgen::EndDensityEvaluator::new(0i64);
             // `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, (x,0,z)).getY()` is the first air
             // Y — one above the highest solid block `heightmap_at` returns.
             let heights = |x: i32, z: i32| evaluator.heightmap_at(x, z) + 1;
-            let rng = self.living_lcg_mut(i);
+            let rng = self.simple_lcg_mut(self.living_ids[i]);
             d.target = Some(d.find_new_target(rng, pos, heights, alive_crystals));
         } else if d.target.is_none() {
             // Non-holding phases fix the target at the position the phase first ticks at
