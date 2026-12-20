@@ -1,0 +1,7 @@
+# end_arena_wide-min: the smallest world that still parts where end_arena_wide.txt does (oracles/nature/shrink.sh)
+# signature: FAIL ender_dragon: nature has it, the law never made it
+# source: 5 lines, 0 cells; here: 4 lines, 0 cells
+dim the_end
+arena
+box -8 40 -8 8 100 8
+ticks 1
