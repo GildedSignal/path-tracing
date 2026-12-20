@@ -844,27 +844,26 @@ pub mod scheduled {
         Turn { announce: Announce::Front(facing), ..turn }
     }
 
-    /// `DispenserBlock.tick`: the scheduled turn runs `dispenseFrom` and clears `TRIGGERED`; the
-    /// neighbours hear the clear. The dispense itself is `containers`' row — a loot table and an
-    /// inventory — and is not this module's: what a **calendar** does with the turn is the field's
-    /// end, which is here.
+    /// `DispenserBlock.tick` @0-7 is `dispenseFrom` and nothing else — the bytecode shows no
+    /// `setBlock` and no `updateNeighbours` in `tick` or `dispenseFrom`. `TRIGGERED` is cleared
+    /// only by `neighborChanged`'s falling edge (@82-112), never by the scheduled turn. On an
+    /// empty dispenser `dispenseFrom` fires `levelEvent(1001)` and a game event, neither of
+    /// which writes a cell; the dispense itself (a body spawned from the inventory) is
+    /// `containers`' row, not this module's.
     pub fn dispenser(state: StateId) -> Turn {
-        if !state.on("triggered") {
-            return Turn::QUIET;
-        }
-        Turn { announce: Announce::Around, ..Turn::wrote(state.with_bool("triggered", false)) }
+        let _ = state;
+        Turn::QUIET
     }
 
-    /// `CrafterBlock.tick` → `dispenseFrom` @0-235: the scheduled turn runs the craft attempt and
-    /// clears `TRIGGERED`; the neighbours hear the clear. With no recipe the attempt fails
-    /// (`levelEvent(1050)`, no write, no throw, no clear of the grid) and `TRIGGERED` still clears;
-    /// a recipe that assembles sets `CRAFTING` for the 6-tick hold and ejects — the recipe lookup
-    /// and the throw are the game's data and a body's first position, not this module's.
+    /// `CrafterBlock.tick` @0-7 is `dispenseFrom` and nothing else. `dispenseFrom` @0-235: with
+    /// no recipe or an empty result it fires `levelEvent(1050)` (@49-58, @94-103) and returns —
+    /// no write, no `TRIGGERED` clear; `TRIGGERED` and `CRAFTING` are cleared only by
+    /// `neighborChanged`'s falling edge (@77-125). A recipe that assembles sets `CRAFTING=true`
+    /// (@104-131) and ejects — the recipe lookup and the throw are the game's data and a body's
+    /// first position, not this module's.
     pub fn crafter(state: StateId) -> Turn {
-        if !state.on("triggered") {
-            return Turn::QUIET;
-        }
-        Turn { announce: Announce::Around, ..Turn::wrote(state.with_bool("triggered", false)) }
+        let _ = state;
+        Turn::QUIET
     }
 
     /// `LecternBlock.tick` @0-4: the queued tick clears `POWERED` with flags `3` and notifies the
