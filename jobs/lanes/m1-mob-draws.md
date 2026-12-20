@@ -37,6 +37,31 @@ random.
   ported, and the calendar path (`Mob::idle`/`Mob::tick`, unit-test only) keeps its +1 — it has no
   light read. Measured against the instrumented harness: zombie noAction = 3 × tickCount exactly
   (99 at t33, 102 at t34) even in water, cows near the player stay at 1.
+- **strider_lava_walk-min ROSE (PASS); the full scenario's random parting is gone.** The strider had
+  no schedule at all, so the law's body made no draws where nature's t1 spends six (ambient gate,
+  the go-to-lava wait roll, its two start rolls, two look floats). Ported from the 26.2 bytecode:
+  `STRIDER_SCHEDULE` (no float — a strider walks on lava; go-to-lava 4 MOVE|JUMP, stroll 7 interval
+  60, look-at-player 8, look-around 8, look-at-strider 9; panic/breed/tempt/follow-parent are no
+  slots, they draw nothing without a hurt, partner, food or parent), `Rule::GoToLava` over
+  `MoveToBlockGoal` (in-lava gate with no draw, `nextStartTick` counting down one per selector turn
+  and redrawing `reduced(200 + nextInt(200))` when spent, `findNearestBlock`'s ring — y zigzag
+  {−1, 0, −2, +1, −3}, radius 0..8, first lava with air above, no draws — start's
+  `nextInt(nextInt(1200)+1200)+1200` dropped, running MOVE|JUMP with the every-tick re-stroke, and
+  `canContinueToUse` = `!isInLava && isValidTarget`), and `Rule::StrollDefault` for the plain
+  `RandomStrollGoal`'s `DefaultRandomPos` point (no land roll, no water branch — the water-avoiding
+  `Rule::Stroll` would draw an extra float). **The full scenario still FAILs, now at tick 6 on
+  `on_ground` (nature 1, law 0) — the draw schedule matches; the parting is the movement mechanic
+  below.**
+- **strider_lava_walk t6 `on_ground`: `Strider.tick`'s `floatStrider()` is not ported.** After the
+  whole living tick, a strider in lava whose box bottom stands above the liquid column's top —
+  `Block.column(16, 0, 8)`, so cell y + 0.5, read as `entityBottom > cellY + 0.5 − 1e-5`
+  (`EntityCollisionContext.isAbove`) — with no lava in the cell above, gets `setOnGround(true)`
+  (nature stands on the surface, box bottom ≈ 1.855); still sinking, or with lava above, and the
+  lava damps the velocity ×0.5 and lifts it +0.05. The law's generic travel sinks the strider
+  through the lava instead. Also unported from `Strider.tick`: the suffocating-out-of-lava check
+  (warm blocks / `getFluidHeight(LAVA)`) and the tempted/panicking happy sounds (both draw only
+  when tempted or panicking, which no scenario here is). This is a travel mechanic, not a draw
+  schedule — the next commit's work.
 - **Rule::Hunt bound fixed.** The jar's `NearestAttackableTargetGoal` constructor stores
   `randomInterval = reducedTickDelay(10) = 5`; the law drew `next_int(10)`. Same step count,
   different roll values (f3-mob-ai had already flagged this as a latent bug). No verdict moved by
@@ -52,18 +77,6 @@ random.
 
 ## Root causes found for the remaining mob-random partings (not yet fixed)
 
-- **strider_lava_walk: fully decoded, schedule not yet written.** The instrumented harness shows
-  `StriderGoToLavaGoal` running from tick 1: `MoveToBlockGoal.canUse` draws `nextInt(200)` (wait =
-  ceil(282/2) = 141), then `findNearestBlock` — whose y search **zigzags down** (loop variable
-  0, 1, −1, 2, −2; cell = blockPos + (m, local5−1, n), so y-offset ∈ {−1, 0, −2, +1, −3}) — reaches
-  the lava at y=1 from blockY=3 and starts (start draws 2: `maxStayTicks =
-  nextInt(nextInt(1200)+1200)+1200`). Running, it holds MOVE|JUMP and blocks the stroll (7) and
-  look-around (8) on whole turns t3/t5 (the two look goals still draw: LOOK is free), giving t1 = 6,
-  t3 = t5 = 3. It stops at t7's cleanup (`isInLava` true from t7's baseTick: the box bottom at
-  y = 1.855 is inside the lava cell), and from t7 the in-lava `canUse` returns false with no draw,
-  so every whole turn draws 5 (ambient + stroll I30 + look + look-around + look2) and every off turn
-  1. A `STRIDER_SCHEDULE` plus a GoToLava rule (wait, ring search, start draws, running state,
-  stroke to the block) is the remaining work.
 - **skeleton_in_daylight t11**: nature's FleeSun 30-draw block stops at t11 though all five
   preconditions appear constant-true; noActionTime at t11 is 33, so it is not the stroll gate.
   Unresolved.
@@ -77,8 +90,10 @@ random.
 ## Verdicts
 
 Lane start: `INERT 8 PASS 547 FAIL 65; rose 0, fell 0`.
-After this lane's commits: `INERT 8 PASS 551 FAIL 61; rose 4, fell 0` — **berry_bush_hurt**,
-**blaze_hover_draw**, **blaze_hover_draw-min** and **zombie_into_water** bought.
+After this lane's commits: `INERT 8 PASS 552 FAIL 60; rose 5, fell 0` — **berry_bush_hurt**,
+**blaze_hover_draw**, **blaze_hover_draw-min**, **zombie_into_water** and **strider_lava_walk-min**
+bought; strider_lava_walk's random parting is resolved and its first parting is now the unported
+`floatStrider` movement mechanic at t6.
 Full judge and `cargo test --release` (all suites, 0 failed) run before each commit.
 
 Tooling left untracked in jobs/lanes/ (per lane convention): lcgsteps.pl, rngdiff.pl, decode.pl,
