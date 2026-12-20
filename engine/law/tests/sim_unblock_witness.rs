@@ -634,7 +634,7 @@ fn a_fall_that_kills_drops_the_kinds_loot_and_stops_the_body() {
     assert_eq!(world.entities.health[world.living_entity_idx(cow).as_usize()], 0.0);
     let stacks: Vec<&str> = world.bodies(law::entity_table::EntityKind::ITEM).iter().map(|&i| world.item_stack(i)).collect();
     assert_eq!(stacks, vec!["minecraft:leather", "minecraft:beef"], "`entities/cow`, in the table's order");
-    for &i in world.bodies(law::entity_table::EntityKind::ITEM) {
+    for i in world.bodies(law::entity_table::EntityKind::ITEM) {
         assert_eq!(world.entities.pos(i), died, "`Entity.spawnAtLocation` puts each stack where the body stood");
     }
     // A dead body is still in the level's list, and ticks nothing but its death clock.
