@@ -2964,6 +2964,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             CellState::Falling(_) => {
                 self.schedule_block_tick(pos, BlockTickKind::FallingBlock, 2);
             }
+            CellState::Scaffolding(_) => {
+                self.schedule_block_tick(pos, BlockTickKind::Scaffolding, place::SCAFFOLDING_TICK_DELAY);
+            }
             CellState::RedstoneWire { .. } if old_cell.block() != new_cell.block() => {
                 self.update_redstone_wire(queue.as_deref_mut(), pos);
                 for dir in [Direction::Up, Direction::Down] {
@@ -5174,8 +5177,15 @@ impl<'a, W: World> SimWorld<'a, W> {
                 if matches!(cell.kind(), CellState::Scaffolding(_)) {
                     let next = place::scaffolding_state(self, pos, cell);
                     if !place::scaffolding_supported(next) {
-                        self.spawn_falling_block(pos, cell);
-                        self.set_cell_with_flags(pos, StateId::AIR, update_flags::ALL);
+                        // `ScaffoldingBlock.tick @44-98`: a cell whose new distance is 7 falls as a
+                        // FallingBlockEntity only when its old distance was already 7; one that was
+                        // nearer is destroyed with its drop (`destroyBlock(pos, true)`).
+                        if cell.get("distance") == Some("7") {
+                            self.spawn_falling_block(pos, next);
+                            self.set_cell_with_flags(pos, StateId::AIR, update_flags::ALL);
+                        } else {
+                            self.destroy_block(pos, true);
+                        }
                     } else if next != cell {
                         self.set_cell_with_flags(pos, next, update_flags::ALL);
                     }
