@@ -69,6 +69,21 @@ fn throwable(name: &str) -> Throwable {
     }
 }
 
+/// The registry id a table name stands for: the stack a throw spends is the jar's `items.tsv`
+/// row (`items::max_stack`), not a field of the throwable row, so the witness column below holds
+/// the generated table to its hand-read value.
+fn item_id(name: &str) -> &'static str {
+    match name {
+        "EGG" => "minecraft:egg",
+        "SNOWBALL" => "minecraft:snowball",
+        "EXPERIENCE_BOTTLE" => "minecraft:experience_bottle",
+        "SPLASH_POTION" => "minecraft:splash_potion",
+        "LINGERING_POTION" => "minecraft:lingering_potion",
+        "WIND_CHARGE" => "minecraft:wind_charge",
+        other => panic!("unknown throwable row {other}"),
+    }
+}
+
 fn dispense(name: &str) -> Dispense {
     match name {
         "DEFAULT" => p::DISPENSE_DEFAULT,
@@ -216,7 +231,7 @@ fn projectile_rows_hold() {
                 assert_eq!(h32(t.body.water_drag), f[8], "{at} water drag");
                 assert_eq!(h32(t.cooldown_seconds), f[9], "{at} cooldown seconds");
                 assert_eq!(p::use_cooldown_ticks(t.cooldown_seconds), number(f[10]), "{at} cooldown ticks");
-                assert_eq!(t.stack_size, number(f[11]), "{at} stack");
+                assert_eq!(law::items::max_stack(item_id(f[1])), number(f[11]), "{at} stack");
             }
             // SOUND <draw> <pitch>
             "SOUND" => {

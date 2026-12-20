@@ -323,10 +323,10 @@ pub const KEY_LINGERING_POTION: u32 = item_key("minecraft:lingering_potion");
 pub const KEY_BLAZE_POWDER: u32 = item_key("minecraft:blaze_powder");
 
 /// One stack of a named item, as a seat holds it: the key, the count band `0..=max_stack_size`
-/// ([`crate::items_law::row`]'s field; a name the registry has no row for takes the absent-component
-/// default `1`), and no wear.
+/// (the jar's `items.tsv` row, `items::max_stack` — the one reader for the fact the registry
+/// row's field and its absent-component default `1` used to spell), and no wear.
 pub fn stack_of(name: &str, count: i32) -> SlotStack {
-    let hi = crate::items_law::row(name).map_or(1, |row| row.max_stack_size);
+    let hi = crate::items::max_stack(name);
     SlotStack { item: item_key(name), stock: Stock::new(count, 0, hi), damage: Stock::default() }
 }
 

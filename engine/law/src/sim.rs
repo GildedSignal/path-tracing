@@ -1491,10 +1491,10 @@ impl SimPlayer {
     /// `Inventory.add(-1, stack)` for `count` of `item`: until nothing more moves, the first seat
     /// with room for the same item (`getSlotWithRemainingSpace`: the selected hotbar slot, the off
     /// hand, then `0..36`), else the first empty slot of `0..36` (`getFreeSlot`), each filled to
-    /// `min(maxStackSize, 99)`. An item the registry states no row for is an `Item.Properties` with
-    /// the default `64`. Returns what did not fit.
+    /// `min(maxStackSize, 99)`. `maxStackSize` is the jar's `items.tsv` row (`items::max_stack`),
+    /// the one reader for the fact this default `64` used to spell. Returns what did not fit.
     pub fn add_to_inventory(&mut self, item: &'static str, mut count: i32) -> i32 {
-        let cap = crate::items_law::row(item).map_or(64, |row| row.max_stack_size).min(crate::items::SLOT_CAP);
+        let cap = crate::items::max_stack(item).min(crate::items::SLOT_CAP);
         while count > 0 {
             let room = |s: &Stack| s.item == item && s.count > 0 && s.count < cap;
             let mut seats = [self.selected, crate::items::SLOT_OFFHAND as usize].into_iter().chain(0..36);

@@ -574,31 +574,29 @@ pub struct Throwable {
     pub eye_drop: f64,
     /// The `useCooldown` component's seconds; `0.0` is a row with no component.
     pub cooldown_seconds: f32,
-    /// `Item.Properties.stacksTo`, or the 64 a registration that states none gets.
-    pub stack_size: i32,
 }
 
-/// `EggItem.use @73-76`: `(0.0f, 1.5f, 1.0f)`; gravity `0.03d` (`ThrowableProjectile`); `stacksTo(16)` (`Items.<clinit> @12854`).
+/// `EggItem.use @73-76`: `(0.0f, 1.5f, 1.0f)`; gravity `0.03d` (`ThrowableProjectile`). The stack
+/// the throw spends is the jar's `items.tsv` row, not this row's.
 pub const EGG: Throwable = Throwable { pitch_rotation: 0.0, power: SNOWBALL_SHOOT_POWER, inaccuracy: 1.0, body: THROWABLE,
-    eye_drop: THROWABLE_SPAWN_EYE_DROP, cooldown_seconds: 0.0, stack_size: 16 };
-/// `SnowballItem.use @73-76`: the egg's row, `stacksTo(16)` (`Items.<clinit> @12436`).
+    eye_drop: THROWABLE_SPAWN_EYE_DROP, cooldown_seconds: 0.0 };
+/// `SnowballItem.use @73-76`: the egg's row.
 pub const SNOWBALL: Throwable = EGG;
-/// `ExperienceBottleItem.use @73-77`: `(-20.0f, 0.7f, 1.0f)`, gravity `0.07d`, no `stacksTo` (`Items.<clinit> @15003-15023` states rarity and
-/// glint only).
+/// `ExperienceBottleItem.use @73-77`: `(-20.0f, 0.7f, 1.0f)`, gravity `0.07d`.
 pub const EXPERIENCE_BOTTLE: Throwable = Throwable { pitch_rotation: -20.0, power: 0.7, inaccuracy: 1.0, body: EXPERIENCE_BOTTLE_BODY,
-    eye_drop: THROWABLE_SPAWN_EYE_DROP, cooldown_seconds: 0.0, stack_size: 64 };
-/// `ThrowablePotionItem.use @31-35`: `(-20.0f, 0.5f, 1.0f)`, gravity `0.05d`, `stacksTo(1)` (`Items.<clinit> @16448`).
+    eye_drop: THROWABLE_SPAWN_EYE_DROP, cooldown_seconds: 0.0 };
+/// `ThrowablePotionItem.use @31-35`: `(-20.0f, 0.5f, 1.0f)`, gravity `0.05d`.
 /// `SplashPotionItem.use @20-40` plays its sound first and then hands the use to this row.
 pub const SPLASH_POTION: Throwable = Throwable { pitch_rotation: -20.0, power: 0.5, inaccuracy: 1.0, body: POTION_BODY,
-    eye_drop: THROWABLE_SPAWN_EYE_DROP, cooldown_seconds: 0.0, stack_size: 1 };
+    eye_drop: THROWABLE_SPAWN_EYE_DROP, cooldown_seconds: 0.0 };
 /// `LingeringPotionItem`: the splash's throw exactly (`Items.<clinit> @16538-16559` differs only in `POTION_DURATION_SCALE 0.25f`, which is the cloud's
 /// row, not the throw's).
 pub const LINGERING_POTION: Throwable = SPLASH_POTION;
 /// `WindChargeItem.use @32-36`: `(0.0f, 1.5f, 1.0f)` like the egg's, spawned at the eye and not the eye minus a drop; `getInertia` `1.0f`;
-/// `useCooldown(0.5f)` (`Items.<clinit> @15061`) = 10 ticks; no `stacksTo`. Its sound is played **after** the spawn (the other five play theirs first), which
+/// `useCooldown(0.5f)` (`Items.<clinit> @15061`) = 10 ticks. Its sound is played **after** the spawn (the other five play theirs first), which
 /// changes no state: the two draws are on two randoms.
 pub const WIND_CHARGE: Throwable = Throwable { pitch_rotation: 0.0, power: SNOWBALL_SHOOT_POWER, inaccuracy: 1.0, body: WIND_CHARGE_BODY,
-    eye_drop: 0.0, cooldown_seconds: 0.5, stack_size: 64 };
+    eye_drop: 0.0, cooldown_seconds: 0.5 };
 
 /// `UseCooldown.ticks @0-7`: `(int)(seconds * 20.0f)` — `f2i`, so it truncates toward zero.
 #[inline]

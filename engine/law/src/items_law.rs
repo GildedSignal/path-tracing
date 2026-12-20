@@ -57,7 +57,7 @@
 //! `name_tag_applies`, `knowledge_book_use`, `waxed`, `dye_sheep`/`dye_collar`/`dye_sign`.
 
 use crate::basis::cell::StateId;
-use crate::items::{Consumable, Stock};
+use crate::items::{max_stack, Consumable, Stock};
 use crate::projectiles as weapons;
 use crate::world_entities::{Cloud, EyeOfEnder, CLOUD_LINGERING, CLOUD_RADIUS};
 use crate::{Aabb, BlockPos, Vec3};
@@ -130,8 +130,9 @@ impl UseCost {
 /// One item: the four questions, and the use's three answers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ItemRow {
-    /// `ItemStack.getMaxStackSize()`: the top of the count band. 26.2 makes this a data component
-    /// and an ABSENT component means 1, not 64 (`items::SlotStack` doc).
+    /// `ItemStack.getMaxStackSize()`: the top of the count band, read off the jar's `items.tsv`
+    /// row (`items::max_stack`). 26.2 makes this a data component and an ABSENT component means 1,
+    /// not 64 (`items::SlotStack` doc) — but every registered item binds it, so no default is read.
     pub max_stack_size: i32,
     /// `MAX_DAMAGE`: the top of the wear band, and `0` when the item carries no band at all —
     /// "whether it wears" is `max_damage > 0`, not a second flag.
@@ -217,7 +218,7 @@ impl ItemRow {
 /// The sixteen `DyeItem` ids are one row: 26.2 registers the dye from a `ColorCollection`, and there
 /// is no plain `minecraft:dye`, so the colour is the id's argument and not a field of the law. Each
 /// colour is one `shrink(1)` on a sheep, a sign or a cauldron (`DyeItem.interactLivingEntity@0-104`).
-const DYE: ItemRow = ItemRow::new(64);
+const DYE: ItemRow = ItemRow::new(max_stack("minecraft:white_dye"));
 
 /// `DyeColor.<clinit>`'s order, which is the order the registries are built in.
 const DYE_IDS: [&str; 16] = [
@@ -229,68 +230,67 @@ const DYE_IDS: [&str; 16] = [
 
 /// The item rows the law can state today, each field traced to where it already lives.
 ///
-/// Stack sizes: `16` for an ender pearl and `64` for an ordinary stack are the two the inventory and
-/// merge witnesses in `items.rs` exercise; `1` is the absent-component value. Wear: the elytra's
+/// Stack sizes are not spelled here: every row's `max_stack_size` is the jar's `items.tsv` row,
+/// read once through `items::max_stack` (the column this table used to carry, and the `64` and `1`
+/// defaults the inventory add and a container seat spelled beside it). Wear: the elytra's
 /// `432` is `elytra::ELYTRA_MAX_DAMAGE`, the brush's `64` and the rods' `25`/`100`/`64` are their
 /// `durability(…)`. Every number here was read off 26.2's `Items.<clinit>` and the item class beside
-/// it, not off an older version's memory — the filled map stacks to `64`, the bucket to `16`, and
-/// the pig's stick wears `7` a boost. A use's cost: `BlockItem.place@265`, `EnderpearlItem.use@96`,
+/// it, not off an older version's memory — the pig's stick wears `7` a boost. A use's cost: `BlockItem.place@265`, `EnderpearlItem.use@96`,
 /// `EndCrystalItem.useOn@215-219`, `HoneycombItem.useOn@40-41`,
 /// `EnderEyeItem.useOn@105-109`/`use@230-232`, `KnowledgeBookItem.use@25-27`, `NameTagItem@69-70`,
 /// `DyeItem@93-94`, `BrushItem.onUseTick@316-321`, `FoodOnAStickItem.use`,
 /// `BucketItem@210`/`PotionItem@105-111` (`createFilledResult`).
 const REGISTRY: &[(&str, ItemRow)] = &[
-    ("minecraft:stone", ItemRow::new(64).cell(UseOnCell::Place)),
-    ("minecraft:ender_pearl", ItemRow::new(16).cooldown(Cooldown::Ticks(crate::pearl::PEARL_COOLDOWN_TICKS))),
-    ("minecraft:elytra", ItemRow::new(1).band(crate::elytra::ELYTRA_MAX_DAMAGE).keeps()),
-    ("minecraft:water_bucket", ItemRow::new(1).cell(UseOnCell::Fluid).leaving("minecraft:bucket")),
-    ("minecraft:bucket", ItemRow::new(16).cell(UseOnCell::Fluid)),
-    ("minecraft:potion", ItemRow::new(1).consumable(crate::items::POTION).leaving(GLASS_BOTTLE)),
-    ("minecraft:golden_carrot", ItemRow::new(64).consumable(crate::items::GOLDEN_CARROT)),
-    ("minecraft:cooked_beef", ItemRow::new(64).consumable(crate::items::COOKED_BEEF)),
-    ("minecraft:golden_apple", ItemRow::new(64).consumable(crate::items::GOLDEN_APPLE)),
-    ("minecraft:dried_kelp", ItemRow::new(64).consumable(crate::items::DRIED_KELP)),
+    ("minecraft:stone", ItemRow::new(max_stack("minecraft:stone")).cell(UseOnCell::Place)),
+    ("minecraft:ender_pearl", ItemRow::new(max_stack("minecraft:ender_pearl")).cooldown(Cooldown::Ticks(crate::pearl::PEARL_COOLDOWN_TICKS))),
+    ("minecraft:elytra", ItemRow::new(max_stack("minecraft:elytra")).band(crate::elytra::ELYTRA_MAX_DAMAGE).keeps()),
+    ("minecraft:water_bucket", ItemRow::new(max_stack("minecraft:water_bucket")).cell(UseOnCell::Fluid).leaving("minecraft:bucket")),
+    ("minecraft:bucket", ItemRow::new(max_stack("minecraft:bucket")).cell(UseOnCell::Fluid)),
+    ("minecraft:potion", ItemRow::new(max_stack("minecraft:potion")).consumable(crate::items::POTION).leaving(GLASS_BOTTLE)),
+    ("minecraft:golden_carrot", ItemRow::new(max_stack("minecraft:golden_carrot")).consumable(crate::items::GOLDEN_CARROT)),
+    ("minecraft:cooked_beef", ItemRow::new(max_stack("minecraft:cooked_beef")).consumable(crate::items::COOKED_BEEF)),
+    ("minecraft:golden_apple", ItemRow::new(max_stack("minecraft:golden_apple")).consumable(crate::items::GOLDEN_APPLE)),
+    ("minecraft:dried_kelp", ItemRow::new(max_stack("minecraft:dried_kelp")).consumable(crate::items::DRIED_KELP)),
     // The two weapons that hold a draw: damageable, so `ItemStack.isStackable` gives them one a slot,
     // and `getUseDuration` opens the draw for the whole `72000`. A release takes nothing from the
     // weapon's own stack but its point of wear; the arrow it spends comes off the quiver, which is
     // `bow_shot`'s `ammo` and `crossbow_volley`'s, not this row's count.
-    ("minecraft:bow", ItemRow::new(1).band(weapons::BOW_DURABILITY).hold(HELD_USE_TICKS).keeps().costing(1)),
-    ("minecraft:crossbow", ItemRow::new(1).band(weapons::CROSSBOW_DURABILITY).hold(HELD_USE_TICKS).keeps().costing(1)),
-    // The throwables' `stacksTo` columns are the numbers `projectiles` already carries on each row:
-    // `16` for the egg and the snowball, `1` for the two potions, the absent `64` for the bottle and
-    // the charge. Each use spends one of the stack; only the charge adds a cooldown, its `0.5f`.
-    ("minecraft:egg", ItemRow::new(weapons::EGG.stack_size)),
-    ("minecraft:snowball", ItemRow::new(weapons::SNOWBALL.stack_size)),
-    ("minecraft:experience_bottle", ItemRow::new(weapons::EXPERIENCE_BOTTLE.stack_size)),
-    ("minecraft:splash_potion", ItemRow::new(weapons::SPLASH_POTION.stack_size)),
-    ("minecraft:lingering_potion", ItemRow::new(weapons::LINGERING_POTION.stack_size)),
-    ("minecraft:wind_charge", ItemRow::new(weapons::WIND_CHARGE.stack_size).cooldown(Cooldown::Ticks(WIND_CHARGE_COOLDOWN_TICKS))),
+    ("minecraft:bow", ItemRow::new(max_stack("minecraft:bow")).band(weapons::BOW_DURABILITY).hold(HELD_USE_TICKS).keeps().costing(1)),
+    ("minecraft:crossbow", ItemRow::new(max_stack("minecraft:crossbow")).band(weapons::CROSSBOW_DURABILITY).hold(HELD_USE_TICKS).keeps().costing(1)),
+    // The throwables: each use spends one of the stack; only the charge adds a cooldown, its `0.5f`.
+    // The stack itself is the jar's `items.tsv` row, read once in `items::max_stack`.
+    ("minecraft:egg", ItemRow::new(max_stack("minecraft:egg"))),
+    ("minecraft:snowball", ItemRow::new(max_stack("minecraft:snowball"))),
+    ("minecraft:experience_bottle", ItemRow::new(max_stack("minecraft:experience_bottle"))),
+    ("minecraft:splash_potion", ItemRow::new(max_stack("minecraft:splash_potion"))),
+    ("minecraft:lingering_potion", ItemRow::new(max_stack("minecraft:lingering_potion"))),
+    ("minecraft:wind_charge", ItemRow::new(max_stack("minecraft:wind_charge")).cooldown(Cooldown::Ticks(WIND_CHARGE_COOLDOWN_TICKS))),
     // The two cell writers that are neither a block nor a bucket, and the bottle a potion leaves.
-    ("minecraft:honeycomb", ItemRow::new(64).cell(UseOnCell::Wax)),
-    ("minecraft:ender_eye", ItemRow::new(64).cell(UseOnCell::Eye)),
-    ("minecraft:glass_bottle", ItemRow::new(64)),
+    ("minecraft:honeycomb", ItemRow::new(max_stack("minecraft:honeycomb")).cell(UseOnCell::Wax)),
+    ("minecraft:ender_eye", ItemRow::new(max_stack("minecraft:ender_eye")).cell(UseOnCell::Eye)),
+    ("minecraft:glass_bottle", ItemRow::new(max_stack("minecraft:glass_bottle"))),
     // The item whose use spawns a body, the lead that ties one, and the four that hold.
-    ("minecraft:end_crystal", ItemRow::new(64)),
-    ("minecraft:lead", ItemRow::new(64).keeps()),
-    ("minecraft:brush", ItemRow::new(1).band(64).hold(200).keeps().costing(1)),
-    ("minecraft:bundle", ItemRow::new(1).hold(200).keeps()),
-    ("minecraft:goat_horn", ItemRow::new(1).hold(140).keeps().cooldown(Cooldown::UseTicks)),
-    ("minecraft:spyglass", ItemRow::new(1).hold(1200).keeps()),
+    ("minecraft:end_crystal", ItemRow::new(max_stack("minecraft:end_crystal"))),
+    ("minecraft:lead", ItemRow::new(max_stack("minecraft:lead")).keeps()),
+    ("minecraft:brush", ItemRow::new(max_stack("minecraft:brush")).band(64).hold(200).keeps().costing(1)),
+    ("minecraft:bundle", ItemRow::new(max_stack("minecraft:bundle")).hold(200).keeps()),
+    ("minecraft:goat_horn", ItemRow::new(max_stack("minecraft:goat_horn")).hold(140).keeps().cooldown(Cooldown::UseTicks)),
+    ("minecraft:spyglass", ItemRow::new(max_stack("minecraft:spyglass")).hold(1200).keeps()),
     // The arrows on sticks, whose wear a boost spends and whose break hands back a rod.
-    ("minecraft:carrot_on_a_stick", ItemRow::new(1).band(25).keeps().costing(7).leaving("minecraft:fishing_rod")),
-    ("minecraft:warped_fungus_on_a_stick", ItemRow::new(1).band(100).keeps().costing(1).leaving("minecraft:fishing_rod")),
-    ("minecraft:fishing_rod", ItemRow::new(1).band(FISHING_ROD_MAX_DAMAGE).keeps()),
+    ("minecraft:carrot_on_a_stick", ItemRow::new(max_stack("minecraft:carrot_on_a_stick")).band(25).keeps().costing(7).leaving("minecraft:fishing_rod")),
+    ("minecraft:warped_fungus_on_a_stick", ItemRow::new(max_stack("minecraft:warped_fungus_on_a_stick")).band(100).keeps().costing(1).leaving("minecraft:fishing_rod")),
+    ("minecraft:fishing_rod", ItemRow::new(max_stack("minecraft:fishing_rod")).band(FISHING_ROD_MAX_DAMAGE).keeps()),
     // The stack the use writes: a map made, a map marked, a tracker set, a name given.
-    ("minecraft:map", ItemRow::new(64).leaving("minecraft:filled_map")),
-    ("minecraft:filled_map", ItemRow::new(64).keeps()),
-    ("minecraft:compass", ItemRow::new(64).keeps()),
-    ("minecraft:name_tag", ItemRow::new(64)),
+    ("minecraft:map", ItemRow::new(max_stack("minecraft:map")).leaving("minecraft:filled_map")),
+    ("minecraft:filled_map", ItemRow::new(max_stack("minecraft:filled_map")).keeps()),
+    ("minecraft:compass", ItemRow::new(max_stack("minecraft:compass")).keeps()),
+    ("minecraft:name_tag", ItemRow::new(max_stack("minecraft:name_tag"))),
     // The stat, the GUI packet and the game-master edit: no world law, and no item taken but where the
     // jar takes one (`consume(1)` in `KnowledgeBookItem.use`).
-    ("minecraft:debug_stick", ItemRow::new(1).keeps()),
-    ("minecraft:knowledge_book", ItemRow::new(1)),
-    ("minecraft:writable_book", ItemRow::new(1).keeps()),
-    ("minecraft:written_book", ItemRow::new(16).keeps()),
+    ("minecraft:debug_stick", ItemRow::new(max_stack("minecraft:debug_stick")).keeps()),
+    ("minecraft:knowledge_book", ItemRow::new(max_stack("minecraft:knowledge_book"))),
+    ("minecraft:writable_book", ItemRow::new(max_stack("minecraft:writable_book")).keeps()),
+    ("minecraft:written_book", ItemRow::new(max_stack("minecraft:written_book")).keeps()),
 ];
 
 /// The row for an item, or `None` when the law states none.
