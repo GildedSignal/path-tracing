@@ -401,6 +401,20 @@ pub enum BlockTickKind {
     CopperBulb,
     /// `FireBlock`: a burning cell names its own next turn, `30 + nextInt(10)` on.
     Fire,
+    /// `NoteBlock`: the `POWERED` edge writes in the tick that hears it (delay zero); the note
+    /// sounds on the rising edge only.
+    NoteBlock,
+    /// `CrafterBlock`: the `TRIGGERED` rising edge arms a 4-tick turn that crafts and clears.
+    Crafter,
+    /// `BellBlock`: the `POWERED` edge writes in the tick that hears it (delay zero) and rings.
+    Bell,
+    /// `LecternBlock`: a page turn pulses `POWERED` for 2 ticks; the queued tick clears it.
+    Lectern,
+    /// `DetectorRailBlock`: a cart inside its search box writes `POWERED`; the press machinery
+    /// is `block_hooks`' , the signal reads are `redstone::detector_rail`'s.
+    DetectorRail,
+    /// `LightningRodBlock`: a strike powers the rod for 8 ticks; the queued tick clears it.
+    LightningRod,
 }
 
 /// The blocks that owe a **scheduled turn**, and which machine each one owes: the jar's
@@ -422,6 +436,13 @@ impl BlockTickKind {
             "redstone_torch" | "redstone_wall_torch" => Self::Torch,
             "redstone_lamp" => Self::Lamp,
             "copper_bulb" => Self::CopperBulb,
+            "note_block" => Self::NoteBlock,
+            "crafter" => Self::Crafter,
+            "bell" => Self::Bell,
+            "lectern" => Self::Lectern,
+            "detector_rail" => Self::DetectorRail,
+            "lightning_rod" => Self::LightningRod,
+            _ if name.ends_with("_lightning_rod") => Self::LightningRod,
             "tripwire_hook" => Self::TripwireHook,
             "tripwire" => Self::TripwireWire,
             "fire" => Self::Fire,
@@ -496,6 +517,12 @@ impl Machine {
             Machine::Block(BlockTickKind::Lamp) => 11,
             Machine::Block(BlockTickKind::CopperBulb) => 13,
             Machine::Block(BlockTickKind::Fire) => 12,
+            Machine::Block(BlockTickKind::NoteBlock) => 14,
+            Machine::Block(BlockTickKind::Crafter) => 15,
+            Machine::Block(BlockTickKind::Bell) => 16,
+            Machine::Block(BlockTickKind::Lectern) => 17,
+            Machine::Block(BlockTickKind::DetectorRail) => 18,
+            Machine::Block(BlockTickKind::LightningRod) => 19,
             Machine::Fluid(FluidTickKind::Water) => 8,
             Machine::Fluid(FluidTickKind::Lava) => 9,
         }
@@ -3535,6 +3562,21 @@ impl<'a, W: World> SimWorld<'a, W> {
             let (lit, wall_facing) = self.torch_fields(cell);
             return crate::redstone::torch::get_direct_signal(lit, wall_facing, dir) as u8;
         }
+        // A detector rail's and a lectern's direct signal leaves on the UP face only
+        // (`DetectorRailBlock.getDirectSignal @0-28`, `LecternBlock.getDirectSignal @0-30` — the
+        // lectern notifies the cell *below* but the query is compared against `UP`); a lightning
+        // rod's on its own `FACING` (`LightningRodBlock.getDirectSignal @0-32`). These are
+        // intercepted here so `device_signal`'s own_signal arm (every face) is not misread as
+        // the direct one.
+        match BlockTickKind::of(cell.block()) {
+            Some(BlockTickKind::DetectorRail | BlockTickKind::Lectern) => {
+                return crate::redstone::signal_up(cell.on("powered"), dir) as u8;
+            }
+            Some(BlockTickKind::LightningRod) => {
+                return crate::redstone::signal_on(cell.on("powered"), cell.direction("facing"), dir) as u8;
+            }
+            _ => {}
+        }
         if let Some(level) = self.device_signal(pos, cell, dir) {
             return level;
         }
@@ -3626,6 +3668,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             // A dispenser emits nothing: it is a machine, not a source.
             BlockTickKind::Dispenser => 0,
+            // A detector rail, a lectern and a lightning rod answer `ownSignal` on every face:
+            // `POWERED ? 15 : 0` (`redstone::own_signal`). Their *direct* signals are face-specific
+            // (UP for the rail and the lectern, FACING for the rod) and are intercepted in
+            // `get_direct_signal` before this call, so this arm is the regular signal only.
+            BlockTickKind::DetectorRail | BlockTickKind::Lectern | BlockTickKind::LightningRod => {
+                u8::from(cell.on("powered")) * 15
+            }
             // A cell that owes some *other* turn — a plate, a button, a wire, sand — answers below,
             // in `get_signal`'s own arms.
             _ => return None,
@@ -5111,6 +5160,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             | BlockTickKind::Comparator
             | BlockTickKind::Observer
             | BlockTickKind::Dispenser
+            | BlockTickKind::Crafter
+            | BlockTickKind::Lectern
+            | BlockTickKind::LightningRod
             | BlockTickKind::Torch
             | BlockTickKind::Lamp => self.run_device_tick(pos, kind, cell),
             BlockTickKind::FallingBlock => {
@@ -5159,8 +5211,13 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             BlockTickKind::Button | BlockTickKind::PressurePlate => {}
             // A bulb owes no scheduled turn (its crossing is delay zero); a turn that somehow
-            // lands on one runs the block's default `tick`, which writes nothing.
-            BlockTickKind::CopperBulb => {}
+            // lands on one runs the block's default `tick`, which writes nothing. The same holds
+            // for a note block, a bell and a detector rail: their crossings are delay zero or
+            // entity-driven, never a calendar entry.
+            BlockTickKind::CopperBulb
+            | BlockTickKind::NoteBlock
+            | BlockTickKind::Bell
+            | BlockTickKind::DetectorRail => {}
 
             BlockTickKind::TripwireWire => {
                 let triggers = self.take_trigger_entities();
@@ -5323,6 +5380,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             BlockTickKind::Observer => scheduled::observer(cell),
             BlockTickKind::Dispenser => scheduled::dispenser(cell),
+            BlockTickKind::Crafter => scheduled::crafter(cell),
+            BlockTickKind::Lectern => scheduled::lectern(cell),
+            BlockTickKind::LightningRod => scheduled::lightning_rod(cell),
             BlockTickKind::Lamp => scheduled::lamp(cell, self.has_neighbor_signal(pos)),
             BlockTickKind::Torch => {
                 let real = self.game_time;
@@ -5560,6 +5620,66 @@ impl<'a, W: World> SimWorld<'a, W> {
                     );
                 }
                 None
+            }
+            // `NoteBlock.neighborChanged` @0-59: the `POWERED` edge is `redstone::edge` at delay
+            // zero — the write lands in the tick that hears it, flags `3` on both edges — and the
+            // note sounds on the rising edge only (`redstone::note::power_edge`).
+            BlockTickKind::NoteBlock => {
+                if let Some((powered, _sounds)) = crate::redstone::note::power_edge(
+                    cell.on("powered"),
+                    self.has_neighbor_signal(pos),
+                ) {
+                    let next = cell.with_bool("powered", powered);
+                    self.apply_set_cell(
+                        queue.as_deref_mut(),
+                        pos,
+                        next,
+                        update_flags::ALL,
+                        update_flags::DEFAULT_LIMIT,
+                    );
+                }
+                None
+            }
+            // `BellBlock.neighborChanged` @0-60: the `POWERED` edge at delay zero, flags `3` on
+            // both edges; a rise rings (`redstone::bell::neighbor_changed`), the ring queued
+            // before the write.
+            BlockTickKind::Bell => {
+                if let Some(edge) = crate::redstone::bell::neighbor_changed(
+                    cell.on("powered"),
+                    self.has_neighbor_signal(pos),
+                ) {
+                    let next = cell.with_bool("powered", edge.powered);
+                    self.apply_set_cell(
+                        queue.as_deref_mut(),
+                        pos,
+                        next,
+                        update_flags::ALL,
+                        update_flags::DEFAULT_LIMIT,
+                    );
+                }
+                None
+            }
+            // `CrafterBlock.neighborChanged` @39-125: the `TRIGGERED` edge at `CRAFTER`'s delay —
+            // a rise writes `TRIGGERED=true` (flags `2`) and arms the 4-tick turn; a fall writes
+            // `TRIGGERED=false` and `CRAFTING=false` (flags `2`).
+            BlockTickKind::Crafter => {
+                match crate::redstone::edge(
+                    cell.on("triggered"),
+                    self.has_neighbor_signal(pos),
+                    crate::redstone::CRAFTER.0,
+                ) {
+                    crate::redstone::Edge::Arm { after } => {
+                        let on = cell.with_bool("triggered", true);
+                        self.apply_set_cell(queue.as_deref_mut(), pos, on, update_flags::CLIENTS, update_flags::DEFAULT_LIMIT);
+                        Some((after.max(0) as u32, crate::redstone::CRAFTER.1))
+                    }
+                    crate::redstone::Edge::Disarm => {
+                        let off = cell.with_bool("triggered", false).with_bool("crafting", false);
+                        self.apply_set_cell(queue.as_deref_mut(), pos, off, update_flags::CLIENTS, update_flags::DEFAULT_LIMIT);
+                        None
+                    }
+                    crate::redstone::Edge::NoChange => None,
+                }
             }
             _ => None,
         };

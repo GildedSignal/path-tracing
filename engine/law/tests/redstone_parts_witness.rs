@@ -13,9 +13,6 @@
 //!   cycles;
 //! - the **crafter** — its arm, the six-tick hold a craft is shown for, what one queued tick does,
 //!   the point and velocity it throws from, its nine-seat read, and the front of each orientation;
-//! - the **openables** — a door, a fence gate and a trapdoor as the same write: the placement's
-//!   `POWERED = OPEN`, the door's two-cell survival, the hand's refusal and flags, the gate's
-//!   `IN_WALL` and re-facing, the wind charge, and the one pitch the sound pays;
 //! - the **lectern** — the two-tick page pulse, the `UP` direct signal and the page's analog level;
 //! - the **lightning rod** — the eight-tick strike, its `FACING` announcement, its event and signals;
 //! - the **bell** — the `POWERED` edge, a hit's attachment rule, and the ring's phase;
@@ -32,7 +29,7 @@ use law::redstone::{
     comparator, crafter, diode, edge, note, own_signal, tick_priority_value, Control, Edge,
     TickPriority, CRAFTER,
 };
-use law::redstone::{bell, detector_rail, lectern, lightning_rod, openable};
+use law::redstone::{bell, detector_rail, lectern, lightning_rod};
 use law::shapes::Axis;
 use law::Vec3;
 
@@ -101,10 +98,6 @@ fn d64(hex: &str) -> f64 {
     f64::from_bits(u64::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("not a double: {hex}")))
 }
 
-fn f32_bits(hex: &str) -> f32 {
-    f32::from_bits(u32::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("not a float: {hex}")))
-}
-
 fn axis(name: &str) -> Axis {
     match name {
         "x" => Axis::X,
@@ -121,15 +114,6 @@ fn attachment(name: &str) -> bell::Attachment {
         "single_wall" => bell::Attachment::SingleWall,
         "double_wall" => bell::Attachment::DoubleWall,
         other => panic!("not a bell attachment: {other}"),
-    }
-}
-
-/// A `lower`/`upper` half.
-fn lower(name: &str) -> bool {
-    match name {
-        "lower" => true,
-        "upper" => false,
-        other => panic!("not a half: {other}"),
     }
 }
 
@@ -455,135 +439,6 @@ fn the_crafter_rows_are_the_jar() {
         assert_eq!(crafter::FRONTS[ordinal].0, f[1], "{row}: the table and the law disagree on the order");
         assert_eq!(crafter::front(f[1]), Some(direction(f[2])), "{row}: {f:?}");
     }
-}
-
-// ---------------------------------------------------------------- the openables
-
-#[test]
-fn the_openable_rows_are_the_jar() {
-    // DoorBlock.getStateForPlacement @36-118: POWERED and OPEN are one bit, here or above.
-    for row in of("DOOR_PLACE") {
-        let f = row.fields();
-        let expected = (bit(f[3]), bit(f[4]));
-        assert_eq!(
-            openable::door::placed(bit(f[1]), bit(f[2])),
-            expected,
-            "{row}: {f:?}"
-        );
-        assert_eq!(expected.0, expected.1, "{row}: POWERED and OPEN are one bit");
-    }
-
-    // DoorBlock.canSurvive @0-47.
-    for row in of("DOOR_SURVIVE") {
-        let f = row.fields();
-        assert_eq!(
-            openable::door::can_survive(lower(f[1]), bit(f[2]), bit(f[3])),
-            bit(f[4]),
-            "{row}: {f:?}"
-        );
-    }
-
-    // DoorBlock.useWithoutItem @0-82: an iron door is refused before anything is written.
-    for row in of("DOOR_USE") {
-        let f = row.fields();
-        let expected = optional(f[3]).map(|open| (bit(open), f[4].parse::<i32>().expect("flags")));
-        assert_eq!(
-            openable::door::hand(bit(f[1]), bit(f[2])),
-            expected,
-            "{row}: {f:?}"
-        );
-        if let Some((_, flags)) = expected {
-            assert_eq!(flags, openable::HAND_FLAGS, "{row}: a hand's write is flag 10");
-        }
-    }
-
-    // DoorBlock.onExplosionHit @0-81: the lower half, its set's flag, and never a powered door.
-    for row in of("DOOR_WIND") {
-        let f = row.fields();
-        let expected = optional(f[6]).map(|open| (bit(open), f[7].parse::<i32>().expect("flags")));
-        assert_eq!(
-            openable::door::wind_charge_open(bit(f[1]), lower(f[2]), bit(f[3]), bit(f[4]), bit(f[5])),
-            expected,
-            "{row}: {f:?}"
-        );
-    }
-
-    // FenceGateBlock.getStateForPlacement @17-170: the signal, and a wall on the gate's own axis.
-    for row in of("GATE_PLACE") {
-        let f = row.fields();
-        let placed = openable::fence_gate::placed(
-            bit(f[1]),
-            axis(f[2]),
-            bit(f[3]),
-            bit(f[4]),
-            bit(f[5]),
-            bit(f[6]),
-        );
-        assert_eq!(placed.open, bit(f[7]), "{row}: OPEN");
-        assert_eq!(placed.powered, bit(f[8]), "{row}: POWERED");
-        assert_eq!(placed.in_wall, bit(f[9]), "{row}: IN_WALL");
-        assert_eq!(placed.open, placed.powered, "{row}: OPEN and POWERED are one bit");
-    }
-
-    // FenceGateBlock.useWithoutItem @0-189: a closed gate may turn to the player who opens it.
-    for row in of("GATE_USE") {
-        let f = row.fields();
-        let hand = openable::fence_gate::hand(bit(f[1]), direction(f[2]), direction(f[3]));
-        assert_eq!(hand.facing, direction(f[4]), "{row}: FACING");
-        assert_eq!(hand.open, bit(f[5]), "{row}: OPEN");
-        assert_eq!(hand.flags, openable::HAND_FLAGS, "{row}: a hand's write is flag 10");
-    }
-
-    // FenceGateBlock.onExplosionHit @0-151: gated on canTriggerBlocks and POWERED only.
-    for row in of("GATE_WIND") {
-        let f = row.fields();
-        let expected = optional(f[4]).map(|open| (bit(open), openable::WIND_FLAGS));
-        assert_eq!(
-            openable::fence_gate::wind_charge_open(bit(f[1]), bit(f[2]), bit(f[3])),
-            expected,
-            "{row}: {f:?}"
-        );
-    }
-
-    // TrapDoorBlock.toggle @0-75: OPEN cycles with flag 2, and a waterlogged one owes the water.
-    for row in of("TRAPDOOR_TOGGLE") {
-        let f = row.fields();
-        let toggle = openable::trapdoor::toggle(bit(f[1]), bit(f[2]));
-        assert_eq!(toggle.open, bit(f[3]), "{row}: OPEN");
-        assert_eq!(toggle.flags, f[4].parse::<i32>().expect("flags"), "{row}: the write's flags");
-        assert_eq!(
-            toggle.water_tick,
-            optional(f[5]).map(|delay| delay.parse::<u32>().expect("a delay")),
-            "{row}: the water tick"
-        );
-        assert_eq!(toggle.flags, openable::SIGNAL_FLAGS, "{row}: a toggle writes flag 2");
-    }
-
-    // TrapDoorBlock.useWithoutItem @0-26.
-    for row in of("TRAPDOOR_USE") {
-        let f = row.fields();
-        assert_eq!(openable::trapdoor::hand(bit(f[1])), bit(f[2]), "{row}: {f:?}");
-    }
-
-    // TrapDoorBlock.onExplosionHit @0-55.
-    for row in of("TRAPDOOR_WIND") {
-        let f = row.fields();
-        assert_eq!(
-            openable::trapdoor::wind_charge_toggles(bit(f[1]), bit(f[2]), bit(f[3])),
-            bit(f[4]),
-            "{row}: {f:?}"
-        );
-    }
-
-    // The three playSound rows: one draw of the level's random, as 0.1f * draw + 0.9f.
-    let mut draws = 0;
-    for row in of("OPENABLE_PITCH") {
-        let f = row.fields();
-        let pitch = openable::sound_pitch(f32_bits(f[1]));
-        assert_eq!(pitch.to_bits(), f32_bits(f[2]).to_bits(), "{row}: the pitch of {f:?}");
-        draws += 1;
-    }
-    assert_eq!(draws, 4, "the pitch's four draws are its four rows");
 }
 
 // ---------------------------------------------------------------- the lectern

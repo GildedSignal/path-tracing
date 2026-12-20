@@ -855,6 +855,38 @@ pub mod scheduled {
         Turn { announce: Announce::Around, ..Turn::wrote(state.with_bool("triggered", false)) }
     }
 
+    /// `CrafterBlock.tick` → `dispenseFrom` @0-235: the scheduled turn runs the craft attempt and
+    /// clears `TRIGGERED`; the neighbours hear the clear. With no recipe the attempt fails
+    /// (`levelEvent(1050)`, no write, no throw, no clear of the grid) and `TRIGGERED` still clears;
+    /// a recipe that assembles sets `CRAFTING` for the 6-tick hold and ejects — the recipe lookup
+    /// and the throw are the game's data and a body's first position, not this module's.
+    pub fn crafter(state: StateId) -> Turn {
+        if !state.on("triggered") {
+            return Turn::QUIET;
+        }
+        Turn { announce: Announce::Around, ..Turn::wrote(state.with_bool("triggered", false)) }
+    }
+
+    /// `LecternBlock.tick` @0-4: the queued tick clears `POWERED` with flags `3` and notifies the
+    /// cell below. The pulse that armed it is a page turn (`signalPageChange`), a hand's doing, not
+    /// a neighbour's — this arm is only the clear.
+    pub fn lectern(state: StateId) -> Turn {
+        if !state.on("powered") {
+            return Turn::QUIET;
+        }
+        Turn { announce: Announce::Around, ..Turn::wrote(state.with_bool("powered", false)) }
+    }
+
+    /// `LightningRodBlock.tick` @0-25: the queued tick clears `POWERED` with flags `3` and announces
+    /// the cell the rod hangs on. The strike that armed it is a lightning bolt's doing, not a
+    /// neighbour's — this arm is only the clear.
+    pub fn lightning_rod(state: StateId) -> Turn {
+        if !state.on("powered") {
+            return Turn::QUIET;
+        }
+        Turn { announce: Announce::Around, ..Turn::wrote(state.with_bool("powered", false)) }
+    }
+
     /// `RedstoneTorchBlock.tick` (and its wall form): the field is `LIT`, the input is the
     /// neighbour signal **inverted** (`owes(lit, !signal)`), and the window that ends a fit of
     /// toggling lives in `Toggles` — the jar's per-torch list, which the caller keeps per cell.
