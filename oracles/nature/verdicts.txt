@@ -117,6 +117,7 @@ berry_bush_hurt.txt FAIL
 berry_bush_pick.txt FAIL
 beside_lava.txt PASS
 beside_water.txt PASS
+blaze_hover_draw-min.txt FAIL
 blaze_hover_draw.txt FAIL
 blaze_still-min.txt PASS
 blaze_still.txt PASS
