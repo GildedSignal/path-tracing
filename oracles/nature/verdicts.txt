@@ -118,8 +118,8 @@ berry_bush_hurt.txt PASS
 berry_bush_pick.txt FAIL
 beside_lava.txt PASS
 beside_water.txt PASS
-blaze_hover_draw-min.txt FAIL
-blaze_hover_draw.txt FAIL
+blaze_hover_draw-min.txt PASS
+blaze_hover_draw.txt PASS
 blaze_still-min.txt PASS
 blaze_still.txt PASS
 boat_drop.txt PASS
@@ -545,7 +545,7 @@ step_up.txt PASS
 sticky_pull.txt PASS
 sticky_zero_tick-min.txt PASS
 sticky_zero_tick.txt PASS
-strider_lava_walk-min.txt FAIL
+strider_lava_walk-min.txt PASS
 strider_lava_walk.txt FAIL
 suspicious_sand_h1-min.txt PASS
 suspicious_sand_h1.txt PASS
@@ -629,4 +629,4 @@ zombie_in_lava-min-min.txt PASS
 zombie_in_lava-min.txt PASS
 zombie_in_lava.txt PASS
 zombie_into_water-min.txt PASS
-zombie_into_water.txt FAIL
+zombie_into_water.txt PASS
