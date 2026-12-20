@@ -703,6 +703,54 @@ mod tests {
             assert_eq!(got.to_bits(), want.to_bits(), "blended at ({x},{y},{z})");
         }
     }
+
+    #[test]
+    fn crystal_yaws_match_jar() {
+        // Ground truth from CrystalYawOracle (the jar's own WorldgenRandom + XoroshiroRandomSource
+        // chain), D:/path-tracing-target/wgout/crystal_yaws.tsv. These are the same bits as the
+        // old CRYSTAL_YAW_BITS_SEED0 constant, now computed from the seed instead of copied.
+        let yaws = crystal_yaws_for_level(0);
+        let expected_bits: [u32; 10] = [
+            0x430ae947, 0x43b3cb68, 0x431b6bb8, 0x43120deb, 0x4368f23a,
+            0x43553bc8, 0x431ae003, 0x427c400e, 0x433c44d4, 0x43361aa6,
+        ];
+        for (i, (&yaw, &want)) in yaws.iter().zip(expected_bits.iter()).enumerate() {
+            assert_eq!(yaw.to_bits(), want, "crystal yaw at spike {i}");
+        }
+    }
+
+    #[test]
+    fn xoroshiro_matches_jar() {
+        // Ground truth from D:/path-tracing-target/wgout/xoroshiro.tsv (seed 0, first 5 nextLongs).
+        let mut r = XoroshiroRandomSource::new(0);
+        let expected: [i64; 5] = [
+            3038984756725240190,
+            -3694039286755638414,
+            4633751808701151732,
+            2160572957309072155,
+            1839370574944072389,
+        ];
+        for (step, &want) in expected.iter().enumerate() {
+            let got = r.next_long();
+            assert_eq!(got, want, "xoroshiro nextLong at step {step}");
+        }
+    }
+
+    #[test]
+    fn decoration_seed_matches_jar() {
+        // Ground truth from D:/path-tracing-target/wgout/decoration_seed.tsv.
+        let cases: [(i64, i32, i32, i64); 4] = [
+            (0, 32, 0, 5013791686833494752),
+            (0, 32, 16, 5366844328805315952),
+            (0, 0, 32, 706105283943642400),
+            (1, 0, 0, 1),
+        ];
+        for (seed, bx, bz, want) in cases {
+            let mut r = WorldgenRandom::new(XoroshiroRandomSource::new(0));
+            let got = r.set_decoration_seed(seed, bx, bz);
+            assert_eq!(got, want, "decorationSeed({seed},{bx},{bz})");
+        }
+    }
 }
 
 // ─── End spike cache (EndSpikeFeature$SpikeCacheLoader) ───
@@ -751,16 +799,157 @@ pub fn spikes_for_level(world_seed: i64) -> [EndSpike; 10] {
     spikes
 }
 
-/// The crystal yaw each spike's `placeSpike` draws from the worldgen random
-/// (`random.nextFloat() * 360.0f`, `EndSpikeFeature.placeSpike @604-613`), as f32 bits, for world
-/// seed 0 — the seed `GameTestServer.create` gives every nature run. Verified against the jar's
-/// own trace (the `E` lines' yaw field) and computed by `WorldgenOracle` from the jar's worldgen
-/// random; the worldgen random's seed is the chunk decoration seed, which the port does not
-/// re-derive here — the yaw is worldgen output, stored like any other derived table.
-pub const CRYSTAL_YAW_BITS_SEED0: [u32; 10] = [
-    0x430ae947, 0x43b3cb68, 0x431b6bb8, 0x43120deb, 0x4368f23a,
-    0x43553bc8, 0x431ae003, 0x427c400e, 0x433c44d4, 0x43361aa6,
-];
+// ─── XoroshiroRandomSource + WorldgenRandom (crystal yaw chain) ───
+
+/// `RandomSupport.upgradeSeedTo128bit(seed)`: `upgradeSeedTo128bitUnmixed(seed).mixed()`,
+/// where `.mixed()` applies `mixStafford13` to both halves.
+#[inline]
+pub fn upgrade_seed_128(seed: i64) -> (u64, u64) {
+    let (lo, hi) = crate::math::upgrade_seed_128_unmixed(seed);
+    (crate::math::mix_stafford13(lo), crate::math::mix_stafford13(hi))
+}
+
+/// `XoroshiroRandomSource` — wraps a `Xoroshiro128PlusPlus` created from
+/// `RandomSupport.upgradeSeedTo128bit(seed)`. Only the methods `WorldgenRandom` uses.
+pub struct XoroshiroRandomSource {
+    rng: crate::math::Xoroshiro128pp,
+}
+
+impl XoroshiroRandomSource {
+    /// `XoroshiroRandomSource(long)`: `new Xoroshiro128PlusPlus(upgradeSeedTo128bit(seed))`.
+    pub fn new(seed: i64) -> Self {
+        let (lo, hi) = upgrade_seed_128(seed);
+        Self { rng: crate::math::Xoroshiro128pp::new(lo, hi) }
+    }
+
+    /// `setSeed(long)`: replaces the generator with `new Xoroshiro128PlusPlus(upgradeSeedTo128bit(seed))`.
+    pub fn set_seed(&mut self, seed: i64) {
+        let (lo, hi) = upgrade_seed_128(seed);
+        self.rng = crate::math::Xoroshiro128pp::new(lo, hi);
+    }
+
+    /// `nextLong()`: delegates to `Xoroshiro128PlusPlus.nextLong()`.
+    #[inline]
+    pub fn next_long(&mut self) -> i64 {
+        self.rng.next_long()
+    }
+}
+
+/// `WorldgenRandom` — extends `LegacyRandomSource`, wraps a `RandomSource`.
+/// `next(bits)` delegates to `randomSource.nextLong() >>> (64 - bits)` when the wrapped
+/// source is not a `LegacyRandomSource` (always the case for `XoroshiroRandomSource`).
+/// `setSeed` delegates to `randomSource.setSeed` — the `LegacyRandomSource` super state is
+/// never touched, so the constructor's initial seed is fully overwritten by the first
+/// `setDecorationSeed` call (verified in bytecode: `WorldgenRandom.setSeed` @... only calls
+/// `randomSource.setSeed`, never `super.setSeed`).
+pub struct WorldgenRandom {
+    source: XoroshiroRandomSource,
+}
+
+impl WorldgenRandom {
+    pub fn new(source: XoroshiroRandomSource) -> Self {
+        Self { source }
+    }
+
+    /// `WorldgenRandom.setSeed` — delegates to `randomSource.setSeed` only.
+    #[inline]
+    pub fn set_seed(&mut self, seed: i64) {
+        self.source.set_seed(seed);
+    }
+
+    /// `WorldgenRandom.next(bits)` @...: `(int)(randomSource.nextLong() >>> (64 - bits))`.
+    #[inline]
+    fn next_bits(&mut self, bits: u32) -> i32 {
+        (self.source.next_long() as u64 >> (64 - bits)) as i32
+    }
+
+    /// `BitRandomSource.nextLong` (default): `((long)next(32) << 32) + next(32)`.
+    /// Each `next(32)` consumes one `Xoroshiro128PlusPlus.nextLong()`.
+    pub fn next_long(&mut self) -> i64 {
+        let high = self.next_bits(32) as i64;
+        let low = self.next_bits(32) as i64;
+        (high << 32).wrapping_add(low)
+    }
+
+    /// `BitRandomSource.nextFloat` (default): `next(24) * 5.9604645E-8f`.
+    pub fn next_float(&mut self) -> f32 {
+        (self.next_bits(24) as f32) * 5.9604645e-8f32
+    }
+
+    /// `WorldgenRandom.setDecorationSeed(seed, blockX, blockZ)` @...:
+    /// `setSeed(seed); l = nextLong()|1; m = nextLong()|1;`
+    /// `n = (blockX*l + blockZ*m) ^ seed; setSeed(n); return n`.
+    /// Args are BLOCK coordinates (the section origin), not chunk coordinates.
+    pub fn set_decoration_seed(&mut self, seed: i64, block_x: i32, block_z: i32) -> i64 {
+        self.set_seed(seed);
+        let l = self.next_long() | 1;
+        let m = self.next_long() | 1;
+        let n = (block_x as i64).wrapping_mul(l)
+            .wrapping_add((block_z as i64).wrapping_mul(m))
+            ^ seed;
+        self.set_seed(n);
+        n
+    }
+
+    /// `WorldgenRandom.setFeatureSeed(decorationSeed, index, step)` @...:
+    /// `setSeed(decorationSeed + index + 10000 * step)`.
+    pub fn set_feature_seed(&mut self, decoration_seed: i64, index: i32, step: i32) {
+        let seed = decoration_seed
+            .wrapping_add(index as i64)
+            .wrapping_add(10000i64.wrapping_mul(step as i64));
+        self.set_seed(seed);
+    }
+}
+
+/// The End biome's feature list at each decoration step, from the jar's data
+/// (`data/minecraft/worldgen/biome/*.json`). `TheEndBiomeSource.possibleBiomes()` returns
+/// 5 biomes in order: the_end, end_highlands, end_midlands, small_end_islands, end_barrens.
+/// `ChunkGenerator.lambda$new$1` builds `featuresPerStep` from ALL of them via
+/// `FeatureSorter.buildFeaturesPerStep`, so the feature index at each step is the position
+/// in the combined, sorted list — not the position in a single biome's JSON.
+///
+/// At step 4 (SURFACE_STRUCTURES): the_end has `[end_spike]`, end_highlands has
+/// `[end_gateway_return]`. The FeatureSorter orders `end_gateway_return` before `end_spike`,
+/// so end_spike's index is 1. Verified against the jar's own `WorldgenRandom` output
+/// (CrystalYawOracle): all 10 crystal yaws match bit-exactly with index=1, step=4.
+pub const END_SPIKE_FEATURE_INDEX: i32 = 1;
+/// `GenerationStep.Decoration.SURFACE_STRUCTURES.ordinal()` = 4 — `end_spike` is in
+/// `the_end.json`'s `features[4]`.
+pub const END_SPIKE_DECORATION_STEP: i32 = 4;
+
+/// Computes the crystal yaw for each of the End's 10 spikes, exactly as the jar does:
+/// `ChunkGenerator.applyBiomeDecoration` creates a `WorldgenRandom` wrapping a
+/// `XoroshiroRandomSource`, calls `setDecorationSeed(levelSeed, sectionOriginX, sectionOriginZ)`
+/// for the chunk containing each spike's center, then `setFeatureSeed(decorationSeed,
+/// featureIndex, step)` for the `end_spike` placed feature. `EndSpikeFeature.placeSpike`
+/// then draws `random.nextFloat() * 360.0f` — the only random draw in `placeSpike`
+/// (verified: the nextFloat at bytecode offset 605 is the first and only RandomSource call).
+///
+/// The `XoroshiroRandomSource`'s constructor seed (`RandomSupport.generateUniqueSeed()`) is
+/// immediately overwritten by `setDecorationSeed`'s first `setSeed` call, so the uniquifier
+/// clock state during worldgen does not affect the result (verified in bytecode:
+/// `WorldgenRandom.setSeed` only delegates to `randomSource.setSeed`).
+pub fn crystal_yaws_for_level(world_seed: i64) -> [f32; 10] {
+    let spikes = spikes_for_level(world_seed);
+    let mut yaws = [0.0f32; 10];
+    for (i, spike) in spikes.iter().enumerate() {
+        // `EndSpike.isCenterWithinChunk`: `blockToSectionCoord(centerX) == blockToSectionCoord(originX)`
+        // where `blockToSectionCoord(x) = x >> 4`. The chunk containing the spike center:
+        let chunk_x = spike.center_x >> 4;
+        let chunk_z = spike.center_z >> 4;
+        // `SectionPos.of(chunkPos, minSectionY).origin()` = `(chunkX << 4, minY, chunkZ << 4)`:
+        let block_x = chunk_x << 4;
+        let block_z = chunk_z << 4;
+        // `applyBiomeDecoration`: `new WorldgenRandom(new XoroshiroRandomSource(uniqueSeed))`.
+        // The unique seed is overwritten by setDecorationSeed — use 0 as a placeholder.
+        let mut random = WorldgenRandom::new(XoroshiroRandomSource::new(0));
+        let decoration_seed = random.set_decoration_seed(world_seed, block_x, block_z);
+        random.set_feature_seed(decoration_seed, END_SPIKE_FEATURE_INDEX, END_SPIKE_DECORATION_STEP);
+        // `placeSpike @605-613`: `random.nextFloat() * 360.0f` — the only draw.
+        yaws[i] = random.next_float() * 360.0f32;
+    }
+    yaws
+}
 
 // ─── EndPodiumFeature (net/minecraft/world/level/levelgen/feature/EndPodiumFeature) ───
 

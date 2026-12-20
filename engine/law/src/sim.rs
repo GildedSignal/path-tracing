@@ -6929,9 +6929,10 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// The arena's world is the seed's: `setup_end_arena` also makes what nature's chunk loading
     /// made before the scenario's seed was applied — the ten spikes' crystals ([`crate::worldgen`],
     /// `EndSpikeFeature.placeSpike`), the bedrock and fire under each, and the arena's player
-    /// (`Nature.arenaPlayer`, stood on the heightmap at (16, 16)). The crystals' yaw is the
-    /// worldgen random's draw, stored in [`crate::worldgen::CRYSTAL_YAW_BITS_SEED0`]; their own
-    /// random the judge reseeds from nature's `R` lines, as every body's.
+    /// (`Nature.arenaPlayer`, stood on the heightmap at (16, 16)). The crystals' yaw is computed
+    /// from the seed by [`crate::worldgen::crystal_yaws_for_level`] — the jar's own
+    /// `WorldgenRandom` chain (`setDecorationSeed` + `setFeatureSeed` + `nextFloat()*360`);
+    /// their own random the judge reseeds from nature's `R` lines, as every body's.
     pub fn setup_end_arena(&mut self, origin: BlockPos) {
         self.arena = Some(SimArena {
             origin,
@@ -6980,6 +6981,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
         }
+        let crystal_yaws = crate::worldgen::crystal_yaws_for_level(world_seed);
         for (i, spike) in spikes.iter().enumerate() {
             let (cx, cz, radius, height) = (spike.center_x, spike.center_z, spike.radius, spike.height);
             // `placeSpike @0-189`: the obsidian cylinder from minY to height, air cleared above 65.
@@ -7024,7 +7026,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             // `placeSpike @531-662`: the crystal, the bedrock under it, the fire at its feet.
             let crystal_pos = Vec3::new(cx as f64 + 0.5, (height + 1) as f64, cz as f64 + 0.5);
-            let yaw = f32::from_bits(crate::worldgen::CRYSTAL_YAW_BITS_SEED0[i]);
+            let yaw = crystal_yaws[i];
             let mut e = SimLivingEntity::of_kind(crate::crystal::END_CRYSTAL.name)
                 .expect("crystal::ROWS holds end_crystal, so of_kind answers it");
             e.position = crystal_pos;
