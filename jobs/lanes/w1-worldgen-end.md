@@ -30,15 +30,15 @@ All seven arena scenarios still FAIL, but the partings have moved downstream:
 
 | Scenario | First parting now | Was |
 |---|---|---|
-| end_arena | dragon position at tick 1 | level random + 68 cells + 10 crystals |
-| end_arena_wide | dragon position at tick 1 | same three |
-| end_arena-min | dragon position at tick 1 | same three |
-| arena_perch | dragon position at tick 1 | same three |
-| arena_death | level random at tick 359 (6 steps — experience orbs) | same three |
-| arena_kill | level random at tick 2 (24 steps — damage cmd) | same three |
-| arena_respawn | level random at tick 2 (24 steps) | same three |
+| end_arena | dragon position at tick 1 (unavoidable — time-based seed) | level random + 68 cells + 10 crystals |
+| end_arena_wide | dragon position at tick 1 (unavoidable) | same three |
+| end_arena-min | dragon position at tick 1 (unavoidable) | same three |
+| arena_perch | dragon position at tick 1; player Health at t128 (phase machine) | same three |
+| arena_death | level random at tick 359; cells at tick 404 (death sequence not carried) | same three |
+| arena_kill | level random at tick 2; item t2 (torch drops); dragon t1 | same three + 21 END_PORTAL cells (now match) |
+| arena_respawn | level random at tick 2; fire cell at t5; crystal respawns t149/189/229 | same three |
 
-**The level random (L lines) and cells (B lines) now match** for the base arena scenario. The crystals, player, and exit podium are all created.
+**The level random (L lines) and cells (B lines) now match** for the base arena scenario. The crystals, player, and exit podium are all created. `setDragonKilled` (commit `67ff1fdc`) ports the active portal (END_PORTAL centre), the dragon egg on first kill, and `handleKillingBlow` (health 1 + DYING phase).
 
 ## What remains
 
@@ -48,13 +48,17 @@ All seven arena scenarios still FAIL, but the partings have moved downstream:
 
 3. **Player gravity**: the law's player tick applies gravity (vy=-0.0784 at tick 1) but nature's arena player has vy=0 and on_ground=0 throughout. Nature's mock player (created by `Nature.login()` via `PlayerList.placeNewPlayer`, no client connection tick) apparently never runs the movement/collision code that sets `onGround`. The law's player tick does. Another lane owns the player tick.
 
-4. **arena_perch phase machine**: the scenario `data merge`s the dragon into LANDING (phase 3) at (0.5, 66, 0.5). Nature transitions LANDING → SITTING_SCANNING (t3) → CHARGING_PLAYER (t102) → HOLDING_PATTERN (t133), and the charge damages the player (Health 20→10 at t128). The law carries the phase table rows and transition sites but not the per-phase `doServerTick` behaviors — non-HoldingPattern phases fix the target at the current position (stay put), so the dragon never charges and never damages the player. Porting the landing/sitting-scanning/charge phase behaviors is the next step.
+4. **arena_perch phase machine**: the scenario `data merge`s the dragon into LANDING (phase 3) at (0.5, 66, 0.5). Nature transitions LANDING → SITTING_SCANNING (t3) → CHARGING_PLAYER (t102) → HOLDING_PATTERN (t133), and the charge damages the player (Health 20→10 at t128). The law carries the phase table rows and transition sites but not the per-phase `doServerTick` behaviors — non-HoldingPattern phases fix the target at the current position (stay put), so the dragon never charges and never damages the player. **Blocked**: the `DragonPhase` NBT tag is dropped by judge.rs's `merge()` (only `Motion`/`Pos`/`Health` are written), and judge.rs is in the never-touch list. The dragon stays in HOLDING_PATTERN instead of LANDING.
 
-5. **Event draws**: arena_death parts at tick 359 (experience orb draws during the dragon death sequence), arena_kill/arena_respawn at tick 2 (the `damage` command's draws). These are downstream of the dragon/fight simulation.
+5. **arena_death death sequence**: `handleKillingBlow` is ported (commit `67ff1fdc`) — the dragon enters DYING at tick 2 with health 1. But `DragonDeathPhase.doServerTick` (fly home, set health 0 within 10 blocks of the podium) and `tickDeath` (200 ticks, experience orbs, removal → `setDragonKilled`) are not carried. Nature activates the portal at tick 404; the law never does.
 
-6. **The density-function evaluator — DONE (fix 2, commit `591b7bfa`).** `PerlinNoise`, `BlendedNoise`, and `EndDensityEvaluator` are ported in `worldgen.rs`, verified bit-exact against `EndHeightmapOracle.java`. The terrain heights and podium Y in `sim.rs` are computed from the seed via `evaluator.heightmap_at(x, z)`.
+6. **arena_respawn crystal respawns**: `EnderDragonFight.respawnCrystals()` is not carried. Nature respawns crystals at t149/189/229 and places fire at (3,63,0) at t5; the law does neither.
 
-7. **Crystal yaw (fix 1) — DONE (commit `868b3150`).** `CRYSTAL_YAW_BITS_SEED0` deleted. Yaws computed from the seed via the ported `XoroshiroRandomSource` + `WorldgenRandom` chain (`setDecorationSeed` + `setFeatureSeed` + `nextFloat()*360`). Feature index 1, step 4 from the generated table `engine/world/data/end_features.rs` (commit `9984306d`).
+7. **Event draws**: arena_death parts at tick 359 (experience orb draws during the dragon death sequence), arena_kill/arena_respawn at tick 2 (the `damage` command's draws). These are downstream of the dragon/fight simulation.
+
+8. **The density-function evaluator — DONE (fix 2, commit `591b7bfa`).** `PerlinNoise`, `BlendedNoise`, and `EndDensityEvaluator` are ported in `worldgen.rs`, verified bit-exact against `EndHeightmapOracle.java`. The terrain heights and podium Y in `sim.rs` are computed from the seed via `evaluator.heightmap_at(x, z)`.
+
+9. **Crystal yaw (fix 1) — DONE (commit `868b3150`).** `CRYSTAL_YAW_BITS_SEED0` deleted. Yaws computed from the seed via the ported `XoroshiroRandomSource` + `WorldgenRandom` chain (`setDecorationSeed` + `setFeatureSeed` + `nextFloat()*360`). Feature index 1, step 4 from the generated table `engine/world/data/end_features.rs` (commit `9984306d`).
 
 ## Key files
 - `engine/law/src/worldgen.rs` — the worldgen module (SimplexNoise, ImprovedNoise, PerlinNoise, BlendedNoise, EndIslandDensityFunction, EndDensityEvaluator, XoroshiroRandomSource, WorldgenRandom, spikes, podium, crystal yaws)
