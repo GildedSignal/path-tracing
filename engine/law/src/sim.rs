@@ -2368,6 +2368,12 @@ impl<'a, W: World> SimWorld<'a, W> {
     pub fn set_seed(&mut self, seed: i64) {
         self.seed = seed;
         self.random.set_seed(seed);
+        // `RandomSupport.judgeReset(scenarioSeed)`: the uniquifier back to its start and the clock
+        // to the scenario seed, before the build. Every unseeded `RandomSource.create()` of the
+        // scenario then takes the next `generateUniqueSeed()` in the jar's creation order.
+        self.uniquifier = crate::items::SEED_UNIQUIFIER_START;
+        self.unseeded = 0;
+        self.player_sourced = false;
         // `Level.randValue` is seeded from netty's `ThreadLocalRandom` at construction — a seed no
         // run repeats, which is why the harness runs random ticks at speed 0. The law seeds it
         // from the scenario seed instead; no judged trace can read it, so the choice is the law's
@@ -6857,7 +6863,16 @@ impl<'a, W: World> SimWorld<'a, W> {
             state_scanned: false,
         });
         crate::items::body_identity_draws(&mut self.random);
+        // Nature's `judgeReset(seed)` (Nature.java:507) runs after the settle loop that loads and
+        // generates the arena's chunks — so the spikes' crystals are worldgen made before the
+        // reset, and their `RandomSource.create()` calls do not advance the post-reset counter.
+        // The law makes them here, after `set_seed`; save the counter around them so the first
+        // post-reset source the law counts is the player's login, as nature's is.
+        let saved = (self.uniquifier, self.unseeded, self.player_sourced);
         self.worldgen_end_arena(origin);
+        self.uniquifier = saved.0;
+        self.unseeded = saved.1;
+        self.player_sourced = saved.2;
     }
 
     /// The End arena's worldgen: the ten spikes with their crystals, and the player on the island.
@@ -7857,6 +7872,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         // `heightmap_at` returns.
         if !arena.state_scanned {
             arena.state_scanned = true;
+            // `spawnExitPortal(false) @138`: `RandomSource.create()` for the feature's place —
+            // one unseeded source the fight's first tick spends before the dragon's own.
+            let _ = self.unseeded_seed();
             let evaluator = crate::worldgen::EndDensityEvaluator::new(0i64);
             let podium_y = evaluator.heightmap_at(arena.origin[0], arena.origin[2]);
             let podium_origin = [arena.origin[0], podium_y, arena.origin[2]];
@@ -7876,6 +7894,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             if let Some(di) = arena.dragon {
                 if self.entities.health[self.living_ids[di].as_usize()] <= 0.0 || !self.entities.flag(self.living_ids[di], EntityFlags::ALIVE) {
                     arena.fight.dragon_killed = true;
+                    // `spawnExitPortal(true) @138`: `RandomSource.create()` again for the active
+                    // feature's place.
+                    let _ = self.unseeded_seed();
                     let evaluator = crate::worldgen::EndDensityEvaluator::new(0i64);
                     let podium_y = evaluator.heightmap_at(arena.origin[0], arena.origin[2]);
                     let podium_origin = [arena.origin[0], podium_y, arena.origin[2]];
