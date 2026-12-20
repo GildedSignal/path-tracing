@@ -380,7 +380,7 @@ pub fn nether_exit(world: &mut impl WorldMut, existing: Option<FoundRectangle>, 
     if existing.is_some() {
         return existing;
     }
-    if spectator && crate::basis::cell::DATA_VERSION == 5023 {
+    if spectator && crate::basis::sweep::BUILD_DELTA.spectator_portal_refused {
         return None;
     }
     create_portal(world, destination, entry_axis)

@@ -132,6 +132,10 @@ NATURE_VERSION=26.3 bash oracles/nature/judge.sh --accept   # write verdicts-26.
   → 813 passed, 0 failed (identical to commit 1: the new tables are byte-identical to what src read
   before); 26.3 `cargo build --release` → Finished. Logs: `judge-gate2.log`, `test-26.2-gate2.log`,
   `build-26.3-gate2.log`.
+- Commit 3 (scar table): judge.sh → `rose 0, fell 0`; 26.2 `cargo test --release` → 813 passed,
+  0 failed (the refactor is behaviour-identical at 4903: every row off, portal scar off); 26.3
+  `cargo build --release` → Finished. Logs: `judge-gate3.log`, `test-26.2-gate3.log`,
+  `build-26.3-gate3.log`.
 
 ## What is left
 
