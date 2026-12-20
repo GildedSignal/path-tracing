@@ -478,7 +478,6 @@ pub fn tick_at(
     // no `tickCount += 1`, no `pickup_delay -= 1`, no `age += 1`, and the gait and merge come
     // from the arithmetic progression rather than a modulo of a counter maintained per tick.
     let pickup_opened = body.rest.is_pickup(now);
-    let mut try_merge = body.rest.is_merge(now);
     let despawn = body.rest.is_despawn(now);
     let gait = body.rest.is_gait(now);
     let old = body.position;
@@ -544,12 +543,11 @@ pub fn tick_at(
     let crossed = old.x.floor() != body.position.x.floor()
         || old.y.floor() != body.position.y.floor()
         || old.z.floor() != body.position.z.floor();
-    // A boundary crossing re-times the merge cadence; that is the schedule being re-derived,
-    // which is the only thing that changes a certificate.
-    if crossed && body.rest.merge.every != MERGE_INTERVAL_MOVING {
-        body.rest.merge.retime(MERGE_INTERVAL_MOVING, now + 1);
-        try_merge = body.rest.is_merge(now);
-    }
+    // `ItemEntity.tick @423-433`: the merge cadence is `tickCount % (crossed ? 2 : 40) == 0`,
+    // re-evaluated every tick from the boundary crossing the move just made — not a schedule
+    // that latches, whose phase would drift from the jar's multiples of the interval.
+    let interval = if crossed { MERGE_INTERVAL_MOVING } else { MERGE_INTERVAL_RESTING };
+    let try_merge = now % interval == 0;
     TickEvents { crossed_block_boundary: crossed, try_merge, despawn, moved: move_runs, pickup_opened }
 }
 
