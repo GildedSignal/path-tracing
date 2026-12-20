@@ -113,6 +113,8 @@ bars_meet_bars.txt PASS
 beacon_four_levels_speed.txt PASS
 beacon_three_levels_strength-min.txt INERT
 beacon_three_levels_strength.txt PASS
+berry_bush_hurt.txt FAIL
+berry_bush_pick.txt FAIL
 beside_lava.txt PASS
 beside_water.txt PASS
 blaze_still-min.txt PASS
@@ -193,6 +195,7 @@ chipped_anvil_h16.txt PASS
 chipped_anvil_h2.txt PASS
 chipped_anvil_h40.txt PASS
 chipped_anvil_h5.txt PASS
+chiseled_bookshelf_book.txt FAIL
 cmd_damage-min.txt PASS
 cmd_damage.txt PASS
 cmd_datamerge.txt PASS
@@ -310,6 +313,8 @@ fence_gate_in_wall.txt PASS
 fence_meets_fence.txt PASS
 fence_stone_gone.txt PASS
 fire_outside.txt PASS
+fishing_cast_reel.txt FAIL
+fishing_hook_cow.txt FAIL
 floor_hopper_stays.txt PASS
 follows_lever.txt PASS
 frame_replaced.txt PASS
@@ -329,9 +334,16 @@ gravel_pond.txt PASS
 gravel_short_drop.txt PASS
 gravel_through_water_column-min.txt PASS
 gravel_through_water_column.txt PASS
+growth_bamboo_bonemeal.txt FAIL
+growth_berry_bonemeal.txt FAIL
+growth_cocoa_bonemeal.txt FAIL
+growth_wheat_bonemeal.txt FAIL
 half_way_contact.txt PASS
+honey_edge_slide.txt FAIL
+honey_land_stick.txt PASS
 honeycomb_waxes_copper-min.txt PASS
 honeycomb_waxes_copper.txt PASS
+horse_cow_passenger.txt FAIL
 infinite_source.txt PASS
 inside_obstructed.txt PASS
 into_wire.txt PASS
@@ -373,10 +385,12 @@ loot_flowers_lava.txt PASS
 loot_flowers_water-min.txt PASS
 loot_flowers_water.txt PASS
 loot_torch_piston.txt PASS
+mace_attack_cow.txt FAIL
 magma_cube_hop-min.txt PASS
 magma_cube_hop.txt PASS
 minecart_on_rail-min.txt PASS
 minecart_on_rail.txt PASS
+natural_despawn_far.txt PASS
 nether_anchor_charge-min.txt PASS
 nether_anchor_charge.txt PASS
 nether_bed.txt PASS
@@ -432,6 +446,8 @@ player_walk.txt PASS
 player_zombie_two_hits-min.txt PASS
 player_zombie_two_hits.txt FAIL
 powder_red_source.txt PASS
+powder_snow_player_freeze.txt PASS
+powder_snow_sink.txt FAIL
 powder_white_pool.txt PASS
 pull_sand_under_head.txt PASS
 pull_twelve_thirteen.txt PASS
@@ -443,6 +459,7 @@ push_2.txt PASS
 pushes_cow-min.txt PASS
 pushes_cow.txt PASS
 pushes_torch_breaks.txt PASS
+rain_puts_out_fire.txt FAIL
 red_sand_h1.txt PASS
 red_sand_h16.txt PASS
 red_sand_h2.txt PASS
@@ -471,6 +488,8 @@ sand_onto_slab.txt PASS
 sand_onto_torch.txt PASS
 sand_through_water.txt PASS
 sand_tower_10.txt PASS
+scaffolding_column_fall.txt FAIL
+scaffolding_distance_relax.txt FAIL
 sheep_still-min.txt PASS
 sheep_still.txt PASS
 short_pulse.txt PASS
@@ -503,6 +522,7 @@ step_up.txt PASS
 sticky_pull.txt PASS
 sticky_zero_tick-min.txt PASS
 sticky_zero_tick.txt PASS
+strider_lava_walk.txt FAIL
 suspicious_sand_h1-min.txt PASS
 suspicious_sand_h1.txt PASS
 suspicious_sand_h16.txt PASS
@@ -511,8 +531,11 @@ suspicious_sand_h40.txt PASS
 suspicious_sand_h5.txt PASS
 sweep_off_boxed_item.txt PASS
 through_wire.txt PASS
+thunder_start_fire.txt FAIL
+tnt_fuse_blast.txt FAIL
 tnt_primed-min.txt PASS
 tnt_primed.txt PASS
+tnt_redstone_prime.txt FAIL
 torch_and_lamp-min.txt PASS
 torch_and_lamp.txt PASS
 torch_clock-min.txt PASS
@@ -565,6 +588,7 @@ white_concrete_powder_h16.txt PASS
 white_concrete_powder_h2.txt PASS
 white_concrete_powder_h40.txt PASS
 white_concrete_powder_h5.txt PASS
+wind_charge_throw.txt FAIL
 witch_still-min.txt PASS
 witch_still.txt PASS
 wither_skulls-min.txt FAIL
@@ -573,6 +597,7 @@ wolf_and_sheep-min.txt PASS
 wolf_and_sheep.txt FAIL
 wolf_still-min.txt PASS
 wolf_still.txt PASS
+xp_orb_player_kill.txt FAIL
 zombie_drop_3-min.txt PASS
 zombie_drop_3.txt PASS
 zombie_fling.txt PASS
