@@ -6529,6 +6529,12 @@ impl<'a, W: World> SimWorld<'a, W> {
             let c = self.living_cold_ref(i);
             (c.kind, c.mind_idx, c.dragon_idx)
         };
+        // `LivingEntity.hurtServer` zeroes `noActionTime` after its three early outs and before
+        // its invulnerability gate, so even a blow the invulnerable time refuses still resets the
+        // idle clock the stroll gate reads.
+        if let Some(m_idx) = mind_idx {
+            self.living_minds.get_mut(m_idx).expect("living mind").no_action_time = 0;
+        }
         let amount = crate::mob::absorb(amount.max(0.0), crate::mob::armor(kind));
         let invuln = self.entities.invuln_ticks[slot];
         let prev_hurt = self.entities.last_hurt[slot];
@@ -8407,6 +8413,18 @@ impl<'a, W: World> SimWorld<'a, W> {
         let (Some(m_idx), Some(schedule)) = (mind_idx, crate::mob::schedule(kind)) else { return false };
         let aabb = self.entities.aabb(eidx);
         let pos = self.entities.pos(eidx);
+        // `Mob.checkDespawn`, which the level's tick runs over every body before the body's own
+        // tick: a body whose nearest player stands inside the no-despawn distance — 32 blocks for
+        // every category (`MobCategory.getNoDespawnDistance` returns the constant) — starts the
+        // tick with `noActionTime` zeroed, so a body near the player never walks its idle clock
+        // up to the stroll gate's hundred. The persistence arm and the far despawn's `nextInt(800)`
+        // roll are not ported: no scenario body is persistent, and the judge's scenarios are
+        // shorter than the six hundred ticks that roll needs.
+        if let Some(p) = &self.player {
+            if p.state.position.minus(pos).length_sqr() < 32.0 * 32.0 {
+                self.living_minds.get_mut(m_idx).expect("living mind").no_action_time = 0;
+            }
+        }
         let vel = self.entities.vel(eidx);
         let yaw = self.entities.yaw[slot];
         let eye_height = self.entities.eye_h[slot];

@@ -206,6 +206,13 @@ pub struct Row {
     /// `Ghast.travel` → `travelFlying`: the body takes no gravity and a flat drag (0.91 in air,
     /// 0.8 in water, 0.5 in lava) instead of `travelInAir`'s friction and `Attributes.GRAVITY`.
     pub flying: bool,
+    /// Whether the kind's class extends `Monster` in the jar ([`MONSTER_KINDS`]): `Monster.aiStep`
+    /// is the only `aiStep` that calls `updateNoActionTime`, which adds two to `noActionTime` on
+    /// every tick the light's magic value passes `0.5f`, on top of `Mob.serverAiStep`'s one. The
+    /// category name misleads here — `Ghast` and `Phantom` extend `Mob` directly, `Slime` extends
+    /// `AgeableMob`, `Shulker` and `IronGolem` extend `AbstractGolem`, and none of them is a
+    /// `Monster`; `WitherBoss` is.
+    pub monster: bool,
     /// The draws the kind's `finalizeSpawn` makes on the level's random when a command summons the
     /// kind without a tag ([`SpawnDraw`], in the jar's order). Empty while the kind's chain is not
     /// ported: the parting names it.
@@ -289,6 +296,45 @@ const fn bits(row: usize, column: usize) -> u64 {
 /// A kind's [`Row`]: its numbers from its `mob_kinds.tsv` row, and the goals a [`Rule`] holds. A
 /// kind that holds `Rule::Melee` hits with its `attack_damage`, every `MeleeAttackGoal.attackInterval`
 /// (20) ticks.
+/// The kinds whose class extends `Monster` in the 26.2 jar, read off the class hierarchy
+/// (`javap` over every class under `net/minecraft/world/entity`, walking each `extends` chain to
+/// `net.minecraft.world.entity.monster.Monster`). Only these kinds run `Monster.aiStep`'s
+/// `updateNoActionTime`; the list is the whole hierarchy, not only the kinds a schedule exists
+/// for, so a kind that gains one inherits the two extra idle ticks with it.
+const MONSTER_KINDS: &[&str] = &[
+    "minecraft:blaze", "minecraft:bogged", "minecraft:breeze", "minecraft:cave_spider",
+    "minecraft:creaking", "minecraft:creeper", "minecraft:drowned", "minecraft:elder_guardian",
+    "minecraft:enderman", "minecraft:endermite", "minecraft:evoker", "minecraft:giant",
+    "minecraft:guardian", "minecraft:husk", "minecraft:illusioner", "minecraft:parched",
+    "minecraft:piglin", "minecraft:piglin_brute", "minecraft:pillager", "minecraft:ravager",
+    "minecraft:silverfish", "minecraft:skeleton", "minecraft:spider", "minecraft:stray",
+    "minecraft:vex", "minecraft:vindicator", "minecraft:warden", "minecraft:witch",
+    "minecraft:wither", "minecraft:wither_skeleton", "minecraft:zoglin", "minecraft:zombie",
+    "minecraft:zombie_villager", "minecraft:zombified_piglin",
+];
+
+/// Whether `name` is `word`, byte for byte — the `const` `str` comparison [`monster_name`] needs.
+const fn named(name: &str, word: &str) -> bool {
+    let (a, b) = (name.as_bytes(), word.as_bytes());
+    if a.len() != b.len() { return false; }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the kind `kind()` is asked for is one of [`MONSTER_KINDS`].
+const fn monster_name(name: &str) -> bool {
+    let mut i = 0;
+    while i < MONSTER_KINDS.len() {
+        if named(name, MONSTER_KINDS[i]) { return true; }
+        i += 1;
+    }
+    false
+}
+
 const fn kind(name: &str, goals: &'static [Slot]) -> Row {
     let row = line(b"kind", 1, name.as_bytes());
     let mut melee = false;
@@ -316,6 +362,7 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         hurt_teleport_roll: 0,
         control: Control::Ground,
         flying: false,
+        monster: monster_name(name),
         finalize_spawn: &[],
     }
 }
@@ -908,6 +955,12 @@ pub struct Mob {
     pub breathe: i32,
     /// The point the running goal wants walked to.
     pub wanted: Option<Vec3>,
+    /// `MoveToBlockGoal.blockPos`: the cell a go-to-lava goal's ring search found, held while the
+    /// goal runs and read by its `canContinueToUse` and its tick.
+    goal_block: Option<BlockPos>,
+    /// `MoveToBlockGoal.tryTicks`: the running goal's own count, which `shouldRecalculatePath`
+    /// reads against twenty and `start` zeroes.
+    try_ticks: i32,
     /// The body the melee chases, as an index into the tick's slice.
     pub target: Option<usize>,
     /// The target a `Hunt` goal's `canUse` found, held until `start` copies it to [`Mob::target`] —
@@ -942,7 +995,7 @@ impl Mob {
         Self {
             row, position, velocity: Vec3::default(), y_rot: 0.0, on_ground: false, horizontal_collision: false,
             speed: 0.0, forward: 0.0, sideways: 0.0, jumping: false, no_jump_delay: 0, tick_count: 0, game_time: 0, id,
-            no_action_time: 0, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, breathe: 1, wanted: None, target: None, pending_target: None,
+            no_action_time: 0, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, breathe: 1, wanted: None, goal_block: None, try_ticks: 0, target: None, pending_target: None,
             ticks_until_next_attack: 0, last_can_use_check: 0, attack_time: -1, see_time: 0, speed_modifier: 0.0,
             control: ControlState::default(), chosen_degrees: 0.0, was_on_ground: false, brain: None,
         }
@@ -1152,6 +1205,11 @@ pub enum Rule {
     /// `reduced(interval)`, then the point ([`stroll_point`]) `xz` out and `y` up or down. `start`
     /// walks there at `speed_modifier`; held while the route lasts.
     Stroll { speed_modifier: f64, interval: i32, xz: i32, y: i32 },
+    /// `RandomStrollGoal` proper — the strider's stroll, not the water-avoiding subclass
+    /// [`Rule::Stroll`] models: the same no-action gate and `reduced(interval)` draw, but
+    /// `getPosition` is `DefaultRandomPos.getPos(mob, xz, y)` — the ten direction draws of
+    /// [`random_pos`] with no land roll and no water branch.
+    StrollDefault { speed_modifier: f64, interval: i32, xz: i32, y: i32 },
     /// `MeleeAttackGoal` (a zombie's `ZombieAttackGoal`): the target goal's one draw in `reduced(10)`
     /// and the twenty-tick re-check, then walk at the target and hit it on `Row::attack_interval`
     /// while it is within reach. Held while the target lives and a route lasts.
@@ -1179,6 +1237,17 @@ pub enum Rule {
     /// `RemoveBlockGoal` over `MoveToBlockGoal` (a zombie's turtle egg): its wait counts down on its
     /// turns, and spent it finds no block and redraws `reduced(200 + nextInt(200))`.
     Seek,
+    /// `StriderGoToLavaGoal` over `MoveToBlockGoal` (search range 8, vertical 2): not in lava, then
+    /// the base's wait — `nextStartTick` counts down one per selector turn and, spent, redraws
+    /// `reducedTickDelay(200 + nextInt(200))` — then `findNearestBlock`'s ring ([`find_lava`]): the
+    /// y zigzag {−1, 0, −2, +1, −3} about the body's cell and, inside each y, the square ring of
+    /// radius 0..8 in the jar's zigzag order, first cell that is lava with a pathfindable cell above.
+    /// The search draws nothing. `start` strokes to the block's above-centre and spends
+    /// `maxStayTicks = nextInt(nextInt(1200) + 1200) + 1200` — two draws whose value the strider's
+    /// own `canContinueToUse` never reads. Running, it holds MOVE|JUMP and ticks every tick
+    /// (`requiresUpdateEveryTick`), re-stroking every twenty `tryTicks`;
+    /// `canContinueToUse` is `!isInLava && isValidTarget`, no super call.
+    GoToLava { speed_modifier: f64 },
     /// `FleeSunGoal`: no target, bright outside, on fire, sky over the head and no helmet — then
     /// `getHidePos` walks ten candidate cells, each three draws (`nextInt(20)`, `nextInt(6)`,
     /// `nextInt(20)` offset from the body's cell), keeping the first that hides from the sky and
@@ -1413,6 +1482,25 @@ pub const VILLAGER_SCHEDULE: Schedule = Schedule {
     goals: &[],
 };
 
+/// `Strider.registerGoals`: no float — a strider walks on lava rather than swimming — panic 1
+/// (1.65), breed 2, tempt 3 (1.4), the go-to-lava 4, follow-parent 5, the stroll 7 (interval 60,
+/// so the draw's bound is `reduced(60)` = 30, and plain [`Rule::StrollDefault`], not the
+/// water-avoiding subclass), look-at-player 8 (eight), look-around 8, look-at-strider 9 (eight).
+/// The panic, breed, tempt and follow-parent goals are no slots: they draw nothing without a
+/// hurt, a partner, food in a player's hand or a parent, which a lone strider on a pool does not
+/// have. The look-at-strider's target search reads the law's player distance like every [`Rule::Look`]
+/// — no scenario holds a second strider for it to find. The ambient is `Animal`'s 120, plain voice.
+pub const STRIDER_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0,
+    targets: &[],
+    goals: &[
+        slot(4, MOVE | JUMP, Rule::GoToLava { speed_modifier: 1.0 }),
+        slot(7, MOVE, Rule::StrollDefault { speed_modifier: 1.0, interval: 60, xz: 10, y: 7 }),
+        slot(8, LOOK, Rule::Look { range: 8.0 }),
+        slot(8, MOVE | LOOK, Rule::LookAround),
+        slot(9, LOOK, Rule::Look { range: 8.0 }),
+    ],
+};
+
 /// `Wolf.registerGoals`: float 1, the leap 4 (`yd` 0.4f), the melee 5, the stroll 8, look 10 (eight),
 /// look around 10; the sit, the avoid-llama, the follow-owner, the breed and the beg draw nothing
 /// without an owner, a llama, a partner or a held bone. Its targets: owner-hurt-by 1, owner-hurt 2,
@@ -1584,6 +1672,7 @@ pub fn schedule(kind: &str) -> Option<&'static Schedule> {
         "ghast" => Some(&GHAST_SCHEDULE),
         "phantom" => Some(&PHANTOM_SCHEDULE),
         "villager" => Some(&VILLAGER_SCHEDULE),
+        "strider" => Some(&STRIDER_SCHEDULE),
         _ => None,
     }
 }
@@ -1665,6 +1754,44 @@ fn random_pos<R: RandomSource + ?Sized>(world: &impl World, at: Vec3, xz: i32, y
         best = Some(Vec3::new(cell[0] as f64 + 0.5, cell[1] as f64, cell[2] as f64 + 0.5)); // Vec3.atBottomCenterOf
     }
     best
+}
+
+/// `MoveToBlockGoal.findNearestBlock` over the strider's row (search range 8, vertical search
+/// range 2, vertical search start 0): the y offset zigzags {−1, 0, −2, +1, −3} about the body's
+/// cell — the loop variable steps `> 0 ? −v : 1 − v` while `≤ 2` and the cell is taken at `v − 1`
+/// — and inside each y the square ring of radius `0..8` walks in the jar's order (x zigzags from
+/// 0 while `≤ r`; z starts at `r` when x is strictly inside the ring, else 0, and zigzags while
+/// `≤ r`). The first cell that [`is_lava_target`] accepts wins; the search draws nothing, and
+/// `isWithinHome` is true for a body with no home restriction, which every law row is.
+fn find_lava(world: &impl World, at: Vec3) -> Option<BlockPos> {
+    let here = block_pos(at);
+    let zig = |v: i32| if v > 0 { -v } else { 1 - v };
+    let mut y = 0;
+    while y <= 2 {
+        let mut radius = 0;
+        while radius < 8 {
+            let mut x = 0;
+            while x <= radius {
+                let mut z = if x < radius && x > -radius { radius } else { 0 };
+                while z <= radius {
+                    let cell = [here[0] + x, here[1] + y - 1, here[2] + z];
+                    if is_lava_target(world, cell) { return Some(cell); }
+                    z = zig(z);
+                }
+                x = zig(x);
+            }
+            radius += 1;
+        }
+        y = zig(y);
+    }
+    None
+}
+
+/// `StriderGoToLavaGoal.isValidTarget`: the cell is lava and the cell above it is pathfindable on
+/// land — read as air, the law holding no pathfindability table (a non-air pathfindable cell
+/// above the lava is a field away).
+fn is_lava_target(world: &impl World, cell: BlockPos) -> bool {
+    world.block(cell).fluid.kind == crate::FluidKind::Lava && world.block([cell[0], cell[1] + 1, cell[2]]).air
 }
 
 /// `Ghast.RandomFloatAroundGoal.chooseRandomPosition`: the body's position plus
@@ -1790,6 +1917,15 @@ impl Mob {
         self.tick_count += 1;                                        // ServerLevel.tickNonPassenger
         self.game_time += 1;                                         // Level.tick
         self.no_action_time += 1;                                    // Mob.serverAiStep
+        // `Monster.aiStep`'s `updateNoActionTime`, which the jar runs before `super.aiStep`
+        // reaches `serverAiStep`: a kind in the `Monster` hierarchy adds two more on every tick
+        // the light's magic value passes `0.5f` — the same gate [`daylight`]'s first answer
+        // models for the burn, read at the eye before the move. The idle clock is what
+        // `RandomStrollGoal.canUse`'s `checkNoActionTime` gate reads against its hundred, so a
+        // monster in daylight reaches the gate a third of the way there.
+        if self.row.monster && s.sky.0 {
+            self.no_action_time += 2;                                // Monster.updateNoActionTime
+        }
         let whole = ai_turn(self.tick_count, self.id);
         let mut jump = false;
         for (base, slots) in [(0, targets), (targets.len(), goals)] {
@@ -1839,6 +1975,32 @@ impl Mob {
                             self.y_rot = (-(math::atan2(v.x, v.z) as f32)) * 57.295776f32;
                         }
                     }
+                    // MoveToBlockGoal.tick, every tick (`requiresUpdateEveryTick`): the strider's
+                    // `getMoveToTarget` is the block itself, so "reached" is the body within
+                    // `acceptedDistance` (1.0) of the lava cell's centre — `tryTicks` counts down
+                    // there and up otherwise, and every twentieth `shouldRecalculatePath` re-strokes
+                    // the block's centre from where the body now stands (the tick's `moveTo` takes
+                    // the target's own y, where `start`'s took the cell above). No draws either way.
+                    Rule::GoToLava { speed_modifier } => {
+                        if let Some(cell) = self.goal_block {
+                            let centre = Vec3::new(cell[0] as f64 + 0.5, cell[1] as f64 + 0.5, cell[2] as f64 + 0.5);
+                            if self.position.minus(centre).length_sqr() < 1.0 {
+                                self.try_ticks -= 1;
+                            } else {
+                                self.try_ticks += 1;
+                                if self.try_ticks % 20 == 0 {
+                                    let point = Vec3::new(cell[0] as f64 + 0.5, cell[1] as f64, cell[2] as f64 + 0.5);
+                                    self.wanted = Some(point);
+                                    self.speed_modifier = speed_modifier;
+                                    self.route = if self.on_ground || s.in_water {
+                                        clear_route(self.position, point)
+                                    } else {
+                                        Vec::new()
+                                    };
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1851,7 +2013,7 @@ impl Mob {
     /// order, each goal whose flags it may take and whose `canUse` holds.
     fn select<R: RandomSource + ?Sized>(&mut self, base: usize, slots: &[Slot], world: &impl World, s: Senses, r: &mut R, out: &mut Step) {
         for (i, slot) in slots.iter().enumerate() {
-            if self.running[base + i] && !self.continues(base + i, slot.rule, s) { self.stop(base + i, slot.rule); }
+            if self.running[base + i] && !self.continues(base + i, slot.rule, world, s) { self.stop(base + i, slot.rule); }
         }
         for (i, slot) in slots.iter().enumerate() {
             let running = self.running;
@@ -1880,12 +2042,13 @@ impl Mob {
             Rule::Gate { bound } => { r.next_int(clock::reduced(bound)); false }
             Rule::Look { range } => r.next_float() < 0.02f32 && near(range),
             Rule::LookAround => r.next_float() < 0.02f32,
-            // NearestAttackableTargetGoal.canUse: one draw in `randomInterval` (the constructor's
-            // raw 10 — no `reducedTickDelay` here, unlike RandomStrollGoal and LeapAtTargetGoal),
-            // then findTarget — the player when `player`, else the nearest body within FOLLOW_RANGE
-            // in sight. The found body is held in `pending_target` until `start` copies it.
+            // NearestAttackableTargetGoal.canUse: one draw in `randomInterval`, which the
+            // constructor stores as `reducedTickDelay(interval)` — the convenience constructors
+            // pass 10, so the bound is 5, not the raw 10 — then findTarget: the player when
+            // `player`, else the nearest body within FOLLOW_RANGE in sight. The found body is
+            // held in `pending_target` until `start` copies it.
             Rule::Hunt { player } => {
-                if r.next_int(TARGET_INTERVAL) != 0 { return false; }
+                if r.next_int(clock::reduced(TARGET_INTERVAL)) != 0 { return false; }
                 if player {
                     let Some(at) = s.player_at else { return false };
                     if !near(self.row.follow) { return false; }
@@ -1900,6 +2063,19 @@ impl Mob {
             Rule::Seek => {
                 if self.count[i] > 0 { self.count[i] -= 1 } else { self.count[i] = clock::reduced(200 + r.next_int(200)) }
                 false
+            }
+            // StriderGoToLavaGoal.canUse: the in-lava gate first, so a strider standing in lava asks
+            // nothing and spends nothing — then MoveToBlockGoal.canUse: `nextStartTick` counts down
+            // one per selector turn and, spent, redraws `reducedTickDelay(200 + nextInt(200))`
+            // before `findNearestBlock` searches (no draws).
+            Rule::GoToLava { .. } => {
+                if s.in_lava { return false; }
+                if self.count[i] > 0 { self.count[i] -= 1; return false; }
+                self.count[i] = clock::reduced(200 + r.next_int(200));
+                let Some(cell) = find_lava(world, self.position) else { return false };
+                self.goal_block = Some(cell);
+                self.wanted = Some(Vec3::new(cell[0] as f64 + 0.5, cell[1] as f64 + 1.0, cell[2] as f64 + 0.5));
+                true
             }
             // FleeSunGoal.canUse: no target, bright outside, on fire, sky over the head, no helmet
             // (the law carries no equipment, so the slot is always empty) — then getHidePos.
@@ -1920,6 +2096,13 @@ impl Mob {
             Rule::Stroll { interval, xz, y, .. } => {
                 if self.no_action_time >= 100 || r.next_int(clock::reduced(interval)) != 0 { return false; }
                 let Some(point) = stroll_point(world, self.position, xz, y, s.in_water, r) else { return false };
+                self.wanted = Some(point);
+                out.drawn = Some([point.x, point.y, point.z]);
+                true
+            }
+            Rule::StrollDefault { interval, xz, y, .. } => {
+                if self.no_action_time >= 100 || r.next_int(clock::reduced(interval)) != 0 { return false; }
+                let Some(point) = random_pos(world, self.position, xz, y, false, r) else { return false };
                 self.wanted = Some(point);
                 out.drawn = Some([point.x, point.y, point.z]);
                 true
@@ -1974,13 +2157,17 @@ impl Mob {
         // stops on its next tick, which is why a mob falling past its own point never walks to it.
         let pathable = self.on_ground || s.in_water;
         match rule {
-            Rule::Look { .. } => self.count[i] = 40 + r.next_int(40),
+            // LookAtPlayerGoal.start: `lookTime = adjustedTickDelay(40 + nextInt(40))` — the roll
+            // is drawn first and the sum then halved, because the goal's requiresUpdateEveryTick
+            // is the inherited false, so adjustedTickDelay is reducedTickDelay: 20..40 ticks, not
+            // the raw 40..80.
+            Rule::Look { .. } => self.count[i] = clock::reduced(40 + r.next_int(40)),
             Rule::LookAround => { r.next_double(); self.count[i] = 20 + r.next_int(20); }
             // RandomStrollGoal.start: navigation.moveTo(x, y, z, speedModifier) replaces the path
             // with the one to the point `canUse` drew. On clear ground the search finds the straight
             // line of nodes to it, so that line is the route; a caller with a search of its own
             // overwrites it after the tick, which is one route later and never a different one.
-            Rule::Stroll { speed_modifier, .. } => {
+            Rule::Stroll { speed_modifier, .. } | Rule::StrollDefault { speed_modifier, .. } => {
                 self.speed_modifier = speed_modifier;
                 self.route = match self.wanted {
                     Some(point) if pathable => clear_route(self.position, point),
@@ -2007,6 +2194,21 @@ impl Mob {
             // NearestAttackableTargetGoal.start: `mob.setTarget(targetMob)` — the target `canUse`
             // found, copied now that the selector has stopped the goals this one replaces.
             Rule::Hunt { .. } => { self.target = self.pending_target; self.pending_target = None; }
+            // MoveToBlockGoal.start: `moveMobToBlock` strokes `navigation.moveTo(x+0.5, y+1, z+0.5,
+            // speedModifier)` — the found block's above-centre, the point `canUse` stored — then
+            // `tryTicks = 0`, then `maxStayTicks = nextInt(nextInt(1200) + 1200) + 1200`: the inner
+            // roll is drawn first to make the outer bound, and the value is dropped, the strider's
+            // own `canContinueToUse` never reading it.
+            Rule::GoToLava { speed_modifier } => {
+                self.speed_modifier = speed_modifier;
+                self.try_ticks = 0;
+                let inner = r.next_int(1200);
+                r.next_int(inner + 1200);
+                self.route = match self.wanted {
+                    Some(point) if pathable => clear_route(self.position, point),
+                    _ => Vec::new(),
+                };
+            }
             // RangedAttackGoal has no `start`: its clock begins at -1 in the constructor.
             // Ghast.RandomFloatAroundGoal.start: `getSuitableFlyToPosition(mob, 0)` then
             // `setWantedPosition(x, y, z, 1.0)`. The position is up to 64 `chooseRandomPosition`
@@ -2025,7 +2227,7 @@ impl Mob {
     }
 
     /// `canContinueToUse`. A stroll's and a melee's read the navigation, which is the caller's route.
-    fn continues(&self, i: usize, rule: Rule, s: Senses) -> bool {
+    fn continues(&self, i: usize, rule: Rule, world: &impl World, s: Senses) -> bool {
         let near = |range: f64| s.player.is_some_and(|d| d <= range * range);
         let target = self.target.is_some_and(|t| t < s.foes.len());
         match rule {
@@ -2045,8 +2247,13 @@ impl Mob {
                 }
             }
             Rule::Seek => false,
+            // StriderGoToLavaGoal.canContinueToUse: `!isInLava && isValidTarget(level, blockPos)` —
+            // no super call, so the base's tryTicks window never reads.
+            Rule::GoToLava { .. } => {
+                !s.in_lava && self.goal_block.is_some_and(|cell| is_lava_target(world, cell))
+            }
             Rule::FleeSun { .. } => false,               // never starts (no hide pos), so never continues
-            Rule::Stroll { .. } => !self.route.is_empty(),
+            Rule::Stroll { .. } | Rule::StrollDefault { .. } => !self.route.is_empty(),
             // MeleeAttackGoal with `followingTargetEvenIfNotSeen` false: a live target and a path.
             Rule::Melee { .. } => target && !self.route.is_empty(),
             Rule::Leap { .. } => !self.on_ground,
@@ -2064,9 +2271,17 @@ impl Mob {
     fn stop(&mut self, i: usize, rule: Rule) {
         self.running[i] = false;
         match rule {
-            Rule::Stroll { .. } | Rule::Melee { .. } => {
+            Rule::Stroll { .. } | Rule::StrollDefault { .. } | Rule::Melee { .. } => {
                 self.route.clear();
                 self.wanted = None;
+                self.forward = 0.0;
+                self.speed = 0.0;
+            }
+            // MoveToBlockGoal.stop: `navigation.stop()` — the route the stroke laid is dropped.
+            Rule::GoToLava { .. } => {
+                self.route.clear();
+                self.wanted = None;
+                self.goal_block = None;
                 self.forward = 0.0;
                 self.speed = 0.0;
             }

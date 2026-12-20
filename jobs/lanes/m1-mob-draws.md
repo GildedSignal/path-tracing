@@ -1,0 +1,147 @@
+# Lane m1-mob-draws: mob own-random draw schedules vs the 26.2 jar
+
+Goal: make every mob's own random draw schedule match the 26.2 jar tick by tick (AI goals,
+look-around, ambient sound, idle), so the cow/skeleton/wolf scenarios stop parting on the mob's
+random.
+
+## Progress
+
+- **berry_bush_hurt: landed by lane g1 on claude/untangle, not by this lane.** This lane first
+  ported it independently (a `stuck` column on the entity table, a `stuck` parameter on
+  `basis::body::travel_in`, the berry `entityInside` pass in `tick_living`); the integrator's
+  rebase kept g1's wiring instead — `travel_in`'s `stuck` parameter fed fresh each tick from the
+  `checkInsideBlocks` cell walk, honey slide and powder snow beside the berry hurt — and this
+  lane's first commit carries only the hunt bound and the look delay below. The root cause g1
+  fixed: nature's cow walking into a `sweet_berry_bush[age=2]` is hurt at tick 1
+  (`SweetBerryBushBlock.entityInside` → `hurtServer(sweetBerryBush, 1.0)`; the two voice-pitch
+  draws land after the AI draws, because `LivingEntity.aiStep` calls `applyEffectsFromBlocks` @638
+  after `travel` @617), and from tick 2 its velocity is exactly zero (`Entity.makeStuckInBlock`
+  writes `stuckSpeedMultiplier = (0.8, 0.75, 0.8)` and `Entity.move` multiplies the movement by
+  it, then `setDeltaMovement(ZERO)`).
+- **noActionTime fixed: blaze_hover_draw, blaze_hover_draw-min and zombie_into_water ROSE.**
+  The jar facts, all read off the 26.2 bytecode: `Monster.aiStep` = `updateSwingTime` +
+  `updateNoActionTime` + `super.aiStep`, and `updateNoActionTime` adds **+2** when
+  `getLightLevelDependentMagicValue() > 0.5f` — the value `LevelReader` computes as
+  `lerp(ambientLight, raw/(4−3·raw), 1)` over `getMaxLocalRawBrightness` at the **eye** block
+  position, which passes 0.5 exactly at brightness 13 (12 sits on 0.5 and fails). The level's tick
+  runs `Mob.checkDespawn()` over every body **before** the body's own tick, and it zeroes
+  `noActionTime` when the nearest player is inside the no-despawn distance — a constant **32**
+  blocks for every category — or when persistence is required; `LivingEntity.hurtServer` zeroes it
+  after its three early outs and **before** its invulnerability gate. Ported: a `monster` flag on
+  `Row` (the 34 kinds whose `extends` chain reaches `Monster`, walked off `javap` over all 1131
+  entity classes — `Ghast`/`Phantom` extend `Mob` directly, `Slime` `AgeableMob`, `Shulker` and
+  `IronGolem` `AbstractGolem`, so none of them counts; `WitherBoss` does), the +2 in `Mob::ai`
+  keyed on the same `Senses::sky` brightness the burn reads (pre-move eye), the checkDespawn
+  near-player reset in `think`, and the hurt reset in `apply_living_hurt`. Gaps noted: the
+  persistence arm and the far-despawn `nextInt(800)` roll (needs noActionTime > 600) are not
+  ported, and the calendar path (`Mob::idle`/`Mob::tick`, unit-test only) keeps its +1 — it has no
+  light read. Measured against the instrumented harness: zombie noAction = 3 × tickCount exactly
+  (99 at t33, 102 at t34) even in water, cows near the player stay at 1.
+- **strider_lava_walk-min ROSE (PASS); the full scenario's random parting is gone.** The strider had
+  no schedule at all, so the law's body made no draws where nature's t1 spends six (ambient gate,
+  the go-to-lava wait roll, its two start rolls, two look floats). Ported from the 26.2 bytecode:
+  `STRIDER_SCHEDULE` (no float — a strider walks on lava; go-to-lava 4 MOVE|JUMP, stroll 7 interval
+  60, look-at-player 8, look-around 8, look-at-strider 9; panic/breed/tempt/follow-parent are no
+  slots, they draw nothing without a hurt, partner, food or parent), `Rule::GoToLava` over
+  `MoveToBlockGoal` (in-lava gate with no draw, `nextStartTick` counting down one per selector turn
+  and redrawing `reduced(200 + nextInt(200))` when spent, `findNearestBlock`'s ring — y zigzag
+  {−1, 0, −2, +1, −3}, radius 0..8, first lava with air above, no draws — start's
+  `nextInt(nextInt(1200)+1200)+1200` dropped, running MOVE|JUMP with the every-tick re-stroke, and
+  `canContinueToUse` = `!isInLava && isValidTarget`), and `Rule::StrollDefault` for the plain
+  `RandomStrollGoal`'s `DefaultRandomPos` point (no land roll, no water branch — the water-avoiding
+  `Rule::Stroll` would draw an extra float). **The full scenario still FAILs, now at tick 6 on
+  `on_ground` (nature 1, law 0) — the draw schedule matches; the parting is the movement mechanic
+  below.**
+- **strider_lava_walk t6 `on_ground`: `Strider.tick`'s `floatStrider()` is not ported.** After the
+  whole living tick, a strider in lava whose box bottom stands above the liquid column's top —
+  `Block.column(16, 0, 8)`, so cell y + 0.5, read as `entityBottom > cellY + 0.5 − 1e-5`
+  (`EntityCollisionContext.isAbove`) — with no lava in the cell above, gets `setOnGround(true)`
+  (nature stands on the surface, box bottom ≈ 1.855); still sinking, or with lava above, and the
+  lava damps the velocity ×0.5 and lifts it +0.05. The law's generic travel sinks the strider
+  through the lava instead. Also unported from `Strider.tick`: the suffocating-out-of-lava check
+  (warm blocks / `getFluidHeight(LAVA)`) and the tempted/panicking happy sounds (both draw only
+  when tempted or panicking, which no scenario here is). This is a travel mechanic, not a draw
+  schedule — the next commit's work.
+- **Rule::Hunt bound fixed.** The jar's `NearestAttackableTargetGoal` constructor stores
+  `randomInterval = reducedTickDelay(10) = 5`; the law drew `next_int(10)`. Same step count,
+  different roll values (f3-mob-ai had already flagged this as a latent bug). No verdict moved by
+  itself (RNG-state partings are step-count based).
+- **Rule::Look duration fixed, and the witness test corrected against the jar.** `LookAtPlayerGoal.start`
+  is `lookTime = adjustedTickDelay(40 + nextInt(40))`; `Goal.adjustedTickDelay` is
+  `requiresUpdateEveryTick() ? i : reducedTickDelay(i)` and the look inherits `false`, so the sum is
+  halved (`Mth.positiveCeilDiv`) — 20..40 AI turns, not the raw 40..80. Verified empirically with an
+  instrumented copy of the Nature harness (jobs/lanes/nature-dbg, original untouched): a cow whose
+  look drew a 3 ran ceil(43/2) = 22 AI turns and stopped exactly on the 44th tick after its start.
+  The old witness test encoded the raw-40 behavior; it now encodes the halved timeline (roll 0 → 20
+  turns, gate re-asked at tick 41).
+
+## Root causes found for the remaining mob-random partings (not yet fixed)
+
+- **skeleton_in_daylight t11 — root cause found: the law's light model, not the goal model.**
+  `Monster` overrides `getWalkTargetValue(pos)` to `-(getLightLevelDependentMagicValue(pos) − 0.5)`,
+  so `FleeSunGoal.getHidePos` keeps the first candidate that is **not sky-visible AND bright**
+  (magic > 0.5, brightness ≥ 13) and returns early — the law's comment ("`getWalkTargetValue` is
+  0.0 for every kind") is wrong for every Monster. The instrumented harness shows nature's
+  `FleeSunGoal` (prio 3) **running from t9** and `RestrictSunGoal` (prio 2) from t1 — nature kept a
+  candidate on t9's whole turn after spending all thirty draws (the last candidate), started, and
+  moved; the law's `Rule::FleeSun` never keeps one. The kept candidates are cells **under the
+  platform edge, side-lit through the rim** (bright ≥ 13 with a block overhead) — exactly the
+  horizontal sky-light propagation the law's `sky_level` declares it does not carry ("the closure
+  that lights a shadow from its rim"). Porting this needs a real light-propagation model, not a
+  goal-arm edit; it is the law's acknowledged light frontier, not a draw-schedule bug. Also seen in
+  the trace: nature's noActionTime resets at t2 and t6 (fire hurts — `hurtServer`'s reset, already
+  ported) and grows +3/tick otherwise (the noActionTime fix).
+- **mace_attack_cow t26 (−30 steps, cow's own random) and -min — root cause verified, port not
+  started.** The hurt cow panics: `PanicGoal.canUse` → `shouldPanic()` reads
+  `getLastDamageSource().is(PANIC_CAUSES)`; the player's mace smash is `mace_smash` ∈
+  `is_player_attack` ⊆ `PANIC_CAUSES` (all three read out of the jar's data). Not on fire, so
+  `findRandomPosition()` → `DefaultRandomPos.getPos(mob, 5, 4)` — ten candidates × three
+  `nextInt`s = **exactly the 30 missing steps**. The law omits panic from `GRAZER` and carries no
+  last-damage-source state. Jar facts for the port: flags MOVE only; cow's slot is priority 1 at
+  speed 2.0 (`AbstractCow.registerGoals`); `start` = `navigation.moveTo(posX, posY, posZ,
+  speedModifier)`; `canContinueToUse` = `!navigation.isDone()`; on fire it first `lookForWater(5)`
+  (deterministic, no draws; water pos taken as raw block coords); `lastDamageSource` is set late in
+  `hurtServer` (@451, after the invulnerability gate), so only landed hurts replace it and it
+  persists until the next landed hurt. Port shape: a `panic_memory` bool on `Mob` set from every
+  landed hurt per its damage type's tag membership (`apply_living_hurt` funnel — ~10 call sites in
+  sim.rs plus the `hurt_living`/`hurt_by_projectile`/`hurt_end_crystal` wrappers; true for fire,
+  lava, projectiles, melee/player attacks, explosions; false for fall, falling block, cram, berry,
+  drown), read into `Senses` for a `Rule::Panic { speed_modifier }` (can_use = memory ∧
+  `random_pos(world, pos, 5, 4, false, r)`; start/continues/stop as Stroll's), and
+  `slot(1, MOVE, Rule::Panic { speed_modifier: 2.0 })` ahead of GRAZER's stroll.
+- **powder_snow_sink t160 (−2 steps)**: new since g1's powder-snow stuck landed (was y at t11).
+  Cause unread.
+- **wolf_and_sheep**: now position partings (wolf x t11, sheep x t16 — the law's mobs move when
+  nature's stand still). f3's finding: the law's strolls start earlier than nature's, a
+  draw-order or parity class issue; the min variant PASSes.
+- **phantom_air / -min**: f3 attempted a full port (`PhantomMoveControl`, circle goal, anchor) and
+  **reverted** it — the RNG matches through tick 1 but the movement does not. Known-hard; the
+  attempt's notes are in f3's lane file.
+- **cmd_effect t1 (−27) and spectral_arrow_glow t9 (−28)**: the effects system (poison, glowing) is
+  not ported — a frontier gap, not a draw-schedule bug.
+- **cow_under_anvil t34 (vx)**: the knockback parameter on `apply_living_hurt` is still missing
+  (applied after damage before the cosmetic draws, passed from `tick_falling_blocks` and
+  `hurt_by_projectile`); the `bury`-at-the-kill half landed on claude/untangle inside
+  `apply_living_hurt` already. f6 measured the residual after that wiring as the cow's own random
+  divergence — this lane's target.
+
+## Verdicts
+
+Lane start (old base): `INERT 8 PASS 547 FAIL 65; rose 0, fell 0`.
+Pre-rebase tip (old base): `INERT 8 PASS 552 FAIL 60; rose 5, fell 0`.
+**Rebased onto claude/untangle** (g1's berry/stuck wiring kept; the one-body fold's accessors
+adapted — the noActionTime hunks applied unchanged, the strider commit applied clean), then
+**re-rebased onto the new tip 6177b552** (v1-versions' per-version tables + r1-redstone; all four
+commits replayed with zero conflicts — `git merge-tree --write-tree` clean; the new judge.sh builds
+with `PATHTRACING_MC_VERSION` and per-version baselines itself). After the first rebase:
+`INERT 8 PASS 574 FAIL 50; rose 4, fell 0`; after the second: `INERT 8 PASS 580 FAIL 44; rose 4,
+fell 0` — **blaze_hover_draw**, **blaze_hover_draw-min**, **zombie_into_water** and
+**strider_lava_walk-min** rose on both bases (berry_bush_hurt is already PASS there via g1);
+strider_lava_walk's first parting is the unported `floatStrider` mechanic at t6.
+Full judge and `cargo test --release` (all suites, 0 failed) run before each commit.
+
+Tooling left untracked in jobs/lanes/ (per lane convention): lcgsteps.pl, rngdiff.pl, decode.pl,
+traces/, javap/ dumps, and nature-dbg/ — an instrumented *copy* of the Nature harness that dumps
+per-tick goal-selector state (`G` lines) and was used to settle the look duration, the noActionTime
+rate, and the strider's goal states empirically. Run it with
+`bash jobs/lanes/nature-dbg/run-dbg.sh <scenario.txt>`.
