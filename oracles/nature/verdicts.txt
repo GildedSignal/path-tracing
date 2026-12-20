@@ -251,8 +251,8 @@ cow_onto_hay.txt PASS
 cow_onto_slime.txt PASS
 cow_under_anvil.txt FAIL
 cows_crammed.txt PASS
-crafter_lever-min.txt FAIL
-crafter_lever.txt FAIL
+crafter_lever-min.txt PASS
+crafter_lever.txt PASS
 creeper_still-min.txt PASS
 creeper_still.txt PASS
 crossbow_charge_then_fire-min.txt PASS
@@ -266,10 +266,10 @@ crystal_pair.txt PASS
 damage_drown.txt PASS
 damage_in_fire.txt PASS
 damage_in_lava.txt PASS
-detector_rail_cart-min.txt FAIL
-detector_rail_cart.txt FAIL
-dispenser_lever-min.txt FAIL
-dispenser_lever.txt FAIL
+detector_rail_cart-min.txt PASS
+detector_rail_cart.txt PASS
+dispenser_lever-min.txt PASS
+dispenser_lever.txt PASS
 door_by_button.txt PASS
 door_by_placed_signal.txt PASS
 door_by_signal_above_upper_half.txt PASS
