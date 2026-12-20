@@ -295,19 +295,26 @@ pub fn travel(p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, swept: i
 /// [`travel`] at an explicit release: the bounce floor is the release's (26.3 refuses the vertical
 /// bounce at one gravity too, see [`crate::basis::sweep::Delta::refuses_bounce`]).
 pub fn travel_at(delta: crate::basis::sweep::Delta, p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32, ground: impl FnOnce(Vec3) -> (f64, bool)) -> Moved {
-    travel_in(delta, p, v, medium, friction, false, swept, factor, ground, |_| false)
+    travel_in(delta, p, v, medium, friction, false, None, swept, factor, ground, |_| false)
 }
 
 /// [`travel_at`] with the world's two answers in it: `climbable` (the body's own `onClimbable`, which
 /// [`water_drag`] needs) and `free` (`isFree` at the call site's world and box, which
-/// [`jump_out_of_fluid`] asks before it lifts a body out).
-pub fn travel_in(delta: crate::basis::sweep::Delta, p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, climbable: bool, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32, ground: impl FnOnce(Vec3) -> (f64, bool), free: impl FnOnce(Vec3) -> bool) -> Moved {
-    let (falling, y0) = (v.y <= 0.0, p.y);
-    let moved = Moved::new(*v, swept(*v));
+/// [`jump_out_of_fluid`] asks before it lifts a body out). `stuck` is `Entity.move`'s opening
+/// (`stuckSpeedMultiplier`, from `Entity.makeStuckInBlock`): the move is cut by it and the body's
+/// velocity is spent (`setDeltaMovement(Vec3::ZERO)`), so the sweep takes the multiplied movement
+/// while the restitution and the drag start from the zeroed velocity.
+pub fn travel_in(delta: crate::basis::sweep::Delta, p: &mut Vec3, v: &mut Vec3, medium: Fluid, friction: f32, climbable: bool, stuck: Option<Vec3>, swept: impl FnOnce(Vec3) -> Vec3, factor: impl FnOnce(Vec3) -> f32, ground: impl FnOnce(Vec3) -> (f64, bool), free: impl FnOnce(Vec3) -> bool) -> Moved {
+    let wanted = match stuck {
+        Some(m) => { let w = v.multiply(m); *v = Vec3::default(); w }
+        None => *v,
+    };
+    let (falling, y0) = (wanted.y <= 0.0, p.y);
+    let moved = Moved::new(wanted, swept(wanted));
     if moved.applies() { *p = p.plus(moved.moved); }
     let vertical = if !moved.below() { 0.0 } else {
         let (bounce, suppresses) = ground(*p);
-        if delta.refuses_bounce(-v.y, LIVING.gravity) || suppresses { 0.0 } else { bounce }
+        if delta.refuses_bounce(-wanted.y, LIVING.gravity) || suppresses { 0.0 } else { bounce }
     };
     moved.restitute(v, 0.0, vertical, || (LIVING.gravity, LIVING.drag_y));
     let f = factor(*p) as f64;

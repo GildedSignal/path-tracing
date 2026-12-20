@@ -750,13 +750,15 @@ fn the_berry_bush_ripens() {
     assert_eq!(growth::berry_picked(bush(1), &mut draws), None);
     assert_eq!(draws.taken(), 0, "a refused pick draws nothing");
 
-    // The hurt: a bush past age 0, a move that is not zero, and both axes under three thousandths.
-    let still = |age: i32, x: f64, z: f64| growth::berry_hurts(bush(age), law::Vec3::new(x, 0.0, z));
-    assert!(still(1, 0.001, 0.0), "a body pressed into the bush is hurt");
-    assert!(still(3, -0.002, 0.002));
-    assert!(!still(0, 0.001, 0.001), "age 0 has no thorns");
-    assert!(!still(1, growth::BERRY_BRUSH, 0.0), "the brush itself is not under it");
-    assert!(!still(1, 0.0, 0.0), "a body that did not move is not hurt");
+    // The hurt: a bush past age 0, a move that is not zero, and either axis at or over three
+    // thousandths (`entityInside@144-159`: `ifge` on either axis falls through to the hurt).
+    let moved = |age: i32, x: f64, z: f64| growth::berry_hurts(bush(age), law::Vec3::new(x, 0.0, z));
+    assert!(moved(1, growth::BERRY_BRUSH, 0.0), "a body moving at the brush is hurt");
+    assert!(moved(3, -0.004, 0.002));
+    assert!(moved(1, 0.001, growth::BERRY_BRUSH), "either axis at the brush hurts");
+    assert!(!moved(0, growth::BERRY_BRUSH, growth::BERRY_BRUSH), "age 0 has no thorns");
+    assert!(!moved(1, 0.001, 0.001), "both axes under the brush is not hurt");
+    assert!(!moved(1, 0.0, 0.0), "a body that did not move is not hurt");
 }
 
 /// `VineBlock.randomTick@0-656`: one tick, one write. The gate's two draws, the budget's fifth vine,
