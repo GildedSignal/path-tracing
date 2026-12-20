@@ -91,6 +91,7 @@ minecraft:black_concrete_powder
 minecraft:black_concrete_slab[type=bottom,waterlogged=false]
 minecraft:black_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:black_glazed_terracotta[facing=north]
+minecraft:black_shulker_box[facing=up]
 minecraft:black_stained_glass
 minecraft:black_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:black_terracotta
@@ -115,6 +116,7 @@ minecraft:blue_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogg
 minecraft:blue_glazed_terracotta[facing=north]
 minecraft:blue_ice
 minecraft:blue_orchid
+minecraft:blue_shulker_box[facing=up]
 minecraft:blue_stained_glass
 minecraft:blue_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:blue_terracotta
@@ -145,6 +147,7 @@ minecraft:brown_concrete_stairs[facing=north,half=bottom,shape=straight,waterlog
 minecraft:brown_glazed_terracotta[facing=north]
 minecraft:brown_mushroom
 minecraft:brown_mushroom_block[down=true,east=true,north=true,south=true,up=true,west=true]
+minecraft:brown_shulker_box[facing=up]
 minecraft:brown_stained_glass
 minecraft:brown_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:brown_terracotta
@@ -299,6 +302,7 @@ minecraft:cyan_concrete_powder
 minecraft:cyan_concrete_slab[type=bottom,waterlogged=false]
 minecraft:cyan_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:cyan_glazed_terracotta[facing=north]
+minecraft:cyan_shulker_box[facing=up]
 minecraft:cyan_stained_glass
 minecraft:cyan_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:cyan_terracotta
@@ -453,6 +457,7 @@ minecraft:gray_concrete_powder
 minecraft:gray_concrete_slab[type=bottom,waterlogged=false]
 minecraft:gray_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:gray_glazed_terracotta[facing=north]
+minecraft:gray_shulker_box[facing=up]
 minecraft:gray_stained_glass
 minecraft:gray_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:gray_terracotta
@@ -470,6 +475,7 @@ minecraft:green_concrete_powder
 minecraft:green_concrete_slab[type=bottom,waterlogged=false]
 minecraft:green_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:green_glazed_terracotta[facing=north]
+minecraft:green_shulker_box[facing=up]
 minecraft:green_stained_glass
 minecraft:green_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:green_terracotta
@@ -548,6 +554,7 @@ minecraft:light_blue_concrete_powder
 minecraft:light_blue_concrete_slab[type=bottom,waterlogged=false]
 minecraft:light_blue_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:light_blue_glazed_terracotta[facing=north]
+minecraft:light_blue_shulker_box[facing=up]
 minecraft:light_blue_stained_glass
 minecraft:light_blue_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:light_blue_terracotta
@@ -565,6 +572,7 @@ minecraft:light_gray_concrete_powder
 minecraft:light_gray_concrete_slab[type=bottom,waterlogged=false]
 minecraft:light_gray_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:light_gray_glazed_terracotta[facing=north]
+minecraft:light_gray_shulker_box[facing=up]
 minecraft:light_gray_stained_glass
 minecraft:light_gray_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:light_gray_terracotta
@@ -587,6 +595,7 @@ minecraft:lime_concrete_powder
 minecraft:lime_concrete_slab[type=bottom,waterlogged=false]
 minecraft:lime_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:lime_glazed_terracotta[facing=north]
+minecraft:lime_shulker_box[facing=up]
 minecraft:lime_stained_glass
 minecraft:lime_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:lime_terracotta
@@ -606,6 +615,7 @@ minecraft:magenta_concrete_powder
 minecraft:magenta_concrete_slab[type=bottom,waterlogged=false]
 minecraft:magenta_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:magenta_glazed_terracotta[facing=north]
+minecraft:magenta_shulker_box[facing=up]
 minecraft:magenta_stained_glass
 minecraft:magenta_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:magenta_terracotta
@@ -701,6 +711,7 @@ minecraft:orange_concrete_slab[type=bottom,waterlogged=false]
 minecraft:orange_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:orange_glazed_terracotta[facing=north]
 minecraft:orange_poplar_leaves[distance=7,persistent=false,waterlogged=false]
+minecraft:orange_shulker_box[facing=up]
 minecraft:orange_stained_glass
 minecraft:orange_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:orange_terracotta
@@ -764,6 +775,7 @@ minecraft:pink_concrete_slab[type=bottom,waterlogged=false]
 minecraft:pink_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:pink_glazed_terracotta[facing=north]
 minecraft:pink_petals[facing=north,flower_amount=1]
+minecraft:pink_shulker_box[facing=up]
 minecraft:pink_stained_glass
 minecraft:pink_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:pink_terracotta
@@ -897,6 +909,7 @@ minecraft:purple_concrete_powder
 minecraft:purple_concrete_slab[type=bottom,waterlogged=false]
 minecraft:purple_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:purple_glazed_terracotta[facing=north]
+minecraft:purple_shulker_box[facing=up]
 minecraft:purple_stained_glass
 minecraft:purple_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:purple_terracotta
@@ -940,6 +953,7 @@ minecraft:red_sandstone_slab[type=bottom,waterlogged=false]
 minecraft:red_sandstone_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:red_sandstone_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]
 minecraft:red_shrub
+minecraft:red_shulker_box[facing=up]
 minecraft:red_stained_glass
 minecraft:red_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:red_terracotta
@@ -984,6 +998,7 @@ minecraft:shelf_mushroom[age=0,facing=north]
 minecraft:short_dry_grass
 minecraft:short_grass
 minecraft:shroomlight
+minecraft:shulker_box[facing=up]
 minecraft:skeleton_skull[powered=false,rotation=0]
 minecraft:skeleton_wall_skull[facing=north,powered=false]
 minecraft:slime_block
@@ -1234,6 +1249,7 @@ minecraft:white_concrete_powder
 minecraft:white_concrete_slab[type=bottom,waterlogged=false]
 minecraft:white_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:white_glazed_terracotta[facing=north]
+minecraft:white_shulker_box[facing=up]
 minecraft:white_stained_glass
 minecraft:white_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:white_terracotta
@@ -1257,6 +1273,7 @@ minecraft:yellow_concrete_slab[type=bottom,waterlogged=false]
 minecraft:yellow_concrete_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]
 minecraft:yellow_glazed_terracotta[facing=north]
 minecraft:yellow_poplar_leaves[distance=7,persistent=false,waterlogged=false]
+minecraft:yellow_shulker_box[facing=up]
 minecraft:yellow_stained_glass
 minecraft:yellow_stained_glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]
 minecraft:yellow_terracotta

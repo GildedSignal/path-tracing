@@ -199,8 +199,10 @@ public final class ModelTable {
                 throw new Refused("offset collision");
             }
         }
-        // Entity.getOnPos tests the FENCES and WALLS tags and FenceGateBlock.
-        boolean[] flags={s.isAir(),s.isSuffocating(LOCAL,BlockPos.ZERO),b instanceof LiquidBlock && isWater,
+        // Entity.getOnPos tests the FENCES and WALLS tags and FenceGateBlock. The suffocating answer
+        // goes through JarRules: 26.3's default predicate reads a runtime tag the unbound extractor
+        // cannot see, so each version answers it the way its jar means it.
+        boolean[] flags={s.isAir(),JarRules.suffocating(s,LOCAL,BlockPos.ZERO),b instanceof LiquidBlock && isWater,
             tag(s,BlockTags.CLIMBABLE),b instanceof ScaffoldingBlock,b instanceof SlimeBlock,JarRules.halvesFallDistance(b),
             tag(s,BlockTags.FENCES),tag(s,BlockTags.WALLS)||b instanceof FenceGateBlock,tag(s,BlockTags.SUPPRESSES_BOUNCE),
             tag(s,BlockTags.FALL_DAMAGE_RESETTING),b instanceof EndPortalBlock || b instanceof EndGatewayBlock,world};

@@ -148,17 +148,94 @@ NATURE_VERSION=26.3 bash oracles/nature/judge.sh --accept   # write verdicts-26.
   the per-version work dir `judge-v1-versions-26.2`); 26.2 `cargo test --release` → 813 passed,
   0 failed; 26.3 `cargo build --release` → Finished. Selection smoke tests in step 4 above. Logs:
   `judge-gate4.log`, `test-26.2-gate4.log`, `build-26.3-gate4.log`.
+- Commit 5 (tag-predicate fix + 26.3 regeneration): judge.sh → `judged: INERT 8 PASS 570 FAIL 54;
+  rose 0, fell 0`; 26.2 `cargo test --release` → 817 passed, 0 failed, 8 ignored; 26.3
+  `cargo build --release` → Finished and full suite → 816 passed, 1 failed (the portal fixture
+  gap), 8 ignored. Logs: `judge-gate5.log`, `test-26.2-gate5.log`, `test-26.3-fixed.log`.
+
+## Integrator follow-up, step 1 — tag-predicate fix + 26.3 regeneration (commit 5)
+
+**The fix** (`engine/world/tools/26.3/JarRules.java`, `26.2/JarRules.java`, `ModelTable.java`).
+26.3's default `isSuffocating` is `Properties.lambda$new$5` = `is(#causes_suffocation) &&
+isCollisionShapeFullBlock`; `blocksMotion()` no longer exists as a state method in 26.3 (the answer
+moved to the `#blocks_motion` tag, which `JarRules.blocksMotion` already reads from the tag JSON).
+The extractor runs with runtime tags unbound, so the jar cannot answer the default predicate.
+Bytecode audit of `Blocks`: 65 blocks carry an EXPLICIT `isSuffocating` predicate (15 call sites,
+4 distinct targets — `Blocks.always`, `Blocks.never`, `lambda$static$1` = `!PistonBaseBlock.EXTENDED`,
+`lambda$static$0` = the shulker box's `isClosed()` block-entity probe); none reads a tag, so the
+jar's dispatch answers them correctly unbound. The fix detects the default predicate by class
+identity against `Properties.of()` and composes tag&&full only for those blocks; explicit-predicate
+blocks keep the jar's dispatch. 26.2's `JarRules.suffocating` delegates to dispatch (its default
+predicate is method-based, `blocksMotion() && full`, and answers unbound). `ModelTable`'s flags
+array now calls `JarRules.suffocating` instead of `s.isSuffocating` directly. A first version of
+this fix composed the default for ALL blocks; the probe below caught it clobbering the explicit
+overrides (it cleared soul_sand/mud/dirt_path/farmland and set leaves/glass/grates), and the
+class-identity detection replaced it.
+
+**Verification.** `SuffocationProbe` (scratch, runs the jar): per state, default-vs-explicit
+classification plus dispatch / tag-closure / full-shape answers. 26.3: 65 explicit blocks; 2,902
+default-predicate states where unbound dispatch (false) disagrees with the composition (true) — the
+artifact, state by state. 26.2: dispatch answers unbound everywhere. `VerifySuffocation` on the
+regenerated tables: 35,711 modeled states, **0 mismatches** (bit equals dispatch for explicit
+blocks, tag&&full for default blocks, PROBING set as `modelOf` runs). Cross-check: the of-record
+`models.ps1` classpath construction (`common.ps1` `Get-VerifiedClientJar` + a fresh
+`Get-ServerBundleClasspath` extraction) run into scratch reproduces the driver's burn.tsv
+byte-for-byte; the library sets are identical, so the driver is faithful to the generator of record.
+
+**26.2 regeneration: content-identical except burn.tsv's two moss rows (not installed).** All 15
+tables regenerate content-identical to the checked-in root tables; the fix is 26.2-neutral. The two
+`burn.tsv` rows (`moss_carpet 60/20`, `pale_moss_carpet 60/20`) match no reader of any jar in deps:
+`FireBlock.bootStrap` bytecode in BOTH pinned client jars contains no `MOSS_CARPET` registration at
+all (only `PALE_MOSS_*` at 5/100, registered directly after the `Blocks.CARPET` ColorCollection
+sweep), and direct probes of both client jars and both server inner jars answer moss_carpet (0,0),
+pale_moss_carpet (5,100), raw odds maps agreeing. The Dec 16 writer (82542fbb) called
+`fire.getIgniteOdds(s)` directly, which cannot compile against the current jars (the methods are
+private) — that day's table came from jar bytes no longer in deps (jar mtimes and sha pins predate
+Dec 16; the earlier re-staging theory is not supported by mtimes). Left untouched: whether to
+re-baseline 26.2's `burn.tsv` (2 rows) is the integrator's call.
+
+**26.3 tables regenerated and installed** (authority granted). Every difference vs checked-in:
+- `models.tsv`/`blocks.tsv`: 596 model-row flips, ALL the suffocating bit 0→2, across 494 blocks —
+  default-predicate `#causes_suffocation` members with full collision shapes (stone, hay, magma,
+  slime, the ices, redstone ores, wools, terracottas, concretes, …). Zero 2→0 flips, zero
+  other-column changes. Explicit-predicate blocks keep their checked-in answers (leaves, glass,
+  stained glass, copper grates, mangrove_roots = `never` → 0; soul_sand, mud, dirt_path, farmland =
+  `always` → 1; pistons = `!EXTENDED`; shulker boxes = `isClosed`).
+- 17 shulker boxes newly modeled (census: 17 rows `non-local shape`→`modeled`; defaults: +17;
+  they share the unit-cube row with bit 1 set via the `isClosed` probe, as 26.2's tables already
+  do). This is the 9f2703ec extractor change (Dec 17) that regenerated 26.2's tables but never
+  reached 26.3's.
+- `burn.tsv`: the checked-in file was **byte-identical to 26.2's root burn.tsv — a copy, never
+  extracted from the 26.3 jar**. Regenerated from the pinned 26.3 client jar (sha 4508d006, matches
+  versions.json): moss_carpet row removed (jar answers 0/0), pale_moss_carpet 60/20→5/100, and +47
+  rows for blocks new in 26.3 (16 wool slabs/stairs at 30/60, the poplar family, red_shrub 60/100).
+- All other tables content-identical (rules, hooks, maps, states, cell_rule_index, use-effects,
+  version, mob_kinds, shapes, daylight; loot.tsv regenerates identical via loot.pl). use-effects.tsv
+  and version.txt regenerate LF; installed CRLF to match the working tree, content unchanged.
+
+**26.3 suite after the fix: 816 passed, 1 failed, 8 ignored** (70 binaries; was 802/11/8 on the
+pre-r1 tree). The 10 fixed failures are the 9 suffocating-artifact witnesses plus the shulker
+rollback test. The one remaining failure is `the_portal_step_runs_on_the_engine_world`, the known
+fixture-environment gap (`law models have DataVersion 5023, world has 4903`; needs the 5023 fixture
+via `PATHTRACING_TRACK_WORLD` — the integrator's), not a behaviour difference. No real version
+difference surfaces in the suite. Count deltas vs the first session's log are r1's, not this
+change's (r1 folded `the_openable_rows_are_the_jar` away; data-driven witness counts grow with the
+newly modeled blocks). Log: `D:/path-tracing-target/v1-versions/test-26.3-fixed.log`.
+
+**Also found:** the 26.3 `burn.tsv` copy suggests auditing other tables for copies; the regeneration
+diffs above show every other 26.3 table matches a true extraction from the pinned jar, so none is a
+copy today.
 
 ## What is left
 
-- **The 26.3 `suffocating` extraction artifact (9 of the 11 suite failures).** 26.3 moved the
-  default `isSuffocating` answer from the `blocksMotion()` method to the `#causes_suffocation` tag,
-  and `ModelTable.java` extracts with runtime tags unbound, so the 26.3 `models.tsv` bit reads
-  false for blocks that suffocate in game (proved against the jar's own tag closure). The fix:
-  answer tag-based predicates from the tag JSON (the extractor's own `loadTag`, as it already does
-  for CLIMBABLE/FENCES/WALLS) or bind runtime tags before extracting, then regenerate the 26.3
-  tables. Regenerating the law-26.3 lane's tables is the integrator's call; until then those 9
-  tests fail on 26.3 for an artifact reason, not a behaviour difference.
+- **26.2 `burn.tsv`'s two moss rows** (`moss_carpet 60/20`, `pale_moss_carpet 60/20`): they match no
+  reader of any jar in deps (evidence in the follow-up section above). Regenerating from the pinned
+  jar drops moss_carpet and sets pale_moss_carpet 5/100. Not installed — the integrator decides
+  whether to re-baseline 26.2's table.
+- **Integrator follow-up step 2 (not started):** repoint the witnesses of the per-version tables
+  (`mob_kinds.tsv`, `shapes.tsv`, `intersections.tsv`, `daylight.tsv`, `spawn_cycle.tsv`) at the
+  generated tables and delete the `tests/data` copies; `derived from engine/law/src` witness tables
+  stay. `port.map.tsv`/`witnesses.floor` edits were not authorized — flag stale refs here instead.
 - The `tests/data` copies of `mob_kinds.tsv`, `shapes.tsv`, `daylight.tsv` (and the other ~100
   unversioned witness tables) still exist beside the per-version tables; the witnesses
   (`mob_witness.rs`, `jar.rs`, `judge.rs`+`judge.tsv`, `port.map.tsv`) name the `tests/data` paths.
@@ -169,5 +246,6 @@ NATURE_VERSION=26.3 bash oracles/nature/judge.sh --accept   # write verdicts-26.
 - `engine/probes/JarOracle.java` still carries its own copy of the shapes/intersections corpus
   loops; `ShapeCorpus.java` is now the generator of record. Delegating JarOracle to it is a
   probes-lane cleanup.
-- The known 26.3 shulker-box modeling gap and the 4903-fixture reuse in the portal step test
-  (both documented in `jobs/law-26.3/report.md`; the latter needs `PATHTRACING_TRACK_WORLD`).
+- The 4903-fixture reuse in the portal step test (documented in `jobs/law-26.3/report.md`; needs
+  `PATHTRACING_TRACK_WORLD`). The 26.3 shulker-box modeling gap is closed: the regenerated 26.3
+  tables model the boxes and the rollback test passes.
