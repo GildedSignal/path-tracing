@@ -7947,7 +7947,14 @@ impl<'a, W: World> SimWorld<'a, W> {
                             if found {
                                 let teleported = Vec3::new(tx, ry, tz);
                                 self.entities.set_pos(eidx, teleported);
-                                if let Some(m_idx) = mind_idx {
+                                // `LivingEntity.randomTeleport`'s validation: the box at the destination must meet
+                                // no collision and no liquid; on failure the original position is restored.
+                                let bbox = self.entities.aabb(eidx);
+                                let ok = self.world.no_collision(bbox, crate::CollisionContext::empty(bbox.min.y))
+                                    && !crate::basis::body::any_liquid(&self.world, bbox);
+                                if !ok {
+                                    self.entities.set_pos(eidx, cur);
+                                } else if let Some(m_idx) = mind_idx {
                                     self.living_minds.get_mut(m_idx).expect("living mind").position = teleported;
                                 }
                             }
