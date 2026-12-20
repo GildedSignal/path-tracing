@@ -77,23 +77,46 @@ random.
 
 ## Root causes found for the remaining mob-random partings (not yet fixed)
 
-- **skeleton_in_daylight t11**: nature's FleeSun 30-draw block stops at t11 though all five
-  preconditions appear constant-true; noActionTime at t11 is 33, so it is not the stroll gate.
-  Unresolved.
+- **skeleton_in_daylight t11**: f3 measured the RNG matching through tick 10, then nature taking
+  9 steps where the law takes 38 on the whole turn t10→11 — nature's `FleeSunGoal.getHidePos`
+  returns **early** at t11 (a candidate satisfies the jar's keep condition), while the law's model
+  spends all thirty draws every time because it reads `getWalkTargetValue` as 0.0 for every kind
+  and `canSeeSky` as the only other gate. The jar's actual keep condition is unread — read
+  `FleeSunGoal.getHidePos` bytecode before touching the law's `Rule::FleeSun` arm. noActionTime at
+  t11 is 33, so it is not the stroll gate.
+- **mace_attack_cow t26 (−30 steps, cow's own random) and -min**: new since g2's mace wiring landed
+  (the parting was x at t25 before). The count fits one `RandomPos` search exactly (10 candidates
+  × 3 `nextInt`s): **hypothesis, unverified** — the hurt cow panics and nature's `PanicGoal`
+  (omitted from `GRAZER` as a no-draw goal) draws its search; the law has no panic slot and no
+  hurt-memory state (`lastHurtByMob`) for `shouldPanic` to read. Reading `PanicGoal` bytecode and
+  wiring hurt-memory is the work; the panic's run movement must match too.
+- **powder_snow_sink t160 (−2 steps)**: new since g1's powder-snow stuck landed (was y at t11).
+  Cause unread.
+- **wolf_and_sheep**: now position partings (wolf x t11, sheep x t16 — the law's mobs move when
+  nature's stand still). f3's finding: the law's strolls start earlier than nature's, a
+  draw-order or parity class issue; the min variant PASSes.
+- **phantom_air / -min**: f3 attempted a full port (`PhantomMoveControl`, circle goal, anchor) and
+  **reverted** it — the RNG matches through tick 1 but the movement does not. Known-hard; the
+  attempt's notes are in f3's lane file.
 - **cmd_effect t1 (−27) and spectral_arrow_glow t9 (−28)**: the effects system (poison, glowing) is
   not ported — a frontier gap, not a draw-schedule bug.
-- **cow_under_anvil t34 (vx)**: the f6 knockback + bury-in-`apply_living_hurt` wiring is still to be
-  redone here (knockback parameter applied after damage before the cosmetic draws, passed from
-  `tick_falling_blocks` and `hurt_by_projectile`; `bury` moved into `apply_living_hurt`). f6 measured
-  the residual after that wiring as the cow's own random divergence — this lane's target.
+- **cow_under_anvil t34 (vx)**: the knockback parameter on `apply_living_hurt` is still missing
+  (applied after damage before the cosmetic draws, passed from `tick_falling_blocks` and
+  `hurt_by_projectile`); the `bury`-at-the-kill half landed on claude/untangle inside
+  `apply_living_hurt` already. f6 measured the residual after that wiring as the cow's own random
+  divergence — this lane's target.
 
 ## Verdicts
 
-Lane start: `INERT 8 PASS 547 FAIL 65; rose 0, fell 0`.
-After this lane's commits: `INERT 8 PASS 552 FAIL 60; rose 5, fell 0` — **berry_bush_hurt**,
+Lane start (old base): `INERT 8 PASS 547 FAIL 65; rose 0, fell 0`.
+Pre-rebase tip (old base): `INERT 8 PASS 552 FAIL 60; rose 5, fell 0`.
+**Rebased onto claude/untangle** (g1's berry/stuck wiring kept; the one-body fold's accessors
+adapted — the noActionTime hunks applied unchanged, the strider commit applied clean): first
+commit carries only the hunt bound + look delay (`rose 0, fell 0` on its own), then noActionTime,
+then the strider schedule. After the rebase: `INERT 8 PASS 574 FAIL 50; rose 4, fell 0` —
 **blaze_hover_draw**, **blaze_hover_draw-min**, **zombie_into_water** and **strider_lava_walk-min**
-bought; strider_lava_walk's random parting is resolved and its first parting is now the unported
-`floatStrider` movement mechanic at t6.
+rose again on the new base (berry_bush_hurt is already PASS there via g1); strider_lava_walk's
+first parting is the unported `floatStrider` mechanic at t6.
 Full judge and `cargo test --release` (all suites, 0 failed) run before each commit.
 
 Tooling left untracked in jobs/lanes/ (per lane convention): lcgsteps.pl, rngdiff.pl, decode.pl,
