@@ -1101,6 +1101,7 @@ impl SimLivingEntity {
             width: row.width,
             height: row.height,
             eye_height: row.eye,
+            health: row.health as f32,
             fall_scale: row.fall_scale,
             water_sensitive: row.water_sensitive,
             hurt_teleport_roll: row.hurt_teleport_roll,
@@ -1863,8 +1864,9 @@ pub struct SimMark {
     random_tick_speed: i32,
     spawn_mobs: bool,
     simulation_distance: i32,
-    raining: bool,
-    thundering: bool,
+    sky: crate::weather::Sky,
+    advance_weather: bool,
+    tnt_explodes: bool,
     entities_mark: crate::entity_table::EntityMark,
     living_ids_len: usize,
     living_cold_mark: crate::entity_table::ColdMark,
@@ -2024,11 +2026,16 @@ pub struct SimWorld<'a, W: World> {
     /// [`SimWorld::update_hook_tracking`]): `LevelChunkSection.isRandomlyTicking` is a counter
     /// read, so a section with none costs nothing beyond its draws.
     random_ticking_sections: BTreeMap<(i32, i32, i32), u32>,
-    /// `Level.isRaining`/`isThundering`, the gates `tickThunder` and `tickPrecipitation` read.
-    /// Nature's boot sets `advance_weather false` and no judged scenario turns weather on, so
-    /// both hold false; the law keeps the state so the chunk tick is the jar's whenever it rains.
-    pub raining: bool,
-    pub thundering: bool,
+    /// The sky: `ServerLevel`'s `WeatherData` — the timers and switches `/weather` writes — and
+    /// the two levels `advanceWeatherCycle` ramps toward them ([`crate::weather::Sky`]). The
+    /// gates `tickThunder`, `FireBlock.tick`'s rain check and `Level.isRainingAt` read it.
+    sky: crate::weather::Sky,
+    /// `GameRules.ADVANCE_WEATHER`. Vanilla true; nature's boot sets it false, which gates only
+    /// the timer draws — the levels still ramp toward the switches ([`SimWorld::step_tick`]).
+    pub advance_weather: bool,
+    /// `GameRules.TNT_EXPLODES`. Vanilla true and never turned off in a judged run;
+    /// `TntBlock.prime` answers false without it ([`SimWorld::prime_tnt`]).
+    pub tnt_explodes: bool,
     undo_cold: Vec<SimColdSnapshot>,
     scratch: SimScratch,
 }
@@ -2106,8 +2113,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             rand_value: 0,
             last_inhabited_update: 0,
             random_ticking_sections: BTreeMap::new(),
-            raining: false,
-            thundering: false,
+            sky: crate::weather::Sky::default(),
+            advance_weather: true,
+            tnt_explodes: true,
             undo_cold: Vec::new(),
             scratch: SimScratch::default(),
         }
@@ -2201,8 +2209,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             random_tick_speed: self.random_tick_speed,
             spawn_mobs: self.spawn_mobs,
             simulation_distance: self.simulation_distance,
-            raining: self.raining,
-            thundering: self.thundering,
+            sky: self.sky,
+            advance_weather: self.advance_weather,
+            tnt_explodes: self.tnt_explodes,
             entities_mark: self.entities.checkpoint(),
             living_ids_len: self.living_ids.len(),
             living_cold_mark: self.living_cold.checkpoint(),
@@ -2258,8 +2267,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         self.random_tick_speed = mark.random_tick_speed;
         self.spawn_mobs = mark.spawn_mobs;
         self.simulation_distance = mark.simulation_distance;
-        self.raining = mark.raining;
-        self.thundering = mark.thundering;
+        self.sky = mark.sky;
+        self.advance_weather = mark.advance_weather;
+        self.tnt_explodes = mark.tnt_explodes;
 
         self.entities.rollback(mark.entities_mark);
         self.living_ids.truncate(mark.living_ids_len);
@@ -2993,6 +3003,11 @@ impl<'a, W: World> SimWorld<'a, W> {
         if cell.block().name() == "frogspawn" && old_cell.block() != cell.block() {
             self.random.next_int(12000 - 3600);
         }
+        // `TntBlock.onPlace@0-36`: a newly placed TNT block under a neighbour signal primes at
+        // once — the primed body takes the block's place ([`SimWorld::prime_tnt`]).
+        if cell.block().name() == "tnt" && old_cell.block() != cell.block() && self.has_neighbor_signal(pos) {
+            self.prime_tnt(pos);
+        }
         match new_cell.kind() {
             CellState::Fluid { kind, cell } => {
                 self.handle_liquid_block_place_or_neighbor(queue, pos, kind, cell);
@@ -3121,6 +3136,13 @@ impl<'a, W: World> SimWorld<'a, W> {
                     }
                     CellState::Fluid { kind, cell: fcell } => {
                         self.handle_liquid_block_place_or_neighbor(Some(queue), pos, kind, fcell);
+                    }
+                    CellState::Plain if cell.block().name() == "tnt" => {
+                        // `TntBlock.neighborChanged@0-23`: a neighbour signal primes the block —
+                        // the primed body takes its place ([`SimWorld::prime_tnt`]).
+                        if self.has_neighbor_signal(pos) {
+                            self.prime_tnt(pos);
+                        }
                     }
                     _ => {
                         // Every device owns its own `neighborChanged`; a cell that owes no
@@ -5283,13 +5305,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// the cell below's infiniburn, the rain's draw, the age's climb (`@128-180`), the two arms a
     /// fire without infiniburn below has, the six neighbours ([`SimWorld::burn_out`]) and the 53-cell
     /// scan ([`SimWorld::spread_fire`]). Every rate is [`crate::fire`]'s and every draw its row.
-    ///
-    /// Two gates the jar reads are not fields this world holds, and they stand named: the level's
-    /// rain (`ServerLevel.isRaining`, `isNearRain`) and the dimension's `infiniburn` tag — a clear sky
-    /// and the overworld's empty tag are what the two rows read here.
     fn fire_tick(&mut self, pos: BlockPos, cell: StateId) {
-        const RAINING: bool = false;
-        const INFINIBURN_BELOW: bool = false;
         let age = cell.get("age").and_then(|a| a.parse::<i32>().ok()).unwrap_or(0);
         let burns = |cell: &StateId| cell.block().odds().1 > 0;
         let around = Direction::ALL.map(|dir| burns(&self.cell(dir.relative_by(pos, 1))));
@@ -5298,7 +5314,18 @@ impl<'a, W: World> SimWorld<'a, W> {
         if !crate::fire::survives(sturdy_up, around) {
             self.set_cell_with_flags(pos, StateId::AIR, 3);        // removeBlock(pos, false)
         }
-        if !INFINIBURN_BELOW && RAINING && crate::fire::rain_puts_out(age, self.random.next_float()) {
+        // `FireBlock.tick@77-127`: the rain gate — not over an infiniburn floor, the level
+        // raining, rain reaching the cell or one of its four sides (`isNearRain`), then the draw
+        // `nextFloat() < 0.2 + age*0.03`; a fire the draw puts out is removed and the tick ends.
+        let infiniburn_below = crate::fire::infiniburn_below(
+            self.dimension == crate::entity_contact::DimensionSurface::END,
+            below.block().name(),
+        );
+        if !infiniburn_below
+            && self.is_raining()
+            && self.is_near_rain(pos)
+            && crate::fire::rain_puts_out(age, self.random.next_float())
+        {
             self.set_cell_with_flags(pos, StateId::AIR, 3);
             return;
         }
@@ -5307,7 +5334,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             let next = self.cell(pos).with("age", SMALL_INT_STR[climbed as usize]);
             self.set_cell_with_flags(pos, next, 260);
         }
-        if !INFINIBURN_BELOW {
+        if !infiniburn_below {
             // `isValidFireLocation` is a neighbour that can burn; without one a fire stands only on
             // the grace a sturdy top gives its first `GRACE + 1` ages, and the turn ends there.
             if !around.iter().any(|can_burn| *can_burn) {
@@ -5336,11 +5363,12 @@ impl<'a, W: World> SimWorld<'a, W> {
 
     /// `FireBlock.checkBurnOut@0-121` on one neighbour: the draw is spent on every cell whatever its
     /// odds (`@11-21`), and a hit either makes it a fire of [`crate::fire::CATCH_AGE`]'s rung or takes
-    /// the cell out. `isRainingAt` is the clear sky the tick above names.
+    /// the cell out. A hit keeps fire only where no rain falls at the cell (`@47-52`) — in rain it is
+    /// removed before the rung's draw, which the rain therefore never spends.
     fn burn_out(&mut self, at: BlockPos, age: i32) {
         let held = self.cell(at);
         let caught = crate::fire::relights(self.random.next_int(crate::fire::relight_bound(age)));
-        if caught {
+        if caught && !self.is_raining_at(at) {
             let rung = crate::fire::climb(age, self.random.next_int(crate::fire::CATCH_AGE.0), crate::fire::CATCH_AGE);
             let next = if held.block().name() == "fire" { held } else { BlockId::of("fire").default_state() };
             self.set_cell_with_flags(at, next.with("age", SMALL_INT_STR[rung as usize]), 3);
@@ -6758,6 +6786,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         if self.entities.health[slot] == 0.0 {
             self.entities.set_flag(eidx, EntityFlags::ALIVE, false);
+            // `LivingEntity.die`'s loot drops where the body stands on the turn its health ran
+            // out, whichever hit spent it — `hurtServer`'s dying arm is one arm for every cause,
+            // so the drop happens here, at the kill, not at the body's next tick.
+            self.bury(i);
         }
         let now_alive = self.entities.flags[slot].has(EntityFlags::ALIVE);
         if landed {
@@ -8173,16 +8205,22 @@ impl<'a, W: World> SimWorld<'a, W> {
         let mut cram_events = 0usize;
         {
             let f = self.entities.flags[slot];
-            // `LivingEntity.tickDeath`: a killed body stays in the level's list for twenty turns
-            // and ticks nothing but that clock — no AI, no move, no draw — and at the twentieth
-            // `remove(KILLED)` takes it out. Its loot was dropped on the turn it died (`bury`).
-            if !f.has(EntityFlags::ALIVE) {
+            // `LivingEntity.baseTick`'s tail runs whatever the health: `tickDeath` adds the clock,
+            // and at the twentieth `remove(KILLED)` takes the body out — a body removed during the
+            // tick is out of the level's list before `tick` reaches `aiStep`, so it moves no more.
+            // A body still listed keeps ticking `aiStep`: `isImmobile` — which is `isDeadOrDying` —
+            // zeroes the input `travel` reads and skips `serverAiStep`, but the small-motion drop,
+            // the move and the crowd push below still run, so a killed body coasts on its knockback
+            // under friction and gravity, its random untouched. Its loot was dropped on the turn it
+            // died (`bury`).
+            let dead = !f.has(EntityFlags::ALIVE);
+            if dead {
                 let dt = self.entities.death_time[slot] + 1;
                 self.entities.set_death_time(eidx, dt);
                 if dt >= DEATH_TICKS {
                     self.entities.mark_removed(eidx);
+                    return cram_events;
                 }
-                return cram_events;
             }
             if f.has(EntityFlags::SPECTATOR) {
                 return cram_events;
@@ -8191,12 +8229,15 @@ impl<'a, W: World> SimWorld<'a, W> {
                 let c = self.living_cold_ref(i);
                 (c.kind, c.fall_scale, f.has(EntityFlags::WATER_SENSITIVE), c.hurt_teleport_roll, c.mind_idx, c.dragon_idx)
             };
+            // A dead body's mind is not consulted: `isImmobile` zeroed the input `travel` reads and
+            // skipped the AI, so the move below strokes nothing and starts from the body's own velocity.
+            let mind_idx = if dead { None } else { mind_idx };
             // `EnderDragon.aiStep` replaces the living chain outright — no `drop_small_motion`
             // (nature's dragon keeps a velocity under the drop threshold), no gravity, no crowd
             // push — so a body the dragon state rides takes [`SimWorld::tick_dragon`] and nothing
             // else. A removed body is out of the level's list and ticks nothing.
             if dragon_idx.is_some() {
-                if !f.has(EntityFlags::REMOVED) {
+                if !dead && !f.has(EntityFlags::REMOVED) {
                     self.tick_dragon(i);
                 }
                 return cram_events;
@@ -8219,7 +8260,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             let mut cur_vel = self.entities.vel(eidx);
             crate::basis::body::drop_small_motion(&mut cur_vel);
             self.entities.set_vel(eidx, cur_vel);
-            let jump = self.think(i);
+            let jump = if dead { false } else { self.think(i) };
             let f = self.entities.flags[slot];
             let prev_pos = self.entities.pos(eidx);
             if !f.has(EntityFlags::NO_PHYSICS) && f.has(EntityFlags::APPLY_GRAVITY) {
@@ -8585,11 +8626,6 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let next_fire = self.entities.fire_ticks[slot].max(crate::mob::SUN_FIRE_TICKS);
                     self.entities.set_fire_ticks(eidx, next_fire);
                 }
-            }
-            // `LivingEntity.die`'s loot, dropped where the body stands on the turn its health ran
-            // out — whichever hit spent it: `hurtServer`'s dying arm is one arm for every cause.
-            if !self.living_alive(i) {
-                self.bury(i);
             }
         }
         cram_events
@@ -9960,15 +9996,54 @@ impl<'a, W: World> SimWorld<'a, W> {
         idx
     }
 
+    /// `TntBlock.prime@146-205` behind the redstone mouths — `onPlace@13-36` and
+    /// `neighborChanged@0-23`, which remove the block when it answers true: the `TNT_EXPLODES`
+    /// gate, then the `PrimedTnt(Level, x, y, z, owner)` constructor at the block's bottom centre
+    /// — its `nextDouble` push on the level's random ([`crate::tnt::prime_push`]) and
+    /// `setFuse(80)` — added to the level, and the mouth's `removeBlock(pos, false)`. The sound
+    /// and the game event leave no traced field. The flint, fire-charge, projectile, broken and
+    /// caught mouths are not landed.
+    fn prime_tnt(&mut self, pos: BlockPos) {
+        if !self.tnt_explodes {
+            return;
+        }
+        let id = self.take_entity_id();
+        let (first_tick, seed) = (self.born_now(), self.unseeded_seed());
+        let body = crate::tnt::PrimedTnt::new(
+            crate::tnt::spawn(pos),
+            crate::tnt::DEFAULT_FUSE_TIME,
+            crate::tnt::DEFAULT_EXPLOSION_POWER,
+        );
+        let vel = crate::tnt::prime_push(self.random.next_double());
+        let payload = self.tnt_cold.push(TntCold { explosion_power: body.explosion_power, in_water: body.in_water });
+        let eidx = self.spawn_simple_entity(
+            EntityKind::TNT,
+            id,
+            first_tick,
+            body.pos,
+            vel,
+            0.49,
+            0.98,
+            0.15,
+            EntityFlags::EMPTY.with_bit(EntityFlags::ALIVE, true).with_bit(EntityFlags::ON_GROUND, body.on_ground),
+            0.0,
+            0.0,
+            body.fuse,
+            crate::math::JavaRandom::new(seed),
+            payload,
+        );
+        self.tnt_ids.push(eidx);
+        // the mouth: `removeBlock(pos, false)`
+        self.set_cell_with_flags(pos, StateId::AIR, 3);
+    }
+
     /// `ServerExplosion.explode` on a spent fuse, in the jar's phase order: `calculateExplodedPositions`
-    /// (the ray march, [`crate::blast::exploded_positions`]), `hurtEntities`, `interactWithBlocks`
-    /// (the shuffled destruction, below), then `createFire` when the burst carries fire. Two phases
-    /// are not applied, and no judged scenario reaches them: `hurtEntities` — no body stands in the
-    /// hurt box of the scenarios that spend a fuse, and the body sections are outside this lane —
-    /// and `createFire`, which only a fire burst needs and which wants an `isSolidRender` row the
-    /// law does not hold (the one scenario that fires a bed burst is blocked upstream on the
-    /// player's own draws). `wasExploded` after each cell is a no-op for every block but TNT, whose
-    /// chain prime is not applied either.
+    /// (the ray march, [`crate::blast::exploded_positions`]), `hurtEntities` ([`SimWorld::blast_hurt_entities`]),
+    /// `interactWithBlocks` (the shuffled destruction, below), then `createFire` when the burst
+    /// carries fire. `createFire` is not applied: only a fire burst needs it and it wants an
+    /// `isSolidRender` row the law does not hold (the one scenario that fires a bed burst is
+    /// blocked upstream on the player's own draws). `wasExploded` after each cell is a no-op for
+    /// every block but TNT, whose chain prime is not applied either.
     fn execute_blast(&mut self, center: Vec3, blast: crate::blast::Blast) {
         // The march and the shuffle draw from the level's random while reading the world, so the
         // random is taken out for the length of the two calls.
@@ -9982,6 +10057,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         );
         crate::blast::util_shuffle(&mut positions, &mut rng);
         self.random = rng;
+
+        // `hurtEntities` — the jar runs it between the march and the destruction; it draws nothing
+        // from the level's random, so the shuffle's place beside it costs no alignment.
+        self.blast_hurt_entities(center, blast);
 
         // `interactWithBlocks`: per cell `onExplosionHit` — the drops collect into the stack
         // collectors (`spawnAfterBreak` before them answers nothing: the tool is empty and the
@@ -10002,6 +10081,84 @@ impl<'a, W: World> SimWorld<'a, W> {
             self.pop_item(collector.pos, collector.item);
         }
         self.scratch.blast_collectors = collectors;
+    }
+
+    /// `ServerExplosion.hurtEntities@490-515`: every body whose box meets the burst's box — the
+    /// centre ± (diameter + 1) floored, as `explode` builds it — takes
+    /// [`crate::explosion::explosion_entity_effect`]'s answer. The damage goes through the one hurt
+    /// path ([`SimWorld::hurt_living`], so a kill drops its loot at the kill); the knockback is
+    /// `Entity.push`, added to the velocity the body holds. The list is collected once before any
+    /// hurt, as `level.getEntities` does — a body the burst kills drops its loot into the world
+    /// mid-loop, and those items are not in it. Living bodies and items are the bodies this world
+    /// walks; boats, arrows and the rest are the seam the entity walk's fold lands, and an item's
+    /// own health being spent by the burst is not landed (no judged burst reaches an item that
+    /// stood before it).
+    fn blast_hurt_entities(&mut self, center: Vec3, blast: crate::blast::Blast) {
+        let profile = blast.profile();
+        if profile.radius < crate::explosion::MIN_EXPLOSION_RADIUS {
+            return;
+        }
+        let d = f64::from(profile.radius * 2.0f32);
+        let lo = [
+            (center.x - d - 1.0).floor() as i32,
+            (center.y - d - 1.0).floor() as i32,
+            (center.z - d - 1.0).floor() as i32,
+        ];
+        let hi = [
+            (center.x + d + 1.0).floor() as i32,
+            (center.y + d + 1.0).floor() as i32,
+            (center.z + d + 1.0).floor() as i32,
+        ];
+        let meets = |bb: crate::Aabb| {
+            bb.min.x < hi[0] as f64
+                && bb.max.x > lo[0] as f64
+                && bb.min.y < hi[1] as f64
+                && bb.max.y > lo[1] as f64
+                && bb.min.z < hi[2] as f64
+                && bb.max.z > lo[2] as f64
+        };
+        let mut livings = Vec::new();
+        for i in 0..self.living_ids.len() {
+            let eidx = self.living_ids[i];
+            if !self.entities.is_removed(eidx) && meets(self.entities.aabb(eidx)) {
+                livings.push(i);
+            }
+        }
+        let mut items = Vec::new();
+        for i in 0..self.item_ids.len() {
+            let eidx = self.item_ids[i];
+            if !self.entities.is_removed(eidx) && meets(self.entities.aabb(eidx)) {
+                items.push(i);
+            }
+        }
+        for (i, living) in livings.into_iter().map(|i| (i, true)).chain(items.into_iter().map(|i| (i, false))) {
+            let eidx = if living { self.living_ids[i] } else { self.item_ids[i] };
+            let slot = eidx.as_usize();
+            let feet = self.entities.pos(eidx);
+            let target = crate::explosion::ExplosionTarget {
+                feet_pos: feet,
+                eye_y: feet.y + f64::from(self.entities.eye_h[slot]),
+                bb: self.entities.aabb(eidx),
+                is_living: living,
+                is_player: false,
+                is_spectator: false,
+                is_creative_flying: false,
+                is_flying_ability: false,
+                is_primed_tnt: false,
+                ignore_explosion: false,
+                explosion_knockback_resistance: if living { self.living_cold_ref(i).knockback_resistance } else { 0.0 },
+            };
+            let ctx = crate::CollisionContext::empty(target.bb.min.y);
+            let hit = crate::explosion::explosion_entity_effect(profile, center, target, |from, to| {
+                crate::blast::misses(from, to, |p| self.world().collision_shape(p, ctx))
+            });
+            let Some(hit) = hit else { continue };
+            if living && hit.damage > 0.0 {
+                self.hurt_living(i, hit.damage, crate::dragon::Attacker::Explosion);
+            }
+            let v = self.entities.vel(eidx).plus(hit.knockback_impulse);
+            self.entities.set_vel(eidx, v);
+        }
     }
 
     fn block_random_sequence(&mut self, block_name: &str) -> &mut crate::math::Xoroshiro128pp {
@@ -10150,13 +10307,63 @@ impl<'a, W: World> SimWorld<'a, W> {
         ticks
     }
 
-    /// `/weather clear|rain|thunder [duration]`: `WeatherCommand.getDuration` samples the row's
-    /// `UniformInt` on the **level's** random when no duration is given (`-1`) — `RAIN_DELAY` for
-    /// clear, `RAIN_DURATION` for rain, `THUNDER_DURATION` for thunder — and hands the result to
-    /// `setWeatherParameters`. The world holds no sky yet, so the draw is the command's whole effect
-    /// here; the duration it lands on is returned.
-    pub fn weather_command(&mut self, row: (i32, i32), duration: Option<i32>) -> i32 {
-        duration.unwrap_or_else(|| self.random.next_int_between_inclusive(row.0, row.1))
+    /// `/weather clear|rain|thunder [duration]`: `WeatherCommand.getDuration` samples the verb's
+    /// `UniformInt` on the **level's** random when no duration is given (`-1`), then
+    /// `MinecraftServer.setWeatherParameters` writes the sky's five numbers — the clear-weather
+    /// timer, both weather timers (the one duration), and the two switches
+    /// ([`crate::weather::Sky::set_weather`]). The levels are not touched: they ramp toward the
+    /// switches in [`SimWorld::step_tick`]. The duration it landed on is returned.
+    pub fn weather_command(&mut self, verb: crate::weather::WeatherVerb, duration: Option<i32>) -> i32 {
+        let row = verb.duration_row();
+        let duration = duration.unwrap_or_else(|| self.random.next_int_between_inclusive(row.0, row.1));
+        let (clear_time, time, raining, thundering) = verb.parameters(duration);
+        self.sky.set_weather(clear_time, time, raining, thundering);
+        duration
+    }
+
+    /// The sky's rules for this level: `Level.canHaveWeather` — the dimension type's sky light
+    /// and ceiling, and never the End, which among the vanilla levels is the overworld alone —
+    /// and the `advance_weather` rule.
+    fn sky_rules(&self) -> crate::weather::SkyRules {
+        crate::weather::SkyRules {
+            can_have_weather: self.dimension == crate::entity_contact::DimensionSurface::OVERWORLD,
+            advance_weather: self.advance_weather,
+            max_snow_height: crate::weather::SNOW_LAYERS_MAX,
+        }
+    }
+
+    /// `Level.isRaining` — the sky the ramps wrote, past its threshold.
+    fn is_raining(&self) -> bool {
+        self.sky.is_raining(self.sky_rules())
+    }
+
+    /// `Level.isRainingAt(pos)` — `precipitationAt(pos) == RAIN` (`Level.precipitationAt@0-68`):
+    /// the sky is raining, the cell sees the sky, and the biome rains there.
+    ///
+    /// `canSeeSky` is sky light 15 at the cell; the law's column read is [`crate::mob::sky_level`],
+    /// the wire sun burn's `canSeeSky` already uses — a column of air above the cell answers
+    /// `MAX`, and under it the `MOTION_BLOCKING` heightmap top cannot stand above the cell
+    /// either, so the jar's second gate (`getHeightmapPos(MOTION_BLOCKING, pos).getY() > pos.getY()`)
+    /// is the same scan. The light plane itself (glass, leaves) is a follow-up lane's seam.
+    ///
+    /// The biome half: the harness world is the flat preset, whose overworld biome is
+    /// `minecraft:plains` (`data/minecraft/worldgen/world_preset/flat.json`) — `has_precipitation`
+    /// and base temperature `0.8`. `Biome.getPrecipitationAt` asks the height-adjusted temperature
+    /// ([`crate::weather::temperature_at`]): at or below sea level + 17 it is the base itself, and
+    /// above it the falloff (`0.05/40` a block, plus the noise's `±8`) cannot pull `0.8` under
+    /// `0.15` inside the build height — at `y = 319` the drop is at most `(319 − 80 + 8) × 0.00125
+    /// ≈ 0.31` — so plains answers RAIN at every cell, and the row here is exact.
+    fn is_raining_at(&self, pos: BlockPos) -> bool {
+        self.is_raining() && crate::mob::sky_level(self.world(), pos, self.max_y) == crate::light::MAX
+    }
+
+    /// `FireBlock.isNearRain@0-57`: rain at the cell or one of its four sides, in the jar's
+    /// order — the cell, west, east, north, south ([`crate::fire::RAIN_SIDES`]).
+    fn is_near_rain(&self, pos: BlockPos) -> bool {
+        crate::fire::near_rain(
+            self.is_raining_at(pos),
+            crate::fire::RAIN_SIDES.map(|dir| self.is_raining_at(dir.relative_by(pos, 1))),
+        )
     }
     /// The daylight detectors' beat: `DaylightDetectorBlock.tickEntity` (`@0-19`) asks
     /// `getGameTime() % 20 == 0` before it reads the sky and the clock, so the cadence is the world's
@@ -10336,9 +10543,10 @@ impl<'a, W: World> SimWorld<'a, W> {
         // seam: `ServerLevel.tickCustomSpawners` when `spawn_mobs` holds.
     }
 
-    /// `ServerLevel.tickThunder`: the one draw in a hundred thousand, gated on rain and thunder.
+    /// `ServerLevel.tickThunder`: the one draw in a hundred thousand, gated on the sky's own
+    /// `isRaining` and `isThundering` — the levels the ramps wrote, not the switches alone.
     fn tick_thunder(&mut self, chunk: (i32, i32)) {
-        if !self.raining || !self.thundering {
+        if !self.is_raining() || !self.sky.is_thundering(self.sky_rules()) {
             return;
         }
         if self.random.next_int(crate::weather::LIGHTNING_ODDS) != 0 {
@@ -10347,8 +10555,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         let at = self.get_block_random_pos(chunk.0 * 16, 0, chunk.1 * 16, 15);
         // seam: `findLightningTargetAround`, `isRainingAt`, the skeleton-trap roll
         // (`weather::lightning_strikes` holds the odds) and the LightningBolt body — the strike's
-        // bodies are the entity walk's, which this lane does not touch. No judged scenario rains
-        // (`advance_weather false`), so the game has not judged the strike itself.
+        // bodies are the entity walk's, which this lane does not touch. No judged roll has hit
+        // yet (`nextInt(100000) == 0` in ~25 chunks a tick of thunder), so the game has not
+        // judged the strike itself.
         let _ = at;
     }
 
@@ -10475,11 +10684,10 @@ impl<'a, W: World> SimWorld<'a, W> {
             RandomTickKind::Farmland => {
                 // `FarmlandBlock.randomTick`: wet by water within four or by rain above; moisture
                 // up when wet, down when dry, dirt when dry at 0 and nothing maintains it. No
-                // draws. The rain term reads `isRainingAt` — biome and sky the law does not map —
-                // and no judged scenario rains, so the air above stands for the open sky.
+                // draws. The rain term is `isRainingAt(above)` — the one sky wire
+                // ([`SimWorld::is_raining_at`]).
                 let above = [pos[0], pos[1] + 1, pos[2]];
-                let wet = crate::entity_contact::farmland_is_near_water(self, pos)
-                    || (self.raining && self.cell(above).is_air());
+                let wet = crate::entity_contact::farmland_is_near_water(self, pos) || self.is_raining_at(above);
                 let maintains = crate::entity_contact::should_maintain_farmland(self.cell(above));
                 if let Some(event) = crate::entity_contact::farmland_random_tick(pos, cell, wet, maintains) {
                     self.apply_cell_events(None, &[event]);
@@ -10537,6 +10745,14 @@ impl<'a, W: World> SimWorld<'a, W> {
         // `ServerClockManager`: the `minecraft:overworld` clock is one tick a tick, and `/time set`
         // is the only other writer ([`Self::move_to_time_marker`], [`Self::set_day_time`]).
         self.day_time += 1;
+        // `ServerLevel.tick`'s weather: `advanceWeatherCycle` runs at the head of the level's
+        // tick, before the block ticks — the timer rows behind the `advance_weather` rule, the
+        // two ramps always, so a `/weather` command's switches reach the levels `0.01` a tick
+        // from this tick on. The timer samples draw on the level's random, taken out for the call.
+        let rules = self.sky_rules();
+        let mut rng = std::mem::replace(&mut self.random, crate::math::JavaRandom::new(0));
+        self.sky.advance(rules, |bounds| rng.next_int_between_inclusive(bounds.0, bounds.1));
+        self.random = rng;
         let gt = self.game_time;
         let now = gt.max(0) as u64;
         self.mob_log.clear();

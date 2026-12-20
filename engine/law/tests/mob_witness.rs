@@ -430,6 +430,7 @@ fn a_third_kind_is_a_row() {
         jump: 0.42f32 as f64,
         safe_fall: 3.0,             // Attributes.SAFE_FALL_DISTANCE's default; Sheep.createAttributes adds no override
         fall_mult: 1.0,             // Attributes.FALL_DAMAGE_MULTIPLIER's default; no override either
+        health: 8.0,                // Sheep.createAttributes MAX_HEALTH 8.0d; LivingEntity.<init> starts the body at it
         width: 0.9,                 // EntityTypes.SHEEP sized(0.9f, 1.3f), eye 1.235f
         height: 1.3,
         eye: 1.235,

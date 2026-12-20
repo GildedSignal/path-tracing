@@ -645,20 +645,20 @@ impl<'a> Law<'a> {
                     }
                 }
             }
-            // `ServerLevel.setWeatherParameters` writes the level's four sky numbers; `SimWorld` holds
-            // no sky, so the law plays the duration's draw and the game judges what the rain reaches.
+            // `WeatherCommand` → `MinecraftServer.setWeatherParameters` → the sky's five numbers
+            // ([`SimWorld::weather_command`]); the levels ramp toward the switches in the tick.
             "weather" => {
-                let row = match arg(1) {
-                    "clear" => law::weather::RAIN_DELAY,
-                    "rain" => law::weather::RAIN_DURATION,
-                    "thunder" => law::weather::THUNDER_DURATION,
+                let verb = match arg(1) {
+                    "clear" => law::weather::WeatherVerb::Clear,
+                    "rain" => law::weather::WeatherVerb::Rain,
+                    "thunder" => law::weather::WeatherVerb::Thunder,
                     other => return Err(format!("cmd weather: {other} the judge cannot read as weather")),
                 };
                 let duration = match arg(2) {
                     "" => None,
                     d => Some(d.parse::<i32>().map_err(|_| format!("cmd weather: duration {d} the judge cannot read"))?),
                 };
-                self.world.weather_command(row, duration);
+                self.world.weather_command(verb, duration);
             }
             other => return Err(format!("cmd {other}: the judge cannot play it")),
         }
@@ -1158,10 +1158,12 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds, pool:
     law.world.enter_level(&s.dim).ok_or_else(|| format!("dim {}: no level the law knows", s.dim))?;
     // The level's random, seeded as nature seeds it before the build; each body's from its `R` line.
     law.world.set_seed(s.seed);
-    // Nature's boot gamerules: `random_tick_speed 0` and `spawn_mobs false` (time and weather are
-    // held too, and the law holds no weather advance either).
+    // Nature's boot gamerules: `random_tick_speed 0`, `spawn_mobs false` and `advance_weather
+    // false` (Nature.java's boot list; time is held too) — the weather rule gates only the sky's
+    // timer draws, its levels still ramp.
     law.world.random_tick_speed = 0;
     law.world.spawn_mobs = false;
+    law.world.advance_weather = false;
     // The chunks nature loads and ticks. A pooled scenario's region rectangle is the pool's union
     // over the batch (`Nature.Pool`); another level's or the arena's is its own load, the arena's
     // the fight's own 19×19. Every chunk takes FORCED and PLAYER_SIMULATION with radius 2 — both

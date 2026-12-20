@@ -22,6 +22,38 @@ pub const RAIN_DURATION: (i32, i32) = (12000, 24000);
 pub const THUNDER_DELAY: (i32, i32) = (12000, 180000);
 pub const THUNDER_DURATION: (i32, i32) = (3600, 15600);
 
+/// `/weather`'s three verbs, as `WeatherCommand` hands them to
+/// `MinecraftServer.setWeatherParameters(clearTime, time, raining, thundering)`: the duration's
+/// `UniformInt` row (`WeatherCommand.getDuration` samples it on the level's random when the
+/// command names no duration), and the four writes the verb makes — clear weather time, the one
+/// `time` both weather timers take, and the two switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeatherVerb {
+    Clear,
+    Rain,
+    Thunder,
+}
+
+impl WeatherVerb {
+    /// The `UniformInt` row `getDuration` samples for this verb.
+    pub fn duration_row(self) -> (i32, i32) {
+        match self {
+            Self::Clear => RAIN_DELAY,
+            Self::Rain => RAIN_DURATION,
+            Self::Thunder => THUNDER_DURATION,
+        }
+    }
+
+    /// The four `setWeatherParameters` arguments: `(clear_time, time, raining, thundering)`.
+    pub fn parameters(self, duration: i32) -> (i32, i32, bool, bool) {
+        match self {
+            Self::Clear => (duration, 0, false, false),
+            Self::Rain => (0, duration, true, false),
+            Self::Thunder => (0, duration, true, true),
+        }
+    }
+}
+
 /// `advanceWeatherCycle@282`/`@297`/`@337`/`@352`: `0.00999999977648258f`, the ramp's one step;
 /// `Mth.clamp`'s bounds for both levels (`advanceWeatherCycle@309-311`/`@364-366`), the top at `advanceWeatherCycle@310`/`@365`.
 pub const LEVEL_STEP: f32 = 0.01f32;
@@ -148,6 +180,17 @@ const RAMPS: [Crossing<f32>; 2] = [
 ];
 
 impl Sky {
+    /// `MinecraftServer.setWeatherParameters` → `WeatherData`'s five writes: the clear-weather
+    /// timer, both weather timers (the one `time`), and the two switches. The levels are not
+    /// touched — they ramp to the switches in [`Sky::advance`].
+    pub fn set_weather(&mut self, clear_time: i32, time: i32, raining: bool, thundering: bool) {
+        self.clear_weather_time = clear_time;
+        self.rain_time = time;
+        self.thunder_time = time;
+        self.raining = raining;
+        self.thundering = thundering;
+    }
+
     /// `ServerLevel.advanceWeatherCycle@0-558`, one tick: the clock rows, then the two ramps.
     /// `sample` is `IntProvider.sample` — it gets the inclusive `UniformInt` bounds the jar asks for
     /// and returns the drawn timer. The order is the jar's: the clear-weather branch writes the
