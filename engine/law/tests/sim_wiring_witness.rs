@@ -78,9 +78,9 @@ fn a_cart_the_world_holds_runs_the_rails_the_world_holds() {
         let summary = world.step_tick();
         assert_eq!(summary.carts_ticked, 1, "the cart is in the entity pass at tick {tick}");
         let step = law::minecart::tick(&cells, &mut bare, cart_conditions(), &mut facing).expect("on the rail");
-        let got = world.cart_pos(cart);
+        let got = world.entities.pos(cart);
         assert_eq!(bits(got), bits(bare.position), "the world's cart parts from the law at tick {tick}");
-        let velocity = world.cart_vel(cart);
+        let velocity = world.entities.vel(cart);
         assert_eq!(bits(velocity), bits(bare.velocity), "the world's cart's velocity parts at tick {tick}");
         // The rail the cart is on afterwards is the cell the world stored, not a copy of the double's.
         let on = world.cart_rail(cart).expect("a cart on rails ends its tick on one");
@@ -89,7 +89,7 @@ fn a_cart_the_world_holds_runs_the_rails_the_world_holds() {
         assert_eq!(on.rail.shape, RailShape::EastWest);
         assert_eq!(world.cart_facing(cart), facing, "the facing the move points at, tick {tick}");
     }
-    assert!(world.cart_pos(cart).x > at.x, "the cart ran east down its own rail");
+    assert!(world.entities.pos(cart).x > at.x, "the cart ran east down its own rail");
     // `Facing::turned`: a cart running east is turned a half turn from the spawn's zero, and the jar
     // flips the sprite instead of spinning it, so the yaw it reads is again `0` with `flipped` true
     // (`OldMinecartBehavior.tick @173-341`, the row `tests/rail_wire_witness.rs` walks).
@@ -105,8 +105,8 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
     let base = BoxWorld::default();
     let mut world = SimWorld::new(&base);
     let crystal = world.summon_end_crystal(Vec3::new(0.5, 59.0, 0.5), Vec3::default());
-    assert_eq!(world.living_width(crystal), law::crystal::END_CRYSTAL.width);
-    assert!(!world.living_apply_gravity(crystal), "a crystal's tick never runs move");
+    assert_eq!((world.entities.half_w[world.living_entity_idx(crystal).as_usize()] * 2.0), law::crystal::END_CRYSTAL.width);
+    assert!(!world.entities.flag(world.living_entity_idx(crystal), law::entity_table::EntityFlags::APPLY_GRAVITY), "a crystal's tick never runs move");
 
     let from = Vec3::new(4.5, 60.5, 0.5);
     let motion = Vec3::new(-1.0, 0.0, 0.0);
@@ -117,12 +117,12 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
     let (mut bare_yaw, mut bare_pitch) = (0.0f32, 0.0f32);
     let mut hit = None;
     for tick in 1..=6 {
-        let listed = !world.arrow_removed(arrow);
+        let listed = !world.entities.is_removed(arrow);
         let summary = world.step_tick();
         // A body the world has let go is not walked again: `Projectile.tick`'s list is spent by the
         // same tick that removes it, which is why the count is one on the hit tick and zero after.
         assert_eq!(summary.arrows_ticked, usize::from(listed), "the arrow's pass at tick {tick}");
-        if world.arrow_removed(arrow) {
+        if world.entities.is_removed(arrow) {
             hit.get_or_insert(tick);
             continue;
         }
@@ -136,12 +136,12 @@ fn an_arrow_the_world_looses_bursts_the_crystal_it_reaches() {
         assert_eq!(got.in_ground, bare.in_ground);
         let (x_rot, y_rot) = arrow_face(bare_pitch, bare_yaw, facing, false);
         (bare_pitch, bare_yaw) = (x_rot, y_rot);
-        assert_eq!(world.arrow_pitch(arrow).to_bits(), bare_pitch.to_bits(), "the pitch at tick {tick}");
-        assert_eq!(world.arrow_yaw(arrow).to_bits(), bare_yaw.to_bits(), "the yaw at tick {tick}");
+        assert_eq!(world.entities.pitch[arrow.as_usize()].to_bits(), bare_pitch.to_bits(), "the pitch at tick {tick}");
+        assert_eq!(world.entities.yaw(arrow).to_bits(), bare_yaw.to_bits(), "the yaw at tick {tick}");
     }
     let hit = hit.expect("the arrow reached the crystal within six ticks");
-    assert!(world.living_removed(crystal), "the crystal's own hurt row removed it at tick {hit}");
-    assert!(!world.living_alive(crystal), "and the body is dead at tick {hit}");
+    assert!(world.entities.is_removed(world.living_entity_idx(crystal)), "the crystal's own hurt row removed it at tick {hit}");
+    assert!(!world.entities.flag(world.living_entity_idx(crystal), law::entity_table::EntityFlags::ALIVE), "and the body is dead at tick {hit}");
     let flown = world.arrow_state(arrow).pos.x;
     assert!(flown <= 4.5, "the arrow travelled west, toward the crystal");
 }
@@ -181,7 +181,7 @@ fn the_end_arena_ticks_the_fight_the_dragon_and_its_crystals() {
             assert!(body.no_physics && !body.apply_gravity, "EnderDragon.<init>@274 turns the sweep off");
             assert!(body.dragon.is_some(), "the dragon carries its own tick state; the scan below is its own");
             // The body is short of its maximum, so the heal has something to do.
-            world.set_living_health(dragon_body, 100.0);
+            world.entities.set_health(world.living_entity_idx(dragon_body), 100.0);
         }
         let (tick_count, players, crystals, nearest) = {
             let arena = world.arena.as_ref().expect("still there");
@@ -215,14 +215,14 @@ fn the_end_arena_ticks_the_fight_the_dragon_and_its_crystals() {
     assert_eq!(crystal_scans, 2, "one crystal scan every {} ticks", dragon::TIME_BETWEEN_CRYSTAL_SCANS);
     assert_eq!(found, Some(near), "the scan takes the nearest crystal inside the dragon's reach");
     assert_ne!(found, Some(far), "and not the farther one, though both stand in reach");
-    let health = world.living_health(dragon_body);
+    let health = world.entities.health[world.living_entity_idx(dragon_body).as_usize()];
     assert!(health > 100.0, "checkCrystals healed the dragon it stands beside: {health}");
     assert!(health <= dragon::MAX_HEALTH, "and never past its maximum: {health}");
 
     // The crystal the heal reads going away: the jar's `isRemoved()` branch clears it, and the next
     // scan is what finds another.
-    world.set_living_removed(near, true);
-    world.set_living_alive(near, false);
+    world.entities.set_flag(world.living_entity_idx(near), law::entity_table::EntityFlags::REMOVED, true);
+    world.entities.set_flag(world.living_entity_idx(near), law::entity_table::EntityFlags::ALIVE, false);
     world.step_tick();
     let nearest = world.living_dragon(dragon_body).unwrap().nearest_crystal;
     assert_ne!(nearest, Some(near), "a removed crystal is dropped");

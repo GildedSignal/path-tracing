@@ -77,17 +77,17 @@ fn every_body_takes_its_id_from_the_levels_one_counter() {
     let mut world = SimWorld::new(&base);
     let sand = BlockId::of("sand").default_state();
     let item = world.spawn_item_loaded(Vec3::new(0.5, 2.0, 0.5), "minecraft:stone", None, None);
-    assert_eq!(world.item_id(item), 1, "the first body is the level's id 1");
+    assert_eq!(world.entities.entity_id[item.as_usize()], 1, "the first body is the level's id 1");
     let _falling = world.spawn_falling_block([2, 4, 2], sand);
     let tnt = world.summon_tnt(Vec3::new(4.5, 2.0, 4.5), Vec3::default());
     let other = world.spawn_item_loaded(Vec3::new(6.5, 2.0, 6.5), "minecraft:stone", None, None);
-    assert_eq!(world.tnt_id(tnt), 3);
-    assert_eq!(world.item_id(other), 4, "the counter is the level's, not a list's");
+    assert_eq!(world.entities.entity_id[tnt.as_usize()], 3);
+    assert_eq!(world.entities.entity_id[other.as_usize()], 4, "the counter is the level's, not a list's");
     // The falling body is born during the cells' phase of the tick the next `step_tick` runs, so it
     // joins the level's list there; its id is already the one the counter gave it.
-    assert_eq!(world.falling_len(), 0, "a born body waits for the entity pass");
+    assert_eq!(world.bodies(law::entity_table::EntityKind::FALLING_BLOCK).len(), 0, "a born body waits for the entity pass");
     world.step_tick();
-    assert_eq!(world.falling_id(0), 2, "and takes its turn in id order with the items");
+    assert_eq!(world.entities.entity_id[world.bodies(law::entity_table::EntityKind::FALLING_BLOCK)[0].as_usize()], 2, "and takes its turn in id order with the items");
 }
 
 /// A body born before the pass is walked by it, and the walk counts it once: the item and the
@@ -125,7 +125,7 @@ fn an_item_reads_the_friction_of_the_cell_its_box_rests_on() {
     // x and z both at 2.01: the box (1.885..2.135) hangs over the ice at (1,0,1) by a tenth of a
     // block, and the cell under the body's middle - (2,0,2), air - is not the cell it stands on.
     let item = world.spawn_item_loaded(Vec3::new(2.01, 1.0, 2.01), "minecraft:stone", None, None);
-    world.set_item_vel(item, Vec3::new(0.1, 0.0, 0.0));
+    world.entities.set_vel(item, Vec3::new(0.1, 0.0, 0.0));
     world.step_tick();
     let body = world.item_body(item);
     assert!(body.on_ground, "the ice's top face is where the box comes to rest");
@@ -159,7 +159,7 @@ fn a_body_the_push_took_meets_no_lava() {
     assert_eq!(world.item_body(item).health, 5, "`ItemEntity.health` starts at five");
     world.step_tick();
     assert_eq!(world.item_body(item).health, 5, "a pushed body is inside no block and no fluid");
-    assert!(!world.item_removed(item), "and it is not discarded");
+    assert!(!world.entities.is_removed(item), "and it is not discarded");
 }
 
 /// `Entity.baseTick` → `updateFluidInteraction` → `Tracker.applyCurrentTo 0-137` runs for every body,
@@ -176,7 +176,7 @@ fn a_current_carries_a_living_body_before_its_own_tick() {
     world.set_cell_raw([2, 1, 1], flowing);
     let cow = world.spawn_living(body("minecraft:cow", Vec3::new(2.5, 1.0, 1.5)));
     world.step_tick();
-    let pushed = world.living_vel(cow).x;
+    let pushed = world.entities.vel(world.living_entity_idx(cow)).x;
     assert!(pushed > 0.0, "the flow runs away from the source at x=1, so the body is pushed +x: {pushed}");
 }
 
@@ -461,7 +461,7 @@ fn a_swing_reaches_three_blocks_and_the_window_absorbs_the_second() {
     let far = world.spawn_living(body("zombie", Vec3::new(8.5, 1.0, 0.5)));
     assert!(!world.attack(far), "eight blocks is past `getAttackRange`");
     assert!(world.attack(zombie), "two blocks is inside it");
-    let hurt = world.living_health(zombie);
+    let hurt = world.entities.health[world.living_entity_idx(zombie).as_usize()];
     assert!(hurt < 20.0, "a landed hand hit takes health: {hurt}");
     // `LivingEntity.hurtServer` → `dealDefaultKnockback`: every landed hit knocks the target back at
     // `0.4` along `sourcePosition − target`, whatever the hand carries. The empty hand adds no
@@ -469,14 +469,14 @@ fn a_swing_reaches_three_blocks_and_the_window_absorbs_the_second() {
     // the hurt's own, not the attribute's. The direction is `(0.5 − 2.5, 0.5 − 0.5) = (−2, 0)`,
     // normalized to `(−1, 0)`. The zombie has not ticked, so `onGround` is false and the vertical
     // term is the velocity's own (zero): it leaves at `(0.4, 0, 0)`.
-    let vel = world.living_vel(zombie);
+    let vel = world.entities.vel(world.living_entity_idx(zombie));
     assert!(vel.x > 0.3, "the hurt's own `dealDefaultKnockback` moves the target: {vel:?}");
     // A second swing in the same tick is the same amount: `LivingEntity.hurtServer`'s hold absorbs
     // it whole and answers `false`, so the knockback, the exhaustion and the sweep are skipped.
     let player = world.player.as_ref().expect("a placed player");
     assert_eq!(player.attack_charge, law::combat::AttackCharge(0), "`onAttack` spent the charge");
     assert!(!world.attack(zombie), "the same hit inside the hold lands nothing");
-    assert_eq!(world.living_health(zombie), hurt, "and takes no health");
+    assert_eq!(world.entities.health[world.living_entity_idx(zombie).as_usize()], hurt, "and takes no health");
 }
 
 /// A cart's `onGround` is the `false` `EntityType.create` left: no tick on a rail runs
@@ -496,12 +496,12 @@ fn a_cart_keeps_the_ground_flag_no_tick_writes() {
         Vec3::new(0.4, 0.0, 0.0),
         0.0,
     );
-    assert!(!world.cart_on_ground(cart));
+    assert!(!world.entities.flag(cart, law::entity_table::EntityFlags::ON_GROUND));
     for _ in 0..3 {
         world.step_tick();
-        assert!(!world.cart_on_ground(cart), "a rail-borne cart's flag is never written");
+        assert!(!world.entities.flag(cart, law::entity_table::EntityFlags::ON_GROUND), "a rail-borne cart's flag is never written");
     }
-    assert!(world.cart_pos(cart).x > 2.5, "and it still rides its rail");
+    assert!(world.entities.pos(cart).x > 2.5, "and it still rides its rail");
 }
 
 /// One `PrimedTnt` is enough to name the shape of the row; the fields are the body's.
@@ -512,7 +512,7 @@ fn a_primed_body_is_one_tnt_row() {
     let index = world.summon_tnt(Vec3::new(0.5, 2.0, 0.5), Vec3::new(0.1, 0.0, 0.0));
     let body = world.tnt_body(index);
     assert_eq!(body.vel.x.to_bits(), 0.1f64.to_bits(), "the command's `Motion` stands");
-    assert_eq!(world.tnt_first_tick(index), 1, "born outside a tick, its first turn is the next one");
+    assert_eq!(world.entities.first_tick[index.as_usize()], 1, "born outside a tick, its first turn is the next one");
 }
 
 // ============================================================================
@@ -618,34 +618,34 @@ fn a_fall_that_kills_drops_the_kinds_loot_and_stops_the_body() {
     let cow = world.spawn_living(body("cow", Vec3::new(0.5, 40.0, 0.5)));
     for _ in 0..120 {
         world.step_tick();
-        if !world.living_alive(cow) {
+        if !world.entities.flag(world.living_entity_idx(cow), law::entity_table::EntityFlags::ALIVE) {
             break;
         }
     }
-    let died = world.living_pos(cow);
+    let died = world.entities.pos(world.living_entity_idx(cow));
     assert!(
-        !world.living_alive(cow),
+        !world.entities.flag(world.living_entity_idx(cow), law::entity_table::EntityFlags::ALIVE),
         "a twenty-block fall takes a cow's ten: y={} fall={} health={} ground={}",
         died.y,
-        world.living_fall_distance(cow),
-        world.living_health(cow),
-        world.living_on_ground(cow),
+        world.entities.fall_distance[world.living_entity_idx(cow).as_usize()],
+        world.entities.health[world.living_entity_idx(cow).as_usize()],
+        world.entities.flag(world.living_entity_idx(cow), law::entity_table::EntityFlags::ON_GROUND),
     );
-    assert_eq!(world.living_health(cow), 0.0);
-    let stacks: Vec<&str> = (0..world.item_len()).map(|i| world.item_stack(i)).collect();
+    assert_eq!(world.entities.health[world.living_entity_idx(cow).as_usize()], 0.0);
+    let stacks: Vec<&str> = world.bodies(law::entity_table::EntityKind::ITEM).iter().map(|&i| world.item_stack(i)).collect();
     assert_eq!(stacks, vec!["minecraft:leather", "minecraft:beef"], "`entities/cow`, in the table's order");
-    for i in 0..world.item_len() {
-        assert_eq!(world.item_pos(i), died, "`Entity.spawnAtLocation` puts each stack where the body stood");
+    for &i in world.bodies(law::entity_table::EntityKind::ITEM) {
+        assert_eq!(world.entities.pos(i), died, "`Entity.spawnAtLocation` puts each stack where the body stood");
     }
     // A dead body is still in the level's list, and ticks nothing but its death clock.
-    let still = world.living_random_state(cow);
+    let still = world.entities.random_state(world.living_entity_idx(cow));
     world.step_tick();
-    assert_eq!(world.living_random_state(cow), still, "no AI, no move, no draw");
-    assert_eq!(world.living_death_time(cow), 1);
+    assert_eq!(world.entities.random_state(world.living_entity_idx(cow)), still, "no AI, no move, no draw");
+    assert_eq!(world.entities.death_time[world.living_entity_idx(cow).as_usize()], 1);
     for _ in 0..19 {
         world.step_tick();
     }
-    assert!(world.living_removed(cow), "`tickDeath`'s twentieth turn takes the body out");
+    assert!(world.entities.is_removed(world.living_entity_idx(cow)), "`tickDeath`'s twentieth turn takes the body out");
 }
 
 /// The death arm against the hurt arm on the same body: the difference is the ambient clock, and
@@ -697,20 +697,20 @@ fn a_thrown_pearl_pays_the_levels_pitch_and_carries_its_owner() {
     }
     let before = world.random_state();
     world.use_item(Hand::Main);
-    assert_eq!(world.pearl_len(), 1, "the click threw a body");
+    assert_eq!(world.bodies(law::entity_table::EntityKind::PEARL).len(), 1, "the click threw a body");
     assert_eq!(steps_apart(before, world.random_state()), 1, "`level.getRandom().nextFloat()` in the sound");
     assert!(world.player.as_ref().expect("the player").slots.get(&0).is_none(), "`ItemStack.consume(1)`");
-    assert_eq!(world.pearl_owner(0), Some(law::sim::PLAYER_OWNER), "the body the pearl is the player's");
+    assert_eq!(world.pearl_owner(world.bodies(law::entity_table::EntityKind::PEARL)[0]), Some(law::sim::PLAYER_OWNER), "the body the pearl is the player's");
     let eye = 1.0 + f64::from(1.62f32) - 0.1;
-    assert!((world.pearl_state(0).pos.y - eye).abs() < 1.0e-6, "`ThrowableItemProjectile` leaves the eye less 0.1");
+    assert!((world.pearl_state(world.bodies(law::entity_table::EntityKind::PEARL)[0]).pos.y - eye).abs() < 1.0e-6, "`ThrowableItemProjectile` leaves the eye less 0.1");
     for _ in 0..40 {
         world.step_tick();
-        if world.pearl_removed(0) {
+        if world.entities.is_removed(world.bodies(law::entity_table::EntityKind::PEARL)[0]) {
             break;
         }
     }
     let player = world.player.as_ref().expect("the player");
-    assert!(world.pearl_removed(0), "the pearl lands");
+    assert!(world.entities.is_removed(world.bodies(law::entity_table::EntityKind::PEARL)[0]), "the pearl lands");
     assert!(player.state.position.x < 0.5, "and carries the body west of where it stood");
     assert!(player.state.health <= 15.0, "`damageSources().fall()`'s five, before the food's regen");
 }
@@ -726,12 +726,12 @@ fn a_summoned_body_turns_the_unseeded_clock_once() {
         let base = ground();
         let mut world = SimWorld::new(&base);
         let first = world.spawn_item_loaded(Vec3::new(0.5, 1.0, 0.5), "minecraft:leather", None, None);
-        let first = world.item_vel(first);
+        let first = world.entities.vel(first);
         if with_cow {
             world.spawn_living(body("cow", Vec3::new(4.5, 1.0, 0.5)));
         }
         let second = world.spawn_item_loaded(Vec3::new(0.5, 1.0, 0.5), "minecraft:leather", None, None);
-        (first, world.item_vel(second))
+        (first, world.entities.vel(second))
     };
     let (first_alone, second_alone) = spawn(false);
     let (first_with_cow, second_with_cow) = spawn(true);

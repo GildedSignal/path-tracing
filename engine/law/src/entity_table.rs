@@ -401,6 +401,12 @@ impl EntityTable {
     }
 
     #[inline]
+    pub fn yaw(&self, idx: EntityIdx) -> f32 { self.yaw[idx.as_usize()] }
+
+    #[inline]
+    pub fn flag(&self, idx: EntityIdx, bit: u32) -> bool { self.flags[idx.as_usize()].has(bit) }
+
+    #[inline]
     pub fn is_alive(&self, idx: EntityIdx) -> bool {
         let f = self.flags[idx.as_usize()];
         f.has(EntityFlags::ALIVE) && !f.has(EntityFlags::REMOVED)
@@ -524,6 +530,21 @@ impl EntityTable {
     pub fn rng_mut(&mut self, idx: EntityIdx) -> &mut EntityRng {
         self.record_slot(idx);
         &mut self.rng[idx.as_usize()]
+    }
+
+    /// The body's own `Entity.random`, as the trace prints it: every body the law spawns holds an LCG.
+    pub fn random_state(&self, idx: EntityIdx) -> u64 {
+        match self.rng[idx.as_usize()] {
+            EntityRng::Lcg(r) => r.state(),
+            _ => unreachable!("entity uses Lcg RNG"),
+        }
+    }
+
+    pub fn set_random_seed(&mut self, idx: EntityIdx, seed: i64) {
+        match self.rng_mut(idx) {
+            EntityRng::Lcg(r) => r.set_seed(seed),
+            _ => unreachable!("entity uses Lcg RNG"),
+        }
     }
 
     /// Mounts `passenger` onto the tail of `vehicle`'s passenger list (matching Mojang mount order).
