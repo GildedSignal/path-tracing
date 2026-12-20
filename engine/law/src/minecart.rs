@@ -367,7 +367,7 @@ pub fn rail_info(state: StateId) -> Option<RailInfo> {
     let is_rail = is_powered_rail || activator || matches!(name, "rail" | "detector_rail");
     is_rail.then(|| RailInfo {
         shape: RailShape::of_property(shape).expect("a rail's shape"),
-        powered: state.get("powered") == Some("true"),
+        powered: state.on("powered"),
         is_powered_rail,
         activator,
     })

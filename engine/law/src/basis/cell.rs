@@ -627,6 +627,12 @@ impl StateId {
         let s = &models().states[self.block().0 as usize];
         digit(&s.properties, (self.0 - s.first) as usize, name)
     }
+    /// A state's boolean property, `false` where the block does not carry it: the one spelling of
+    /// the read every guard, every scheduled turn and every rail makes of a row.
+    #[inline]
+    pub fn on(self, name: &str) -> bool {
+        self.get(name) == Some("true")
+    }
     /// The state as the jar's `BlockStateParser.serialize` writes it: `minecraft:water[level=0]`,
     /// properties sorted by name (the jar's `StateDefinition` keeps them in a sorted map).
     pub fn describe(self) -> String {
@@ -931,7 +937,7 @@ pub trait WorldMut {
     /// `level` is their amount, and a waterlogged cell holds one too.
     fn replaceable(&self, pos: BlockPos) -> bool {
         let cell = self.cell(pos);
-        let fluid = matches!(cell.block().name(), "water" | "lava") || cell.get("waterlogged") == Some("true");
+        let fluid = matches!(cell.block().name(), "water" | "lava") || cell.on("waterlogged");
         cell.rules().can_be_replaced && !fluid
     }
     /// `BlockState.hasProperty(BlockStateProperties.HORIZONTAL_AXIS)`, the POI record filter.
@@ -1145,7 +1151,7 @@ impl StateId {
     /// the post's own square (`TEST_SHAPE_POST`), which the law reads as a full face or one of
     /// `BlockTags.WALL_POST_OVERRIDE`'s blocks.
     fn wall_raises_post(self, above: Self) -> bool {
-        if above.is_wall() && above.get("up") == Some("true") {
+        if above.is_wall() && above.on("up") {
             return true;
         }
         let side = ["north", "east", "south", "west"].map(|name| self.get(name).unwrap_or("none"));
@@ -1172,7 +1178,7 @@ impl StateId {
     }
 
     pub fn piston_kind(self) -> PistonKind {
-        let extended = || self.get("extended") == Some("true");
+        let extended = || self.on("extended");
         match self.block().name() {
             "obsidian" => PistonKind::Obsidian, "crying_obsidian" => PistonKind::CryingObsidian,
             "respawn_anchor" => PistonKind::RespawnAnchor, "reinforced_deepslate" => PistonKind::ReinforcedDeepslate,

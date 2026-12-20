@@ -103,6 +103,7 @@ impl Direction {
     #[inline]
     pub const fn is_horizontal(self) -> bool { !matches!(self.axis(), Axis::Y) }
 
+    /// `BlockPos.relative(dir, n)`: the cell `n` steps along `self`.
     #[inline]
     pub const fn relative_by(self, [x, y, z]: BlockPos, n: i32) -> BlockPos {
         let [sx, sy, sz] = self.step();
@@ -440,13 +441,16 @@ pub fn supports_vegetation(name: &str) -> bool { SUPPORTS_VEGETATION.contains(&n
 
 /// `DoorBlock` / `TrapDoorBlock` / `FenceGateBlock` `neighborChanged`:
 /// toggles `(powered, open)` to `has_neighbor_signal` via `setBlock(..., update_flags::CLIENTS)` (flag 2)
-/// whenever `has_neighbor_signal != current_powered`.
+/// whenever the field and its signal disagree — `redstone::edge`'s crossing.
 #[inline]
 pub const fn powered_toggle_on_signal(
     current_powered: bool,
     has_neighbor_signal: bool,
 ) -> Option<(bool, i32)> {
-    if has_neighbor_signal != current_powered { Some((has_neighbor_signal, update_flags::CLIENTS)) } else { None }
+    match crate::redstone::edge(current_powered, has_neighbor_signal, 0) {
+        crate::redstone::Edge::NoChange => None,
+        _ => Some((has_neighbor_signal, update_flags::CLIENTS)),
+    }
 }
 
 #[cfg(test)]

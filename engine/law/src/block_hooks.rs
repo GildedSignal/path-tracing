@@ -8,13 +8,6 @@ use crate::interact::Direction;
 use crate::neighbor::update_flags;
 use crate::{Aabb, Axis, BlockPos, CollisionContext, Vec3, World};
 
-/// A state's boolean property, `false` where the block does not carry it: the one spelling of the
-/// read every guard, every scheduled turn and every rail makes of a row.
-#[inline]
-fn on(state: StateId, property: &str) -> bool {
-    state.get(property) == Some("true")
-}
-
 // ============================================================================
 // 1. Position-offset XZ collision (Mth.getSeed, Bamboo, Speleothem / SulfurSpike)
 // ============================================================================
@@ -524,7 +517,7 @@ pub fn evaluate_entity_inside(state: StateId, entity: HookEntityKind, ctx: HookC
         }
         // `DetectorRailBlock`: the press check, which itself decides whether anything moves.
         Hook::DetectorRail => detector_rail_entity_inside(
-            on(state, "powered"), ctx.detector_can_survive, ctx.detector_has_minecart,
+            state.on("powered"), ctx.detector_can_survive, ctx.detector_has_minecart,
         ).map(WorldHookAction::DetectorRailCheck),
         // The four bodies that read a world rather than a row: `world_hooks`' three sensor
         // trampolines and `big_dripleaf_entity_inside`. The row is what tells each of them it owns
@@ -552,14 +545,14 @@ pub fn evaluate_step_on(state: StateId, entity: HookEntityKind, ctx: HookContext
         Hook::SculkShrieker => {
             let player = entity == HookEntityKind::Player || ctx.shrieker_has_player_source;
             let silent = ctx.is_server_level && !ctx.is_client_side && state.rules().has_block_entity
-                && !on(state, "shrieking") && player;
+                && !state.on("shrieking") && player;
             silent.then_some(WorldHookAction::SculkShriek {
                 schedule_delay: SCULK_SHRIEKER_DELAY,
                 try_warn: ctx.shrieker_can_respond,
             })
         }
         // `RedStoneOreBlock`: an unlit ore lights, unless the stepper is careful.
-        Hook::RedStoneOre => (!ctx.stepping_carefully && !on(state, "lit"))
+        Hook::RedStoneOre => (!ctx.stepping_carefully && !state.on("lit"))
             .then_some(WorldHookAction::SetRedstoneOreLit { flags: update_flags::ALL }),
         // `TurtleEggBlock`: a permitted body takes one egg, or the block on the last.
         Hook::TurtleEgg => {
@@ -819,7 +812,7 @@ pub mod scheduled {
     /// `locked` (`isLocked`) and `should_turn_on` (`shouldTurnOn`) are the world's reads and the
     /// caller's; everything else is the state's.
     pub fn diode(state: StateId, locked: bool, should_turn_on: bool) -> Turn {
-        let powered = on(state, "powered");
+        let powered = state.on("powered");
         let setting = state.get("delay").and_then(|d| d.parse().ok()).unwrap_or(1);
         let facing = state.direction("facing").opposite();
         let tick = diode_tick(locked, powered, should_turn_on, repeater_game_delay(setting));
@@ -841,7 +834,7 @@ pub mod scheduled {
     /// a pulse that turned on owes its off at `OBSERVER` (`ObserverTick::PowerOn`'s `off_after`).
     pub fn observer(state: StateId) -> Turn {
         let facing = state.direction("facing").opposite();
-        let turn = match observer_tick(on(state, "powered")) {
+        let turn = match observer_tick(state.on("powered")) {
             ObserverTick::PowerOff => Turn::wrote(state.with_bool("powered", false)),
             ObserverTick::PowerOn { off_after } => Turn::owing(
                 Some((off_after, OBSERVER.1)),
@@ -856,7 +849,7 @@ pub mod scheduled {
     /// inventory — and is not this module's: what a **calendar** does with the turn is the field's
     /// end, which is here.
     pub fn dispenser(state: StateId) -> Turn {
-        if !on(state, "triggered") {
+        if !state.on("triggered") {
             return Turn::QUIET;
         }
         Turn { announce: Announce::Around, ..Turn::wrote(state.with_bool("triggered", false)) }
@@ -870,7 +863,7 @@ pub mod scheduled {
     /// because the next crossing is the one a neighbour's change schedules (`neighborChanged`),
     /// which is exactly why a torch loop is a *chain* and not a period the wheel has to hold.
     pub fn torch(state: StateId, signal: bool, toggles: &mut torch::Toggles, now: i64) -> Turn {
-        let lit = on(state, "lit");
+        let lit = state.on("lit");
         let tick = torch::tick(lit, signal, toggles, now);
         let moved = tick.lit != lit;
         let turn = if moved {
@@ -884,12 +877,13 @@ pub mod scheduled {
         }
     }
 
-    /// `RedstoneLampBlock.tick` @0-41: the turn is only the **darkening** half of `lamp_edge` — a
-    /// lit lamp whose signal came back while its turn was owed stays lit — and the write carries
-    /// `CLIENTS` alone (@36-37: `setBlock(…, 2)`), so nothing hears it: a lamp is the end of a wire.
+    /// `RedstoneLampBlock.tick` @0-41 and `neighborChanged` @8-64: the turn is only the **darkening**
+    /// half of `redstone::edge` — a dark lamp with a signal lights in the same tick, a lit lamp whose
+    /// signal came back while its turn was owed stays lit — and the write carries `CLIENTS` alone
+    /// (@36-37: `setBlock(…, 2)`), so nothing hears it: a lamp is the end of a wire.
     pub fn lamp(state: StateId, signal: bool) -> Turn {
-        match crate::redstone::lamp_edge(on(state, "lit"), signal) {
-            crate::redstone::LampEdge::Darken => Turn::wrote(state.with_bool("lit", false)),
+        match crate::redstone::edge(state.on("lit"), signal, 0) {
+            crate::redstone::Edge::Disarm => Turn::wrote(state.with_bool("lit", false)),
             _ => Turn::QUIET,
         }
     }
@@ -1073,22 +1067,6 @@ pub fn campfire_sedates(mut column: impl FnMut(i32) -> (bool, bool, bool)) -> bo
     false
 }
 
-/// `Vec3.offsetRandomXZ @0-29` is `(nextFloat() - 0.5f) * 0.7f` on x and z, in f32 then widened;
-/// `extractProduce @7-17` starts at `atLowerCornerWithOffset(pos, 0.5, 1.01, 0.5)`, and the entity's `setDefaultPickUpDelay` is `10`.
-pub const COMPOSTER_PRODUCE_SPREAD: f32 = 0.7;
-pub const COMPOSTER_PRODUCE_XZ: f64 = 0.5;
-pub const COMPOSTER_PRODUCE_Y: f64 = 1.01;
-/// `ComposterBlock.extractProduce @0-105`: the bone meal's position from the two `nextFloat` draws,
-/// `first` then `second`.
-#[inline]
-pub fn composter_produce_pos(pos: BlockPos, first: f32, second: f32) -> Vec3 {
-    let spread = |f: f32| f64::from((f - 0.5) * COMPOSTER_PRODUCE_SPREAD);
-    Vec3::new(
-        f64::from(pos[0]) + COMPOSTER_PRODUCE_XZ + spread(first),
-        f64::from(pos[1]) + COMPOSTER_PRODUCE_Y,
-        f64::from(pos[2]) + COMPOSTER_PRODUCE_XZ + spread(second),
-    )
-}
 /// `ComposterBlock.useItemOn @0-125`, which gates `addItem` (`place::composter_add_item`) only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposterUse {
@@ -1664,7 +1642,7 @@ pub fn coral_plant_update_shape(
     }
     CoralPlantShape::Owed {
         die: coral_die_tick(scan_for_water, draw),
-        water: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY),
+        water: crate::world_hooks::water_owed(waterlogged),
     }
 }
 
@@ -1690,7 +1668,7 @@ pub fn amethyst_cluster_update_shape(
     if dir == facing.opposite() && !can_survive {
         return AmethystClusterShape::Air;
     }
-    AmethystClusterShape::Owed { water: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY) }
+    AmethystClusterShape::Owed { water: crate::world_hooks::water_owed(waterlogged) }
 }
 
 // ---- 6.4 BarrelBlock ----------------------------------------------------------------------------
@@ -1804,7 +1782,7 @@ pub const fn carpet_becomes_air(can_survive: bool) -> bool {
 /// no face, and `isPathfindable@0-1` is `false`. Its placement is `place::pillar_axis` (`@20-38`).
 #[inline]
 pub const fn chain_update_shape(waterlogged: bool) -> Option<u32> {
-    if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None }
+    crate::world_hooks::water_owed(waterlogged)
 }
 
 // ---- 6.8 ChiseledBookShelfBlock -----------------------------------------------------------------
@@ -2116,7 +2094,7 @@ pub fn waterlogged_shell_update(
     if refusing == Some(dir) && !can_survive {
         return ShellShape::Air;
     }
-    ShellShape::Owed { water: waterlogged.then_some(crate::world_hooks::WATER_TICK_DELAY) }
+    ShellShape::Owed { water: crate::world_hooks::water_owed(waterlogged) }
 }
 
 /// `WATERLOGGED = level.getFluidState(pos).is(Fluids.WATER)` — the one placement read of
@@ -2124,15 +2102,6 @@ pub fn waterlogged_shell_update(
 /// `BarrierBlock@4-33`, `HeavyCoreBlock@12-35` and `CopperGolemStatueBlock@32-48`.
 pub const fn waterlogged_placement(fluid_is_water: bool) -> bool {
     fluid_is_water
-}
-
-/// `getStateForPlacement`'s horizontal row — `getHorizontalDirection().getOpposite()`, the block
-/// facing the player who placed it: `GlazedTerracottaBlock@0-20`, `VaultBlock@0-20`,
-/// `CopperGolemStatueBlock@16-32` and `SegmentableBlock@53-72`. The same read `place::workstation_facing`
-/// makes for the menu-only workstations, stated here without a `PlaceContext` because these four
-/// rows take no click beyond the direction they were placed from.
-pub const fn faces_the_player(horizontal: Direction) -> Direction {
-    horizontal.opposite()
 }
 
 /// `BarrierBlock.pickupBlock@0-34` and `canPlaceLiquid@0-34`: a creative player gets the parent's
@@ -2189,7 +2158,9 @@ pub fn lantern_placement(
 // ---- 7.3 CopperGolemStatueBlock ----------------------------------------------------------------
 
 /// `CopperGolemStatueBlock$Pose` in the jar's order (`<clinit>@0-59`: STANDING, SITTING, RUNNING,
-/// STAR). `getNextPose@0-17` is `BY_ID.apply(ordinal + 1)` over
+/// STAR; the codec's names are `standing`, `sitting`, `running`, `star`). `getStateForPlacement@16-32`
+/// is the placer's horizontal direction turned around, the read `place::workstation_facing` names.
+/// `getNextPose@0-17` is `BY_ID.apply(ordinal + 1)` over
 /// `ByIdMap.continuous(..., OutOfBoundsStrategy.ZERO)` (`Pose.<clinit>@66-80`), so the last pose turns
 /// back into the first; `getAnalogOutputSignal@0-15` is `ordinal + 1`, one signal per pose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2480,7 +2451,7 @@ pub const fn segment_placement(
             amount: if next < SEGMENT_MAX_AMOUNT { next } else { SEGMENT_MAX_AMOUNT },
         }
     } else {
-        SegmentPlacement::Fresh { facing: faces_the_player(horizontal) }
+        SegmentPlacement::Fresh { facing: horizontal.opposite() }
     }
 }
 
@@ -2609,7 +2580,8 @@ pub const fn structure_trigger(mode: StructureMode) -> StructureTrigger {
 
 /// `VaultBlock.useItemOn@0-23`: an empty hand or a vault that is not `ACTIVE` answers
 /// `TRY_WITH_EMPTY_HAND` before the cell is read, on both sides (`@24-28`); only a key in an active
-/// vault reaches the block entity. `getStateForPlacement@0-20` is `faces_the_player`.
+/// vault reaches the block entity. `getStateForPlacement@0-20` is the placer's horizontal direction
+/// turned around — `place::workstation_facing`'s read.
 pub const fn vault_accepts_key(hand_empty: bool, active: bool) -> bool {
     !hand_empty && active
 }
@@ -2673,19 +2645,18 @@ pub const fn mushroom_can_survive(
 
 // ---- 8.1 SlimeBlock ------------------------------------------------------------------------------
 
-/// The three literals `SlimeBlock.stepOn@0-69` carries with no constant of its own: the speed gate
-/// `0.1` (`@15`), and the multiplier's two numbers, `0.4 + 0.2 * dy` (`@30-39`).
-pub const SLIME_STEP_ON_BELOW: f64 = 0.1;
+/// The multiplier's two literals, `0.4 + 0.2 * dy` (`SlimeBlock.stepOn@30-39`); the speed gate
+/// `0.1` (`@15`) lives in `basis::meta::SLIME_LOW_VY_DAMP_THRESHOLD`.
 pub const SLIME_STEP_ON_BASE: f64 = 0.4;
 pub const SLIME_STEP_ON_PER_SPEED: f64 = 0.2;
 
 /// `SlimeBlock.stepOn@0-69`: `dy = |deltaMovement.y|` (`@0-11`); a body that is not stepping
-/// carefully and moves slower than `0.1` has its **horizontal** speed multiplied by
-/// `0.4 + 0.2 * dy` and its vertical speed left alone (`Vec3.multiply(f, 1.0, f)`, `@42-57`).
-/// `super.stepOn@60-66` is the sound. The bounce a landing gets is `core`'s restitution row, not
-/// this one: this is what a body standing on the slime keeps.
+/// carefully and moves slower than `0.1` — `basis::meta::SLIME_LOW_VY_DAMP_THRESHOLD` — has its
+/// **horizontal** speed multiplied by `0.4 + 0.2 * dy`, its vertical speed left alone
+/// (`Vec3.multiply(f, 1.0, f)`, `@42-57`). `super.stepOn@60-66` is the sound. The bounce a landing
+/// gets is `core`'s restitution row, not this one: what a body standing on the slime keeps.
 pub const fn slime_step_on(dy: f64, stepping_carefully: bool) -> Option<f64> {
-    if dy < SLIME_STEP_ON_BELOW && !stepping_carefully {
+    if dy < crate::basis::meta::SLIME_LOW_VY_DAMP_THRESHOLD && !stepping_carefully {
         Some(SLIME_STEP_ON_BASE + SLIME_STEP_ON_PER_SPEED * dy)
     } else {
         None
@@ -2970,7 +2941,7 @@ pub fn wall_hanging_sign_update(
     if dir.axis() == facing.clockwise().axis() && !can_survive {
         return ShellShape::Air;
     }
-    ShellShape::Owed { water: if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None } }
+    ShellShape::Owed { water: crate::world_hooks::water_owed(waterlogged) }
 }
 
 /// `CeilingHangingSignBlock.updateShape@0-43` and `canSurvive@0-24`: only `UP` asks, the ceiling
@@ -3140,7 +3111,7 @@ pub const fn multiface_update(
     dir: Direction,
     neighbour_attaches: bool,
 ) -> MultifaceUpdate {
-    let water = if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None };
+    let water = crate::world_hooks::water_owed(waterlogged);
     if !multiface_has_any_face(faces) {
         return MultifaceUpdate { faces, air: true, water };
     }
@@ -3182,13 +3153,6 @@ pub const SCULK_SHRIEKER_DEFAULT: ShriekerState =
 #[inline]
 pub const fn shrieker_placement(cell_holds_water: bool) -> ShriekerState {
     ShriekerState { waterlogged: cell_holds_water, ..SCULK_SHRIEKER_DEFAULT }
-}
-
-/// `updateShape@0-16`: a waterlogged shell owes the water's own tick and nothing else here — the
-/// `BaseEntityBlock` tail (`@34-48`) answers the state unchanged.
-#[inline]
-pub const fn shrieker_update_shape(waterlogged: bool) -> Option<u32> {
-    if waterlogged { Some(crate::world_hooks::WATER_TICK_DELAY) } else { None }
 }
 
 /// The four sources `SculkShriekerBlockEntity.tryGetPlayer@0-100` asks about, in the order it asks.

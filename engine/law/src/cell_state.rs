@@ -110,7 +110,7 @@ impl StateId {
                 let kind = if matches!(kind, FlowKind::Lava { .. }) { FlowKind::Lava { fast: fast_lava } } else { kind };
                 Some((kind, cell))
             }
-            _ if self.get("waterlogged") == Some("true") => Some((FlowKind::Water, FluidCell::WATER_SOURCE)),
+            _ if self.on("waterlogged") => Some((FlowKind::Water, FluidCell::WATER_SOURCE)),
             _ => None,
         }
     }

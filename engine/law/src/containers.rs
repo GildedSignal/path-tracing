@@ -484,10 +484,6 @@ pub fn set_item(empty: bool, playable: bool) -> Record {
     Record { has, plays: has && playable }
 }
 
-/// `JukeboxBlock.ownSignal@0-39`: fifteen while a song is loaded, nothing otherwise. A record still
-/// in the seat whose song has stopped is not a signal.
-pub fn own_signal(playing: bool) -> i32 { if playing { 15 } else { 0 } }
-
 /// `JukeboxBlockEntity.getComparatorOutput@0-36`: the song's own `comparatorOutput`, or nothing when
 /// the seat holds no song at all.
 pub fn song_signal(song: Option<i32>) -> i32 { song.unwrap_or(0) }
@@ -713,17 +709,6 @@ pub fn least_oxidised(here: Copper, beside: Option<Copper>) -> Copper {
 /// change while the new state is one of the copper chests.
 pub const fn copper_connect(neighbour: Copper) -> Copper { neighbour }
 
-/// `CopperGolemStatueBlock$Pose`, in the enum's order and with its codec's names.
-pub const GOLEM_POSES: [&str; 4] = ["standing", "sitting", "running", "star"];
-
-/// `Pose.getNextPose@0-17`: `BY_ID.apply(ordinal + 1)` over the four, and `ByIdMap`'s
-/// `OutOfBoundsStrategy.ZERO` (`<clinit>@66-80`) hands the first pose back for the fourth's next.
-pub const fn next_pose(pose: usize) -> usize { (pose + 1) % GOLEM_POSES.len() }
-
-/// `CopperGolemStatueBlock.getAnalogOutputSignal@0-15`: `pose.ordinal() + 1`, so even a standing
-/// statue says one and a comparator never reads a statue as nothing.
-pub const fn pose_signal(pose: usize) -> i32 { pose as i32 + 1 }
-
 // ---------------------------------------------------------------------------------------------------
 // The note block's mouth — `redstone::note` owns the instrument, the pitch and the note.
 // ---------------------------------------------------------------------------------------------------
@@ -739,19 +724,6 @@ pub const fn note_claims_use(top_instrument: bool, up: bool) -> bool { !top_inst
 // ---------------------------------------------------------------------------------------------------
 // The jukebox's mouth: the record it spits out, and where it lands.
 // ---------------------------------------------------------------------------------------------------
-
-/// `JukeboxBlockEntity.popOutTheItem@42-63`: `Vec3.atLowerCornerWithOffset(pos, 0.5, 1.01, 0.5)` then
-/// `Vec3.offsetRandomXZ(random, 0.7f)` — two draws of the level's stream, each
-/// `(nextFloat - 0.5f) * 0.7f` on its own axis and each widened to a double, so the record leaves the
-/// lid at `y + 1.01` inside a `0.7`-wide square.
-pub fn pop_out(pos: [i32; 3], roll_x: f32, roll_z: f32) -> [f64; 3] {
-    let [x, y, z] = pos;
-    [
-        x as f64 + 0.5 + ((roll_x - 0.5) * 0.7f32) as f64,
-        y as f64 + 1.01,
-        z as f64 + 0.5 + ((roll_z - 0.5) * 0.7f32) as f64,
-    ]
-}
 
 /// `JukeboxBlock.useWithoutItem@1-46` and `useItemOn@1-19`: a box holding a record pops it out on a
 /// bare-hand click and refuses the item in hand; an empty one holds nothing to pop and takes an item.

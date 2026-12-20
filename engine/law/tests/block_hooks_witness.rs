@@ -186,21 +186,21 @@ fn the_bone_meal_lands_above_the_composter_with_two_float_draws() {
     // `extractProduce @7-30`: lower corner + (0.5, 1.01, 0.5), then `offsetRandomXZ(random, 0.7f)`
     // = `(nextFloat() - 0.5f) * 0.7f` on x and z, in f32 and only then widened.
     let pos: BlockPos = [3, 70, -5];
-    let centre = composter_produce_pos(pos, 0.5, 0.5);
+    let centre = law::shapes::offset_random_xz(pos, 0.5, 0.5);
     assert_eq!(centre.x.to_bits(), 3.5f64.to_bits());
     assert_eq!(centre.y.to_bits(), 71.01f64.to_bits());
     assert_eq!(centre.z.to_bits(), (-4.5f64).to_bits());
     // A zero draw is the -0.35 corner of the spread, and the f32 product is what widens.
-    let low = composter_produce_pos(pos, 0.0, 0.0);
-    assert_eq!(low.x, 3.5 + f64::from((-0.5f32) * COMPOSTER_PRODUCE_SPREAD));
-    assert_eq!(low.z, -4.5 + f64::from((-0.5f32) * COMPOSTER_PRODUCE_SPREAD));
+    let low = law::shapes::offset_random_xz(pos, 0.0, 0.0);
+    assert_eq!(low.x, 3.5 + f64::from((-0.5f32) * 0.7f32));
+    assert_eq!(low.z, -4.5 + f64::from((-0.5f32) * 0.7f32));
     // A one draw is the +0.35 corner.
-    let high = composter_produce_pos(pos, 1.0, 1.0);
-    assert_eq!(high.x, 3.5 + f64::from(0.5f32 * COMPOSTER_PRODUCE_SPREAD));
-    assert_eq!(high.z, -4.5 + f64::from(0.5f32 * COMPOSTER_PRODUCE_SPREAD));
+    let high = law::shapes::offset_random_xz(pos, 1.0, 1.0);
+    assert_eq!(high.x, 3.5 + f64::from(0.5f32 * 0.7f32));
+    assert_eq!(high.z, -4.5 + f64::from(0.5f32 * 0.7f32));
     // y never moves with the draws, and the entity keeps its default pickup delay.
     assert_eq!(high.y, centre.y);
-    assert_eq!(COMPOSTER_PRODUCE_Y, 1.01);
+    assert_eq!(law::shapes::offset_random_xz([0, 0, 0], 0.5, 0.5).y, 1.01);
 }
 
 // --- ConcretePowderBlock (`onLand @0-24`, `getStateForPlacement @0-42`) --------------------------
@@ -1061,8 +1061,9 @@ fn the_shell_schedules_its_water_on_every_face_but_the_one_that_kills() {
     assert!(barrier_fluid_needs_creative(true, true));
     assert!(!barrier_fluid_needs_creative(true, false));
     assert!(!barrier_fluid_needs_creative(false, true));
-    // `getHorizontalDirection().getOpposite()`, one row for four classes (`@0-20`, `@0-32`).
-    assert_eq!(faces_the_player(Direction::North), Direction::South);
+    // `getHorizontalDirection().getOpposite()` (`GlazedTerracottaBlock@0-20`), read through the row
+    // name `decoration::glazed_terracotta_facing` carries.
+    assert_eq!(law::decoration::glazed_terracotta_facing(Direction::North), Direction::South);
 }
 
 #[test]
@@ -1363,7 +1364,7 @@ fn a_mushroom_takes_one_tick_in_twenty_five_and_stops_at_five() {
 fn a_slime_gives_its_sideways_speed_back_under_the_gate() {
     // `SlimeBlock.stepOn@13-19`: the gate is `|dy| < 0.1`, exclusive, and `@22-27` refuses a careful
     // stepper whatever the speed.
-    assert_eq!(SLIME_STEP_ON_BELOW, 0.1);
+    assert_eq!(law::basis::meta::SLIME_LOW_VY_DAMP_THRESHOLD, 0.1);
     assert_eq!(slime_step_on(0.0, false), Some(0.4));
     assert_eq!(slime_step_on(0.05, false), Some(SLIME_STEP_ON_BASE + SLIME_STEP_ON_PER_SPEED * 0.05));
     assert_eq!(slime_step_on(0.0999, false), Some(0.4 + 0.2 * 0.0999));
@@ -1736,8 +1737,8 @@ fn a_shrieker_is_placed_dry_or_under_water() {
     assert_eq!(shrieker_placement(false), SCULK_SHRIEKER_DEFAULT);
     assert_eq!(shrieker_placement(true), ShriekerState { shrieking: false, waterlogged: true, can_summon: false });
     // `updateShape @0-16`: the water tick is owed by the shell, and by it alone.
-    assert_eq!(shrieker_update_shape(true), Some(WATER_TICK_DELAY));
-    assert_eq!(shrieker_update_shape(false), None);
+    assert_eq!(law::world_hooks::water_owed(true), Some(WATER_TICK_DELAY));
+    assert_eq!(law::world_hooks::water_owed(false), None);
 }
 
 /// `SculkShriekerBlockEntity.tryGetPlayer @0-100`: the four sources in the jar's order — the body, then

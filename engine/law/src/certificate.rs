@@ -6,7 +6,7 @@
 //! ([`CertKey`]: `SchedKey`'s tick and priority, the entry's own id where Mojang spends
 //! `sub_tick_order`, then the event's [`Kind`]), the [`Deps`] the index can wake it by, and the call
 //! that re-derives it — [`Seat`], [`Form`], [`Deps`]. The spine's grain is `x >> 4` for a section (as
-//! [`crate::ticks::ChunkPos::from_block_pos`] and `entity_contact::section_coord` read it), and a
+//! the jar's `ChunkPos.from_block_pos` and `entity_contact::section_coord` read it), and a
 //! `64`-bit `4x4x4` subcell mask inside the section is the index's unit.
 //!
 //! | answer | stored as | wheel behaviour |
@@ -48,7 +48,7 @@
 //! 172 → 4.4 bytes per body at 10^6 is the owned dependency list and the derive pointer; sharing dep lists
 //! in an arena keyed by handle is what would close it, not a smaller constant.
 
-use crate::ticks::{ScheduledTick, SubTickCounter, TickPriority};
+use crate::ticks::TickPriority;
 use crate::BlockPos;
 use std::collections::HashMap;
 
@@ -553,30 +553,6 @@ impl<C, F> Certificate<C, F> {
             Form::Gait { first, period, cause } => Form::Gait { first, period, cause: wrap(cause) },
         };
         Certificate { seat: self.seat, form, deps: self.deps, horizon: self.horizon, derive }
-    }
-}
-
-impl<C: Copy, F> Certificate<C, F> {
-    /// Hand this entry's causes to the engine's own schedule, so it enters the cascade through the queue
-    /// that already exists. A gait hands over **one** tick — its next phase — because draining a cycle's
-    /// future is the poll the phase replaces.
-    pub fn as_scheduled<'a>(
-        &'a self,
-        pos: BlockPos,
-        order: &'a mut SubTickCounter,
-    ) -> impl Iterator<Item = ScheduledTick<C>> + 'a {
-        let until = if self.is_gait() {
-            self.first_tick().saturating_add(1)
-        } else {
-            self.horizon.saturating_add(1)
-        };
-        self.causes_until(until).into_iter().map(move |c| ScheduledTick {
-            kind: c.cause,
-            pos,
-            trigger_tick: c.at as i64,
-            priority: self.seat.priority,
-            sub_tick_order: order.next(),
-        })
     }
 }
 
