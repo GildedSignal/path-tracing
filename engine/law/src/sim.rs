@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::entity_table::{ColdSideTable, EntityFlags, EntityIdx, EntityKind, EntityTable};
-use crate::math::{DrawKind, EntityRng, FxMap, FxSet};
+use crate::math::{DrawKind, EntityRng, FxMap, FxSet, RandomSource};
 
 const SMALL_INT_STR: [&str; 16] = [
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
