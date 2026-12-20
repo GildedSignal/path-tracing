@@ -1,0 +1,41 @@
+# source: jar 26.3 DaylightDetectorBlock.updateSignalStrength 0-147
+# DaylightDetectorBlock.updateSignalStrength (bytecode at 0-147) as a certificate: the
+# sun angles at which the output changes, marched forward one sine-table entry at a time
+# from the current angle through one full turn, so a change can be missed by neither side.
+# A count of 0 is the certificate of emptiness: the output is constant for the whole turn.
+# columns: sky_access darken inverted from_deg_bits count first_angle_bits first_level last_level
+# strength = updateSignalStrength(sky_access - darken, angle, inverted); the law's port is
+# daylight::update_signal_strength in engine/law/src/redstone.rs, and the step grid is
+# engine/law/src/sin.bin (dumped from this jar's Mth.SIN).
+# provenance: derived - re-derived from the jar's own Mth.cos and the Mojang expression, not
+#   from the law under test; the arithmetic is the f32 one (Mth.cos table index
+#   (angle * 10430.378 + 16384) & 65535, round = floor(x + 0.5), clamp 0..15).
+0	0	0	0000000000000000	0	-	-	0
+0	0	0	4056800000000000	0	-	-	0
+0	0	1	0000000000000000	0	-	-	15
+0	0	1	4070e00000000000	0	-	-	15
+15	0	0	0000000000000000	30	40328ce800000000	14	15
+15	0	0	4056800000000000	30	4056ab9800000000	4	5
+15	0	0	4070e00000000000	30	4071265000000000	6	5
+15	0	1	0000000000000000	0	-	-	0
+15	0	1	4066800000000000	0	-	-	0
+15	4	0	0000000000000000	22	4035ae7800000000	10	11
+15	4	1	0000000000000000	0	-	-	4
+12	0	0	0000000000000000	24	4034c0d000000000	11	12
+12	0	0	4056800000000000	24	4056d3ac00000000	3	4
+12	0	0	4066800000000000	24	406f4fa000000000	1	0
+12	0	0	4070e00000000000	24	4071309880000000	5	4
+12	0	1	0000000000000000	0	-	-	3
+8	0	0	0000000000000000	16	4039776000000000	7	8
+8	0	0	4056800000000000	16	4058bfdc00000000	1	2
+8	0	0	4066800000000000	16	406f7f9d00000000	1	0
+8	0	1	0000000000000000	0	-	-	7
+8	0	1	4056800000000000	0	-	-	7
+4	0	0	0000000000000000	8	4042199800000000	3	4
+4	0	0	4046800000000000	8	405009e600000000	2	3
+4	0	0	4066800000000000	8	407007b380000000	1	0
+4	0	1	0000000000000000	0	-	-	11
+4	0	1	4056800000000000	0	-	-	11
+1	0	0	0000000000000000	2	4052c03c00000000	0	1
+1	0	0	4066800000000000	2	4071d01e00000000	1	0
+15	15	0	0000000000000000	0	-	-	0

@@ -594,7 +594,7 @@ mod known_disagreements {
     ];
 
     fn corpus() -> Vec<Vec<f64>> {
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/shapes.tsv"))
+        include_str!(concat!(env!("PATHTRACING_DATA_DIR"), "/shapes.tsv"))
             .lines()
             .filter(|row| !row.starts_with('#'))
             .map(|row| {

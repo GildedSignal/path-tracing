@@ -7,9 +7,9 @@
 use crate::shapes::{ShapeView, SharedCollider};
 use crate::{Aabb, Axis, CollisionContext, Vec3, VoxelShape, World};
 
-/// The behavioural deltas 26.3 made to the pearl's landing and a body's move, one flag each, all off
-/// on 26.2. `oracles/nature` plays 26.2 today, so [`BUILD_DELTA`] — the jar table's release — keeps
-/// every 26.2 verdict; the witness tests drive [`Delta::MC_26_3`] by hand.
+/// The behavioural deltas the releases made to the pearl's landing, a body's move and the portal's
+/// exit, one flag each, all off on 26.2. `oracles/nature` plays 26.2 today, so [`BUILD_DELTA`] —
+/// the jar table's release — keeps every 26.2 verdict; the witness tests drive other releases by hand.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Delta {
     /// `ThrownEnderpearl.onHit`'s other-owner arm: 26.2's landing `TeleportTransition` carries the
@@ -24,19 +24,64 @@ pub struct Delta {
     pub entity_sweep_up_step: bool,
     /// `LivingEntity.isPushable`: false outside an entity-ticking chunk unless always ticking.
     pub pushable_ticks_chunk: bool,
+    /// `NetherPortalBlock.getExitPortal`: the spectator test now precedes the build, so a spectator
+    /// with no existing exit POI creates nothing (26.2 built one for both modes).
+    pub spectator_portal_refused: bool,
 }
 
-/// Minecraft 26.3's `DataVersion` (`engine/world/data/26.3/version.txt`), the release that made these
-/// four gates; 26.2 is 4903, the table [`crate::basis::cell::DATA_VERSION`] reads.
-pub const DATA_VERSION_26_3: i32 = 5023;
+/// A flag in [`Delta`] a scar row gates, one per field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flag {
+    MomentumReset,
+    BounceAtGravity,
+    EntitySweepUpStep,
+    PushableTicksChunk,
+    SpectatorPortalRefused,
+}
+
+/// One scar: a jar method whose control flow changed, and the `DataVersion` since which the jar
+/// plays the new control flow. A release adds a row to [`SCARS`] and nowhere else; no other file
+/// compares a data version.
+pub struct Scar {
+    /// The [`Delta`] flag this row gates.
+    pub flag: Flag,
+    /// The `DataVersion` since which the jar plays the changed control flow.
+    pub since: i32,
+    /// The method whose control flow changed, and what changed in it.
+    pub method: &'static str,
+}
+
+/// The scar table: every behavioural delta, with the release that introduced it. 26.2 (DataVersion
+/// 4903, the table [`crate::basis::cell::DATA_VERSION`] reads) plays every row off; each row so far
+/// starts at 26.3 (5023). [`Delta::at`] is `v >= since` per row.
+pub const SCARS: &[Scar] = &[
+    Scar { flag: Flag::MomentumReset, since: 5023, method: "ThrownEnderpearl.onHit: the other-owner arm carries Vec3.ZERO instead of the owner's getDeltaMovement()" },
+    Scar { flag: Flag::BounceAtGravity, since: 5023, method: "Entity.restituteMovementAfterCollisions: the bounce is refused at one gravity too (-movement.y <= gravity, was <)" },
+    Scar { flag: Flag::EntitySweepUpStep, since: 5023, method: "Entity.collide: getEntityCollisions also grows the entity box by maxUpStep straight up" },
+    Scar { flag: Flag::PushableTicksChunk, since: 5023, method: "LivingEntity.isPushable: false outside an entity-ticking chunk unless always ticking" },
+    Scar { flag: Flag::SpectatorPortalRefused, since: 5023, method: "NetherPortalBlock.getExitPortal: the spectator test precedes the build, so a spectator with no existing POI creates nothing" },
+];
+
+/// The `since` of a flag's row in [`SCARS`]; a flag with no row fails the build.
+const fn since(flag: Flag) -> i32 {
+    let mut i = 0;
+    while i < SCARS.len() {
+        if SCARS[i].flag as u8 == flag as u8 { return SCARS[i].since; }
+        i += 1;
+    }
+    panic!("scar table has no row for a Delta flag")
+}
 
 impl Delta {
-    pub const MC_26_2: Self = Self { momentum_reset: false, bounce_at_gravity: false, entity_sweep_up_step: false, pushable_ticks_chunk: false };
-    pub const MC_26_3: Self = Self { momentum_reset: true, bounce_at_gravity: true, entity_sweep_up_step: true, pushable_ticks_chunk: true };
-
-    /// The deltas a jar's `DataVersion` plays.
+    /// The deltas a jar's `DataVersion` plays: each flag is `v >= since` of its row in [`SCARS`].
     pub const fn at(data_version: i32) -> Self {
-        if data_version >= DATA_VERSION_26_3 { Self::MC_26_3 } else { Self::MC_26_2 }
+        Self {
+            momentum_reset: data_version >= since(Flag::MomentumReset),
+            bounce_at_gravity: data_version >= since(Flag::BounceAtGravity),
+            entity_sweep_up_step: data_version >= since(Flag::EntitySweepUpStep),
+            pushable_ticks_chunk: data_version >= since(Flag::PushableTicksChunk),
+            spectator_portal_refused: data_version >= since(Flag::SpectatorPortalRefused),
+        }
     }
 
     /// `Entity.restituteMovementAfterCollisions`'s floor, the gate [`crate::basis::body::travel`] reads
