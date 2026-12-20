@@ -863,6 +863,8 @@ pub struct LivingCold {
     /// `applyEffectsFromBlocks` at `aiStep@638`, after `travel`), read at the same tick's freeze
     /// check (`aiStep@697`), reset by `baseTick` at the next tick's start.
     pub in_powder_snow: bool,
+    /// `Entity.stuckSpeedMultiplier`: the hold the last walk left, zero where none.
+    pub stuck: Vec3,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -5973,56 +5975,32 @@ impl<'a, W: World> SimWorld<'a, W> {
             fb.fall_distance = 0.0;
         }
 
-        // `FallingBlockEntity.tick`'s `applyEffectsFromBlocks`, after the move `Entity.move`
-        // ends with `checkFallDamage`: `Entity.checkInsideBlocks` reads the box the move ended
-        // in, deflated by `1e-5`, and every cell that box covers hooks the body it meets. A web
-        // takes the move to a twentieth and clears the fall the tick just accumulated
-        // (`Entity.makeStuckInBlock` writes `fallDistance = 0` and the cell's multiplier into
-        // `stuckSpeedMultiplier`), and that multiplier cuts the *next* move and is spent there
-        // (`Entity.move`), which is why the body only comes to rest a tick later.
-        let bb = fb.aabb().deflate(1.0e-5);
-        let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
-        let cells: Vec<BlockPos> = (lo[2]..=hi[2])
-            .flat_map(|z| (lo[1]..=hi[1]).map(move |y| (y, z)))
-            .flat_map(|(y, z)| (lo[0]..=hi[0]).map(move |x| [x, y, z])).collect();
-        if let Some(keep) = cells.iter().find_map(|&pos| crate::climb::Surface::keep_of(&self.cell(pos).model_block(), false)) {
-            fb.stuck = keep;
-            fb.fall_distance = 0.0;
-        }
-        // A body that breaks what it meets: the cell's `entityInside` row for a falling block
-        // (`FrogspawnBlock.entityInside`: the spawn is broken and drops nothing).
-        for pos in cells {
-            let state = self.cell(pos);
-            if state.hooks().inside != crate::basis::cell::Hook::Frogspawn { continue; }
-            let ask = crate::block_hooks::evaluate_entity_inside(state, crate::block_hooks::HookEntityKind::FallingBlock, Default::default());
-            if let crate::block_hooks::WorldHookAction::DestroyBlock { drop } = ask.action { self.destroy_block(pos, drop); }
-        }
-        // The fluids the sweep crossed, read through the box that swept: `lavaIgnite` lights the
-        // body for three hundred ticks, a water cell puts the fire out (`clearFire`), and the
-        // tick that puts it out pays `playEntityOnFireExtinguishedSound`'s two draws of the body's
-        // own random. `burned` is the fire the tick began with (`Entity.applyEffectsFromBlocks
-        // @76-113`): the sound is the transition's, not the state's, so standing in water is
-        // silent and only the tick the water reaches the body is heard.
-        let swept = bounds.expand(moved);
-        let (slo, shi) = (block_pos(swept.min), block_pos(swept.max));
+        // `FallingBlockEntity.tick`'s `applyEffectsFromBlocks` → [`crate::inside::walk`], after the
+        // move: a web or powder snow holds the body (`Entity.makeStuckInBlock` clears the fall and
+        // writes the multiplier that cuts the *next* move), frogspawn is broken and drops nothing
+        // (`FrogspawnBlock.entityInside`), lava lights the body for three hundred ticks
+        // (`lavaIgnite`) and water puts it out (`clearFire`), in the collector's order. The tick
+        // that puts it out pays `playEntityOnFireExtinguishedSound`'s two draws of the body's own
+        // random: `burned` is the fire the tick began with (`@76-113`), the transition's sound.
         let burned = fb.remaining_fire_ticks > 0;
-        // The cells are visited the way the move meets them — top first on the way down — because
-        // the last cell's row is the one that stands: a body that sinks through lava into the
-        // water under it is put out, and one that rises out of water into lava is lit.
-        for step in 0..=(shi[1] - slo[1]) {
-            let y = if moved.y < 0.0 { shi[1] - step } else { slo[1] + step };
-            for x in slo[0]..=shi[0] {
-                for z in slo[2]..=shi[2] {
-                    let fluid = self.cell([x, y, z]).model_block().fluid;
-                    if fluid.kind == FluidKind::Empty { continue; }
-                    let corner = Vec3::new(x as f64, y as f64, z as f64);
-                    let top = (y as f32 + fluid.surface_height(&self.world, [x, y, z])) as f64;
-                    let surface = VoxelShape::boxes(&[Aabb::new(corner.x, corner.y, corner.z, corner.x + 1.0, top, corner.z + 1.0)]);
-                    if !bounds.collided_along(moved, &surface) { continue; }
-                    fb.remaining_fire_ticks = match fluid.kind {
-                        FluidKind::Lava => falling::ignited(fb.remaining_fire_ticks),
-                        _ => falling::cleared_fire(fb.remaining_fire_ticks),
-                    };
+        let mut body = crate::inside::Toucher {
+            position: fb.pos, velocity: fb.vel, fall: fb.fall_distance, stuck: fb.stuck, width: 0.98, height: 0.98,
+            on_ground: fb.on_ground, alive: true, class: crate::inside::Class::Other, flying: false, weaving: false,
+            refuses: false, hooks: true,
+        };
+        if let Ok(touched) = crate::inside::walk(&mut body, &self.world, from, Some(wanted)) {
+            (fb.vel, fb.fall_distance, fb.stuck) = (body.velocity, body.fall, body.stuck);
+            for &pos in &touched.hooks {
+                let state = self.cell(pos);
+                if state.hooks().inside != crate::basis::cell::Hook::Frogspawn { continue; }
+                let ask = crate::block_hooks::evaluate_entity_inside(state, crate::block_hooks::HookEntityKind::FallingBlock, Default::default());
+                if let crate::block_hooks::WorldHookAction::DestroyBlock { drop } = ask.action { self.destroy_block(pos, drop); }
+            }
+            for op in touched.ops() {
+                match op {
+                    crate::inside::Op::LavaIgnite => fb.remaining_fire_ticks = falling::ignited(fb.remaining_fire_ticks),
+                    crate::inside::Op::Extinguish => fb.remaining_fire_ticks = falling::cleared_fire(fb.remaining_fire_ticks),
+                    _ => {}
                 }
             }
         }
@@ -6351,6 +6329,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             dragon_idx,
             ticks_frozen: 0,
             in_powder_snow: false,
+            stuck: Vec3::default(),
         };
         let payload_idx = self.living_cold.push(cold);
         let flags = EntityFlags::EMPTY
@@ -7398,56 +7377,35 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         }
         // `Entity.applyEffectsFromBlocks 0-7` asks `isAffectedByBlocks` first: a body the push
-        // took (`noPhysics`) meets no block and no fluid at all this tick.
-        // `LavaFluid.entityInside`: the tick's walk burns a body its box crosses, one
-        // `Entity.lavaHurt` per lava cell (`runAfter(LAVA_IGNITE)` queues one per cell the walk
-        // visited), each paid from the body's own random. The walk is the move's own segment, or
-        // the last one walked again on a tick the rest skip takes; the box swept is the one at
-        // the segment's start (`Entity.collidedWithShapeMovingFrom`), the cells the box at its
-        // end crosses (`Entity.checkInsideBlocks`' `makeBoundingBox(to).deflate(1e-5)`).
+        // took (`noPhysics`) meets no block and no fluid at all this tick. Otherwise the walk
+        // ([`crate::inside::walk`]) is the move's own segment, or the last one walked again on a
+        // tick the rest skip takes: `LavaFluid.entityInside` queues one `Entity.lavaHurt` per lava
+        // cell (`runAfter(LAVA_IGNITE)`), each paid from the body's own random, and
+        // `HopperBlock.entityInside` → `HopperBlockEntity.entityInside` @0-78 hands an item whose box
+        // meets the suck AABB to the hopper's `tryMoveItems`, run after, where the world can be
+        // mutated. The other rows have no column on the item yet.
         if let Some((from, to)) = it.body.walk.filter(|_| !no_physics) {
-            let movement = to.minus(from);
-            let swept = crate::items::aabb(from);
-            let mut burns = 0usize;
-            crate::basis::ray::cells_along(from, to, crate::items::aabb(to).deflate(1.0e-5f32 as f64), |p, _| {
-                let fluid = self.world.hook_block(p).fluid;
-                if fluid.kind != crate::world::FluidKind::Lava { return true; }
-                let o = Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-                let top = (p[1] as f32 + fluid.surface_height(&self.world, p)) as f64;
-                let lava = crate::VoxelShape::boxes(&[Aabb::new(o.x, o.y, o.z, o.x + 1.0, top, o.z + 1.0)]);
-                if swept.collided_along(movement, &lava) { burns += 1; }
-                true
-            });
-            for _ in 0..burns {
-                if crate::items::lava_hurt(&mut it.body, now, &mut it.random) {
+            let mut body = crate::inside::Toucher {
+                position: to, velocity: it.body.velocity, fall: 0.0, stuck: Vec3::default(), width: crate::items::WIDTH,
+                height: crate::items::HEIGHT, on_ground: it.body.on_ground, alive: !it.removed, class: crate::inside::Class::Other,
+                flying: false, weaving: false, refuses: false, hooks: true,
+            };
+            let mut touched = crate::inside::walk(&mut body, &self.world, from, None).unwrap_or_default();
+            let hooks = std::mem::take(&mut touched.hooks);
+            for op in touched.ops() {
+                if op == crate::inside::Op::LavaHurt && crate::items::lava_hurt(&mut it.body, now, &mut it.random) {
                     it.removed = true;
                     break;
                 }
             }
-            // `HopperBlock.entityInside` → `HopperBlockEntity.entityInside` @0-78: an item
-            // entity whose box meets the suck AABB hands itself to the hopper's `tryMoveItems`.
-            // The cells are the same walk `checkInsideBlocks` reads; the firings are collected
-            // here and run after, where the world can be mutated.
-            let mut hoppers: Vec<BlockPos> = Vec::new();
-            crate::basis::ray::cells_along(from, to, crate::items::aabb(to).deflate(1.0e-5f32 as f64), |p, _| {
+            let hoppers: Vec<BlockPos> = hooks.into_iter().filter(|&p| {
                 let cell = self.cell(p);
-                if cell.hooks().inside == crate::basis::cell::Hook::Hopper {
-                    let reaches = crate::items::aabb(it.body.position)
-                        .intersects(crate::block_hooks::hopper_suck_aabb(p));
-                    let ask = crate::block_hooks::evaluate_entity_inside(
-                        cell,
-                        crate::block_hooks::HookEntityKind::Item { non_empty: true },
-                        crate::block_hooks::HookContext {
-                            entity_intersects_suck_aabb: reaches,
-                            ..Default::default()
-                        },
-                    );
-                    if let crate::block_hooks::WorldHookAction::HopperTryMoveItems = ask.action {
-                        hoppers.push(p);
-                    }
-                }
-                true
-            });
+                let reaches = crate::items::aabb(it.body.position).intersects(crate::block_hooks::hopper_suck_aabb(p));
+                let context = crate::block_hooks::HookContext { entity_intersects_suck_aabb: reaches, ..Default::default() };
+                cell.hooks().inside == crate::basis::cell::Hook::Hopper && matches!(
+                    crate::block_hooks::evaluate_entity_inside(cell, crate::block_hooks::HookEntityKind::Item { non_empty: true }, context).action,
+                    crate::block_hooks::WorldHookAction::HopperTryMoveItems)
+            }).collect();
             for p in hoppers {
                 if it.removed {
                     break;
@@ -7501,6 +7459,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
         let payload = self.entities.payload_idx[eidx.as_usize()];
         let mut boat = BoatCold { body: self.boat_body(eidx), ..*self.boat_cold.get(payload).expect("boat cold") };
+        let start = boat.body.boat.position;
         boat::tick_body(
             &mut boat.body,
             &self.world,
@@ -7513,42 +7472,22 @@ impl<'a, W: World> SimWorld<'a, W> {
         if boat.apply_controls && boat.body.boat.velocity.y == 0.0 {
             boat.body.boat.velocity.y += 0.0;
         }
-        // `Entity.move`'s `checkInsideBlocks`, on the box the move ended in, deflated by `1e-5`:
-        // `HoneyBlock.entityInside` asks `isSlidingDown` and, on a yes, `doSlideMovement`
-        // throttles the fall to a slide down the cell's face; `maybeDoSlideEffects` then spends
-        // two draws of the level's random for a body `honey_slide_effects_for` names.
-        {
-            let bb = crate::boat::boat_aabb(boat.body.boat.position).deflate(1.0e-5);
-            let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
-            let half_width = (crate::boat::BOAT_WIDTH / 2.0) as f64;
-            for x in lo[0]..=hi[0] {
-                for y in lo[1]..=hi[1] {
-                    for z in lo[2]..=hi[2] {
-                        let pos = [x, y, z];
-                        if self.world.hook_block(pos).inside != Inside::Honey { continue; }
-                        let abs_dx = (pos[0] as f64 + 0.5 - boat.body.boat.position.x).abs();
-                        let abs_dz = (pos[2] as f64 + 0.5 - boat.body.boat.position.z).abs();
-                        if !crate::block_hooks::honey_is_sliding_down(
-                            boat.body.on_ground,
-                            boat.body.boat.position.y,
-                            pos[1],
-                            boat.body.boat.velocity.y,
-                            abs_dx,
-                            abs_dz,
-                            half_width,
-                        ) { continue; }
-                        let slide = crate::block_hooks::honey_slide(boat.body.boat.velocity);
-                        boat.body.boat.velocity = slide;
-                        self.entities.set_fall_distance(eidx, 0.0);
-                        if crate::block_hooks::honey_slide_effects_for(false, false, false, true) {
-                            let draws = [
-                                self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE),
-                                self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE),
-                            ];
-                            let _ = crate::block_hooks::honey_slide_effects(draws, false);
-                        }
-                    }
-                }
+        // `Entity.applyEffectsFromBlocks` → [`crate::inside::walk`] from where the tick began: a boat
+        // takes honey's slide (`doSlideMovement`, then two draws of the level's random); the other
+        // rows have no column on the hull yet.
+        let slot = eidx.as_usize();
+        let mut body = crate::inside::Toucher {
+            position: boat.body.boat.position, velocity: boat.body.boat.velocity, fall: self.entities.fall_distance[slot],
+            stuck: Vec3::default(), width: crate::boat::BOAT_WIDTH, height: crate::boat::BOAT_HEIGHT, on_ground: boat.body.on_ground,
+            alive: true, class: crate::inside::Class::Boat, flying: false, weaving: false, refuses: false, hooks: false,
+        };
+        let fall = body.fall;
+        if let Ok(touched) = crate::inside::walk(&mut body, &self.world, start, None) {
+            boat.body.boat.velocity = body.velocity;
+            if body.fall != fall { self.entities.set_fall_distance(eidx, body.fall); }
+            for _ in 0..touched.slides {
+                let draws = [self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE), self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE)];
+                let _ = crate::block_hooks::honey_slide_effects(draws, false);
             }
         }
         let b = boat.body.boat;
@@ -8211,6 +8150,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             let jump = if dead { false } else { self.think(i) };
             let f = self.entities.flags[slot];
             let prev_pos = self.entities.pos(eidx);
+            // The move `Entity.collide` was asked (`Movement.axisDependentOriginalMovement`), when the body moved.
+            let mut walked = None;
             if !f.has(EntityFlags::NO_PHYSICS) && f.has(EntityFlags::APPLY_GRAVITY) {
                 let bounds = self.entities.aabb(eidx);
                 let pos0 = self.entities.pos(eidx);
@@ -8236,7 +8177,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                 // `LivingEntity.onClimbable`, the water arm's `horizontalCollision && …` half.
                 let here = block_pos(pos0);
                 let grip = crate::climb::Surface::of(&self.cell(here).model_block(), &ground, &self.cell([here[0], here[1] - 1, here[2]]).model_block(), false).grip;
-                let (mut position, mut velocity, mut fall) = (pos0, vel0, self.entities.fall_distance[slot]);
+                let (mut position, mut velocity, fall) = (pos0, vel0, self.entities.fall_distance[slot]);
                 let (mut input, mut yaw) = (Vec3::default(), self.entities.yaw[slot]);
                 let mut flying = false;
                 let mut mind_tick_count = 0i32;
@@ -8256,29 +8197,14 @@ impl<'a, W: World> SimWorld<'a, W> {
                 velocity = Self::apply_current(lava_current, velocity, if self.fast_lava { 0.007 } else { 0.0023333333333333335 });
                 if jump { velocity.y += 0.04f32 as f64; }                // LivingEntity.jumpInLiquid
                 velocity = velocity.plus(input);
-                // `Entity.move`'s opening: the multiplier a cell wrote onto the body
-                // (`stuckSpeedMultiplier`, from `Entity.makeStuckInBlock`) cuts this move and
-                // spends the velocity; `makeStuckInBlock` also reset the fall distance when it
-                // wrote the multiplier. The cells the body's box stands in answer it through
-                // `climb::Surface::keep_of` — the same row `checkInsideBlocks` asked at the end
-                // of the last move.
-                let stuck = {
-                    let bb = bounds.deflate(1.0e-5);
-                    let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
-                    let mut found = None;
-                    'stuck: for x in lo[0]..=hi[0] {
-                        for y in lo[1]..=hi[1] {
-                            for z in lo[2]..=hi[2] {
-                                if let Some(keep) = crate::climb::Surface::keep_of(&self.cell([x, y, z]).model_block(), false) {
-                                    found = Some(keep);
-                                    break 'stuck;
-                                }
-                            }
-                        }
-                    }
-                    found
-                };
-                if stuck.is_some() { fall = 0.0; }
+                // `Entity.move`'s opening: the multiplier the last walk wrote onto the body
+                // (`stuckSpeedMultiplier`, from `Entity.makeStuckInBlock`) cuts this move, spends the
+                // velocity, and is spent.
+                let held = self.living_cold_ref(i).stuck;
+                let stuck = (held.length_sqr() > 1.0e-7).then(|| {
+                    self.living_cold.get_mut(i as u32).expect("living cold").stuck = Vec3::default();
+                    held
+                });
                 // `Ghast.travel` → `travelFlying`: no gravity, a flat drag (0.8f in water, 0.5
                 // in lava, 0.91f in air — the f32 values the jar's `scale` takes, widened to
                 // f64) after the move, where `travelInAir` takes `Attributes.GRAVITY` and the
@@ -8304,6 +8230,7 @@ impl<'a, W: World> SimWorld<'a, W> {
                     )
                 };
                 let on_ground = moved.below();
+                walked = Some(moved.wanted);
                 // `Entity.move`'s tail, `checkFallDamage`: the fall this move added (`dy < 0` and dry,
                 // as a `float`), then on the ground `Block.fallOn`'s price for the cell under the body
                 // (`getOnPosLegacy`), and `LivingEntity.calculateFallDamage`'s floor of it against the
@@ -8380,84 +8307,52 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
 
-            // `Entity.move`'s `checkInsideBlocks`, on the box the move ended in, deflated by `1e-5`:
-            // every lava cell the body is inside lights it (`LavaFluid.entityInside`'s `LAVA_IGNITE`)
-            // and then hurts it for four (`Entity.lavaHurt`), once per cell, so a pool pays the hit's
-            // hold rather than its depth. The burn sound is the living body's: `applyEffectsFromBlocks`
-            // stops its ops once the health is gone (`core`'s collector breaks on the same line).
-            // A berry bush past age 0 hurts a body that moved (`SweetBerryBushBlock.entityInside`,
-            // `growth::berry_hurts`), and a honey cell slides a falling body down its face
-            // (`HoneyBlock.entityInside` → `doSlideMovement`).
+            // `Entity.applyEffectsFromBlocks` → [`crate::inside::walk`], over the cells the move crossed.
+            // A living body takes a web's, powder snow's or a berry bush's hold (spent by the next
+            // move), powder snow's `FREEZE`, honey's slide (two draws of the level's random each), a berry bush's hurt on a
+            // body that moved, and per lava cell `LAVA_IGNITE` then `lavaHurt` for four, the burn
+            // sound off the body's own random; the ops stop once the health is gone. The other rows
+            // have no column on this body yet.
             {
-                let bb = self.entities.aabb(eidx).deflate(1.0e-5);
-                let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
-                let moved = prev_pos.minus(self.entities.pos(eidx));
-                let half_width = (self.entities.half_w[slot] * 2.0) as f64 / 2.0;
-                // The `StepBasedCollector` deduplicates effects in a Set: FREEZE fires once per
-                // `checkInsideBlocks`, however many powder-snow cells the box covers.
-                let mut found_powder_snow = false;
-                for x in lo[0]..=hi[0] {
-                    for y in lo[1]..=hi[1] {
-                        for z in lo[2]..=hi[2] {
-                            let pos = [x, y, z];
-                            let block = self.cell(pos).model_block();
-                            let fluid = block.fluid;
-                            if matches!(fluid.kind, FluidKind::Lava { .. }) {
+                let mut body = crate::inside::Toucher {
+                    position: self.entities.pos(eidx), velocity: self.entities.vel(eidx), fall: self.entities.fall_distance[slot],
+                    stuck: Vec3::default(), width: self.entities.half_w[slot] * 2.0, height: self.entities.height[slot],
+                    on_ground: self.entities.flags[slot].has(EntityFlags::ON_GROUND), alive: self.entities.flags[slot].has(EntityFlags::ALIVE),
+                    class: crate::inside::Class::Living, flying: false, weaving: false, refuses: false, hooks: false,
+                };
+                let (velocity, fall) = (body.velocity, body.fall);
+                if let Ok(touched) = crate::inside::walk(&mut body, &self.world, prev_pos, walked) {
+                    if body.velocity != velocity { self.entities.set_vel(eidx, body.velocity); }
+                    if body.fall != fall { self.entities.set_fall_distance(eidx, body.fall); }
+                    if body.stuck.length_sqr() > 0.0 { self.living_cold.get_mut(i as u32).expect("living cold").stuck = body.stuck; }
+                    for _ in 0..touched.slides {
+                        let draws = [self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE), self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE)];
+                        let _ = crate::block_hooks::honey_slide_effects(draws, false);
+                    }
+                    for c in &touched.contacts {
+                        if *c == crate::ContactDamage::SweetBerryBush && self.entities.flag(eidx, EntityFlags::ALIVE) { self.apply_living_hurt(i, 1.0); }
+                    }
+                    for op in touched.ops() {
+                        if !self.entities.flag(eidx, EntityFlags::ALIVE) { break; }
+                        match op {
+                            // `InsideBlockEffectType.FREEZE` (`lambda$static$0`), once per step of the
+                            // `StepBasedCollector`: `setIsInPowderSnow(true)` and, when `canFreeze()`,
+                            // `setTicksFrozen(min(140, ticksFrozen + 1))`.
+                            crate::inside::Op::Freeze => {
+                                let cold = self.living_cold.get_mut(i as u32).expect("living cold");
+                                cold.in_powder_snow = true;
+                                cold.ticks_frozen = (cold.ticks_frozen + 1).min(140);
+                            }
+                            crate::inside::Op::LavaIgnite => {
                                 let next_fire = self.entities.fire_ticks[slot].max(crate::mob::LAVA_FIRE_TICKS);
                                 self.entities.set_fire_ticks(eidx, next_fire);
-                                if self.apply_living_hurt(i, 4.0) && self.entities.flag(self.living_ids[i], EntityFlags::ALIVE) {
-                                    self.entities.rng_mut(eidx).next_float_tagged(DrawKind::Cosmetic);
-                                }
-                                continue;
                             }
-                            match block.inside {
-                                Inside::PowderSnow => {
-                                    found_powder_snow = true;
-                                }
-                                Inside::BerryBush { hurt: true } => {
-                                    if crate::growth::berry_hurts(self.cell(pos), moved) && self.entities.flag(self.living_ids[i], EntityFlags::ALIVE) {
-                                        self.apply_living_hurt(i, 1.0);
-                                    }
-                                }
-                                Inside::Honey => {
-                                    let vel = self.entities.vel(eidx);
-                                    let abs_dx = (pos[0] as f64 + 0.5 - self.entities.pos(eidx).x).abs();
-                                    let abs_dz = (pos[2] as f64 + 0.5 - self.entities.pos(eidx).z).abs();
-                                    let on_ground = self.entities.flags[slot].has(EntityFlags::ON_GROUND);
-                                    if crate::block_hooks::honey_is_sliding_down(
-                                        on_ground,
-                                        self.entities.pos(eidx).y,
-                                        pos[1],
-                                        vel.y,
-                                        abs_dx,
-                                        abs_dz,
-                                        half_width,
-                                    ) {
-                                        let slide = crate::block_hooks::honey_slide(vel);
-                                        self.entities.set_vel(eidx, slide);
-                                        self.entities.set_fall_distance(eidx, 0.0);
-                                        if crate::block_hooks::honey_slide_effects_for(true, false, false, false) {
-                                            let draws = [
-                                                self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE),
-                                                self.random.next_int(crate::block_hooks::HONEY_SLIDE_EFFECT_GATE),
-                                            ];
-                                            let _ = crate::block_hooks::honey_slide_effects(draws, false);
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
+                            crate::inside::Op::LavaHurt => if self.apply_living_hurt(i, 4.0) && self.entities.flag(eidx, EntityFlags::ALIVE) {
+                                self.entities.rng_mut(eidx).next_float_tagged(DrawKind::Cosmetic);
+                            },
+                            _ => {}
                         }
                     }
-                }
-                // `InsideBlockEffectType.FREEZE` (`lambda$static$0`), applied once per
-                // `checkInsideBlocks` by the `StepBasedCollector`'s Set: `setIsInPowderSnow(true)`
-                // and, when `canFreeze()`, `setTicksFrozen(min(140, ticksFrozen + 1))`.
-                if found_powder_snow {
-                    let payload = self.entities.payload_idx[slot];
-                    let cold = self.living_cold.get_mut(payload).expect("living cold payload");
-                    cold.in_powder_snow = true;
-                    cold.ticks_frozen = (cold.ticks_frozen + 1).min(140);
                 }
             }
 
