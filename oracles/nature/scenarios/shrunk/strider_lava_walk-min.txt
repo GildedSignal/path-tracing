@@ -1,0 +1,7 @@
+# strider_lava_walk-min: the smallest world that still parts where strider_lava_walk.txt does (oracles/nature/shrink.sh)
+# signature: FAIL strider: its random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 6 lines, 337 cells; here: 4 lines, 1 cells
+box -3 -2 -3 18 8 18
+ticks 1
+fill 8 1 8 8 1 8 minecraft:lava
+at 0 summon minecraft:strider 8.5 3 8.5 0 0 0

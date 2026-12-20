@@ -1,0 +1,7 @@
+# honey_edge_slide-min: the smallest world that still parts where honey_edge_slide.txt does (oracles/nature/shrink.sh)
+# signature: FAIL the level's random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 6 lines, 261 cells; here: 4 lines, 1 cells
+box -3 -2 -3 18 14 18
+ticks 20
+fill 8 1 8 8 1 8 minecraft:honey_block
+at 0 summon minecraft:oak_boat 9.66 10 8.5 0 0 0

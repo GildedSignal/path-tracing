@@ -1,0 +1,7 @@
+# powder_snow_sink-min: the smallest world that still parts where powder_snow_sink.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cow: parts at tick # on y: nature #  law # 
+# source: 6 lines, 260 cells; here: 4 lines, 1 cells
+box -3 -2 -3 18 12 18
+ticks 15
+fill 8 1 8 8 1 8 minecraft:powder_snow
+at 0 summon minecraft:cow 8.5 8 8.5 0 0 0

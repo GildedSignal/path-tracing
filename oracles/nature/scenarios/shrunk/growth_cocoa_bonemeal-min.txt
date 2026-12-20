@@ -1,0 +1,9 @@
+# growth_cocoa_bonemeal-min: the smallest world that still parts where growth_cocoa_bonemeal.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:cocoa[age=#,facing=east] law=unchanged
+# source: 10 lines, 258 cells; here: 6 lines, 1 cells
+box -3 -2 -3 18 8 18
+ticks 5
+set 9 1 8 minecraft:cocoa[age=0,facing=east]
+at 0 player 8.5 1 6.5 0 0
+at 0 hold 0 minecraft:bone_meal 16
+at 5 use_on 9 1 8 up main

@@ -1,0 +1,9 @@
+# chiseled_bookshelf_book-min: the smallest world that still parts where chiseled_bookshelf_book.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cells part at tick #: # cells, first  nature=minecraft:chiseled_bookshelf[facing=south,slot_#_occupied=false,slot_#_occupied=false,slot_#_occupied=false,slot_#_occupied=false,slot_#_occupied=true,slot_#_occupied=false] law=unchanged
+# source: 9 lines, 257 cells; here: 6 lines, 1 cells
+box -3 -2 -3 18 8 18
+ticks 5
+set 0 1 0 minecraft:chiseled_bookshelf[facing=south]
+at 0 player 0.5 1 2.5 180 0
+at 0 hold 0 minecraft:book 1
+at 5 use_on 0 1 0 south main
