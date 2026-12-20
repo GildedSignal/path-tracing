@@ -438,7 +438,7 @@ fn growth_around_the_cell() {
     assert!(growth::Need::Is("age", "5").holds(rule_cell("cane_grow", 5), &third));
     assert!(!growth::Need::Is("age", "5").holds(rule_cell("cane_grow", 6), &third));
     assert!(growth::Need::Below("stage", 2).holds(rule_cell("sapling", 0), &third));
-    assert!(growth::Need::BelowIn(growth::SAND).holds(StateId::AIR, &Around { below: "red_sand", ..Around::default() }));
+    assert!(growth::Need::BelowInTag("sand").holds(StateId::AIR, &Around { below: "red_sand", ..Around::default() }));
     assert!(growth::Wait::Every.fires(draw));
     assert!(!growth::Wait::NextInt(7).fires(Draw { next_int: 1, ..draw }));
     assert!(!growth::Wait::NextDouble(0.14).fires(Draw { next_double: 0.14, ..draw }));

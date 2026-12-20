@@ -143,8 +143,11 @@ pub enum Need {
     AboveEmpty,
     /// The cell above can be grown into.
     AboveGrowable,
-    /// The block below is one of these: `BlockTags.SAND`, `BlockTags.SNIFFER_EGG_HATCH_BOOST`.
+    /// The block below is one of these names.
     BelowIn(&'static [&'static str]),
+    /// The block below is in this block tag (`BlockTags.SAND` for a turtle egg,
+    /// `TurtleEggBlock.onSand@0-16`), read off the jar's generated `block_tags.tsv`.
+    BelowInTag(&'static str),
     /// The cell's property is below `n` (`IntegerProperty.getValue() < max`).
     Below(&'static str, i32),
     /// The cell's property is exactly this value (`getValue()` compared to a literal).
@@ -165,6 +168,7 @@ impl Need {
             Need::AboveEmpty => around.above_empty,
             Need::AboveGrowable => around.above_growable,
             Need::BelowIn(names) => names.contains(&around.below),
+            Need::BelowInTag(tag) => crate::basis::cell::in_block_tag(tag, &around.below),
             // A cell without the property is not this row: the table named a property the block
             // does not carry, and reading it as 0 would write a state the jar never writes.
             Need::Below(property, n) => value(cell, property).is_some_and(|value| value < n),
@@ -913,14 +917,12 @@ pub struct Hatched {
     pub bodies: Option<Bodies>,
 }
 
-/// `BlockTags.SAND`: what a turtle egg must stand on (`TurtleEggBlock.onSand@0-16`).
-pub const SAND: &[&str] = &["sand", "red_sand", "suspicious_sand"];
-
 /// `TurtleEggBlock.randomTick@0-268`: the level's `turtle_egg_hatch_chance` gates the tick, sand below
 /// holds the nest; below `hatch` 2 the egg cracks (`setBlock`, flag 2), at 2 it hatches one turtle per
-/// `eggs`, each a baby at `age -24000` (`snapTo(x + 0.3 + 0.2j, y, z + 0.3, 0, 0)`).
+/// `eggs`, each a baby at `age -24000` (`snapTo(x + 0.3 + 0.2j, y, z + 0.3, 0, 0)`). The sand is the
+/// jar's `sand` block tag, read off `block_tags.tsv`.
 pub const TURTLE_EGG: Egg = Egg {
-    booked: None, hatch: Some("hatch"), ready: 2, needs: &[Need::BelowIn(SAND)],
+    booked: None, hatch: Some("hatch"), ready: 2, needs: &[Need::BelowInTag("sand")],
     kind: "turtle", count: Count::Property("eggs"), baby: true, yaw: false,
 };
 

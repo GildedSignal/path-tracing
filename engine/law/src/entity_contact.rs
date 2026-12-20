@@ -754,13 +754,11 @@ impl SpatialCrowdIndex {
 // sounds (`SPONGE_ABSORB`, `WET_SPONGE_DRIES`) and `Level.levelEvent(2009)` are unmodelled columns:
 // `CellEvent`'s sound carrier is the bucket's.
 
-/// `BlockTags.SNOW` in 26.2 (`data/minecraft/tags/block/snow.json`): the three states a `SnowyBlock` reads.
-pub const SNOW_TAG: &[&str] = &["snow", "snow_block", "powder_snow"];
-
-/// `SnowyBlock.isSnowySetting(BlockState)` (`@0-7`): one tag test, `state.is(BlockTags.SNOW)`.
+/// `SnowyBlock.isSnowySetting(BlockState)` (`@0-7`): one tag test, `state.is(BlockTags.SNOW)` —
+/// the jar's `snow` tag, read off the generated `block_tags.tsv`.
 #[inline]
 pub fn is_snowy_setting(above: StateId) -> bool {
-    SNOW_TAG.contains(&above.block().name())
+    crate::basis::cell::in_block_tag("snow", above.block().name())
 }
 
 /// `SnowyBlock.updateShape` (`@0-26`): a cell takes `SNOWY` from the cell above only when the face
@@ -779,20 +777,12 @@ pub fn snowy_placement(state: StateId, above: StateId) -> StateId {
 /// the wet branch writes.
 pub const FARMLAND_MAX_MOISTURE: i32 = 7;
 
-/// `BlockTags.MAINTAINS_FARMLAND` in 26.2 (`data/minecraft/tags/block/maintains_farmland.json`): the states
-/// whose presence above a dry farmland holds it, plus `#minecraft:fence_gates`, which the law asks by the
-/// name's one suffix (a gate's identity, as `basis::cell` asks it).
-pub const MAINTAINS_FARMLAND: &[&str] = &[
-    "pumpkin_stem", "attached_pumpkin_stem", "melon_stem", "attached_melon_stem",
-    "beetroots", "carrots", "potatoes", "torchflower_crop",
-    "torchflower", "pitcher_crop", "wheat", "moving_piston",
-];
-
-/// `FarmlandBlock.shouldMaintainFarmland` (`@0-16`): the cell above is in `#maintains_farmland`.
+/// `FarmlandBlock.shouldMaintainFarmland` (`@0-16`): the cell above is in `#maintains_farmland`,
+/// read off the generated `block_tags.tsv` — the tag's own `#minecraft:fence_gates` reference is
+/// flattened into its rows, which is the suffix match this check used to spell.
 #[inline]
 pub fn should_maintain_farmland(above: StateId) -> bool {
-    let name = above.block().name();
-    MAINTAINS_FARMLAND.contains(&name) || name.ends_with("_fence_gate")
+    crate::basis::cell::in_block_tag("maintains_farmland", above.block().name())
 }
 
 /// `FluidTags.WATER` on a cell (`FluidState.is(FluidTags.WATER)`): a water cell or a waterlogged
