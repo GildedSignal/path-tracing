@@ -42,18 +42,23 @@ All seven arena scenarios still FAIL, but the partings have moved downstream:
 
 ## What remains
 
-1. **Dragon spawn yaw order**: the dragon's spawn yaw (`level.random.nextFloat()*360`) is drawn at a different point in the tick-1 draw sequence than nature. The L lines match (total draws per tick match) but the yaw value differs, so the dragon's first-tick position differs. The 207 chunk-tick draws are placed before `tick_arena`; nature's `chunkSource.tick()` also runs before `dragonFight.tick()`, so the order should match — the discrepancy is unresolved. Moving the 207 draws after `tick_arena` changed the yaw but didn't match either.
+1. **Dragon first-tick target selection** (root cause found, fix not yet applied). The dragon's position at tick 1 differs because the law sets `d.target = Some(current_position)` when the target is None, but the jar's `DragonHoldingPatternPhase.doServerTick` calls `findNewTarget(level)` on the first tick (targetLocation is null). `findNewTarget` with `currentPath == null`: calls `dragon.findClosestNode()`, draws `dragon.getRandom().nextInt(8)` from the dragon's OWN random (not the level random — so the L lines still match), flips `clockwise` and adds 6 to the node index if the draw is 0, then picks a target node. The law skips all of this. The different target changes the `fly_step` movement direction, hence the position. The spawn yaw itself is drawn from the level random and matches (L lines match for end_arena). Fix: port `findNewTarget`'s first-tick path (node selection + `nextInt(8)` draw from the dragon's own random) into `tick_dragon`. Bytecode: `DragonHoldingPatternPhase.findNewTarget` @0-356.
 
-2. **Player gravity**: the law's player tick applies gravity (vy=-0.0784 at tick 1) but nature's arena player has vy=0 and on_ground=0 throughout. Nature's mock player (created by `Nature.login()` via `PlayerList.placeNewPlayer`, no client connection tick) apparently never runs the movement/collision code that sets `onGround`. The law's player tick does.
+2. **Mob calendar order — FIXED** (commit `1793d295`). The mob calendar turns moved from before `tick_arena()` to after it, matching `ServerLevel.tick`'s bytecode order (`dragonFight.tick` @450 before `entityTickList.forEach` @471). Judge unchanged: the mob calendar holds no turns for the arena scenarios.
 
-3. **Event draws**: arena_death parts at tick 359 (experience orb draws during the dragon death sequence), arena_kill/arena_respawn at tick 2 (the `damage` command's draws). These are downstream of the dragon/fight simulation.
+3. **Player gravity**: the law's player tick applies gravity (vy=-0.0784 at tick 1) but nature's arena player has vy=0 and on_ground=0 throughout. Nature's mock player (created by `Nature.login()` via `PlayerList.placeNewPlayer`, no client connection tick) apparently never runs the movement/collision code that sets `onGround`. The law's player tick does. Another lane owns the player tick.
 
-4. **The density-function evaluator — DONE (fix 2).** `PerlinNoise`, `BlendedNoise`, and `EndDensityEvaluator` are ported in `worldgen.rs`, verified bit-exact against `EndHeightmapOracle.java` (which drives the jar's own `BlendedNoise` + `EndIslandDensityFunction` + the final_density tree with cell interpolation). The terrain heights and podium Y in `sim.rs` are now computed from the seed via `evaluator.heightmap_at(x, z)`, not stored as constants. Ground truth: `D:/path-tracing-target/wgout/heightmap.tsv`, `blended_corners.tsv`, `density.tsv`.
+4. **Event draws**: arena_death parts at tick 359 (experience orb draws during the dragon death sequence), arena_kill/arena_respawn at tick 2 (the `damage` command's draws). These are downstream of the dragon/fight simulation.
 
-5. **Crystal yaw (fix 1) — NOT DONE.** `CRYSTAL_YAW_BITS_SEED0` is still a constant copied from nature's trace. Computing it requires porting the `WorldgenRandom` chain: `XoroshiroRandomSource` (Xoroshiro128+), `RandomSupport.generateUniqueSeed()` (uniquifier clock), `WorldgenRandom.setDecorationSeed`/`setFeatureSeed`, and the chunk decoration order (`applyBiomeDecoration`). The bytecode decodings are in the scratchpad.
+5. **The density-function evaluator — DONE (fix 2, commit `591b7bfa`).** `PerlinNoise`, `BlendedNoise`, and `EndDensityEvaluator` are ported in `worldgen.rs`, verified bit-exact against `EndHeightmapOracle.java`. The terrain heights and podium Y in `sim.rs` are computed from the seed via `evaluator.heightmap_at(x, z)`.
+
+6. **Crystal yaw (fix 1) — DONE (commit `868b3150`).** `CRYSTAL_YAW_BITS_SEED0` deleted. Yaws computed from the seed via the ported `XoroshiroRandomSource` + `WorldgenRandom` chain (`setDecorationSeed` + `setFeatureSeed` + `nextFloat()*360`). Feature index 1, step 4 from the generated table `engine/world/data/end_features.rs` (commit `9984306d`).
 
 ## Key files
-- `engine/law/src/worldgen.rs` — the worldgen module (SimplexNoise, ImprovedNoise, PerlinNoise, BlendedNoise, EndIslandDensityFunction, EndDensityEvaluator, spikes, podium)
+- `engine/law/src/worldgen.rs` — the worldgen module (SimplexNoise, ImprovedNoise, PerlinNoise, BlendedNoise, EndIslandDensityFunction, EndDensityEvaluator, XoroshiroRandomSource, WorldgenRandom, spikes, podium, crystal yaws)
+- `engine/world/data/end_features.rs` — generated feature index/step table
 - `engine/world/tools/WorldgenOracle.java` — the jar probe (Simplex, Improved, EndIsland, spikes)
 - `engine/world/tools/EndHeightmapOracle.java` — the jar probe for the full density tree + heightmap
-- Scratchpad `findings.md` — all verified bytecode decodings
+- `engine/world/tools/CrystalYawOracle.java` — the jar probe for crystal yaws + xoroshiro + decoration seeds
+- `engine/world/tools/FeatureTableGen.java` — generates `engine/world/data/end_features.rs` from the jar's biome JSONs
+- Scratchpad `w1-dragon-yaw-root-cause.md` — dragon first-tick target selection analysis
