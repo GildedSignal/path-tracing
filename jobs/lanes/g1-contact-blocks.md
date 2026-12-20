@@ -14,35 +14,56 @@ Worktree `D:/path-tracing-wt/g1-contact-blocks` (branch `g1-contact-blocks`). Ne
 | `honey_edge_slide-min.txt` | PASS | same |
 | `berry_bush_hurt.txt` | PASS | `SweetBerryBushBlock.entityInside` (stuck 0.8,0.75,0.8 + hurt) was wired only for the player; living bodies had no stick multiplier and no contact damage |
 | `powder_snow_sink-min.txt` | PASS | `PowderSnowBlock.entityInside` stuck multiplier (0.9,1.5,0.9) was wired only for the player and falling blocks |
+| `berry_bush_pick.txt` | PASS | Pool 2 of `harvest/sweet_berry_bush` rolls a uniform 1-2 count on the `RandomSequences` stream (`Mth.nextInt(random, 1, 2)`), and the two dropped stacks **merge** into one body (`ItemEntity.mergeWithNeighbours`) before the player picks them up — the law had neither the count roll nor the merge |
+| `honey_pig_slide.txt` | PASS (new) | New scenario: a pig falling past a honey pillar — exercises the living-body honey slide wired in `tick_living` |
+| `powder_snow_pig_sink.txt` | PASS (new) | New scenario: a pig sinking in a powder snow column, kept short of the freeze threshold — exercises the living-body stuck multiplier |
 
-Judge: `INERT 8 PASS 554 FAIL 58; rose 7, fell 0` (from `PASS 550 FAIL 62; rose 3` at lane start
-after the scaffolding commit).
+Judge: `INERT 8 PASS 568 FAIL 59; rose 3, fell 0` (this session; `rose 7` in the earlier
+scaffolding/contact-block commits).
 
 ## What is left, and the exact first parting
 
 | scenario | first parting | what is missing |
 |---|---|---|
-| `powder_snow_sink.txt` | `cow#t0@22536.5,8,8.5: its random parts at tick 160: the law took 2 LCG steps fewer than nature` | The cow's y now matches (stuck multiplier wired through `travel_in`'s new `stuck` parameter). The remaining draw is the **freeze damage** at t160: when `ticks_frozen >= 140` and `tick_count % 40 == 0`, `LivingEntity` takes 1.0 freeze damage, which spends 2 draws of the body's own random (`apply_living_hurt`'s hurt sound). Mobs have no `ticks_frozen` field — the counter is not tracked outside `PlayerState`. |
-| `berry_bush_pick.txt` | `player#t0@2056.5,1,6.5: parts at tick 14 on Inventory[1].count: nature 3 law 1` | The pick is wired (age reset, sound draw, item drops via `pop_item`, loot-table count roll on the `RandomSequences` stream `minecraft:harvest/sweet_berry_bush`). The remaining gap: pool 2 of `harvest/sweet_berry_bush` produces **one stack of a uniform 1-2 count**, but `spawn_item` hardcodes `count: 1` — a stack of 2 cannot be represented as one item body. Nature's pool 2 rolled count 2 (one body, count 2); the law drops two count-1 bodies or one count-1 body, so the picked-up inventory total differs. `Item.count` is unjudged; only the player's `Inventory[1].count` parts. |
+| `powder_snow_sink.txt` | `cow#t0@22536.5,8,8.5: parts at tick 161 on z: nature 8.581000004291534 law 8.5` | The **freeze clock is now wired** (`LivingCold.ticks_frozen`/`in_powder_snow`; `baseTick` reset; FREEZE effect in the `checkInsideBlocks` walk; `aiStep@697-768` freeze check after `applyEffectsFromBlocks@638`). The freeze damage fires at t160 (Health 10→9, 2 LCG draws — matching nature). The remaining parting is the **panic goal**: the hurt triggers `PanicGoal`, which makes the cow run in a random direction (drawn from the body's random), moving it +0.081 in z by t161. The law has no panic goal — `apply_living_hurt` sets the hurt timers but no AI response follows. `minecraft:freeze` is in `NO_KNOCKBACK`, so this is not knockback. |
+| `berry_bush_sheep_hurt.txt` | `sheep#t0@6149.5,1,8.5: parts at tick 53 on z: nature 8.500004057379504 law 8.5` (4e-6) | New scenario, near-miss. The sheep is hurt by the berry bush (Health drops, matching). The tiny z difference at t53 is the same land-based AI gap as the panic goal — the hurt triggers a goal response the law does not model. |
 
-## What changed
+## What changed (this session)
 
+- `engine/law/src/items.rs`:
+  - `tick_at`: the merge cadence is now `now % (crossed ? 2 : 40) == 0`, re-evaluated every tick
+    from the boundary crossing the move just made — matching `ItemEntity.tick@423-433`'s
+    `tickCount % interval == 0`. The old `Period::retime` approach latched onto the moving
+    cadence (every 2) once any boundary was crossed and its phase drifted from the jar's
+    multiples of the interval, causing 35 regressions before the fix.
 - `engine/law/src/sim.rs`:
-  - `on_place`: added `CellState::Scaffolding` case scheduling `BlockTickKind::Scaffolding` at `place::SCAFFOLDING_TICK_DELAY`.
-  - `run_block_tick` `BlockTickKind::Scaffolding`: new distance 7 with old distance 7 spawns a falling block carrying the **new** state; old distance under 7 calls `destroy_block(pos, true)` (drops items) — matching `ScaffoldingBlock.tick@44-98`.
-  - `tick_boat`: added the `checkInsideBlocks` walk for `Inside::Honey` — `honey_is_sliding_down` → `honey_slide` → `honey_slide_effects` (two `nextInt(5)` draws of the level's random).
-  - `tick_living`: hoisted `prev_pos`; computed the stuck multiplier on the fly from `climb::Surface::keep_of` over the body's box and passed it to `travel_in`; reset `fall` when stuck. Extended the post-move `checkInsideBlocks` walk to fire `growth::berry_hurts` → `apply_living_hurt(i, 1.0)` for `Inside::BerryBush { hurt: true }` and the honey slide for `Inside::Honey`.
-  - `use_item_on`: added the `sweet_berry_bush` pick — pool 1 (age 3) one `pop_item`, pool 2 count rolled on the `RandomSequences` stream `minecraft:harvest/sweet_berry_bush`, sound pitch one `next_float` of the level's random, age written to 1 at flag 2.
-- `engine/law/src/basis/body.rs`:
-  - `travel_in` takes a new `stuck: Option<Vec3>` parameter: when present, the sweep takes `(*v).multiply(stuck)` as the wanted movement and `*v` is zeroed before restitution and drag — `Entity.move`'s opening (`stuckSpeedMultiplier` cuts the move, `setDeltaMovement(Vec3::ZERO)` spends the velocity). `travel_at` and the `mob.rs` caller pass `None`.
-  - `honey_slide` in `block_hooks.rs`: `reset_fall_distance` is now always `true` — both bytecode branches converge at `@94` on `resetFallDistance()`; the port's comment had misread the first branch as resetting nothing.
-- `engine/law/src/growth.rs`:
-  - `berry_hurts`: the hurt condition was inverted — the jar hurts when `|dx| >= 0.003 || |dz| >= 0.003` (`entityInside@144-159`: `ifge` on either axis falls through to the hurt), the port had `< 0.003 && < 0.003`. Fixed to match the bytecode and `basis/meta.rs`'s `branch::berry_bush_hurt_delta`.
-- `engine/law/tests/growth_witness.rs`: updated the `berry_hurts` witness to the jar's condition.
-- `engine/law/src/mob.rs`: `travel_in` caller passes `None` for `stuck`.
+  - `tick_item`: after `tick_at` returns `events.try_merge`, the body scans
+    `getBoundingBox().inflate(0.5, 0.0, 0.5)` for other `ItemEntity`s and `tryToMerge`s each
+    mergable pair — the larger count survives (the other on a tie), the survivor takes
+    `pickupDelay = max`, and the donor is discarded when its stack empties. Wires
+    `ItemEntity.mergeWithNeighbours@0-89` using the existing `items::is_mergable`,
+    `items::are_mergable`, `items::stack_merge` ports and `blast::item_max_stack`.
+  - `use_item_on` (berry bush pick): pool 2's count is `seq.next_int(2) + 1` (was
+    `1.0 + next_float() as i32`, always 1), and the count is written onto the single spawned
+    body (was a loop of count-1 `pop_item` calls) — matching `SetCountFunction` with
+    `UniformCountProvider` (`Mth.nextInt(random, 1, 2)`).
+  - `LivingCold`: new `ticks_frozen: i32` and `in_powder_snow: bool` fields.
+  - `tick_living`: `baseTick` reset of `in_powder_snow` after the invuln-tick update; the
+    post-move `checkInsideBlocks` walk sets a `found_powder_snow` flag on `Inside::PowderSnow`
+    and applies the FREEZE effect once (`in_powder_snow = true`, `ticks_frozen = min(140, +1)`);
+    the freeze step after the walk reads the flag, decrements `ticks_frozen` by 2 when not in
+    powder snow, and at `tick_count % 40 == 0 && ticks_frozen >= 140` calls
+    `apply_living_hurt(i, 1.0)` — matching `LivingEntity.aiStep@697-768` (the freeze check runs
+    after `applyEffectsFromBlocks@638`, which set the flag the same tick).
+- `oracles/nature/scenarios/n1/`:
+  - `honey_pig_slide.txt` (new, PASS): pig falling past a honey pillar.
+  - `powder_snow_pig_sink.txt` (new, PASS): pig sinking in powder snow, 60 ticks (short of freeze).
+  - `berry_bush_sheep_hurt.txt` (new, near-miss): sheep pushed through berry bushes; parts at
+    t53 on z by 4e-6 (land-AI/panic gap).
 
 ## Map
 
 Unchanged — the map already describes the support read (`place::scaffolding_state`), the stuck
-multiplier row (`climb::Surface::keep_of`), and the contact-block family; this lane wires ports the
-map already cites.
+multiplier row (`climb::Surface::keep_of`), the contact-block family, `ItemEntity.merge`, the
+loot table's `RandomSequences` stream, and `Entity.ticksFrozen`; this lane wires ports the map
+already cites.
