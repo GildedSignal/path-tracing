@@ -162,6 +162,13 @@ pub struct Row {
     pub step: f32,
     /// `Attributes.JUMP_STRENGTH`, read by `LivingEntity.getJumpPower`.
     pub jump: f64,
+    /// `Attributes.SAFE_FALL_DISTANCE`, read by `LivingEntity.calculateFallPower`: the blocks a body
+    /// falls free before its landing is priced. The attribute's own default is 3.0; a kind whose
+    /// createAttributes overrides it (the horse family and the camel at 6.0) reads its own.
+    pub safe_fall: f64,
+    /// `Attributes.FALL_DAMAGE_MULTIPLIER`, read by `LivingEntity.calculateFallDamage`: the attribute's
+    /// default is 1.0; the horse family and the camel override it at 0.5.
+    pub fall_mult: f64,
     /// `EntityTypes.<kind>.sized(width, height)`.
     pub width: f32,
     pub height: f32,
@@ -290,6 +297,8 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         follow: f64::from_bits(bits(row, column(b"follow_range"))),
         step: f64::from_bits(bits(row, column(b"step_height"))) as f32,
         jump: f64::from_bits(bits(row, column(b"jump_strength"))),
+        safe_fall: f64::from_bits(bits(row, column(b"safe_fall_distance"))),
+        fall_mult: f64::from_bits(bits(row, column(b"fall_damage_multiplier"))),
         width: f32::from_bits(bits(row, column(b"width")) as u32),
         height: f32::from_bits(bits(row, column(b"height")) as u32),
         eye: f32::from_bits(bits(row, column(b"eye")) as u32),
@@ -1214,10 +1223,14 @@ pub struct Schedule {
     pub voice: Voice,
     pub burns: bool,
     /// `Blaze.customServerAiStep`'s height offset: the count `nextHeightOffsetChangeTick` is reset to
-    /// (`100`), and one `triangle(0.5, 0.5)` — two `nextDouble`s, since `triangle` is
-    /// `center + spread * (nextDouble() - nextDouble())` — when it comes round. The constructor starts
-    /// the count at `1`, so the first tick draws it; `0` is a kind with no such step. The offset is a
-    /// flyer's height, which no `Row` carries: the draws are read and the value dropped.
+    /// ([`crate::world_entities::BLAZE_HOVER_PERIOD`], `bipush 100` @18), and one `triangle(0.5, 6.891)`
+    /// — two `nextDouble`s, since `triangle` is `center + spread * (nextDouble() - nextDouble())`
+    /// (`RandomSource.triangle @0-17`) — when it comes round (@23-40: `ldc2_w 0.5d`, `ldc2_w 6.891d`,
+    /// `triangle`, `d2f`). The jar's field starts at `0` (no initializer), so the first tick's
+    /// decrement goes negative and draws; the law starts its count at `1`, which draws on the first
+    /// tick the same way — the streams are identical from the first tick on. `0` is a kind with no
+    /// such step. The offset is a flyer's height, which no `Row` carries: the draws are read and the
+    /// value dropped, through [`crate::world_entities::blaze_hover`].
     pub height: i32,
     /// The `nextFloat()` draws a kind's own `aiStep()` makes after `baseTick`'s ambient gate and
     /// before `super.aiStep()` reaches `serverAiStep`'s goal selector — `Witch.aiStep`'s four potion
@@ -1458,7 +1471,7 @@ pub const ENDERMAN_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Pl
 /// look 8 (eight), look around 8; its targets: hurt-by 1 (no draw) and players 2 (one draw in
 /// `reduced(10)`). Four draws a turn, and `height`'s two doubles on the tick that count comes round —
 /// the first tick, and every hundredth after.
-pub const BLAZE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: 100, ai_step_draws: 0,
+pub const BLAZE_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Plain, burns: false, height: crate::world_entities::BLAZE_HOVER_PERIOD, ai_step_draws: 0,
     targets: &[slot(2, TARGET, Rule::Hunt { player: true })],
     goals: &[
         slot(7, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
@@ -1747,12 +1760,11 @@ impl Mob {
         // `Mob.serverAiStep`: `PathNavigation.tick`, then `customServerAiStep`, then the controls —
         // the one step a kind owns past its goals.
         if s.height > 0 {
-            self.breathe -= 1;
-            if self.breathe <= 0 {
-                self.breathe = s.height;
-                r.next_double();                    // RandomSource.triangle(0.5, 0.5)
-                r.next_double();
-            }
+            // `Blaze.customServerAiStep @0-40`: the count decrements and, when it comes round, the
+            // offset is one `triangle(0.5, 6.891)` draw narrowed to `f32`. `world_entities::blaze_hover`
+            // is the one copy of the period and the draw; the value is a flyer's height no `Row`
+            // carries, so it is read and dropped.
+            self.breathe = crate::world_entities::blaze_hover(self.breathe, 0.0, r).0;
         }
         self.steer(world, r);
         float

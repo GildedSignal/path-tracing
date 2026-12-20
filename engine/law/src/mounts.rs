@@ -54,10 +54,14 @@ pub enum MountKind {
 /// between the five constructors.
 ///
 /// Attribute bases read from the 26.2 bytecode: `AbstractHorse.createBaseHorseAttributes`
-/// (JUMP_STRENGTH 0.7d, MOVEMENT_SPEED 0.22499999403953552d, STEP_HEIGHT 1.0d,
-/// SAFE_FALL_DISTANCE 6.0d, FALL_DAMAGE_MULTIPLIER 0.5d), `Pig.createAttributes` (0.25d),
-/// `Strider.createAttributes` (0.17499999701976776d), `Camel.createAttributes` (0.09d, 0.42d,
-/// SAFE_FALL_DISTANCE 6.0d), `HappyGhast.createAttributes` (0.05d).
+/// (JUMP_STRENGTH 0.7d @3-9, MOVEMENT_SPEED 0.22499999403953552d, STEP_HEIGHT 1.0d,
+/// SAFE_FALL_DISTANCE 6.0d, FALL_DAMAGE_MULTIPLIER 0.5d), `Pig.createAttributes` (0.25d @12-18),
+/// `Strider.createAttributes` (0.17499999701976776d @3-9), `Camel.createAttributes` (0.09d @12-18,
+/// JUMP_STRENGTH 0.41999998688697815d @21-27, SAFE_FALL_DISTANCE 6.0d), `HappyGhast.createAttributes`
+/// (0.05d). JUMP_STRENGTH's own default is 0.41999998688697815d — `Attributes.<clinit>` @514-539
+/// registers it so, and `LivingEntity.createLivingAttributes` @69-72 adds it at that default — so
+/// Pig, Strider and HappyGhast, whose createAttributes add no override, ride at 0.42f widened, not
+/// at the horse's 0.7; `mob_kinds.tsv` (jar-sourced) carries the same bits.
 #[derive(Clone, Copy, Debug)]
 pub struct MountBases {
     /// `MOVEMENT_SPEED`.
@@ -83,10 +87,10 @@ pub struct MountBases {
 /// (Strider), and the `f64` it is where the jar's code is `double` (Pig's 0.225).
 pub const BASES: [MountBases; 5] = [
     MountBases { speed: 0.224_999_994_039_535_52, jump: 0.7, safe_fall: 6.0, fall_mult: 0.5, factor: 1.0, suffocating: 1.0, boosts: false, sprint_bonus: 0.0 },
-    MountBases { speed: 0.25, jump: 0.7, safe_fall: 3.0, fall_mult: 1.0, factor: 0.225, suffocating: 0.225, boosts: true, sprint_bonus: 0.0 },
-    MountBases { speed: 0.174_999_997_019_767_76, jump: 0.7, safe_fall: 3.0, fall_mult: 1.0, factor: 0.55f32 as f64, suffocating: 0.35f32 as f64, boosts: true, sprint_bonus: 0.0 },
+    MountBases { speed: 0.25, jump: 0.419_999_986_886_978_15, safe_fall: 3.0, fall_mult: 1.0, factor: 0.225, suffocating: 0.225, boosts: true, sprint_bonus: 0.0 },
+    MountBases { speed: 0.174_999_997_019_767_76, jump: 0.419_999_986_886_978_15, safe_fall: 3.0, fall_mult: 1.0, factor: 0.55f32 as f64, suffocating: 0.35f32 as f64, boosts: true, sprint_bonus: 0.0 },
     MountBases { speed: 0.090_000_003_576_278_69, jump: 0.419_999_986_886_978_15, safe_fall: 6.0, fall_mult: 0.5, factor: 1.0, suffocating: 1.0, boosts: false, sprint_bonus: 0.1 },
-    MountBases { speed: 0.05, jump: 0.7, safe_fall: 3.0, fall_mult: 1.0, factor: 1.0, suffocating: 1.0, boosts: false, sprint_bonus: 0.0 },
+    MountBases { speed: 0.05, jump: 0.419_999_986_886_978_15, safe_fall: 3.0, fall_mult: 1.0, factor: 1.0, suffocating: 1.0, boosts: false, sprint_bonus: 0.0 },
 ];
 
 /// One mounted entity: its kind, the attribute instances it rides with, and the ridden state.

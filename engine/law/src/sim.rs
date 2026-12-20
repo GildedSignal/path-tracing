@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::entity_table::{ColdSideTable, EntityFlags, EntityIdx, EntityKind, EntityTable};
-use crate::math::{DrawKind, EntityRng, FxMap, FxSet};
+use crate::math::{DrawKind, EntityRng, FxMap, FxSet, RandomSource};
 
 const SMALL_INT_STR: [&str; 16] = [
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
@@ -7801,14 +7801,17 @@ impl<'a, W: World> SimWorld<'a, W> {
                 // `Entity.move`'s tail, `checkFallDamage`: the fall this move added (`dy < 0` and dry,
                 // as a `float`), then on the ground `Block.fallOn`'s price for the cell under the body
                 // (`getOnPosLegacy`), and `LivingEntity.calculateFallDamage`'s floor of it against the
-                // three blocks every body falls free. The price is a hit like any other — the window,
+                // body's own two attributes — SAFE_FALL_DISTANCE and FALL_DAMAGE_MULTIPLIER, which the
+                // kind's row carries from the jar's supplier (a kind with no row reads the attributes'
+                // defaults, 3.0 and 1.0). The price is a hit like any other — the window,
                 // the armour's row and the sound are [`Self::apply_living_hurt`]'s, which is where a
                 // fall that kills takes the death arm instead of the hurt sound.
                 let fall = if medium != crate::basis::body::Fluid::Water && moved.moved.y < 0.0 { fall - (moved.moved.y as f32) as f64 } else { fall };
                 let fall_damage = if on_ground && fall > 0.0 {
                     let under = self.cell(block_pos(Vec3::new(position.x, position.y - 0.2, position.z))).model_block();
                     let (distance, multiplier) = crate::core::fall_on(&under, fall);
-                    crate::math::floor((distance + 1.0e-6 - 3.0) * multiplier as f64).max(0) as f32
+                    let (safe, fall_mult) = crate::mob::row(kind).map_or((3.0, 1.0), |(_, r)| (r.safe_fall, r.fall_mult));
+                    crate::core::fall_damage_price(distance, multiplier, safe, fall_mult).max(0) as f32
                 } else {
                     0.0
                 };

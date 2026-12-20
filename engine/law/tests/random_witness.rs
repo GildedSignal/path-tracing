@@ -10,7 +10,7 @@ mod walk;
 
 use std::collections::HashMap;
 
-use law::math::JavaRandom;
+use law::math::{JavaRandom, RandomSource};
 
 #[test]
 fn the_jar_random_draws_hold() {

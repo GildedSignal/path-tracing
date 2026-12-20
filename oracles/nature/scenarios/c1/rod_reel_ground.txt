@@ -1,0 +1,16 @@
+# The rod's reel with the bobber on the ground: `FishingHook.retrieve @430-438` checks `onGround()`
+# LAST and overwrites the wear with 2 whatever the hook holds — the jar's order, which
+# `fishing::reel_wear` ports (a hooked item 3, a hooked body 5, a bite 1, and the ground's 2 over
+# all of them). Nature casts and reels; the law has no entry for the rod's use (`use_fishing_rod`
+# is witness-only, and `SimWorld::use_item` answers the rod's click PASS), so the bobber is a body
+# nature has and the law never makes. The scenario keeps that parting in view: the wear ladder
+# itself is settled by the bytecode and witnessed in `fishing_witness.rs`.
+box -3 -2 -3 18 8 18
+ticks 60
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 player 8.5 1 8.5 0 0
+at 0 hold 0 minecraft:fishing_rod
+at 0 select 0
+at 1 use
+at 40 use

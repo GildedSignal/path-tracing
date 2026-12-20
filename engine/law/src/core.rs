@@ -625,11 +625,19 @@ fn minor_collision(s: &PlayerState, moved: Vec3) -> bool {
     ((intended.x * moved.x + intended.z * moved.z) / (a * b).sqrt()).acos() < MINOR_HORIZONTAL_COLLISION_ANGLE_RAD
 }
 
-/// LivingEntity.calculateFallPower.
-pub fn calculate_fall_power(s: &PlayerState, distance: f64) -> f64 { distance + 1.0e-6 - s.profile.safe_fall_distance }
-/// LivingEntity.calculateFallDamage.
+/// `LivingEntity.calculateFallPower @0-13`: `(distance + 1e-6) - getAttributeValue(SAFE_FALL_DISTANCE)`.
+pub fn fall_power(distance: f64, safe: f64) -> f64 { distance + 1.0e-6 - safe }
+/// `LivingEntity.calculateFallDamage @12-35`: `Mth.floor(power * (double) multiplier *
+/// getAttributeValue(FALL_DAMAGE_MULTIPLIER))` — the jar floors a negative power too; the caller's
+/// `i > 0` gate (`causeFallDamage @81-83`) is what makes it no hurt.
+pub fn fall_damage_price(distance: f64, multiplier: f32, safe: f64, fall_multiplier: f64) -> i32 {
+    math::floor(fall_power(distance, safe) * multiplier as f64 * fall_multiplier)
+}
+/// `LivingEntity.calculateFallPower`, read off the player's profile.
+pub fn calculate_fall_power(s: &PlayerState, distance: f64) -> f64 { fall_power(distance, s.profile.safe_fall_distance) }
+/// `LivingEntity.calculateFallDamage`, read off the player's profile.
 pub fn calculate_fall_damage(s: &PlayerState, distance: f64, multiplier: f32) -> i32 {
-    math::floor(calculate_fall_power(s, distance) * multiplier as f64 * s.profile.fall_damage_multiplier)
+    fall_damage_price(distance, multiplier, s.profile.safe_fall_distance, s.profile.fall_damage_multiplier)
 }
 
 // Entity.checkFallDamage; LivingEntity.checkFallDamage; Block.fallOn (bed halves, dripstone doubles plus 2.5)

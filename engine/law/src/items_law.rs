@@ -29,12 +29,8 @@
 //! **One mechanism, one file.** The lingering cloud is `world_entities::Cloud`, and `LINGERING_CLOUD` is
 //! `Cloud::shrinking` — the same row the creeper's cloud is; the eye's flight is
 //! `world_entities::EyeOfEnder` (`eye_target` reads its signal, and `eye_ends` and `eye_survives` are that
-//! module's, re-exported); the leash's two thresholds and its attach rule are `population`'s; the scaled
-//! duration is `world_entities::scaled_duration`. None of them is written here.
-//!
-//! **One rule still twice, and named:** `leash_pull` restates `population::pull` at `f64` widths where the
-//! jar's `getBbWidth()` is a `float`, so the spring's copy is the faithful one and this one parts from it
-//! where `f32` rounds; deleting it moves `leash_pull(4.8, 0.6, 0.6)` from `Close` to `Elastic`.
+//! module's, re-exported); the leash's two thresholds, its pull and its attach rule are `population`'s;
+//! the scaled duration is `world_entities::scaled_duration`. None of them is written here.
 //!
 //! **The tool rule scan is one table with two columns,** and it is `mining::evaluate_tool_rules`, not
 //! this file: a rule's `matches` is block-tag membership, a tool item's `Tool` component is not in the
@@ -43,7 +39,7 @@
 //!
 //! **What the law does not hold, and does not claim:** a tool's `MAX_DAMAGE`, its rule table or a
 //! caller for the scan, the frame's ring, the crystal's body (`crystal.rs`), the eye's throw
-//! (`projectiles.rs`), the rod's line (`fishing.rs`; the retract's ladder is `retrieve_use`), the
+//! (`projectiles.rs`), the rod's line (`fishing.rs`; the retract's wear is `fishing::reel_wear`), the
 //! debug stick's game-master edit (`handleInteraction` writes only for a player of
 //! `canUseGameMasterBlocks`, which a survival use never is), a bundle's stacks, a map's 16384 colour
 //! bytes, a book's recipes, the fifteen `WAXABLES` collections (`waxed` reads the twin off the block
@@ -51,7 +47,7 @@
 //! gap; each family's section below carries the `Class.method@offset` its numbers were read from.
 //!
 //! **Eleven classes were one row and no law; they are five mechanisms and six gates.** The
-//! mechanisms: a distance ladder is the leash's (`leash_pull`, `can_have_leash_attached`,
+//! mechanisms: a distance ladder is the leash's (`population::pull`, `can_have_leash_attached`,
 //! `lead_bind`), a rational capacity the bundle's (`Weight`, `bundle_max_amount_to_add`,
 //! `bundle_insert`, `bundle_bar_width`), a square per scale the map's (`map_centre`, `map_rotation`,
 //! `water_brightness`, `land_brightness`), a repeat count on a clock the brush's (`Brush::brush`,
@@ -633,14 +629,6 @@ pub const FISHING_ROD_MAX_DAMAGE: i32 = crate::fishing::ROD_MAX_DAMAGE;
 /// `UseCooldown`, so `ServerPlayerGameMode.useItem @14-28` never turns the second press aside.
 pub const fn rod_retracts(has_hook: bool) -> bool { has_hook }
 
-/// `FishingHook.retrieve@0-437`: the durability a retract costs, as the jar's first-match ladder — a
-/// stopped hook `0`, a hooked item `3`, any other hooked body `5`, a bite `1`, a hook resting on the
-/// ground `2`, and `0` for an empty retract. The order is the table's; a bite outranks the ground.
-pub fn retrieve_use(stop: bool, item_entity: bool, entity: bool, nibble: bool, on_ground: bool) -> i32 {
-    let ladder = [(item_entity, 3), (entity, 5), (nibble, 1), (on_ground, 2)];
-    if stop { 0 } else { ladder.iter().find(|(held, _)| *held).map_or(0, |(_, wear)| *wear) }
-}
-
 // ================================================================================= firework rocket
 
 /// `FireworkRocketItem.useOn @10-24`: a player already fall-flying answers `PASS` — a standing player
@@ -668,27 +656,6 @@ pub const LINGERING_DURATION_SCALE: f32 = 0.25;
 pub use crate::population::LEASH_TOO_FAR_DIST as LEASH_SNAP_DISTANCE;
 pub use crate::population::LEASH_ELASTIC_DIST as LEASH_ELASTIC_DISTANCE;
 pub const LEASH_AREA: f64 = 32.0;
-
-/// What `tickLeash@142-252` does at a distance: break the lead, pull it, or nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LeashPull {
-    /// Past the snap distance: `LEAD_BREAK` sounds and `leashTooFarBehaviour` drops the lead.
-    Snap,
-    /// Past the elastic distance less both bodies' widths: the spring pulls (`Wrench`), if it finds
-    /// anything to pull at all.
-    Elastic,
-    /// Inside: `closeRangeLeashBehaviour`, which is a no-op on every body.
-    Close,
-}
-
-/// `tickLeash@142-252`: `d > 12` snaps; else `d > 6 - holder.width - leashed.width` pulls — the
-/// subtraction at `@205-216` is `holder.getBbWidth()` and then the **leashed** body's own; else close.
-pub fn leash_pull(distance: f64, holder_width: f64, leashed_width: f64) -> LeashPull {
-    let slack = LEASH_ELASTIC_DISTANCE - holder_width - leashed_width;
-    if distance > LEASH_SNAP_DISTANCE { LeashPull::Snap }
-    else if distance > slack { LeashPull::Elastic }
-    else { LeashPull::Close }
-}
 
 /// `Leashable.canHaveALeashAttachedTo@0-32`: `e != this && leashDistanceTo(e) <= 12 && canBeLeashed()`.
 /// The rule is the spring's (`population::can_attach_to`); a knot is never the body it ties, so the

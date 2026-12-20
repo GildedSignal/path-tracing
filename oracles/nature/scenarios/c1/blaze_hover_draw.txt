@@ -1,0 +1,16 @@
+# The blaze's hover draw over its whole period: `Blaze.customServerAiStep @0-40` decrements
+# `nextHeightOffsetChangeTick` and, when it comes round — the first tick, then every hundred — spends
+# one `triangle(0.5d, 6.891d)` (@28-34), two `nextDouble`s, narrowed `d2f` @39 into
+# `allowedHeightOffset`. The law reads the same draws through `world_entities::blaze_hover`, now the
+# one copy of the period and the arguments (mob.rs's inline block spelled the draws by hand under a
+# wrong `triangle(0.5, 0.5)` comment); the value stays dropped, as the Schedule doc states.
+# The traces agree through tick 34 — the tick-1 hover draw included — and part at tick 35 on one LCG
+# step the law takes more: a pre-existing blaze AI draw divergence past the twenty ticks
+# `wave3_mobs/blaze_still.txt` covers (verified identical with the pre-change judge), so the
+# tick-101 draw is not reached here. The hover draw's period and arguments are pinned by
+# `world_entities_witness.rs`.
+box 0 -2 0 15 6 15
+ticks 105
+seed 5120146777703180857
+fill 0 0 0 15 0 15 minecraft:stone
+at 0 summon minecraft:blaze 7.5 1 7.5 0 0 0 0

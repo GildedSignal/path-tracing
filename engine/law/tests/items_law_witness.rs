@@ -32,9 +32,11 @@ mod walk;
 
 use law::basis::cell::{BlockId, StateId};
 use law::elytra::next_damage_will_break;
+use law::fishing::{self, Held};
 use law::items::{self, Stock};
 use law::items_law::{self, Cooldown, Hand, UseCost, UseOnCell};
 use law::mining::{self, ToolRule};
+use law::population::{self, Pull};
 use law::projectiles as weapons;
 use law::{Aabb, Vec3};
 use std::fs;
@@ -645,13 +647,15 @@ fn the_rod_pays_for_what_it_retracts_and_the_charge_waits_ten_ticks() {
     assert!(items_law::rod_retracts(true), "a hook out means the press retracts");
     assert!(!items_law::rod_retracts(false), "and a bare rod casts");
 
-    // `retrieve`, in the order the jar reads its branches.
-    assert_eq!(items_law::retrieve_use(true, true, true, true, true), 0, "a stopped hook costs nothing");
-    assert_eq!(items_law::retrieve_use(false, true, false, false, false), 3, "a hooked item");
-    assert_eq!(items_law::retrieve_use(false, false, true, false, false), 5, "any other hooked body");
-    assert_eq!(items_law::retrieve_use(false, false, false, true, true), 1, "a bite outranks the ground");
-    assert_eq!(items_law::retrieve_use(false, false, false, false, true), 2, "a hook on the ground");
-    assert_eq!(items_law::retrieve_use(false, false, false, false, false), 0, "an empty retract");
+    // `retrieve`, read through the one copy, `fishing::reel_wear`: the jar checks `onGround()` LAST
+    // (`FishingHook.retrieve @430-438`) and overwrites the wear with 2, so the ground outranks a
+    // bite — the old first-match ladder here had it backwards, and the jar proves that assertion
+    // wrong. The stopped hook's 0 is `use_fishing_rod`'s gate, witnessed in `fishing_witness.rs`.
+    assert_eq!(fishing::reel_wear(Held::Item, false, false), 3, "a hooked item");
+    assert_eq!(fishing::reel_wear(Held::Body, false, false), 5, "any other hooked body");
+    assert_eq!(fishing::reel_wear(Held::Nothing, true, true), 2, "the ground outranks a bite");
+    assert_eq!(fishing::reel_wear(Held::Nothing, false, true), 2, "a hook on the ground");
+    assert_eq!(fishing::reel_wear(Held::Nothing, false, false), 0, "an empty retract");
     // The rod's band, read through the one `Stock`: 64 retracts of a hooked body break it.
     let rod = items_law::row("minecraft:fishing_rod").expect("the rod row");
     assert_eq!(rod.max_damage, items_law::FISHING_ROD_MAX_DAMAGE, "the band is the const the row names");
@@ -696,17 +700,21 @@ fn the_rod_pays_for_what_it_retracts_and_the_charge_waits_ten_ticks() {
 #[test]
 fn a_lead_binds_a_fence_knot_and_three_distances_decide_the_pull() {
     // Past twelve the lead breaks; twelve itself is still the elastic branch; the elastic branch
-    // subtracts BOTH bodies' widths (`@205-216`: the holder's then the leashed body's).
-    assert_eq!(items_law::leash_pull(12.0, 0.6, 0.6), items_law::LeashPull::Elastic, "twelve does not snap");
-    assert_eq!(items_law::leash_pull(12.0001, 0.6, 0.6), items_law::LeashPull::Snap);
-    assert_eq!(items_law::leash_pull(4.8, 0.6, 0.6), items_law::LeashPull::Close, "six less two 0.6-wide bodies");
-    assert_eq!(items_law::leash_pull(4.81, 0.6, 0.6), items_law::LeashPull::Elastic);
-    assert_eq!(items_law::leash_pull(5.1, 1.0, 0.0), items_law::LeashPull::Elastic, "the holder's width alone");
-    assert_eq!(items_law::leash_pull(5.1, 0.0, 1.0), items_law::LeashPull::Elastic, "and the leashed body's alone");
-    assert_eq!(items_law::leash_pull(5.1, 1.0, 1.0), items_law::LeashPull::Elastic);
-    assert_eq!(items_law::leash_pull(4.5, 1.0, 0.0), items_law::LeashPull::Close, "six less one width is five");
-    assert_eq!(items_law::leash_pull(4.5, 1.0, 1.0), items_law::LeashPull::Elastic, "six less both is four");
-    assert_eq!(items_law::leash_pull(0.0, 0.0, 0.0), items_law::LeashPull::Close);
+    // subtracts BOTH bodies' widths (`@205-216`: the holder's then the leashed body's), each a
+    // `float` widened by `f2d` with the subtraction in double — read through the one copy,
+    // `population::pull`. The old `items_law::leash_pull` took `f64` widths and answered `Close` at
+    // 4.8; the jar proves that wrong: 0.6f widens to 0.6000000238418579, so the slack is
+    // 4.7999999523162842 and 4.8 is already past it.
+    assert_eq!(population::pull(12.0, 0.6, 0.6), Pull::Elastic, "twelve does not snap");
+    assert_eq!(population::pull(12.0001, 0.6, 0.6), Pull::Snap);
+    assert_eq!(population::pull(4.8, 0.6, 0.6), Pull::Elastic, "0.6f widens past 0.6: the slack is under 4.8");
+    assert_eq!(population::pull(4.81, 0.6, 0.6), Pull::Elastic);
+    assert_eq!(population::pull(5.1, 1.0, 0.0), Pull::Elastic, "the holder's width alone");
+    assert_eq!(population::pull(5.1, 0.0, 1.0), Pull::Elastic, "and the leashed body's alone");
+    assert_eq!(population::pull(5.1, 1.0, 1.0), Pull::Elastic);
+    assert_eq!(population::pull(4.5, 1.0, 0.0), Pull::Close, "six less one width is five");
+    assert_eq!(population::pull(4.5, 1.0, 1.0), Pull::Elastic, "six less both is four");
+    assert_eq!(population::pull(0.0, 0.0, 0.0), Pull::Close);
     assert_eq!(items_law::LEASH_AREA, 32.0, "`leashableInArea`'s 32³ box");
 
     // `canHaveALeashAttachedTo`: `leashDistanceTo(e) <= 12 && canBeLeashed()`, the knot being no body.

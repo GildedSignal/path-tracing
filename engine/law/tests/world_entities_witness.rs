@@ -9,7 +9,7 @@
 //! whether a tick does anything, and the arithmetic that turns a distance into a damage.
 
 use law::effects::{EffectKind, MobEffectInstance};
-use law::math::JavaRandom;
+use law::math::{JavaRandom, RandomSource};
 use law::weather::Difficulty;
 use law::world_entities::*;
 use law::Vec3;

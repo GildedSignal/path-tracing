@@ -428,6 +428,8 @@ fn a_third_kind_is_a_row() {
         follow: 16.0,               // Mob.createMobAttributes FOLLOW_RANGE 16 over the attribute's 32
         step: 0.6,
         jump: 0.42f32 as f64,
+        safe_fall: 3.0,             // Attributes.SAFE_FALL_DISTANCE's default; Sheep.createAttributes adds no override
+        fall_mult: 1.0,             // Attributes.FALL_DAMAGE_MULTIPLIER's default; no override either
         width: 0.9,                 // EntityTypes.SHEEP sized(0.9f, 1.3f), eye 1.235f
         height: 1.3,
         eye: 1.235,

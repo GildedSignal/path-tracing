@@ -1,0 +1,16 @@
+# The item's water float at the guard: `ItemEntity.setFluidMovement @13-35` adds f2d(5.0E-4f) while
+# y < 0.05999999865889549d (0.06f widened) and 0.0 at or above it — a guard, not a cap — and the
+# tick's tail (@271-319) then scales the velocity by getAirDrag() (0.98f widened), so the net
+# first-tick vy is (y + rise) * 0.98. The item summoned at vy 0.0599 answers 0.0591920012 under the
+# guard, where a min-cap copy — Math.min(y + 5e-4, 0.06), which is `ExperienceOrb.setUnderwaterMovement`,
+# a different jar method ported in experience.rs — would answer 0.0588; the one summoned at 0.061
+# answers 0.0597800012 (no rise at or above the threshold) where the min-cap copy would again answer
+# 0.0588. Both items would read the same 0.0588 under the wrong copy and distinct values under the
+# jar's, so the trace discriminates. Gravity is not applied in water; x,z drag 0.99f widened, then 0.98.
+box -2 -2 -2 6 12 6
+ticks 20
+seed 1
+fill -1 0 -1 1 0 1 minecraft:stone
+fill -1 1 -1 1 10 1 minecraft:water
+at 0 cmd summon minecraft:item ~x 2 ~z {Item:{id:"minecraft:stone",count:1},Motion:[0.0d,0.0599d,0.0d]}
+at 0 cmd summon minecraft:item ~x 6 ~z {Item:{id:"minecraft:stone",count:1},Motion:[0.0d,0.061d,0.0d]}
