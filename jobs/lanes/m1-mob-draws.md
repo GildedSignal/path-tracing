@@ -18,6 +18,20 @@ random.
   after `travel` @617), and from tick 2 its velocity is exactly zero (`Entity.makeStuckInBlock`
   writes `stuckSpeedMultiplier = (0.8, 0.75, 0.8)` and `Entity.move` multiplies the movement by
   it, then `setDeltaMovement(ZERO)`).
+- **Falling-block knockback wired: cow_under_anvil ROSE (PASS, 427 lines).** The anvil lands in the
+  cow's own column, so `dealDefaultKnockback`'s non-projectile direction (source position less the
+  body's) is degenerate and the jar's `knockback` retries with four `nextDouble`s on the hurt
+  body's random before normalizing — nature's t34 velocity is exactly `|v| = 0.4` along that retry
+  direction (`vx 0.393`, `vz −0.074`, `vy = min(0.4, vy/2 + 0.4)`). The law applied the damage and
+  no knockback at all. Ported into the one funnel: `apply_living_hurt` takes a
+  `knockback: Option<(f64, f64)>` direction, applied in the landed arm after the damage and before
+  the death check and the hurt sound's cosmetic draws — the jar's order (`hurtServer` @352-367),
+  which matters because the retry draws must land before the cosmetic floats. The falling-block
+  site passes `Some((fb.pos − body))`; every other site passes `None`, its type being in
+  `NO_KNOCKBACK` (fire, lava, fall, berry, drown, cram, generic, explosion — tag read out of the
+  jar's data) or wired just after the funnel (projectiles, player attacks — draw-order equivalent
+  while their directions are not degenerate). Not modeled: `spear` alone among the player's blows
+  is in `NO_KNOCKBACK`; no scenario plays one.
 - **PanicGoal ported: mace_attack_cow, mace_attack_cow-min and spectral_arrow_glow ROSE.** The hurt
   cow panics: `PanicGoal.canUse` → `shouldPanic()` reads `getLastDamageSource().is(PANIC_CAUSES)`.
   The jar facts, all read off the 26.2 bytecode and data: `lastDamageSource` is written at
@@ -127,11 +141,12 @@ random.
 - **cmd_effect t1 (−27)**: the effects system (poison) is not ported — a frontier gap, not a
   draw-schedule bug. spectral_arrow_glow is no longer here: its root cause was the missing panic
   (above), and it ROSE with the port.
-- **cow_under_anvil t34 (vx)**: the knockback parameter on `apply_living_hurt` is still missing
-  (applied after damage before the cosmetic draws, passed from `tick_falling_blocks` and
-  `hurt_by_projectile`); the `bury`-at-the-kill half landed on claude/untangle inside
-  `apply_living_hurt` already. f6 measured the residual after that wiring as the cow's own random
-  divergence — this lane's target.
+- **cow_under_anvil t34 (vx) — FIXED by the falling-block knockback above** (ROSE, PASS). The root
+  cause was the missing `dealDefaultKnockback` on the falling-block hurt: the anvil lands in the
+  cow's column, the direction is degenerate, and the jar's retry spends four `nextDouble`s on the
+  cow's random — the residual f6 measured after its own wiring attempt (vx 0.198 vs nature's
+  0.393) was that wiring's own error, not the cow's random; with the retry inside the funnel
+  before the cosmetic draws, the whole 60-tick scenario matches.
 
 ## Verdicts
 
@@ -151,6 +166,10 @@ After the panic port: `INERT 8 PASS 583 FAIL 41; rose 3, fell 0` — **mace_atta
 (tnt_fuse_blast, shulker_bullet_levitate-min, spectral_arrow_glow-min/-min-min,
 strider_lava_walk-min, wolf_and_sheep-min, cmd_damage, berry_bush_hurt, powder_snow_sink-min), and
 strider_lava_walk's first parting stayed at t6 on_ground.
+After the falling-block knockback: `INERT 8 PASS 584 FAIL 40; rose 4, fell 0` against the committed
+baseline — **cow_under_anvil** rose on top of the panic port's three (the baseline predates both
+commits); relative to the panic commit only cow_under_anvil moved, and shulker_box_lid_lifts_cow's
+t33/t39 x partings are unchanged (its falling block is not the parting's cause).
 Full judge and `cargo test --release` (all suites, 0 failed) run before each commit.
 
 Tooling left untracked in jobs/lanes/ (per lane convention): lcgsteps.pl, rngdiff.pl, decode.pl,

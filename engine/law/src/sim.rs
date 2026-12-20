@@ -5929,8 +5929,12 @@ impl<'a, W: World> SimWorld<'a, W> {
                         let f = self.entities.flags[eidx.as_usize()];
                         if f.has(EntityFlags::ALIVE) && !f.has(EntityFlags::SPECTATOR) && self.entities.aabb(eidx).intersects(fbb) {
                             // `falling_block` (an anvil's `falling_anvil`, a stalactite's
-                            // `falling_stalactite`): none of the three is in `PANIC_CAUSES`.
-                            self.apply_living_hurt(index, dmg, false);
+                            // `falling_stalactite`): none of the three is in `PANIC_CAUSES`, and none
+                            // is in `NO_KNOCKBACK` — the landing knocks the body back along the
+                            // falling block's position less its own, degenerate (a retry on the
+                            // body's random) when it lands in the same column.
+                            let bp = self.entities.pos(eidx);
+                            self.apply_living_hurt(index, dmg, false, Some((fb.pos.x - bp.x, fb.pos.z - bp.z)));
                         }
                     }
                     if let CellState::Falling(FallingKind::Anvil {
@@ -6521,7 +6525,7 @@ impl<'a, W: World> SimWorld<'a, W> {
         }
     }
 
-    fn apply_living_hurt(&mut self, i: usize, amount: f32, panic: bool) -> bool {
+    fn apply_living_hurt(&mut self, i: usize, amount: f32, panic: bool, knockback: Option<(f64, f64)>) -> bool {
         let eidx = self.living_ids[i];
         let slot = eidx.as_usize();
         if !self.entities.flags[slot].has(EntityFlags::ALIVE) {
@@ -6565,6 +6569,30 @@ impl<'a, W: World> SimWorld<'a, W> {
         if raw > 0.0 {
             if let Some(m_idx) = mind_idx {
                 self.living_minds.get_mut(m_idx).expect("living mind").panic_memory = panic;
+            }
+        }
+        // `hurtServer` @352-367: `dealDefaultKnockback` runs in the landed arm only and is skipped
+        // for a source in `NO_KNOCKBACK`; it sits after the damage and before the death check and
+        // the hurt sound's draws, so a degenerate direction's retry draws on the body's random land
+        // before the cosmetic floats, as the jar's do. The direction is the source position less
+        // the body's (`dealDefaultKnockback`'s non-projectile branch); `None` is a source with no
+        // position or in `NO_KNOCKBACK` — fire, lava, fall, berry, drown, cram, generic, explosion.
+        if landed {
+            if let Some((dx, dz)) = knockback {
+                let kb_res = self.living_cold_ref(i).knockback_resistance;
+                let vel = self.entities.vel(eidx);
+                let on_ground = self.entities.flags[slot].has(EntityFlags::ON_GROUND);
+                if let Some(v) = crate::combat::living_knockback(
+                    vel,
+                    on_ground,
+                    0.4f32 as f64,
+                    dx,
+                    dz,
+                    kb_res,
+                    || self.entities.rng_mut(eidx).next_double_tagged(DrawKind::Physics),
+                ) {
+                    self.entities.set_vel(eidx, v);
+                }
             }
         }
         if self.entities.health[slot] == 0.0 {
@@ -7667,6 +7695,7 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// living hurt with what is left. The attacker class names the damage type family at this
     /// funnel, so it also names the panic membership: `Other` is the command's `generic` (not in
     /// `PANIC_CAUSES`), `Player` and `Explosion` are `player_attack` and `explosion` (both in).
+    /// Both played types are in `NO_KNOCKBACK`, so no knockback is owed here.
     pub fn hurt_living(&mut self, i: usize, amount: f32, attacker: crate::dragon::Attacker) -> bool {
         let amount = match self.living_dragon(i) {
             Some(d) => match crate::dragon::hurt(d.phase, crate::dragon::BODY, crate::dragon::Blow::Other, attacker, amount) {
@@ -7675,7 +7704,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             },
             None => amount,
         };
-        self.apply_living_hurt(i, amount, attacker != crate::dragon::Attacker::Other)
+        self.apply_living_hurt(i, amount, attacker != crate::dragon::Attacker::Other, None)
     }
 
     /// `LivingEntity.hurtServer` from a projectile's direct hit: [`Self::apply_living_hurt`], and when
@@ -7684,8 +7713,11 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// z), whose degenerate retry draws on the body's random. Every projectile wired here takes a
     /// damage type in `PANIC_CAUSES` — the arrow's `arrow`, the shulker bullet's `mob_projectile` —
     /// so the hurt panics; a projectile whose type is not (a llama's `spit`) is a parameter away.
+    /// The knockback runs here just after the funnel rather than inside it, which is draw-order
+    /// equivalent while the direction is not degenerate; the falling block's is inside, where a
+    /// same-column landing makes it degenerate.
     fn hurt_by_projectile(&mut self, t: usize, amount: f32, motion: Vec3) -> bool {
-        let landed = self.apply_living_hurt(t, amount, true);
+        let landed = self.apply_living_hurt(t, amount, true, None);
         if landed {
             let eidx = self.living_ids[t];
             let kb_res = self.living_cold_ref(t).knockback_resistance;
@@ -8024,8 +8056,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             if fire > 0 {
                 let in_lava = self.fluid_tracker(self.entities.aabb(eidx), FluidKind::Lava).0 > 0.0;
                 if fire % 20 == 0 && !in_lava {
-                    // `Entity.baseTick`'s fire hurt is `on_fire`, which is in `PANIC_CAUSES`.
-                    self.apply_living_hurt(i, 1.0, true);
+                    // `Entity.baseTick`'s fire hurt is `on_fire`, which is in `PANIC_CAUSES` and in
+                    // `NO_KNOCKBACK`.
+                    self.apply_living_hurt(i, 1.0, true, None);
                 }
                 self.entities.set_fire_ticks(eidx, fire - 1);
             }
@@ -8163,8 +8196,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 self.entities.set_yaw(eidx, yaw);
                 self.entities.set_fall_distance(eidx, if on_ground { 0.0 } else { fall });
                 if fall_damage >= 1.0 {
-                    // `fall` is not in `PANIC_CAUSES`.
-                    self.apply_living_hurt(i, fall_damage, false);
+                    // `fall` is in neither `PANIC_CAUSES` nor knockback's way: it is in
+                    // `NO_KNOCKBACK`.
+                    self.apply_living_hurt(i, fall_damage, false, None);
                 }
                 // The mind is the body: what the move did to the box is what the next tick's
                 // navigation, move control and gate read.
@@ -8231,8 +8265,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                             if matches!(fluid.kind, FluidKind::Lava { .. }) {
                                 let next_fire = self.entities.fire_ticks[slot].max(crate::mob::LAVA_FIRE_TICKS);
                                 self.entities.set_fire_ticks(eidx, next_fire);
-                                // `lava` is in `PANIC_CAUSES` — a body hurt by the fluid panics.
-                                if self.apply_living_hurt(i, 4.0, true) && self.entities.flag(self.living_ids[i], EntityFlags::ALIVE) {
+                                // `lava` is in `PANIC_CAUSES` — a body hurt by the fluid panics — and in `NO_KNOCKBACK`.
+                                if self.apply_living_hurt(i, 4.0, true, None) && self.entities.flag(self.living_ids[i], EntityFlags::ALIVE) {
                                     self.entities.rng_mut(eidx).next_float_tagged(DrawKind::Cosmetic);
                                 }
                                 continue;
@@ -8240,8 +8274,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                             match block.inside {
                                 Inside::BerryBush { hurt: true } => {
                                     if crate::growth::berry_hurts(self.cell(pos), moved) && self.entities.flag(self.living_ids[i], EntityFlags::ALIVE) {
-                                        // `sweet_berry_bush` is not in `PANIC_CAUSES`.
-                                        self.apply_living_hurt(i, 1.0, false);
+                                        // `sweet_berry_bush` is in neither `PANIC_CAUSES` nor out of `NO_KNOCKBACK`.
+                                        self.apply_living_hurt(i, 1.0, false, None);
                                     }
                                 }
                                 Inside::Honey => {
@@ -8285,8 +8319,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             if water_sensitive && self.entities.flag(self.living_ids[i], EntityFlags::ALIVE) {
                 let in_water = self.fluid_tracker(self.entities.aabb(eidx), FluidKind::Water).0 > 0.0;
                 if in_water {
-                    // The water-sensitivity hurt is `drown`, which is not in `PANIC_CAUSES`.
-                    self.apply_living_hurt(i, 1.0, false);
+                    // The water-sensitivity hurt is `drown`, in neither `PANIC_CAUSES` nor out of
+                    // `NO_KNOCKBACK`.
+                    self.apply_living_hurt(i, 1.0, false, None);
                     if hurt_teleport_roll > 0
                         && self.entities.rng_mut(eidx).next_int_tagged(hurt_teleport_roll as i32, DrawKind::Physics) != 0
                     {
@@ -8377,8 +8412,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                     self.entities.rng[slot] = rng_copy;
                 }
                 if let Some(dmg) = cram_dmg {
-                    // `cramming` is not in `PANIC_CAUSES`.
-                    self.apply_living_hurt(i, dmg, false);
+                    // `cramming` is in neither `PANIC_CAUSES` nor out of `NO_KNOCKBACK`.
+                    self.apply_living_hurt(i, dmg, false, None);
                     cram_events += 1;
                 }
                 self.entities.set_vel(eidx, me.velocity);
@@ -9709,8 +9744,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         let damage = crate::combat::resolve_player_attack(input, || 0.0).total_damage;
         let attacker_pos = player.state.position;
         // The player's blow is `player_attack` (a mace's `mace_smash`, a spear's `spear`) — all
-        // three in `is_player_attack`, which is in `PANIC_CAUSES`.
-        let landed = self.apply_living_hurt(target, damage, true);
+        // three in `is_player_attack`, which is in `PANIC_CAUSES`. The knockback below is wired
+        // after the funnel; `spear` alone is in `NO_KNOCKBACK`, a distinction no scenario plays.
+        let landed = self.apply_living_hurt(target, damage, true, None);
         let mut rng_copy = self.entities.rng[slot];
         // `LivingEntity.hurtServer` → `dealDefaultKnockback@0-103`: the hurt itself knocks the target
         // back at `0.4` along `sourcePosition − target` (the non-projectile branch, `@55-88`), reading
