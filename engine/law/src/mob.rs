@@ -169,6 +169,10 @@ pub struct Row {
     /// `Attributes.FALL_DAMAGE_MULTIPLIER`, read by `LivingEntity.calculateFallDamage`: the attribute's
     /// default is 1.0; the horse family and the camel override it at 0.5.
     pub fall_mult: f64,
+    /// `Attributes.MAX_HEALTH`, which `LivingEntity.<init>` writes into `health` (`this.health =
+    /// this.getMaxHealth()`), so a fresh body starts at its kind's own value — the cow's 10, the
+    /// chicken's 4 — and not at the attribute default's 20. The census column is `max_health`.
+    pub health: f64,
     /// `EntityTypes.<kind>.sized(width, height)`.
     pub width: f32,
     pub height: f32,
@@ -299,6 +303,7 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         jump: f64::from_bits(bits(row, column(b"jump_strength"))),
         safe_fall: f64::from_bits(bits(row, column(b"safe_fall_distance"))),
         fall_mult: f64::from_bits(bits(row, column(b"fall_damage_multiplier"))),
+        health: f64::from_bits(bits(row, column(b"max_health"))),
         width: f32::from_bits(bits(row, column(b"width")) as u32),
         height: f32::from_bits(bits(row, column(b"height")) as u32),
         eye: f32::from_bits(bits(row, column(b"eye")) as u32),

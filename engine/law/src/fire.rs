@@ -56,6 +56,15 @@ pub fn climb(age: i32, draw: i32, (_, divisor): (i32, i32)) -> i32 {
 /// is raining and rain reaches the cell (`tick@83-95`), never over an infiniburn floor (`@77-79`).
 pub const RAIN: (f32, f32) = (0.2, 0.03);
 
+/// `DimensionType.infiniburn` at the cell below the fire — the tag each dimension type names
+/// (`data/minecraft/dimension_type/*.json`): the overworld's and the nether's is
+/// `#minecraft:infiniburn_overworld` (netherrack, magma block), and the End's
+/// `#minecraft:infiniburn_end` adds bedrock (`data/minecraft/tags/block/infiniburn_*.json`).
+/// `end` is the level being the End.
+pub fn infiniburn_below(end: bool, below_block: &str) -> bool {
+    matches!(below_block, "netherrack" | "magma_block") || (end && below_block == "bedrock")
+}
+
 pub fn rain_puts_out(age: i32, next_float: f32) -> bool {
     next_float < RAIN.0 + age as f32 * RAIN.1
 }

@@ -540,6 +540,9 @@ fn a_player_standing_in_fire_buys_the_level_one_draw_a_tick() {
     let mut base = ground();
     pad(&mut base);
     let mut world = SimWorld::new(&base);
+    // The harness's boot gamerule (Nature.java): with `advance_weather` true a fresh sky primes
+    // its two timers on the first tick — two level draws this test does not measure.
+    world.advance_weather = false;
     world.set_seed(3);
     world.player = Some(SimPlayer::at(Vec3::new(0.5, 1.0, 0.5), 0.0, 0.0));
     world.set_cell_raw([0, 1, 0], BlockId::of("fire").default_state());

@@ -127,6 +127,22 @@ pub const fn spawn(pos: [i32; 3]) -> Vec3 {
     Vec3::new(pos[0] as f64 + 0.5, pos[1] as f64, pos[2] as f64 + 0.5)
 }
 
+/// `PrimedTnt.<init>(Level, double, double, double, LivingEntity)@17-56` — the constructor a
+/// block prime runs, as opposed to the command's `(EntityType, Level)` one, which draws nothing:
+/// one `nextDouble` on the **level's** random for the angle (`* 6.2831854820251465`, the float
+/// `2π` widened), then `setDeltaMovement(-sin(a) * 0.02, 0.20000000298023224, -cos(a) * 0.02)` —
+/// the float `0.2` widened — and `setFuse(80)`.
+pub const PRIME_ANGLE_SCALE: f64 = 6.2831854820251465;
+pub const PRIME_PUSH_FLAT: f64 = 0.02;
+pub const PRIME_PUSH_UP: f64 = 0.20000000298023224;
+
+/// The constructor's push for one `nextDouble` draw, in the jar's arithmetic order.
+#[inline]
+pub fn prime_push(draw: f64) -> Vec3 {
+    let angle = draw * PRIME_ANGLE_SCALE;
+    Vec3::new(-angle.sin() * PRIME_PUSH_FLAT, PRIME_PUSH_UP, -angle.cos() * PRIME_PUSH_FLAT)
+}
+
 /// `Entity.getY(0.0625)` for a `0.98` body: where the burst is measured from.
 #[inline]
 pub fn explosion_centre(pos: Vec3) -> Vec3 {
