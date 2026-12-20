@@ -2,11 +2,11 @@
 //! `jobs/law-26.3/diff.md` confirmed, each driven at both DataVersions.
 //!
 //! `oracles/nature` plays 26.2 (`cell::DATA_VERSION` = 4903), so every path the judge reaches is the
-//! 26.2 gate: `travel` is `travel_at(BUILD_DELTA)` and `pearl_tick` is `pearl_tick_at(DATA_VERSION)`.
+//! 26.2 gate: the default is `travel_in(BUILD_DELTA, ..)` and `pearl_tick` is `pearl_tick_at(DATA_VERSION)`.
 //! `Delta::at(5023)` is what the same body does on the 26.3 jar; every gate is a row of the scar
 //! table `SCARS`, and no file but that table compares a data version.
 
-use law::basis::body::{pushable, travel, travel_at, Fluid as Medium, Moved};
+use law::basis::body::{pushable, travel_in, Fluid as Medium, Moved};
 use law::basis::cell::DATA_VERSION;
 use law::basis::sweep::{entity_query, shapes, Delta, Flag, BUILD_DELTA, SCARS};
 use law::pearl::{pearl_tick_at, PearlState};
@@ -124,7 +124,7 @@ fn the_bounce_floor_is_strict_on_26_2_and_inclusive_on_26_3() {
     let fall = Vec3::new(0.0, -GRAVITY, 0.0);
     let run = |delta: Delta| {
         let (mut p, mut v) = (Vec3::new(0.5, 64.5, 0.5), fall);
-        let m = travel_at(delta, &mut p, &mut v, Medium::Air, 1.0, |d| Vec3::new(d.x, -0.0784, d.z), |_| 1.0, |_| (1.0, false));
+        let m = travel_in(delta, &mut p, &mut v, Medium::Air, 1.0, false, None, |d| Vec3::new(d.x, -0.0784, d.z), |_| 1.0, |_| (1.0, false), |_| false);
         (m, v)
     };
     let (two, v_two) = run(Delta::at(V26_2));
@@ -136,7 +136,7 @@ fn the_bounce_floor_is_strict_on_26_2_and_inclusive_on_26_3() {
 
     // The judge's entry point is the table's release, and it bounces exactly as that delta does.
     let (mut p, mut v) = (Vec3::new(0.5, 64.5, 0.5), fall);
-    travel(&mut p, &mut v, Medium::Air, 1.0, |d| Vec3::new(d.x, -0.0784, d.z), |_| 1.0, |_| (1.0, false));
+    travel_in(BUILD_DELTA, &mut p, &mut v, Medium::Air, 1.0, false, None, |d| Vec3::new(d.x, -0.0784, d.z), |_| 1.0, |_| (1.0, false), |_| false);
     let table = if BUILD_DELTA.bounce_at_gravity { v_three.y } else { v_two.y };
     assert_eq!(v.y.to_bits(), table.to_bits(), "the default is the table's release");
 }

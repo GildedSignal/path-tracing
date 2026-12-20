@@ -7,11 +7,10 @@
 //! for counters, `ray` for the cells crossed). Every damage goes through one `hurt`.
 use crate::{
     basis::{
-        body::{input_vector, AffineBody, Moved, LIVING},
+        body::{Fluid, Moved, LIVING},
         clock::{self, COOLDOWN},
         meta::{
-            CLIMBABLE_CLAMP_SPEED, FLUID_FALLING_FIXED_POINT_THRESHOLD,
-            FLUID_FALLING_REF_VY, FLUID_MIN_PUSH_NORM, HORIZONTAL_VELOCITY_SNAP_SQR,
+            FLUID_MIN_PUSH_NORM, HORIZONTAL_VELOCITY_SNAP_SQR,
             MINOR_HORIZONTAL_COLLISION_ANGLE_RAD, MINOR_HORIZONTAL_COLLISION_MIN_SQR,
             SWIM_LOOK_PITCH_BRANCH, VERTICAL_VELOCITY_SNAP,
         },
@@ -380,8 +379,8 @@ fn gravity(s: &PlayerState, vy: f64) -> f64 {
     if vy <= 0.0 && s.profile.slow_falling { s.profile.gravity.min(0.01) } else { s.profile.gravity }
 }
 
-// Player.travel; LivingEntity.travel
-fn travel<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, climb_cache: &mut (BlockPos, bool))
+// Player.travel; LivingEntity.travel (`basis::body::travel`, the player's answers below)
+fn travel<'w, W: World>(s: &mut PlayerState, world: &'w W, movement: Vec3, climb_cache: &mut (BlockPos, bool))
     -> Result<MovedBlocks<'w>, Refusal> {
     if s.swimming {
         let look_y = -(math::sin_cos_degrees(s.input.pitch).0 as f64);
@@ -391,15 +390,49 @@ fn travel<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, climb_
         }
     }
     let flying_vy = s.flying.then_some(s.velocity.y);
-    let result = if !s.flying && (s.in_water || s.in_lava) { travel_fluid(s, world, movement, climb_cache)? }
-        else if s.fall_flying && !climbable_cached(s, world, climb_cache) { glide(s, world)? }
+    let medium = if s.flying { Fluid::Air } else if s.in_water { Fluid::Water } else if s.in_lava { Fluid::Lava { shallow: s.lava_height <= 0.4 } } else { Fluid::Air };
+    let result = if medium == Fluid::Air && s.fall_flying && !climbable_cached(s, world, climb_cache) { glide(s, world)? }
         else {
-            let result = travel_air(s, world, movement, climb_cache)?;
-            if s.fall_flying { s.fall_flying = false; }
+            let result = crate::basis::body::travel(&mut Traveling { s, world, climb_cache }, medium, movement)?;
+            if medium == Fluid::Air && s.fall_flying { s.fall_flying = false; }
             result
         };
     if let Some(vy) = flying_vy { s.velocity.y = vy * 0.6; }
     Ok(result)
+}
+
+/// The player as `LivingEntity.travel` asks it: its abilities, effects and attributes, the climb
+/// cache, and `Entity.move` with its world.
+struct Traveling<'a, 'w, W> { s: &'a mut PlayerState, world: &'w W, climb_cache: &'a mut (BlockPos, bool) }
+impl<'w, W: World> crate::basis::body::Traveller for Traveling<'_, 'w, W> {
+    type Moved = MovedBlocks<'w>;
+    type Refusal = Refusal;
+    fn velocity(&mut self) -> &mut Vec3 { &mut self.s.velocity }
+    fn y(&self) -> f64 { self.s.position.y }
+    fn yaw(&self) -> f32 { self.s.input.yaw }
+    fn on_ground(&self) -> bool { self.s.on_ground }
+    fn horizontal_collision(&self) -> bool { self.s.horizontal_collision }
+    fn speed(&self) -> f32 { self.s.speed }
+    fn flying_speed(&self) -> f32 { air_speed(self.s) }
+    fn sprinting(&self) -> bool { self.s.sprinting }
+    fn water_efficiency(&self) -> f32 { self.s.profile.water_movement_efficiency }
+    fn dolphins_grace(&self) -> bool { self.s.profile.dolphins_grace }
+    fn gravity(&self, vy: f64) -> f64 { gravity(self.s, vy) }
+    fn levitation(&self) -> Option<u8> { self.s.profile.levitation }
+    fn friction_modifier(&self) -> f32 { self.s.profile.friction_modifier }
+    fn air_drag_modifier(&self) -> f32 { self.s.profile.air_drag_modifier }
+    fn ground_friction(&mut self) -> f32 { on_pos_block(self.s, self.world, 0.500001).1.friction }
+    fn climbable(&mut self) -> bool { climbable_cached(self.s, self.world, self.climb_cache) }
+    fn on_climb(&mut self) { self.s.fall_distance = 0.0; }
+    fn holds(&mut self) -> bool { !self.world.hook_block(block_pos(self.s.position)).scaffolding && self.s.shift_key_down }
+    fn jumping(&self) -> bool { self.s.input.jump }
+    fn walks_on_powder_snow(&self) -> bool { self.s.was_in_powder_snow && self.s.profile.leather_boots }
+    fn moves(&mut self, wanted: Vec3) -> Result<(MovedBlocks<'w>, f32), Refusal> { move_body(self.s, self.world, wanted) }
+    fn free(&mut self, offset: Vec3) -> bool {
+        let lifted = self.s.bounding_box().moved(offset);
+        self.world.no_collision(lifted, CollisionContext::of(self.s)) && !crate::basis::body::any_liquid(self.world, lifted)
+    }
+    fn observe(&self, stroke: f64, drag: f32, stuck: f32) { self.world.observe_travel(stroke, drag_after(stuck, drag), stuck); }
 }
 
 // LivingEntity.travelFallFlying: the elytra kernel, then the wall's hit.
@@ -417,74 +450,6 @@ fn glide<'w>(s: &mut PlayerState, world: &'w impl World) -> Result<MovedBlocks<'
 /// Player.getFlyingSpeed: the acceleration off the ground.
 pub fn air_speed(s: &PlayerState) -> f32 {
     if s.flying && !s.profile.riding { s.profile.flying_speed * if s.sprinting { 2.0f32 } else { 1.0 } } else if s.sprinting { 0.025999999f32 } else { 0.02f32 }
-}
-
-// LivingEntity.travelInAir; handleRelativeFrictionAndCalculateMovement; handleOnClimbable
-fn travel_air<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, climb_cache: &mut (BlockPos, bool))
-    -> Result<MovedBlocks<'w>, Refusal> {
-    let f = if s.on_ground {
-        math::modified_friction(on_pos_block(s, world, 0.500001).1.friction, s.profile.friction_modifier)
-    } else {
-        1.0
-    };
-    let acceleration = if !s.on_ground { air_speed(s) } else if f as f64 > 0.6 { s.speed * (0.21600002f32 / (f * f * f)) } else { s.speed };
-    s.velocity = s.velocity.plus(input_vector(movement, acceleration, s.input.yaw));
-    if climbable_cached(s, world, climb_cache) {
-        s.fall_distance = 0.0;
-        let c = CLIMBABLE_CLAMP_SPEED;
-        let v = &mut s.velocity;
-        (v.x, v.z, v.y) = (v.x.clamp(-c, c), v.z.clamp(-c, c), v.y.max(-c));
-        if v.y < 0.0 && !world.hook_block(block_pos(s.position)).scaffolding && s.shift_key_down { s.velocity.y = 0.0; }
-    }
-    let (result, stuck) = move_body(s, world, s.velocity)?;
-    let m = s.profile.air_drag_modifier;
-    let row = AffineBody { air_drag: math::modified_friction(LIVING.air_drag, m), drag_y: math::modified_friction(LIVING.drag_y, m), ..LIVING };
-    world.observe_travel(movement.z * acceleration as f64, drag_after(stuck, f * row.air_drag), stuck);
-    s.velocity = row.after_move(s.velocity, f, |v| {
-        let pre_bump_vy = v.y;
-        if (s.horizontal_collision || s.input.jump) && (climbable_cached(s, world, climb_cache) || s.was_in_powder_snow && s.profile.leather_boots) { v.y = 0.2; }
-        // The unloaded-chunk fallback of travelInAir is client-only: the server goes to gravity.
-        v.y = match s.profile.levitation { Some(amp) => v.y + (0.05 * ((amp as i32 + 1) as f64) - v.y) * 0.2, None => v.y - gravity(s, pre_bump_vy) };
-    });
-    Ok(result)
-}
-
-// LivingEntity.travelInFluid; travelInWater; travelInLava; getFluidFallingAdjustedMovement
-fn travel_fluid<'w>(s: &mut PlayerState, world: &'w impl World, movement: Vec3, climb_cache: &mut (BlockPos, bool))
-    -> Result<MovedBlocks<'w>, Refusal> {
-    let falling = s.velocity.y <= 0.0;
-    let g = gravity(s, s.velocity.y);
-    let old_y = s.position.y;
-    let fall_adjust = |s: &mut PlayerState| if g != 0.0 && !s.sprinting {
-        let y = s.velocity.y - g / 16.0;
-        s.velocity.y = if falling && (s.velocity.y - FLUID_FALLING_REF_VY).abs() >= FLUID_FALLING_FIXED_POINT_THRESHOLD && y.abs() < FLUID_FALLING_FIXED_POINT_THRESHOLD { -FLUID_FALLING_FIXED_POINT_THRESHOLD } else { y };
-    };
-    let result = if s.in_water {
-        let (mut drag, mut acceleration) = (if s.sprinting { 0.9f32 } else { 0.8f32 }, 0.02f32);
-        let efficiency = s.profile.water_movement_efficiency * if s.on_ground { 1.0 } else { 0.5 };
-        if efficiency > 0.0 { drag += (0.54600006f32 - drag) * efficiency; acceleration += (s.speed - acceleration) * efficiency; }
-        if s.profile.dolphins_grace { drag = 0.96f32; }
-        s.velocity = s.velocity.plus(input_vector(movement, acceleration, s.input.yaw));
-        let (result, stuck) = move_body(s, world, s.velocity)?;
-        if s.horizontal_collision && climbable_cached(s, world, climb_cache) { s.velocity.y = 0.2; }
-        // The same row as air travel: what the stroke adds, and the water's inertia.
-        world.observe_travel(movement.z * acceleration as f64, drag_after(stuck, drag), stuck);
-        s.velocity = s.velocity.multiply(Vec3::new(drag as f64, 0.8f32 as f64, drag as f64));
-        fall_adjust(s);
-        result
-    } else {
-        s.velocity = s.velocity.plus(input_vector(movement, 0.02, s.input.yaw));
-        let (result, stuck) = move_body(s, world, s.velocity)?;
-        world.observe_travel(movement.z * 0.02, drag_after(stuck, 0.5), stuck);
-        if s.lava_height <= 0.4 { s.velocity = s.velocity.multiply(Vec3::new(0.5, 0.8f32 as f64, 0.5)); fall_adjust(s); }
-        else { s.velocity = s.velocity.scale(0.5); }
-        if g != 0.0 { s.velocity.y += -g / 4.0; }
-        result
-    };
-    let v = s.velocity;
-    let lifted = s.bounding_box().moved(Vec3::new(v.x, v.y + 0.6f32 as f64 - s.position.y + old_y, v.z));
-    if s.horizontal_collision && world.no_collision(lifted, CollisionContext::of(s)) && !crate::basis::body::any_liquid(world, lifted) { s.velocity.y = 0.3f32 as f64; }
-    Ok(result)
 }
 
 // Player.canPlayerFitWithinBlocksAndEntitiesWhen
