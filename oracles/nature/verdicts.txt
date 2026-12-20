@@ -117,6 +117,7 @@ berry_bush_hurt.txt FAIL
 berry_bush_pick.txt FAIL
 beside_lava.txt PASS
 beside_water.txt PASS
+blaze_hover_draw.txt FAIL
 blaze_still-min.txt PASS
 blaze_still.txt PASS
 boat_drop.txt PASS
@@ -195,6 +196,7 @@ chipped_anvil_h16.txt PASS
 chipped_anvil_h2.txt PASS
 chipped_anvil_h40.txt PASS
 chipped_anvil_h5.txt PASS
+chiseled_bookshelf_book-min.txt FAIL
 chiseled_bookshelf_book.txt FAIL
 cmd_damage-min.txt PASS
 cmd_damage.txt PASS
@@ -230,6 +232,7 @@ copper_oxidation_lone_blocks.txt INERT
 corner.txt PASS
 cow_drop_3-min.txt PASS
 cow_drop_3.txt PASS
+cow_fall_price.txt PASS
 cow_fling-min.txt FAIL
 cow_fling.txt PASS
 cow_idle_400.txt PASS
@@ -335,14 +338,18 @@ gravel_short_drop.txt PASS
 gravel_through_water_column-min.txt PASS
 gravel_through_water_column.txt PASS
 growth_bamboo_bonemeal.txt FAIL
+growth_berry_bonemeal-min.txt FAIL
 growth_berry_bonemeal.txt FAIL
+growth_cocoa_bonemeal-min.txt FAIL
 growth_cocoa_bonemeal.txt FAIL
 growth_wheat_bonemeal.txt FAIL
 half_way_contact.txt PASS
+honey_edge_slide-min.txt FAIL
 honey_edge_slide.txt FAIL
 honey_land_stick.txt PASS
 honeycomb_waxes_copper-min.txt PASS
 honeycomb_waxes_copper.txt PASS
+horse_cow_passenger-min.txt FAIL
 horse_cow_passenger.txt FAIL
 infinite_source.txt PASS
 inside_obstructed.txt PASS
@@ -359,6 +366,7 @@ item_on_ice-min.txt PASS
 item_on_ice.txt PASS
 item_two_drops.txt PASS
 item_wall_in_the_cell.txt PASS
+item_water_float_cap.txt PASS
 ladder_beside_change.txt PASS
 ladder_wall_gone.txt PASS
 lava_against_doors.txt PASS
@@ -447,6 +455,7 @@ player_zombie_two_hits-min.txt PASS
 player_zombie_two_hits.txt FAIL
 powder_red_source.txt PASS
 powder_snow_player_freeze.txt PASS
+powder_snow_sink-min.txt FAIL
 powder_snow_sink.txt FAIL
 powder_white_pool.txt PASS
 pull_sand_under_head.txt PASS
@@ -472,6 +481,7 @@ repeater_delay_2.txt PASS
 repeater_delay_3.txt PASS
 repeater_delay_4.txt PASS
 repeater_locked.txt PASS
+rod_reel_ground.txt FAIL
 sand_deep_water_column.txt PASS
 sand_grid_25.txt PASS
 sand_h1.txt PASS
@@ -489,6 +499,7 @@ sand_onto_torch.txt PASS
 sand_through_water.txt PASS
 sand_tower_10.txt PASS
 scaffolding_column_fall.txt FAIL
+scaffolding_distance_relax-min.txt FAIL
 scaffolding_distance_relax.txt FAIL
 sheep_still-min.txt PASS
 sheep_still.txt PASS
@@ -522,6 +533,7 @@ step_up.txt PASS
 sticky_pull.txt PASS
 sticky_zero_tick-min.txt PASS
 sticky_zero_tick.txt PASS
+strider_lava_walk-min.txt FAIL
 strider_lava_walk.txt FAIL
 suspicious_sand_h1-min.txt PASS
 suspicious_sand_h1.txt PASS
