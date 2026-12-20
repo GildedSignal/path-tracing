@@ -115,7 +115,8 @@ beacon_three_levels_strength-min.txt INERT
 beacon_three_levels_strength.txt PASS
 bell_lever.txt PASS
 berry_bush_hurt.txt PASS
-berry_bush_pick.txt FAIL
+berry_bush_pick.txt PASS
+berry_bush_sheep_hurt.txt FAIL
 beside_lava.txt PASS
 beside_water.txt PASS
 blaze_hover_draw-min.txt PASS
@@ -356,6 +357,7 @@ half_way_contact.txt PASS
 honey_edge_slide-min.txt PASS
 honey_edge_slide.txt PASS
 honey_land_stick.txt PASS
+honey_pig_slide.txt PASS
 honeycomb_waxes_copper-min.txt PASS
 honeycomb_waxes_copper.txt PASS
 horse_cow_passenger-min.txt FAIL
@@ -467,6 +469,7 @@ player_walk.txt PASS
 player_zombie_two_hits-min.txt PASS
 player_zombie_two_hits.txt FAIL
 powder_red_source.txt PASS
+powder_snow_pig_sink.txt PASS
 powder_snow_player_freeze.txt PASS
 powder_snow_sink-min.txt PASS
 powder_snow_sink.txt FAIL
