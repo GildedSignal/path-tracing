@@ -77,19 +77,38 @@ random.
 
 ## Root causes found for the remaining mob-random partings (not yet fixed)
 
-- **skeleton_in_daylight t11**: f3 measured the RNG matching through tick 10, then nature taking
-  9 steps where the law takes 38 on the whole turn t10→11 — nature's `FleeSunGoal.getHidePos`
-  returns **early** at t11 (a candidate satisfies the jar's keep condition), while the law's model
-  spends all thirty draws every time because it reads `getWalkTargetValue` as 0.0 for every kind
-  and `canSeeSky` as the only other gate. The jar's actual keep condition is unread — read
-  `FleeSunGoal.getHidePos` bytecode before touching the law's `Rule::FleeSun` arm. noActionTime at
-  t11 is 33, so it is not the stroll gate.
-- **mace_attack_cow t26 (−30 steps, cow's own random) and -min**: new since g2's mace wiring landed
-  (the parting was x at t25 before). The count fits one `RandomPos` search exactly (10 candidates
-  × 3 `nextInt`s): **hypothesis, unverified** — the hurt cow panics and nature's `PanicGoal`
-  (omitted from `GRAZER` as a no-draw goal) draws its search; the law has no panic slot and no
-  hurt-memory state (`lastHurtByMob`) for `shouldPanic` to read. Reading `PanicGoal` bytecode and
-  wiring hurt-memory is the work; the panic's run movement must match too.
+- **skeleton_in_daylight t11 — root cause found: the law's light model, not the goal model.**
+  `Monster` overrides `getWalkTargetValue(pos)` to `-(getLightLevelDependentMagicValue(pos) − 0.5)`,
+  so `FleeSunGoal.getHidePos` keeps the first candidate that is **not sky-visible AND bright**
+  (magic > 0.5, brightness ≥ 13) and returns early — the law's comment ("`getWalkTargetValue` is
+  0.0 for every kind") is wrong for every Monster. The instrumented harness shows nature's
+  `FleeSunGoal` (prio 3) **running from t9** and `RestrictSunGoal` (prio 2) from t1 — nature kept a
+  candidate on t9's whole turn after spending all thirty draws (the last candidate), started, and
+  moved; the law's `Rule::FleeSun` never keeps one. The kept candidates are cells **under the
+  platform edge, side-lit through the rim** (bright ≥ 13 with a block overhead) — exactly the
+  horizontal sky-light propagation the law's `sky_level` declares it does not carry ("the closure
+  that lights a shadow from its rim"). Porting this needs a real light-propagation model, not a
+  goal-arm edit; it is the law's acknowledged light frontier, not a draw-schedule bug. Also seen in
+  the trace: nature's noActionTime resets at t2 and t6 (fire hurts — `hurtServer`'s reset, already
+  ported) and grows +3/tick otherwise (the noActionTime fix).
+- **mace_attack_cow t26 (−30 steps, cow's own random) and -min — root cause verified, port not
+  started.** The hurt cow panics: `PanicGoal.canUse` → `shouldPanic()` reads
+  `getLastDamageSource().is(PANIC_CAUSES)`; the player's mace smash is `mace_smash` ∈
+  `is_player_attack` ⊆ `PANIC_CAUSES` (all three read out of the jar's data). Not on fire, so
+  `findRandomPosition()` → `DefaultRandomPos.getPos(mob, 5, 4)` — ten candidates × three
+  `nextInt`s = **exactly the 30 missing steps**. The law omits panic from `GRAZER` and carries no
+  last-damage-source state. Jar facts for the port: flags MOVE only; cow's slot is priority 1 at
+  speed 2.0 (`AbstractCow.registerGoals`); `start` = `navigation.moveTo(posX, posY, posZ,
+  speedModifier)`; `canContinueToUse` = `!navigation.isDone()`; on fire it first `lookForWater(5)`
+  (deterministic, no draws; water pos taken as raw block coords); `lastDamageSource` is set late in
+  `hurtServer` (@451, after the invulnerability gate), so only landed hurts replace it and it
+  persists until the next landed hurt. Port shape: a `panic_memory` bool on `Mob` set from every
+  landed hurt per its damage type's tag membership (`apply_living_hurt` funnel — ~10 call sites in
+  sim.rs plus the `hurt_living`/`hurt_by_projectile`/`hurt_end_crystal` wrappers; true for fire,
+  lava, projectiles, melee/player attacks, explosions; false for fall, falling block, cram, berry,
+  drown), read into `Senses` for a `Rule::Panic { speed_modifier }` (can_use = memory ∧
+  `random_pos(world, pos, 5, 4, false, r)`; start/continues/stop as Stroll's), and
+  `slot(1, MOVE, Rule::Panic { speed_modifier: 2.0 })` ahead of GRAZER's stroll.
 - **powder_snow_sink t160 (−2 steps)**: new since g1's powder-snow stuck landed (was y at t11).
   Cause unread.
 - **wolf_and_sheep**: now position partings (wolf x t11, sheep x t16 — the law's mobs move when
@@ -111,12 +130,14 @@ random.
 Lane start (old base): `INERT 8 PASS 547 FAIL 65; rose 0, fell 0`.
 Pre-rebase tip (old base): `INERT 8 PASS 552 FAIL 60; rose 5, fell 0`.
 **Rebased onto claude/untangle** (g1's berry/stuck wiring kept; the one-body fold's accessors
-adapted — the noActionTime hunks applied unchanged, the strider commit applied clean): first
-commit carries only the hunt bound + look delay (`rose 0, fell 0` on its own), then noActionTime,
-then the strider schedule. After the rebase: `INERT 8 PASS 574 FAIL 50; rose 4, fell 0` —
-**blaze_hover_draw**, **blaze_hover_draw-min**, **zombie_into_water** and **strider_lava_walk-min**
-rose again on the new base (berry_bush_hurt is already PASS there via g1); strider_lava_walk's
-first parting is the unported `floatStrider` mechanic at t6.
+adapted — the noActionTime hunks applied unchanged, the strider commit applied clean), then
+**re-rebased onto the new tip 6177b552** (v1-versions' per-version tables + r1-redstone; all four
+commits replayed with zero conflicts — `git merge-tree --write-tree` clean; the new judge.sh builds
+with `PATHTRACING_MC_VERSION` and per-version baselines itself). After the first rebase:
+`INERT 8 PASS 574 FAIL 50; rose 4, fell 0`; after the second: `INERT 8 PASS 580 FAIL 44; rose 4,
+fell 0` — **blaze_hover_draw**, **blaze_hover_draw-min**, **zombie_into_water** and
+**strider_lava_walk-min** rose on both bases (berry_bush_hurt is already PASS there via g1);
+strider_lava_walk's first parting is the unported `floatStrider` mechanic at t6.
 Full judge and `cargo test --release` (all suites, 0 failed) run before each commit.
 
 Tooling left untracked in jobs/lanes/ (per lane convention): lcgsteps.pl, rngdiff.pl, decode.pl,
