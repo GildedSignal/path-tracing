@@ -84,3 +84,92 @@ system, not a patch — none was fudged.
 - Full mechanism notes with per-behavior semantics: session scratchpad
   f2-villager-mechanism.md; javap dumps in /tmp (Brain, Villager,
   VillagerGoalPackages, Behavior, Mob, Activity, Timelines).
+
+## Bought (this commit): the ONE Brain — a table of rows per kind
+
+`brain.rs` is now generic: `def(kind)` returns a row (memories, sensors with
+scan rates and requires(), activity rows with behavior priorities, entry
+conditions and stop-erase lists, RunOne rows with gates/weights/shuffling
+random index, schedule kind, post-tick tail, update order). The villager is
+row one, the warden row two (`WardenAi`'s eight ActivityData read from
+bytecode). `Brain` itself is generic: registration (provider memories +
+sensor requires() + every behavior's getRequiredMemories() — a Behavior's
+entry-map keys, a declarative behavior's condition memories via
+`BehaviorBuilder$1.getRequiredMemories` = the resolved builder's
+`memories()` union — + RunOne gate keys), `checkMemory` (unregistered slot
+answers false), active-activity bitmask, `setActiveActivity` /
+`setActiveActivityToFirstValid` / `setActiveActivityIfPossible`, the
+priority->bucket->insertion start order, and the per-kind tail
+(`after_tick`: villager raid nextInt(100), warden `WardenAi.updateActivity`).
+
+Wired: `mob.rs` Senses gained `on_ground`; `think_inner` runs
+`brain.after_tick` instead of the hardcoded raid draw and mutes the ambient
+hit's voice pitch while `brain.ambient_silenced()` (Warden.getAmbientSound
+is null while roaring/digging/emerging); `WARDEN_SCHEDULE` (ambient 80,
+Voice::Plain, no goals — Warden.registerGoals is empty) added to
+`schedule()`; `sim.rs` senses literal passes `on_ground`.
+
+Judge: rose 2, fell 0 — **warden_stand and warden_stand-min PASS
+bit-exact** (full corpus: PASS 578, FAIL 46, INERT 8).
+
+### The warden trace, explained bit-exact (26.2 bytecode)
+
+- Spawn: provider memories [NEMESIS, RECENT_PROJECTILE, TOUCH_COOLDOWN,
+  VIBRATION_COOLDOWN], 2 sensors (scanRate 20, delays drawn on
+  entity.random pre-adopt), 1 ShufflingList turn (the IDLE RunOne).
+  `addActivity` registers every behavior's required memories, so
+  DIG_COOLDOWN is registered via DIG_COOLDOWN_SETTER's declarative
+  `registered(DIG_COOLDOWN)` condition — DIG's conditions
+  {ROAR_TARGET absent, DIG_COOLDOWN absent} are met at spawn, and
+  `WardenAi.updateActivity` (after the brain tick, every tick) activates
+  DIG at the end of tick 1. EMERGE needs IS_EMERGING present (never set —
+  the harness summon runs no finalizeSpawn).
+- Tick 1 (31 body steps): ambient gate nextInt(1000) + the IDLE RunOne
+  shuffle puts RandomStroll first; its `LandRandomPos.getPos(mob,10,7)`
+  search spends 30 body steps and FINDS (28682,1,0) — WALK_TARGET is set
+  (codec-less memory: no NBT path, so its absence in traces proves
+  nothing). DoNothing would have drawn on the level random (0 seen).
+- Tick 2 (39 body steps, 0 level): MoveToTargetSink (CORE p3, WALK_TARGET
+  present) runs `checkExtraStartConditions` -> `tryComputePath` ->
+  `createPath` answers null because `GroundPathNavigation.canUpdatePath`
+  is `onGround || isInLiquid || isPassenger` and the warden is not on
+  ground yet at brain time (it first touches ground during tick 2's move,
+  after the brain). The null path falls back to
+  `DefaultRandomPos.getPosTowards(mob,10,7,target,PI/2)` — 10 attempts of
+  `generateRandomDirectionWithinRadians` (nextFloat + nextDouble = 3
+  steps, +nextInt = 4 when the radius check passes): 8 accepted + 2
+  rejected = 38 steps, +1 ambient = 39. Verified by LCG simulation:
+  end state 211b8ace76d8 matches nature's E2 bit-for-bit. The fallback's
+  candidates all fail validation or the second createPath (still null),
+  so `checkExtraStartConditions` erases WALK_TARGET and fails — no
+  duration draw (Behavior.tryStart never reaches it).
+- Tick 3 (1 body, 1 level): WALK_TARGET now absent, onGround true ->
+  Digging's entry passes and `checkExtraStartConditions` (onGround) passes;
+  `Behavior.tryStart` draws `level.nextInt(1)` (min=max=100) and starts
+  (pose DIGGING — ambient silenced; the dig sound draws on the level's
+  separate soundSeedGenerator, invisible in traces). Digging then runs
+  100 ticks quietly (canStillUse = removalReason==null, no tick override).
+- Ticks 4-30: ambient gate only (1 body step each).
+- Sounds draw on `Level.soundSeedGenerator` (`RandomSource.createThreadSafe`),
+  not `level.random` — invisible in E/L traces.
+- `Behavior.tryStart` draws its duration on `ServerLevel.getRandom()`
+  (verified bytecode), OneShot draws none, DoNothing overrides tickOrStop
+  to run until its end timestamp.
+
+### Still parting (unchanged, need large unported systems)
+
+- villager_finds_bed, villager_wants_the_loaf: sensor doTick memory writes
+  (POI/item sensing), GoToWantedItem/SleepInBed arms, and above all
+  navigation — `createPath` answers null in law (no pathfinder), so no
+  behavior ever walks; nature's villager walks (x parts) and its
+  MoveToTargetSink start draws `level.nextInt(max+1-min)` where law's
+  checkExtra fails first. Also law day_time advances per tick while
+  nature freezes it (advance_time false), diverging at schedule
+  re-evaluations (t >= 21).
+- Not ported, named in brain.rs: sensor doTick writes, POI queries,
+  createPath/pathfinding, vibration listener + anger management (no
+  vibration is ever received in these worlds — canTargetEntity refuses
+  wardens), Digging.stop's remove(DISCARDED), MoveToTargetSink's retry
+  cooldown (stop never runs), hasMalus/build-height checks in the
+  fallback search (no malus model; candidates here are inside any build
+  height).

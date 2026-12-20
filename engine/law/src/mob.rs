@@ -1501,6 +1501,23 @@ pub const STRIDER_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Pl
     ],
 };
 
+/// The warden's row of cadences. `Warden.registerGoals` holds none — its AI is the Brain
+/// ([`crate::brain`]), which ticks every tick rather than on the selector parity — so the
+/// schedule carries only what `Mob.baseTick` and the tick chain still own: the ambient interval
+/// (`Mob.getAmbientSoundInterval`'s 80; no warden override), the voice (`Warden.getAmbientSound`
+/// is the anger level's ambient — CALM's `WARDEN_AMBIENT` — unless the pose is roaring, digging
+/// or emerging, when it is null and the brain's silenced flag mutes the hit's voice pitch), no
+/// burn, no height step, no `aiStep` draws.
+pub const WARDEN_SCHEDULE: Schedule = Schedule {
+    ambient: 80,
+    voice: Voice::Plain,
+    burns: false,
+    height: 0,
+    ai_step_draws: 0,
+    targets: &[],
+    goals: &[],
+};
+
 /// `Wolf.registerGoals`: float 1, the leap 4 (`yd` 0.4f), the melee 5, the stroll 8, look 10 (eight),
 /// look around 10; the sit, the avoid-llama, the follow-owner, the breed and the beg draw nothing
 /// without an owner, a llama, a partner or a held bone. Its targets: owner-hurt-by 1, owner-hurt 2,
@@ -1673,6 +1690,7 @@ pub fn schedule(kind: &str) -> Option<&'static Schedule> {
         "phantom" => Some(&PHANTOM_SCHEDULE),
         "villager" => Some(&VILLAGER_SCHEDULE),
         "strider" => Some(&STRIDER_SCHEDULE),
+        "warden" => Some(&WARDEN_SCHEDULE),
         _ => None,
     }
 }
@@ -1696,6 +1714,8 @@ pub struct Senses<'a> {
     pub has_target_selector: bool,
     /// `LivingEntity.isOnFire` — `Entity.remainingFireTicks > 0`, read before the move.
     pub on_fire: bool,
+    /// `Entity.onGround` — the last move's ground contact, read before this tick's move.
+    pub on_ground: bool,
     /// `Level.isBrightOutside()` and `Level.canSeeSky(blockPosition())` at the body's eye:
     /// the day the sky leaves and the column the sky reaches.
     pub sky: (bool, bool),
@@ -1871,10 +1891,15 @@ impl Mob {
         self.ambient += 1;
         if r.next_int(1000) < time {
             self.ambient = -s.ambient;          // resetAmbientSoundTime, then playAmbientSound
-            match s.voice {
-                Voice::Silent => {}                       // makeSound(null) returns at once
-                Voice::Plain => { r.next_float(); r.next_float(); }   // getVoicePitch's two
-                Voice::Wolf => { r.next_int(3); r.next_float(); r.next_float(); }
+            // `makeSound(getAmbientSound())`: a null ambient sound — the warden's pose while
+            // roaring, digging or emerging — returns at once, before the voice pitch.
+            let silenced = self.brain.as_ref().map_or(false, |b| b.ambient_silenced());
+            if !silenced {
+                match s.voice {
+                    Voice::Silent => {}                       // makeSound(null) returns at once
+                    Voice::Plain => { r.next_float(); r.next_float(); }   // getVoicePitch's two
+                    Voice::Wolf => { r.next_int(3); r.next_float(); r.next_float(); }
+                }
             }
         }
         // The kind's own `aiStep()` draws, between `baseTick`'s ambient gate and `super.aiStep()`'s
@@ -1884,11 +1909,12 @@ impl Mob {
         }
         let senses = Senses { has_target_selector: !s.targets.is_empty(), ..senses };
         let float = self.ai(s.targets, s.goals, world, senses, r, &mut Step::default());
-        // A brain kind's `customServerAiStep`: `Brain.tick`, then `Villager.customServerAiStep`'s
-        // raid check — one `nextInt(100)` on the body's random every tick, whatever it answers.
+        // A brain kind's `customServerAiStep`: `Brain.tick`, then the row's tail — the villager's
+        // raid check (one `nextInt(100)` on the body's random every tick, whatever it answers) or
+        // the warden's `WardenAi.updateActivity`.
         if let (Some(ctx), Some(brain)) = (brain, self.brain.as_mut()) {
             brain.tick(world, r, ctx.level, ctx.game_time, ctx.day_time, self.position, &senses);
-            r.next_int(100);
+            brain.after_tick(r, ctx.game_time);
         }
         // `Mob.serverAiStep`: `PathNavigation.tick`, then `customServerAiStep`, then the controls —
         // the one step a kind owns past its goals.

@@ -8700,6 +8700,7 @@ impl<'a, W: World> SimWorld<'a, W> {
             player_at,
             has_target_selector: false, // set by `Mob::think` from the schedule's targets
             on_fire,
+            on_ground,
             sky: crate::mob::daylight(&self.world, eye, self.max_y),
             foes: &foes,
         };
