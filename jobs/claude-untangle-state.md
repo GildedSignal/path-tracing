@@ -59,3 +59,5 @@ Order of work: land lanes -> root-cause mob RNG schedule (m1) -> wire witness-on
 - n1 claim 'one ServerPlayer per JVM' checked: Nature.java makes the player per scenario (login, removed at line 549, randoms via judgeReset); no playerdata dir in nature-work. Unproven; to verify: wind_charge_throw alone vs batched with cache bypassed.
 - 03:0x LANDED d1 leftover fold (void damage + exhaustion one copy, -6). 547/65/8 fell 0.
 - 03:1x launched r1-redstone (scenarios + wiring for note/crafter/bell/lectern/rod/detector rail/observer/dispenser; one openable; one daylight; T1-T3 data).
+- LANDED w1 worldgen (End density evaluator, spikes, crystal yaw via Xoroshiro decoration seed, podium from heightmap; +1140 lines; 547/65/8 fell 0). END_SPIKE_FEATURE_INDEX=1/step 4 is hand-derived jar data -> belongs in world/data/<ver> (v1).
+- STASH INCIDENT: refs/stash is shared across worktrees; my w1 continue said 'git stash; rebase; pop' -> w1 popped v1's stash at 02:23. Moved out of w1 (diff saved claude-ops/v1-rescue.patch); v1's agent regenerated most of it. All prompts now forbid git stash. w1 relaunched to apply its found fix (mob calendar turn vs tick_arena order).

@@ -9,6 +9,7 @@ Read `AGENTS.md`, `map/now.md` and `oracles/nature/README.md`; nothing else is r
 1. **Your worktree.** `git worktree add D:/path-tracing-wt/<lane> <base branch>`. The judge builds the law
    into `D:/path-tracing-target/<lane>` and works in `D:/path-tracing-target/judge-<lane>`; nature's cache
    (`D:/path-tracing-target/nature-cache`) is shared by every lane, so a scenario runs on the server once, ever.
+   Never `git stash`: the stash is one ref shared by every worktree, so a pop takes whichever lane stashed last. Commit work in progress on your branch.
 2. **Your task.** First `git merge port/judge` (the integrator lands judged work there; what another lane already ported is then yours to see, not to redo). `bash oracles/nature/queue.sh claim <lane>` moves one task to you and prints its file: a signature
    (one defect) and the failing scenarios that show it. Judge them by name (`bash oracles/nature/judge.sh <name>`).
    When it passes, `bash oracles/nature/queue.sh done <task file> <lane>` and claim the next. A task that needs a
