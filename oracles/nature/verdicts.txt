@@ -198,8 +198,8 @@ chipped_anvil_h16.txt PASS
 chipped_anvil_h2.txt PASS
 chipped_anvil_h40.txt PASS
 chipped_anvil_h5.txt PASS
-chiseled_bookshelf_book-min.txt FAIL
-chiseled_bookshelf_book.txt FAIL
+chiseled_bookshelf_book-min.txt PASS
+chiseled_bookshelf_book.txt PASS
 cmd_damage-min.txt PASS
 cmd_damage.txt PASS
 cmd_datamerge.txt PASS
@@ -251,6 +251,7 @@ cow_onto_hay.txt PASS
 cow_onto_slime.txt PASS
 cow_under_anvil.txt FAIL
 cows_crammed.txt PASS
+crafter_lever-min.txt FAIL
 crafter_lever.txt FAIL
 creeper_still-min.txt PASS
 creeper_still.txt PASS
@@ -265,7 +266,9 @@ crystal_pair.txt PASS
 damage_drown.txt PASS
 damage_in_fire.txt PASS
 damage_in_lava.txt PASS
+detector_rail_cart-min.txt FAIL
 detector_rail_cart.txt FAIL
+dispenser_lever-min.txt FAIL
 dispenser_lever.txt FAIL
 door_by_button.txt PASS
 door_by_placed_signal.txt PASS
@@ -343,12 +346,12 @@ gravel_pond.txt PASS
 gravel_short_drop.txt PASS
 gravel_through_water_column-min.txt PASS
 gravel_through_water_column.txt PASS
-growth_bamboo_bonemeal.txt FAIL
-growth_berry_bonemeal-min.txt FAIL
-growth_berry_bonemeal.txt FAIL
-growth_cocoa_bonemeal-min.txt FAIL
-growth_cocoa_bonemeal.txt FAIL
-growth_wheat_bonemeal.txt FAIL
+growth_bamboo_bonemeal.txt PASS
+growth_berry_bonemeal-min.txt PASS
+growth_berry_bonemeal.txt PASS
+growth_cocoa_bonemeal-min.txt PASS
+growth_cocoa_bonemeal.txt PASS
+growth_wheat_bonemeal.txt PASS
 half_way_contact.txt PASS
 honey_edge_slide-min.txt FAIL
 honey_edge_slide.txt FAIL
