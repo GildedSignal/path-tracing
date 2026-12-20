@@ -7917,6 +7917,18 @@ impl<'a, W: World> SimWorld<'a, W> {
                     let evaluator = crate::worldgen::EndDensityEvaluator::new(0i64);
                     let podium_y = evaluator.heightmap_at(arena.origin[0], arena.origin[2]);
                     let podium_origin = [arena.origin[0], podium_y, arena.origin[2]];
+                    // `EndPodiumFeature.place` main loop @214-@228: `dropPreviousAndSetBlock(AIR)`
+                    // at every cell above the origin. The four wall torches the inactive placement
+                    // set at `origin.above(2).relative(dir)` are dropped as items here — a wall
+                    // torch's loot is one `minecraft:torch` — each `Block.popResource` taking the
+                    // level's three jitter `nextDouble`s, before the feature re-sets its own
+                    // torches after the loop.
+                    for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+                        let torch_pos = [podium_origin[0] + dx, podium_origin[1] + 2, podium_origin[2] + dz];
+                        if self.cell(torch_pos).block().name() == "wall_torch" {
+                            self.pop_item(torch_pos, "minecraft:torch");
+                        }
+                    }
                     for (pos, id) in crate::worldgen::podium_blocks(podium_origin, true) {
                         self.set_cell_raw(pos, id);
                     }
