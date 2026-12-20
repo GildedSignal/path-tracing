@@ -855,6 +855,14 @@ pub struct LivingCold {
     pub hurt_teleport_roll: u8,
     pub mind_idx: Option<u32>,
     pub dragon_idx: Option<u32>,
+    /// `Entity.ticksFrozen` (`DATA_TICKS_FROZEN`): the freeze clock, incremented by the FREEZE
+    /// inside-block effect (`InsideBlockEffectType.lambda$static$0`: `min(140, ticksFrozen + 1)`
+    /// when `canFreeze()`), decremented by 2 in `LivingEntity.aiStep` when not in powder snow.
+    pub ticks_frozen: i32,
+    /// `Entity.isInPowderSnow`: set by the FREEZE effect during `checkInsideBlocks` (called from
+    /// `applyEffectsFromBlocks` at `aiStep@638`, after `travel`), read at the same tick's freeze
+    /// check (`aiStep@697`), reset by `baseTick` at the next tick's start.
+    pub in_powder_snow: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -6341,6 +6349,8 @@ impl<'a, W: World> SimWorld<'a, W> {
             hurt_teleport_roll: entity.hurt_teleport_roll,
             mind_idx,
             dragon_idx,
+            ticks_frozen: 0,
+            in_powder_snow: false,
         };
         let payload_idx = self.living_cold.push(cold);
         let flags = EntityFlags::EMPTY
@@ -7320,6 +7330,73 @@ impl<'a, W: World> SimWorld<'a, W> {
         if events.despawn {
             it.removed = true;
         }
+        // `ItemEntity.tick @423-433` -> `mergeWithNeighbours` @0-89: on the merge cadence the
+        // body scans `getBoundingBox().inflate(0.5, 0.0, 0.5)` for other `ItemEntity`s, and each
+        // mergable pair `tryToMerge`s — the larger count survives (the other on a tie), the
+        // survivor takes `pickupDelay = max`, `age = min`, and the donor is discarded when its
+        // stack empties. The scan reads the world live, so a body already merged away this tick
+        // is skipped.
+        if events.try_merge && !it.removed {
+            let max_stack = crate::blast::item_max_stack(it.stack);
+            if crate::items::is_mergable(!it.removed, it.pickup_delay, now, it.count, max_stack) {
+                let bb = crate::items::aabb(it.body.position);
+                let reach = crate::Aabb::ordered(
+                    bb.min.x - 0.5, bb.min.y, bb.min.z - 0.5,
+                    bb.max.x + 0.5, bb.max.y, bb.max.z + 0.5,
+                );
+                for j in 0..self.item_ids.len() {
+                    let other_eidx = self.item_ids[j];
+                    if other_eidx == eidx || self.entities.is_removed(other_eidx) {
+                        continue;
+                    }
+                    let other_payload = self.entities.payload_idx[other_eidx.as_usize()];
+                    let (other_stack, other_count, other_delay) = {
+                        let cold = self.item_cold.get(other_payload).expect("item cold");
+                        (cold.stack, cold.count, cold.pickup_delay)
+                    };
+                    if other_stack != it.stack {
+                        continue;
+                    }
+                    // The position is read from the entity table, not `item_cold.body`: the
+                    // body's position field is only written back at the end of its own tick, so
+                    // a body not yet ticked this pass would read stale.
+                    let other_pos = self.entities.pos(other_eidx);
+                    let other_bb = crate::items::aabb(other_pos);
+                    if !reach.intersects(other_bb) {
+                        continue;
+                    }
+                    let other_now = (self.game_time - self.entities.first_tick[other_eidx.as_usize()] + 1) as i32;
+                    let other_max = crate::blast::item_max_stack(other_stack);
+                    if !crate::items::is_mergable(true, other_delay, other_now, other_count, other_max) {
+                        continue;
+                    }
+                    if !crate::items::are_mergable(it.count, other_count, max_stack, true) {
+                        continue;
+                    }
+                    // `tryToMerge`: the larger count survives; a tie lets the other absorb this one.
+                    if other_count < it.count {
+                        let (grown, donor_left) = crate::items::stack_merge(it.count, other_count, max_stack, 64);
+                        it.count = grown;
+                        it.pickup_delay = it.pickup_delay.max(other_delay);
+                        if donor_left == 0 {
+                            self.entities.set_flag(other_eidx, EntityFlags::REMOVED, true);
+                        } else {
+                            self.item_cold.get_mut(other_payload).expect("item cold").count = donor_left;
+                        }
+                    } else {
+                        let (grown, donor_left) = crate::items::stack_merge(other_count, it.count, max_stack, 64);
+                        let cold = self.item_cold.get_mut(other_payload).expect("item cold");
+                        cold.count = grown;
+                        cold.pickup_delay = other_delay.max(it.pickup_delay);
+                        it.count = donor_left;
+                        if donor_left == 0 {
+                            it.removed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         // `Entity.applyEffectsFromBlocks 0-7` asks `isAffectedByBlocks` first: a body the push
         // took (`noPhysics`) meets no block and no fluid at all this tick.
         // `LavaFluid.entityInside`: the tick's walk burns a body its box crosses, one
@@ -8117,6 +8194,15 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
             let next_inv = (self.entities.invuln_ticks[slot] - 1).max(0);
             self.entities.set_invuln_ticks(eidx, next_inv);
+            // `Entity.baseTick@75-85`: `wasInPowderSnow = isInPowderSnow; isInPowderSnow = false`.
+            // The flag the FREEZE effect sets during this tick's `applyEffectsFromBlocks` (after
+            // the move) is read at the same tick's freeze check; the reset here clears last
+            // tick's value so a body that left the powder snow starts falling back.
+            {
+                let payload = self.entities.payload_idx[slot];
+                let cold = self.living_cold.get_mut(payload).expect("living cold payload");
+                cold.in_powder_snow = false;
+            }
             // `LivingEntity.aiStep`'s first body line, before the AI and the jump: a living body
             // that is not the player drops each axis under `0.003`.
             let mut cur_vel = self.entities.vel(eidx);
@@ -8307,6 +8393,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                 let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
                 let moved = prev_pos.minus(self.entities.pos(eidx));
                 let half_width = (self.entities.half_w[slot] * 2.0) as f64 / 2.0;
+                // The `StepBasedCollector` deduplicates effects in a Set: FREEZE fires once per
+                // `checkInsideBlocks`, however many powder-snow cells the box covers.
+                let mut found_powder_snow = false;
                 for x in lo[0]..=hi[0] {
                     for y in lo[1]..=hi[1] {
                         for z in lo[2]..=hi[2] {
@@ -8322,6 +8411,9 @@ impl<'a, W: World> SimWorld<'a, W> {
                                 continue;
                             }
                             match block.inside {
+                                Inside::PowderSnow => {
+                                    found_powder_snow = true;
+                                }
                                 Inside::BerryBush { hurt: true } => {
                                     if crate::growth::berry_hurts(self.cell(pos), moved) && self.entities.flag(self.living_ids[i], EntityFlags::ALIVE) {
                                         self.apply_living_hurt(i, 1.0);
@@ -8357,6 +8449,37 @@ impl<'a, W: World> SimWorld<'a, W> {
                             }
                         }
                     }
+                }
+                // `InsideBlockEffectType.FREEZE` (`lambda$static$0`), applied once per
+                // `checkInsideBlocks` by the `StepBasedCollector`'s Set: `setIsInPowderSnow(true)`
+                // and, when `canFreeze()`, `setTicksFrozen(min(140, ticksFrozen + 1))`.
+                if found_powder_snow {
+                    let payload = self.entities.payload_idx[slot];
+                    let cold = self.living_cold.get_mut(payload).expect("living cold payload");
+                    cold.in_powder_snow = true;
+                    cold.ticks_frozen = (cold.ticks_frozen + 1).min(140);
+                }
+            }
+
+            // `LivingEntity.aiStep@697-768`'s freezing section, after `applyEffectsFromBlocks`
+            // (@638) set the powder-snow flag this same tick: not in powder snow (or unable to
+            // freeze), the clock falls by 2; fully frozen (140) on a 40-tick phase and able to
+            // freeze, `hurtServer(freeze(), 1.0)` — the hurt that spends two draws of the body's
+            // own random.
+            {
+                let payload = self.entities.payload_idx[slot];
+                let cold = self.living_cold.get_mut(payload).expect("living cold payload");
+                let can_freeze = true; // `Entity.canFreeze`: not in FREEZE_IMMUNE_ENTITY_TYPES; a cow is not.
+                if !(cold.in_powder_snow && can_freeze) {
+                    cold.ticks_frozen = (cold.ticks_frozen - 2).max(0);
+                }
+                let fully_frozen = cold.ticks_frozen >= 140; // `getTicksRequiredToFreeze` = 140
+                // `LivingEntity.aiStep@733-740`: `tickCount % 40 == 0`. `tickCount` is the body's
+                // own clock (`game_time - first_tick + 1`).
+                let tick_count = (self.game_time - self.entities.first_tick[slot] + 1) as i32;
+                let freeze_damage = tick_count % 40 == 0 && fully_frozen && can_freeze;
+                if freeze_damage && self.entities.flags[slot].has(EntityFlags::ALIVE) {
+                    self.apply_living_hurt(i, 1.0);
                 }
             }
 
@@ -9389,7 +9512,8 @@ impl<'a, W: World> SimWorld<'a, W> {
                 let age = cell.get("age").and_then(|a| a.parse::<i32>().ok()).unwrap_or(0);
                 if age > 1 {
                     // Pool 1 (age 3): one stack of one berry. Pool 2: one stack of a uniform
-                    // 1-2 count, rolled on the table's own `RandomSequences` stream.
+                    // 1-2 count, rolled on the table's own `RandomSequences` stream
+                    // (`SetCountFunction` with `UniformCountProvider`: `Mth.nextInt(random, 1, 2)`).
                     if age == 3 { self.pop_item(pos, "minecraft:sweet_berries"); }
                     let key = crate::math::seed_from_hash_of_parts(&[b"minecraft:harvest/sweet_berry_bush"]);
                     let seq = if let Some(p) = self.random_sequences.iter().position(|(k, _)| *k == key) {
@@ -9402,10 +9526,10 @@ impl<'a, W: World> SimWorld<'a, W> {
                         self.random_sequences.push((key, rng));
                         &mut self.random_sequences.last_mut().expect("just pushed").1
                     };
-                    let count = 1.0 + seq.next_float() as f64;
-                    for _ in 0..(count as i32) {
-                        self.pop_item(pos, "minecraft:sweet_berries");
-                    }
+                    let count = seq.next_int(2) + 1;
+                    let eidx = self.pop_item(pos, "minecraft:sweet_berries");
+                    let payload = self.entities.payload_idx[eidx.as_usize()];
+                    self.item_cold.get_mut(payload).expect("item cold").count = count;
                     // The sound's pitch: `0.8 + 0.4 * nextFloat`, one draw of the level's random.
                     self.random.next_float();
                     let picked = cell.with("age", "1");

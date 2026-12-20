@@ -1,0 +1,10 @@
+# sweet_berry_bush hurt, mob: a sheep pushed through a row of berry bushes. The same
+# `SweetBerryBushBlock.entityInside` the cow scenario exercises — the cell's stuck multiplier
+# (0.8, 0.75, 0.8) and the contact damage on the hurt window — now for a different living kind.
+# The sheep's `N` Health and its throttled `E` velocity are the mechanic.
+box -3 -2 -3 18 8 18
+ticks 60
+seed 4490949094909490949
+fill 0 0 0 15 0 15 minecraft:stone
+fill 6 1 8 10 1 8 minecraft:sweet_berry_bush[age=2]
+at 0 summon minecraft:sheep 5.5 1 8.5 0.25 0 0

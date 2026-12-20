@@ -1,0 +1,11 @@
+# honey_block slide, mob: a pig falling past a honey pillar's face with its box clipping the
+# cell's outer shell. The same `HoneyBlock.entityInside`/`doSlideMovement` the boat scenario
+# exercises, now for a living body — `tick_living`'s checkInsideBlocks walk fires the slide and
+# the fall-distance reset. The pig carries no AI input here, so the whole motion is the mechanic:
+# free fall, then the throttled slide down the face.
+box -3 -2 -3 18 14 18
+ticks 80
+seed 5150151515151515151
+fill 0 0 0 15 0 15 minecraft:stone
+fill 8 1 8 8 5 8 minecraft:honey_block
+at 0 summon minecraft:pig 9.66 10 8.5 0 0 0
