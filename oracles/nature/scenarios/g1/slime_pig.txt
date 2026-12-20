@@ -1,0 +1,9 @@
+# slime block, mob: a pig dropped onto a slime block. `SlimeBlock.fallOn` bounces a living body
+# that lands on it — the landing restitution reflects the vertical velocity instead of stopping
+# it. The pig's bouncing `E` y is the mechanic.
+box -3 -2 -3 18 12 18
+ticks 60
+seed 7777777777777777777
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:slime_block
+at 0 summon minecraft:pig 8.5 8 8.5 0 0 0

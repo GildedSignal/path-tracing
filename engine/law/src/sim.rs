@@ -8380,6 +8380,26 @@ impl<'a, W: World> SimWorld<'a, W> {
                 }
             }
 
+            // `Entity.move`'s tail -> `Block.stepOn`, on the supporting block at `getOnPosLegacy()`
+            // (`getOnPos(0.2)`), when the body ended the move on ground. `MagmaBlock.stepOn` hurts
+            // a living body not stepping carefully (`GroundedContact::DamageUnlessCareful` ->
+            // `ContactDamage::HotFloor`'s row); a mob never steps carefully. The slime `stepOn`
+            // damps the horizontal velocity — already applied inside `travel_in`'s restitution.
+            if self.entities.flags[slot].has(EntityFlags::ON_GROUND) {
+                let pos = self.entities.pos(eidx);
+                let support_pos = block_pos(Vec3::new(pos.x, pos.y - 0.2, pos.z));
+                let support = self.cell(support_pos).model_block();
+                if let crate::GroundedContact::DamageUnlessCareful(request) = support.grounded_contact {
+                    let amount = match request {
+                        crate::ContactDamage::HotFloor => 1.0,
+                        _ => 0.0,
+                    };
+                    if amount > 0.0 && self.entities.flag(self.living_ids[i], EntityFlags::ALIVE) {
+                        self.apply_living_hurt(i, amount);
+                    }
+                }
+            }
+
             // `Entity.move`'s `checkInsideBlocks`, on the box the move ended in, deflated by `1e-5`:
             // every lava cell the body is inside lights it (`LavaFluid.entityInside`'s `LAVA_IGNITE`)
             // and then hurts it for four (`Entity.lavaHurt`), once per cell, so a pool pays the hit's
