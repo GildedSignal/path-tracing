@@ -18,6 +18,27 @@ random.
   after `travel` @617), and from tick 2 its velocity is exactly zero (`Entity.makeStuckInBlock`
   writes `stuckSpeedMultiplier = (0.8, 0.75, 0.8)` and `Entity.move` multiplies the movement by
   it, then `setDeltaMovement(ZERO)`).
+- **PanicGoal ported: mace_attack_cow, mace_attack_cow-min and spectral_arrow_glow ROSE.** The hurt
+  cow panics: `PanicGoal.canUse` → `shouldPanic()` reads `getLastDamageSource().is(PANIC_CAUSES)`.
+  The jar facts, all read off the 26.2 bytecode and data: `lastDamageSource` is written at
+  `hurtServer` @449-451 — past the three early outs and the hold's early return, in **both**
+  invulnerability arms (the difference arm falls through to the write; only `amount <= lastHurt`
+  inside the hold returns before it) — gated on the pre-armour amount being positive (a shield's
+  block would write too; the law's bodies never block), and it persists until the next landed hurt.
+  Not on fire, `canUse` is `findRandomPosition` = `DefaultRandomPos.getPos(mob, 5, 4)` — ten
+  candidates × three `nextInt`s = exactly the 30 steps mace_attack_cow was missing. Ported: a
+  `panic_memory` bool on `Mob`, written by the `apply_living_hurt` funnel per the damage type's tag
+  membership (true for fire, lava, projectiles, player attacks, explosions; false for fall, falling
+  block, cram, berry, drown, generic), read into `Senses` for `Rule::Panic { speed_modifier }`
+  (can_use = memory ∧ `random_pos(world, pos, 5, 4, false, r)`; start and continues as Stroll's;
+  stop clears only the goal's own running flag, not the navigation), and the slot in each kind's
+  schedule at the jar's priority 1 and speed — cow 2.0, pig 1.25, chicken 1.4, sheep 1.25, strider
+  1.65. GRAZER split into COW/PIG/CHICKEN_SCHEDULE because the speeds differ (pig's stroll/look
+  priorities are the jar's own 6/7/8); the strider's panic sits first, its registerGoals order.
+  Not ported: the on-fire `lookForWater` branch — a strider's `isOnFire` is constant `false` and no
+  scenario body panics on fire with water inside the (5, 1, 5) search, and the branch spends no
+  draws either way. **spectral_arrow_glow's root cause was this same missing panic, not the effects
+  system** — the arrow's hit panics the cow in nature too; the glowing effect itself stays unjudged.
 - **noActionTime fixed: blaze_hover_draw, blaze_hover_draw-min and zombie_into_water ROSE.**
   The jar facts, all read off the 26.2 bytecode: `Monster.aiStep` = `updateSwingTime` +
   `updateNoActionTime` + `super.aiStep`, and `updateNoActionTime` adds **+2** when
@@ -91,24 +112,10 @@ random.
   goal-arm edit; it is the law's acknowledged light frontier, not a draw-schedule bug. Also seen in
   the trace: nature's noActionTime resets at t2 and t6 (fire hurts — `hurtServer`'s reset, already
   ported) and grows +3/tick otherwise (the noActionTime fix).
-- **mace_attack_cow t26 (−30 steps, cow's own random) and -min — root cause verified, port not
-  started.** The hurt cow panics: `PanicGoal.canUse` → `shouldPanic()` reads
-  `getLastDamageSource().is(PANIC_CAUSES)`; the player's mace smash is `mace_smash` ∈
-  `is_player_attack` ⊆ `PANIC_CAUSES` (all three read out of the jar's data). Not on fire, so
-  `findRandomPosition()` → `DefaultRandomPos.getPos(mob, 5, 4)` — ten candidates × three
-  `nextInt`s = **exactly the 30 missing steps**. The law omits panic from `GRAZER` and carries no
-  last-damage-source state. Jar facts for the port: flags MOVE only; cow's slot is priority 1 at
-  speed 2.0 (`AbstractCow.registerGoals`); `start` = `navigation.moveTo(posX, posY, posZ,
-  speedModifier)`; `canContinueToUse` = `!navigation.isDone()`; on fire it first `lookForWater(5)`
-  (deterministic, no draws; water pos taken as raw block coords); `lastDamageSource` is set late in
-  `hurtServer` (@451, after the invulnerability gate), so only landed hurts replace it and it
-  persists until the next landed hurt. Port shape: a `panic_memory` bool on `Mob` set from every
-  landed hurt per its damage type's tag membership (`apply_living_hurt` funnel — ~10 call sites in
-  sim.rs plus the `hurt_living`/`hurt_by_projectile`/`hurt_end_crystal` wrappers; true for fire,
-  lava, projectiles, melee/player attacks, explosions; false for fall, falling block, cram, berry,
-  drown), read into `Senses` for a `Rule::Panic { speed_modifier }` (can_use = memory ∧
-  `random_pos(world, pos, 5, 4, false, r)`; start/continues/stop as Stroll's), and
-  `slot(1, MOVE, Rule::Panic { speed_modifier: 2.0 })` ahead of GRAZER's stroll.
+- **mace_attack_cow t26 (−30 steps, cow's own random) and -min — FIXED by the panic port above**
+  (both ROSE). The root cause was the missing `PanicGoal`: `mace_smash` ∈ `is_player_attack` ⊆
+  `PANIC_CAUSES` (tag chain read out of the jar's data), and `findRandomPosition` =
+  `DefaultRandomPos.getPos(mob, 5, 4)` = exactly the 30 missing steps.
 - **powder_snow_sink t160 (−2 steps)**: new since g1's powder-snow stuck landed (was y at t11).
   Cause unread.
 - **wolf_and_sheep**: now position partings (wolf x t11, sheep x t16 — the law's mobs move when
@@ -117,8 +124,9 @@ random.
 - **phantom_air / -min**: f3 attempted a full port (`PhantomMoveControl`, circle goal, anchor) and
   **reverted** it — the RNG matches through tick 1 but the movement does not. Known-hard; the
   attempt's notes are in f3's lane file.
-- **cmd_effect t1 (−27) and spectral_arrow_glow t9 (−28)**: the effects system (poison, glowing) is
-  not ported — a frontier gap, not a draw-schedule bug.
+- **cmd_effect t1 (−27)**: the effects system (poison) is not ported — a frontier gap, not a
+  draw-schedule bug. spectral_arrow_glow is no longer here: its root cause was the missing panic
+  (above), and it ROSE with the port.
 - **cow_under_anvil t34 (vx)**: the knockback parameter on `apply_living_hurt` is still missing
   (applied after damage before the cosmetic draws, passed from `tick_falling_blocks` and
   `hurt_by_projectile`); the `bury`-at-the-kill half landed on claude/untangle inside
@@ -138,6 +146,11 @@ with `PATHTRACING_MC_VERSION` and per-version baselines itself). After the first
 fell 0` — **blaze_hover_draw**, **blaze_hover_draw-min**, **zombie_into_water** and
 **strider_lava_walk-min** rose on both bases (berry_bush_hurt is already PASS there via g1);
 strider_lava_walk's first parting is the unported `floatStrider` mechanic at t6.
+After the panic port: `INERT 8 PASS 583 FAIL 41; rose 3, fell 0` — **mace_attack_cow**,
+**mace_attack_cow-min** and **spectral_arrow_glow** rose; every panic-affected PASS held
+(tnt_fuse_blast, shulker_bullet_levitate-min, spectral_arrow_glow-min/-min-min,
+strider_lava_walk-min, wolf_and_sheep-min, cmd_damage, berry_bush_hurt, powder_snow_sink-min), and
+strider_lava_walk's first parting stayed at t6 on_ground.
 Full judge and `cargo test --release` (all suites, 0 failed) run before each commit.
 
 Tooling left untracked in jobs/lanes/ (per lane convention): lcgsteps.pl, rngdiff.pl, decode.pl,

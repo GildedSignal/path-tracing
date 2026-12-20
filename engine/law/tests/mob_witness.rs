@@ -229,7 +229,7 @@ fn the_kinds_are_the_jars_rows() {
         assert_eq!(kind.hit.map(|h| h.amount), melee.then(|| f64::from_bits(bits("attack_damage")) as f32), "{name} hit");
     }
     let burns = |kind: &str| table.rows().iter().find(|r| r.text("name") == format!("minecraft:{kind}")).unwrap().text("burns") == "true";
-    assert_eq!((mob::GRAZER.burns, mob::ZOMBIE_SCHEDULE.burns, mob::SKELETON_SCHEDULE.burns), (burns("cow"), burns("zombie"), burns("skeleton")));
+    assert_eq!((mob::COW_SCHEDULE.burns, mob::ZOMBIE_SCHEDULE.burns, mob::SKELETON_SCHEDULE.burns), (burns("cow"), burns("zombie"), burns("skeleton")));
 }
 
 /// The terrains the draw's refusals need: a solid cell, and a wet one.

@@ -941,6 +941,13 @@ pub struct Mob {
     pub id: i32,
     /// `LivingEntity.noActionTime`, raised every tick.
     pub no_action_time: i32,
+    /// `LivingEntity.lastDamageSource`'s `DamageTypeTags.PANIC_CAUSES` membership —
+    /// `PanicGoal.shouldPanic`'s read. Written by `hurtServer` @449-451 whenever a hurt passes the
+    /// early outs and the hold's early return (the `amount <= lastHurt` refusal inside the hold
+    /// returns before the write) with a positive pre-armour amount: both invulnerability arms fall
+    /// through to the write, so a blow that only spends the hold's difference replaces the memory
+    /// too. It persists until the next landed hurt — there is no timeout.
+    pub panic_memory: bool,
     /// The waypoints `PathNavigation` holds, in order: the caller's route.
     pub route: Vec<[f64; 3]>,
     /// Per slot, whether the goal runs (`GoalSelector`'s running set), and its own count: a look's
@@ -995,7 +1002,7 @@ impl Mob {
         Self {
             row, position, velocity: Vec3::default(), y_rot: 0.0, on_ground: false, horizontal_collision: false,
             speed: 0.0, forward: 0.0, sideways: 0.0, jumping: false, no_jump_delay: 0, tick_count: 0, game_time: 0, id,
-            no_action_time: 0, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, breathe: 1, wanted: None, goal_block: None, try_ticks: 0, target: None, pending_target: None,
+            no_action_time: 0, panic_memory: false, route: Vec::new(), running: [false; SLOTS], count: [0; SLOTS], ambient: 0, breathe: 1, wanted: None, goal_block: None, try_ticks: 0, target: None, pending_target: None,
             ticks_until_next_attack: 0, last_can_use_check: 0, attack_time: -1, see_time: 0, speed_modifier: 0.0,
             control: ControlState::default(), chosen_degrees: 0.0, was_on_ground: false, brain: None,
         }
@@ -1210,6 +1217,19 @@ pub enum Rule {
     /// `getPosition` is `DefaultRandomPos.getPos(mob, xz, y)` — the ten direction draws of
     /// [`random_pos`] with no land roll and no water branch.
     StrollDefault { speed_modifier: f64, interval: i32, xz: i32, y: i32 },
+    /// `PanicGoal`: a hurt whose damage type sits in `DamageTypeTags.PANIC_CAUSES` sends the body
+    /// running — `shouldPanic` reads `getLastDamageSource()`, the membership [`Mob::panic_memory`]
+    /// carries from `hurtServer`'s write (@449-451, past the invulnerability gate, in both of its
+    /// arms). `canUse` is then `findRandomPosition` = `DefaultRandomPos.getPos(mob, 5, 4)` — the
+    /// ten direction draws of [`random_pos`] with no land roll and no water branch, the same point
+    /// shape the strider's stroll draws at (10, 7). On fire the jar first searches water within
+    /// five (`lookForWater`, a first-match scan that spends no draws and takes the cell's raw
+    /// coordinates); that branch is not ported — a strider's `isOnFire` is constant `false` and no
+    /// scenario body panics on fire with water inside the search — so the random point is drawn
+    /// either way. Flags MOVE only. `start` is `navigation.moveTo(posX, posY, posZ,
+    /// speedModifier)`; `canContinueToUse` is `!navigation.isDone()`; `stop` clears only the
+    /// goal's own running flag, not the navigation.
+    Panic { speed_modifier: f64 },
     /// `MeleeAttackGoal` (a zombie's `ZombieAttackGoal`): the target goal's one draw in `reduced(10)`
     /// and the twenty-tick re-check, then walk at the target and hit it on `Row::attack_interval`
     /// while it is within reach. Held while the target lives and a route lasts.
@@ -1391,12 +1411,34 @@ pub const SUN_FIRE_TICKS: i32 = 160;
 /// `Entity.lavaIgnite`'s `igniteForSeconds(15.0f)`, which every lava cell a body is inside writes.
 pub const LAVA_FIRE_TICKS: i32 = 300;
 
-/// `AbstractCow.registerGoals`: float 0, stroll 5, look 6, look around 7. `Pig.registerGoals` holds
-/// the same four one priority on (0, 6, 7, 8), which replaces nobody differently. Panic, breed,
-/// tempt and follow-parent draw nothing until a hurt, a partner, a held food or a parent holds them,
-/// and the law's bodies have none of the four.
-pub const GRAZER: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0, targets: &[], goals: &[
+/// `AbstractCow.registerGoals`: float 0, panic 1 (2.0), breed 2, tempt 3 (1.25), follow-parent 4
+/// (1.25), stroll 5, look 6 (six), look around 7. Breed, tempt and follow-parent draw nothing
+/// without a partner, a held food or a parent, which the law's bodies do not have; the panic draws
+/// once a hurt whose type is in `PANIC_CAUSES` has landed ([`Rule::Panic`]).
+pub const COW_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0, targets: &[], goals: &[
     slot(0, JUMP, Rule::Float),
+    slot(1, MOVE, Rule::Panic { speed_modifier: 2.0 }),
+    slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
+    slot(6, LOOK, Rule::Look { range: 6.0 }),
+    slot(7, MOVE | LOOK, Rule::LookAround),
+]};
+
+/// `Pig.registerGoals`: float 0, panic 1 (1.25), breed 3, tempt 4 (1.2), follow-parent 5 (1.1),
+/// stroll 6, look 7 (six), look around 8 — the cow's shape one priority on from the stroll down,
+/// which replaces nobody differently.
+pub const PIG_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0, targets: &[], goals: &[
+    slot(0, JUMP, Rule::Float),
+    slot(1, MOVE, Rule::Panic { speed_modifier: 1.25 }),
+    slot(6, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
+    slot(7, LOOK, Rule::Look { range: 6.0 }),
+    slot(8, MOVE | LOOK, Rule::LookAround),
+]};
+
+/// `Chicken.registerGoals`: float 0, panic 1 (1.4), breed 2, tempt 3, follow-parent 4 (1.1),
+/// stroll 5, look 6 (six), look around 7.
+pub const CHICKEN_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0, targets: &[], goals: &[
+    slot(0, JUMP, Rule::Float),
+    slot(1, MOVE, Rule::Panic { speed_modifier: 1.4 }),
     slot(5, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
     slot(6, LOOK, Rule::Look { range: 6.0 }),
     slot(7, MOVE | LOOK, Rule::LookAround),
@@ -1453,13 +1495,15 @@ pub fn absorb(amount: f32, armor: f32) -> f32 {
     (amount * (1.0f32 - cover / 25.0f32)).max(0.0)
 }
 
-/// `Sheep.registerGoals`: float 0, the graze 5, the stroll 6, look 7 (six), look around 8. Panic 1,
-/// breed 2, tempt 3 and follow-parent 4 draw nothing at a lone sheep on stone (a hurt, a partner, a
-/// held wheat or a parent, none of which the law's bodies have), so the row is `&[]` and this list is
-/// the whole of its draws. The graze is the one goal a sheep holds that a cow does not, and it is the
-/// whole of the extra draw a sheep's idle turn spends: four, where a cow's spends three.
+/// `Sheep.registerGoals`: float 0, panic 1 (1.25), the graze 5, breed 2, tempt 3 (1.1),
+/// follow-parent 4 (1.1), the stroll 6, look 7 (six), look around 8. Breed, tempt and follow-parent
+/// draw nothing at a lone sheep on stone (a partner, a held wheat or a parent, none of which the
+/// law's bodies have); the panic draws once a hurt whose type is in `PANIC_CAUSES` has landed. The
+/// graze is the one goal a sheep holds that a cow does not, and it is the whole of the extra draw a
+/// sheep's idle turn spends: four, where a cow's spends three.
 pub const SHEEP_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0, targets: &[], goals: &[
     slot(0, JUMP, Rule::Float),
+    slot(1, MOVE, Rule::Panic { speed_modifier: 1.25 }),
     slot(5, MOVE | LOOK | JUMP, Rule::Gate { bound: 1000 }),
     slot(6, MOVE, Rule::Stroll { speed_modifier: 1.0, interval: 120, xz: 10, y: 7 }),
     slot(7, LOOK, Rule::Look { range: 6.0 }),
@@ -1483,16 +1527,18 @@ pub const VILLAGER_SCHEDULE: Schedule = Schedule {
 };
 
 /// `Strider.registerGoals`: no float — a strider walks on lava rather than swimming — panic 1
-/// (1.65), breed 2, tempt 3 (1.4), the go-to-lava 4, follow-parent 5, the stroll 7 (interval 60,
-/// so the draw's bound is `reduced(60)` = 30, and plain [`Rule::StrollDefault`], not the
-/// water-avoiding subclass), look-at-player 8 (eight), look-around 8, look-at-strider 9 (eight).
-/// The panic, breed, tempt and follow-parent goals are no slots: they draw nothing without a
-/// hurt, a partner, food in a player's hand or a parent, which a lone strider on a pool does not
-/// have. The look-at-strider's target search reads the law's player distance like every [`Rule::Look`]
-/// — no scenario holds a second strider for it to find. The ambient is `Animal`'s 120, plain voice.
+/// (1.65), the first goal the method adds, breed 2, tempt 3 (1.4), the go-to-lava 4, follow-parent 5, the stroll 7 (interval 60, so the draw's bound is
+/// `reduced(60)` = 30, and plain [`Rule::StrollDefault`], not the water-avoiding subclass),
+/// look-at-player 8 (eight), look-around 8, look-at-strider 9 (eight). The panic draws once a hurt
+/// whose type is in `PANIC_CAUSES` has landed — lava is one, so a strider hurt by the fluid it
+/// stands in panics; breed, tempt and follow-parent draw nothing without a partner, food in a
+/// player's hand or a parent, which a lone strider on a pool does not have. The look-at-strider's
+/// target search reads the law's player distance like every [`Rule::Look`] — no scenario holds a
+/// second strider for it to find. The ambient is `Animal`'s 120, plain voice.
 pub const STRIDER_SCHEDULE: Schedule = Schedule { ambient: 120, voice: Voice::Plain, burns: false, height: 0, ai_step_draws: 0,
     targets: &[],
     goals: &[
+        slot(1, MOVE, Rule::Panic { speed_modifier: 1.65 }),
         slot(4, MOVE | JUMP, Rule::GoToLava { speed_modifier: 1.0 }),
         slot(7, MOVE, Rule::StrollDefault { speed_modifier: 1.0, interval: 60, xz: 10, y: 7 }),
         slot(8, LOOK, Rule::Look { range: 8.0 }),
@@ -1657,8 +1703,9 @@ pub const PHANTOM_SCHEDULE: Schedule = Schedule { ambient: 80, voice: Voice::Pla
 pub fn schedule(kind: &str) -> Option<&'static Schedule> {
     let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
     match kind {
-        "cow" | "pig" => Some(&GRAZER),
-        "chicken" => Some(&GRAZER),
+        "cow" => Some(&COW_SCHEDULE),
+        "pig" => Some(&PIG_SCHEDULE),
+        "chicken" => Some(&CHICKEN_SCHEDULE),
         "zombie" => Some(&ZOMBIE_SCHEDULE),
         "skeleton" => Some(&SKELETON_SCHEDULE),
         "sheep" => Some(&SHEEP_SCHEDULE),
@@ -1696,6 +1743,9 @@ pub struct Senses<'a> {
     pub has_target_selector: bool,
     /// `LivingEntity.isOnFire` — `Entity.remainingFireTicks > 0`, read before the move.
     pub on_fire: bool,
+    /// `PanicGoal.shouldPanic`: the last landed hurt's damage type is in `PANIC_CAUSES`
+    /// ([`Mob::panic_memory`], written by the hurt funnel on the hurt's tick).
+    pub panic: bool,
     /// `Level.isBrightOutside()` and `Level.canSeeSky(blockPosition())` at the body's eye:
     /// the day the sky leaves and the column the sky reaches.
     pub sky: (bool, bool),
@@ -2107,6 +2157,17 @@ impl Mob {
                 out.drawn = Some([point.x, point.y, point.z]);
                 true
             }
+            // PanicGoal.canUse: shouldPanic first — no memory, no draw — then findRandomPosition,
+            // `DefaultRandomPos.getPos(mob, 5, 4)`: the ten direction draws of [`random_pos`] with
+            // no land roll and no water branch. (On fire the jar searches water first; see the
+            // rule's doc for why that branch is not ported.)
+            Rule::Panic { .. } => {
+                if !s.panic { return false; }
+                let Some(point) = random_pos(world, self.position, 5, 4, false, r) else { return false };
+                self.wanted = Some(point);
+                out.drawn = Some([point.x, point.y, point.z]);
+                true
+            }
             // NearestAttackableTargetGoal.canUse (one draw in `reduced(10)`) into MeleeAttackGoal.canUse:
             // twenty ticks between looks, a live target, and a way to it — a path, or the reach.
             Rule::Melee { .. } => {
@@ -2163,11 +2224,11 @@ impl Mob {
             // the raw 40..80.
             Rule::Look { .. } => self.count[i] = clock::reduced(40 + r.next_int(40)),
             Rule::LookAround => { r.next_double(); self.count[i] = 20 + r.next_int(20); }
-            // RandomStrollGoal.start: navigation.moveTo(x, y, z, speedModifier) replaces the path
-            // with the one to the point `canUse` drew. On clear ground the search finds the straight
-            // line of nodes to it, so that line is the route; a caller with a search of its own
-            // overwrites it after the tick, which is one route later and never a different one.
-            Rule::Stroll { speed_modifier, .. } | Rule::StrollDefault { speed_modifier, .. } => {
+            // RandomStrollGoal.start and PanicGoal.start: navigation.moveTo(x, y, z, speedModifier) replaces
+            // the path with the one to the point `canUse` drew. On clear ground the search finds the
+            // straight line of nodes to it, so that line is the route; a caller with a search of its
+            // own overwrites it after the tick, which is one route later and never a different one.
+            Rule::Stroll { speed_modifier, .. } | Rule::StrollDefault { speed_modifier, .. } | Rule::Panic { speed_modifier } => {
                 self.speed_modifier = speed_modifier;
                 self.route = match self.wanted {
                     Some(point) if pathable => clear_route(self.position, point),
@@ -2253,7 +2314,7 @@ impl Mob {
                 !s.in_lava && self.goal_block.is_some_and(|cell| is_lava_target(world, cell))
             }
             Rule::FleeSun { .. } => false,               // never starts (no hide pos), so never continues
-            Rule::Stroll { .. } | Rule::StrollDefault { .. } => !self.route.is_empty(),
+            Rule::Stroll { .. } | Rule::StrollDefault { .. } | Rule::Panic { .. } => !self.route.is_empty(),
             // MeleeAttackGoal with `followingTargetEvenIfNotSeen` false: a live target and a path.
             Rule::Melee { .. } => target && !self.route.is_empty(),
             Rule::Leap { .. } => !self.on_ground,
@@ -2288,6 +2349,10 @@ impl Mob {
             Rule::Ranged { .. } => { self.target = None; self.see_time = 0; self.attack_time = -1; }
             // TargetGoal.stop: `mob.setTarget(null)` — the target a target goal held is cleared.
             Rule::Hunt { .. } => { self.target = None; self.pending_target = None; }
+            // PanicGoal.stop clears only the goal's own `isRunning` flag — the navigation is not stopped.
+            // The goal holds only while the route lasts, so the navigation is done anyway by the
+            // time it stops, and no slot with a better priority shares its MOVE flag to replace it.
+            Rule::Panic { .. } => {}
             // Ghast.RandomFloatAroundGoal has no `stop`: the move control's wanted position
             // persists after the goal stops (canContinueToUse is false, so it stops on the next
             // selector tick, and the control keeps pushing until canReach fails or the wanted
