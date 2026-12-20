@@ -1,0 +1,12 @@
+# bell_lever: a floor lever beside a floor bell, thrown on at tick 2 and off at tick 8.
+# `BellBlock.neighborChanged` reads `hasNeighborSignal`; on a rising edge it rings
+# (attemptToRing, server-side) and writes POWERED with flags 3. The ring is queued
+# before the write.
+box -3 -2 -3 18 15 18
+ticks 14
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:bell[attachment=floor,facing=north,powered=false]
+set 9 1 8 minecraft:lever[face=floor,facing=west,powered=false]
+at 2 set 9 1 8 minecraft:lever[face=floor,facing=west,powered=true]
+at 8 set 9 1 8 minecraft:lever[face=floor,facing=west,powered=false]

@@ -1,0 +1,12 @@
+# crafter_lever: a floor lever beside a crafter, thrown on at tick 2 and off at tick 12.
+# `CrafterBlock.neighborChanged` arms a 4-tick turn on the rising edge (TRIGGERED=true),
+# the turn runs `dispenseFrom` (no recipe here, so it fails and clears), and the falling
+# edge writes TRIGGERED=false and CRAFTING=false.
+box -3 -2 -3 18 15 18
+ticks 20
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:crafter[crafting=false,orientation=north_up,triggered=false]
+set 9 1 8 minecraft:lever[face=floor,facing=west,powered=false]
+at 2 set 9 1 8 minecraft:lever[face=floor,facing=west,powered=true]
+at 12 set 9 1 8 minecraft:lever[face=floor,facing=west,powered=false]

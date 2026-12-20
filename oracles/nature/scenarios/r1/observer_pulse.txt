@@ -1,0 +1,10 @@
+# observer_pulse: an observer facing a stone cell; the cell changes at tick 2.
+# `ObserverBlock.updateShape` arms a 2-tick turn when the observed cell changes and
+# the output is low; the turn writes POWERED=true and schedules the off at +2.
+box -3 -2 -3 18 15 18
+ticks 14
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:observer[facing=east,powered=false]
+set 9 1 8 minecraft:stone
+at 2 set 9 1 8 minecraft:dirt

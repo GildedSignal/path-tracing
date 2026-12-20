@@ -1,0 +1,12 @@
+# dispenser_lever: a floor lever beside a dispenser, thrown on at tick 2 and off at tick 12.
+# `DispenserBlock.neighborChanged` reads the signal at pos and pos.above() (quasi-connectivity);
+# on a rising edge it writes TRIGGERED=true and schedules a 4-tick turn. The turn dispenses
+# and clears TRIGGERED.
+box -3 -2 -3 18 15 18
+ticks 20
+seed 1
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:dispenser[facing=east,triggered=false]
+set 9 1 8 minecraft:lever[face=floor,facing=west,powered=false]
+at 2 set 9 1 8 minecraft:lever[face=floor,facing=west,powered=true]
+at 12 set 9 1 8 minecraft:lever[face=floor,facing=west,powered=false]
