@@ -114,7 +114,7 @@ beacon_four_levels_speed.txt PASS
 beacon_three_levels_strength-min.txt INERT
 beacon_three_levels_strength.txt PASS
 bell_lever.txt PASS
-berry_bush_hurt.txt FAIL
+berry_bush_hurt.txt PASS
 berry_bush_pick.txt FAIL
 beside_lava.txt PASS
 beside_water.txt PASS
@@ -353,8 +353,8 @@ growth_cocoa_bonemeal-min.txt PASS
 growth_cocoa_bonemeal.txt PASS
 growth_wheat_bonemeal.txt PASS
 half_way_contact.txt PASS
-honey_edge_slide-min.txt FAIL
-honey_edge_slide.txt FAIL
+honey_edge_slide-min.txt PASS
+honey_edge_slide.txt PASS
 honey_land_stick.txt PASS
 honeycomb_waxes_copper-min.txt PASS
 honeycomb_waxes_copper.txt PASS
@@ -403,6 +403,7 @@ loot_flowers_lava.txt PASS
 loot_flowers_water-min.txt PASS
 loot_flowers_water.txt PASS
 loot_torch_piston.txt PASS
+mace_attack_cow-min.txt FAIL
 mace_attack_cow.txt FAIL
 magma_cube_hop-min.txt PASS
 magma_cube_hop.txt PASS
@@ -467,7 +468,7 @@ player_zombie_two_hits-min.txt PASS
 player_zombie_two_hits.txt FAIL
 powder_red_source.txt PASS
 powder_snow_player_freeze.txt PASS
-powder_snow_sink-min.txt FAIL
+powder_snow_sink-min.txt PASS
 powder_snow_sink.txt FAIL
 powder_white_pool.txt PASS
 pull_sand_under_head.txt PASS
@@ -510,9 +511,9 @@ sand_onto_slab.txt PASS
 sand_onto_torch.txt PASS
 sand_through_water.txt PASS
 sand_tower_10.txt PASS
-scaffolding_column_fall.txt FAIL
-scaffolding_distance_relax-min.txt FAIL
-scaffolding_distance_relax.txt FAIL
+scaffolding_column_fall.txt PASS
+scaffolding_distance_relax-min.txt PASS
+scaffolding_distance_relax.txt PASS
 sheep_still-min.txt PASS
 sheep_still.txt PASS
 short_pulse.txt PASS
