@@ -695,8 +695,12 @@ fn a_body_that_slides_past_its_waypoint_gives_it_up() {
 /// A look's countdown is `LookAtPlayerGoal`'s own, spent by `GoalSelector.tick` once an AI turn:
 /// the selector's off-parity branch is `tickRunningGoals(false)`, and that call keeps only the goals
 /// whose `requiresUpdateEveryTick` answers true (`Mob.serverAiStep @36-153`). A look answers false,
-/// so forty look ticks outlive forty AI turns and its gate is not asked again until the turn after
-/// the fortieth — where a look-around's countdown, answering true, is spent every tick.
+/// so its countdown is spent once an AI turn, and `start`'s `adjustedTickDelay(40 + nextInt(40))`
+/// halves the sum for it (`Goal.adjustedTickDelay` falls to `reducedTickDelay`,
+/// `Mth.positiveCeilDiv(i, 2)`): a zero roll buys twenty AI turns, and the gate is not asked again
+/// until the forty-first tick — where a look-around's countdown, answering true, is spent every tick.
+/// (Measured against the jar: a cow whose look drew a 3 ran ceil(43/2) = 22 AI turns and stopped on
+/// the forty-fourth tick after its start.)
 #[test]
 fn a_look_spends_its_countdown_once_a_turn() {
     let world = ground();
@@ -704,13 +708,20 @@ fn a_look_spends_its_countdown_once_a_turn() {
     m.on_ground = true;                                            // and every odd tick after it
     // A player four blocks off, inside `LookAtPlayerGoal`'s six.
     let senses = mob::Senses { player: Some(16.0), ..mob::Senses::default() };
-    // Tick 1: the ambient clock, the wander's gate, the look's gate (a zero) and the forty ticks it
+    // Tick 1: the ambient clock, the wander's gate, the look's gate (a zero) and the twenty ticks it
     // buys; the look-around is locked by the look and draws nothing. Then every tick's ambient, every
-    // odd tick's wander; the look's own gate stays silent until it is spent.
+    // odd tick's wander; the look's own gate stays silent until it is spent at tick 41, after which
+    // both look gates are asked every AI turn.
     let mut values: Vec<Draw> = vec![Draw::Int(999), Draw::Int(1), Draw::Float(0.0), Draw::Int(0)];
     for tick in 2..=80 {
         values.push(Draw::Int(999));
-        if tick % 2 == 1 { values.push(Draw::Int(1)); }
+        if tick % 2 == 1 {
+            values.push(Draw::Int(1));
+            if tick >= 41 {
+                values.push(Draw::Float(0.5));
+                values.push(Draw::Float(0.5));
+            }
+        }
     }
     values.extend([Draw::Int(999), Draw::Int(1), Draw::Float(0.5), Draw::Float(0.5)]);
     let mut draws = Record::new(&values);
@@ -721,9 +732,9 @@ fn a_look_spends_its_countdown_once_a_turn() {
         spent[tick] = draws.taken() - before;
     }
     assert_eq!(spent[1], 4, "the gate, the start and the wander's draw");
-    assert_eq!(spent[79], 2, "the fortieth turn: the look is not spent yet, its gate is not asked");
-    assert_eq!(spent[80], 1, "an even tick: the ambient clock alone");
-    assert_eq!(spent[81], 4, "the look is spent: its gate and the look-around's are asked again");
+    assert_eq!(spent[39], 2, "the twentieth turn: the look is not spent yet, its gate is not asked");
+    assert_eq!(spent[40], 1, "an even tick: the ambient clock alone");
+    assert_eq!(spent[41], 4, "the look is spent: its gate and the look-around's are asked again");
 }
 
 /// The draws a v9B kind's standing turn spends, one tick at a time: the ambient sound's `nextInt(1000)`

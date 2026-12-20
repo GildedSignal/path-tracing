@@ -1880,12 +1880,13 @@ impl Mob {
             Rule::Gate { bound } => { r.next_int(clock::reduced(bound)); false }
             Rule::Look { range } => r.next_float() < 0.02f32 && near(range),
             Rule::LookAround => r.next_float() < 0.02f32,
-            // NearestAttackableTargetGoal.canUse: one draw in `randomInterval` (the constructor's
-            // raw 10 — no `reducedTickDelay` here, unlike RandomStrollGoal and LeapAtTargetGoal),
-            // then findTarget — the player when `player`, else the nearest body within FOLLOW_RANGE
-            // in sight. The found body is held in `pending_target` until `start` copies it.
+            // NearestAttackableTargetGoal.canUse: one draw in `randomInterval`, which the
+            // constructor stores as `reducedTickDelay(interval)` — the convenience constructors
+            // pass 10, so the bound is 5, not the raw 10 — then findTarget: the player when
+            // `player`, else the nearest body within FOLLOW_RANGE in sight. The found body is
+            // held in `pending_target` until `start` copies it.
             Rule::Hunt { player } => {
-                if r.next_int(TARGET_INTERVAL) != 0 { return false; }
+                if r.next_int(clock::reduced(TARGET_INTERVAL)) != 0 { return false; }
                 if player {
                     let Some(at) = s.player_at else { return false };
                     if !near(self.row.follow) { return false; }
@@ -1974,7 +1975,11 @@ impl Mob {
         // stops on its next tick, which is why a mob falling past its own point never walks to it.
         let pathable = self.on_ground || s.in_water;
         match rule {
-            Rule::Look { .. } => self.count[i] = 40 + r.next_int(40),
+            // LookAtPlayerGoal.start: `lookTime = adjustedTickDelay(40 + nextInt(40))` — the roll
+            // is drawn first and the sum then halved, because the goal's requiresUpdateEveryTick
+            // is the inherited false, so adjustedTickDelay is reducedTickDelay: 20..40 ticks, not
+            // the raw 40..80.
+            Rule::Look { .. } => self.count[i] = clock::reduced(40 + r.next_int(40)),
             Rule::LookAround => { r.next_double(); self.count[i] = 20 + r.next_int(20); }
             // RandomStrollGoal.start: navigation.moveTo(x, y, z, speedModifier) replaces the path
             // with the one to the point `canUse` drew. On clear ground the search finds the straight
