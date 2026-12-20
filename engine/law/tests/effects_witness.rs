@@ -109,8 +109,9 @@ fn hurt(text: &str) -> Hurt {
 }
 
 /// Every registration column of every row, and the row set itself: one line per kind, no hole and no
-/// duplicate. The order is `EffectKind::ALL`'s, which is what `Row::of` indexes by, so the table also
-/// pins the discriminant order the wire uses.
+/// duplicate. The order is `EffectKind::ALL`'s, which is what `EffectKind::row` indexes by, so the table also
+/// pins the discriminant order the wire uses; the law's rows come from the jar's generated `effects.tsv`,
+/// so this test holds that table to these hand-read columns.
 #[test]
 fn the_table_is_the_row_set() {
     let rows = table();
