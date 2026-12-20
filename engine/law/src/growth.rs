@@ -525,9 +525,11 @@ pub fn bamboo_grow(cell: StateId, below: StateId, below2: StateId, height: i32, 
     let bamboo = BlockId::of("bamboo");
     let stalk = |state: StateId| state.block() == bamboo;
     // `if (height >= 1)`: a stalk off the ground takes its leaves off the cell below it — `small`
-    // over bare bamboo, `large` over one that already has leaves. A `large` stalk costs the two cells
-    // under it their leaves: the one below keeps `small`, the one below that loses them.
-    let leaves = if height < 1 || !stalk(below) { "none" } else if below.get("leaves") == Some("none") { "small" } else { "large" };
+    // over bare bamboo or over a cell that is not bamboo at all (`growBamboo@44` jumps to the
+    // `SMALL` store at `@61` when `below.is(BAMBOO)` is false), `large` over one that already has
+    // leaves. A `large` stalk costs the two cells under it their leaves: the one below keeps
+    // `small`, the one below that loses them.
+    let leaves = if height < 1 { "none" } else if !stalk(below) || below.get("leaves") == Some("none") { "small" } else { "large" };
     let (under, under2) = if leaves == "large" && stalk(below2) {
         (Some(below.with("leaves", "small")), Some(below2.with("leaves", "none")))
     } else {

@@ -463,11 +463,14 @@ fn a_swing_reaches_three_blocks_and_the_window_absorbs_the_second() {
     assert!(world.attack(zombie), "two blocks is inside it");
     let hurt = world.living_health(zombie);
     assert!(hurt < 20.0, "a landed hand hit takes health: {hurt}");
-    assert_eq!(
-        world.living_vel(zombie),
-        Vec3::default(),
-        "an empty hand carries no `ATTACK_KNOCKBACK`, so `causeExtraKnockback` is skipped whole"
-    );
+    // `LivingEntity.hurtServer` → `dealDefaultKnockback`: every landed hit knocks the target back at
+    // `0.4` along `sourcePosition − target`, whatever the hand carries. The empty hand adds no
+    // `ATTACK_KNOCKBACK`, so `causeExtraKnockback` adds nothing on top — but the base knockback is
+    // the hurt's own, not the attribute's. The direction is `(0.5 − 2.5, 0.5 − 0.5) = (−2, 0)`,
+    // normalized to `(−1, 0)`. The zombie has not ticked, so `onGround` is false and the vertical
+    // term is the velocity's own (zero): it leaves at `(0.4, 0, 0)`.
+    let vel = world.living_vel(zombie);
+    assert!(vel.x > 0.3, "the hurt's own `dealDefaultKnockback` moves the target: {vel:?}");
     // A second swing in the same tick is the same amount: `LivingEntity.hurtServer`'s hold absorbs
     // it whole and answers `false`, so the knockback, the exhaustion and the sweep are skipped.
     let player = world.player.as_ref().expect("a placed player");
