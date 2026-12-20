@@ -4342,14 +4342,14 @@ fn jar_world_sim() {
             assert_eq!(sim_block_tag(&sim, [130, 65, 0]), row[6], "C t={t} (130,65,0)");
             assert_eq!(sim_block_tag(&sim, [131, 65, 0]), row[7], "C t={t} (131,65,0)");
             assert_eq!(sim_block_tag(&sim, [129, 65, 1]), row[8], "C t={t} (129,65,1)");
-            let (p1, v1) = (sim.living_pos(pig_c1), sim.living_vel(pig_c1));
+            let (p1, v1) = (sim.entities.pos(sim.living_entity_idx(pig_c1)), sim.entities.vel(sim.living_entity_idx(pig_c1)));
             assert_eq!(p1.x.to_bits(), parse_h64(row[9]), "C t={t} pig1 x");
             assert_eq!(p1.y.to_bits(), parse_h64(row[10]), "C t={t} pig1 y");
             assert_eq!(p1.z.to_bits(), parse_h64(row[11]), "C t={t} pig1 z");
             assert_eq!(v1.x.to_bits(), parse_h64(row[12]), "C t={t} pig1 vx");
             assert_eq!(v1.y.to_bits(), parse_h64(row[13]), "C t={t} pig1 vy");
             assert_eq!(v1.z.to_bits(), parse_h64(row[14]), "C t={t} pig1 vz");
-            let (p2, v2) = (sim.living_pos(pig_c2), sim.living_vel(pig_c2));
+            let (p2, v2) = (sim.entities.pos(sim.living_entity_idx(pig_c2)), sim.entities.vel(sim.living_entity_idx(pig_c2)));
             assert_eq!(p2.x.to_bits(), parse_h64(row[15]), "C t={t} pig2 x");
             assert_eq!(p2.y.to_bits(), parse_h64(row[16]), "C t={t} pig2 y");
             assert_eq!(p2.z.to_bits(), parse_h64(row[17]), "C t={t} pig2 z");
@@ -4407,29 +4407,29 @@ fn jar_world_sim() {
         for t in 1..=22usize {
             sim.step_tick();
             let row = d_rows[t - 1];
-            let fb_sand = (0..sim.falling_len())
-                .find(|&fi| !sim.falling_removed(fi) && (sim.falling_pos(fi).x - 192.5).abs() < 0.1);
-            let fb_anvil = (0..sim.falling_len())
-                .find(|&fi| !sim.falling_removed(fi) && (sim.falling_pos(fi).x - 196.5).abs() < 0.1);
+            let fb_sand = sim.bodies(law::entity_table::EntityKind::FALLING_BLOCK).iter().copied()
+                .find(|&fi| !sim.entities.is_removed(fi) && (sim.entities.pos(fi).x - 192.5).abs() < 0.1);
+            let fb_anvil = sim.bodies(law::entity_table::EntityKind::FALLING_BLOCK).iter().copied()
+                .find(|&fi| !sim.entities.is_removed(fi) && (sim.entities.pos(fi).x - 196.5).abs() < 0.1);
 
             if row[2] == "LANDED" {
                 assert!(fb_sand.is_none(), "D t={t} expected sand landed");
             } else {
                 let fi = fb_sand.unwrap_or_else(|| panic!("D t={t} expected sand airborne"));
-                assert_eq!(sim.falling_pos(fi).y.to_bits(), parse_h64(row[2]), "D t={t} sand y");
-                assert_eq!(sim.falling_vel(fi).y.to_bits(), parse_h64(row[3]), "D t={t} sand vy");
-                assert_eq!(sim.falling_time(fi).to_string(), row[4], "D t={t} sand time");
+                assert_eq!(sim.entities.pos(fi).y.to_bits(), parse_h64(row[2]), "D t={t} sand y");
+                assert_eq!(sim.entities.vel(fi).y.to_bits(), parse_h64(row[3]), "D t={t} sand vy");
+                assert_eq!(sim.entities.age_or_fuse[fi.as_usize()].to_string(), row[4], "D t={t} sand time");
             }
             assert_eq!(sim_block_tag(&sim, [192, 65, 0]), row[5], "D t={t} sand block");
             if row[6] == "LANDED" {
                 assert!(fb_anvil.is_none(), "D t={t} expected anvil landed");
             } else {
                 let fi = fb_anvil.unwrap_or_else(|| panic!("D t={t} expected anvil airborne"));
-                assert_eq!(sim.falling_pos(fi).y.to_bits(), parse_h64(row[6]), "D t={t} anvil y");
-                assert_eq!(sim.falling_vel(fi).y.to_bits(), parse_h64(row[7]), "D t={t} anvil vy");
+                assert_eq!(sim.entities.pos(fi).y.to_bits(), parse_h64(row[6]), "D t={t} anvil y");
+                assert_eq!(sim.entities.vel(fi).y.to_bits(), parse_h64(row[7]), "D t={t} anvil vy");
             }
             assert_eq!(
-                sim.living_health(pig_d2).to_bits(),
+                sim.entities.health[sim.living_entity_idx(pig_d2).as_usize()].to_bits(),
                 parse_h32(row[8]),
                 "D t={t} pigD2 hp"
             );
@@ -4467,7 +4467,7 @@ fn jar_world_sim() {
         }
 
         let b_idx = sim.spawn_boat(Vec3::new(256.5, 65.8, 0.5), 0.0);
-        sim.set_boat_vel(b_idx, Vec3::new(0.15, 0.0, 0.25));
+        sim.entities.set_vel(b_idx, Vec3::new(0.15, 0.0, 0.25));
 
         let p0 = sim.spawn_living(pig_entity(270.5, 65.0, 0.5));
         let p1 = sim.spawn_living(pig_entity(270.6, 65.0, 0.5));
@@ -4488,17 +4488,17 @@ fn jar_world_sim() {
             let mut b_status_probe = b.clone();
             let cur_status = Some(boat::get_status(&mut b_status_probe, sim.world()));
             assert_eq!(boat_status_name(cur_status), row[9], "E1 t={t} status");
-            assert_eq!(sim.living_pos(p0).x.to_bits(), parse_h64(row[10]), "E1 t={t} p0x");
-            assert_eq!(sim.living_pos(p0).z.to_bits(), parse_h64(row[11]), "E1 t={t} p0z");
-            assert_eq!(sim.living_pos(p1).x.to_bits(), parse_h64(row[12]), "E1 t={t} p1x");
-            assert_eq!(sim.living_pos(p1).z.to_bits(), parse_h64(row[13]), "E1 t={t} p1z");
-            assert_eq!(sim.living_pos(p2).x.to_bits(), parse_h64(row[14]), "E1 t={t} p2x");
-            assert_eq!(sim.living_pos(p2).z.to_bits(), parse_h64(row[15]), "E1 t={t} p2z");
-            assert_eq!(sim.living_pos(p3).x.to_bits(), parse_h64(row[16]), "E1 t={t} p3x");
-            assert_eq!(sim.living_pos(p3).z.to_bits(), parse_h64(row[17]), "E1 t={t} p3z");
+            assert_eq!(sim.entities.pos(sim.living_entity_idx(p0)).x.to_bits(), parse_h64(row[10]), "E1 t={t} p0x");
+            assert_eq!(sim.entities.pos(sim.living_entity_idx(p0)).z.to_bits(), parse_h64(row[11]), "E1 t={t} p0z");
+            assert_eq!(sim.entities.pos(sim.living_entity_idx(p1)).x.to_bits(), parse_h64(row[12]), "E1 t={t} p1x");
+            assert_eq!(sim.entities.pos(sim.living_entity_idx(p1)).z.to_bits(), parse_h64(row[13]), "E1 t={t} p1z");
+            assert_eq!(sim.entities.pos(sim.living_entity_idx(p2)).x.to_bits(), parse_h64(row[14]), "E1 t={t} p2x");
+            assert_eq!(sim.entities.pos(sim.living_entity_idx(p2)).z.to_bits(), parse_h64(row[15]), "E1 t={t} p2z");
+            assert_eq!(sim.entities.pos(sim.living_entity_idx(p3)).x.to_bits(), parse_h64(row[16]), "E1 t={t} p3x");
+            assert_eq!(sim.entities.pos(sim.living_entity_idx(p3)).z.to_bits(), parse_h64(row[17]), "E1 t={t} p3z");
         }
 
-        sim.set_boat_removed(b_idx, true);
+        sim.entities.set_flag(b_idx, law::entity_table::EntityFlags::REMOVED, true);
         let pb_idx = sim.spawn_boat(Vec3::new(257.5, 64.9, 0.5), 30.0);
         sim.set_boat_controls(
             pb_idx,

@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::process::ExitCode;
 
 use law::basis::cell::{lookup, StateId};
+use law::entity_table::{EntityFlags, EntityIdx, EntityKind};
 use law::sim::SimWorld;
 use law::{BlockPos, BoxWorld, Vec3};
 
@@ -174,31 +175,26 @@ fn flat(world: &mut SimWorld<'_, BoxWorld>, lo: BlockPos, hi: BlockPos) -> Resul
     Ok(())
 }
 
-/// An entity the law holds, by the vector it lives in.
+/// An entity the law holds: its row in the world's one entity table.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Held {
-    Falling(usize),
-    Living(usize),
-    Boat(usize),
-    Pearl(usize),
-    Item(usize),
-    /// A minecart in `SimWorld::carts` and an arrow in `SimWorld::arrows`.
-    Cart(usize),
-    Arrow(usize),
-    /// A shulker bullet in `SimWorld::bullets`.
-    Bullet(usize),
-    /// A primed TNT in `SimWorld::tnt`.
-    Tnt(usize),
+    Body(EntityIdx),
     /// The scenario's one server player: the law's own body in `SimWorld`.
     Player,
+}
+
+impl Held {
+    /// The body's place in the living list, for a living body.
+    fn living(self, world: &SimWorld<'_, BoxWorld>) -> Option<usize> {
+        match self { Held::Body(e) => world.living_of(e), Held::Player => None }
+    }
 }
 
 struct Law<'a> {
     world: SimWorld<'a, BoxWorld>,
     entities: Vec<(&'static str, Held)>,
-    /// How far `adopt` has walked each vector the world bears bodies into: falling blocks, items,
-    /// TNT, pearls, arrows, mobs, shulker bullets.
-    seen: [usize; 7],
+    /// How far `adopt` has walked the world's entity table.
+    seen: usize,
     /// Nature's origin for this scenario: the law plays at the same absolute coordinates, because
     /// the float grid a body moves on depends on where it is.
     ox: i32,
@@ -389,8 +385,8 @@ impl<'a> Law<'a> {
         let n = w.get(1).ok_or("attack: no target")?.parse::<usize>().map_err(|e| format!("attack: {e}"))?;
         self.player_mut("attack")?;
         match self.entities.get(n) {
-            Some((_, Held::Living(i))) => {
-                self.world.attack(*i);
+            Some(&(_, Held::Body(e))) if self.world.living_of(e).is_some() => {
+                self.world.attack(self.world.living_of(e).expect("a living body"));
                 Ok(())
             }
             Some((kind, _)) => Err(format!("attack: body {n} ({kind}) is not a living body the law's swing reaches")),
@@ -420,15 +416,15 @@ impl<'a> Law<'a> {
         finalize: bool,
     ) -> Result<usize, String> {
         if kind.ends_with("_boat") || kind.ends_with("_raft") {
-            let i = self.world.spawn_boat(at, yaw);
-            self.world.set_boat_vel(i, motion);
-            return Ok(self.push(kind, Held::Boat(i)));
+            let e = self.world.spawn_boat(at, yaw);
+            self.world.entities.set_vel(e, motion);
+            return Ok(self.push(kind, Held::Body(e)));
         }
         // The bodies `SimWorld` summons by their own entries: a cart `law::rail_wire` runs, an arrow
         // `law::projectiles` flies, a crystal `law::crystal` holds still.
         if let Some(cart) = law::sim::cart_kind_of(kind) {
             let i = self.world.summon_minecart(cart, at, motion, yaw);
-            return Ok(self.push(kind, Held::Cart(i)));
+            return Ok(self.push(kind, Held::Body(i)));
         }
         // A spectral arrow and a thrown trident are `AbstractArrow`s: the flight, the stick and the
         // hit are that class's `tick`, which is the law's arrow body. What is the kind's own — the
@@ -436,20 +432,21 @@ impl<'a> Law<'a> {
         // law's body does not carry, and the game names it where it acts.
         if matches!(kind, "arrow" | "spectral_arrow" | "trident") {
             let i = self.world.summon_arrow(at, motion, yaw, pitch);
-            return Ok(self.push(kind, Held::Arrow(i)));
+            return Ok(self.push(kind, Held::Body(i)));
         }
         if kind == "shulker_bullet" {
             let i = self.world.summon_shulker_bullet(at, motion, yaw);
-            return Ok(self.push(kind, Held::Bullet(i)));
+            return Ok(self.push(kind, Held::Body(i)));
         }
         if kind == "tnt" {
             let i = self.world.summon_tnt(at, motion);
-            return Ok(self.push(kind, Held::Tnt(i)));
+            return Ok(self.push(kind, Held::Body(i)));
         }
         if kind == "end_crystal" {
             let i = self.world.summon_end_crystal(at, motion);
-            self.world.set_living_yaw(i, yaw);
-            return Ok(self.push(kind, Held::Living(i)));
+            let e = self.world.living_entity_idx(i);
+            self.world.entities.set_yaw(e, yaw);
+            return Ok(self.push(kind, Held::Body(e)));
         }
         // A thrown item body (a pearl, a snowball, an egg) is the one `ThrowableProjectile` body.
         if let Some(thrown) = law::sim::Thrown::of_item(&format!("minecraft:{kind}")) {
@@ -458,7 +455,7 @@ impl<'a> Law<'a> {
             // trace names at first sight and `adopt` sets.
             let random = law::math::JavaRandom::new(self.world.unseeded_seed());
             let i = self.world.spawn_pearl(law::sim::SimPearl { state, owner_idx: None, removed: false, random, kind: thrown });
-            return Ok(self.push(kind, Held::Pearl(i)));
+            return Ok(self.push(kind, Held::Body(i)));
         }
         if kind == "item" {
             // The stack is the `Item` tag's, which is what the law names a body by: a command that
@@ -470,7 +467,7 @@ impl<'a> Law<'a> {
             // `ItemStack.CODEC`'s `count`, one when the tag names none.
             let count = nbt.and_then(|n| nbt_field(nbt_field(n, "Item")?, "count")).and_then(nbt_number);
             self.world.set_item_count(i, count.map_or(1, |c| c as i32));
-            return Ok(self.push(kind, Held::Item(i)));
+            return Ok(self.push(kind, Held::Body(i)));
         }
         let mut e = law::sim::SimLivingEntity::of_kind(kind)
             .ok_or_else(|| format!("summon {kind}: no law body"))?;
@@ -483,7 +480,7 @@ impl<'a> Law<'a> {
         if finalize {
             self.world.finalize_spawn(kind);
         }
-        Ok(self.push(kind, Held::Living(idx)))
+        Ok(self.push(kind, Held::Body(self.world.living_entity_idx(idx))))
     }
 
     fn push(&mut self, kind: &str, held: Held) -> usize {
@@ -726,18 +723,11 @@ impl<'a> Law<'a> {
     /// which is why the law's death and its removal are two fields.
     fn discard(&mut self, i: usize) -> Result<(), String> {
         match self.entities[i].1 {
-            Held::Falling(i) => self.world.set_falling_removed(i, true),
-            Held::Living(i) => {
-                self.world.set_living_health(i, 0.0);
-                self.world.set_living_alive(i, false);
+            Held::Body(e) if self.world.living_of(e).is_some() => {
+                self.world.entities.set_health(e, 0.0);
+                self.world.entities.set_flag(e, EntityFlags::ALIVE, false);
             }
-            Held::Boat(i) => self.world.set_boat_removed(i, true),
-            Held::Pearl(i) => self.world.set_pearl_removed(i, true),
-            Held::Item(i) => self.world.set_item_removed(i, true),
-            Held::Cart(i) => self.world.set_cart_removed(i, true),
-            Held::Arrow(i) => self.world.set_arrow_removed(i, true),
-            Held::Tnt(i) => self.world.set_tnt_removed(i, true),
-            Held::Bullet(i) => self.world.set_bullet_removed(i, true),
+            Held::Body(e) => self.world.entities.set_flag(e, EntityFlags::REMOVED, true),
             // `Entity.kill` on a player is `hurt(genericKill, Float.MAX_VALUE)`: the health is spent
             // and the body stays listed for its death ticks, as a mob's does.
             Held::Player => {
@@ -752,15 +742,15 @@ impl<'a> Law<'a> {
     /// dragon's own gate in front of them; a crystal its own rule. The player's chain (armour,
     /// effects, the totem) is another module's row, so on the player the judge writes the amount.
     fn hurt(&mut self, i: usize, amount: f32, attacker: law::dragon::Attacker, verb: &str) -> Result<(), String> {
-        match self.entities[i].1 {
+        match (self.entities[i].1, self.entities[i].1.living(&self.world)) {
             // `EndCrystal.hurtServer`: the crystal's own rule, the blow and the burst.
-            Held::Living(body) if self.entities[i].0 == "end_crystal" => {
+            (_, Some(body)) if self.entities[i].0 == "end_crystal" => {
                 self.world.hurt_end_crystal(body, false);
             }
-            Held::Living(body) => {
+            (_, Some(body)) => {
                 self.world.hurt_living(body, amount, attacker);
             }
-            Held::Player => {
+            (Held::Player, _) => {
                 let p = self.world.player.as_mut().expect("a placed player");
                 p.state.health = (p.state.health - amount).max(0.0);
             }
@@ -777,46 +767,14 @@ impl<'a> Law<'a> {
         let pos = nbt_vec(nbt, "Pos");
         let health = nbt_field(nbt, "Health").and_then(|v| nbt_number(v));
         match self.entities[i].1 {
-            Held::Falling(b) => {
-                if let Some(m) = motion { self.world.set_falling_vel(b, m); }
-                if let Some(p) = pos { self.world.set_falling_pos(b, p); }
-            }
-            Held::Living(b) => {
-                if let Some(m) = motion { self.world.set_living_vel(b, m); }
-                if let Some(p) = pos { self.world.set_living_pos(b, p); }
-                if let Some(h) = health {
+            Held::Body(e) => {
+                if let Some(m) = motion { self.world.entities.set_vel(e, m); }
+                if let Some(p) = pos { self.world.entities.set_pos(e, p); }
+                if let (Some(h), Some(_)) = (health, self.world.living_of(e)) {
                     let h = h as f32;
-                    self.world.set_living_health(b, h);
-                    self.world.set_living_alive(b, h > 0.0);
+                    self.world.entities.set_health(e, h);
+                    self.world.entities.set_flag(e, EntityFlags::ALIVE, h > 0.0);
                 }
-            }
-            Held::Boat(b) => {
-                if let Some(m) = motion { self.world.set_boat_vel(b, m); }
-                if let Some(p) = pos { self.world.set_boat_pos(b, p); }
-            }
-            Held::Pearl(b) => {
-                if let Some(m) = motion { self.world.set_pearl_vel(b, m); }
-                if let Some(p) = pos { self.world.set_pearl_pos(b, p); }
-            }
-            Held::Item(b) => {
-                if let Some(m) = motion { self.world.set_item_vel(b, m); }
-                if let Some(p) = pos { self.world.set_item_pos(b, p); }
-            }
-            Held::Cart(b) => {
-                if let Some(m) = motion { self.world.set_cart_vel(b, m); }
-                if let Some(p) = pos { self.world.set_cart_pos(b, p); }
-            }
-            Held::Arrow(b) => {
-                if let Some(m) = motion { self.world.set_arrow_vel(b, m); }
-                if let Some(p) = pos { self.world.set_arrow_pos(b, p); }
-            }
-            Held::Tnt(b) => {
-                if let Some(m) = motion { self.world.set_tnt_vel(b, m); }
-                if let Some(p) = pos { self.world.set_tnt_pos(b, p); }
-            }
-            Held::Bullet(b) => {
-                if let Some(m) = motion { self.world.set_bullet_vel(b, m); }
-                if let Some(p) = pos { self.world.set_bullet_pos(b, p); }
             }
             Held::Player => {
                 let p = self.world.player.as_mut().expect("a placed player");
@@ -834,47 +792,40 @@ impl<'a> Law<'a> {
         self.world.set_cell_with_flags(pos, id, flags);
     }
 
-    /// New bodies the world made appear in the law's vectors; they join the appearance order at the
+    /// New bodies the world made appear in the law's table; they join the appearance order at the
     /// tick's end, as nature's do (`Nature.java` numbers a body the first time `getAllEntities`
     /// lists it, and the level lists in id order: `EntityLookup.byId` is insertion-ordered, and an id
-    /// is taken at construction). Every vector a body can be born into is walked — a pearl the hand
-    /// throws, an arrow a bow looses, TNT a fire lights, a mob the world spawns — and the tick's new
-    /// bodies join by `Entity.getId`, so an item dropped by a falling block that landed takes its
-    /// number after the falling blocks born before it and before the ones born after it. A body whose
-    /// kind holds no id in the law (a pearl, an arrow, a mob) joins first, in its
-    /// vector's order: the hands that make them act before the tick's pass, as the packets do. A body
-    /// born and discarded inside one tick — concrete powder that falls into water and lands as
-    /// concrete in its first tick, a drop merged at once — was never listed by the level, so it takes
-    /// no number and moves no later body of its kind. The bodies the scenario summoned are already
-    /// held and are skipped.
+    /// is taken at construction). The table is walked past the last row seen, in spawn order — a pearl
+    /// the hand throws, an arrow a bow looses, TNT a fire lights, a mob the world spawns — and the
+    /// tick's new bodies join by `Entity.getId`, so an item dropped by a falling block that landed
+    /// takes its number after the falling blocks born before it and before the ones born after it. A
+    /// body whose kind holds no id in the law (a pearl, an arrow, a mob) joins first, in spawn order:
+    /// the hands that make them act before the tick's pass, as the packets do. A body born and
+    /// discarded inside one tick — concrete powder that falls into water and lands as concrete in its
+    /// first tick, a drop merged at once — was never listed by the level, so it takes no number and
+    /// moves no later body of its kind. The bodies the scenario summoned (every boat and cart) are
+    /// already held and are skipped.
     fn adopt(&mut self) {
         let held: std::collections::HashSet<Held> = self.entities.iter().map(|(_, h)| *h).collect();
-        let w = &self.world;
+        let (w, t) = (&self.world, &self.world.entities);
         let mut born: Vec<(Option<i32>, &'static str, Held)> = vec![];
-        let mut walk = |seen: &mut usize, len: usize, body: &dyn Fn(usize) -> Option<(Option<i32>, &'static str, Held)>| {
-            for i in *seen..len {
-                if let Some(b) = body(i).filter(|b| !held.contains(&b.2)) {
-                    born.push(b);
-                }
+        for e in (self.seen..t.len()).map(|i| EntityIdx(i as u32)) {
+            if t.is_removed(e) || held.contains(&Held::Body(e)) {
+                continue;
             }
-            *seen = len;
-        };
-        let s = &mut self.seen;
-        walk(&mut s[0], w.falling_len(), &|i| {
-            (!w.falling_removed(i)).then_some((Some(w.falling_id(i)), "falling_block", Held::Falling(i)))
-        });
-        walk(&mut s[1], w.item_len(), &|i| {
-            (!w.item_removed(i)).then_some((Some(w.item_id(i)), "item", Held::Item(i)))
-        });
-        walk(&mut s[2], w.tnt_len(), &|i| {
-            (!w.tnt_removed(i)).then_some((Some(w.tnt_id(i)), "tnt", Held::Tnt(i)))
-        });
-        walk(&mut s[3], w.pearl_len(), &|i| (!w.pearl_removed(i)).then_some((None, w.pearl_kind(i).name(), Held::Pearl(i))));
-        walk(&mut s[4], w.arrow_len(), &|i| (!w.arrow_removed(i)).then_some((None, "arrow", Held::Arrow(i))));
-        walk(&mut s[5], w.living_len(), &|i| {
-            (!w.living_removed(i)).then(|| (None, leak(w.living_kind(i).trim_start_matches("minecraft:")), Held::Living(i)))
-        });
-        walk(&mut s[6], w.bullet_len(), &|i| (!w.bullet_removed(i)).then_some((None, "shulker_bullet", Held::Bullet(i))));
+            let id = Some(t.entity_id[e.as_usize()]);
+            born.push(match (t.kind[e.as_usize()], w.living_of(e)) {
+                (EntityKind::FALLING_BLOCK, _) => (id, "falling_block", Held::Body(e)),
+                (EntityKind::ITEM, _) => (id, "item", Held::Body(e)),
+                (EntityKind::TNT, _) => (id, "tnt", Held::Body(e)),
+                (EntityKind::PEARL, _) => (None, w.pearl_kind(e).name(), Held::Body(e)),
+                (EntityKind::ARROW, _) => (None, "arrow", Held::Body(e)),
+                (EntityKind::SHULKER_BULLET, _) => (None, "shulker_bullet", Held::Body(e)),
+                (_, Some(i)) => (None, leak(w.living_kind(i).trim_start_matches("minecraft:")), Held::Body(e)),
+                _ => continue,
+            });
+        }
+        self.seen = t.len();
         born.sort_by_key(|b| b.0);
         for (_, kind, h) in born {
             self.entities.push((kind, h));
@@ -884,77 +835,17 @@ impl<'a> Law<'a> {
     fn entity_line(&self, t: i64, n: usize) -> String {
         let (kind, held) = self.entities[n];
         let (p, v, yaw, ground, removed, random) = match held {
-            Held::Falling(i) => {
-                (
-                    self.world.falling_pos(i),
-                    self.world.falling_vel(i),
-                    self.world.falling_yaw(i),
-                    self.world.falling_on_ground(i),
-                    self.world.falling_removed(i),
-                    format!("{:x}", self.world.falling_random_state(i)),
-                )
-            }
-            Held::Living(i) => {
-                (
-                    self.world.living_pos(i),
-                    self.world.living_vel(i),
-                    self.world.living_yaw(i),
-                    self.world.living_on_ground(i),
-                    self.world.living_removed(i),
-                    format!("{:x}", self.world.living_random_state(i)),
-                )
-            }
+            // Every body's row is its table columns. `PrimedTnt` holds no rotation, so its yaw is the
+            // constructor's zero; `Entity.onGround` is written by `Entity.move` alone, and an arrow's
+            // `stepMoveAndHit` places it with `setPos`, so an arrow or a bullet is never on the ground.
             // A boat's `Entity.random` is not a field of the law's body yet, and the game's boat does
             // draw from it (292 LCG steps by the third tick in water, the boat's own water physics):
             // the `-` says so, and the comparison skips the field rather than passing it.
-            Held::Boat(i) => {
-                let b = self.world.boat_body(i);
-                (b.boat.position, b.boat.velocity, b.boat.yaw, b.on_ground, self.world.boat_removed(i), "-".to_owned())
-            }
-            Held::Pearl(i) => {
-                let p = self.world.pearl_state(i);
-                (p.pos, p.vel, p.yaw, p.on_ground, self.world.pearl_removed(i), format!("{:x}", self.world.pearl_random_state(i)))
-            }
-            Held::Item(i) => {
-                (
-                    self.world.item_pos(i),
-                    self.world.item_vel(i),
-                    self.world.item_yaw(i),
-                    self.world.item_on_ground(i),
-                    self.world.item_removed(i),
-                    format!("{:x}", self.world.item_random_state(i)),
-                )
-            }
-            Held::Cart(i) => {
-                (
-                    self.world.cart_pos(i),
-                    self.world.cart_vel(i),
-                    self.world.cart_facing(i).yaw,
-                    self.world.cart_on_ground(i),
-                    self.world.cart_removed(i),
-                    format!("{:x}", self.world.cart_random_state(i)),
-                )
-            }
-            // `Entity.onGround` is written by `Entity.move` alone, and an arrow's `stepMoveAndHit`
-            // places it with `setPos`: stuck in a wall or a floor, it is never on the ground.
-            Held::Arrow(i) => {
-                let a = self.world.arrow_state(i);
-                (a.pos, a.vel, self.world.arrow_yaw(i), false, self.world.arrow_removed(i), format!("{:x}", self.world.arrow_random_state(i)))
-            }
-            Held::Bullet(i) => {
-                let b = self.world.bullet_state(i);
-                (b.pos, b.vel, self.world.bullet_yaw(i), false, self.world.bullet_removed(i), format!("{:x}", self.world.bullet_random_state(i)))
-            }
-            // `PrimedTnt` holds no rotation: its yaw is the constructor's zero.
-            Held::Tnt(i) => {
-                (
-                    self.world.tnt_pos(i),
-                    self.world.tnt_vel(i),
-                    0.0,
-                    self.world.tnt_on_ground(i),
-                    self.world.tnt_removed(i),
-                    format!("{:x}", self.world.tnt_random_state(i)),
-                )
+            Held::Body(e) => {
+                let b = &self.world.entities;
+                let boat = b.kind[e.as_usize()] == EntityKind::BOAT;
+                let random = if boat { "-".to_owned() } else { format!("{:x}", b.random_state(e)) };
+                (b.pos(e), b.vel(e), b.yaw(e), b.flag(e, EntityFlags::ON_GROUND), b.is_removed(e), random)
             }
             // The player's own body: `PlayerState` carries the position, velocity, rotation, ground
             // flag and the body's random, and the tick writes them all.
@@ -990,28 +881,21 @@ impl<'a> Law<'a> {
         // gone from the trace at that tick's end: its state is not held to the last one the game
         // printed while it stood there.
         let listed = match held {
-            Held::Falling(i) => !self.world.falling_removed(i),
-            Held::Living(i) => !self.world.living_removed(i),
-            Held::Item(i) => !self.world.item_removed(i),
-            Held::Boat(i) => !self.world.boat_removed(i),
-            Held::Pearl(i) => !self.world.pearl_removed(i),
-            Held::Cart(i) => !self.world.cart_removed(i),
-            Held::Arrow(i) => !self.world.arrow_removed(i),
-            Held::Tnt(i) => !self.world.tnt_removed(i),
-            Held::Bullet(i) => !self.world.bullet_removed(i),
+            Held::Body(e) => !self.world.entities.is_removed(e),
             // The scenario's player is never removed: it is the level's body for the whole run.
             Held::Player => true,
         };
         if !listed {
             return vec![];
         }
-        match (std::env::var("JUDGE_MODEL").ok().as_deref(), held) {
-            (Some("health"), Held::Living(i)) => vec![("Health", float_text(self.world.living_health(i)))],
-            (_, Held::Falling(i)) => {
-                let fc = self.world.falling_cold(i);
+        let falling = |e: EntityIdx| self.world.entities.kind[e.as_usize()] == EntityKind::FALLING_BLOCK;
+        match (std::env::var("JUDGE_MODEL").ok().as_deref(), held, held.living(&self.world)) {
+            (Some("health"), Held::Body(e), Some(_)) => vec![("Health", float_text(self.world.entities.health[e.as_usize()]))],
+            (_, Held::Body(e), _) if falling(e) => {
+                let fc = self.world.falling_cold(e);
                 let mut paths = vec![
-                    ("Time", self.world.falling_time(i).to_string()),
-                    ("fall_distance", double_text(self.world.falling_fall_distance(i))),
+                    ("Time", self.world.entities.age_or_fuse[e.as_usize()].to_string()),
+                    ("fall_distance", double_text(self.world.entities.fall_distance[e.as_usize()])),
                     ("BlockState.Name", block_name(fc.cell)),
                     ("HurtEntities", flag_text(fc.hurt_entities)),
                     ("FallHurtAmount", float_text(fc.fall_damage_per_distance)),
@@ -1025,7 +909,7 @@ impl<'a> Law<'a> {
                 }
                 paths
             }
-            (_, Held::Player) => player_state(self.world.player.as_ref().expect("a placed player")),
+            (_, Held::Player, _) => player_state(self.world.player.as_ref().expect("a placed player")),
             _ => vec![],
         }
     }
@@ -1152,7 +1036,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds, pool:
         other => return Err(format!("dim {other}: the law knows the overworld, the nether and the end")),
     };
     let base = BoxWorld::default();
-    let mut law = Law { world: SimWorld::new(&base), entities: vec![], seen: [0; 7], ox, oz };
+    let mut law = Law { world: SimWorld::new(&base), entities: vec![], seen: 0, ox, oz };
     law.world.game_time = start_time;
     // The level every op plays in: its surface row, and the End's fight a crystal's tick reads.
     law.world.enter_level(&s.dim).ok_or_else(|| format!("dim {}: no level the law knows", s.dim))?;
@@ -1251,15 +1135,7 @@ fn play(s: &Scenario, start_time: i64, ox: i32, oz: i32, mut seeds: Seeds, pool:
             let seed = seeds.get_mut(&(kind.to_owned(), birth)).and_then(|q| q.pop_front());
             if let Some(seed) = seed.filter(|_| std::env::var_os("JUDGE_NO_SEEDS").is_none()) {
                 match held {
-                    Held::Falling(i) => law.world.set_falling_random_seed(i, seed),
-                    Held::Living(i) => law.world.set_living_random_seed(i, seed),
-                    Held::Item(i) => law.world.set_item_random_seed(i, seed),
-                    Held::Boat(_) => {}
-                    Held::Pearl(i) => law.world.set_pearl_random_seed(i, seed),
-                    Held::Cart(i) => law.world.set_cart_random_seed(i, seed),
-                    Held::Arrow(i) => law.world.set_arrow_random_seed(i, seed),
-                    Held::Tnt(i) => law.world.set_tnt_random_seed(i, seed),
-                    Held::Bullet(i) => law.world.set_bullet_random_seed(i, seed),
+                    Held::Body(e) => law.world.entities.set_random_seed(e, seed),
                     Held::Player => {
                         if let Some(p) = law.world.player.as_mut() { p.random.set_seed(seed); }
                     }
