@@ -116,8 +116,8 @@ fn lanes(after: &Seen, world: &impl World, mut l: Lanes, axes: [bool; 3]) -> Opt
         if wanted.get(axis).to_bits() != moved.get(axis).to_bits() { return None; }
         if a.movement_this_tick.is_some() { l.position = l.position.with(axis, l.position.get(axis) + moved.get(axis)); }
     }
-    if after.effect.jumped { l.exhaustion = core::exhausted(a, l.exhaustion, core::jump_cost(a)); }
-    if let Some(cost) = core::walk_cost(a, l.position.minus(from)) { l.exhaustion = core::exhausted(a, l.exhaustion, cost); }
+    if after.effect.jumped { l.exhaustion = crate::mining::cause_food_exhaustion(l.exhaustion, core::jump_cost(a), a.profile.invulnerable, false); }
+    if let Some(cost) = core::walk_cost(a, l.position.minus(from)) { l.exhaustion = crate::mining::cause_food_exhaustion(l.exhaustion, cost, a.profile.invulnerable, false); }
     let drained = l.exhaustion > 4.0;
     (l.exhaustion, l.saturation, l.food) = core::drain(world, l.exhaustion, l.saturation, l.food);
     l.fall = if axes[1] { if a.shift_key_down || a.fall_flying { return None; } core::fallen(a, l.fall, moved.y) } else { a.fall_distance };
