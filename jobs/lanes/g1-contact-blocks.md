@@ -73,6 +73,34 @@ position in the entity table, not in `item_cold.body` — so the merge's scan of
 stale ZERO positions on the first tick. The merge now reads `self.entities.pos(other_eidx)`
 instead of `cold.body.position`.
 
+## g1/ scenarios — previously uncovered contact blocks
+
+Written under `oracles/nature/scenarios/g1/` per the integrator's request. Rows were added to
+the existing `tick_living` Inside/stepOn dispatch, not new walks (o2-one-move is merging the
+walks; these arms are the rows it will fold).
+
+| scenario | verdict | what was unwired |
+|---|---|---|
+| `g1/cobweb_pig.txt` | PASS | Nothing — `climb::Surface::keep_of` already carries `Inside::Cobweb`'s stuck multiplier (0.25, 0.05, 0.25) for every body |
+| `g1/soul_sand_pig.txt` | PASS | Nothing — the block row's `stuck_multiplier` field (0.4, 1.0, 0.4) is read by `keep_of` for every body |
+| `g1/campfire_pig.txt` | PASS | `Inside::Campfire` had no row in `tick_living`'s Inside match — added: `apply_living_hurt(i, 1.0)` (2.0 soul), matching `CampfireBlock.entityInside` |
+| `g1/slime_pig.txt` | PASS | Nothing — the landing restitution already carries `SlimeBlock.fallOn`'s bounce for every body |
+
+Blocked by the missing panic goal (both `freeze` and `hot_floor` are in `panic_causes`):
+- `magma_pig` — the `GroundedContact::DamageUnlessCareful` stepOn row is wired in `tick_living`
+  (the hurt fires, matching nature's LCG draws), but the hurt triggers `PanicGoal` and the law
+  has no panic response. Scenario removed; the wiring stays.
+- `bubble_column_pig_up` — 16 level-random steps short at t20; the source is unread (the
+  bubble column's `entityInside`/`tick` draw nothing — likely the water placement's column
+  conversion or a fluid tick). Scenario removed; needs investigation.
+
+Not yet attempted (need walk restructuring or new dispatch sections — written down per the
+integrator's instruction):
+- Sweet berry with leather boots — the hurt prevention needs a boots check in the BerryBush row
+- Pressure plates / tripwire — scheduled-tick / block-entity effects, not Inside or stepOn rows
+- End portal / nether portal — currently `refuse!`d in the player dispatch; mob entry needs the
+  dimension-change path
+
 ## Map
 
 Unchanged — the map already describes the support read (`place::scaffolding_state`), the stuck

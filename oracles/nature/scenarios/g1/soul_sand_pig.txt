@@ -1,0 +1,10 @@
+# soul sand, mob: a pig walking onto a soul sand cell. `SoulSandBlock.entityInside` writes the
+# stuck multiplier (0.4, 1.0, 0.4) onto the body — the `stuck_multiplier` field on the block row,
+# read by `climb::Surface::keep_of` for every body. The pig's throttled horizontal `E` velocity
+# is the mechanic.
+box -3 -2 -3 18 8 18
+ticks 40
+seed 4242424242424242424
+fill 0 0 0 15 0 15 minecraft:stone
+fill 6 1 8 10 1 8 minecraft:soul_sand
+at 0 summon minecraft:pig 5.5 1 8.5 0.25 0 0

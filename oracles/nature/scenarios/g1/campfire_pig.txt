@@ -1,0 +1,9 @@
+# campfire, mob: a pig lowered onto a lit campfire. `CampfireBlock.entityInside` hurts the body
+# for 1.0 (2.0 for a soul campfire) on the contact window — `ContactDamage::Campfire`'s row. The
+# pig's `N` Health dropping is the mechanic.
+box -3 -2 -3 18 8 18
+ticks 40
+seed 2718281828459045235
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:campfire[lit=true]
+at 0 summon minecraft:pig 8.5 3 8.5 0 0 0

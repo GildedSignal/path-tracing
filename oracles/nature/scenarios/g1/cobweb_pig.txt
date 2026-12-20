@@ -1,0 +1,10 @@
+# cobweb, mob: a pig pushed into a cobweb cell. `WebBlock.entityInside` writes the stuck
+# multiplier (0.25, 0.05, 0.25 — no weaving for a mob) onto the body, cutting its move and
+# spending its velocity; `climb::Surface::keep_of` carries the row for every body. The pig's
+# throttled `E` velocity is the mechanic.
+box -3 -2 -3 18 8 18
+ticks 40
+seed 3141592653589793238
+fill 0 0 0 15 0 15 minecraft:stone
+set 8 1 8 minecraft:cobweb
+at 0 summon minecraft:pig 6.5 1 8.5 0.25 0 0
