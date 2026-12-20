@@ -18,14 +18,16 @@ Worktree `D:/path-tracing-wt/g1-contact-blocks` (branch `g1-contact-blocks`). Ne
 | `honey_pig_slide.txt` | PASS (new) | New scenario: a pig falling past a honey pillar — exercises the living-body honey slide wired in `tick_living` |
 | `powder_snow_pig_sink.txt` | PASS (new) | New scenario: a pig sinking in a powder snow column, kept short of the freeze threshold — exercises the living-body stuck multiplier |
 
-Judge: `INERT 8 PASS 568 FAIL 59; rose 3, fell 0` (this session; `rose 7` in the earlier
-scaffolding/contact-block commits).
+Judge: `INERT 8 PASS 583 FAIL 44; rose 3, fell 0` (after rebase onto claude/untangle's
+m1-mob-draws tip `bff2a827`; the m1 lane's own work moved the baseline from `PASS 568 FAIL 59`
+to `PASS 582 FAIL 45` before this lane's fixes). Earlier sessions: `rose 7` in the
+scaffolding/contact-block commits.
 
 ## What is left, and the exact first parting
 
 | scenario | first parting | what is missing |
 |---|---|---|
-| `powder_snow_sink.txt` | `cow#t0@22536.5,8,8.5: parts at tick 161 on z: nature 8.581000004291534 law 8.5` | The **freeze clock is now wired** (`LivingCold.ticks_frozen`/`in_powder_snow`; `baseTick` reset; FREEZE effect in the `checkInsideBlocks` walk; `aiStep@697-768` freeze check after `applyEffectsFromBlocks@638`). The freeze damage fires at t160 (Health 10→9, 2 LCG draws — matching nature). The remaining parting is the **panic goal**: the hurt triggers `PanicGoal`, which makes the cow run in a random direction (drawn from the body's random), moving it +0.081 in z by t161. The law has no panic goal — `apply_living_hurt` sets the hurt timers but no AI response follows. `minecraft:freeze` is in `NO_KNOCKBACK`, so this is not knockback. |
+| `powder_snow_sink.txt` | `cow#t0@22536.5,8,8.5: parts at tick 161 on z: nature 8.581000004291534 law 8.5` | The **freeze clock is now wired** (`LivingCold.ticks_frozen`/`in_powder_snow`; `baseTick` reset; FREEZE effect in the `checkInsideBlocks` walk; `aiStep@697-768` freeze check after `applyEffectsFromBlocks@638`). The freeze damage fires at t160 (Health 10→9, 2 LCG draws — matching nature). The remaining parting is the **panic goal**: `minecraft:freeze` ∈ `panic_environmental_causes` ⊆ `panic_causes`, so the freeze hurt sets `lastDamageSource` and `PanicGoal.canUse` fires. The m1-mob-draws lane file (`jobs/lanes/m1-mob-draws.md`) carries the full port spec: `DefaultRandomPos.getPos(mob, 5, 4)` (10 candidates × 3 `nextInt`s = 30 draws), cow slot priority 1 at speed 2.0, `lastDamageSource` set late in `hurtServer` after the invuln gate, `Rule::Panic { speed_modifier: 2.0 }` ahead of GRAZER's stroll. `minecraft:freeze` is in `NO_KNOCKBACK`, so this is not knockback. |
 | `berry_bush_sheep_hurt.txt` | `sheep#t0@6149.5,1,8.5: parts at tick 53 on z: nature 8.500004057379504 law 8.5` (4e-6) | New scenario, near-miss. The sheep is hurt by the berry bush (Health drops, matching). The tiny z difference at t53 is the same land-based AI gap as the panic goal — the hurt triggers a goal response the law does not model. |
 
 ## What changed (this session)
@@ -60,6 +62,16 @@ scaffolding/contact-block commits).
   - `powder_snow_pig_sink.txt` (new, PASS): pig sinking in powder snow, 60 ticks (short of freeze).
   - `berry_bush_sheep_hurt.txt` (new, near-miss): sheep pushed through berry bushes; parts at
     t53 on z by 4e-6 (land-AI/panic gap).
+
+## Rebase onto claude/untangle (m1-mob-draws tip `bff2a827`)
+
+The rebase brought in the one-body fold's accessor refactor. Two API breaks fixed:
+`pop_item` now returns `EntityIdx` (was `usize`), and `living_alive(i)` was replaced by
+`self.entities.flags[slot].has(EntityFlags::ALIVE)`. One behavioral regression fixed: the fold
+initializes `item_cold.body` from `Default` (position = ZERO) and `spawn_simple_entity` sets the
+position in the entity table, not in `item_cold.body` — so the merge's scan of other items read
+stale ZERO positions on the first tick. The merge now reads `self.entities.pos(other_eidx)`
+instead of `cold.body.position`.
 
 ## Map
 
