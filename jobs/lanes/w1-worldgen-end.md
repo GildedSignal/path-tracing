@@ -30,19 +30,19 @@ All seven arena scenarios still FAIL, but the partings have moved downstream:
 
 | Scenario | First parting now | Was |
 |---|---|---|
-| end_arena | dragon position at tick 1 (unavoidable — time-based seed) | level random + 68 cells + 10 crystals |
-| end_arena_wide | dragon position at tick 1 (unavoidable) | same three |
-| end_arena-min | dragon position at tick 1 (unavoidable) | same three |
+| end_arena | dragon position at tick 1 (seed count/order) | level random + 68 cells + 10 crystals |
+| end_arena_wide | dragon position at tick 1 (seed) | same three |
+| end_arena-min | dragon position at tick 1 (seed) | same three |
 | arena_perch | dragon position at tick 1; player Health at t128 (phase machine) | same three |
-| arena_death | level random at tick 359; cells at tick 404 (death sequence not carried) | same three |
-| arena_kill | level random at tick 2; item t2 (torch drops); dragon t1 | same three + 21 END_PORTAL cells (now match) |
-| arena_respawn | level random at tick 2; fire cell at t5; crystal respawns t149/189/229 | same three |
+| arena_death | level random at tick 359 (XP orbs — lane b1); cells at tick 404 (death sequence) | same three |
+| arena_kill | dragon position at tick 1 (seed); item t2 positions (item physics) | level random at t2 (FIXED — torch drops) + 21 END_PORTAL cells (match) |
+| arena_respawn | level random at tick 5 (1 step — EndCrystalItem.useOn); fire cell t5; crystal respawns t149/189/229 | level random at t2 (FIXED — torch drops) |
 
-**The level random (L lines) and cells (B lines) now match** for the base arena scenario. The crystals, player, and exit podium are all created. `setDragonKilled` (commit `67ff1fdc`) ports the active portal (END_PORTAL centre), the dragon egg on first kill, and `handleKillingBlow` (health 1 + DYING phase).
+**The level random (L lines) and cells (B lines) now match** for the base arena scenario. The crystals, player, and exit podium are all created. `setDragonKilled` (commit `67ff1fdc`) ports the active portal (END_PORTAL centre), the dragon egg on first kill, and `handleKillingBlow` (health 1 + DYING phase). Torch drops (commit `fd16a935`) fixed the t2 level-random parting in arena_kill/arena_respawn.
 
 ## What remains
 
-1. **Dragon first-tick position — ROOT CAUSE FOUND, unavoidable.** The path graph, A* (`findPath`/`reconstructPath`/`BinaryHeap`), `findNewTarget`'s `nextInt(8)` node pick, `navigateToNextPathNode`'s `nextFloat()*20` lift, and `createNewDragon`'s `setPhase(HOLDING_PATTERN)` are all ported (commit `03b80363`). The arena dragon's first-tick Y now matches nature (127.994, was 128); X/Z are within 0.007. The remaining X/Z difference is caused by nature's dragon random seed being **time-based**: `RandomSource.create()` → `RandomSupport.generateUniqueSeed()` = `(SEED_UNIQUIFIER.updateAndGet(x -> x * 1181783497276652981)) ^ System.nanoTime()`. The law cannot predict `System.nanoTime()`. The judge reseeds entities from nature's `R` lines, but the reseeding runs after `step_tick()`, and the dragon is spawned by `tick_arena()` AND takes its first `tick_dragon()` inside the same `step_tick()` — so the first-tick `nextInt(8)`/`nextFloat()` draws use the law's default seed. From tick 2 onwards the reseeded random should match. Verified: `JUDGE_NO_SEEDS=1` produces identical first-tick targets, confirming the reseeding does not reach the first tick.
+1. **Dragon first-tick position — seed mechanism ported, count/order still parts.** The path graph, A*, `findNewTarget`, `navigateToNextPathNode`, and `setPhase(HOLDING_PATTERN)` are ported (commit `03b80363`). The deterministic seed mechanism is ported (commit `13631e1b`): `set_seed` resets the uniquifier/clock as `judgeReset` does, `spawnExitPortal`'s `RandomSource.create()` is counted, worldgen crystals are saved/restored around the counter (nature's `judgeReset` runs after the settle loop). Debug trace confirms the law's dragon seed = `START * MULT^3 ^ (scenarioSeed + 2)` — 3 mults (player sourcing + podium + dragon). Nature's expected count is also 3 (player login + podium + dragon). The seeds should match but the position still parts (law X=0.05958 vs nature X=0.05996). **Needs integrator guidance**: the expected dragon seed value or the exact `RandomSource.create()` call count between `judgeReset` and the dragon's constructor.
 
 2. **Mob calendar order — FIXED** (commit `1793d295`). The mob calendar turns moved from before `tick_arena()` to after it, matching `ServerLevel.tick`'s bytecode order (`dragonFight.tick` @450 before `entityTickList.forEach` @471). Judge unchanged: the mob calendar holds no turns for the arena scenarios.
 
@@ -52,9 +52,9 @@ All seven arena scenarios still FAIL, but the partings have moved downstream:
 
 5. **arena_death death sequence**: `handleKillingBlow` is ported (commit `67ff1fdc`) — the dragon enters DYING at tick 2 with health 1. But `DragonDeathPhase.doServerTick` (fly home, set health 0 within 10 blocks of the podium) and `tickDeath` (200 ticks, experience orbs, removal → `setDragonKilled`) are not carried. Nature activates the portal at tick 404; the law never does.
 
-6. **arena_respawn crystal respawns**: `EnderDragonFight.respawnCrystals()` is not carried. Nature respawns crystals at t149/189/229 and places fire at (3,63,0) at t5; the law does neither.
+6. **arena_respawn crystal respawns**: `EndCrystalItem.useOn` (crystal placement + fire + `tryRespawn`) and `DragonRespawnStage` are not carried. Nature places crystals at t5-t8, fire at (3,63,0) at t5, and respawns crystals at t149/189/229; the law does none of these. The t5 level-random parting (1 step) is the fire's `onPlace` draw.
 
-7. **Event draws**: arena_death parts at tick 359 (experience orb draws during the dragon death sequence), arena_kill/arena_respawn at tick 2 (the `damage` command's draws). These are downstream of the dragon/fight simulation.
+7. **Event draws**: arena_death parts at tick 359 (experience orb award draws during the death sequence — lane b1 owns orb ticking, the award's draws may be ported). The arena_kill/arena_respawn t2 parting is FIXED (commit `fd16a935` — torch drops).
 
 8. **The density-function evaluator — DONE (fix 2, commit `591b7bfa`).** `PerlinNoise`, `BlendedNoise`, and `EndDensityEvaluator` are ported in `worldgen.rs`, verified bit-exact against `EndHeightmapOracle.java`. The terrain heights and podium Y in `sim.rs` are computed from the seed via `evaluator.heightmap_at(x, z)`.
 
