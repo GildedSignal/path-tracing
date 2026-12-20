@@ -115,7 +115,15 @@ moving them into the scar table would misstate what they are. Flagged for the in
 `nature.sh` selects the jar by: the law builds with `PATHTRACING_MC_VERSION=$version` and the
 ratchet's baseline is `verdicts.txt` for 26.2, `verdicts-26.3.txt` (new, empty) for 26.3, beside it.
 The work directory is per version too (`judge-<lane>-<version>`). The 26.3 corpus was NOT run in
-nature (that is the integrator's); the command to run it:
+nature (that is the integrator's); the selection was smoke-tested without running it:
+
+- `NATURE_VERSION=26.4 bash oracles/nature/judge.sh` → exit 2, `judge: NATURE_VERSION is 26.2 or 26.3, not 26.4`.
+- `NATURE_VERSION=26.3 bash -x oracles/nature/judge.sh zzz-no-such-scenario` → xtrace shows
+  `version=26.3` and `base=.../oracles/nature/verdicts-26.3.txt`, then exit 2 at the filter check —
+  before `nature.sh` or the cargo build, so no 26.3 trace was computed (the 26.3 work directory
+  holds only the regenerated corpus).
+
+The command for the integrator:
 
 ```bash
 NATURE_VERSION=26.3 bash oracles/nature/judge.sh            # judge against the empty 26.3 baseline
@@ -136,9 +144,21 @@ NATURE_VERSION=26.3 bash oracles/nature/judge.sh --accept   # write verdicts-26.
   0 failed (the refactor is behaviour-identical at 4903: every row off, portal scar off); 26.3
   `cargo build --release` → Finished. Logs: `judge-gate3.log`, `test-26.2-gate3.log`,
   `build-26.3-gate3.log`.
+- Commit 4 (per-version verdicts): the new judge.sh in default mode → `rose 0, fell 0` (and it used
+  the per-version work dir `judge-v1-versions-26.2`); 26.2 `cargo test --release` → 813 passed,
+  0 failed; 26.3 `cargo build --release` → Finished. Selection smoke tests in step 4 above. Logs:
+  `judge-gate4.log`, `test-26.2-gate4.log`, `build-26.3-gate4.log`.
 
 ## What is left
 
+- **The 26.3 `suffocating` extraction artifact (9 of the 11 suite failures).** 26.3 moved the
+  default `isSuffocating` answer from the `blocksMotion()` method to the `#causes_suffocation` tag,
+  and `ModelTable.java` extracts with runtime tags unbound, so the 26.3 `models.tsv` bit reads
+  false for blocks that suffocate in game (proved against the jar's own tag closure). The fix:
+  answer tag-based predicates from the tag JSON (the extractor's own `loadTag`, as it already does
+  for CLIMBABLE/FENCES/WALLS) or bind runtime tags before extracting, then regenerate the 26.3
+  tables. Regenerating the law-26.3 lane's tables is the integrator's call; until then those 9
+  tests fail on 26.3 for an artifact reason, not a behaviour difference.
 - The `tests/data` copies of `mob_kinds.tsv`, `shapes.tsv`, `daylight.tsv` (and the other ~100
   unversioned witness tables) still exist beside the per-version tables; the witnesses
   (`mob_witness.rs`, `jar.rs`, `judge.rs`+`judge.tsv`, `port.map.tsv`) name the `tests/data` paths.
@@ -149,4 +169,5 @@ NATURE_VERSION=26.3 bash oracles/nature/judge.sh --accept   # write verdicts-26.
 - `engine/probes/JarOracle.java` still carries its own copy of the shapes/intersections corpus
   loops; `ShapeCorpus.java` is now the generator of record. Delegating JarOracle to it is a
   probes-lane cleanup.
-- The 26.3 test failures listed above, if any are law gaps rather than accepted version differences.
+- The known 26.3 shulker-box modeling gap and the 4903-fixture reuse in the portal step test
+  (both documented in `jobs/law-26.3/report.md`; the latter needs `PATHTRACING_TRACK_WORLD`).

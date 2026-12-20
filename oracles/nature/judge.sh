@@ -4,10 +4,13 @@
 #
 # usage: oracles/nature/judge.sh [--accept] [filter...]
 #   filter    substrings of "family/name"; only matching scenarios are judged (all when none)
-#   --accept  write the new verdicts into oracles/nature/verdicts.txt (refused if any PASS fell)
+#   --accept  write the new verdicts into the selected version's verdicts file (refused if any PASS fell)
 #   --rebase  the same, accepting falls: only when the judge itself changed (it sees more), never the
 #             law; the commit names every scenario that fell and why
 #
+# The version is NATURE_VERSION (default 26.2), the same variable nature.sh selects the jar by: the
+# law builds against that version's tables (PATHTRACING_MC_VERSION) and the ratchet keeps one
+# verdicts file per version — verdicts.txt is 26.2's, verdicts-26.3.txt is 26.3's, beside it.
 # Scenarios: the generated corpus (corpus.pl, the generator) and every file under
 # oracles/nature/scenarios/<family>/. Exit 0 when nothing that passed has fallen.
 set -euo pipefail
@@ -15,7 +18,13 @@ here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../.." && pwd)"
 accept=0; rebase=0; filters=()
 for a in "$@"; do case "$a" in --accept) accept=1;; --rebase) accept=1; rebase=1;; *) filters+=("$a");; esac; done
 lane="$(basename "$root")"
-work="${JUDGE_WORK:-D:/path-tracing-target/judge-$lane}"
+version="${NATURE_VERSION:-26.2}"
+case "$version" in
+  26.2) base="$here/verdicts.txt" ;;
+  26.3) base="$here/verdicts-26.3.txt" ;;
+  *) echo "judge: NATURE_VERSION is 26.2 or 26.3, not $version" >&2; exit 2 ;;
+esac
+work="${JUDGE_WORK:-D:/path-tracing-target/judge-$lane-$version}"
 target="${CARGO_TARGET_DIR:-D:/path-tracing-target/$lane}"
 rm -rf "${work:?}/corpus"; mkdir -p "$work/corpus"
 perl "$here/corpus.pl" "$work/corpus" > /dev/null
@@ -47,11 +56,12 @@ trap 'rm -rf "$slot"' EXIT
 # JUDGE_FEATURES builds a mutant of the law (e.g. mutant-fluid-wall-above) in its own target dir:
 # the bridge's control, a planted defect the system must find. Never with --accept.
 [ -n "${JUDGE_FEATURES:-}" ] && { target="$target-${JUDGE_FEATURES//,/-}"; [ $accept = 0 ] || { echo "judge: no --accept on a mutant" >&2; exit 2; }; }
-CARGO_BUILD_JOBS=3 CARGO_TARGET_DIR="$target" cargo build -q --release --manifest-path "$root/engine/law/Cargo.toml" --bin judge ${JUDGE_FEATURES:+--features "$JUDGE_FEATURES"} >&2
+# The law builds against the selected version's tables, the way nature.sh selects the jar.
+PATHTRACING_MC_VERSION="$version" CARGO_BUILD_JOBS=3 CARGO_TARGET_DIR="$target" cargo build -q --release --manifest-path "$root/engine/law/Cargo.toml" --bin judge ${JUDGE_FEATURES:+--features "$JUDGE_FEATURES"} >&2
 rm -rf "$slot"; trap - EXIT
 "$target/release/judge.exe" --batch "$work/list.txt" > "$work/verdicts.txt" || true
-# The ratchet: the baseline's PASS rows must stay PASS.
-base="$here/verdicts.txt"; touch "$base"
+# The ratchet: the selected version's baseline's PASS rows must stay PASS.
+touch "$base"
 awk '{ sub(/$/, "") } FILENAME == ARGV[1] { if ($0 !~ /^ /) was[$1] = $2; next }
      /^ / { next }
      { now = $2; old = was[$1]
