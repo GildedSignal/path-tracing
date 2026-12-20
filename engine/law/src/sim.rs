@@ -10513,11 +10513,17 @@ impl<'a, W: World> SimWorld<'a, W> {
         // Phase 5: BlockEvents (pistons)
         let block_events_ran = self.run_block_events();
 
-        // Phase 6: Entities. The mob column first: its turns are the ones the calendar schedules,
-        // and the one entity loop below is the subsystem that was always run. The two do not read
-        // each other today, so the order inside this phase is unobservable — it is written here
-        // because the phase is the jar's one entity loop and a scheduled turn is the part of it
-        // this world knows the tick of in advance.
+        // `ServerLevel.tick` @426-@454: the End's fight ticks before the entity list — its
+        // counters, the player scan and the dragon it makes, which is listed before the loop
+        // and so takes its first tick now. The dragon's own tick, `checkCrystals` included,
+        // is the living chain ([`SimWorld::tick_dragon`]).
+        let arena_ticks = self.tick_arena();
+
+        // Phase 6: Entities. `ServerLevel.tick` @460-@471 runs `entityTickList.forEach` after
+        // `dragonFight.tick()`, so every entity tick — the calendar's scheduled mob turns and
+        // the walk below — comes after the fight. The order is observable through the level
+        // random: both the mob turns and the fight's dragon spawn draw from it, and the jar
+        // draws the fight's first.
         let mob_ticks_ran = if self.calendar.holds(Class::Mob) {
             self.calendar.due_class_into(Class::Mob, now, MAX_TICKS_PER_TICK, &mut scratch);
             let ran = scratch.len();
@@ -10534,13 +10540,6 @@ impl<'a, W: World> SimWorld<'a, W> {
         };
         self.scratch.turn_scratch = scratch;
 
-        // `ServerLevel.tick`: the End's fight ticks before the entity list — its counters, the player
-        // scan and the dragon it makes, which is listed before the loop and so takes its first tick
-        // now. The dragon's own tick, `checkCrystals` included, is the living chain
-        // ([`SimWorld::tick_dragon`]). The chunk-tick draws (`ServerLevel.tickChunk`'s precipitation
-        // check) are the k1-chunk-tick lane's general chunk tick, not this lane's; until it lands the
-        // arena scenarios part on the level random, which is expected.
-        let arena_ticks = self.tick_arena();
         // The jar's one entity loop: `entityTickList.forEach(this::tickNonPassenger)` walks every
         // body in spawn order, each body's own tick, riders after their vehicle. What is born
         // mid-phase is deferred to the next tick (`TickOrder`), so the walk is a snapshot; a body
