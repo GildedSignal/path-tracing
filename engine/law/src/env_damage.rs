@@ -202,7 +202,7 @@ pub fn ask(s: &mut PlayerState, exposure: Exposure) -> (u8, u8) {
 
 /// `ServerResourceEvent::FellOutOfWorld`: the window, then the health debit, with no armour,
 /// resistance, invulnerability or absorption stage in between. False when the window refused.
-fn window_only(s: &mut PlayerState, amount: f32) -> bool {
+pub(crate) fn window_only(s: &mut PlayerState, amount: f32) -> bool {
     if s.health <= 0.0 { return false; }
     let Some(debit) = window(&mut s.hurt_cooldown, amount) else { return false };
     s.health = (s.health - debit).max(0.0);

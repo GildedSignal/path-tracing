@@ -361,7 +361,7 @@ fn jump(s: &mut PlayerState, world: &impl World) {
             s.velocity = s.velocity.plus(Vec3::new(-(sin as f64) * 0.2, 0.0, cos as f64 * 0.2));
         }
     }
-    exhaust(s, jump_cost(s));
+    s.exhaustion = crate::mining::cause_food_exhaustion(s.exhaustion, jump_cost(s), s.profile.invulnerable, false);
 }
 pub(crate) fn jump_cost(s: &PlayerState) -> f32 { if s.sprinting { 0.2 } else { 0.05 } }
 
@@ -958,17 +958,13 @@ pub(crate) fn mitigate(s: &mut PlayerState, mut amount: f32, hit: Hit) {
     let to_health = (amount - s.absorption).max(0.0f32);
     s.absorption -= amount - to_health;
     if to_health != 0.0f32 {
-        if !p.invulnerable { s.exhaustion = (s.exhaustion + hit.exhaustion).min(40.0f32); }
+        s.exhaustion = crate::mining::cause_food_exhaustion(s.exhaustion, hit.exhaustion, p.invulnerable, false);
         s.health = (s.health - to_health).max(0.0f32);
     }
 }
 
-// Player.causeFoodExhaustion; FoodData.addExhaustion
-fn exhaust(s: &mut PlayerState, amount: f32) { s.exhaustion = exhausted(s, s.exhaustion, amount); }
-pub(crate) fn exhausted(s: &PlayerState, e: f32, amount: f32) -> f32 { if s.profile.invulnerable { e } else { (e + amount).min(40.0f32) } }
-
 // ServerPlayer.checkMovementStatistics: centimetres walked, swum or sprinted, rounded.
-fn walked(s: &mut PlayerState, delta: Vec3) { if let Some(cost) = walk_cost(s, delta) { exhaust(s, cost); } }
+fn walked(s: &mut PlayerState, delta: Vec3) { if let Some(cost) = walk_cost(s, delta) { s.exhaustion = crate::mining::cause_food_exhaustion(s.exhaustion, cost, s.profile.invulnerable, false); } }
 pub(crate) fn walk_cost(s: &PlayerState, delta: Vec3) -> Option<f32> {
     let (distance, rate) = if s.swimming || s.eye_in_water { (delta.length_sqr().sqrt(), 0.01f32) }
         else if s.in_water { (delta.horizontal_sqr().sqrt(), 0.01f32) }
@@ -1036,13 +1032,11 @@ pub fn apply_server_resource_event(s: &mut PlayerState, world: &impl World, even
             let jitter = || unreachable!("a resolved knockback direction is never degenerate");
             s.velocity = crate::combat::living_knockback(s.velocity, s.on_ground, strength, x, z, resistance, jitter).unwrap_or(s.velocity);
         }
-        ServerResourceEvent::Exhaustion(amount) => s.exhaustion = (s.exhaustion + amount).min(40.0f32),
+        ServerResourceEvent::Exhaustion(amount) => s.exhaustion = crate::mining::add_exhaustion(s.exhaustion, amount),
         ServerResourceEvent::Damage(amount) => s.health = (s.health - amount).max(0.0),
         ServerResourceEvent::HurtCooldownTick => COOLDOWN.cool(&mut s.hurt_cooldown.remaining_ticks),
         ServerResourceEvent::FellOutOfWorld => {
-            if s.health > 0.0 && let Some(amount) = window(&mut s.hurt_cooldown, crate::player::death::FELL_OUT_OF_WORLD) {
-                s.health = (s.health - amount).max(0.0);
-            }
+            env_damage::window_only(s, crate::player::death::FELL_OUT_OF_WORLD);
         }
         ServerResourceEvent::UnmodifiedContactDamage(request) => {
             assert!(world.difficulty() == 2 && !unmodeled_effects(s),
