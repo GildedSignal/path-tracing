@@ -1,0 +1,11 @@
+# powder_snow sink, mob: a pig dropped into a powder snow column. The same
+# `PowderSnowBlock.entityInside` stuck multiplier (0.9, 1.5, 0.9) the cow scenario exercises,
+# now for a different living kind. Kept short of the freeze threshold (ticks_frozen reaches 140
+# only after ~140 ticks inside), so the mechanic is the sink: the body held by the cell and
+# descending slowly instead of free-falling.
+box -3 -2 -3 18 12 18
+ticks 60
+seed 7370737073707370737
+fill 0 0 0 15 0 15 minecraft:stone
+fill 8 1 8 8 4 8 minecraft:powder_snow
+at 0 summon minecraft:pig 8.5 8 8.5 0 0 0
