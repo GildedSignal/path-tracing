@@ -6723,6 +6723,114 @@ impl<'a, W: World> SimWorld<'a, W> {
         true
     }
 
+    /// `WindCharge.tick` over `AbstractWindCharge.tick` over `AbstractHurtingProjectile.tick`
+    /// (`@0-152`), one server tick of the charge in flight. The jar ticks a body only inside an
+    /// entity-ticking chunk (`ServerLevel.tickChunk` walks each such chunk's own list), so a charge
+    /// that has flown out of them stays listed and frozen — `getAllEntities` still prints it —
+    /// until a chunk ticks again; the gate reads the chunk the tick starts in. `hasChunkAt`'s
+    /// discard needs an unloaded chunk, which the ticket model's neighbour ring
+    /// ([`Self::chunks_at_most`] at 32) answers, and an entity-ticking chunk is always loaded, so
+    /// past the gate the discard cannot fire.
+    ///
+    /// The flight itself: `applyInertia` is the identity on this row (`accelerationPower` 0,
+    /// inertia 1 in air and water), the hit scan is [`crate::basis::body::trace`] over the move —
+    /// the charge's box is [`crate::explosion::wind_charge_aabb`], `0.15` under the position, so
+    /// the scan runs in that shifted frame — a miss sets the position to `position + velocity`
+    /// (`setPos`, not `move`), `ProjectileUtil.rotateTowardsMovement(0.2)` turns the facing, and
+    /// `Projectile.tick` runs `baseTick` on where the move left the body: the fluid interaction
+    /// and its splash ([`crate::items::water_splash_draws`]), the `wasTouchingWater` flag living in
+    /// the hot `WET` bit as the living chain's does. A hit bursts through the one blast mechanism
+    /// ([`Self::execute_blast`] with [`crate::blast::Blast::WIND_CHARGE`]) and discards; the block
+    /// clip's `ClipContext` and the deflect path are seams no judged flight reaches.
+    fn tick_wind_charge(&mut self, eidx: EntityIdx) -> bool {
+        if self.entities.is_removed(eidx) {
+            return false;
+        }
+        let s = eidx.as_usize();
+        let pos = self.entities.pos(eidx);
+        let chunk = (pos.x.floor() as i32 >> 4, pos.z.floor() as i32 >> 4);
+        if !self.chunks_at_most(31).contains(&chunk) {
+            return false;
+        }
+        let vel = self.entities.vel(eidx);
+        // `AbstractWindCharge.tick @10-39`: above the world's top + 30 the charge bursts where it
+        // stands and is discarded.
+        if pos.y.floor() as i32 > self.max_y + crate::explosion::WIND_CHARGE_MAX_Y_MARGIN {
+            self.execute_blast(pos, crate::blast::Blast::WIND_CHARGE);
+            self.entities.mark_removed(eidx);
+            return true;
+        }
+        let mut targets = std::mem::take(&mut self.scratch.targets);
+        targets.clear();
+        targets.extend((0..self.living_ids.len()).filter_map(|i| {
+            let f = self.entities.flags[self.living_ids[i].as_usize()];
+            (f.has(EntityFlags::ALIVE) && !f.has(EntityFlags::REMOVED) && !f.has(EntityFlags::NO_PHYSICS))
+                .then(|| crate::basis::body::Target { id: i as u64, aabb: self.entities.aabb(self.living_ids[i]), can_hit: true })
+        }));
+        // The scan runs from the position the jar scans from (`ProjectileUtil.getHitResultOnMoveVector
+        // @79-107` starts at `position()`), and `computeMargin`'s input is the body's `tickCount` —
+        // `ServerLevel.tickNonPassenger` raises it before `tick()` runs, so at the scan it is
+        // `game_time - first_tick + 1`, the same reading the arrow row uses; it is not the
+        // `noDeflectTicks` timer the `age_or_fuse` column carries. `trace` builds its sweep
+        // prefilter from `from`, so that box sits the charge's `0.15` high — a prefilter only,
+        // inflated by 1.0 (seam).
+        let tick_count = (self.game_time - self.entities.first_tick[s] + 1) as i32;
+        let (hit, at) = crate::basis::body::trace(
+            &self.world,
+            pos,
+            vel,
+            tick_count,
+            (crate::explosion::WIND_CHARGE_WIDTH, crate::explosion::WIND_CHARGE_HEIGHT),
+            &targets,
+        );
+        let (mut yaw, mut pitch) = (self.entities.yaw[s], self.entities.pitch[s]);
+        let mut removed = false;
+        let next = match hit {
+            crate::basis::body::Hit::Miss => pos.plus(vel),
+            crate::basis::body::Hit::Block { location, face } => {
+                // `AbstractWindCharge.onHitBlock @39-56`: the burst sits a quarter block out from
+                // the hit face — `getLocation().add(Vec3.atLowerCornerOf(face.getUnitVec3i())
+                // .multiply(0.25, 0.25, 0.25))` — and the charge discards.
+                self.execute_blast(location.plus(face.vector(0.25)), crate::blast::Blast::WIND_CHARGE);
+                removed = true;
+                at
+            }
+            crate::basis::body::Hit::Entity { id, .. } => {
+                // `AbstractWindCharge.onHitEntity @116-124`: the direct hurt first — `hurtServer`
+                // with the wind-charge source at 1.0, its knockback along the charge's motion — then
+                // the burst at the hit location, which `setPos(hitResult.getLocation())` has already
+                // made the position (`AbstractHurtingProjectile.tick @94-144`).
+                self.hurt_by_projectile(id as usize, 1.0f32, vel);
+                self.execute_blast(at, crate::blast::Blast::WIND_CHARGE);
+                removed = true;
+                at
+            }
+        };
+        (pitch, yaw) = crate::projectiles::rotate_towards_movement(pitch, yaw, vel, 0.2);
+        self.entities.set_pos(eidx, next);
+        self.entities.set_yaw_pitch(eidx, yaw, pitch);
+        // `Projectile.tick` → `Entity.tick` → `baseTick` on the position the move left: the fluid
+        // interaction pushes the velocity and pays the splash on the tick the body first finds
+        // water (`Entity.updateFluidInteraction @42-70`), the first walk exempt as the item row's is.
+        let body = crate::explosion::wind_charge_aabb(next);
+        let (water, _lava, pushed) = self.fluid_interaction(body, vel);
+        let wet = water > 0.0;
+        if wet && !self.entities.flag(eidx, EntityFlags::WET) && self.game_time != self.entities.first_tick[s] {
+            crate::items::water_splash_draws(self.simple_lcg_mut(eidx), crate::explosion::WIND_CHARGE_WIDTH);
+        }
+        self.entities.set_flag(eidx, EntityFlags::WET, wet);
+        self.entities.set_vel(eidx, pushed);
+        // `WindCharge.tick @4-21`: the deflect grace counts down after the flight.
+        if tick_count > 0 {
+            self.entities.set_age_or_fuse(eidx, tick_count - 1);
+        }
+        if removed {
+            self.entities.mark_removed(eidx);
+        }
+        self.scratch.targets = targets;
+        true
+    }
+
     /// `EntityTypes.ARROW.create(level, COMMAND)` with the position, motion and rotation a `summon`
     /// gives it: the body [`crate::projectiles`] flies. Returns its row.
     pub fn summon_arrow(&mut self, at: Vec3, motion: Vec3, yaw: f32, pitch: f32) -> EntityIdx {
@@ -8851,6 +8959,9 @@ impl<'a, W: World> SimWorld<'a, W> {
         if item == "minecraft:crossbow" {
             return self.crossbow_use(hand);
         }
+        if item == "minecraft:wind_charge" {
+            return self.wind_charge_use(hand);
+        }
         let Some(player) = self.player.as_mut() else { return crate::interact::UseStart::Pass };
         let row = crate::player::held(item);
         let start = crate::interact::item_use(row, player.state.food_level, player.state.profile.invulnerable);
@@ -8943,6 +9054,70 @@ impl<'a, W: World> SimWorld<'a, W> {
             }
         }
         self.spawn_pearl(SimPearl { state, owner_idx: Some(PLAYER_OWNER), removed: false, random: source, kind });
+        crate::interact::UseStart::Pass
+    }
+
+    /// `WindChargeItem.use @0-104`: on a server level `Projectile.spawnProjectileFromRotation`
+    /// makes the charge at `(player.x, player.getEyePosition().y, player.z)` (`lambda$use$0`) and
+    /// shoots it from the player's own rotation at power `1.5`, inaccuracy `1.0` — the same
+    /// `getMovementToShoot` row the thrown items take, six `nextDouble` off the **body's** own
+    /// random after the `Entity` constructor's uuid draws. Then the throw sound
+    /// (`WIND_CHARGE_THROW`, `0.5`, pitched `0.4 / (nextFloat * 0.4 + 0.8)`) takes one **level**
+    /// draw — after the spawn, unlike the thrown items' — and `ItemStack.consume(1)` spends one
+    /// charge. The pipeline's gate (`ServerPlayerGameMode.useItem`): a spectator's use never
+    /// reaches the item; the cooldown book is not a field the law holds, so it reads clear, as
+    /// [`Self::throw`]'s does.
+    fn wind_charge_use(&mut self, hand: crate::interact::Hand) -> crate::interact::UseStart {
+        let Some(player) = self.player.as_ref() else { return crate::interact::UseStart::Pass };
+        let slot = player.hand_slot(hand);
+        let Some(stack) = player.slots.get(&slot) else { return crate::interact::UseStart::Pass };
+        if stack.count <= 0 || player.state.profile.invulnerable {
+            return crate::interact::UseStart::Pass;
+        }
+        let (pos, eye, pitch, yaw) =
+            (player.state.position, player.state.pose.eye_height(), player.state.pitch, player.state.yaw);
+        let (known, on_ground) = (player.known_movement, player.state.on_ground);
+        self.take_entity_id();
+        let mut source = crate::math::JavaRandom::new(self.unseeded_seed());
+        crate::items::body_identity_draws(&mut source);
+        let mut draws = [0.0f64; 6];
+        for draw in &mut draws {
+            *draw = source.next_double();
+        }
+        let launch = crate::basis::body::launch(pitch, yaw, 0.0, crate::explosion::WIND_CHARGE_SHOOT_POWER, 1.0, draws, known, on_ground);
+        let spawn = crate::explosion::wind_charge_spawn_pos(pos, crate::interact::get_eye_position(pos, eye).y);
+        // The body: `EntityTypes.WIND_CHARGE`'s box is `AbstractWindCharge.makeBoundingBox`
+        // (`half_w 0.3125/2`, the box's floor `0.15` under the position), which the table's
+        // centred box does not spell — the arm reads [`crate::explosion::wind_charge_aabb`]
+        // where the box matters. `noDeflectTicks` (5) is a timer, so it lives in the `age_or_fuse`
+        // column, as the fuse does; the eye height is the type's default `0.85 × height`.
+        let eidx = self.spawn_simple_entity(
+            EntityKind::WIND_CHARGE,
+            0,
+            self.born_now(),
+            spawn,
+            launch.velocity,
+            crate::explosion::WIND_CHARGE_WIDTH * 0.5,
+            crate::explosion::WIND_CHARGE_HEIGHT,
+            crate::explosion::WIND_CHARGE_HEIGHT * 0.85,
+            EntityFlags(EntityFlags::ALIVE),
+            launch.y_rot,
+            launch.x_rot,
+            5,
+            source,
+            0,
+        );
+        let _ = eidx;
+        // The sound plays after the spawn (`use @40-80`), one level draw for its pitch.
+        self.random.next_float();
+        if let Some(player) = self.player.as_mut() {
+            if let Some(stack) = player.slots.get_mut(&slot) {
+                stack.count -= 1;
+                if stack.count <= 0 {
+                    player.slots.remove(&slot);
+                }
+            }
+        }
         crate::interact::UseStart::Pass
     }
 
@@ -9777,6 +9952,28 @@ impl<'a, W: World> SimWorld<'a, W> {
     /// blocked upstream on the player's own draws). `wasExploded` after each cell is a no-op for
     /// every block but TNT, whose chain prime is not applied either.
     fn execute_blast(&mut self, center: Vec3, blast: crate::blast::Blast) {
+        // `WindCharge.explode @21-39` hands `Level.explode` the `TRIGGER_BLOCK` interaction.
+        // `ServerExplosion.explode` still runs the march and `hurtEntities`, and
+        // `interactsWithBlocks` is false only for `KEEP`, so `interactWithBlocks` runs too — its
+        // first act is `Util.shuffle` on the level's random. What `TRIGGER_BLOCK` never does is
+        // destroy a cell, so the destruction loop below is not this row's; the per-cell
+        // `onExplosionHit` (buttons, plates, TNT priming) is the seam no judged burst reaches yet.
+        // The march reads this row's own calculator — [`crate::blast::wind_charge_resistance`],
+        // not the classic `max(block, fluid)` the sibling blasts pay.
+        if blast.source == crate::blast::Source::WindCharge {
+            let mut rng = std::mem::replace(&mut self.random, crate::math::JavaRandom::new(0));
+            let mut positions = crate::blast::exploded_positions(
+                center,
+                blast.power,
+                &mut rng,
+                |pos| crate::blast::wind_charge_resistance(self.cell(pos).block()),
+                |pos| self.in_world_bounds(pos),
+            );
+            crate::blast::util_shuffle(&mut positions, &mut rng);
+            self.random = rng;
+            self.blast_hurt_entities(center, blast);
+            return;
+        }
         // The march and the shuffle draw from the level's random while reading the world, so the
         // random is taken out for the length of the two calls.
         let mut rng = std::mem::replace(&mut self.random, crate::math::JavaRandom::new(0));
@@ -10632,6 +10829,9 @@ impl<'a, W: World> SimWorld<'a, W> {
             EntityKind::ARROW => counts.arrows += self.tick_arrow(eidx) as usize,
             EntityKind::SHULKER_BULLET => {
                 self.tick_bullet(eidx);
+            }
+            EntityKind::WIND_CHARGE => {
+                self.tick_wind_charge(eidx);
             }
             EntityKind::END_CRYSTAL => {
                 self.tick_crystal(eidx);

@@ -425,9 +425,11 @@ pub fn below_cell(position: Vec3) -> crate::BlockPos {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target { pub id: u64, pub aabb: crate::Aabb, pub can_hit: bool }
 
-/// What a projectile's move ended on. `Miss` is the jar's `HitResult.Type.MISS`.
+/// What a projectile's move ended on. `Miss` is the jar's `HitResult.Type.MISS`; a `Block` hit
+/// carries the clip's face (`BlockHitResult.getDirection`), which `AbstractWindCharge.onHitBlock`
+/// reads to sit its burst a quarter block out from the hit face.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Hit { Miss, Block { location: Vec3 }, Entity { id: u64, location: Vec3 } }
+pub enum Hit { Miss, Block { location: Vec3, face: crate::neighbor::Direction }, Entity { id: u64, location: Vec3 } }
 
 /// `ProjectileUtil.computeMargin` (`@0-19`): `Mth.clamp((tickCount - 2) / 20.0f, 0.0f, 0.3f)`.
 #[inline]
@@ -444,7 +446,7 @@ pub fn trace(world: &impl crate::World, from: Vec3, delta: Vec3, tick_count: i32
     let ctx = crate::CollisionContext::empty(from.y);
     let ray = crate::basis::ray::clip(from, to, crate::basis::ray::ClipFluidMode::None, |pos| (world.collision_shape(pos, ctx), None, 0.0, false));
     let mut hit = Hit::Miss;
-    if ray.is_hit() { to = ray.location(); hit = Hit::Block { location: to }; }
+    if ray.is_hit() { to = ray.location(); hit = Hit::Block { location: to, face: ray.face() }; }
     let sweep = crate::Aabb::from_bottom(from, size.0, size.1).expand(delta).deflate(-1.0);
     let grow = margin(tick_count) as f64;
     let (mut nearest, mut best) = (f64::MAX, None);

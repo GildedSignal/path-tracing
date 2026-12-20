@@ -16,7 +16,7 @@ use crate::{math, Aabb, BlockPos, CollisionContext, Vec3, VoxelShape, World};
 /// damage on a body (only `power` does), which the witness table's `CURVE` rows pin. `Mob` is
 /// the creeper's cause and has no row yet: its power is not witnessed in this tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source { Tnt, Mob, Block }
+pub enum Source { Tnt, Mob, Block, WindCharge }
 
 /// A burst's whole parameter set: how hard, whether it leaves fire, and what caused it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,11 +31,18 @@ impl Blast {
     pub const END_CRYSTAL: Self = Self { power: crate::crystal::RADIUS, fire: crate::crystal::FIRE, source: Source::Block };
     /// `RespawnAnchorBlock.useWithoutItem`: the bed's row exactly — one blast, two causes.
     pub const RESPAWN_ANCHOR: Self = Self::BED;
+    /// `WindCharge.explode @0-42`: `level.explode(this, …, 1.2f, false, TRIGGER, …)` with
+    /// `EXPLOSION_DAMAGE_CALCULATOR` = `SimpleExplosionDamageCalculator(true, false, 1.22f, …)` —
+    /// no entity damage, knockback ×1.22, flying players exempt.
+    pub const WIND_CHARGE: Self = Self { power: crate::explosion::WIND_CHARGE_RADIUS, fire: false, source: Source::WindCharge };
 
-    /// Every cause that damages a body is this one profile at `power`: the other three fields are
-    /// `ExplosionProfile::tnt`'s, and they do not vary across TNT, creeper, bed or anchor.
+    /// The profile the burst hurts bodies with. Every cause but the wind charge is this one
+    /// profile at `power`; the wind charge's own calculator is its row ([`ExplosionProfile::wind_charge`]).
     pub const fn profile(self) -> ExplosionProfile {
-        ExplosionProfile { radius: self.power, ..ExplosionProfile::tnt() }
+        match self.source {
+            Source::WindCharge => ExplosionProfile { radius: self.power, ..ExplosionProfile::wind_charge() },
+            _ => ExplosionProfile { radius: self.power, ..ExplosionProfile::tnt() },
+        }
     }
 }
 
@@ -338,6 +345,20 @@ static RESISTANCE_BITS: &[u32] = &[
 /// answer `100.0f` (`WaterFluid`/`LavaFluid.getExplosionResistance`), the empty fluid `0.0f`.
 pub fn block_resistance(block: crate::basis::cell::BlockId) -> f32 {
     f32::from_bits(RESISTANCE_BITS[block.0 as usize])
+}
+
+/// `SimpleExplosionDamageCalculator.getBlockExplosionResistance` with the immune tag present —
+/// `WindCharge.EXPLOSION_DAMAGE_CALCULATOR` is `new SimpleExplosionDamageCalculator(true, false,
+/// Optional.of(1.22f), BLOCK.get(BLOCKS_WIND_CHARGE_EXPLOSIONS))`, and with that fourth argument
+/// present the override answers `3600000.0f` for a cell of the tag (`barrier`, `bedrock`) and
+/// `Optional.empty()` for every other cell. The march subtracts nothing but a tag cell's, so a
+/// wind-charge burst's rays run through stone until the `0.225` tail stops them, and
+/// `shouldBlockExplode` (the `explodesBlocks` field, true) admits every cell they cross.
+pub fn wind_charge_resistance(block: crate::basis::cell::BlockId) -> Option<f32> {
+    match block.name() {
+        "barrier" | "bedrock" => Some(3_600_000.0f32),
+        _ => None,
+    }
 }
 
 /// Item max stack sizes that are not 64, dumped from the 26.2 jar's `MAX_STACK_SIZE` component

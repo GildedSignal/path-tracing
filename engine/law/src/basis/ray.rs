@@ -157,6 +157,7 @@ pub enum BlockHitResult {
 impl BlockHitResult {
     pub fn location(self) -> Vec3 { match self { Self::Hit { location, .. } | Self::Miss { location, .. } => location } }
     pub fn is_hit(self) -> bool { matches!(self, Self::Hit { .. }) }
+    pub fn face(self) -> Direction { match self { Self::Hit { face, .. } | Self::Miss { face, .. } => face } }
 }
 
 /// `VoxelShape.clip(Vec3, Vec3, BlockPos)`: inside when the point `0.001` along the ray

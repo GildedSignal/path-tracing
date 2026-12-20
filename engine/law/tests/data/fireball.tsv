@@ -50,6 +50,6 @@ FIRE 0 0 1 1 jar:SmallFireball.onHitBlock:31-101
 FIRE 0 0 0 0 jar:SmallFireball.onHitBlock:70-101
 MARGIN 1 00000000 jar:ProjectileUtil.computeMargin:0-19
 MARGIN 10 3e99999a jar:ProjectileUtil.computeMargin:0-19
-HIT block 1 0 4010000000000000 4050600000000000 3fe0000000000000 jar:ProjectileUtil.getHitResult:0-46
+HIT block 1 west 4010000000000000 4050600000000000 3fe0000000000000 jar:ProjectileUtil.getHitResult:0-46
 HIT entity 10 7 3ff3333330000000 4050600000000000 3fe0000000000000 jar:ProjectileUtil.getEntityHitResult:51-118
 CONSTS 3fb999999999999a 3fe0000000000000 3f733333 3f4ccccd 1 jar:AbstractHurtingProjectile.INITAL_ACCELERATION_POWER:1-6

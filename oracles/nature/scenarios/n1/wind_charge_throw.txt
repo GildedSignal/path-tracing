@@ -1,12 +1,21 @@
-# wind charge: a player throws a wind charge at a cow. `WindChargeItem.use` spawns the projectile
-# like a snowball's, and on the hit the wind burst knocks the bodies around it back — the
-# projectile's `E` lines and the cow's velocity and Health on the burst are the mechanic.
-box -3 -2 -3 18 10 18
-ticks 40
+# wind charge: a player throws a wind charge down at the floor beside a cow. `WindChargeItem.use`
+# spawns the projectile like a snowball's; it flies a few blocks, clips the stone, and the wind
+# burst — one `ServerExplosion` row with the wind-charge profile, not a copy of TNT's — knocks the
+# cow back without hurting it: the profile's `damagesEntities` is false, so no hurt and no panic
+# goal the law does not model. The burst sits a quarter block out from the hit face
+# (`AbstractWindCharge.onHitBlock`), and its march pays no resistance but barrier's and bedrock's
+# (`BLOCKS_WIND_CHARGE_EXPLOSIONS`), so its rays run on through the floor. The cow's velocity on
+# the burst, beside the projectile's own E lines, is the mechanic. The box covers the flight, the
+# burst and the knockback, so the trace is the scenario's own and not the batch's. The trace must
+# be generated clean: nature's boot can still be generating the pool's halo chunks when the
+# scenario starts, and their unseeded sources shift the clock under a body born later — if this
+# file is edited, re-run nature and re-judge until the charge's launch matches the law.
+box -3 -2 2 24 10 15
+ticks 24
 seed 2425242524252425242
-fill 0 0 0 15 0 15 minecraft:stone
-at 0 summon minecraft:cow 12.5 1 8.5 0 0 0
-at 0 player 8.5 1 8.5 270 0
+fill 0 0 0 26 0 15 minecraft:stone
+at 0 summon minecraft:cow 14.5 1 8.5 0 0 0
+at 0 player 8.5 1 8.5 270 20
 at 0 hold 0 minecraft:wind_charge 8
 at 0 select 0
-at 2 use main
+at 4 use main

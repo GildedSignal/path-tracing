@@ -821,6 +821,7 @@ impl<'a> Law<'a> {
                 (EntityKind::PEARL, _) => (None, w.pearl_kind(e).name(), Held::Body(e)),
                 (EntityKind::ARROW, _) => (None, "arrow", Held::Body(e)),
                 (EntityKind::SHULKER_BULLET, _) => (None, "shulker_bullet", Held::Body(e)),
+                (EntityKind::WIND_CHARGE, _) => (None, "wind_charge", Held::Body(e)),
                 (_, Some(i)) => (None, leak(w.living_kind(i).trim_start_matches("minecraft:")), Held::Body(e)),
                 _ => continue,
             });

@@ -14,6 +14,7 @@ use law::fireball::{
     LIQUID_INERTIA, LARGE_EXPLOSION_POWER,
 };
 use law::basis::body::{margin, Hit, Target};
+use law::neighbor::Direction;
 use law::{Aabb, Block, BoxWorld, Vec3};
 
 fn number(field: &str) -> i32 {
@@ -46,6 +47,18 @@ fn source(word: &str) -> Source {
         "mob" => Source::Mob,
         "block" => Source::Block,
         other => panic!("unknown burst source {other:?}"),
+    }
+}
+
+fn facing(word: &str) -> Direction {
+    match word {
+        "down" => Direction::Down,
+        "up" => Direction::Up,
+        "north" => Direction::North,
+        "south" => Direction::South,
+        "west" => Direction::West,
+        "east" => Direction::East,
+        other => panic!("unknown hit face {other:?}"),
     }
 }
 
@@ -149,7 +162,7 @@ fn fireball_rows_hold() {
                 kinds[8] += 1;
                 assert_eq!(margin(number(f[1])).to_bits(), bits(f[2]) as u32, "{at}");
             }
-            // HIT <block|entity> <tick count> <target id> <x bits> <y bits> <z bits>
+            // HIT <block|entity> <tick count> <target id|hit face> <x bits> <y bits> <z bits>
             "HIT" => {
                 kinds[9] += 1;
                 let world = corridor();
@@ -173,7 +186,7 @@ fn fireball_rows_hold() {
                 };
                 let seen = fireball::tick(&world, &mut body, Kind::Large, &targets);
                 let want = match f[1] {
-                    "block" => Hit::Block { location: expected },
+                    "block" => Hit::Block { location: expected, face: facing(f[3]) },
                     "entity" => Hit::Entity { id: number(f[3]) as u64, location: expected },
                     other => panic!("{at}: unknown hit kind {other}"),
                 };

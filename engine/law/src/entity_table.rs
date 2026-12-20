@@ -38,6 +38,7 @@ impl EntityKind {
     pub const END_CRYSTAL: Self = Self(9);
     pub const ENDER_DRAGON: Self = Self(10);
     pub const PLAYER_PROXY: Self = Self(11);
+    pub const WIND_CHARGE: Self = Self(12);
 }
 
 /// Packed boolean flags stored per entity in the hot `flags` column.

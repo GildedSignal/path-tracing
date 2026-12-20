@@ -7,6 +7,7 @@
 
 use law::basis::body::{margin, trace, Hit, Target};
 use law::basis::cell::DATA_VERSION;
+use law::neighbor::Direction;
 use law::pearl::{pearl_tick, PearlState, PEARL_HEIGHT, PEARL_WIDTH};
 use law::{Aabb, Block, BoxWorld, Fluid, FluidFlowBlock, FluidKind, Vec3};
 
@@ -135,7 +136,8 @@ fn pearl_margin_clip_modes_and_landing_witnesses() {
                 f64::from_bits(0x4010_0000_0000_0000),
                 f64::from_bits(0x4050_6000_0000_0000),
                 f64::from_bits(0x3fe0_0000_0000_0000),
-            )
+            ),
+            face: Direction::West,
         }
     );
 
