@@ -1,0 +1,7 @@
+# blaze_hover_draw-min: the smallest world that still parts where blaze_hover_draw.txt does (oracles/nature/shrink.sh)
+# signature: FAIL blaze: its random parts at tick #: the law took # LCG steps more than nature 
+# source: 5 lines, 256 cells; here: 4 lines, 1 cells
+box 0 -2 0 15 6 15
+ticks 35
+fill 7 0 7 7 0 7 minecraft:stone
+at 0 summon minecraft:blaze 7.5 1 7.5 0 0 0 0
