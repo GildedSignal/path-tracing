@@ -159,28 +159,53 @@ pub const ITEM_USE_EFFECTS: &str = jar_table!("use-effects.tsv");
 /// references flattened.
 pub const BLOCK_TAGS: &str = jar_table!("block_tags.tsv");
 
+/// One generated tag table (`block_tags.tsv`, `damage_type_tags.tsv`): `<tag>\t<member>` rows,
+/// both full ids, parsed once into the bare names the law spells. A tag the table does not name
+/// holds no members.
+pub(crate) struct TagTable {
+    table: &'static str,
+    map: OnceLock<BTreeMap<String, Vec<&'static str>>>,
+}
+
+impl TagTable {
+    pub(crate) const fn new(table: &'static str) -> Self {
+        Self { table, map: OnceLock::new() }
+    }
+
+    /// The bare names the tag `tag` holds, parsed once from the table.
+    pub(crate) fn members(&'static self, tag: &str) -> &'static [&'static str] {
+        let map = self.map.get_or_init(|| {
+            let mut map: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
+            for line in self.table.lines() {
+                if line.starts_with('#') { continue; }
+                let (tag, member) = line.split_once('\t').expect("generated tag row");
+                map.entry(tag.trim_start_matches("minecraft:").to_string())
+                    .or_default()
+                    .push(member.trim_start_matches("minecraft:"));
+            }
+            map
+        });
+        map.get(tag).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Whether the bare `name` is in the tag `tag`.
+    pub(crate) fn contains(&'static self, tag: &str, name: &str) -> bool {
+        self.members(tag).contains(&name)
+    }
+}
+
+static BLOCK_TAG_TABLE: TagTable = TagTable::new(BLOCK_TAGS);
+
 /// The bare names a block tag holds — `BlockId::name` spells them without `minecraft:` — parsed
 /// once from `block_tags.tsv`. A tag the table does not name holds no members.
 pub fn tag_members(tag: &str) -> &'static [&'static str] {
-    static TAGS: OnceLock<BTreeMap<String, Vec<&'static str>>> = OnceLock::new();
-    let tags = TAGS.get_or_init(|| {
-        let mut map: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
-        for line in BLOCK_TAGS.lines() {
-            if line.starts_with('#') { continue; }
-            let (tag, member) = line.split_once('\t').expect("generated tag row");
-            map.entry(tag.trim_start_matches("minecraft:").to_string())
-                .or_default()
-                .push(member.trim_start_matches("minecraft:"));
-        }
-        map
-    });
-    tags.get(tag).map(Vec::as_slice).unwrap_or(&[])
+    BLOCK_TAG_TABLE.members(tag)
 }
 
 /// Whether the block `name` (bare, as `BlockId::name` spells it) is in the block tag `tag` —
 /// the jar's `state.is(BlockTags.<tag>)`, read off the generated table instead of a name list.
 pub fn in_block_tag(tag: &str, name: &str) -> bool {
-    tag_members(tag).contains(&name)
+    BLOCK_TAG_TABLE.contains(tag, name)
 }
 
 /// A block's states: the first one's id, its default's index, each property's values in order

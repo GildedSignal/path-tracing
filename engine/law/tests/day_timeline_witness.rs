@@ -75,10 +75,10 @@ fn the_day_reads_the_clock_as_nature_did() {
 fn a_track_reads_its_keyframes_and_closes_its_turn() {
     // The sun's two keyframes share noon: `0` exactly there, easing to `360` by the next noon.
     assert_eq!(day::sun_angle(6000), 0.0, "the segment ending on a keyframe answers its own value");
-    assert_eq!(day::sun_angle(6000 + i64::from(day::PERIOD)), 0.0, "a period on is the same tick");
+    assert_eq!(day::sun_angle(6000 + i64::from(*day::PERIOD)), 0.0, "a period on is the same tick");
     assert!(day::sun_angle(6001) < 1.0, "the angle rises from the noon it starts on");
     assert!((179.0..=181.0).contains(&day::sun_angle(18000)), "midnight is the middle of the sweep");
-    assert_eq!(day::sun_angle(-1), day::sun_angle(i64::from(day::PERIOD) - 1), "a clock below zero folds");
+    assert_eq!(day::sun_angle(-1), day::sun_angle(i64::from(*day::PERIOD) - 1), "a clock below zero folds");
     // The ease's two ends are the segment's own values, and the curve between them is monotone: a
     // solve that disagreed would bend the sun's sweep and every level under it.
     assert_eq!(day::SUN_ANGLE.ease.apply(0.0), 0.0);
@@ -92,7 +92,7 @@ fn a_track_reads_its_keyframes_and_closes_its_turn() {
     assert_eq!(day::sky_darken(0), 0);
     assert_eq!(day::sky_darken(13670), 11);
     assert_eq!(day::sky_darken(22330), 11);
-    assert_eq!(day::sky_darken(i64::from(day::PERIOD)), 0, "the turn closes");
+    assert_eq!(day::sky_darken(i64::from(*day::PERIOD)), 0, "the turn closes");
 
     // The generator on a track whose answer is arithmetic rather than the day's data: a ramp up to
     // `100` and the seam back down to `0` a period on, in a turn of `200`.
@@ -176,7 +176,7 @@ fn a_marker_moves_the_clock_forward() {
     assert_eq!(day::marker("night"), Some(13000), "`night` is one of the day's markers");
     assert_eq!(day::marker("dusk"), None, "a marker the day timeline does not have");
     assert_eq!(day::forward_to(2697, 13000), 13000, "forward from 2,697, not back to it");
-    let next = 13000 + i64::from(day::PERIOD);
+    let next = 13000 + i64::from(*day::PERIOD);
     assert_eq!(day::forward_to(13000, 13000), next, "a distance of zero is a period");
     assert_eq!(day::forward_to(13005, 13000), next, "already past it: the next turn");
     assert_eq!(day::forward_to(-3, 1000), 1000, "a clock below zero folds into the turn");
