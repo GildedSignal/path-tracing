@@ -8414,6 +8414,16 @@ impl<'a, W: World> SimWorld<'a, W> {
                                 Inside::PowderSnow => {
                                     found_powder_snow = true;
                                 }
+                                Inside::Campfire { soul } => {
+                                    // `CampfireBlock.entityInside`: a lit campfire hurts a body
+                                    // inside it — 1.0, doubled for a soul campfire
+                                    // (`ContactDamage::Campfire`'s row). The hurt goes through
+                                    // `apply_living_hurt`, which owns the invulnerability window.
+                                    let amount = if soul { 2.0 } else { 1.0 };
+                                    if self.entities.flag(self.living_ids[i], EntityFlags::ALIVE) {
+                                        self.apply_living_hurt(i, amount);
+                                    }
+                                }
                                 Inside::BerryBush { hurt: true } => {
                                     if crate::growth::berry_hurts(self.cell(pos), moved) && self.entities.flag(self.living_ids[i], EntityFlags::ALIVE) {
                                         self.apply_living_hurt(i, 1.0);
