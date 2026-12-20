@@ -206,6 +206,13 @@ pub struct Row {
     /// `Ghast.travel` → `travelFlying`: the body takes no gravity and a flat drag (0.91 in air,
     /// 0.8 in water, 0.5 in lava) instead of `travelInAir`'s friction and `Attributes.GRAVITY`.
     pub flying: bool,
+    /// Whether the kind's class extends `Monster` in the jar ([`MONSTER_KINDS`]): `Monster.aiStep`
+    /// is the only `aiStep` that calls `updateNoActionTime`, which adds two to `noActionTime` on
+    /// every tick the light's magic value passes `0.5f`, on top of `Mob.serverAiStep`'s one. The
+    /// category name misleads here — `Ghast` and `Phantom` extend `Mob` directly, `Slime` extends
+    /// `AgeableMob`, `Shulker` and `IronGolem` extend `AbstractGolem`, and none of them is a
+    /// `Monster`; `WitherBoss` is.
+    pub monster: bool,
     /// The draws the kind's `finalizeSpawn` makes on the level's random when a command summons the
     /// kind without a tag ([`SpawnDraw`], in the jar's order). Empty while the kind's chain is not
     /// ported: the parting names it.
@@ -289,6 +296,45 @@ const fn bits(row: usize, column: usize) -> u64 {
 /// A kind's [`Row`]: its numbers from its `mob_kinds.tsv` row, and the goals a [`Rule`] holds. A
 /// kind that holds `Rule::Melee` hits with its `attack_damage`, every `MeleeAttackGoal.attackInterval`
 /// (20) ticks.
+/// The kinds whose class extends `Monster` in the 26.2 jar, read off the class hierarchy
+/// (`javap` over every class under `net/minecraft/world/entity`, walking each `extends` chain to
+/// `net.minecraft.world.entity.monster.Monster`). Only these kinds run `Monster.aiStep`'s
+/// `updateNoActionTime`; the list is the whole hierarchy, not only the kinds a schedule exists
+/// for, so a kind that gains one inherits the two extra idle ticks with it.
+const MONSTER_KINDS: &[&str] = &[
+    "minecraft:blaze", "minecraft:bogged", "minecraft:breeze", "minecraft:cave_spider",
+    "minecraft:creaking", "minecraft:creeper", "minecraft:drowned", "minecraft:elder_guardian",
+    "minecraft:enderman", "minecraft:endermite", "minecraft:evoker", "minecraft:giant",
+    "minecraft:guardian", "minecraft:husk", "minecraft:illusioner", "minecraft:parched",
+    "minecraft:piglin", "minecraft:piglin_brute", "minecraft:pillager", "minecraft:ravager",
+    "minecraft:silverfish", "minecraft:skeleton", "minecraft:spider", "minecraft:stray",
+    "minecraft:vex", "minecraft:vindicator", "minecraft:warden", "minecraft:witch",
+    "minecraft:wither", "minecraft:wither_skeleton", "minecraft:zoglin", "minecraft:zombie",
+    "minecraft:zombie_villager", "minecraft:zombified_piglin",
+];
+
+/// Whether `name` is `word`, byte for byte — the `const` `str` comparison [`monster_name`] needs.
+const fn named(name: &str, word: &str) -> bool {
+    let (a, b) = (name.as_bytes(), word.as_bytes());
+    if a.len() != b.len() { return false; }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the kind `kind()` is asked for is one of [`MONSTER_KINDS`].
+const fn monster_name(name: &str) -> bool {
+    let mut i = 0;
+    while i < MONSTER_KINDS.len() {
+        if named(name, MONSTER_KINDS[i]) { return true; }
+        i += 1;
+    }
+    false
+}
+
 const fn kind(name: &str, goals: &'static [Slot]) -> Row {
     let row = line(b"kind", 1, name.as_bytes());
     let mut melee = false;
@@ -316,6 +362,7 @@ const fn kind(name: &str, goals: &'static [Slot]) -> Row {
         hurt_teleport_roll: 0,
         control: Control::Ground,
         flying: false,
+        monster: monster_name(name),
         finalize_spawn: &[],
     }
 }
@@ -1790,6 +1837,15 @@ impl Mob {
         self.tick_count += 1;                                        // ServerLevel.tickNonPassenger
         self.game_time += 1;                                         // Level.tick
         self.no_action_time += 1;                                    // Mob.serverAiStep
+        // `Monster.aiStep`'s `updateNoActionTime`, which the jar runs before `super.aiStep`
+        // reaches `serverAiStep`: a kind in the `Monster` hierarchy adds two more on every tick
+        // the light's magic value passes `0.5f` — the same gate [`daylight`]'s first answer
+        // models for the burn, read at the eye before the move. The idle clock is what
+        // `RandomStrollGoal.canUse`'s `checkNoActionTime` gate reads against its hundred, so a
+        // monster in daylight reaches the gate a third of the way there.
+        if self.row.monster && s.sky.0 {
+            self.no_action_time += 2;                                // Monster.updateNoActionTime
+        }
         let whole = ai_turn(self.tick_count, self.id);
         let mut jump = false;
         for (base, slots) in [(0, targets), (targets.len(), goals)] {

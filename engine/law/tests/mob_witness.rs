@@ -442,6 +442,7 @@ fn a_third_kind_is_a_row() {
         hurt_teleport_roll: 0,
         control: mob::Control::Ground,
         flying: false,
+        monster: false,            // Sheep extends Animal, not Monster
         finalize_spawn: &[], // the sheep's finalizeSpawn chain is not ported; the parting names it
     };
     let world = ground();
