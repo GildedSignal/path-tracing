@@ -1,0 +1,9 @@
+# mace_attack_cow-min: the smallest world that still parts where mace_attack_cow.txt does (oracles/nature/shrink.sh)
+# signature: FAIL cow: its random parts at tick #: the law took # LCG steps fewer than nature 
+# source: 9 lines, 256 cells; here: 6 lines, 1 cells
+box -3 -2 -3 18 8 18
+ticks 26
+fill 9 0 8 9 0 8 minecraft:stone
+at 0 player 8.5 1 8.5 270 0
+at 0 summon minecraft:cow 9.5 1 8.5 0 0 0
+at 25 attack 1
