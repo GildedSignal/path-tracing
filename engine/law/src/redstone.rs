@@ -572,21 +572,30 @@ pub mod note {
         Custom,
     }
 
-    /// `NoteBlockInstrument`'s constants, in the enum's order, each with the voice its constructor was
-    /// given (`static {}` @25-591: 27 `new NoteBlockInstrument(name, sound, Type.X)`). The index is the
-    /// ordinal, which is also `note_block`'s `instrument` property's value order
-    /// (`engine/world/data/states.tsv:110`), so a row's index *is* the state's property value.
-    pub const VOICES: [(&str, Voice); 27] = [
-        ("harp", Voice::BaseBlock), ("basedrum", Voice::BaseBlock), ("snare", Voice::BaseBlock),
-        ("hat", Voice::BaseBlock), ("bass", Voice::BaseBlock), ("flute", Voice::BaseBlock),
-        ("bell", Voice::BaseBlock), ("guitar", Voice::BaseBlock), ("chime", Voice::BaseBlock),
-        ("xylophone", Voice::BaseBlock), ("iron_xylophone", Voice::BaseBlock), ("cow_bell", Voice::BaseBlock),
-        ("didgeridoo", Voice::BaseBlock), ("bit", Voice::BaseBlock), ("banjo", Voice::BaseBlock),
-        ("pling", Voice::BaseBlock), ("trumpet", Voice::BaseBlock), ("trumpet_exposed", Voice::BaseBlock),
-        ("trumpet_oxidized", Voice::BaseBlock), ("trumpet_weathered", Voice::BaseBlock), ("zombie", Voice::MobHead),
-        ("skeleton", Voice::MobHead), ("creeper", Voice::MobHead), ("dragon", Voice::MobHead),
-        ("wither_skeleton", Voice::MobHead), ("piglin", Voice::MobHead), ("custom_head", Voice::Custom),
+    /// `NoteBlockInstrument`'s voice classification, in the enum's order — the one fact the
+    /// generated tables do not carry (the jar's `static {}` constructor arguments). The instrument
+    /// *names* are `states.tsv`'s `instrument` property values, read through
+    /// [`BlockId::property_values`] at [`voice_names`]; only the classification is held here.
+    pub const VOICE_KINDS: [Voice; 27] = [
+        Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock,
+        Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock,
+        Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock,
+        Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock, Voice::BaseBlock,
+        Voice::MobHead, Voice::MobHead, Voice::MobHead, Voice::MobHead, Voice::MobHead,
+        Voice::MobHead, Voice::Custom,
     ];
+
+    /// The instrument names in the enum's order, from the generated `states.tsv` row
+    /// (`note_block`'s `instrument` property values). The index is the ordinal, which is also the
+    /// state's property value.
+    pub fn voice_names() -> &'static [&'static str] {
+        static NAMES: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
+        NAMES.get_or_init(|| {
+            crate::basis::cell::BlockId::of("note_block")
+                .property_values("instrument")
+                .expect("note_block has an instrument property")
+        })
+    }
 
     /// `HARP`'s ordinal: the instrument a note block falls back to when the cell below only sounds from
     /// above.
@@ -596,11 +605,11 @@ pub mod note {
     pub const MAX_NOTE: i32 = 24;
 
     /// The ordinal of an instrument's serialized name, or `None` when the jar has no such voice.
-    pub fn index(name: &str) -> Option<usize> { VOICES.iter().position(|(known, _)| *known == name) }
+    pub fn index(name: &str) -> Option<usize> { voice_names().iter().position(|known| *known == name) }
 
     /// The voice of an instrument's ordinal.
     #[inline]
-    pub const fn voice(instrument: usize) -> Voice { VOICES[instrument].1 }
+    pub const fn voice(instrument: usize) -> Voice { VOICE_KINDS[instrument] }
 
     /// `NoteBlockInstrument.worksAboveNoteBlock` @0-16 and `isTunable` @0-11: every voice but a base-block
     /// one sounds only from above the note block, and only a base-block voice takes the note's pitch.
@@ -740,20 +749,31 @@ pub mod crafter {
     /// with the same contents read different levels.
     pub fn analog(slots: impl IntoIterator<Item = Slot>) -> i32 { slots.into_iter().filter(|slot| !matches!(slot, Slot::Empty)).count() as i32 }
 
-    /// `FrontAndTop.front`, for the twelve orientations a crafter can hold, in the enum's order — which is
-    /// `crafter`'s `orientation` property's value order (`engine/world/data/states.tsv:1185`). The front is
-    /// the face the result is thrown through.
-    pub const FRONTS: [(&str, Direction); 12] = [
-        ("down_east", Direction::Down), ("down_north", Direction::Down),
-        ("down_south", Direction::Down), ("down_west", Direction::Down),
-        ("up_east", Direction::Up), ("up_north", Direction::Up),
-        ("up_south", Direction::Up), ("up_west", Direction::Up),
-        ("west_up", Direction::West), ("east_up", Direction::East),
-        ("north_up", Direction::North), ("south_up", Direction::South),
+    /// `FrontAndTop.front` for the twelve orientations, in the enum's order — the one fact the
+    /// generated tables do not carry (the jar's enum constructor arguments). The orientation
+    /// *names* are `states.tsv`'s `orientation` property values, read through
+    /// [`BlockId::property_values`] at [`front_names`]; only the direction mapping is held here.
+    pub const FRONT_DIRECTIONS: [Direction; 12] = [
+        Direction::Down, Direction::Down, Direction::Down, Direction::Down,
+        Direction::Up, Direction::Up, Direction::Up, Direction::Up,
+        Direction::West, Direction::East, Direction::North, Direction::South,
     ];
 
+    /// The orientation names in the enum's order, from the generated `states.tsv` row
+    /// (`crafter`'s `orientation` property values).
+    pub fn front_names() -> &'static [&'static str] {
+        static NAMES: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
+        NAMES.get_or_init(|| {
+            crate::basis::cell::BlockId::of("crafter")
+                .property_values("orientation")
+                .expect("crafter has an orientation property")
+        })
+    }
+
     /// The front of an orientation's serialized name.
-    pub fn front(orientation: &str) -> Option<Direction> { FRONTS.iter().find(|(known, _)| *known == orientation).map(|(_, front)| *front) }
+    pub fn front(orientation: &str) -> Option<Direction> {
+        front_names().iter().position(|known| *known == orientation).map(|i| FRONT_DIRECTIONS[i])
+    }
 
     /// `CrafterBlock.dispenseItem` @167-297 with `DefaultDispenseItemBehavior.spawnItem` @0-166: the item
     /// spawns centred on the cell, is pushed `0.7` along the front, then dropped `0.125` for a vertical

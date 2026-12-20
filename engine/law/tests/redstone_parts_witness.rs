@@ -279,15 +279,16 @@ fn the_repeater_rows_are_the_jar() {
 fn the_note_block_rows_are_the_jar() {
     // NoteBlockInstrument's 27 constants, in the enum's order — which is the state's own order.
     let voices = of("NOTE_VOICE");
-    assert_eq!(voices.len(), note::VOICES.len(), "the table and the law hold the same instruments");
+    let names = note::voice_names();
+    assert_eq!(voices.len(), names.len(), "the table and the law hold the same instruments");
     for (ordinal, row) in voices.iter().enumerate() {
         let f = row.fields();
         assert_eq!(note::index(f[1]), Some(ordinal), "{row}: {} is out of the jar's order", f[1]);
-        assert_eq!(note::VOICES[ordinal].0, f[1], "{row}: the law's table names another instrument");
+        assert_eq!(names[ordinal], f[1], "{row}: the generated table names another instrument");
         assert_eq!(note::voice(ordinal), voice(f[2]), "{row}: {f:?}");
     }
     // The three reads that are the voice, not a second table of them.
-    for (ordinal, (_, kind)) in note::VOICES.iter().enumerate() {
+    for (ordinal, kind) in note::VOICE_KINDS.iter().enumerate() {
         assert_eq!(note::works_above(*kind), !matches!(*kind, note::Voice::BaseBlock), "{ordinal}");
         assert_eq!(note::tunable(*kind), matches!(*kind, note::Voice::BaseBlock), "{ordinal}");
         assert_eq!(note::custom_sound(*kind), matches!(*kind, note::Voice::Custom), "{ordinal}");
@@ -433,10 +434,11 @@ fn the_crafter_rows_are_the_jar() {
 
     // FrontAndTop.front: the face the result leaves by, for every orientation.
     let orientations = of("CRAFTER_FRONT");
-    assert_eq!(orientations.len(), crafter::FRONTS.len(), "one row per orientation");
+    let names = crafter::front_names();
+    assert_eq!(orientations.len(), names.len(), "one row per orientation");
     for (ordinal, row) in orientations.iter().enumerate() {
         let f = row.fields();
-        assert_eq!(crafter::FRONTS[ordinal].0, f[1], "{row}: the table and the law disagree on the order");
+        assert_eq!(names[ordinal], f[1], "{row}: the generated table and the law disagree on the order");
         assert_eq!(crafter::front(f[1]), Some(direction(f[2])), "{row}: {f:?}");
     }
 }

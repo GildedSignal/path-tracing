@@ -323,11 +323,13 @@ fn a_machines_slot_returns_once_its_last_turn_has_run() {
 }
 
 /// The observer and the dispenser, through the world: an observer arms on a change at the cell its
-/// `FACING` names and fires a two-tick pulse (`OBSERVER`), and a dispenser arms at `DISPENSER`,
-/// writes `TRIGGERED`, and clears it at its own turn. Both are `redstone`'s rows driving the same
-/// calendar, with no arm of their own in the world.
+/// `FACING` names and fires a two-tick pulse (`OBSERVER`), and a dispenser arms at `DISPENSER`
+/// and writes `TRIGGERED`. The bytecode reads `DispenserBlock.tick` @0-7 as `dispenseFrom` and
+/// nothing else — no `setBlock`, no `TRIGGERED` clear; the field clears only on `neighborChanged`'s
+/// falling edge (@82-112). Both are `redstone`'s rows driving the same calendar, with no arm of
+/// their own in the world.
 #[test]
-fn an_observer_pulses_and_a_dispenser_clears_itself_on_their_own_ticks() {
+fn an_observer_pulses_and_a_dispenser_holds_until_its_signal_falls() {
     let base = law::BoxWorld::default();
     let mut sim = SimWorld::new(&base);
     let observer: BlockPos = [0, Y, 4];
@@ -352,7 +354,8 @@ fn an_observer_pulses_and_a_dispenser_clears_itself_on_their_own_ticks() {
         .expect("the powered edge arms the dispenser");
     assert!(lit(sim.cell(dispenser), "triggered"), "the edge writes the field it owes a turn for");
 
-    // `OBSERVER` is two ticks: on, then off two ticks later. `DISPENSER` is four: the clear.
+    // `OBSERVER` is two ticks: on, then off two ticks later. `DISPENSER` is four: the turn runs
+    // `dispenseFrom`, which writes no cell — `TRIGGERED` stands until the signal falls.
     for _ in 0..law::redstone::OBSERVER.0 {
         sim.step_tick();
     }
@@ -362,7 +365,11 @@ fn an_observer_pulses_and_a_dispenser_clears_itself_on_their_own_ticks() {
         sim.step_tick();
     }
     assert!(!lit(sim.cell(observer), "powered"), "and fell two ticks after it rose");
-    assert!(!lit(sim.cell(dispenser), "triggered"), "the dispenser's turn cleared its field");
+    assert!(lit(sim.cell(dispenser), "triggered"), "the turn ran dispenseFrom and wrote no cell");
+
+    // The falling edge is what clears the field (`neighborChanged` @82-112, flags 2).
+    sim.player_edit(lever_b, lever(false));
+    assert!(!lit(sim.cell(dispenser), "triggered"), "the falling edge cleared the field");
 
     assert_eq!(sim.calendar().wakes(), 0, "no entry named the levers an edit touched");
     assert_eq!(sim.calendar().looked(), 3, "the pulse's two crossings and the dispenser's one");

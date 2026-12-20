@@ -5232,10 +5232,21 @@ impl<'a, W: World> SimWorld<'a, W> {
             // lands on one runs the block's default `tick`, which writes nothing. The same holds
             // for a note block, a bell and a detector rail: their crossings are delay zero or
             // entity-driven, never a calendar entry.
+            // A bulb, a note block and a bell owe no scheduled turn (their crossings are delay
+            // zero); a turn that somehow lands on one runs the block's default `tick`, which
+            // writes nothing.
             BlockTickKind::CopperBulb
             | BlockTickKind::NoteBlock
-            | BlockTickKind::Bell
-            | BlockTickKind::DetectorRail => {}
+            | BlockTickKind::Bell => {}
+
+            // `DetectorRailBlock.tick` @0-24: a powered rail re-runs `checkPressed` — the cart
+            // search again, and the rail unpowers when the cart has gone. An unpowered rail's
+            // tick does nothing (the bytecode's early return).
+            BlockTickKind::DetectorRail => {
+                if cell.on("powered") {
+                    self.detector_rail_press(pos, cell);
+                }
+            }
 
             BlockTickKind::TripwireWire => {
                 let triggers = self.take_trigger_entities();
@@ -10127,7 +10138,72 @@ impl<'a, W: World> SimWorld<'a, W> {
         triggers
     }
 
+    /// `DetectorRailBlock.getInteractingMinecartOfType`: any cart whose box intersects the rail's
+    /// search box (`block_hooks::detector_rail_search_bb`, `[x+0.2, y, z+0.2, x+0.8, y+0.8, z+0.8]`).
+    fn detector_rail_has_cart(&self, pos: BlockPos) -> bool {
+        let search = crate::block_hooks::detector_rail_search_bb(pos);
+        (0..self.cart_ids.len()).any(|i| {
+            let eidx = self.cart_ids[i];
+            !self.entities.is_removed(eidx) && self.entities.aabb(eidx).intersects(search)
+        })
+    }
+
+    /// `DetectorRailBlock.checkPressed` @0-210, applied: the `canSurvive` guard, the cart search,
+    /// the `POWERED` write with flags 3 on either edge, the neighbour announcements at `pos` and
+    /// `pos.below()`, the 20-tick re-check while a cart stands, and the comparator output update.
+    /// `updatePowerToConnected` (the connected rails' `neighborChanged`) is not carried — no
+    /// judged scenario chains detector rails.
+    fn detector_rail_press(&mut self, pos: BlockPos, cell: StateId) {
+        let powered = cell.on("powered");
+        let can_survive = self.can_survive(pos, cell);
+        let has_cart = self.detector_rail_has_cart(pos);
+        let result = crate::block_hooks::detector_rail_check_pressed(powered, can_survive, has_cart);
+        if let Some(flags) = result.set_block_flags {
+            let next = cell.with_bool("powered", result.new_powered);
+            self.set_cell_with_flags(pos, next, flags);
+            let block_id = cell.block();
+            self.enqueue_update_neighbors(None, pos, block_id, None);
+            self.enqueue_update_neighbors(None, Direction::Down.relative(pos), block_id, None);
+        }
+        if let Some(delay) = result.schedule_tick_delay {
+            self.schedule_block_tick(pos, BlockTickKind::DetectorRail, delay);
+        }
+    }
+
     fn check_world_hooks(&mut self) {
+        let has_carts = !self.cart_ids.is_empty();
+        if self.pressure_plate_positions.is_empty() && self.tripwire_positions.is_empty() && !has_carts {
+            return;
+        }
+        // `DetectorRailBlock.entityInside` @0-32: a cart whose box crosses a detector rail calls
+        // `checkPressed` (when the rail is not already powered — the powered guard is the
+        // certificate: a field already up has a deadline outstanding). The walk reads the box the
+        // move ended in, deflated by `1e-5`, as `Entity.checkInsideBlocks` does.
+        if has_carts {
+            let cart_positions: Vec<(EntityIdx, Aabb)> = (0..self.cart_ids.len())
+                .map(|i| {
+                    let eidx = self.cart_ids[i];
+                    (eidx, self.entities.aabb(eidx).deflate(1.0e-5))
+                })
+                .filter(|(eidx, _)| !self.entities.is_removed(*eidx))
+                .collect();
+            for (_, bb) in &cart_positions {
+                let (lo, hi) = (block_pos(bb.min), block_pos(bb.max));
+                for x in lo[0]..=hi[0] {
+                    for y in lo[1]..=hi[1] {
+                        for z in lo[2]..=hi[2] {
+                            let pos = [x, y, z];
+                            let cell = self.cell(pos);
+                            if BlockTickKind::of(cell.block()) == Some(BlockTickKind::DetectorRail)
+                                && !cell.on("powered")
+                            {
+                                self.detector_rail_press(pos, cell);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if self.pressure_plate_positions.is_empty() && self.tripwire_positions.is_empty() {
             return;
         }
