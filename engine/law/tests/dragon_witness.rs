@@ -387,7 +387,7 @@ fn the_fight_scans_on_its_cadences() {
     assert_eq!(players, vec![1, 21, 41, 61, 81, 101, 121, 141, 161, 181]);
     assert_eq!(crystals, vec![100, 200]);
     // Once the dragon is here it counts for 1200 ticks of absence before the fight looks again.
-    let mut fight = dragon::Fight { dragon_absent: false, players: 0, crystals: 0, dragon: 0, dragon_killed: false };
+    let mut fight = dragon::Fight { dragon_absent: false, players: 0, crystals: 0, dragon: 0, dragon_killed: false, has_previously_killed_dragon: false };
     let mut spawned = Vec::new();
     for tick in 1..=2400 {
         if fight.tick().dragon {
@@ -396,7 +396,7 @@ fn the_fight_scans_on_its_cadences() {
     }
     assert_eq!(spawned, vec![1200, 2400]);
     // A killed fight spawns nothing, and still counts crystals.
-    let mut killed = dragon::Fight { dragon_killed: true, dragon_absent: true, players: 0, crystals: 0, dragon: 0 };
+    let mut killed = dragon::Fight { dragon_killed: true, dragon_absent: true, players: 0, crystals: 0, dragon: 0, has_previously_killed_dragon: false };
     let mut any_dragon = false;
     let mut scans = 0;
     for _ in 0..200 {

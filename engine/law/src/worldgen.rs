@@ -901,21 +901,10 @@ impl WorldgenRandom {
     }
 }
 
-/// The End biome's feature list at each decoration step, from the jar's data
-/// (`data/minecraft/worldgen/biome/*.json`). `TheEndBiomeSource.possibleBiomes()` returns
-/// 5 biomes in order: the_end, end_highlands, end_midlands, small_end_islands, end_barrens.
-/// `ChunkGenerator.lambda$new$1` builds `featuresPerStep` from ALL of them via
-/// `FeatureSorter.buildFeaturesPerStep`, so the feature index at each step is the position
-/// in the combined, sorted list — not the position in a single biome's JSON.
-///
-/// At step 4 (SURFACE_STRUCTURES): the_end has `[end_spike]`, end_highlands has
-/// `[end_gateway_return]`. The FeatureSorter orders `end_gateway_return` before `end_spike`,
-/// so end_spike's index is 1. Verified against the jar's own `WorldgenRandom` output
-/// (CrystalYawOracle): all 10 crystal yaws match bit-exactly with index=1, step=4.
-pub const END_SPIKE_FEATURE_INDEX: i32 = 1;
-/// `GenerationStep.Decoration.SURFACE_STRUCTURES.ordinal()` = 4 — `end_spike` is in
-/// `the_end.json`'s `features[4]`.
-pub const END_SPIKE_DECORATION_STEP: i32 = 4;
+// The End's feature index and decoration step, generated from the jar's own data
+// (biome JSONs + FeatureSorter order) by engine/world/tools/FeatureTableGen.java.
+// Regenerate with the tool when the jar's data changes — do not edit by hand.
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../world/data/end_features.rs"));
 
 /// Computes the crystal yaw for each of the End's 10 spikes, exactly as the jar does:
 /// `ChunkGenerator.applyBiomeDecoration` creates a `WorldgenRandom` wrapping a
@@ -958,13 +947,16 @@ pub fn crystal_yaws_for_level(world_seed: i64) -> [f32; 10] {
 /// `in2_5 = distSqr < 6.25`, `in3_5 = distSqr < 12.25`; below origin: `in2_5 ? BEDROCK : END_STONE`;
 /// above: AIR; at origin y: `!in2_5 ? BEDROCK : AIR` (inactive). Then the centre pillar
 /// (`origin.above(0..4)` = BEDROCK) and four wall torches at `origin.above(2).relative(dir)`.
-/// The active portal replaces the centre air with END_PORTAL — not placed here (the fight's
-/// `spawnExitPortal(false)` makes the inactive podium first).
-pub fn podium_blocks(origin: [i32; 3]) -> Vec<([i32; 3], crate::basis::cell::StateId)> {
+/// The active portal (`spawnExitPortal(true)` → `EndPodiumFeature(true).place`) replaces the
+/// centre air at `origin.y` within 2.5 with END_PORTAL; every other cell is the same block the
+/// inactive placement set (`dropPreviousAndSetBlock` vs `setBlock` differs only in the item drop,
+/// which the cells do not read).
+pub fn podium_blocks(origin: [i32; 3], active: bool) -> Vec<([i32; 3], crate::basis::cell::StateId)> {
     use crate::basis::cell::BlockId;
     let bedrock = BlockId::of("bedrock").default_state();
     let end_stone = BlockId::of("end_stone").default_state();
     let air = BlockId::of("air").default_state();
+    let end_portal = BlockId::of("end_portal").default_state();
     let mut out = Vec::new();
     let [ox, oy, oz] = origin;
     for dx in -4..=4i32 {
@@ -982,6 +974,8 @@ pub fn podium_blocks(origin: [i32; 3]) -> Vec<([i32; 3], crate::basis::cell::Sta
                     air
                 } else if !in2_5 {
                     bedrock
+                } else if active {
+                    end_portal
                 } else {
                     air
                 };
