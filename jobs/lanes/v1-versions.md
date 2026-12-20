@@ -60,13 +60,17 @@ table now generated per version into `engine/world/data/<ver>/` by an extractor 
 |---|---|---|---|---|
 | `mob_kinds.tsv` | `mob.rs` `KIND_TABLE` | `ModelTable.java --mob-kinds` | byte-identical | only the 12 `# source: jar 26.2`→`26.3` cite lines; all 90 kind rows identical |
 | `shapes.tsv` | `shapes.rs` `known_disagreements` corpus | `ShapeCorpus.java` (new) | byte-identical (1,024 rows) | only the header cite line; all rows identical |
-| `daylight.tsv` | `redstone.rs` `daylight_certificate` | `DaylightCertificate.java` (new) | all 29 rows byte-identical; the two header cite lines differ (below) | only the header cite lines; all rows identical |
+| `daylight.tsv` | `redstone.rs` `daylight_certificate` | `DaylightCertificate.java` (new) | all 29 rows byte-identical; the header prose differs (below) | only the header cite lines; all rows identical |
 
-The daylight header difference, explained from the jar: the checked-in header cites
+The daylight header differences, explained: (1) the checked-in header cites
 `DaylightDetectorBlock.updateSignalStrength 0-127`, a hand-written cite of the arithmetic prefix (the
-yarn-ball audit flagged it: the method runs to 148). The generated cite names the method's whole
-body from the classfile, like every other table's cite: `0-148` on 26.2, `0-147` on 26.3 (26.3's
+yarn-ball audit flagged it: the method runs to 148); the generated cite names the method's whole
+body from the classfile, like every other table's cite — `0-148` on 26.2, `0-147` on 26.3 (26.3's
 body is one byte shorter; the arithmetic itself is instruction-identical between the jars).
+(2) The checked-in header's port reference `redstone.rs:461-476` is stale (those lines are now
+comparator code; the port moved to `daylight::update_signal_strength`), so the generated header
+names the item instead of a line number — a generated file should not carry a hand-maintained line
+reference that goes stale on the next edit.
 
 `ShapeCorpus.java` regenerates the `intersections.tsv`/`shapes.tsv` pair from one seeded draw
 stream (`new Random(262)`, intersections first), the corpus `engine/probes/JarOracle.java` first
@@ -124,6 +128,10 @@ NATURE_VERSION=26.3 bash oracles/nature/judge.sh --accept   # write verdicts-26.
   `cargo test --release` (26.2) → 813 passed, 0 failed, 8 ignored; 26.3 build compiles and its full
   suite ran (11 failures classified above). Log: `D:/path-tracing-target/v1-versions/judge-gate1.log`,
   `test-26.2-gate1.log`, `test-26.3-full.log`.
+- Commit 2 (per-version tables + includes): judge.sh → `rose 0, fell 0`; 26.2 `cargo test --release`
+  → 813 passed, 0 failed (identical to commit 1: the new tables are byte-identical to what src read
+  before); 26.3 `cargo build --release` → Finished. Logs: `judge-gate2.log`, `test-26.2-gate2.log`,
+  `build-26.3-gate2.log`.
 
 ## What is left
 

@@ -230,9 +230,10 @@ pub const RANGED_SEEN: i32 = 5;
 /// 0.1, scaled when a living non-player caused it. The amount is the attacker's.
 pub const MOB_ATTACK: Hit = Hit { amount: 0.0, fire: false, armor: true, effects: true, fall: false, exhaustion: 0.1 };
 
-/// The jar's kinds, one `kind` row each, written by `engine/world/tools/ModelTable.java --mob-kinds`:
-/// read at compile time, so a row the table lacks or a column it renames fails the build.
-const KIND_TABLE: &[u8] = include_bytes!("../tests/data/mob_kinds.tsv");
+/// The jar's kinds, one `kind` row each, written by `engine/world/tools/ModelTable.java --mob-kinds`
+/// into the selected version's table directory: read at compile time through `PATHTRACING_DATA_DIR`,
+/// so a row the table lacks or a column it renames fails the build.
+const KIND_TABLE: &[u8] = include_bytes!(concat!(env!("PATHTRACING_DATA_DIR"), "/mob_kinds.tsv"));
 
 /// Whether the field at `at` is `word`, ending at a tab or the line's end.
 const fn is(at: usize, word: &[u8]) -> bool {

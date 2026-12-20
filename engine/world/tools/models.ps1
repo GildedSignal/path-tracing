@@ -22,7 +22,7 @@ $Shapes = [IO.Path]::GetFullPath($Shapes)
 $null = New-Item -ItemType Directory -Force $Build, $Output
 $libs = @(Get-ServerBundleClasspath "$Build/vanilla" | Where-Object { $_ -like '*/libraries/*' -or $_ -like '*\libraries\*' })
 $classpath = (@($Build,$jar) + $libs) -join ';'
-& "$Jdk/javac.exe" -cp $classpath -d $Build "$PSScriptRoot/ModelTable.java" "$PSScriptRoot/UseEffectsTable.java" "$PSScriptRoot/$McVersion/JarRules.java"
+& "$Jdk/javac.exe" -cp $classpath -d $Build "$PSScriptRoot/ModelTable.java" "$PSScriptRoot/UseEffectsTable.java" "$PSScriptRoot/ShapeCorpus.java" "$PSScriptRoot/DaylightCertificate.java" "$PSScriptRoot/$McVersion/JarRules.java"
 if ($LASTEXITCODE -ne 0) { throw 'ModelTable compilation failed' }
 # Minecraft bootstrap may create logs; keep these in the build directory.
 Push-Location $Build
@@ -35,13 +35,26 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'ModelTable states failed' }
     & "$Jdk/java.exe" -cp $classpath UseEffectsTable "$Output/use-effects.tsv"
     if ($LASTEXITCODE -ne 0) { throw 'UseEffectsTable generation failed' }
-    # The law's mob kinds (`mob::KINDS`): 26.2 and 26.3 give the same rows, so one table, cited 26.2.
+    # The law's mob kinds (`mob::KINDS`), per release: the selected version's table directory is what
+    # `mob.rs` reads through `PATHTRACING_DATA_DIR`. The 26.2 run also refreshes the tests/data witness
+    # copy `mob_witness.rs` reads. The rows were verified identical across 26.2 and 26.3 when this lane
+    # moved the table, but each release keeps its own table so a changed row is seen, not shared.
+    & "$Jdk/java.exe" -cp $classpath ModelTable --mob-kinds (Join-Path $Output 'mob_kinds.tsv')
+    if ($LASTEXITCODE -ne 0) { throw 'ModelTable mob kinds failed' }
     if ($McVersion -eq '26.2') {
         & "$Jdk/java.exe" -cp $classpath ModelTable --mob-kinds ([IO.Path]::GetFullPath("$PSScriptRoot/../../law/tests/data/mob_kinds.tsv"))
-        if ($LASTEXITCODE -ne 0) { throw 'ModelTable mob kinds failed' }
+        if ($LASTEXITCODE -ne 0) { throw 'ModelTable mob kinds witness failed' }
         & "$Jdk/java.exe" -cp $classpath ModelTable --spawn-cycle ([IO.Path]::GetFullPath("$PSScriptRoot/../../law/tests/data/spawn_cycle.tsv"))
         if ($LASTEXITCODE -ne 0) { throw 'ModelTable spawn cycle failed' }
     }
+    # The collision corpus and the daylight certificate, per release, into the same table directory:
+    # `shapes.rs` and `redstone.rs` read them through `PATHTRACING_DATA_DIR`. ShapeCorpus emits the
+    # intersections half of its pair too; only shapes.tsv is a law table, so that half lands in the
+    # build directory (the tests/data intersections.tsv witness is the probes lane's Regenerate.ps1).
+    & "$Jdk/java.exe" -cp $classpath ShapeCorpus (Join-Path $Build "intersections-$McVersion.tsv") (Join-Path $Output 'shapes.tsv')
+    if ($LASTEXITCODE -ne 0) { throw 'ShapeCorpus failed' }
+    & "$Jdk/java.exe" -cp $classpath DaylightCertificate (Join-Path $Output 'daylight.tsv')
+    if ($LASTEXITCODE -ne 0) { throw 'DaylightCertificate failed' }
     # One state per family the 2.1b rule admitted, for the bit-exact shape test.
     $states = @('minecraft:oak_fence[east=true,north=false,south=false,waterlogged=false,west=true]',
         'minecraft:cobblestone_wall[east=low,north=none,south=tall,up=true,waterlogged=false,west=none]',
